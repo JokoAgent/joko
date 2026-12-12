@@ -1424,7 +1424,7 @@ describe("Managed Provider native proxy", () => {
         expect(response.status).toBe(200);
         return response.text();
       };
-      const tool = chatEvent({ type: "response.output_item.done", item: { type: "function_call", call_id: "one", arguments: "{}" } });
+      const tool = chatEvent({ type: "response.output_item.done", item: { id: "tool-item", type: "function_call", call_id: "one", arguments: "{}" } });
       const failure = chatEvent({ type: "response.failed", response: { status: "failed", error: { code: "server_error" } } });
       const observedStream = ": keep-alive\n\n" + tool + "event: response.failed\n" + failure;
       f.respondWith(observedStream);
@@ -1448,7 +1448,25 @@ describe("Managed Provider native proxy", () => {
       try { expect(interrupted("thread", "turn")).toBe(false); } finally { later.mockRestore(); }
       await request({ ...metadata, request_kind: "compact" });
       expect(interrupted("thread", "turn")).toBe(false);
+      for (const [id, consistent] of [
+        ["original", true], [undefined, true], [" ", true], ["another", false], [42, false], ["x".repeat(513), false]
+      ] as const) {
+        const progress = chatEvent({ type: "response.in_progress", response: { id, status: "in_progress" } });
+        const failed = chatEvent({ type: "response.failed", response: { id, status: "failed", error: { code: "server_error" } } });
+        for (const [tail, serverError, cleanEof] of [[progress, false, consistent], [failed, consistent, false]] as const) {
+          const stream = created + tool + tail;
+          const before = f.received.length;
+          f.respondWith(stream);
+          expect(await request()).toBe(stream);
+          expect(f.received).toHaveLength(before + 1);
+          expect(evidence("thread", "turn")).toBe(serverError);
+          expect(interrupted("thread", "turn")).toBe(cleanEof);
+        }
+      }
       for (const stream of [
+        chatEvent({ type: "response.created", response: { status: "in_progress" } }) + tool,
+        chatEvent({ type: "response.created", response: { id: "x".repeat(513), status: "in_progress" } }) + tool,
+        created + tool + chatEvent({ type: "response.in_progress", response: { id: "another" } }) + failure,
         created + created, created + failure.trimEnd(), created + "data: {bad}\n\n", created + "data: [DONE]\n\n",
         created + chatEvent({ type: "response.incomplete" }), created + chatEvent({ type: "response.cancelled" }),
         created + chatEvent({ type: "response.failed", response: { error: { code: "other" } } }),

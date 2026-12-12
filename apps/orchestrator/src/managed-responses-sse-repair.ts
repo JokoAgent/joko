@@ -13,6 +13,11 @@ export interface ManagedResponsesSseRepair {
 
 export type ManagedResponsesObserver = (signal: "created" | "server_error" | "settled" | "eof") => void;
 
+interface ResponsesWitness {
+  readonly observe: ManagedResponsesObserver;
+  responseId?: string;
+}
+
 export interface ManagedResponsesSseRepairOptions {
   readonly protocol: string;
   readonly contentType: string | null | undefined;
@@ -43,14 +48,17 @@ export function createManagedSseRepair(
 
 class ManagedSseRepairState implements ManagedResponsesSseRepair {
   #finished = false;
+  #witness: ResponsesWitness | undefined;
   #oversizedFrame = false;
   #oversizedSuffix: Uint8Array = EMPTY_BYTES;
   #pending: Uint8Array = EMPTY_BYTES;
 
   constructor(
     readonly repair: (value: unknown) => JsonObject | undefined,
-    readonly observe?: ManagedResponsesObserver
-  ) {}
+    observe?: ManagedResponsesObserver
+  ) {
+    if (observe !== undefined) this.#witness = { observe };
+  }
 
   write(chunk: Uint8Array): readonly Uint8Array[] {
     if (this.#finished) throw new Error("The managed SSE body is already complete.");
@@ -66,13 +74,15 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
   finish(): readonly Uint8Array[] {
     if (this.#finished) return [];
     this.#finished = true;
+    const witness = this.#witness;
+    this.#witness = undefined;
     if (this.#oversizedFrame) {
       this.#oversizedFrame = false;
       this.#oversizedSuffix = EMPTY_BYTES;
       return [];
     }
     if (this.#pending.byteLength === 0) {
-      this.observe?.("eof");
+      witness?.observe("eof");
       return [];
     }
     const pending = this.#pending;
@@ -90,17 +100,17 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
       const framed = buffered.subarray(offset, boundary.end);
       const delimiter = buffered.subarray(boundary.start, boundary.end);
       if (frame.byteLength > MAXIMUM_PENDING_FRAME_BYTES) {
-        this.observe?.("settled");
+        this.#witness?.observe("settled");
         output.push(framed);
       } else {
-        output.push(rewriteFrame(frame, delimiter, framed, this.repair, this.observe));
+        output.push(rewriteFrame(frame, delimiter, framed, this.repair, this.#witness));
       }
       offset = boundary.end;
     }
     this.#pending = buffered.slice(offset);
     if (this.#pending.byteLength <= MAXIMUM_PENDING_FRAME_BYTES) return;
 
-    this.observe?.("settled");
+    this.#witness?.observe("settled");
     output.push(this.#pending);
     this.#oversizedFrame = true;
     this.#oversizedSuffix = tailForBoundary(this.#pending);
@@ -126,13 +136,13 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
 
 function rewriteFrame(
   frame: Uint8Array, delimiter: Uint8Array, original: Uint8Array, repair: (value: unknown) => JsonObject | undefined,
-  observe?: ManagedResponsesObserver
+  witness?: ResponsesWitness
 ): Uint8Array {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
   } catch {
-    observe?.("settled");
+    witness?.observe("settled");
     return original;
   }
   const lines = splitLines(text);
@@ -148,7 +158,7 @@ function rewriteFrame(
   const payload = data.join("\n");
   if (payload.length === 0) return original;
   if (payload === "[DONE]") {
-    observe?.("settled");
+    witness?.observe("settled");
     return original;
   }
 
@@ -156,12 +166,12 @@ function rewriteFrame(
   try {
     event = JSON.parse(payload);
   } catch {
-    observe?.("settled");
+    witness?.observe("settled");
     return original;
   }
   // Only fully delimited frames reach this observer. EOF is distinct from a
   // declared failure; a trailing fragment never establishes either category.
-  if (observe !== undefined) observeResponsesEvent(event, lines, observe);
+  if (witness !== undefined) observeResponsesEvent(event, lines, witness);
   const repaired = repair(event);
   if (repaired === undefined) return original;
 
@@ -177,17 +187,26 @@ function rewriteFrame(
 
 const TERMINAL_EVENTS = new Set(["response.completed", "response.incomplete", "response.cancelled", "response.failed", "error"]);
 
-function observeResponsesEvent(event: unknown, lines: SseLine[], observe: ManagedResponsesObserver): void {
+function observeResponsesEvent(event: unknown, lines: SseLine[], witness: ResponsesWitness): void {
+  const { observe } = witness;
   const names = lines.filter(line => line.text.startsWith("event:")).map(line => line.text.slice(6).replace(/^ /u, ""));
   const type = isObject(event) && typeof event.type === "string" ? event.type : "";
   if (!isObject(event) || !type || names.length > 1 || names.some(name => name !== type)) return observe("settled");
+  // Only the original response envelope can contradict this stream's identity.
+  // Item and tool IDs are independent, and most delta frames omit the response.
+  const response = isObject(event.response) ? event.response : undefined;
+  const id = response?.id;
+  if (id !== undefined && (typeof id !== "string" || id.length > 512)) return observe("settled");
+  const hasId = typeof id === "string" && id.trim() !== "";
+  if (hasId) {
+    if (witness.responseId !== undefined && witness.responseId !== id) return observe("settled");
+    witness.responseId ??= id;
+  }
   if (type === "response.created") {
-    const response = event.response;
-    return observe(isObject(response) && response.status === "in_progress" && response.error == null
-      && typeof response.id === "string" && response.id.length <= 512 && response.id.trim() !== "" ? "created" : "settled");
+    return observe(response?.status === "in_progress" && response.error == null && hasId ? "created" : "settled");
   }
   if (!TERMINAL_EVENTS.has(type)) return;
-  const failure = type === "response.failed" && isObject(event.response) ? event.response.error
+  const failure = type === "response.failed" ? response?.error
     : type === "error" ? event.error ?? event : undefined;
   observe(isObject(failure) && failure.code === "server_error" ? "server_error" : "settled");
 }
