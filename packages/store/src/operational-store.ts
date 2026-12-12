@@ -255,6 +255,7 @@ import type {
   PutArtifactSourceInput,
   PendingContextRebuild,
   PersistedEvent,
+  PersistedSessionEvent,
   PrunePairingsOptions,
   PutArtifactInput,
   PutObjectiveInput,
@@ -24675,6 +24676,15 @@ function withoutLegacyMemoryAttachment(event: PersistedEvent): PersistedEvent {
   return { ...event, payload: result };
 }
 
+function withMemoryProjection(event: PersistedSessionEvent, payload: EventPayload): PersistedSessionEvent {
+  // A redactor may replace private text, never the original Session event kind or routing.
+  if ((payload.type !== "tool_start" && payload.type !== "tool_update" && payload.type !== "tool_result"
+    && payload.type !== "message_complete") || payload.type !== event.payload.type) {
+    throw new StoreError("Stored memory projection changed its Session event kind.");
+  }
+  return { ...event, payload };
+}
+
 function replayEventFromRow(row: Row): PersistedEvent {
   const stored = parseJson<{
     readonly payload: unknown;
@@ -24704,7 +24714,7 @@ function replayEventFromRow(row: Row): PersistedEvent {
       emittedAt: numberValue(row["emitted_at"]), backendId: "", targetId: "", sessionId: "", generation: 0,
       traceId: stringValue(row["trace_id"]), payload: payload.type === "device_changed" ? parseDeviceContentEvent(stored.payload) : payload };
   }
-  const event: PersistedEvent = {
+  const event: PersistedSessionEvent = {
     id: stringValue(row["id"]),
     globalCursor: toBigInt(row["global_cursor"]),
     sequence: toBigInt(row["session_sequence"]),
@@ -24738,7 +24748,7 @@ function replayEventFromRow(row: Row): PersistedEvent {
   const source = event.metadata;
   if (isClaudeProjectionSource(event)) {
     const projected = redactClaudeMemoryToolEvent(payload);
-    if (projected !== payload) return { ...event, payload: projected };
+    if (projected !== payload) return withMemoryProjection(event, projected);
   }
   if (source?.namespace === "codex.native_history" && source.fields["nativeHydration"] === true
     && source.fields["nativeEntryType"] === "mcpToolCall"
@@ -24747,7 +24757,7 @@ function replayEventFromRow(row: Row): PersistedEvent {
       || payload.type === "tool_update" && source.fields["method"] === "item/mcpToolCall/progress"
       || payload.type === "tool_result" && source.fields["method"] === "item/completed")) {
     const projected = redactCodexMemoryToolEvent(payload);
-    if (projected !== payload) return { ...event, payload: projected };
+    if (projected !== payload) return withMemoryProjection(event, projected);
   }
   return event;
 }
