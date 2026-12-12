@@ -785,6 +785,37 @@ describe("MobileSettingsScreen", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("retires completed and pending usage when the active device is revoked without changing saved routes", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-03-16T13:00:00Z") });
+    try {
+      const office = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example" };
+      const saved = [profile, office];
+      const state = mobileState({ saved });
+      const view = delayedUsage(saved);
+      expect(view.ids()).toEqual([profile.profileId, office.profileId]);
+      await act(async () => view.pending[0]!.finish(211n, 0));
+      expect(view.container.textContent).toContain("211 · 2026-03-16 UTC");
+      expect(view.container.textContent).toContain("Limit " + profile.profileId);
+      expect(view.pending.map(read => read.signal.aborted)).toEqual([false, false]);
+
+      const expectRetired = () => {
+        expect(view.pending.map(read => read.signal.aborted)).toEqual([true, true]);
+        expect(view.container.textContent).not.toContain("211 ·");
+        expect(view.container.textContent).not.toContain("322 ·");
+        expect(view.container.textContent).not.toContain("Limit " + profile.profileId);
+        expect(view.container.textContent).not.toContain("Limit office");
+      };
+      const revoked = create(DeviceSchema, { ...device, revoked: true });
+      view.rerender({ state: { ...state, owner: create(SnapshotSchema, { ...state.owner!, devices: [revoked] }) } });
+      expectRetired();
+      view.rerender({ state });
+      expectRetired();
+      await act(async () => view.pending[1]!.finish(322n, 0));
+      expectRetired();
+      expect(view.ids()).toEqual([profile.profileId, office.profileId]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("holds the original origin until a cancelled all-computer read settles before starting a same-origin selection", async () => {
     const second = { ...profile, profileId: "second", displayName: "Second phone", deviceId: "second-device", connectionId: "second-connection" };
     const office = { ...profile, profileId: "office", origin: "https://office.example" };
