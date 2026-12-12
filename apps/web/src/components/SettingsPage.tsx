@@ -4686,7 +4686,7 @@ function ProviderModelCatalog({ models, filteredModels, disabledAccessRoutes, ru
       })}
       {disabledModelCount > 0 && <details className="provider-model-group provider-model-group--disabled" open>
         <summary><span><strong>{t("settings.disabledModels")}</strong><span>{disabledModelCount}</span></span><Button tone="ghost" onClick={(event) => { event.preventDefault(); onSetModelEnabled(enableAllRoutes, true); }}>{t("settings.enableAllModels")}</Button></summary>
-        <div className="provider-model-list">{disabledModels.map((model) => <ProviderDisabledModelRow key={model.id} model={model} groupName={groupName} onAdvanced={onAdvanced} onSetModelEnabled={onSetModelEnabled} t={t} />)}</div>
+        <div className="provider-model-list">{disabledModels.map((model) => <ProviderDisabledModelRow key={model.id} model={model} groupName={groupName} backendNames={backendNames} onAdvanced={onAdvanced} onSetModelEnabled={onSetModelEnabled} t={t} />)}</div>
       </details>}
     </div>}
   </>;
@@ -4718,13 +4718,36 @@ function ProviderModelSplitHeader({ backendIds, backendNames }: {
   return <div className="provider-model-split-header" style={providerModelSplitStyle(backendIds.length)}><span />{backendIds.map((backendId) => <span key={backendId}>{backendNames.get(backendId) ?? backendId}</span>)}<span /></div>;
 }
 
+function ProviderModelCatalogWindow({ model, backendNames, t }: {
+  readonly model: ProviderLogicalModel;
+  readonly backendNames: ReadonlyMap<string, string>;
+  readonly t: Translator;
+}): JSX.Element {
+  const windows = model.routes.map(({ contextWindow }) => Number.isSafeInteger(contextWindow) && contextWindow > 0 ? contextWindow : 0);
+  const first = windows[0] ?? 0;
+  if (model.capability === "chat" && windows.some((value) => value !== first)) {
+    const details = model.routes.map((route, index) => {
+      const engine = backendNames.get(route.backendId) ?? route.backendId;
+      const tokens = windows[index] ?? 0;
+      if (!tokens) return `${engine}: ${t("settings.modelAdvanced.undeclared")}`;
+      const source = route.metadata?.contextWindowSource;
+      const label = t(source === "estimated" ? "settings.modelAdvanced.estimated" : source === "declared" ? "settings.modelAdvanced.declared" : "settings.modelAdvanced.sourceUnknown");
+      return `${engine}: ${tokens.toLocaleString("en-US")} · ${label}`;
+    });
+    const title = [`${t("settings.modelCatalog")} · ${t("settings.contextWindow")}`, ...details].join("\n");
+    return <span className="provider-model-row__context" title={title}>—</span>;
+  }
+  const value = model.capability === "chat" ? first : Math.max(0, ...windows);
+  return <span className="provider-model-row__context">{value === 0 ? "" : formatCompactTokenCount(value)}</span>;
+}
+
 function ProviderUnifiedModelRow({ model, capability = false, pickerOwnerId, pickerPreferences, backendIds, backendNames, onAdjustSeparately, onAdvanced, onSetModelEnabled, t }: {
   readonly model: ProviderLogicalModel;
   readonly capability?: boolean;
   readonly pickerOwnerId?: string;
   readonly pickerPreferences: ReturnType<typeof useModelPickerOwnerPreferences>;
   readonly backendIds?: readonly string[];
-  readonly backendNames?: ReadonlyMap<string, string>;
+  readonly backendNames: ReadonlyMap<string, string>;
   readonly onAdjustSeparately?: () => void;
   readonly onAdvanced: (model: ProviderLogicalModel) => void;
   readonly onSetModelEnabled: (routes: readonly ProviderModelRouteReference[], enabled: boolean) => void;
@@ -4743,12 +4766,11 @@ function ProviderUnifiedModelRow({ model, capability = false, pickerOwnerId, pic
   const unsupportedRuntimeNames = (backendIds ?? [])
     .filter((backendId) => !model.routes.some((route) => route.backendId === backendId && route.available))
     .map((backendId) => backendNames?.get(backendId) ?? backendId);
-  const maximumContext = Math.max(0, ...model.routes.map((route) => route.contextWindow));
   const enabled = model.routes.every((route) => route.routingEnabled !== false);
   return <article className={cx("provider-model-row", !visible && !capability && "is-picker-hidden", capability && !enabled && "is-disabled", differs && "has-divergence")}>
     <span className="provider-model-row__name"><strong>{model.name}</strong>{!capability && unsupportedRuntimeNames.length > 0 && <small>{t("settings.modelUnsupportedBy", { agents: unsupportedRuntimeNames.join(" / ") })}</small>}</span>
     {differs && onAdjustSeparately !== undefined && <button type="button" className="provider-model-row__divergence" title={divergenceLabel} onClick={onAdjustSeparately}>{divergenceLabel}</button>}
-    <span className="provider-model-row__context">{maximumContext <= 0 ? "" : formatCompactTokenCount(maximumContext)}</span>
+    <ProviderModelCatalogWindow model={model} backendNames={backendNames} t={t} />
     <ModelAdvancedButton name={model.name} onClick={() => onAdvanced(model)} t={t} />
     {!capability && activeRoutes.length === 0 && <span className="provider-model-route-empty">—</span>}
     {!capability && activeRoutes.length > 0 && <Tip className="provider-model-row__toggle-tip" focusable={pickerOwnerId === undefined} text={pickerOwnerId === undefined ? t("settings.modelVisibilityBody") : undefined}><button type="button" role="switch" className="model-visibility-toggle" aria-checked={visible} aria-pressed={visible} aria-label={visible ? t("settings.hideModel", { name: model.name }) : t("settings.showModel", { name: model.name })} disabled={pickerOwnerId === undefined} onClick={() => {
@@ -4757,21 +4779,21 @@ function ProviderUnifiedModelRow({ model, capability = false, pickerOwnerId, pic
   </article>;
 }
 
-function ProviderDisabledModelRow({ model, groupName, onAdvanced, onSetModelEnabled, t }: {
+function ProviderDisabledModelRow({ model, groupName, backendNames, onAdvanced, onSetModelEnabled, t }: {
   readonly model: ProviderLogicalModel;
   readonly groupName: string;
+  readonly backendNames: ReadonlyMap<string, string>;
   readonly onAdvanced: (model: ProviderLogicalModel) => void;
   readonly onSetModelEnabled: (routes: readonly ProviderModelRouteReference[], enabled: boolean) => void;
   readonly t: Translator;
 }): JSX.Element {
-  const maximumContext = Math.max(0, ...model.routes.map((route) => route.contextWindow));
   const category = model.capability === "image"
     ? t("settings.imageModels")
     : model.capability === "audio" ? t("settings.audioModels") : groupName.toLocaleUpperCase();
   return <article className="provider-model-row is-disabled">
     <span className="provider-model-row__name"><strong>{model.name}</strong></span>
     <span className="provider-model-row__category">{category}</span>
-    <span className="provider-model-row__context">{maximumContext <= 0 ? "" : formatCompactTokenCount(maximumContext)}</span>
+    <ProviderModelCatalogWindow model={model} backendNames={backendNames} t={t} />
     <ModelAdvancedButton name={model.name} onClick={() => onAdvanced(model)} t={t} />
     <button type="button" className="provider-model-row__enable" onClick={() => onSetModelEnabled(model.routes, true)}>{t("settings.enableModel")}</button>
   </article>;

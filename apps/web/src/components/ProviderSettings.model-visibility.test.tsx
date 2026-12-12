@@ -1280,6 +1280,52 @@ describe("ProviderSettings model visibility", () => {
     expect(confirmProviderModelWithdrawals.mock.calls[1]).toEqual(confirmProviderModelWithdrawals.mock.calls[0]);
   });
 
+  it("filters merged chat rows by a single alias without dropping sibling catalog windows or reading working settings", async () => {
+    const base = emptySnapshot();
+    const backends = ["A", "B"].map((id) => ({ id, name: `Runtime ${id}`, version: "1", health: "healthy" as const, capabilities: new Map() }));
+    const configuration = provider("provider", "Provider", {
+      runtimes: backends.map(({ id }) => runtimeConfiguration({ backendId: id, keyless: false }))
+    });
+    const snapshot = {
+      ...base, backends,
+      providers: backends.map(({ id }) => providerRuntime(configuration, { backendId: id, authenticationState: "authenticated", routingEnabled: true })),
+      settings: { ...base.settings, providers: [configuration] },
+      models: [
+        { ...catalogModel("provider", "same", "Same"), backendId: "A" },
+        { ...catalogModel("provider", "alias/same", "Same"), backendId: "B", logicalId: "same" },
+        { ...catalogModel("provider", "partial", "Partial"), backendId: "A", contextWindow: 0 },
+        { ...catalogModel("provider", "alias/partial", "Partial"), backendId: "B", logicalId: "partial" },
+        ...Array.from({ length: 7 }, (_, index) => ({ ...catalogModel("provider", `other-${index}`, `Other ${index}`), backendId: "A" }))
+      ]
+    };
+    const controller = Object.assign(controllerFor(snapshot), { getModelWorkingContext: vi.fn(), updateBackendSettings: vi.fn() });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings controller={controller} snapshot={snapshot}
+      runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />));
+
+    const search = required(container.querySelector<HTMLInputElement>(".provider-model-search input"));
+    expect(container.querySelectorAll(".provider-model-row")).toHaveLength(9);
+    await setControlValue(search, "alias/same");
+    expect(container.querySelectorAll(".provider-model-row")).toHaveLength(1);
+    const same = required(container.querySelector<HTMLElement>(".provider-model-row__context"));
+    expect(same.textContent).toBe("128K");
+    expect(same.title).toBe("");
+    await setControlValue(search, "alias/partial");
+    expect(container.querySelectorAll(".provider-model-row")).toHaveLength(1);
+    const partial = required(container.querySelector<HTMLElement>(".provider-model-row__context"));
+    expect(partial.textContent).toBe("—");
+    expect(partial.title).toBe("Model catalog · Context window tokens\nRuntime A: Not declared\nRuntime B: 128,000 · Source not declared");
+    expect(container.querySelector(".provider-model-row__divergence")).toBeNull();
+    await setControlValue(search, "");
+    expect(container.querySelectorAll(".provider-model-row [role=switch]")).toHaveLength(9);
+    expect(vi.mocked(controller.refreshProviderModels).mock.calls).toEqual([["A", undefined, true], ["B", undefined, true]]);
+    expect(controller.getModelWorkingContext).not.toHaveBeenCalled();
+    expect(controller.updateBackendSettings).not.toHaveBeenCalled();
+  });
+
   it("disables a Provider across related runtimes and supports per-runtime model visibility", async () => {
     const base = emptySnapshot();
     const configuration = provider("shared-provider", "Shared Provider", {
@@ -1296,8 +1342,8 @@ describe("ProviderSettings model visibility", () => {
         providerRuntime(configuration, { backendId: "backend-b", ownerManaged: true, authenticationState: "authenticated", routingEnabled: true })
       ],
       models: [
-        { ...catalogModel("shared-provider", "shared-model", "Shared model"), backendId: "backend-a" },
-        { ...catalogModel("shared-provider", "bridge/shared-model", "Shared model"), backendId: "backend-b", logicalId: "shared-model" }
+        { ...catalogModel("shared-provider", "shared-model", "Shared model"), backendId: "backend-a", metadata: { contextWindowSource: "declared" as const } },
+        { ...catalogModel("shared-provider", "bridge/shared-model", "Shared model"), backendId: "backend-b", logicalId: "shared-model", contextWindow: 1_000_000, metadata: { contextWindowSource: "estimated" as const } }
       ],
       settings: { ...base.settings, providers: [configuration] }
     };
@@ -1331,6 +1377,11 @@ describe("ProviderSettings model visibility", () => {
 
     expect(providerNames(container)).toEqual(["Shared Provider"]);
     expect(required(container.querySelector<HTMLElement>(".provider-master-row small")).textContent).toBe("1 model");
+    const catalog = required(container.querySelector<HTMLElement>(".provider-model-row__context"));
+    expect(catalog.textContent).toBe("—");
+    expect(catalog.title).toBe("Model catalog · Context window tokens\nRuntime A: 128,000 · Declared\nRuntime B: 1,000,000 · Estimated");
+    expect(controller.getModelWorkingContext).not.toHaveBeenCalled();
+    expect(updateBackendSettings).not.toHaveBeenCalled();
 
     await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-detail__actions .provider-overflow-menu > summary")).click());
     const disableProvider = [...container.querySelectorAll<HTMLButtonElement>(".provider-overflow-menu button")]
@@ -1356,6 +1407,9 @@ describe("ProviderSettings model visibility", () => {
     await act(async () => required(together ?? null).click());
     const divergence = [...container.querySelectorAll<HTMLButtonElement>(".provider-model-row__divergence")]
       .find((button) => button.textContent === "Hidden in Runtime B");
+    expect(required(container.querySelector<HTMLElement>(".provider-model-row__context")).title).toBe(catalog.title);
+    expect(controller.getModelWorkingContext).not.toHaveBeenCalled();
+    expect(updateBackendSettings).toHaveBeenCalledTimes(2);
     expect(required(container.querySelector<HTMLButtonElement>(".provider-model-row [role=switch]")).getAttribute("aria-checked")).toBe("true");
     await act(async () => required(divergence ?? null).click());
 
@@ -1528,7 +1582,7 @@ describe("ProviderSettings model visibility", () => {
         providerRuntime(configuration, { backendId: "backend-b", ownerManaged: true, authenticationState: "authenticated" })
       ],
       models: [
-        { ...catalogModel("shared-provider", "shared-model", "Shared model"), backendId: "backend-a", routingEnabled: true },
+        { ...catalogModel("shared-provider", "shared-model", "Shared model"), backendId: "backend-a", routingEnabled: true, contextWindow: 1_000_000, metadata: { contextWindowSource: "estimated" as const } },
         { ...catalogModel("shared-provider", "shared-model", "Shared model"), backendId: "backend-b", routingEnabled: false }
       ],
       settings: { ...base.settings, providers: [configuration] }
@@ -1536,6 +1590,7 @@ describe("ProviderSettings model visibility", () => {
     const updateBackendSettings = vi.fn(async () => undefined);
     const controller = {
       refreshProviderModels: vi.fn(async () => undefined),
+      getModelWorkingContext: vi.fn(),
       updateBackendSettings,
       state: {
         activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
@@ -1556,7 +1611,13 @@ describe("ProviderSettings model visibility", () => {
 
     expect(container.querySelectorAll(".provider-model-group--disabled .provider-model-row")).toHaveLength(1);
     expect(container.querySelectorAll(".provider-model-row [role=switch]")).toHaveLength(0);
+    const catalog = required(container.querySelector<HTMLElement>(".provider-model-group--disabled .provider-model-row__context"));
+    expect(catalog.textContent).toBe("—");
+    expect(catalog.title).toBe("Model catalog · Context window tokens\nRuntime A: 1,000,000 · Estimated\nRuntime B: 128,000 · Source not declared");
+    expect(controller.getModelWorkingContext).not.toHaveBeenCalled();
+    expect(updateBackendSettings).not.toHaveBeenCalled();
     await act(async () => { required(container.querySelector<HTMLButtonElement>(".provider-model-row__enable")).click(); await Promise.resolve(); });
+    expect(updateBackendSettings).toHaveBeenCalledTimes(2);
     expect(updateBackendSettings).toHaveBeenCalledWith("backend-a", { modelAccessUpdate: { providerId: "shared-provider", modelId: "shared-model", enabled: true } });
     expect(updateBackendSettings).toHaveBeenCalledWith("backend-b", { modelAccessUpdate: { providerId: "shared-provider", modelId: "shared-model", enabled: true } });
   });
