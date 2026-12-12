@@ -206,6 +206,31 @@ describe("MakerMemoryController", () => {
     expect(store.getOperation("mcp-memory:review")).toMatchObject({ status: "completed" });
   });
 
+  it("reviews the newest authorized memories within the escaped request budget", async () => {
+    const { memory, store } = createFixture();
+    const common = { title: "Project entry", description: "Memory for review", kind: "project" as const };
+    const latestFirst = Array.from({ length: 10 }, (_, index) => store.putMakerMemoryEntry({ ...common,
+      targetId: "target-a", slug: `review-${index}`, updatedAt: 10 - index,
+      body: `Entry ${index}\n${'"\\\n'.repeat(2_000)}${index === 0 ? "redact-me" : "End of entry"}`
+    }));
+    store.putMakerMemoryEntry({ ...common, targetId: "target-b", slug: "foreign", updatedAt: 12, body: "foreign review note" });
+    memory.writeCompactionDigest({ backendId: "memory-capable", targetId: "target-a", sessionId: "session-a",
+      summary: "digest review note", reason: "manual" });
+    const { provider, run } = reviewFixture(memory);
+    const call = () => provider.callTool("memory_review", {}, undefined, maintenanceContext("budgeted-review"));
+    const result = await call();
+    expect(await call()).toEqual(result);
+    expect(run).toHaveBeenCalledOnce();
+    const request = run.mock.calls[0]![1];
+    expect(request.user.length).toBeLessThanOrEqual(48_000);
+    const body = JSON.parse(request.user) as { entries: { id: string; body: string }[]; omittedOlderEntries: number };
+    expect(body.entries.map(({ id }) => id)).toEqual(latestFirst.slice(0, 3).map(({ id }) => id));
+    expect(body.omittedOlderEntries).toBe(7);
+    expect(body.entries[0]?.body).toContain("[redacted]");
+    expect(request.user).not.toMatch(/redact-me|foreign review note|digest review note/u);
+    expect(memory.list("target-a", "project")).toHaveLength(10);
+  });
+
   it("replays an empty review, fences late results and records the original unknown request", async () => {
     const { memory, store } = createFixture();
     const { provider, run } = reviewFixture(memory);
