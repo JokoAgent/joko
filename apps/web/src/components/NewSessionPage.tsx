@@ -1196,7 +1196,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setRecommendationReturn(undefined);
     setRecommendationRetry(false);
     setRecommendationRestored(false);
-    worktreeAuthorityTargetRef.current = undefined;
+    setWorktreeAuthority(undefined);
+    setWtExistingWorktree(undefined);
+    setWtOneOff(false);
+    setWtUseMainOnce(false);
+    setWorktreeSummary(undefined);
     setDraftError(undefined);
     setSelection(requestedSelection ?? defaultNewSessionSelection(activeTargets, eligibleDialogueBackends,
       readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current?.backendId));
@@ -1588,7 +1592,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!abort.signal.aborted && sequence === worktreeProbeSequenceRef.current) setWorktreeLoading(false);
     });
     return () => abort.abort();
-  }, [hydrated, selected?.id, startKind, worktreeApplicable, worktreeOwnerKey, worktreeProbeRevision]);
+  }, [hydrated, hydrationRevision, selected?.id, startKind, worktreeApplicable, worktreeOwnerKey, worktreeProbeRevision]);
 
   useEffect(() => {
     if (selectedModel === undefined) return;

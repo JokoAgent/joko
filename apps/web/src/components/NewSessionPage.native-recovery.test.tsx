@@ -1388,6 +1388,28 @@ describe("new-task worktree authority", () => {
     expect(dialog.textContent).toContain("main");
   });
 
+  it("reclaims Worktree authority for a rehydrated draft on the same connection and Target", async () => {
+    const probe = vi.fn(async (targetId: string) => ({ targetId, eligibility: "eligible" as const, canRefreshRemote: false }));
+    const api = controller({
+      discover: async () => [], draft: freshWorktreeDraft(true, "refs/heads/main"), worktreeEnabled: true, probe,
+      listSources: async () => [
+        { ref: "refs/heads/main", commit: "a".repeat(40), name: "main", remote: false, current: true },
+        { ref: "refs/heads/release", commit: "b".repeat(40), name: "release", remote: false, current: false }
+      ]
+    });
+    const { container, rerender } = await renderPage(api, vi.fn(async () => undefined));
+    await flush();
+    expect(worktreeSourceSelect(container).value).toBe("refs/heads/main");
+    const previousCalls = probe.mock.calls.length;
+    vi.mocked(api.readNewSessionDraft).mockResolvedValueOnce(freshWorktreeDraft(true, "refs/heads/release"));
+    // Explicitly opening the already selected Target rehydrates without changing the owner key.
+    await rerender(api, "target-1");
+    await flush();
+    expect(probe.mock.calls.length).toBeGreaterThan(previousCalls);
+    expect(worktreeSourceSelect(container).value).toBe("refs/heads/release");
+    expect(sendButton(container).disabled).toBe(false);
+  });
+
   it("retires the worktree popover and its one-time choice when a new connection reuses a Target ID", async () => {
     const probe = vi.fn(async (targetId: string) => ({ targetId, eligibility: "eligible" as const, canRefreshRemote: false }));
     const api = controller({ discover: async () => [], draft: freshWorktreeDraft(true), worktreeEnabled: true, probe });
@@ -1491,10 +1513,10 @@ async function renderPage(
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
-  const rerender = async (nextController: AppController) => act(async () => root.render(<NewSessionPage
+  const rerender = async (nextController: AppController, targetId = initialTargetId) => act(async () => root.render(<NewSessionPage
     controller={nextController}
     snapshot={nextController.state.snapshot}
-    initialTargetId={initialTargetId}
+    initialTargetId={targetId}
     initialDialogueBackendId={initialDialogueBackendId}
     navigationOpen
     t={(key) => key}
