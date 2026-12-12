@@ -136,13 +136,14 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings'
           pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/runtime-launcher.test.ts src/ollama-client.test.ts src/installer.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderSettings.model-advanced.test.tsx src/components/ProviderSettings.model-visibility.test.tsx src/components/ManagedModelRuntimeSettings.test.tsx src/components/ProviderEditor.test.tsx src/dev/VisualHarness.scheduler.test.tsx
-          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF|materializes an external profile task|reports only the chosen catalog rollout size'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/hosted-authentication.test.ts -t 'binds a subscription fingerprint|cancels account and subscription waiters'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/sdk-runtime.process-owner.test.ts -t 'waits for the complete account CLI version'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses the bound Claude model catalog image correction'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts -t 'publishes one owner when opening a runtime with a stale empty startup record'
           pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/SessionContextBudget.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.command-palette.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx src/components/TaskImportSettings.test.tsx src/components/ProjectsPage.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.auth-context.test.ts -t 'maps one Backend task catalog'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.git-push.test.tsx src/components/QueueStrip.test.tsx
@@ -452,7 +453,7 @@ jobs:
         run: |
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/offline-task-inbox.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder|session history side buttons|macOS session history swipes|task Inspector shortcut|open task in new window|copy task link'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder|session history side buttons|macOS session history swipes|task Inspector shortcut|open task in new window|copy task link|rename task'
       - name: Verify Mobile inbox actions and persisted retry receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
