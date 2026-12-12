@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { timedPullRequestCheck } from "@joko/contracts";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
@@ -353,8 +354,7 @@ function AutomationDetail({ colors, state, schedule, client, online, localError,
       <Info label={mobileMessage(locale, "automation.info.overlap")} value={mobileAutomationOverlapLabel(locale, schedule.overlapPolicy)} colors={colors} />
       <Info label={mobileMessage(locale, "automation.info.missedRun")} value={mobileAutomationMisfireLabel(locale, schedule.misfirePolicy)} colors={colors} />
       {schedule.nextTriggerAt !== undefined && <Info label={mobileMessage(locale,
-        schedule.followPullRequest !== undefined && !(schedule.followPullRequest.change === "any" && schedule.preRunHook !== undefined)
-          ? "automation.info.nextPullRequestCheck" : "automation.info.nextRun")}
+        timedPullRequestCheck(schedule) ? "automation.info.nextPullRequestCheck" : "automation.info.nextRun")}
         value={formatMobileAutomationDate(schedule.nextTriggerAt, locale, schedule.timeZone)} colors={colors} />}
       {schedule.lastTriggeredAt !== undefined && <Info label={mobileMessage(locale, "automation.info.lastRun")}
         value={formatMobileAutomationDate(schedule.lastTriggeredAt, locale, schedule.timeZone)} colors={colors} />}

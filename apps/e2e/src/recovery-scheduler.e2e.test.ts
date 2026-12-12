@@ -210,9 +210,12 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(host.adapter().sendCalls).toHaveLength(0);
   });
 
-  it("explains a timed PR hook skip once without consuming the first readable merge", { timeout: 20_000 }, async () => {
-    let clock = Date.now(), mergedAt: number | undefined;
-    const url = "https://github.com/jokoagent/joko/pull/17";
+  it.each([
+    ["https://github.com/jokoagent/joko/pull/17", "merged", "skip-with-hint"],
+    ["https://git.team.example/group/Sub/project/-/merge_requests/7", "any", "skip"],
+    ["https://github.com/jokoagent/joko/pull/17", "any", "run"]
+  ] as const)("applies the timed PR hook policy for %s (%s): %s", { timeout: 20_000 }, async (url, change, policy) => {
+    let clock = Date.now(), mergedAt: number | undefined, readableChecks = 0;
     const host = fixture = await OrchestratorE2eFixture.start({ scheduler: { now: () => clock, heartbeatLeaseMs: 20 * 60_000,
       pullRequestProviders: authority => [{ capability: "code-host.pull-request", minimumTimeToLiveMs: 5_000,
         supports: reference => reference.webUrl === url,
@@ -220,6 +223,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
           const grant = authority.authorize(options.sessionOwnerId, reference);
           if (!grant || !authority.isCurrent(grant, reference) || options.purpose !== "follow") throw new Error("Missing follow grant");
           if (mergedAt === undefined) throw new Error("PR metadata unavailable");
+          readableChecks++;
           return { state: "merged", draft: false, title: "Merged PR", headBranch: "feature", activity: { mergedAt } };
         } }] } });
     const { clients, connectionId } = await host.pair("Timed PR follower");
@@ -228,7 +232,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
     const request = createManualScheduleMutation({ backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND,
       text: "Check the merge.", execution: {
-        followPullRequest: schedulePullRequestRuleToProto({ url, change: "merged" }),
+        followPullRequest: schedulePullRequestRuleToProto({ url, change }),
         preRunHook: { command: 'joko-node -e "process.exit(0)"' }
       } });
     if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
@@ -242,11 +246,19 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     await scheduler.tick();
     const advanced = store.getSchedule(scheduleId);
     expect(advanced.nextRunAt).toBe(dueAt + 300_000);
+    if (policy === "run") {
+      await expect.poll(async () => (await history()).map(run => run.outcome)).toEqual([ScheduleRunOutcome.SUCCEEDED]);
+      expect((await history())[0]).toMatchObject({ sessionId, preRun: { decision: "run", exitCode: 0 } });
+      expect(advanced.lastRunAt).toBe(dueAt);
+      expect(host.adapter().sendCalls).toHaveLength(1);
+      return;
+    }
     expect(advanced.lastRunAt).toBeUndefined();
     const skipped = await history();
     expect(skipped).toHaveLength(1);
     expect(skipped[0]).toMatchObject({ outcome: ScheduleRunOutcome.SKIPPED, zeroCost: true, sessionId: "",
-      pullRequestUrl: url, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\].*did not run.*separate watcher.*"any"/u) });
+      pullRequestUrl: url, resultText: policy === "skip-with-hint"
+        ? expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\].*did not run.*separate watcher.*"any"/u) : "" });
     expect(skipped[0]!.finishedAt).toBeDefined();
     expect(skipped[0]!.readAt).toEqual(skipped[0]!.finishedAt);
     expect(skipped[0]!.preRun).toBeUndefined();
@@ -272,6 +284,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     const dispatchedAt = clock;
     clock = advanced.nextRunAt!;
     await scheduler.tick();
+    await expect.poll(() => readableChecks).toBe(2);
     expect((await history()).map(run => run.outcome)).toEqual([
       ScheduleRunOutcome.SKIPPED, ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED
     ]);

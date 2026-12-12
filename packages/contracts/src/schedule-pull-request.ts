@@ -12,6 +12,17 @@ export interface SchedulePullRequestRule {
   readonly change: SchedulePullRequestCondition;
 }
 
+/** For a normalized binding, only GitHub's "any" gate runs on the timer.
+ * GitLab gates run on matching MR changes, even when observing every change. */
+export function timedPullRequestCheck(schedule: {
+  readonly followPullRequest?: SchedulePullRequestRule;
+  readonly preRunHook?: { readonly command: string };
+} | undefined): SchedulePullRequestRule | undefined {
+  const rule = schedule?.followPullRequest;
+  if (rule?.change === "any" && rule.url.startsWith("https://github.com/") && schedule?.preRunHook !== undefined) return undefined;
+  return rule;
+}
+
 const changes = {
   any: SchedulePullRequestChange.ANY,
   merged: SchedulePullRequestChange.MERGED,

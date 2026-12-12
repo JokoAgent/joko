@@ -22,6 +22,22 @@ afterEach(async () => {
 });
 
 describe("project automation schedule controls", () => {
+  it.each([
+    ["https://git.team.example/group/project/-/merge_requests/7", "any", "scheduler.nextPullRequestCheck"],
+    ["https://github.com/team/project/pull/7", "any", "scheduler.nextRun"],
+    ["https://github.com/team/project/pull/7", "review", "scheduler.nextPullRequestCheck"]
+  ] as const)("labels the next timed hook for %s (%s) as %s", async (url, change, expected) => {
+    const { container } = await renderSchedules(controller => {
+      const { script: _script, ...schedule } = personalSchedule();
+      controller.state.snapshot.schedules = [{ ...schedule, kind: "cron", expression: "0 9 * * *", nextRunAt: Date.now() + 60_000,
+        executionMode: "agent", sessionMode: "bound", sessionId: "task", followPullRequest: { url, change },
+        preRunHook: { command: "node check.mjs", filePath: "" } }];
+    });
+    const facts = [...container.querySelectorAll(".schedule-facts dt")].map(label => label.textContent);
+    expect(facts).toContain(expected);
+    expect(facts).not.toContain(expected === "scheduler.nextRun" ? "scheduler.nextPullRequestCheck" : "scheduler.nextRun");
+  });
+
   it("loads plans only for the selected connection and keeps the device on schedule focus", async () => {
     const local: ConnectionProfile = { id: "local", serverId: "node-a", deviceId: "device-a", name: "Local", origin: "https://a.example" };
     const remote: ConnectionProfile = { id: "remote", serverId: "node-b", deviceId: "device-b", name: "Remote", origin: "https://b.example" };
@@ -167,7 +183,7 @@ async function renderSchedules(configure?: (controller: ReturnType<typeof contro
   roots.push(root);
   await act(async () => root.render(<SchedulesPage
     controller={controller as unknown as AppController}
-    schedules={[projectSchedule(), personalSchedule()]}
+    schedules={controller.state.snapshot.schedules}
     sessions={[]}
     targets={[target]}
     models={[]}

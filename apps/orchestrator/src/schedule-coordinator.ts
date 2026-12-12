@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type { CodeHostProvider, CodeHostSessionAuthorizationPort } from "@joko/code-host";
-import { manualScheduleDispatchOperationId, scheduleRunIdFromDigest } from "@joko/contracts";
+import { manualScheduleDispatchOperationId, scheduleRunIdFromDigest, timedPullRequestCheck } from "@joko/contracts";
 import { JokoError, redactSecrets, type NativeSubscriptionAuthority, type PermissionMode, type SessionDescriptor } from "@joko/core";
 import type {
   OperationalStore,
@@ -519,18 +519,17 @@ export class ScheduleCoordinator {
         // settle. A later scan must still admit unrelated due Schedules.
         if ((this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0) continue;
         const extension = occurrenceExtension(schedule);
-        const rule = extension?.followPullRequest;
-        if (rule !== undefined && (rule.change !== "any" || extension?.preRunHook === undefined)) {
+        const rule = timedPullRequestCheck(extension);
+        if (rule !== undefined) {
           const nextRunAt = nextScheduleOccurrenceOrUndefined(schedule, dueAt);
-          // Polling is independent of the cadence. Only explain a hook that
-          // was intentionally skipped, never imply that the provider replied.
-          const skippedHook = extension?.preRunHook !== undefined && rule.url.startsWith("https://github.com/");
+          // Polling is independent of the cadence. A skipped gate is not proof
+          // the provider replied, and must not consume a later watcher wakeup.
           this.#store.upsertSchedule(copyScheduleForCoordinator(schedule, {
             enabled: nextRunAt !== undefined,
             ...(nextRunAt === undefined ? {} : { nextRunAt }),
             expectedRevision: schedule.revision,
             now: dueAt
-          }), skippedHook ? {
+          }), extension?.preRunHook !== undefined ? {
             kind: "pr_hook_status_only",
             runId: scheduledRunId(`pr-status-${occurrenceOperationId(schedule.id, schedule.nextRunAt ?? dueAt)}`),
             pullRequestUrl: rule.url

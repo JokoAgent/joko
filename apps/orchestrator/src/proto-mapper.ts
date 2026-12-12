@@ -5745,6 +5745,7 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
   const cost = scheduleHistoryMoney(detail["costMoney"], "actual-cost");
   const estimatedValue = scheduleHistoryMoney(detail["estimatedValueMoney"], "value-estimate");
   const preRun = scheduleHistoryPreRunResult(detail["preRunHook"]);
+  const pullRequestUrl = contract.schedulePullRequestUrl(detail["pullRequestUrl"]) ?? "";
   return message<ScheduleRunHistory>("joko.v1.ScheduleRunHistory", {
     triggerId: record.id.toString(10),
     ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
@@ -5756,11 +5757,11 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
     error: optionalError(error),
     sessionId: record.sessionId ?? "",
     finishedAt: optionalTimestamp(finishedAt),
-    resultText: record.status === "skipped" && detail["reason"] === "PR_HOOK_STATUS_ONLY"
+    resultText: record.status === "skipped" && detail["reason"] === "PR_HOOK_STATUS_ONLY" && pullRequestUrl.startsWith("https://github.com/")
       ? '[PR_HOOK_STATUS_ONLY] The pre-run hook did not run this round. A separate watcher triggers it on matching PR changes. Choose "any" to run it every scheduled round.'
       : typeof script["resultText"] === "string" ? redactSecrets(script["resultText"]) : "",
     zeroCost: detail["costAttribution"] === "zero",
-    pullRequestUrl: typeof detail["pullRequestUrl"] === "string" ? contract.schedulePullRequestUrl(detail["pullRequestUrl"]) ?? "" : "",
+    pullRequestUrl,
     outcome: scheduleRunOutcome(record.status),
     costAttribution: scheduleRunCostAttribution(detail["costAttribution"]),
     ...(cost === undefined ? {} : { cost }),

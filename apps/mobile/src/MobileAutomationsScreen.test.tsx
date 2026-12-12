@@ -385,6 +385,20 @@ function changeInput(element: HTMLInputElement | HTMLTextAreaElement, value: str
 }
 
 describe("MobileAutomationsScreen", () => {
+  it.each([
+    ["https://git.team.example/group/project/-/merge_requests/7", "any", "Next scheduled check"],
+    ["https://github.com/team/project/pull/7", "any", "Next run"],
+    ["https://github.com/team/project/pull/7", "checks", "Next scheduled check"]
+  ] as const)("labels the next timed hook for %s (%s) as %s", (url, change, expected) => {
+    native.width = 900;
+    const detail: MobileAutomationSchedule = { ...dialogueSchedule, state: "enabled", sessionMode: "bound",
+      sessionId: "session-actual", recurrence: "cron", recurrenceExpression: "0 9 * * *", nextTriggerAt: Date.now() + 60_000,
+      followPullRequest: { url, change }, preRunHook: { command: "node check.mjs", filePath: "" } };
+    const { container } = mount(mobileState({ detail, selectedScheduleId: detail.scheduleId, schedules: [detail] }));
+    expect(container.textContent).toContain(expected);
+    expect(container.textContent).not.toContain(expected === "Next run" ? "Next scheduled check" : "Next run");
+  });
+
   it("shows a read-only list before the opening effect publishes and until the first live catalog", () => {
     const client = mobileClient();
     vi.mocked(client.openingAutomationSchedules).mockReturnValue([projectSchedule]);

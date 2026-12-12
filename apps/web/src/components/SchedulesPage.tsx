@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import type { JSX, KeyboardEvent, ReactNode } from "react";
-import { schedulePullRequestChanges, schedulePullRequestUrl } from "@joko/contracts";
+import { schedulePullRequestChanges, schedulePullRequestUrl, timedPullRequestCheck } from "@joko/contracts";
 import { ArrowUpToLine, CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight, CirclePlus, Clock3, Copy, FolderGit2, FolderMinus, GitBranch, History, Menu, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Search, Trash2, TriangleAlert, X } from "lucide-react";
 import type { AppController, AppRoute } from "../controller.js";
 import { authenticatedConnectionKey } from "../connection-owner.js";
@@ -1040,7 +1040,7 @@ export function ScheduleDetail({ controller, schedule, sessions, session, target
         <div><dt>{t("worktree.title")}</dt><dd>{schedule.useWorktree ? t("common.enabled") : t("common.disabled")}</dd></div>
         {schedule.useWorktree && <div><dt>{t("worktree.source")}</dt><dd><code>{schedule.worktreeSourceRef ?? t("worktree.defaultSource")}</code></dd></div>}
         {schedule.useWorktree && <div><dt>{t("worktree.refreshRemote")}</dt><dd>{schedule.refreshWorktreeRemote ? t("common.enabled") : t("common.disabled")}</dd></div>}
-        <div><dt>{t(schedule.followPullRequest !== undefined && !(schedule.followPullRequest.change === "any" && schedule.preRunHook !== undefined) ? "scheduler.nextPullRequestCheck" : "scheduler.nextRun")}</dt><dd>{schedule.nextRunAt === undefined ? displayStatus === "expired" ? t("scheduler.expired") : "—" : <><Clock3 aria-hidden="true" />{formatScheduleDateTime(schedule.nextRunAt, locale, schedule.timezone)} <small>({formatRelativeTime(schedule.nextRunAt, locale)})</small></>}</dd></div>
+        <div><dt>{t(timedPullRequestCheck(schedule) ? "scheduler.nextPullRequestCheck" : "scheduler.nextRun")}</dt><dd>{schedule.nextRunAt === undefined ? displayStatus === "expired" ? t("scheduler.expired") : "—" : <><Clock3 aria-hidden="true" />{formatScheduleDateTime(schedule.nextRunAt, locale, schedule.timezone)} <small>({formatRelativeTime(schedule.nextRunAt, locale)})</small></>}</dd></div>
         <div><dt>{t("scheduler.permission")}</dt><dd>{schedule.permissionMode}</dd></div>
         <div><dt>{t("scheduler.overlap")}</dt><dd>{schedule.overlapPolicy}</dd></div>
         <div><dt>{t("scheduler.notification")}</dt><dd>{schedule.notifyDesktop ? t("common.enabled") : t("common.disabled")}</dd></div>
