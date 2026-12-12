@@ -8,11 +8,14 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { deferred } from "../deferred.test-support.js";
 import { translate } from "../i18n.js";
+import { parseDelimitedPreview } from "../lib/csv-parser.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type SessionView, type WorkspaceEntryView, type WorkspaceSearchMatchView,
   type WorkspaceSearchPageView, type WorkspaceView } from "../model.js";
 import { collectCompleteWorkspaceSearch, FileTreeNode, FilesPanel, Inspector } from "./Inspector.js";
 import type { Translator } from "./types.js";
+
+vi.mock("../lib/csv-parser.js", { spy: true });
 
 vi.mock("./WorkspaceTextEditor.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./WorkspaceTextEditor.js")>();
@@ -88,12 +91,12 @@ describe("Inspector workspace discovery", () => {
     const readWorkspaceFile = vi.fn<AppController["readWorkspaceFile"]>()
       .mockResolvedValueOnce(snapshot("Disk")).mockReturnValueOnce(refresh.promise).mockResolvedValue(snapshot("Rebound"));
     const writeWorkspaceTextFile = vi.fn();
-    const panel = (canWrite: boolean, revision = "initial", connectionGeneration = 1) => <FilesPanel
+    const panel = (canWrite: boolean, revision = "initial", connectionGeneration = 1, visible = true) => <FilesPanel
       controller={{ state: { connectionGeneration, effectiveLocale: "en" }, listWorkspaceEntries: async () => [entry],
         readWorkspaceFile, writeWorkspaceTextFile,
         peekWorkspaceFile: () => connectionGeneration === 1 && revision === "refresh" ? snapshot("Cached", "cached") : undefined
       } as unknown as AppController}
-      workspace={{ ...workspace([entry]), revision }} sessionId="session-one" canWrite={canWrite} t={t} onSelectionQuote={() => undefined} />;
+      workspace={{ ...workspace([entry]), revision }} sessionId="session-one" canWrite={canWrite} visible={visible} t={t} onSelectionQuote={() => undefined} />;
     const { container, root } = await mount(panel(true));
     const cells = () => [...container.querySelectorAll("tbody td")].map(cell => cell.textContent);
     const switchTo = (label: string) => act(async () => [...container.querySelectorAll<HTMLButtonElement>(".spreadsheet-mode-toggle button")]
@@ -122,11 +125,80 @@ describe("Inspector workspace discovery", () => {
     await act(async () => refresh.resolve(snapshot("Disk")));
     expect(cells()).toEqual(["Draft", "42"]);
     expect(container.querySelector("textarea")?.value).toBe(contents("Draft"));
+    await act(async () => root.render(panel(false, "refresh", 1, false)));
+    expect(container.querySelector("table")).toBeNull();
+    expect(container.querySelector("textarea")?.value).toBe(contents("Disk"));
+    await act(async () => root.render(panel(true, "refresh")));
+    expect(cells()).toEqual(["Draft", "42"]);
     await act(async () => root.render(panel(true, "refresh", 2)));
     expect(cells()).toEqual(["Rebound", "42"]);
     expect(container.querySelector("textarea")?.value).toBe(contents("Rebound"));
     expect(readWorkspaceFile).toHaveBeenCalledTimes(3);
     expect(writeWorkspaceTextFile).not.toHaveBeenCalled();
+  });
+
+  it.each([["csv", ","], ["tsv", "\t"]] as const)("defers hidden Inspector %s parsing and retains the viewport only for the same owner", async (extension, separator) => {
+    const path = `report.${extension}`, entry = file(path);
+    const snapshot = (name: string) => ({
+      path, name: path, kind: "text" as const, revision: name, truncated: false,
+      text: [`Name${separator}Count`, ...Array.from({ length: 24 }, (_, i) => `${name}-${i}${separator}${i}`)].join("\n")
+    });
+    const refresh = deferred<ReturnType<typeof snapshot>>();
+    const readWorkspaceFile = vi.fn<AppController["readWorkspaceFile"]>()
+      .mockResolvedValueOnce(snapshot("Initial")).mockReturnValueOnce(refresh.promise).mockResolvedValue(snapshot("Replacement"));
+    const panel = (visible: boolean, revision: string, connectionGeneration = 1) => <FilesPanel
+      controller={{ state: { connectionGeneration, effectiveLocale: "en" }, listWorkspaceEntries: async () => [entry],
+        readWorkspaceFile } as unknown as AppController}
+      workspace={{ ...workspace([entry]), revision }} sessionId="session-one" canWrite={false} visible={visible}
+      selection={{ path, setPath: vi.fn() }} t={t} onSelectionQuote={() => undefined} />;
+    const parse = vi.mocked(parseDelimitedPreview);
+    parse.mockClear();
+    const { container, root } = await mount(panel(false, "first"));
+    const viewport = () => container.querySelector<HTMLDivElement>(".spreadsheet-preview__viewport");
+    const firstCell = () => container.querySelector("tbody td")?.textContent;
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(parse).not.toHaveBeenCalled();
+    expect(viewport()).toBeNull();
+    await act(async () => root.render(panel(true, "first")));
+    expect(parse).toHaveBeenCalledExactlyOnceWith(snapshot("Initial").text, separator);
+    expect(firstCell()).toBe("Initial-0");
+    const original = viewport()!;
+    await act(async () => {
+      original.scrollTop = 90;
+      original.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => root.render(panel(false, "second")));
+    expect(viewport()).toBe(original);
+    original.scrollTop = 0;
+    await act(async () => refresh.resolve(snapshot("Updated")));
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(viewport()).toBe(original);
+    expect(firstCell()).toBe("Initial-0");
+    await act(async () => root.render(panel(true, "second")));
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(parse).toHaveBeenLastCalledWith(snapshot("Updated").text, separator);
+    expect(firstCell()).toBe("Updated-0");
+    expect(viewport()).toBe(original);
+    expect(original.scrollTop).toBe(90);
+
+    // The programmatic restore above need not dispatch another scroll event.
+    await act(async () => root.render(panel(false, "second")));
+    original.scrollTop = 0;
+    await act(async () => root.render(panel(true, "second")));
+    expect(viewport()).toBe(original);
+    expect(original.scrollTop).toBe(90);
+    expect(parse).toHaveBeenCalledTimes(2);
+
+    await act(async () => root.render(panel(false, "second", 2)));
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(viewport()).toBeNull();
+    expect(original.isConnected).toBe(false);
+    await act(async () => root.render(panel(true, "second", 2)));
+    expect(parse).toHaveBeenCalledTimes(3);
+    expect(firstCell()).toBe("Replacement-0");
+    expect(viewport()).not.toBe(original);
+    expect(viewport()?.scrollTop).toBe(0);
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(3);
   });
 
   it("retires the Inspector XLSX cache on a new connection while file metadata is pending", async () => {

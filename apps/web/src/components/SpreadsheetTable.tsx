@@ -91,6 +91,8 @@ export interface SpreadsheetTableProps {
   readonly truncatedColumns?: boolean;
   readonly headerMode: "first-row" | "letters";
   readonly visible?: boolean;
+  /** Only for a viewport that remounts when its file or owner changes. */
+  readonly retainScrollOnRowRefresh?: boolean;
   readonly toolbarLeft?: ReactNode;
   readonly sheetNames?: readonly string[];
   readonly activeSheetIndex?: number;
@@ -108,6 +110,7 @@ export function SpreadsheetTable({
   truncatedColumns = false,
   headerMode,
   visible = true,
+  retainScrollOnRowRefresh = false,
   toolbarLeft,
   sheetNames,
   activeSheetIndex = 0,
@@ -125,8 +128,12 @@ export function SpreadsheetTable({
 
   useEffect(() => {
     measuredHeightsRef.current.clear();
-    lastScrollTopRef.current = 0;
-  }, [rows, headerMode]);
+    if (!retainScrollOnRowRefresh) lastScrollTopRef.current = 0;
+    else if (visibleRef.current && scrollRef.current !== null) {
+      // The layout restore may have been clamped or fired no scroll event.
+      lastScrollTopRef.current = scrollRef.current.scrollTop;
+    }
+  }, [rows, headerMode, retainScrollOnRowRefresh]);
 
   useLayoutEffect(() => {
     if (visible && scrollRef.current !== null && lastScrollTopRef.current > 0) {

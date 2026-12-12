@@ -1625,6 +1625,12 @@ export function FilesPanel({ controller, workspace, sessionId, visible = true, c
   const editorPreview = canWrite && !previewCached && previewSource === filePreviewOwner
     ? workspaceFileEditorPreview(selectedPreview, editorDirty ? draftBuffer.current?.baseline : undefined)
     : undefined;
+  // A retained draft can outlive write access or a cached read. Only the
+  // current editor may supply draft cells, just as in Source.
+  const tableDraft = editorPreview !== undefined && draftBuffer.current?.baseline.path === editorPreview.path
+    ? draftBuffer.current : undefined;
+  const tableText = tableDraft?.editorText ?? editorPreview?.text ?? (selectedPreview?.kind === "text" ? selectedPreview.text : undefined);
+  const hiddenRefresh = !visible && previewLoading && selectedPreview === undefined;
   const commitSelectionQuote = useCallback((quote: ComposerFileSelectionQuoteDraft): void => {
     onSelectionQuote(sessionId, quote);
   }, [onSelectionQuote, sessionId]);
@@ -1819,7 +1825,7 @@ export function FilesPanel({ controller, workspace, sessionId, visible = true, c
               />
             </div>
           )}
-          {!inspectorIsXlsx && inspectorDelimitedSep !== null && (editorPreview !== undefined || (selectedPreview?.kind === "text" && selectedPreview.text !== undefined)) && (
+          {!inspectorIsXlsx && inspectorDelimitedSep !== null && (tableText !== undefined || hiddenRefresh) && (
             <>
               <div style={{ marginBottom: 6 }}>
                 <SpreadsheetViewModeToggle
@@ -1829,26 +1835,10 @@ export function FilesPanel({ controller, workspace, sessionId, visible = true, c
                   rawLabel={controller.state.effectiveLocale === "zh-CN" ? "源码" : "Source"}
                 />
               </div>
-              {csvMode === "table" && (() => {
-                // A retained draft can outlive write access or a cached read.
-                // Match Source: only the current editor may supply draft cells.
-                const draft = editorPreview !== undefined && draftBuffer.current?.baseline.path === editorPreview.path
-                  ? draftBuffer.current : undefined;
-                const parsed = parseDelimitedPreview(draft?.editorText ?? editorPreview?.text ?? selectedPreview?.text ?? "", inspectorDelimitedSep);
-                return (
-                  <div style={{ height: 340, minHeight: 220, display: "flex", flexDirection: "column", border: "1px solid var(--line)" }}>
-                    <SpreadsheetTable
-                      rows={parsed.rows}
-                      totalRows={parsed.totalRows}
-                      totalColumns={parsed.totalColumns}
-                      truncatedRows={parsed.truncatedRows}
-                      truncatedColumns={parsed.truncatedColumns}
-                      headerMode="first-row"
-                      visible={visible && csvMode === "table"}
-                    />
-                  </div>
-                );
-              })()}
+              {csvMode === "table" && <InspectorDelimitedTable
+                key={JSON.stringify([filePreviewOwner, sessionId, selectedPath, tableDraft !== undefined])}
+                text={tableText} separator={inspectorDelimitedSep} visible={visible}
+              />}
             </>
           )}
           <div hidden={inspectorIsXlsx || (inspectorDelimitedSep !== null && csvMode === "table")}>
@@ -1953,6 +1943,26 @@ export function FilesPanel({ controller, workspace, sessionId, visible = true, c
       </Modal>
     </div>
   );
+}
+
+function InspectorDelimitedTable({ text, separator, visible }: {
+  readonly text: string | undefined;
+  readonly separator: "," | "\t";
+  readonly visible: boolean;
+}): JSX.Element | null {
+  // Retain the mounted viewport and its row measurements while hidden.
+  // A new file, owner or draft source remounts this component instead.
+  const [lastVisibleText, setLastVisibleText] = useState(visible ? text : undefined);
+  useLayoutEffect(() => {
+    if (visible) setLastVisibleText(text);
+  }, [text, visible]);
+  const displayedText = visible ? text : lastVisibleText;
+  const parsed = useMemo(() => displayedText === undefined ? undefined : parseDelimitedPreview(displayedText, separator),
+    [displayedText, separator]);
+  if (parsed === undefined) return null;
+  return <div style={{ height: 340, minHeight: 220, display: "flex", flexDirection: "column", border: "1px solid var(--line)" }}>
+    <SpreadsheetTable {...parsed} headerMode="first-row" visible={visible} retainScrollOnRowRefresh />
+  </div>;
 }
 
 function ReadOnlyWorkspaceFilePreview({ sessionId, path, languageId, text, editorLabel, quoteLabel, onSelectionQuote }: {
