@@ -101,8 +101,92 @@ describe("Desktop system handoff App boundary", () => {
     }
   });
 
-  it("does not open task in new window from a guest, provisional draft, cached state or auxiliary window", async () => {
-    const { state, open, press } = taskWindowShortcutFixture();
+  it("uses copy task link on focused split B without a session-window grant, and never reports a failed write as success", async () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_000);
+    const { state, open, press } = taskWindowShortcutFixture("copy-session-link");
+    const clipboard = taskLinkClipboard();
+    const [a, b] = state.snapshot.sessions;
+    const profile = state.activeProfile!;
+    const navigate = vi.fn();
+    writeSessionSplitLayout(profile.serverId, addSessionSplit({}, b!.id, a!.id, "right"));
+    const view = renderApp(state, { navigate });
+    const command = () => document.querySelector<HTMLButtonElement>('[data-command-id="copy-session-link"]');
+    const notice = () => view.container.querySelector(".app-banners .offline-banner")?.textContent;
+    try {
+      await view.render();
+      const pane = view.container.querySelector<HTMLElement>('[data-session-split-pane="task-b"]')!;
+      await act(async () => { pane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      const showCommands = async () => {
+        trigger.focus();
+        await act(async () => { expect(press(trigger, { code: "KeyP", key: "P" })).toBe(true); });
+        expect(command()?.disabled).toBe(false);
+        expect(document.querySelector('[data-command-id="open-task-new-window"]')).toBeNull();
+      };
+      await showCommands();
+      const row = command()!;
+      await act(async () => { row.click(); row.click(); });
+      const link = "joko://task/task-b?profile=profile-a";
+      expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(link);
+      expect(notice()).toContain("Task link copied.");
+
+      const delayed = deferred<void>();
+      clipboard.writeText.mockReturnValueOnce(delayed.promise).mockRejectedValueOnce(new Error("Clipboard denied"));
+      trigger.focus();
+      await act(async () => {
+        expect(press(view.container.querySelector<HTMLInputElement>("#conversation-search-input")!)).toBe(false);
+        expect(press(trigger)).toBe(true);
+        expect(press(trigger)).toBe(true);
+      });
+      expect(notice()).toContain("Could not copy the task link.");
+      await act(async () => delayed.resolve());
+      expect(notice()).toContain("Could not copy the task link.");
+      await showCommands();
+      const stale = command()!;
+      await view.render({ ...state, snapshot: { ...state.snapshot, sessions: [a!, { ...b!, generation: 9n }] } });
+      expect(command()?.disabled).toBe(true);
+      await act(async () => stale.click());
+      expect(clipboard.writeText.mock.calls).toEqual([[link], [link], [link]]);
+      expect(clipboard.read).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      clipboard.restore();
+      await view.dispose();
+      writeSessionSplitLayout(profile.serverId, {});
+    }
+  });
+
+  it("keeps copy task link on the Desktop grant and reports an unavailable clipboard", async () => {
+    const { state, press } = taskWindowShortcutFixture("copy-session-link");
+    const clipboard = taskLinkClipboard();
+    const view = renderApp(state);
+    try {
+      await view.render();
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      trigger.focus();
+      await act(async () => { expect(press(trigger, { code: "KeyP", key: "P" })).toBe(true); });
+      const row = document.querySelector<HTMLButtonElement>('[data-command-id="copy-session-link"]')!;
+      const desktop = window.jokoDesktop;
+      Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { ...desktop, capabilities: [] } });
+      await act(async () => row.click());
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+      Object.defineProperty(window, "jokoDesktop", { configurable: true, value: desktop });
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: clipboard.read } });
+      await view.render({ ...state });
+      trigger.focus();
+      await act(async () => { expect(press(trigger)).toBe(true); });
+      expect(view.container.querySelector(".app-banners .offline-banner")?.textContent).toContain("Could not copy the task link.");
+      expect(clipboard.read).not.toHaveBeenCalled();
+    } finally { clipboard.restore(); }
+  });
+
+  it.each([
+    { action: "open task in new window", id: "open-task-new-window" },
+    { action: "copy task link", id: "copy-session-link" }
+  ] as const)("does not $action from a guest, provisional draft, cached state or auxiliary window", async ({ id }) => {
+    const { state, open, press } = taskWindowShortcutFixture(id);
+    const clipboard = taskLinkClipboard();
     const profile = state.activeProfile!;
     const fallback = vi.spyOn(window, "open").mockReturnValue(null);
     const view = renderApp(state);
@@ -120,12 +204,22 @@ describe("Desktop system handoff App boundary", () => {
       await attempt({ ...state, snapshot: { ...state.snapshot, generation: 0n } });
       await attempt({ ...state, machineCaches: [machineCacheFromSnapshot(profile, state.snapshot)],
         machinePresenceByProfile: { [profile.id]: "offline" } });
-      await attempt({ ...state, preferences: { ...state.preferences, appShortcutOverrides: { "open-task-new-window": null } } });
+      await attempt({ ...state, preferences: { ...state.preferences, appShortcutOverrides: { [id]: null } } });
       window.history.replaceState(null, "", "?sessionWindow=1&bootSession=task-a#/tasks/task-a");
+      await attempt(state);
+      window.history.replaceState(null, "", previousUrl);
+      Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+        ...window.jokoDesktop, capabilities: [id === "copy-session-link" ? "session.windows" : "navigation.deepLinks"]
+      } });
       await attempt(state);
       expect(open).not.toHaveBeenCalled();
       expect(fallback).not.toHaveBeenCalled();
-    } finally { window.history.replaceState(null, "", previousUrl); }
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+      expect(clipboard.read).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", previousUrl);
+      clipboard.restore();
+    }
   });
 
   it("uses the current task Inspector shortcut and command without stealing editor, browser or modal keys", async () => {
@@ -2026,10 +2120,22 @@ function delivery(
   return { documentOccurrence: "document-one", deliveryOccurrence, navigation };
 }
 
-function taskWindowShortcutFixture() {
+function taskLinkClipboard() {
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+  const read = vi.fn();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText, read, readText: read } });
+  return { writeText, read, restore: () => {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  } };
+}
+
+function taskWindowShortcutFixture(id: "open-task-new-window" | "copy-session-link" = "open-task-new-window") {
   const open = vi.fn<JokoDesktopApi["sessionWindows"]["open"]>().mockResolvedValue({ opened: true });
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
-    ...desktopDeepLinkApi(vi.fn(), async () => true), capabilities: ["navigation.deepLinks", "session.windows"], sessionWindows: { open }
+    ...desktopDeepLinkApi(vi.fn(), async () => true), sessionWindows: { open },
+    capabilities: id === "copy-session-link" ? ["navigation.deepLinks"] : ["navigation.deepLinks", "session.windows"]
   } });
   const base = connectedState({ route: { kind: "session", sessionId: "task-a" },
     sessions: [session("task-a"), { ...session("task-b"), generation: 8n }] });
@@ -2037,7 +2143,7 @@ function taskWindowShortcutFixture() {
   const state: ControllerState = { ...base, profiles: [profile], activeProfile: profile,
     machinePresenceByProfile: { [profile.id]: "current" }, snapshot: { ...base.snapshot, generation: 5n },
     preferences: { ...base.preferences, appShortcutOverrides: {
-      "open-task-new-window": { code: "KeyG", ctrl: true, shift: true, alt: false, meta: false }
+      [id]: { code: "KeyG", ctrl: true, shift: true, alt: false, meta: false }
     } } };
   const press = (target: HTMLElement, extra: KeyboardEventInit = {}) => {
     const event = new KeyboardEvent("keydown", { code: "KeyG", key: "G", bubbles: true, cancelable: true,

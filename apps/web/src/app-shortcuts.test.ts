@@ -29,7 +29,7 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(36);
+    expect(APP_SHORTCUT_IDS).toHaveLength(37);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
@@ -37,12 +37,15 @@ describe("application shortcut registry", () => {
     expect(SWITCH_SESSION_SHORTCUT_IDS).toHaveLength(9);
   });
 
-  it("leaves open task in new window unbound until explicitly assigned", () => {
+  it.each([
+    { action: "open task in new window", id: "open-task-new-window" },
+    { action: "copy task link", id: "copy-session-link" }
+  ] as const)("leaves $action unbound until explicitly assigned", ({ id }) => {
     for (const platform of ["darwin", "win32", "linux"] as const) {
-      expect(effectiveAppShortcutCombos("open-task-new-window", {}, platform)).toEqual([]);
-      const saved = withAppShortcutOverride({}, "open-task-new-window", ctrlG, platform);
-      expect(effectiveAppShortcutCombos("open-task-new-window", saved, platform)).toEqual([ctrlG]);
-      expect(findAppShortcutConflict("copy-conversation-markdown", ctrlG, saved, platform)).toBe("open-task-new-window");
+      expect(effectiveAppShortcutCombos(id, {}, platform)).toEqual([]);
+      const saved = withAppShortcutOverride({}, id, ctrlG, platform);
+      expect(effectiveAppShortcutCombos(id, saved, platform)).toEqual([ctrlG]);
+      expect(findAppShortcutConflict("copy-conversation-markdown", ctrlG, saved, platform)).toBe(id);
     }
   });
 
@@ -238,6 +241,7 @@ describe("application shortcut registry", () => {
       "right-tab-prev",
       "right-tab-next",
       "open-terminal",
+      "copy-session-link",
       "copy-conversation-markdown",
       "open-task-new-window",
       "command-palette",
@@ -263,6 +267,7 @@ describe("application shortcut registry", () => {
       "right-tab-prev",
       "right-tab-next",
       "open-terminal",
+      "copy-session-link",
       "copy-conversation-markdown",
       "open-task-new-window",
       "capture-region",

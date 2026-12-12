@@ -393,6 +393,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const [busyAction, setBusyAction] = useState<string>();
   const [desktopPageSearchOpen, setDesktopPageSearchOpen] = useState(false);
   const actionFlightRef = useRef(0);
+  const taskLinkCopyRef = useRef(0);
   const [layoutNotice, setLayoutNotice] = useState<string>();
   const offlineInbox = useOfflineTaskInbox(controller, setLayoutNotice, t("inbox.offlineRejected"));
   const inboxOwner = offlineInbox.offline ? offlineInbox.owner : connectionOwner;
@@ -1788,18 +1789,20 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     && state.sessionAccess === undefined && state.taskSource?.kind !== "joined" && activeReviewerRun === undefined && !inspectorDetached
     ? () => runAction("toggle-inspector", () => controller.setInspectorOpen(!shortcutInspectorOpen))
     : undefined;
-  const taskWindowAvailable = !auxiliaryApplicationWindow && shortcutAvailableInWindow("open-task-new-window")
+  const hasTaskCommandOwner = !auxiliaryApplicationWindow
     && activeSession !== undefined && !backgroundTaskRoute && !explicitSessionOwnerPending && connectionOwner !== undefined;
-  const taskWindowCommand = (focus: TaskCommandFocus | undefined) => {
-    if (!taskWindowAvailable || !focus || !nativeTaskStatusVisibleSessionIds.includes(focus.sessionId)) return;
+  const taskCommand = (id: "open-task-new-window" | "copy-session-link", focus: TaskCommandFocus | undefined) => {
+    if (!hasTaskCommandOwner || !focus || !nativeTaskStatusVisibleSessionIds.includes(focus.sessionId)
+      || !shortcutAvailableInWindow(id)) return;
     const task = focusedCommandTask(state, focus);
     if (!task) return;
     return () => {
       const current = controllerRef.current;
-      if (current.isMachineRouteHandoffPending?.() || !shortcutAvailableInWindow("open-task-new-window")
+      if (current.isMachineRouteHandoffPending?.() || !shortcutAvailableInWindow(id)
         || authenticatedConnectionKey(current.state) !== connectionOwner || current.state.navigationRevision !== state.navigationRevision
         || focusedCommandTask(current.state, focus)?.targetId !== task.targetId) return false;
-      openTaskWindow(task);
+      if (id === "copy-session-link") copyTaskLink(task, state.activeProfile?.id, focus);
+      else openTaskWindow(task);
       return true;
     };
   };
@@ -2104,8 +2107,12 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   };
   useAppShortcut("open-task-new-window", shortcutOverrides, event => {
     if (!ownsTaskShortcut(event)) return false;
-    return taskWindowCommand(captureTaskCommandFocus(document))?.() === true;
-  }, { enabled: taskWindowAvailable });
+    return taskCommand("open-task-new-window", captureTaskCommandFocus(document))?.() === true;
+  }, { enabled: hasTaskCommandOwner && shortcutAvailableInWindow("open-task-new-window") });
+  useAppShortcut("copy-session-link", shortcutOverrides, event => {
+    if (!ownsTaskShortcut(event)) return false;
+    return taskCommand("copy-session-link", captureTaskCommandFocus(document))?.() === true;
+  }, { enabled: hasTaskCommandOwner && shortcutAvailableInWindow("copy-session-link") });
   useAppShortcut("toggle-right-sidebar", shortcutOverrides, event => {
     if (!toggleTaskInspector || !ownsTaskShortcut(event)) return false;
     toggleTaskInspector();
@@ -2285,7 +2292,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "open-settings": settingsRoute ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "settings" }),
     "toggle-sidebar": settingsRoute || formalFilesMode ? t("commandPalette.sidebarUnavailable") : () => setWindowNavigationOpen(!effectiveNavigationOpen),
     "toggle-right-sidebar": toggleTaskInspector ?? t("commandPalette.sidebarUnavailable"),
-    "open-task-new-window": { forTask: focus => taskWindowCommand(focus) ?? t("common.unavailable") },
+    "open-task-new-window": { forTask: focus => taskCommand("open-task-new-window", focus) ?? t("common.unavailable") },
+    "copy-session-link": { forTask: focus => taskCommand("copy-session-link", focus) ?? t("common.unavailable") },
     "session-history-back": visitCommand(previousVisit),
     "session-history-forward": visitCommand(nextVisit),
     "zoom-in": zoomCommand("zoom-in", "increase"),
@@ -2751,25 +2759,27 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     for (const session of sessions) await controller.deleteSession(session.id, deleteNative);
     removeSessionsFromNavigation(sessions);
   };
-  const copyTaskLink = (session: Pick<SessionView, "id">, targetProfileId = state.activeProfile?.id): void => {
-    let link: string;
+  const copyTaskLink = (session: Pick<SessionView, "id">, targetProfileId = state.activeProfile?.id, commandFocus?: TaskCommandFocus): void => {
+    const request = ++taskLinkCopyRef.current;
+    const report = (copied: boolean): void => {
+      const current = controllerRef.current.state;
+      if (request !== taskLinkCopyRef.current || (commandFocus && (authenticatedConnectionKey(current) !== connectionOwner
+        || current.navigationRevision !== state.navigationRevision || !focusedCommandTask(current, commandFocus)))) return;
+      setLayoutNotice(t(copied ? "session.taskLinkCopied" : "session.taskLinkCopyFailed"));
+    };
     try {
-      link = window.jokoDesktop?.capabilities.includes("navigation.deepLinks") === true
+      const native = window.jokoDesktop?.capabilities?.includes("navigation.deepLinks") === true;
+      // Only the existing Web button may use a browser URL, never a Desktop command.
+      if (commandFocus && !native) return report(false);
+      const link = native
         ? desktopSessionTaskLink(session.id, targetProfileId)
         : sessionTaskLink(window.location, session.id, targetProfileId);
+      const clipboard = navigator.clipboard;
+      if (typeof clipboard?.writeText !== "function") return report(false);
+      void clipboard.writeText(link).then(() => report(true), () => report(false));
     } catch {
-      setLayoutNotice(t("session.taskLinkCopyFailed"));
-      return;
+      report(false);
     }
-    const write = navigator.clipboard?.writeText.bind(navigator.clipboard);
-    if (write === undefined) {
-      setLayoutNotice(t("session.taskLinkCopyFailed"));
-      return;
-    }
-    void write(link).then(
-      () => setLayoutNotice(t("session.taskLinkCopied")),
-      () => setLayoutNotice(t("session.taskLinkCopyFailed"))
-    );
   };
   const copyTargetLink = (target: TargetView): void => {
     const write = navigator.clipboard?.writeText.bind(navigator.clipboard);

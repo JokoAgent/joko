@@ -15,7 +15,7 @@ import { Modal, modalOwnsKeyboardEvent } from "./ui.js";
 // Never synthesize keystrokes or infer executable actions from translated labels.
 const commandIds = [
   "new-maker", "open-settings", "toggle-sidebar", "toggle-right-sidebar", "session-history-back", "session-history-forward",
-  "open-task-new-window", "zoom-in", "zoom-out", "zoom-reset"
+  "copy-session-link", "open-task-new-window", "zoom-in", "zoom-out", "zoom-reset"
 ] as const satisfies readonly AppShortcutId[];
 type CommandId = (typeof commandIds)[number];
 type CommandAction = (() => void) | string;
@@ -66,7 +66,8 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
     if (tasks && (document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]')
       || document.querySelector('[data-conversation-search-popover="true"]'))) return false;
     committed.current = false;
-    setTaskFocus(shortcutAvailableInWindow("open-task-new-window") ? captureTaskCommandFocus(document) : undefined);
+    const needsTask = commandIds.some(id => typeof actions[id] === "object" && shortcutAvailableInWindow(id));
+    setTaskFocus(needsTask ? captureTaskCommandFocus(document) : undefined);
     setQuery("");
     setSelected(undefined);
     setOpen(true);

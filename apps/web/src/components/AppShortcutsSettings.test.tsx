@@ -92,9 +92,12 @@ describe("application shortcut settings", () => {
     } finally { Reflect.deleteProperty(window, "jokoDesktop"); }
   });
 
-  it("offers open task in new window on a capable Desktop and lists its unbound command on search", async () => {
+  it.each([
+    { id: "open-task-new-window", label: "Open task in new window", capability: "session.windows", other: "copy-session-link" },
+    { id: "copy-session-link", label: "Copy task link", capability: "navigation.deepLinks", other: "open-task-new-window" }
+  ])("offers $label only on a capable Desktop and lists its unbound command on search", async ({ id, label, capability, other }) => {
     Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
-      platform: "win32", capabilities: ["session.windows"], sessionWindows: { open: vi.fn() }
+      platform: "win32", capabilities: [capability], sessionWindows: { open: vi.fn() }
     } });
     try {
       const container = document.body.appendChild(document.createElement("div"));
@@ -104,12 +107,13 @@ describe("application shortcut settings", () => {
         <AppShortcutsSettings controller={{} as AppController} overrides={{}} t={(id, values) => translate("en", id, values)} />
         <ShortcutHelpDialog overrides={{}} t={(id, values) => translate("en", id, values)} onCustomize={vi.fn()} />
       </>));
-      expect(container.querySelector('[aria-label="Edit shortcut for Open task in new window"]')).not.toBeNull();
+      expect(container.querySelector(`[aria-label="Edit shortcut for ${label}"]`)).not.toBeNull();
+      expect(container.querySelector(`[data-shortcut-id="${other}"]`)).toBeNull();
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "Slash", key: "/", ctrlKey: true, cancelable: true })); });
-      const row = () => document.querySelector('[data-shortcut-help="open-task-new-window"]');
+      const row = () => document.querySelector(`[data-shortcut-help="${id}"]`);
       expect(row()).toBeNull();
-      await setSearchValue(required(document.querySelector<HTMLInputElement>(".shortcut-help input")), "open-task-new-window");
-      expect(row()?.textContent).toContain("Open task in new window");
+      await setSearchValue(required(document.querySelector<HTMLInputElement>(".shortcut-help input")), id);
+      expect(row()?.textContent).toContain(label);
       expect(row()?.textContent).toContain("Not set");
     } finally { Reflect.deleteProperty(window, "jokoDesktop"); }
   });

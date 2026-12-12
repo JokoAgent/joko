@@ -75,9 +75,13 @@ export function ShortcutComboKeycaps({
 
 export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
   if (id === "capture-region") return window.jokoDesktop?.regionCapture !== undefined;
-  if (id === "open-task-new-window") return window.jokoDesktop?.capabilities?.includes("session.windows") === true
-    && typeof window.jokoDesktop.sessionWindows?.open === "function" && !isSessionApplicationWindow(window.location)
-    && !isExtensionApplicationWindow(window.location) && partnerApplicationWindowIdentity(window.location) === undefined;
+  if (id === "open-task-new-window" || id === "copy-session-link") {
+    const desktop = window.jokoDesktop;
+    if (!desktop || isSessionApplicationWindow(window.location) || isExtensionApplicationWindow(window.location)
+      || partnerApplicationWindowIdentity(window.location) !== undefined) return false;
+    return id === "copy-session-link" ? desktop.capabilities?.includes("navigation.deepLinks") === true
+      : desktop.capabilities?.includes("session.windows") === true && typeof desktop.sessionWindows?.open === "function";
+  }
   if (id === "toggle-right-sidebar" || id === "session-history-back" || id === "session-history-forward") return window.jokoDesktop !== undefined;
   return true;
 }

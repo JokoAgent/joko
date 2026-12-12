@@ -20,6 +20,7 @@ export const APP_SHORTCUT_IDS = [
   "right-tab-prev",
   "right-tab-next",
   "open-terminal",
+  "copy-session-link",
   "copy-conversation-markdown",
   "open-task-new-window",
   "capture-region",
@@ -123,6 +124,7 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
     ? [combo("BracketRight", { meta: true, shift: true }), combo("Tab", { ctrl: true })]
     : [combo("PageDown", { ctrl: true }), combo("Tab", { ctrl: true })]),
   definition("open-terminal", "app", () => [combo("Backquote", { ctrl: true })]),
+  definition("copy-session-link", "app", () => []),
   definition("copy-conversation-markdown", "app", () => []),
   definition("open-task-new-window", "app", () => []),
   definition("capture-region", "app", (platform) => [combo("KeyA", platform === "darwin"
