@@ -1395,6 +1395,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   #providerAccountUsageSequence = 0;
   readonly #artifactUrls = new Map<string, ArtifactUrlLease>();
   readonly #workspaceTextPreviews = new WorkspaceTextPreviewCache();
+  readonly #workspacePreviewReads = new Map<string, symbol>();
   readonly #portableImportDrafts = new Map<string, { readonly expiresAt: number; readonly cancel: () => Promise<void>; readonly release: () => void }>();
   #inputHandoffs: NonNullable<AppSnapshot["inputHandoffs"]> = [];
   #stopInputHandoffWatch = () => {};
@@ -1725,6 +1726,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     this.#streamTask = undefined;
     for (const lease of this.#artifactUrls.values()) if (lease.url !== undefined) URL.revokeObjectURL(lease.url);
     this.#artifactUrls.clear();
+    this.#workspacePreviewReads.clear();
     this.#workspaceTextPreviews.clear();
     this.#callbacks.onState?.("disconnected");
   }
@@ -8785,22 +8787,31 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async readWorkspaceFile(workspaceId: string, path: string): Promise<WorkspaceFilePreviewView> {
     const scope = this.captureActionScope(), identity = this.workspacePreviewScope(workspaceId), cacheRevision = this.#workspaceTextPreviews.revision;
     const client = createClient(WorkspaceService, scope.transport);
-    const response = await client.readWorkspaceFile({
-      workspaceId,
-      relativePath: path,
-      startByte: 0n,
-      maximumBytes: 2_097_152n
-    }, { signal: scope.signal }).catch((error: unknown) => {
-      if (!workspacePreviewConnectionFailure(error)) this.#workspaceTextPreviews.invalidate(workspaceId, path);
-      throw error;
-    });
-    scope.signal.throwIfAborted();
-    if (this.requireTransport() !== scope.transport || this.workspacePreviewScope(workspaceId) !== identity) throw new GatewayError("The workspace file source changed.");
-    if (response.preview === undefined) throw new GatewayError("Orchestrator returned no file preview.");
-    const preview = mapFilePreview(response.preview);
-    if (preview.path !== path) throw new GatewayError("Orchestrator returned a different workspace file.");
-    if (identity !== undefined && cacheRevision === this.#workspaceTextPreviews.revision) this.#workspaceTextPreviews.set(identity, workspaceId, preview);
-    return preview;
+    // Every caller gets its own result, but only the latest read of this key can update the preview cache.
+    const key = JSON.stringify([identity, workspaceId, path]), request = Symbol();
+    if (identity !== undefined) this.#workspacePreviewReads.set(key, request);
+    try {
+      const response = await client.readWorkspaceFile({
+        workspaceId,
+        relativePath: path,
+        startByte: 0n,
+        maximumBytes: 2_097_152n
+      }, { signal: scope.signal }).catch((error: unknown) => {
+        if (!workspacePreviewConnectionFailure(error)) this.#workspaceTextPreviews.invalidate(workspaceId, path);
+        throw error;
+      });
+      scope.signal.throwIfAborted();
+      if (this.requireTransport() !== scope.transport || this.workspacePreviewScope(workspaceId) !== identity) throw new GatewayError("The workspace file source changed.");
+      if (response.preview === undefined) throw new GatewayError("Orchestrator returned no file preview.");
+      const preview = mapFilePreview(response.preview);
+      if (preview.path !== path) throw new GatewayError("Orchestrator returned a different workspace file.");
+      if (identity !== undefined && cacheRevision === this.#workspaceTextPreviews.revision && this.#workspacePreviewReads.get(key) === request) {
+        this.#workspaceTextPreviews.set(identity, workspaceId, preview);
+      }
+      return preview;
+    } finally {
+      if (this.#workspacePreviewReads.get(key) === request) this.#workspacePreviewReads.delete(key);
+    }
   }
 
   async downloadWorkspaceFile(workspaceId: string, file: WorkspaceFilePreviewView, context: ArtifactDownloadContext): Promise<ArtifactDownloadOutcome> {

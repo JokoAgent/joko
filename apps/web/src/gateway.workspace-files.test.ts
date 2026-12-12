@@ -161,10 +161,7 @@ describe("formal Workspace Files gateway", () => {
       await gateway.readWorkspaceFile("workspace-1", sibling);
       expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe("before");
 
-      current = create(ReadWorkspaceFileResponseSchema, { preview: {
-        entry: entry(path, "data.txt", "revision-binary"),
-        content: { case: "blob", value: { blobId: "replacement", fileName: "data.txt", mediaType: "application/octet-stream", byteSize: 8n, sha256Hex: "c".repeat(64) } }
-      } });
+      current = blobResponse(path);
       await expect(gateway.readWorkspaceFile("workspace-1", path)).resolves.toMatchObject({ kind: "blob", blobId: "replacement" });
       expect(gateway.peekWorkspaceFile?.("workspace-1", path)).toBeUndefined();
       expect(gateway.peekWorkspaceFile?.("workspace-1", sibling)?.text).toBe("unchanged");
@@ -173,6 +170,72 @@ describe("formal Workspace Files gateway", () => {
       await gateway.readWorkspaceFile("workspace-1", path);
       expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe("after");
     } finally { gateway.disconnect(); }
+  });
+
+  describe("workspace preview read ordering", () => {
+    type Reply = ReturnType<typeof textResponse>;
+    const path = "src/data.txt", sibling = "src/other.txt";
+    const queuedGateway = (...replies: (Reply | Promise<Reply>)[]) => connectedGateway(transportFor((method, input) => {
+      if (method.localName !== "readWorkspaceFile") throw new Error("Unexpected file request");
+      if (input.relativePath === sibling) return textResponse(sibling, "independent");
+      if (input.relativePath !== path || !replies.length) throw new Error("Unexpected preview read");
+      return replies.shift();
+    }, snapshotWithWorkspace()));
+
+    it.each([["text", "blob"], ["blob", "text"], ["text", "text"]])(
+      "returns the earlier %s response without overwriting a newer %s result", async (earlier, newer) => {
+        const slow = deferred<Reply>();
+        const gateway = await queuedGateway(textResponse(path, "seed"), slow.promise, newer === "blob" ? blobResponse(path) : textResponse(path, "fresh"));
+        try {
+          await gateway.readWorkspaceFile("workspace-1", path);
+          const pending = gateway.readWorkspaceFile("workspace-1", path);
+          await expect(gateway.readWorkspaceFile("workspace-1", path)).resolves.toMatchObject({ kind: newer });
+          slow.resolve(earlier === "blob" ? blobResponse(path) : textResponse(path, "old"));
+          await expect(pending).resolves.toMatchObject(earlier === "blob" ? { kind: "blob", blobId: "replacement" } : { kind: "text", text: "old" });
+          const cached = gateway.peekWorkspaceFile?.("workspace-1", path);
+          if (newer === "blob") expect(cached).toBeUndefined();
+          else expect(cached?.text).toBe("fresh");
+        } finally { gateway.disconnect(); }
+      }
+    );
+
+    it("keeps the active read when an intermediate read fails and another path completes", async () => {
+      const old = deferred<Reply>(), middle = deferred<Reply>(), latest = deferred<Reply>();
+      const gateway = await queuedGateway(textResponse(path, "seed"), old.promise, middle.promise, latest.promise);
+      try {
+        await gateway.readWorkspaceFile("workspace-1", path);
+        const first = gateway.readWorkspaceFile("workspace-1", path);
+        const failure = expect(gateway.readWorkspaceFile("workspace-1", path)).rejects.toMatchObject({ code: Code.Unavailable });
+        const current = gateway.readWorkspaceFile("workspace-1", path);
+        await gateway.readWorkspaceFile("workspace-1", sibling);
+        expect(gateway.peekWorkspaceFile?.("workspace-1", sibling)?.text).toBe("independent");
+        middle.reject(new ConnectError("offline", Code.Unavailable));
+        await failure;
+        old.resolve(textResponse(path, "stale"));
+        await expect(first).resolves.toMatchObject({ text: "stale" });
+        expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe("seed");
+        latest.resolve(textResponse(path, "current"));
+        await current;
+        expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe("current");
+      } finally { gateway.disconnect(); }
+    });
+
+    it.each([Code.Unavailable, Code.PermissionDenied, Code.Canceled])("never promotes an older read after the latest fails (%i)", async code => {
+      const slow = deferred<Reply>(), latest = deferred<Reply>();
+      const gateway = await queuedGateway(textResponse(path, "seed"), slow.promise, latest.promise, textResponse(path, "retry"));
+      try {
+        await gateway.readWorkspaceFile("workspace-1", path);
+        const pending = gateway.readWorkspaceFile("workspace-1", path);
+        const failure = expect(gateway.readWorkspaceFile("workspace-1", path)).rejects.toMatchObject({ code });
+        latest.reject(new ConnectError("read failed", code));
+        await failure;
+        slow.resolve(textResponse(path, "stale"));
+        await expect(pending).resolves.toMatchObject({ text: "stale" });
+        expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe(code === Code.Unavailable ? "seed" : undefined);
+        await gateway.readWorkspaceFile("workspace-1", path);
+        expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe("retry");
+      } finally { gateway.disconnect(); }
+    });
   });
 
   it("keeps transient failure copies but retires cache on denied reads and workspace replacement", async () => {
@@ -1013,6 +1076,14 @@ function entry(relativePath: string, displayName: string, opaqueRevision: string
 
 function textResponse(path: string, text: string) {
   return create(ReadWorkspaceFileResponseSchema, { preview: { entry: entry(path, path, `revision-${text}`), content: { case: "text", value: { utf8Text: text } } } });
+}
+
+function blobResponse(path: string) {
+  const fileName = path.split("/").at(-1) ?? path;
+  return create(ReadWorkspaceFileResponseSchema, { preview: {
+    entry: entry(path, fileName, "revision-binary"),
+    content: { case: "blob", value: { blobId: "replacement", fileName, mediaType: "application/octet-stream", byteSize: 8n, sha256Hex: "c".repeat(64) } }
+  } });
 }
 
 function snapshotWithWorkspace(): ReturnType<typeof create<typeof SnapshotSchema>> {
