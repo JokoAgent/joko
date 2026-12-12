@@ -19724,7 +19724,11 @@ async function dispatchMutation(
             if (mutation.payload.case === "archiveSession" && releaseWorktree && store.findSessionLifecycleCleanup(operationId) === undefined) {
               const worktree = store.getSession(payload.value.sessionId).descriptor.worktree;
               if (worktree?.state === "active" && worktree.remote?.binding.kind === "device_peer") {
-                throw new ConnectError("Archiving an active worktree on a paired device is not supported.", Code.FailedPrecondition);
+                throw new JokoError({
+                  code: "PEER_WORKTREE_ARCHIVE_UNAVAILABLE", phase: "admission", retryable: false, stateMayHaveChanged: false,
+                  message: "Archiving an active worktree on a paired device is not supported.",
+                  recovery: "Keep the task active on the paired device."
+                });
               }
             }
           },

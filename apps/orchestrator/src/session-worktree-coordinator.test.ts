@@ -25,7 +25,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { OrchestratorApplication } from "./application.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
-import { createConnectServices } from "./connect-services.js";
+import { registerConnectServices } from "./connect-services.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { remoteBindingFromLease } from "./remote-claude-worktree-owner.js";
 import { ReviewCoordinator } from "./review-coordinator.js";
@@ -1043,8 +1043,7 @@ describe("remote checkout coordination", () => {
       adapters: [], scheduler: {}, blobTransfers: {}, workspaceChanges: {}, browserActivity: [],
       registerServiceCleanup: (close: () => void) => { cleanups.push(close); return () => undefined; }
     } as unknown as OrchestratorApplication;
-    const client = createClient(contract.OperationService, createRouterTransport(router =>
-      router.service(contract.OperationService, createConnectServices(application).operation)));
+    const client = createClient(contract.OperationService, createRouterTransport(router => registerConnectServices(router, application)));
     const auth = { headers: { authorization: `Bearer ${token}` } };
     return { host, hooks, client, auth };
   }
@@ -1078,13 +1077,22 @@ describe("remote checkout coordination", () => {
     const close = vi.spyOn(host, "closeIfActive");
     const archive = vi.spyOn(f.worktrees, "archive");
     const denied = request("denied-peer-archive");
-    await expect(client.submitOperation(denied, auth)).rejects.toMatchObject({
-      code: Code.FailedPrecondition, rawMessage: "Archiving an active worktree on a paired device is not supported."
-    });
+    const reason = { code: "PEER_WORKTREE_ARCHIVE_UNAVAILABLE", phase: "admission", retryable: false,
+      message: "Archiving an active worktree on a paired device is not supported." };
+    await expect(client.submitOperation(denied, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition, rawMessage: reason.message });
     const failure = f.store.getOperation(denied.operationId);
     expect(failure).toMatchObject({ status: "failed", kind: "archiveSession", connectionId: owner.id,
-      bodyHash: operationBodyHash(denied.mutation!) });
-    expect((await client.submitOperation(denied, auth)).operation?.state).toBe(contract.OperationState.FAILED);
+      bodyHash: operationBodyHash(denied.mutation!), error: { ...reason, stateMayHaveChanged: false } });
+    const replay = (await client.submitOperation(denied, auth)).operation;
+    expect(replay).toMatchObject({ operationId: denied.operationId, connectionId: owner.id, state: contract.OperationState.FAILED,
+      requestSha256Hex: failure.bodyHash.replace(/^sha256:/u, ""),
+      error: { ...reason, queueImpact: contract.StateImpact.UNCHANGED, workspaceImpact: contract.StateImpact.UNCHANGED,
+        nativeSessionImpact: contract.StateImpact.UNCHANGED } });
+    expect((await client.getOperation({ operationId: denied.operationId }, auth)).operation).toEqual(replay);
+    await expect(client.submitOperation(request(denied.operationId, task.id, false), auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
+    const other = f.store.createConnection({ id: "other-peer-connection", name: "Other", authKeyDigest: digestAuthKey("other-peer-key") });
+    await expect(client.submitOperation({ ...denied, connectionId: other.id }, { headers: { authorization: "Bearer other-peer-key" } }))
+      .rejects.toMatchObject({ code: Code.Unauthenticated });
     expect(f.store.getOperation(denied.operationId)).toEqual(failure);
     expect(prepare).not.toHaveBeenCalled();
     expect(f.store.findSessionLifecycleCleanup(denied.operationId)).toBeUndefined();
