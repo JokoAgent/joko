@@ -3784,6 +3784,8 @@ export class PiBackendAdapter implements
       // resuming a large or poisoned JSONL before the managed bridge can inject
       // the hidden handoff into its final replacement Session.
       runtime = await this.#startRuntime(undefined, profile, replacementContext);
+      const starter = runtime.binding;
+      const local = context.target.remoteWorkspace === undefined;
       const handoffFileName = `joko-context-rebuild-${randomUUID()}.txt`;
       handoffPath = join(runtime.artifactDirectory, handoffFileName);
       await writeFile(handoffPath, handoff, { encoding: "utf8", flag: "wx", mode: 0o600 });
@@ -3792,6 +3794,7 @@ export class PiBackendAdapter implements
         fileName: handoffFileName,
         byteLength: handoffByteLength,
         sha256: createHash("sha256").update(handoff, "utf8").digest("hex"),
+        ...(local ? { captureSetup: true } : {}),
         reason: input.reason
       }), "utf8").toString("base64url");
       await requestPiPromptAcceptance(
@@ -3800,7 +3803,10 @@ export class PiBackendAdapter implements
         replacementContext.signal
       );
       const refreshed = await this.#refreshBinding(runtime, false);
-      if (samePath(previousOpaqueRef, refreshed.opaqueRef)) {
+      if (samePath(previousOpaqueRef, refreshed.opaqueRef) || (local && (
+        samePath(starter.opaqueRef, refreshed.opaqueRef) || starter.nativeSessionId === refreshed.nativeSessionId
+        || context.binding?.nativeSessionId === refreshed.nativeSessionId
+      ))) {
         throw piError(
           "PI_CONTEXT_REBUILD_IDENTITY_UNCHANGED",
           "Pi did not replace the native session during context rebuild",
@@ -3808,7 +3814,19 @@ export class PiBackendAdapter implements
           { stateMayHaveChanged: true, recovery: "Retry only after reconciling the native session identity." }
         );
       }
-      return { ...refreshed, generation: Math.max(context.generation + 1, refreshed.generation) };
+      const binding = { ...refreshed, generation: Math.max(context.generation + 1, refreshed.generation) };
+      if (!local) return binding;
+      // Even a failed extension handler can report a handled prompt. Require
+      // this command's completed setup before retiring its private directory.
+      const publish = await this.#sessionStore.prepareRebuiltSession({
+        binding, workspaceRoot: context.target.workspaceRoot, artifactDirectory: runtime.artifactDirectory,
+        fileName: handoffFileName, handoff, reason: input.reason
+      });
+      await this.#stopRuntime(context.sessionId, runtime.transport.generation);
+      runtime = undefined;
+      handoffPath = undefined; // The retired runtime's private directory, including its receipt, is gone.
+      context.signal.throwIfAborted();
+      return await publish();
     } finally {
       if (handoffPath !== undefined) await rm(handoffPath, { force: true }).catch(() => undefined);
       // The new JSONL remains append-only and resumable, but no runtime may

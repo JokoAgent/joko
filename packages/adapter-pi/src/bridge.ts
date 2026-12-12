@@ -1317,6 +1317,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
         byteLength?: unknown;
         sha256?: unknown;
         reason?: unknown;
+        captureSetup?: boolean;
       };
       const artifactCapacityBytes = Number(process.env.JOKO_PI_ARTIFACT_CAPACITY_BYTES);
       if (!Number.isSafeInteger(artifactCapacityBytes) || artifactCapacityBytes < 1) {
@@ -1337,6 +1338,9 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
       const artifactRootValue = process.env.TEMP;
       if (!artifactRootValue) throw new Error("Context rebuild Artifact root is unavailable");
       const artifactRoot = realpathSync(artifactRootValue);
+      if (descriptor.captureSetup === true && (!isAbsolute(artifactRootValue) || resolve(artifactRootValue) !== resolve(artifactRoot))) {
+        throw new Error("Unsafe context rebuild receipt directory");
+      }
       const candidate = resolve(artifactRoot, descriptor.fileName);
       const linkInfo = lstatSync(candidate);
       const canonical = realpathSync(candidate);
@@ -1362,6 +1366,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
       const reason = descriptor.reason === "context_overflow" || descriptor.reason === "prompt_timeout" || descriptor.reason === "message_rewind"
         ? descriptor.reason
         : "message_deletion";
+      let setupReceipt: string | undefined;
       const result = await ctx.newSession({
         setup: async (sessionManager) => {
           sessionManager.appendCustomMessageEntry(
@@ -1370,9 +1375,23 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
             false,
             { reason },
           );
+          // Pi 1.5.2 keeps setup-only Sessions in memory. Capture the native
+          // records, but leave the live manager's first exclusive write alone.
+          if (descriptor.captureSetup === true) {
+            setupReceipt = JSON.stringify({
+              fileName: descriptor.fileName,
+              sessionFile: sessionManager.getSessionFile(),
+              header: sessionManager.getHeader(),
+              entries: sessionManager.getEntries(),
+            });
+          }
         },
       });
       if (result.cancelled) throw new Error("Native context rebuild was cancelled");
+      if (descriptor.captureSetup === true) {
+        if (!setupReceipt || realpathSync(artifactRootValue) !== artifactRoot) throw new Error("Missing context rebuild setup");
+        writeFileSync(candidate + ".setup", setupReceipt, { flag: "wx", mode: 0o600 });
+      }
     },
   });
 

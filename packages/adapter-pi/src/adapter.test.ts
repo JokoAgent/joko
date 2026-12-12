@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { access, mkdir, open, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,6 +26,7 @@ import { mkdtemp } from "./test-paths.js";
 interface ScriptedPiProcessOptions {
   readonly commands?: readonly Record<string, unknown>[];
   readonly synchronousExtensionCommand?: string;
+  readonly rebuildFault?: "missing" | "wrong_id" | "wrong_file" | "wrong_handoff" | "collision";
   readonly holdAgentLifecycle?: boolean;
   readonly modelInputs?: Readonly<Record<string, readonly string[]>>;
   readonly modelContextWindows?: Readonly<Record<string, number>>;
@@ -101,6 +102,8 @@ class ScriptedPiProcess extends EventEmitter {
   contextUsageUnknown = false;
   omitModelFromState = false;
   contextRebuildHandoff: string | undefined;
+  contextRebuildRecords: readonly unknown[] | undefined;
+  contextRebuildFileAtExit: boolean | undefined;
   thinkingLevel = "medium";
   model: Record<string, unknown> & {
     provider: string;
@@ -156,6 +159,7 @@ class ScriptedPiProcess extends EventEmitter {
   }
 
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {
+    if (this.contextRebuildRecords) this.contextRebuildFileAtExit = existsSync(this.sessionFile);
     if (this.#pendingBash !== undefined) {
       clearTimeout(this.#pendingBash.timer);
       this.#pendingBash = undefined;
@@ -330,6 +334,8 @@ class ScriptedPiProcess extends EventEmitter {
               fileName: string;
               byteLength: number;
               sha256: string;
+              captureSetup?: boolean;
+              reason: string;
             };
             const handoffBytes = readFileSync(join(String(this.spec.env.TEMP), descriptor.fileName));
             if (
@@ -340,8 +346,32 @@ class ScriptedPiProcess extends EventEmitter {
             }
             this.contextRebuildHandoff = handoffBytes.toString("utf8");
             this.sessionId = "context-rebuild-native";
-            this.sessionFile = join(argument(this.spec.args, "--session-dir"), `${this.sessionId}.jsonl`);
-            this.#writeSession();
+            const directory = argument(this.spec.args, "--session-dir");
+            if (descriptor.captureSetup) {
+              // Exercise the published 1.5.2 manager, not an eagerly written
+              // empty script fixture that can mask a missing native handoff.
+              const manager = SessionManager.create(this.spec.cwd, directory, { id: this.sessionId });
+              manager.appendModelChange(this.model.provider, this.model.id);
+              manager.appendThinkingLevelChange(this.thinkingLevel);
+              const fault = this.options.rebuildFault;
+              manager.appendCustomMessageEntry("joko-context-rebuild-handoff",
+                fault === "wrong_handoff" ? "unrelated" : this.contextRebuildHandoff, false,
+                { reason: descriptor.reason === "manual_restart" ? "message_deletion" : descriptor.reason });
+              this.sessionFile = manager.getSessionFile()!;
+              this.contextRebuildRecords = [manager.getHeader(), ...manager.getEntries()];
+              if (fault !== "missing") {
+                writeFileSync(join(String(this.spec.env.TEMP), descriptor.fileName + ".setup"), JSON.stringify({
+                  fileName: descriptor.fileName,
+                  sessionFile: fault === "wrong_file" ? join(directory, "unrelated.jsonl") : this.sessionFile,
+                  header: fault === "wrong_id" ? { ...manager.getHeader(), id: "another" } : manager.getHeader(),
+                  entries: manager.getEntries()
+                }), { flag: "wx", mode: 0o600 });
+              }
+              if (fault === "collision") writeFileSync(this.sessionFile, "existing private history\n", { flag: "wx" });
+            } else {
+              this.sessionFile = join(directory, `${this.sessionId}.jsonl`);
+              this.#writeSession();
+            }
           } else if (this.options.synchronousExtensionCommand === "joko-reset-context") {
             this.sessionId = "context-reset-native";
             this.sessionFile = join(argument(this.spec.args, "--session-dir"), `${this.sessionId}.jsonl`);
@@ -1641,6 +1671,7 @@ describe("PiBackendAdapter", () => {
   it("materializes an empty fresh native Session before returning so restart can resume it", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-empty-resume-home-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-empty-resume-workspace-"));
+    let active!: ScriptedPiProcess;
     const options = {
       agentHome,
       sessionRoot: agentHome,
@@ -1652,9 +1683,10 @@ describe("PiBackendAdapter", () => {
         keyless: true,
         models: [{ id: "test-model", contextWindow: 32768, maxTokens: 4096 }]
       }],
-      processFactory: (spec: PiProcessSpec) => new ScriptedPiProcess(spec, {
-        skipInitialSessionWrite: true
-      }) as unknown as PiProcessHandle
+      processFactory: (spec: PiProcessSpec) => {
+        active = new ScriptedPiProcess(spec, { skipInitialSessionWrite: true });
+        return active as unknown as PiProcessHandle;
+      }
     };
     const target: TargetDescriptor = {
       id: "target-empty-resume",
@@ -1684,6 +1716,9 @@ describe("PiBackendAdapter", () => {
       cwd: workspace
     });
     expect(records[1]).toMatchObject({ type: "session_info", name: "Durable empty task" });
+    expect(SessionManager.open(binding.opaqueRef).getEntries().map(entry => entry.type)).toEqual(["session_info"]);
+    expect(active.commands.some(command => command.type === "prompt")).toBe(false);
+    expect((await readdir(String(active.spec.env.TEMP))).some(name => name.endsWith(".setup"))).toBe(false);
     await first.closeSession(binding, { ...context, binding });
     await first.dispose();
 
@@ -4668,6 +4703,8 @@ describe("PiBackendAdapter", () => {
     await writeDurableSubagentControlFixture(agentHome, context.sessionId, context.generation, "rebuild-owned:1", "completed");
     const durableSessionDirectory = join(agentHome, "subagent-runs", managedSubagentSessionKey(context.sessionId));
     await expect(access(durableSessionDirectory)).resolves.toBeUndefined();
+    const oldBytes = await readFile(binding.opaqueRef);
+    expect(scripted.contextRebuildRecords).toBeUndefined();
     const beforeEvents = events.length;
     const rebuilt = await adapter.rebuildContext({
       reason: "message_deletion",
@@ -4704,6 +4741,19 @@ describe("PiBackendAdapter", () => {
     expect(rebuilt.opaqueRef).not.toBe(binding.opaqueRef);
     await expect(access(binding.opaqueRef)).resolves.toBeUndefined();
     await expect(access(rebuilt.opaqueRef)).resolves.toBeUndefined();
+    expect(await readFile(binding.opaqueRef)).toEqual(oldBytes);
+    expect(scripted.contextRebuildFileAtExit).toBe(false);
+    expect(rebuilt.opaqueRef).toBe(scripted.sessionFile);
+    const reopened = SessionManager.open(rebuilt.opaqueRef);
+    expect([reopened.getHeader(), ...reopened.getEntries()]).toEqual(scripted.contextRebuildRecords);
+    expect(reopened.getEntries().map(entry => entry.type)).toEqual(["model_change", "thinking_level_change", "custom_message"]);
+    expect(reopened.getLeafEntry()).toMatchObject({
+      customType: "joko-context-rebuild-handoff", display: false, content: scripted.contextRebuildHandoff
+    });
+    // Reattachment sees an existing JSONL, so a later append neither needs
+    // nor attempts another exclusive first write. No user prompt is injected.
+    const appended = reopened.appendSessionInfo("reopened");
+    expect(SessionManager.open(rebuilt.opaqueRef).getLeafId()).toBe(appended);
     const command = scripted.commands.find((candidate) =>
       candidate.type === "prompt" && String(candidate.message).startsWith("/joko-rebuild-context "));
     expect(command).toBeDefined();
@@ -4715,6 +4765,7 @@ describe("PiBackendAdapter", () => {
       sha256: string;
     };
     expect(descriptor).toMatchObject({ format: 1, byteLength: Buffer.byteLength(scripted.contextRebuildHandoff!, "utf8") });
+    await expect(access(join(String(scripted.spec.env.TEMP), descriptor.fileName + ".setup"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(scripted.contextRebuildHandoff).toContain("surviving request");
     expect(scripted.contextRebuildHandoff).toContain("surviving answer");
     expect(scripted.contextRebuildHandoff).not.toContain("sk-abcdefghijklmnop");
@@ -4728,6 +4779,46 @@ describe("PiBackendAdapter", () => {
     expect(scripted.exitCode).toBe(0);
     await adapter.dispose();
   });
+
+  it.each(["missing", "wrong_id", "wrong_file", "wrong_handoff", "collision"] as const)(
+    "rejects a handled Pi rebuild without its exact exclusive setup (%s)", async rebuildFault => {
+      const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-rebuild-fence-"));
+      const workspaceRoot = await mkdtemp(join(tmpdir(), "joko-pi-rebuild-workspace-"));
+      const processes: ScriptedPiProcess[] = [];
+      const adapter = createPiAdapter({
+        agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.99.99-rebuild-fence",
+        providers: [{ id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions",
+          keyless: true, models: [{ id: "test-model" }] }],
+        processFactory: spec => {
+          const process = new ScriptedPiProcess(spec, { synchronousExtensionCommand: "joko-rebuild-context", rebuildFault });
+          processes.push(process);
+          return process as unknown as PiProcessHandle;
+        }
+      });
+      const target: TargetDescriptor = { id: "rebuild-fence", backendId: "pi", displayName: "Rebuild fence",
+        workspaceRoot, managed: true, trusted: true };
+      const context = makeContext(target, []);
+      try {
+        const binding = await adapter.createSession({
+          target, providerId: "local", modelId: "test-model", fastMode: false, permissionMode: "ask"
+        }, context);
+        const oldBytes = await readFile(binding.opaqueRef);
+        await expect(adapter.rebuildContext({
+          reason: "message_rewind", handoff: "[JOKO SAFE CONTEXT HANDOFF]\nRetained text.", messages: []
+        }, { ...context, binding })).rejects.toMatchObject({ publicError: {
+          code: rebuildFault === "collision" ? "PI_CONTEXT_REBUILD_PUBLICATION_FAILED" : "PI_CONTEXT_REBUILD_RECEIPT_INVALID"
+        } });
+        expect(processes).toHaveLength(2);
+        const replacement = processes[1]!;
+        expect(replacement.exitCode).toBe(0);
+        expect(replacement.commands.filter(command => command.type === "prompt")).toHaveLength(1);
+        expect(await readFile(binding.opaqueRef)).toEqual(oldBytes);
+        if (rebuildFault === "collision") expect(await readFile(replacement.sessionFile, "utf8")).toBe("existing private history\n");
+        else await expect(access(replacement.sessionFile)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(access(String(replacement.spec.env.TEMP))).rejects.toMatchObject({ code: "ENOENT" });
+      } finally { await adapter.dispose(); }
+    }
+  );
 
   it("preserves the exact Home model selection through the real remote context rebuild prepare hook", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-home-rebuild-")), workspace = await mkdtemp(join(tmpdir(), "joko-home-rebuild-workspace-"));
@@ -4762,6 +4853,7 @@ describe("PiBackendAdapter", () => {
       expect(prepared.map(input => input.generation)).toEqual([1, 2]); expect(prepared[1]!.modelSelection).toEqual(selection);
       expect(rebuilt.generation).toBe(2); expect(processes).toHaveLength(2);
       expect(processes[1]!.contextRebuildHandoff).toContain("Keep the visible conversation.");
+      expect(processes[1]!.contextRebuildRecords).toBeUndefined();
       expect(processes[1]!.commands.some(command => command.type === "prompt" && String(command.message).startsWith("/joko-rebuild-context "))).toBe(true);
     } finally { await adapter.dispose(); }
   });

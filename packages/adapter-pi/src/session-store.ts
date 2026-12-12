@@ -416,7 +416,7 @@ export class PiSessionStore {
     const digest = createHash("sha256").update(normalized).digest("hex");
     if (external !== undefined) {
       const target = this.externalBindingReference(external);
-      await publishExternalCopy(target, normalized, digest);
+      await publishExclusiveSessionCopy(target, normalized, digest);
       const binding = await this.binding(target, options.generation);
       if (binding.nativeSessionId !== desiredId) throw externalSessionChanged();
       return binding;
@@ -531,6 +531,73 @@ export class PiSessionStore {
       );
     }
     return binding;
+  }
+
+  /** Stage Pi's exact private setup while the process still owns its runtime
+   * directory. The caller must stop that process before publishing its JSONL. */
+  async prepareRebuiltSession(input: {
+    readonly binding: NativeSessionBinding;
+    readonly workspaceRoot: string;
+    readonly artifactDirectory: string;
+    readonly fileName: string;
+    readonly handoff: string;
+    readonly reason: string;
+  }): Promise<() => Promise<NativeSessionBinding>> {
+    const invalid = () => piError("PI_CONTEXT_REBUILD_RECEIPT_INVALID",
+      "Pi did not confirm the requested context rebuild setup", "session");
+    const { binding, artifactDirectory, fileName } = input;
+    if (!/^joko-context-rebuild-[a-f0-9-]{36}\.txt$/.test(fileName)
+      || !samePath(await realpath(artifactDirectory), artifactDirectory)) throw invalid();
+    const path = join(artifactDirectory, fileName + ".setup");
+    const info = await lstat(path).catch(() => undefined);
+    const limit = Math.min(DEFAULT_PORTABLE_SESSION_LIMIT_BYTES, Buffer.byteLength(JSON.stringify(input.handoff)) + 64 * 1024);
+    if (!info || !ownedSessionFile(info, limit) || info.nlink !== 1
+      || (process.platform !== "win32" && (info.mode & 0o077) !== 0)) throw invalid();
+    let setup: unknown;
+    try {
+      const buffer = Buffer.allocUnsafe(info.size);
+      await readOwnedSessionBytes(path, info, (chunk, offset) => { chunk.copy(buffer, offset); });
+      setup = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
+    } catch { throw invalid(); }
+    if (!isRecord(setup) || setup.fileName !== fileName || setup.sessionFile !== binding.opaqueRef
+      || !isRecord(setup.header) || !Array.isArray(setup.entries) || !setup.entries.length) throw invalid();
+    const { header, entries } = setup;
+    if (header.type !== "session" || header.version !== CURRENT_SESSION_VERSION || header.parentSession !== undefined
+      || typeof header.id !== "string" || header.id !== binding.nativeSessionId || typeof header.timestamp !== "string"
+      || typeof header.cwd !== "string" || !isAbsolute(header.cwd) || resolve(header.cwd) !== header.cwd
+      || !samePath(header.cwd, await canonicalWorkspaceRoot(input.workspaceRoot))) throw invalid();
+    const reason = input.reason === "context_overflow" || input.reason === "prompt_timeout" || input.reason === "message_rewind"
+      ? input.reason : "message_deletion";
+    let parent: string | null = null;
+    const ids = new Set<string>();
+    for (const [index, entry] of entries.entries()) {
+      if (!isRecord(entry) || typeof entry.id !== "string" || !entry.id || ids.has(entry.id)
+        || entry.parentId !== parent || typeof entry.timestamp !== "string") throw invalid();
+      if (index === entries.length - 1) {
+        if (entry.type !== "custom_message" || entry.customType !== "joko-context-rebuild-handoff"
+          || entry.display !== false || entry.content !== input.handoff
+          || !isRecord(entry.details) || entry.details.reason !== reason) throw invalid();
+      } else if (entry.type !== "model_change" && entry.type !== "thinking_level_change") throw invalid();
+      ids.add(entry.id);
+      parent = entry.id;
+    }
+    const bytes = Buffer.from([header, ...entries].map(record => JSON.stringify(record)).join("\n") + "\n");
+    return async () => {
+      const target = await this.assertManagedSessionReference(binding.opaqueRef, { requireExists: false });
+      if (target !== binding.opaqueRef || !samePath(dirname(target), this.sessionsRoot)
+        || !samePath(await realpath(this.sessionsRoot), this.sessionsRoot)) throw invalid();
+      try {
+        await publishExclusiveSessionCopy(target, bytes, createHash("sha256").update(bytes).digest("hex"), true);
+        const observed = await lstat(target);
+        if (!ownedSessionFile(observed, bytes.length) || observed.size !== bytes.length || observed.nlink !== 1) throw invalid();
+        await readOwnedSessionBytes(target, observed, (chunk, offset) => {
+          if (!chunk.equals(bytes.subarray(offset, offset + chunk.length))) throw invalid();
+        });
+      } catch {
+        throw piError("PI_CONTEXT_REBUILD_PUBLICATION_FAILED", "Pi's exact rebuilt Session could not be confirmed on disk", "session");
+      }
+      return binding;
+    };
   }
 
   async materializeDetachedFork(input: PiDetachedForkMaterialization): Promise<NativeSessionBinding> {
@@ -1146,11 +1213,14 @@ function externalCopyId(source: PiExternalSessionSource): string {
   return "pi-import-" + createHash("sha256").update(identity).digest("hex");
 }
 
-async function publishExternalCopy(target: string, bytes: Buffer, digest: string): Promise<void> {
+async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest: string, sync = false): Promise<void> {
   const temp = join(dirname(target), randomUUID() + ".tmp");
   const handle = await open(temp, "wx", 0o600);
   try {
-    try { await handle.writeFile(bytes); } finally { await handle.close(); }
+    try {
+      await handle.writeFile(bytes);
+      if (sync) await handle.sync();
+    } finally { await handle.close(); }
     try {
       // Publish a complete copy once, including across simultaneous accepts.
       await link(temp, target);
