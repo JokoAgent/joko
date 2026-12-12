@@ -2824,6 +2824,9 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 @media (hover: none) { .review-hunk-actions { opacity: 1; } }
 @media (max-width: 720px) { .review-diff-table--split { min-width: 560px; }.review-image-preview, .review-push-target { grid-template-columns: 1fr; } }
 .message-rewind-preview { display: grid; gap: 10px; }
+.rewind-file-paths { min-width: 0; max-height: min(240px, 30vh); overflow: auto; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.rewind-file-paths > li { padding: 6px 8px; font: var(--text-12)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rewind-file-paths > li + li { border-top: 1px solid var(--line); }
 .message-rewind-preview > section { min-height: 68px; display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 11px; background: var(--surface); }
 .message-rewind-preview > section > svg { width: 18px; height: 18px; flex: 0 0 auto; margin-top: 1px; color: var(--accent-strong); }
 .message-rewind-preview > section > div { min-width: 0; display: grid; gap: 4px; }

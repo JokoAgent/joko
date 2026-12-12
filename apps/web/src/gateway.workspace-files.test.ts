@@ -15,6 +15,7 @@ import {
   ListWorkspaceEntriesResponseSchema,
   ListWorkspaceFilesResponseSchema,
   OperationState,
+  PreviewWorkspaceRewindResponseSchema,
   ReadWorkspaceFileResponseSchema,
   SearchWorkspaceResponseSchema,
   SnapshotSchema,
@@ -461,6 +462,33 @@ describe("formal Workspace Files gateway", () => {
       { path: "z.ts", revision: "z-revision" }
     ]);
     gateway.disconnect();
+  });
+
+  it("rejects foreign change-set pages and binds the inverse path list to the requested rewind preview", async () => {
+    const change = { workspaceId: "workspace-1", sessionId: "session-1", changeSetId: "change-1" };
+    const preview = { workspaceId: "workspace-1", changeSetId: "change-1", previewId: "preview-1",
+      inverseChanges: [{ relativePath: "src/one.txt" }, { relativePath: "other/one.txt" }],
+      diff: { workspaceId: "workspace-1", truncated: true } };
+    const gateway = await connectedGateway(transportFor((method, input) => {
+      if (method.localName === "listWorkspaceChangeSets") return create(ListWorkspaceChangeSetsResponseSchema, { changeSets: [change] });
+      if (method.localName !== "previewWorkspaceRewind") throw new Error(`Unexpected RPC ${method.localName}`);
+      expect(input).toMatchObject({ workspaceId: change.workspaceId, changeSetId: change.changeSetId });
+      return create(PreviewWorkspaceRewindResponseSchema, { preview });
+    }));
+    try {
+      await expect(gateway.listWorkspaceChangeSets("workspace-1", "other")).rejects.toThrow(/workspace and task/u);
+      await expect(gateway.listWorkspaceChangeSets("other", "session-1")).rejects.toThrow(/workspace and task/u);
+      const request = () => gateway.previewWorkspaceRewind(change.workspaceId, change.changeSetId);
+      await expect(request()).resolves.toMatchObject({ id: "preview-1", inversePaths: ["src/one.txt", "other/one.txt"] });
+      for (const key of ["workspaceId", "changeSetId", "previewId"] as const) {
+        const previous = preview[key];
+        preview[key] = key === "previewId" ? " " : "other";
+        await expect(request()).rejects.toThrow(/workspace and change set/u);
+        preview[key] = previous;
+      }
+      preview.diff.workspaceId = "other";
+      await expect(request()).rejects.toThrow(/workspace and change set/u);
+    } finally { gateway.disconnect(); }
   });
 
   it("collects every Workspace change-set page for complete rewind history", async () => {

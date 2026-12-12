@@ -2,6 +2,7 @@ import { AlertTriangle, FileDiff, MessagesSquare, RotateCcw } from "lucide-react
 import { useState } from "react";
 import type { JSX } from "react";
 import type { WorkspaceRewindPreviewView } from "../model.js";
+import { canRestoreRewindFiles, RewindFilePaths } from "./RewindFilePaths.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, Pill, Spinner } from "./ui.js";
 
@@ -37,7 +38,7 @@ export function MessageRewindDialog({ open, state, t, onClose, onDialogueOnly, o
     }
   };
   const historyOnly = state.historyOnly === true;
-  const filesExecutable = !historyOnly && state.preview !== undefined && state.preview.safety !== "blocked";
+  const filesExecutable = !historyOnly && state.preview !== undefined && canRestoreRewindFiles(state.preview);
   return (
     <Modal open={open} title={t("timeline.rewindTitle")} description={t(historyOnly ? "timeline.historyRewindTitle" : "timeline.rewindDescription")} size="large" onClose={busy === undefined ? onClose : () => undefined}>
       <div className="message-rewind-preview" data-message-rewind-preview="true">
@@ -54,6 +55,7 @@ export function MessageRewindDialog({ open, state, t, onClose, onDialogueOnly, o
             {state.filePreviewError !== undefined && <p className="message-rewind-preview__warning"><AlertTriangle aria-hidden="true" />{t("timeline.rewindFilesUnavailable")}</p>}
             {state.preview !== undefined && <>
               <p><Pill tone={state.preview.safety === "blocked" ? "danger" : "warning"}>{state.preview.safety}</Pill>{t("workspace.restoreCount", { count: state.preview.inversePaths.length })}</p>
+              <RewindFilePaths preview={state.preview} t={t} />
               {state.preview.conflicts.length > 0 && <p className="message-rewind-preview__warning"><AlertTriangle aria-hidden="true" />{t("workspace.conflicts")}: {state.preview.conflicts.join(", ")}</p>}
               {state.preview.gaps.length > 0 && <p className="message-rewind-preview__warning"><AlertTriangle aria-hidden="true" />{t("workspace.captureGaps")}: {state.preview.gaps.join(", ")}</p>}
             </>}

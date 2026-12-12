@@ -205,12 +205,14 @@ describe("Inspector Git push destinations", () => {
     await act(async () => choices[0]!.click());
     await act(async () => choices[1]!.click());
     expect(document.querySelector(".rewind-preview")?.textContent).toContain("second-review");
+    expect(document.querySelector(".rewind-preview .rewind-file-paths")?.textContent).toBe("second.txt");
     if (dismissed) await act(async () => button(document.body, "common.cancel").click());
     await act(async () => finishOld(preview("first")));
     const visible = document.querySelector(".rewind-preview");
     if (dismissed) expect(visible).toBeNull();
     else expect(visible?.textContent).toContain("second-review");
     expect(visible?.textContent ?? "").not.toContain("first-review");
+    expect(visible?.textContent ?? "").not.toContain("first.txt");
   });
 
   it("pushes to the displayed upstream even when a fresh repository read reports a different default", async () => {

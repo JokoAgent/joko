@@ -45,6 +45,7 @@ import { InputHandoffPanel } from "./InputHandoffCard.js";
 import { MessageDeleteDialog } from "./MessageDeleteDialog.js";
 import { MessageForkDialog } from "./MessageForkDialog.js";
 import { MessageRewindDialog, type MessageRewindPreviewState } from "./MessageRewindDialog.js";
+import { canRestoreRewindFiles, RewindFilePaths } from "./RewindFilePaths.js";
 import { ModelPicker } from "./ModelPicker.js";
 import type { TaskProviderGroupUsageView } from "../provider-group-task-usage.js";
 import { PermissionSelector } from "./PermissionSelector.js";
@@ -151,6 +152,7 @@ interface ActiveMessageRewind extends MessageRewindPreviewState {
   readonly generation: bigint;
   readonly navigate: AppController["navigateSessionBranch"];
   readonly executeWorkspaceRewind: AppController["executeWorkspaceRewind"];
+  readonly ownsFilePreview?: () => boolean;
   readonly isCurrent: () => boolean;
 }
 
@@ -485,7 +487,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     rewindEpochRef.current += 1;
     setMessageRewind(undefined);
     setRewindPreview(undefined);
-  }, [session.id, session.generation, controller.navigateSessionBranch, controller.state.navigationRevision]);
+  }, [session.id, session.generation, workspace?.id, controller.navigateSessionBranch, controller.state.navigationRevision, controller.state.connectionGeneration]);
   useLayoutEffect(() => () => {
     rewindEpochRef.current += 1;
     conversationCopyFlightRef.current?.abort.abort();
@@ -2337,10 +2339,12 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     if (!filesSupported || workspace === undefined || runId === undefined) return;
     const sourceSessionId = session.id;
     const workspaceId = workspace.id;
+    const ownsFiles = captureTaskActionSource();
     void (async () => {
       try {
         const changeSets = await sourceController.listWorkspaceChangeSets(workspaceId, sourceSessionId);
         if (!isCurrent()) return;
+        if (!ownsFiles()) throw new Error(t("timeline.rewindFilesUnavailable"));
         const changeSet = changeSetForMessageRound(changeSets, runId);
         if (changeSet === undefined) {
           if (messageRewindRequestIdRef.current === requestId && activeSessionIdRef.current === sourceSessionId) {
@@ -2350,7 +2354,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         }
         const preview = await sourceController.previewWorkspaceRewind(workspaceId, changeSet.id);
         if (!isCurrent()) return;
-        setMessageRewind((current) => current?.sessionId === sourceSessionId && current.itemId === item.id ? { ...current, loadingFiles: false, preview } : current);
+        if (!ownsFiles() || preview.changeSetId !== changeSet.id) throw new Error(t("timeline.rewindFilesUnavailable"));
+        setMessageRewind(current => current?.requestId === requestId ? { ...current, loadingFiles: false, preview, ownsFilePreview: ownsFiles } : current);
       } catch {
         if (!isCurrent()) return;
         setMessageRewind((current) => current?.sessionId === sourceSessionId && current.itemId === item.id ? { ...current, loadingFiles: false, filePreviewError: t("timeline.rewindFilesUnavailable") } : current);
@@ -2506,7 +2511,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const rewindFilesOnly = async (): Promise<void> => {
     const rewind = messageRewind;
     const preview = rewind?.preview;
-    if (rewind === undefined || rewind.target.kind === "history" || !rewind.isCurrent() || preview === undefined || workspace === undefined || rewind.sessionId !== session.id || preview.safety === "blocked") throw new Error(t("timeline.rewindFilesUnavailable"));
+    if (rewind === undefined || rewind.target.kind === "history" || !rewind.isCurrent() || preview === undefined || workspace === undefined
+      || rewind.sessionId !== session.id || !rewind.ownsFilePreview?.() || !canRestoreRewindFiles(preview)
+      || !canRewindFromTimeline(backend, workspace) || reviewReadOnly) {
+      throw new Error(t("timeline.rewindFilesUnavailable"));
+    }
     if (controllerRef.current.executeWorkspaceRewind !== rewind.executeWorkspaceRewind
       || controllerRef.current.state.snapshot.sessions.find((candidate) => candidate.id === rewind.sessionId)?.generation !== rewind.generation) throw new Error(t("timeline.rewindStale"));
     await rewind.executeWorkspaceRewind(workspace.id, preview.id, preview.changeSetId, false);
@@ -3035,7 +3044,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
             && controllerRef.current.state.snapshot.sessions.find((candidate) => candidate.id === session.id)?.generation === generation;
           setDialogueOnlyRewind(false);
           const result = await preview(workspaceId, changeSetId);
-          if (isCurrent()) setRewindPreview({ ...result, workspaceId, execute, isCurrent });
+          if (!isCurrent()) return;
+          if (result.changeSetId !== changeSetId) throw new Error(t("timeline.rewindFilesUnavailable"));
+          setRewindPreview({ ...result, workspaceId, execute, isCurrent });
         })}
         onRetry={reviewReadOnly || session.retryRunId === undefined ? undefined : (error) => { if (error.runId === session.retryRunId) runAction(`retry:${error.runId}`, () => controller.retry(error.runId as string)); }}
         recoveryContext={recoveryContext}
@@ -3250,7 +3261,27 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         onFilesOnly={rewindFilesOnly}
       />
       <Modal open={rewindPreview !== undefined} title={t("workspace.previewTitle")} description={t("workspace.previewDescription")} size="large" onClose={() => setRewindPreview(undefined)}>
-        {rewindPreview !== undefined && <div className="rewind-preview timeline-rewind-preview"><Pill tone={rewindPreview.safety === "blocked" ? "danger" : rewindPreview.safety === "requiresConfirmation" ? "warning" : "success"}>{rewindPreview.safety}</Pill><p>{t("workspace.restoreCount", { count: rewindPreview.inversePaths.length })}</p>{rewindPreview.conflicts.length > 0 && <section><strong>{t("workspace.conflicts")}</strong><ul>{rewindPreview.conflicts.map((value) => <li key={value}>{value}</li>)}</ul></section>}{rewindPreview.gaps.length > 0 && <section><strong>{t("workspace.captureGaps")}</strong><ul>{rewindPreview.gaps.map((value) => <li key={value}>{value}</li>)}</ul></section>}{rewindPreview.dialogueOnlyAvailable && <label className="rewind-dialogue-only"><CheckboxControl checked={dialogueOnlyRewind} onChange={(event) => setDialogueOnlyRewind(event.target.checked)} /><span>{t("workspace.dialogueOnly")}</span></label>}<div className="modal__actions"><Button onClick={() => setRewindPreview(undefined)}>{t("common.cancel")}</Button><Button tone={dialogueOnlyRewind ? "secondary" : "danger"} disabled={rewindPreview.safety === "blocked" && !dialogueOnlyRewind} onClick={() => { const preview = rewindPreview; setRewindPreview(undefined); runAction(`rewind:${preview.changeSetId}`, async () => { if (!preview.isCurrent()) throw new Error(t("timeline.rewindStale")); await preview.execute(preview.workspaceId, preview.id, preview.changeSetId, dialogueOnlyRewind); }); }}>{dialogueOnlyRewind ? t("workspace.rewindDialogue") : t("workspace.restoreFiles")}</Button></div></div>}
+        {rewindPreview !== undefined && <div className="rewind-preview timeline-rewind-preview">
+          <Pill tone={rewindPreview.safety === "blocked" ? "danger" : rewindPreview.safety === "requiresConfirmation" ? "warning" : "success"}>{rewindPreview.safety}</Pill>
+          <p>{t("workspace.restoreCount", { count: rewindPreview.inversePaths.length })}</p>
+          <RewindFilePaths preview={rewindPreview} t={t} />
+          {rewindPreview.conflicts.length > 0 && <section><strong>{t("workspace.conflicts")}</strong><ul>{rewindPreview.conflicts.map((value) => <li key={value}>{value}</li>)}</ul></section>}
+          {rewindPreview.gaps.length > 0 && <section><strong>{t("workspace.captureGaps")}</strong><ul>{rewindPreview.gaps.map((value) => <li key={value}>{value}</li>)}</ul></section>}
+          {rewindPreview.dialogueOnlyAvailable && <label className="rewind-dialogue-only"><CheckboxControl checked={dialogueOnlyRewind} onChange={(event) => setDialogueOnlyRewind(event.target.checked)} /><span>{t("workspace.dialogueOnly")}</span></label>}
+          <div className="modal__actions">
+            <Button onClick={() => setRewindPreview(undefined)}>{t("common.cancel")}</Button>
+            <Button tone={dialogueOnlyRewind ? "secondary" : "danger"}
+              disabled={dialogueOnlyRewind ? !rewindPreview.dialogueOnlyAvailable : !canRestoreRewindFiles(rewindPreview)}
+              onClick={() => {
+                const preview = rewindPreview;
+                setRewindPreview(undefined);
+                runAction(`rewind:${preview.changeSetId}`, async () => {
+                  if (!preview.isCurrent()) throw new Error(t("timeline.rewindStale"));
+                  await preview.execute(preview.workspaceId, preview.id, preview.changeSetId, dialogueOnlyRewind);
+                });
+              }}>{dialogueOnlyRewind ? t("workspace.rewindDialogue") : t("workspace.restoreFiles")}</Button>
+          </div>
+        </div>}
       </Modal>
     </main>
     </DesktopMessageReadAloudProvider>

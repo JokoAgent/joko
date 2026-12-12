@@ -1,4 +1,5 @@
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
+import { canRestoreRewindFiles, RewindFilePaths } from "./RewindFilePaths.js";
 import { delimitedSeparatorForPath, isXlsxSpreadsheetPath } from "@joko/contracts";
 import { parseDelimitedPreview } from "../lib/csv-parser.js";
 import { SpreadsheetTable, SpreadsheetViewModeToggle } from "./SpreadsheetTable.js";
@@ -2267,7 +2268,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       setDialogueOnly(next.safety === "blocked" && next.dialogueOnlyAvailable);
     }).catch((cause: unknown) => { if (current()) setError(messageOf(cause)); }).finally(() => { if (current()) setLoading(false); });
   };
-  const canExecute = preview !== undefined && (preview.safety !== "blocked" || (preview.dialogueOnlyAvailable && dialogueOnly));
+  const canExecute = preview !== undefined && (dialogueOnly ? preview.dialogueOnlyAvailable : canRestoreRewindFiles(preview));
   const reloadCurrentDiff = async (): Promise<void> => {
     if (!isCurrentReview()) return;
     const request = ++diffSequence.current;
@@ -2507,6 +2508,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
         {preview !== undefined && <div className="rewind-preview">
           <Pill tone={preview.safety === "safe" ? "success" : preview.safety === "requiresConfirmation" ? "warning" : "danger"}>{preview.safety}</Pill>
           <p>{t("workspace.restoreCount", { count: preview.inversePaths.length })}</p>
+          <RewindFilePaths preview={preview} t={t} />
           {preview.conflicts.length > 0 && <section><strong>{t("workspace.conflicts")}</strong><ul>{preview.conflicts.map((conflict) => <li key={conflict}>{conflict}</li>)}</ul></section>}
           {preview.gaps.length > 0 && <section><strong>{t("workspace.captureGaps")}</strong><ul>{preview.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul></section>}
           {preview.diff !== undefined && <WorkspaceDiffPreview diff={preview.diff} fallback={[]} t={t} expandedFileKeys={getExpandedReviewFileKeys(preview.diff.files.map(reviewFileKey), diffsExpanded, diffExpansionOverrides)} onFileExpandedChange={setFileExpanded} />}

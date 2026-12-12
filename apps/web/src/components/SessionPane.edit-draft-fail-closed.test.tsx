@@ -329,7 +329,8 @@ describe("SessionPane dialogue rewind draft recovery", () => {
     expect(document.querySelector('[data-message-rewind-preview="true"]')).toBeNull();
   });
 
-  it("keeps file-only restore independent of dialogue and the composer", async () => {
+  it.each(["ready", "blocked", "empty", "wrong change set"] as const)(
+    "shows only the original file restore plan and keeps it independent of dialogue and the composer (%s)", async mode => {
     const sourceSession = session(), sourceMessage = completedMessage();
     const originalBackend = backend();
     const sourceBackend = { ...originalBackend, capabilities: new Map([...originalBackend.capabilities,
@@ -340,14 +341,33 @@ describe("SessionPane dialogue rewind draft recovery", () => {
     const controller = controllerFor(sourceSession, sourceBackend, sourceMessage, { readDraft: vi.fn(), saveDraft: vi.fn(), navigateSessionBranch });
     controller.listWorkspaceChangeSets = vi.fn<AppController["listWorkspaceChangeSets"]>(async () => [{ id: "change", runId: sourceMessage.runId!, turnId: "turn", changeCount: 1,
       completeBaseline: true, gaps: [], capturedAt: 1 }]);
-    controller.previewWorkspaceRewind = vi.fn<AppController["previewWorkspaceRewind"]>(async () => ({ id: "preview", changeSetId: "change", safety: "safe",
-      inversePaths: ["notes.md"], gaps: [], conflicts: [], dialogueOnlyAvailable: true }));
+    const paths = mode === "empty" ? [] : ["draft one/notes.md", "draft two/notes.md", "文件/<a>.txt"];
+    controller.previewWorkspaceRewind = vi.fn<AppController["previewWorkspaceRewind"]>(async () => ({ id: "preview",
+      changeSetId: mode === "wrong change set" ? "another" : "change", safety: mode === "blocked" ? "blocked" : "requiresConfirmation",
+      inversePaths: paths, gaps: [], conflicts: mode === "blocked" ? ["changed"] : [], dialogueOnlyAvailable: true }));
     const execute = vi.fn<AppController["executeWorkspaceRewind"]>(async () => undefined);
     controller.executeWorkspaceRewind = execute;
     const container = mountPane(controller, sourceSession, sourceBackend, sourceMessage, { workspace });
     await clickButton(container, "Preview rewind");
-    await clickButton(document, "timeline.rewindFilesOnly");
-    expect(execute).toHaveBeenCalledExactlyOnceWith(workspace.id, "preview", "change", false);
+    const preview = required(document.querySelector("[data-message-rewind-preview]"));
+    const plan = preview.querySelector<HTMLElement>('ul[aria-label="timeline.rewindFilesTitle"]');
+    const restore = [...preview.querySelectorAll("button")].find(button => button.textContent === "timeline.rewindFilesOnly");
+    if (mode === "wrong change set") {
+      expect(preview.textContent).toContain("timeline.rewindFilesUnavailable");
+      expect(plan).toBeNull();
+      expect(restore).toBeUndefined();
+    } else {
+      if (mode === "empty") expect(plan).toBeNull();
+      else {
+        expect([...required(plan).querySelectorAll("li")].map(row => row.textContent)).toEqual(paths);
+        expect(plan?.tabIndex).toBe(0);
+        expect(plan?.querySelector("a")).toBeNull();
+      }
+      expect(restore?.disabled).toBe(mode !== "ready");
+      await clickButton(document, "timeline.rewindFilesOnly");
+    }
+    if (mode === "ready") expect(execute).toHaveBeenCalledExactlyOnceWith(workspace.id, "preview", "change", false);
+    else expect(execute).not.toHaveBeenCalled();
     expect(navigateSessionBranch).not.toHaveBeenCalled();
     expect(prepareRewindDraft).not.toHaveBeenCalled();
   });

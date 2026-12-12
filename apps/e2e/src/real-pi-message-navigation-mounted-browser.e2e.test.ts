@@ -101,6 +101,108 @@ mountedIt("confirms dialogue-only rewind of a retained real Pi row without alter
   } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
 });
 
+mountedIt("lists the captured paths in a narrow real Pi message preview before restoring only those files", { timeout: 150_000 }, async () => {
+  const paths = ["first/report.txt", "second/report.txt", "second/" + "long-name-".repeat(7) + "草稿.txt"];
+  let writeChanges: (() => Promise<void>) | undefined;
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!,
+    providerResponder: async () => {
+      await writeChanges?.();
+      return { kind: "text", text: "Captured the requested round." };
+    } });
+  let browser: Browser | undefined;
+  try {
+    const manager = await fixture.pair("File rewind manager");
+    const workspaceId = "workspace-real-pi";
+    for (const dir of ["first", "second"]) await mkdir(join(fixture.workspaceDirectory, dir), { recursive: true });
+    const write = async (version: string) => {
+      for (const path of paths) await writeFile(join(fixture.workspaceDirectory, path), version + ":" + path);
+    };
+    const read = () => Promise.all(paths.map(path => readFile(join(fixture.workspaceDirectory, path), "utf8")));
+    await write("before");
+    expect((await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      payload: { case: "updatePromptRecommendationSettings", value: create(UpdatePromptRecommendationSettingsMutationSchema, {
+        patch: create(PromptRecommendationSettingsPatchSchema, { enabled: false })
+      }) }
+    }))).state).toBe(OperationState.SUCCEEDED);
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: "pi", targetId: workspaceId, displayName: "Preview captured files",
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off"
+    })));
+    const { store, sessionHost } = fixture.application;
+    const binding = store.getSession(sessionId).descriptor.binding;
+    const send = async (text: string) => {
+      const runId = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+        sendInputMutation(sessionId, BigInt(binding.generation), text)));
+      await waitFor(() => manager.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, text, 30_000);
+      await sessionHost.currentQueueDrain(sessionId);
+      const result = await waitFor(() => manager.clients.workspace.listWorkspaceChangeSets({ workspaceId, sessionId }),
+        result => result.changeSets.some(row => row.runId === runId && row.completeBaseline), "the run's durable capture");
+      return result.changeSets.find(row => row.runId === runId)!;
+    };
+    await send("Keep this earlier round.");
+    writeChanges = () => write("after");
+    const captured = await send("Review the original paths.");
+    writeChanges = undefined;
+    expect(captured.changes.map(change => change.relativePath).sort()).toEqual([...paths].sort());
+    const source = store.findVisibleSessionMessageOrigin({ sessionId, role: "user", includeRetainedContext: false })!;
+    const providerCalls = fixture.providerRequests.length;
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: "en-US" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    const submissions: SubmitOperationRequest[] = [];
+    page.on("request", request => {
+      if (request.url() !== fixture.baseUrl + "/joko.v1.OperationService/SubmitOperation") return;
+      const bytes = request.postDataBuffer();
+      if (bytes) submissions.push(fromBinary(SubmitOperationRequestSchema, bytes));
+    });
+    await page.goto(fixture.baseUrl + "/#/tasks/" + encodeURIComponent(sessionId));
+    await pairMountedNode(page, fixture, "File rewind browser");
+    const pane = page.locator('.session-pane[data-input-session-id="' + sessionId + '"]');
+    const editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
+    await editor.fill("Keep the unsent draft");
+    const row = pane.locator('[data-user-msg-id="' + source.messageId + '"]');
+    const preview = page.locator('[data-message-rewind-preview="true"]');
+    const files = preview.getByRole("list", { name: "Captured workspace changes", exact: true });
+    const open = async () => {
+      await row.hover();
+      await row.locator(".message-action-menu > summary").click();
+      await row.getByRole("menuitem", { name: "Rewind from here", exact: true }).click();
+      await files.waitFor();
+      expect((await files.getByRole("listitem").allTextContents()).sort()).toEqual([...paths].sort());
+      expect(await files.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    };
+    await open();
+    await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(submissions.some(item => item.mutation?.payload.case === "executeWorkspaceRewind")).toBe(false);
+    expect(await read()).toEqual(paths.map(path => "after:" + path));
+    await page.setViewportSize({ width: 390, height: 900 });
+    await closeCompactNavigationDrawer(page);
+    const closeDetails = page.locator(".inspector-dock-group[data-edge]")
+      .getByRole("button", { name: "Close details", exact: true }).first();
+    if (await closeDetails.isVisible()) await closeDetails.click();
+    await closeDetails.waitFor({ state: "hidden" });
+    await open();
+    await files.focus();
+    expect(await files.evaluate(el => el === document.activeElement)).toBe(true);
+    if (process.env.RUNNER_TEMP) {
+      const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "message-navigation");
+      await mkdir(directory, { recursive: true });
+      await page.screenshot({ path: join(directory, "rewind-captured-paths-narrow.png") });
+    }
+    await preview.getByRole("button", { name: "Restore files only", exact: true }).click();
+    await preview.waitFor({ state: "hidden" });
+    expect(await read()).toEqual(paths.map(path => "before:" + path));
+    expect(submissions.filter(item => item.mutation?.payload.case === "executeWorkspaceRewind").map(item => item.mutation?.payload.value))
+      .toMatchObject([{ workspaceId, changeSetId: captured.changeSetId, confirmFileRestore: true, allowDialogueOnly: false }]);
+    expect(submissions.some(item => item.mutation?.payload.case === "navigateSessionBranch" || item.mutation?.payload.case === "sendInput")).toBe(false);
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+    expect(await row.isVisible()).toBe(true);
+    expect(await editor.innerText()).toBe("Keep the unsent draft");
+    expect(fixture.providerRequests).toHaveLength(providerCalls);
+  } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
+});
+
 mountedIt("uses the saved running-message preference with published Pi and preserves a reopened draft's own delivery mode", { timeout: 150_000 }, async () => {
   const fixture = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, holdProviderResponses: true });
   let browser: Browser | undefined;

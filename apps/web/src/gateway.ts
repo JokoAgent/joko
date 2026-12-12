@@ -9267,6 +9267,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         sessionId,
         page: { pageSize: 500, pageToken }
       }, this.#abort === undefined ? undefined : { signal: this.#abort.signal });
+      if (response.changeSets.some(change => !change.changeSetId.trim()
+        || workspaceId !== "" && change.workspaceId !== workspaceId || sessionId !== "" && change.sessionId !== sessionId)) {
+        throw new GatewayError("The change-set history does not match the requested workspace and task.");
+      }
       values.push(...response.changeSets.map(mapWorkspaceChangeSet));
       const nextPageToken = response.page?.nextPageToken ?? "";
       if (nextPageToken === "") return values;
@@ -9283,6 +9287,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const client = createClient(WorkspaceService, this.requireTransport());
     const response = await client.previewWorkspaceRewind({ workspaceId, changeSetId }, this.#abort === undefined ? undefined : { signal: this.#abort.signal });
     if (response.preview === undefined) throw new GatewayError("Orchestrator returned no rewind preview.");
+    if (!response.preview.previewId.trim() || response.preview.workspaceId !== workspaceId || response.preview.changeSetId !== changeSetId
+      || response.preview.diff !== undefined && response.preview.diff.workspaceId !== workspaceId) {
+      throw new GatewayError("The rewind preview does not match the requested workspace and change set.");
+    }
     return mapWorkspaceRewindPreview(response.preview);
   }
 
