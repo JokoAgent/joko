@@ -604,6 +604,8 @@ export interface MobileState {
 export interface MobileTaskSendObserver {
   /** Caller-owned durable Operation identity, allocated before dispatch. */
   readonly operationId?: string;
+  /** Current ordinary composer only; never authorizes or retries a send. */
+  readonly ordinarySourceKey?: string;
   readonly deliveryMode?: QueueDeliveryMode;
   /** A separate text action leaves the composer's retained input intact. */
   readonly keepComposerDraft?: boolean;
@@ -12280,6 +12282,7 @@ export class MobileClient {
       assertMobileCatalogMentionDraftCatalog(this.taskCatalogMentionControls(), catalog, sendDraft);
     }
     const action = this.#claimMutation();
+    let acceptedCopyFailure: string | undefined;
     try {
       sendDraft = await this.#uploadTaskAttachments(
         draftIdentity,
@@ -12317,18 +12320,57 @@ export class MobileClient {
         try { notify(refreshCurrent); }
         catch { /* Presentation cannot change the original send or its refresh. */ }
       };
-      const receipt = await this.#submitTracked(create(OperationMutationSchema, {
+      const input = mobileComposerInput(sendDraft);
+      const mutation = create(OperationMutationSchema, {
         preconditions: [create(OperationPreconditionSchema, {
           entity: create(EntityRefSchema, { kind: EntityKind.SESSION, id: sessionId }), expectedGeneration: generation
         })],
         payload: { case: "sendInput", value: create(SendInputMutationSchema, {
           sessionId,
-          input: mobileComposerInput(sendDraft),
+          input,
           deliveryMode: observer.deliveryMode ?? QueueDeliveryMode.PROMPT,
           ...(providerGroupRebalance ? { providerGroupRebalance } : {})
         }) }
-      }), { kind: "send", sessionId }, false, observer.operationId, true, true,
-        { signal, isCurrent: connectionCurrent, beforeDispatch: isCurrent, beforeRefresh: observeAcceptedRefresh });
+      });
+      const retainAcceptedText = async (operation: Operation): Promise<void> => {
+        const source = observer.ordinarySourceKey;
+        if (!this.offlineCache || !this.#taskOutbox || this.#joinedTask || !source || !isCurrent()
+          || this.taskHeaderSourceKey() !== source || observer.keepComposerDraft || session.automationOrigin
+          || session.derivationOrigin?.sideChat || session.archived || session.state === SessionState.ARCHIVED
+          || (observer.deliveryMode ?? QueueDeliveryMode.PROMPT) !== QueueDeliveryMode.PROMPT
+          || operation.state !== OperationState.SUCCEEDED || operation.operationId !== observer.operationId
+          || operation.connectionId !== credential.connectionId || operation.sharedTaskAuthor
+          || !operation.mutation || !equals(OperationMutationSchema, operation.mutation, mutation)
+          || sendDraft.mentions.length || sendDraft.atoms.length || sendDraft.slashCommands.length
+          || sendDraft.attachments.length || sendDraft.replyQuote || sendDraft.todoQuote) return;
+        const profile = this.#profiles.find(item => mobileTaskOutboxOwnerMatches(item, credential));
+        const queue = operation.result?.payload;
+        if (!profile || profile.profileId !== draftIdentity.profileId || queue?.case !== "queueItem") return;
+        const item = queue.value;
+        if (item.sharedTaskAuthor || item.version?.generation !== generation || item.deliveryMode !== QueueDeliveryMode.PROMPT
+          || !item.input || !equals(InputContentSchema, item.input, input)
+          || !activeTaskOutboxQueueItem(item) && item.state !== QueueItemState.COMPLETED) return;
+        // The host already owns this operation. Never stage a replayable copy,
+        // and never use the refresh's snapshot cursor as its user event.
+        const copy: MobileTaskOutboxRecord = {
+          id: operation.operationId, operationId: operation.operationId, owner: profile, sessionId,
+          backendId: session.backendId, targetId: session.targetId, runtimeGeneration: generation.toString(),
+          createdAt: sentAt, deliveryMode: QueueDeliveryMode.PROMPT, permissionMode: session.permissionMode,
+          planMode: session.planMode, input: sendDraft, storageIds: [], state: "accepted", attempted: true,
+          queueReceipt: { queueItemId: item.queueItemId, runId: item.runId, inputKey: taskOutboxQueueInputKey(item) }
+        };
+        if (!mobileTaskOutboxQueueMatches(copy, item)) return;
+        try { await this.#taskOutbox.add(copy); }
+        catch (error) {
+          // Leave the original pending ID and editor intact for status recovery.
+          acceptedCopyFailure = operation.operationId;
+          throw error;
+        }
+        if (isCurrent()) this.#publishTaskOutbox();
+      };
+      const receipt = await this.#submitTracked(mutation, { kind: "send", sessionId }, false, observer.operationId, true, true,
+        { signal, isCurrent: connectionCurrent, beforeDispatch: isCurrent, beforeTerminalReceipt: retainAcceptedText,
+          beforeRefresh: observeAcceptedRefresh });
       const accepted = receipt.accepted;
       if (accepted && !observer.keepComposerDraft) {
         try {
@@ -12342,6 +12384,10 @@ export class MobileClient {
       }
       return accepted;
     } catch (error) {
+      if (acceptedCopyFailure) {
+        if (isCurrent()) this.#set({ error: `The message was accepted, but its offline copy could not be saved. Check operation ${acceptedCopyFailure}; do not send it again.` });
+        return true;
+      }
       if (!connectionCurrent()) return false;
       throw error;
     } finally { this.#releaseMutation(action); }

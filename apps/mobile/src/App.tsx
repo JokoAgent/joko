@@ -7481,6 +7481,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         latestSendFollowRef.current = sendFollow;
         const accepted = await client.send(sourceDraft, {
           operationId,
+          ordinarySourceKey: sendFollowSource,
           deliveryMode,
           onAcceptedRefresh: refreshCurrent => {
             if (!sendFollow || sendFollow.list !== timelineListRef.current || client.taskHeaderSourceKey() !== sendFollow.owner.sourceKey

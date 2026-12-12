@@ -167,6 +167,19 @@ async function fixture(savedCredential = credential) {
     interceptWrite(value?: (body: string) => Promise<void>) { beforeOutboxWrite = value; } };
 }
 
+function confirmFirstOnlineSend(f: Awaited<ReturnType<typeof fixture>>, change?: (operation: Operation) => void) {
+  const submit = f.network.submit.getMockImplementation()!;
+  f.network.submit.mockImplementationOnce(async (owner, operationId, mutation) => {
+    const operation = await submit(owner, operationId, mutation);
+    operation.mutation = clone(OperationMutationSchema, mutation);
+    const queue = operation.result!.payload;
+    if (queue.case !== "queueItem") throw new Error("Missing test queue receipt");
+    queue.value.deliveryMode = QueueDeliveryMode.PROMPT;
+    change?.(operation);
+    return operation;
+  });
+}
+
 async function preparedFixture() {
   const pinned = { ...credential, origin: "https://preferred.example", endpointPublicKey: `ed25519:${"b".repeat(64)}` };
   const f = await fixture(pinned);
@@ -307,6 +320,108 @@ describe("durable ordinary mobile task inputs", () => {
     await recovered.client.refresh();
     expect(recovered.client.taskOutboxItems()).toEqual([]);
   });
+
+  it.each(["history delayed", "detail write failed"] as const)(
+    "retains only the accepted first online text until its exact history is cached (%s)", async mode => {
+      const f = await fixture(), first = f.makeClient();
+      f.online();
+      await first.client.start();
+      const operationId = "first-online-text", ordinarySourceKey = first.client.taskHeaderSourceKey();
+      expect(ordinarySourceKey).toBeTruthy();
+      const identity = { profileId: credential.profileId, sessionId: "session" };
+      const input = plainTextMobileComposerDraft("The accepted message");
+      const newer = plainTextMobileComposerDraft("My next draft");
+      f.publishHistory(mode !== "history delayed");
+      if (mode === "detail write failed") f.failCacheWrite("detail");
+      confirmFirstOnlineSend(f);
+      const duringWrite: string[] = [];
+      f.interceptWrite(async body => {
+        if (!body.includes(operationId)) return;
+        duringWrite.push(...first.client.state.pending.map(item => item.operationId));
+        if (mode === "history delayed") {
+          first.drafts.save(identity, newer);
+          await first.drafts.flush(identity);
+        }
+      });
+      expect(await first.client.send(input, { operationId, ordinarySourceKey })).toBe(true);
+      f.interceptWrite();
+      expect(duringWrite).toEqual([operationId]);
+      expect(first.client.state.pending).toEqual([]);
+      const expectedDraft = mode === "history delayed" ? newer : null;
+      expect(await first.drafts.readDurable(identity)).toEqual(expectedDraft);
+      const [copy] = first.client.taskOutboxItems();
+      expect(copy).toMatchObject({ operationId, state: "accepted", attempted: true, input, storageIds: [],
+        queueReceipt: { queueItemId: `queue-${operationId}`, runId: `run-${operationId}` } });
+      expect(copy?.queueReceipt?.historyEventId).toBe(mode === "history delayed" ? undefined : `history-${operationId}`);
+      expect(f.values.get("joko.mobile.task-outbox.v1")).not.toContain(credential.authKey);
+      expect((await f.cache.load(profileFromCredential(credential), "session"))?.detail?.timeline).toEqual([]);
+      first.client.dispose();
+
+      f.online(false);
+      const cold = f.makeClient();
+      await cold.client.start();
+      expect(cold.client.state.status).toBe("offline");
+      expect(cold.client.taskOutboxItems()).toEqual([copy]);
+      expect(await cold.drafts.readDurable(identity)).toEqual(expectedDraft);
+      await expect(cold.client.retryTaskOutbox(operationId)).rejects.toThrow("Only a failed");
+      f.failCacheWrite();
+      f.online();
+      const accepted = f.detail.queueItems[0]!.input!;
+      f.detail.timeline = [acceptedHistory(operationId, accepted, 11)];
+      await cold.client.refresh();
+      expect(cold.client.taskOutboxItems()).toEqual([]);
+      expect((await f.cache.load(profileFromCredential(credential), "session"))?.detail?.timeline.map(event => event.eventId))
+        .toEqual([`history-${operationId}`]);
+      expect(f.network.submit.mock.calls.map(call => call[1])).toEqual([operationId]);
+      expect(f.network.getOperation).not.toHaveBeenCalled();
+    });
+
+  it("keeps the original pending ID and draft when the accepted online copy cannot be written", async () => {
+    const f = await fixture(), { client, drafts } = f.makeClient();
+    f.online();
+    await client.start();
+    const operationId = "accepted-before-local-failure", ordinarySourceKey = client.taskHeaderSourceKey();
+    const input = plainTextMobileComposerDraft("Do not send twice");
+    confirmFirstOnlineSend(f);
+    f.failWrite(true);
+    expect(await client.send(input, { operationId, ordinarySourceKey })).toBe(true);
+    expect(client.state.error).toContain(`Check operation ${operationId}; do not send it again`);
+    expect(client.taskOutboxItems()).toEqual([]);
+    expect(client.state.pending).toMatchObject([{ kind: "send", operationId, state: "unknown" }]);
+    expect(await f.storage.loadPending()).toMatchObject([{ kind: "send", operationId }]);
+    expect(await drafts.readDurable({ profileId: credential.profileId, sessionId: "session" })).toEqual(input);
+    await expect(client.send(input, { operationId: "duplicate", ordinarySourceKey })).rejects.toThrow("previous input has an unknown result");
+    f.failWrite(false);
+    f.network.getOperation.mockResolvedValue(receipt(operationId, OperationState.SUCCEEDED, f.detail.queueItems[0]!.input));
+    await client.reconcile();
+    expect(f.network.getOperation).toHaveBeenCalledWith(credential, operationId, expect.any(AbortSignal));
+    expect(client.state.pending).toEqual([]);
+    expect(f.network.submit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["unverified source", "separate action", "structured text", "changed mutation", "changed input", "changed generation"] as const)(
+    "does not create an online accepted copy for %s", async mismatch => {
+      const f = await fixture(), { client } = f.makeClient();
+      f.online();
+      f.publishHistory(false);
+      await client.start();
+      const ordinarySourceKey = mismatch === "unverified source" ? "another-task" : client.taskHeaderSourceKey();
+      confirmFirstOnlineSend(f, operation => {
+        const queue = operation.result!.payload;
+        if (queue.case !== "queueItem") throw new Error("Missing test queue receipt");
+        if (mismatch === "changed mutation") operation.mutation!.preconditions[0]!.expectedGeneration++;
+        if (mismatch === "changed input") queue.value.input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Other" } }] });
+        if (mismatch === "changed generation") queue.value.version!.generation++;
+      });
+      const draft = mismatch === "structured text"
+        ? insertMobilePastedText(emptyMobileComposerDraft(), { start: 0, end: 0 }, "A pasted block", "paste-1").draft
+        : plainTextMobileComposerDraft("Original plain text");
+      await client.send(draft, { operationId: "no-accepted-copy", ordinarySourceKey, keepComposerDraft: mismatch === "separate action" });
+      expect(f.network.submit).toHaveBeenCalledOnce();
+      const store = new MobileTaskOutboxStore(f.plain);
+      await store.load();
+      expect(store.records).toEqual([]);
+    });
 
   it("restores the original accepted input before its own early reply on a cold offline open without resending", async () => {
     const f = await fixture(), first = f.makeClient();

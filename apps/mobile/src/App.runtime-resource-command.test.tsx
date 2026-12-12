@@ -908,6 +908,7 @@ it.each(["unmeasured input", "fast answer", "manual drag", "newer input", "uncon
     await act(async () => sendButton!.click());
     const operationId = send.mock.calls[0]?.[1]?.operationId;
     expect(operationId).toBe("selected-occurrence");
+    expect(send.mock.calls[0]?.[1]?.ordinarySourceKey).toBe("task-source");
     const initialRows = timelineList!.data as readonly { operationId?: string; optimistic?: boolean }[];
     const provisional = initialRows.findIndex(row => row.operationId === operationId && row.optimistic);
     expect(provisional).toBeGreaterThanOrEqual(0);
