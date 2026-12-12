@@ -16,8 +16,10 @@ import {
   setModelConfiguration,
   clearModelEffort
 } from "../model-picker-preferences.js";
-import type { ModelView } from "../model.js";
+import type { BackendView, ModelView } from "../model.js";
+import type { AppController } from "../controller.js";
 import { ModelPicker, type ModelPickerProps, type ModelPickerSelection } from "./ModelPicker.js";
+import { ModelSourceNotice } from "./ModelSourceNotice.js";
 import { Modal } from "./ui.js";
 
 const roots: Root[] = [];
@@ -43,6 +45,37 @@ afterEach(async () => {
 });
 
 describe("ModelPicker", () => {
+  it.each(["share", "device"] as const)("checks and opens the original route owner for a disconnected %s model", async kind => {
+    const refresh = vi.fn(async () => undefined);
+    const refreshProviderModels = vi.fn(async () => undefined);
+    const controller = { refresh, refreshProviderModels, getArtifactUrl: vi.fn(),
+      state: { connectionState: "connected", connectionGeneration: 1, snapshot: { providers: [], generation: 1n } }
+    } as unknown as AppController;
+    const original = models[0]!;
+    const route = { ...original, available: false, source: { kind, displayName: "Original computer",
+      nodeId: "bound-node", nodeName: "Original computer", nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false } };
+    const backend = { id: original.backendId, name: "Original backend" } as BackendView;
+    const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+    roots.push(root);
+    const originalUrl = window.location.href;
+    try {
+      await act(async () => root.render(<ModelSourceNotice controller={controller} backend={backend} selection={original}
+        model={route} t={key => key} />));
+      const click = (key: string) => act(async () => required(
+        [...container.querySelectorAll("button")].find(button => button.textContent === key)).click());
+      await click("modelPicker.checkSource");
+      if (kind === "share") {
+        expect(refresh).toHaveBeenCalledOnce();
+        expect(refreshProviderModels).not.toHaveBeenCalled();
+      } else {
+        expect(refresh).not.toHaveBeenCalled();
+        expect(refreshProviderModels).toHaveBeenCalledExactlyOnceWith(original.backendId, original.providerId, false);
+      }
+      await click("modelPicker.connectSource");
+      expect(window.location.hash).toBe(kind === "share" ? "#/settings/sharing" : "#/settings/providers");
+      expect(container.textContent).toContain("modelPicker.sourceRecoveryDraft");
+    } finally { window.history.replaceState(null, "", originalUrl); }
+  });
   it("uses a visible verified copy when the ordinary representative is hidden, and retains an explicit device search", async () => {
     const local = models[0]!;
     const device = (name: string) => ({ ...local, backendId: name, name, source: { kind: "device" as const, displayName: "Paid account",

@@ -20,19 +20,21 @@ export function ModelSourceNotice({ controller, backend, selection, model, t }: 
   const [checkError, setCheckError] = useState(false);
   const checkOwnerRef = useRef<object | undefined>(undefined);
   const checkFlightRef = useRef<object | undefined>(undefined);
+  const receivedShare = selection !== undefined && model?.source?.kind === "share";
   useEffect(() => {
     const owner = {}; checkOwnerRef.current = owner;
     checkFlightRef.current = undefined;
     setChecking(false); setCheckError(false);
     return () => { if (checkOwnerRef.current === owner) { checkOwnerRef.current = undefined; checkFlightRef.current = undefined; } };
   }, [controller.getArtifactUrl, controller.state.activeProfile?.id, controller.state.activeProfile?.serverId,
-    controller.state.snapshot.generation, controller.state.connectionState, backend?.id, selection?.providerId, selection?.modelId]);
+    controller.state.snapshot.generation, controller.state.connectionState, controller.state.connectionGeneration,
+    backend?.id, selection?.providerId, selection?.modelId, receivedShare]);
   const access = modelSourceAccess(backend, selection, model, controller.state.snapshot.providers);
   const authentication = access.authentication;
-  useEffect(() => { if (access.available) setLoginOpen(false); }, [access.available]);
+  useEffect(() => { if (access.available || receivedShare) setLoginOpen(false); }, [access.available, receivedShare]);
   if (access.available || backend === undefined && selection === undefined) return null;
   const pending = access.authenticationState === "pending" || access.authenticationState === "refreshing";
-  const canSignIn = authentication?.supportsLogin === true && authentication.loginMethods.length > 0
+  const canSignIn = !receivedShare && authentication?.supportsLogin === true && authentication.loginMethods.length > 0
     && authentication.routingEnabled !== false && model?.routingEnabled !== false;
   const disabled = controller.state.connectionState !== "connected" || pending || checking;
   const refresh = async (): Promise<void> => {
@@ -41,7 +43,7 @@ export function ModelSourceNotice({ controller, backend, selection, model, t }: 
     const flight = {}; checkFlightRef.current = flight;
     setChecking(true); setCheckError(false);
     try {
-      if (selection === undefined) await controller.refresh();
+      if (selection === undefined || receivedShare) await controller.refresh();
       else await controller.refreshProviderModels(backend.id, selection.providerId, false);
     }
     catch { if (checkOwnerRef.current === owner) setCheckError(true); }
@@ -64,12 +66,13 @@ export function ModelSourceNotice({ controller, backend, selection, model, t }: 
             if (canSignIn) setLoginOpen(true);
             else {
               const ownerWindow = event.currentTarget.ownerDocument.defaultView;
-              if (ownerWindow !== null) ownerWindow.location.hash = access.reason === "nativeUnavailable" ? "#/settings/about/backends" : "#/settings/providers";
+              if (ownerWindow !== null) ownerWindow.location.hash = receivedShare ? "#/settings/sharing"
+                : access.reason === "nativeUnavailable" ? "#/settings/about/backends" : "#/settings/providers";
             }
           }}>{t(canSignIn ? "providerLogin.signIn" : "modelPicker.connectSource")}</Button>
       </div>
     </div>
-    {loginOpen && authentication !== undefined && <ProviderLoginDialog controller={controller}
+    {loginOpen && !receivedShare && authentication !== undefined && <ProviderLoginDialog controller={controller}
       backendId={authentication.backendId} provider={authentication} loginMethods={authentication.loginMethods}
       t={t} onClose={() => setLoginOpen(false)} />}
   </>;
