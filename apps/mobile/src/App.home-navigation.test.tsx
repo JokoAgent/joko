@@ -22,6 +22,7 @@ import { useMobileHomeViewPreference } from "./mobile-home-view-preference";
 import { MobileComposerDraftStore } from "./composer-draft-store";
 import { MobileNewTaskDraftStore } from "./new-task-draft-store";
 import { plainTextMobileComposerDraft } from "./mobile-composer-document";
+import { settleMobileHoldToTalk } from "./mobile-hold-to-talk";
 import type { MobileComposerRichInput } from "./MobileComposerRichInput";
 import type { MobileDrawerProps } from "./MobileDrawer";
 import type { MobileTaskHeader } from "./MobileTaskHeader";
@@ -106,6 +107,8 @@ const writeClipboard = vi.fn(async () => true);
 const draftValues = new Map<string, string>();
 const drafts = new MobileComposerDraftStore({ getItem: async key => draftValues.get(key) ?? null,
   setItem: async (key, value) => { draftValues.set(key, value); }, removeItem: async key => { draftValues.delete(key); } });
+let mountedDrafts = drafts;
+const sendTask = vi.fn<MobileClient["send"]>();
 const originalDraftFlush = drafts.flush.bind(drafts);
 const draftFlush = vi.spyOn(drafts, "flush");
 const newTaskDraftValues = new Map<string, string>();
@@ -168,7 +171,7 @@ const partnerCallAudio = { permission: vi.fn(async () => true), start: vi.fn(asy
 let collaborationApi: import("./mobile-collaboration").MobileCollaborationApi | undefined;
 let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSheet").MobilePartnerProfileSheet> | undefined;
 const client = new Proxy({
-  get state() { return state; }, select, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer,
+  get state() { return state; }, select, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer, send: sendTask,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
   partnerRosterSources: () => empty,
   completeRetainedInboxTask, canQueueOfflineInbox, queueOfflineInbox, offlineInboxProjection: () => state.owner,
@@ -309,7 +312,7 @@ beforeAll(async () => {
     mobilePlainStorage: { getItem: async () => null, setItem: hydrate, removeItem: hydrate },
     mobileAttachmentFiles: { readOwnedBytes: async () => ({ bytes: Uint8Array.of(65) }), remove: removePairedFile },
     mobileReplyQuotePreferences: { snapshot: { ready: true, visible: true, saving: false, failed: false }, subscribe: () => () => {}, hydrate: async () => {} },
-    mobileComposerDrafts: drafts, mobileNewTaskDrafts: newTaskDrafts }, {
+    get mobileComposerDrafts() { return mountedDrafts; }, mobileNewTaskDrafts: newTaskDrafts }, {
     get: (object, key) => key in object ? object[key as keyof typeof object] : {}, has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} })
   }));
@@ -421,6 +424,8 @@ beforeEach(async () => {
     writeClipboard, onNew, onSelect, onMenu, onOpenShare, runNavigation, onBack, onSearchFocus, onNavigated, newTaskFlush]) spy.mockClear();
   dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 }; taskNavigationPort = undefined; finishDrawerClose = undefined;
   draftFlush.mockReset().mockImplementation(originalDraftFlush);
+  mountedDrafts = drafts;
+  sendTask.mockReset();
   drafts.save({ profileId: "profile", sessionId: "current" }, plainTextMobileComposerDraft("Retained composer"));
   await drafts.flush({ profileId: "profile", sessionId: "current" }); draftFlush.mockClear();
   select.mockImplementation(async sessionId => { state = { ...state, selectedId: sessionId }; });
@@ -873,6 +878,41 @@ describe("actual Home navigation hosts", () => {
     expect(await restored("Continue this task", "answer:go")).toBe(false);
     expect(sendRichAnswer).toHaveBeenCalledOnce();
   });
+  it.each(["declined", "thrown"] as const)(
+    "saves hold-to-talk text before a %s send and restores only the original task on cold reopen", async failure => {
+      platformOS = "ios";
+      const identity = { profileId: "hold-" + failure, sessionId: "current" };
+      state = { ...state, activeProfileId: identity.profileId };
+      await renderTask();
+      const { holdToTalk, ownerKey, locale, theme, onError } = composerProps;
+      expect(holdToTalk?.enabled).toBe(true);
+      expect(composerProps.draft.text).toBe("");
+      const recognized = plainTextMobileComposerDraft("Meet at 5, not 9.");
+      let beforeSend: ReturnType<typeof drafts.readSync> = null;
+      sendTask.mockImplementationOnce(async () => {
+        beforeSend = drafts.readSync(identity);
+        if (failure === "thrown") throw new Error("Send unavailable");
+        return false;
+      });
+      await act(async () => settleMobileHoldToTalk({ kind: "send", text: "  Meet at 5, not 9.  " },
+        { ...holdToTalk!, ownerKey, locale, theme, onError, onAvailabilityChange() {} }, true));
+      expect(beforeSend).toEqual(recognized);
+      expect(sendTask.mock.calls[0]?.[0]).toEqual(recognized);
+      expect(composerProps.draft).toEqual(recognized);
+
+      // Leave before the save debounce. Reopen with only the storage driver, not the live draft cache.
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      mountedDrafts = new MobileComposerDraftStore(drafts.driver);
+      expect(mountedDrafts.readSync(identity)).toBeNull();
+      await renderTask();
+      expect(mountedDrafts.readSync(identity)).toEqual(recognized);
+      expect(host.querySelector('[data-testid="task-composer"]')?.textContent).toBe(recognized.text);
+      expect(await mountedDrafts.read({ ...identity, sessionId: "other" })).toBeNull();
+      expect((await mountedDrafts.read({ ...identity, profileId: "profile" }))?.text).toBe("Retained composer");
+      expect(sendTask).toHaveBeenCalledOnce();
+    }
+  );
   it("binds handheld voice only to a confirmed ordinary task in the active surface", async () => {
     await renderTask();
     expect(voiceOptions.handheld).toBe(true);
