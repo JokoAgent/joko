@@ -120,7 +120,8 @@ export function followPairedDraft(options: {
   open(signal: AbortSignal): Promise<PairedDraftBinding | undefined>;
   current(): boolean;
   encode(signal: AbortSignal): Promise<PairedComposerDraft | undefined>;
-  install(draft: PairedComposerDraft | undefined, signal: AbortSignal): Promise<boolean>;
+  /** Editors that release files asynchronously can acknowledge a durable install before cleanup. */
+  install(draft: PairedComposerDraft | undefined, signal: AbortSignal, acknowledge: () => Promise<void>): Promise<boolean>;
   digest(bytes: Uint8Array): string;
   notify(notice?: DraftNotice): void;
 }): () => void {
@@ -172,8 +173,11 @@ export function followPairedDraft(options: {
         const full = await binding.read(true);
         if (!current() || full.revision !== head.revision || full.digest !== head.digest) return;
         if (digest(full.draft) !== full.digest) throw new Error("Incomplete draft.");
-        if (!await options.install(full.draft, signal)) return;
-        await binding.checkpoint(receipt);
+        const owner = binding;
+        let recorded: Promise<void> | undefined;
+        const acknowledge = () => recorded ??= owner.checkpoint(receipt).then(() => undefined);
+        if (!await options.install(full.draft, signal, acknowledge)) return;
+        await acknowledge();
         stopped = true;
       } else if (base?.revision !== receipt.revision || base.digest !== receipt.digest || base.pending !== undefined) {
         await binding.checkpoint(receipt);

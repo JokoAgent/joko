@@ -114,6 +114,8 @@ const newTaskDrafts = new MobileNewTaskDraftStore({ getItem: async key => newTas
 const newTaskFlush = vi.spyOn(newTaskDrafts, "flush");
 const createNewTask = vi.fn<MobileClient["create"]>(async () => ({ created: false, sent: false, definitive: true }));
 const openNewComposerDraft = vi.fn<MobileClient["openNewComposerDraft"]>();
+const openPairedDraft = vi.fn<MobileClient["openPairedDraft"]>();
+const removePairedFile = vi.fn(async () => {});
 const newTaskNativeSessionBrowser = vi.fn<MobileClient["newTaskNativeSessionBrowser"]>();
 const projectNewTaskWorker = vi.fn<MobileClient["newTaskCollaborationDraft"]>();
 const taskModelGroupTransport = vi.fn<MobileClient["taskModelGroupTransport"]>();
@@ -185,7 +187,7 @@ const client = new Proxy({
   taskCollaborationApi: () => collaborationApi,
   newTaskCollaborationDraft: projectNewTaskWorker,
   newComposerOwnerKey: () => openNewComposerDraft.getMockImplementation() && "node/form",
-  openNewComposerDraft,
+  openNewComposerDraft, openPairedDraft,
   newTaskNativeSessionBrowser,
   newTaskModels: () => empty,
   taskModelGroupTransport,
@@ -305,6 +307,7 @@ beforeAll(async () => {
     mobileUpdates: { snapshot: { startup: "ready" }, subscribe, start: hydrate },
     mobileInteractionDrafts: { flush: hydrate },
     mobilePlainStorage: { getItem: async () => null, setItem: hydrate, removeItem: hydrate },
+    mobileAttachmentFiles: { readOwnedBytes: async () => ({ bytes: Uint8Array.of(65) }), remove: removePairedFile },
     mobileReplyQuotePreferences: { snapshot: { ready: true, visible: true, saving: false, failed: false }, subscribe: () => () => {}, hydrate: async () => {} },
     mobileComposerDrafts: drafts, mobileNewTaskDrafts: newTaskDrafts }, {
     get: (object, key) => key in object ? object[key as keyof typeof object] : {}, has: () => true,
@@ -601,6 +604,72 @@ it("does not reposition the already mounted task list when the selected task cha
   expect(scrollHomeTo).not.toHaveBeenCalled();
 });
 
+it("follows consecutive paired updates through a slow phone save and an outstanding file release", async () => {
+  const { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } = await import("@joko/contracts");
+  const { createHash } = await import("node:crypto");
+  const identity = { profileId: "profile" };
+  const receipt = (next?: import("@joko/connection-transport").DraftCheckpoint) =>
+    newTaskDrafts.pairedCheckpoint(identity, "node/form", () => true, next);
+  const digest = (body: import("@joko/contracts").PairedComposerDraft) =>
+    createHash("sha256").update(pairedDraftBytes(undefined, body)).digest("hex");
+  const remote = (revision: bigint, text: string) => {
+    const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }] });
+    return create(ComposerDraftStateSchema, { revision, draft, digest: digest(draft) });
+  };
+  const data = Uint8Array.of(65), fileName = "note.txt", mediaType = "text/plain";
+  const attachment = { state: "local", kind: "file", attachmentId: "prior-file", fileName, mediaType, byteSize: 1,
+    sha256Hex: createHash("sha256").update(data).digest("hex"), capturedAtUnixMs: 1 } as const;
+  newTaskDrafts.save(identity, { targetId: "", name: "Phone title",
+    input: { ...plainTextMobileComposerDraft(""), attachments: [attachment] } });
+  await newTaskDrafts.flush(identity);
+  await receipt({ revision: "1", digest: digest(create(PairedComposerDraftSchema, { files: [{ name: fileName, mediaType, data }] })) });
+
+  let head = remote(2n, "First"), resumeSave!: () => void, release!: () => void;
+  const saving = new Promise<void>(resolve => { resumeSave = resolve; });
+  const releasing = new Promise<void>(resolve => { release = resolve; });
+  const write = vi.fn(), checkpoint = vi.fn(receipt);
+  openNewComposerDraft.mockReturnValue({ read: async () => head, checkpoint, write });
+  removePairedFile.mockReturnValueOnce(releasing);
+  const save = vi.spyOn(newTaskDrafts.driver, "setItem").mockImplementationOnce(async (key, value) => {
+    await saving;
+    newTaskDraftValues.set(key, value);
+  });
+  onTestFinished(async () => {
+    resumeSave(); release(); save.mockRestore(); removePairedFile.mockReset(); openNewComposerDraft.mockReset();
+    await newTaskDrafts.clear(identity, true);
+  });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await act(async () => root.render(createElement(NewTaskScreen, {
+    colors, state, locale: "en", onBack, onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false
+  })));
+  await advance(600);
+  expect(newTaskDrafts.readSync(identity)?.input.text).toBe("First");
+  expect((await newTaskDrafts.readDurable(identity))?.input.attachments).toEqual([attachment]);
+  expect(removePairedFile).not.toHaveBeenCalled();
+  head = remote(3n, "Second");
+  await advance(600);
+  expect(openNewComposerDraft).toHaveBeenCalledTimes(1);
+  resumeSave();
+  await advance(1);
+  expect(removePairedFile).toHaveBeenCalledWith("profile", attachment);
+  expect((await newTaskDrafts.readDurable(identity))?.input.text).toBe("Second");
+  expect(composerProps.draft.text).toBe("Second");
+  expect(await receipt()).toEqual({ revision: "3", digest: head.digest });
+  head = remote(4n, "Second");
+  await advance(600);
+  expect(await receipt()).toEqual({ revision: "4", digest: head.digest });
+  head = create(ComposerDraftStateSchema, { revision: 5n });
+  await advance(3000);
+  release();
+  await advance(1);
+  expect(await receipt()).toEqual({ revision: "5", digest: "" });
+  expect(checkpoint.mock.calls.flatMap(([value]) => value ? [value.revision] : [])).toEqual(["2", "3", "4", "5"]);
+  expect((await newTaskDrafts.readDurable(identity))?.input.text).toBe("");
+  expect(newTaskDrafts.readSync(identity)?.name).toBe("Phone title");
+  expect(write).not.toHaveBeenCalled();
+  expect(createNewTask).not.toHaveBeenCalled();
+});
+
 it("pushes the selected phone copy from the ordinary new form without creating a task", async () => {
   const { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } = await import("@joko/contracts");
   const { createHash } = await import("node:crypto");
@@ -737,6 +806,41 @@ async function renderTask(patch: Partial<TaskProps> = {}): Promise<void> {
 async function closeTaskDrawer(): Promise<void> { await act(async () => finishDrawerClose?.()); }
 
 describe("actual Home navigation hosts", () => {
+  it("resumes a paired task after a short disconnect without applying the retired observer's reply", async () => {
+    const { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } = await import("@joko/contracts");
+    const { createHash } = await import("node:crypto");
+    const identity = { profileId: "paired-task-profile", sessionId: "current" };
+    const remote = (revision: bigint, text: string) => {
+      const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }] });
+      return create(ComposerDraftStateSchema, { revision, draft,
+        digest: createHash("sha256").update(pairedDraftBytes(identity.sessionId, draft)).digest("hex") });
+    };
+    const first = remote(1n, "First"), second = remote(2n, "Second");
+    let reply!: (value: typeof first) => void;
+    const pending = new Promise<typeof first>(resolve => { reply = resolve; });
+    const write = vi.fn();
+    openPairedDraft.mockReturnValueOnce({ read: async full => full ? pending : first, write })
+      .mockReturnValue({ read: async () => second, write });
+    onTestFinished(() => { openPairedDraft.mockReset(); });
+    const snapshot = create(SnapshotSchema, { ...state.owner!, sessions: state.owner!.sessions.map(item =>
+      item.sessionId === identity.sessionId ? create(SessionSchema, { ...item, composerDraftSync: true }) : item) });
+    state = { ...state, activeProfileId: identity.profileId, owner: snapshot, detail: snapshot };
+    await renderTask();
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(openPairedDraft).toHaveBeenCalledOnce();
+    state = { ...state, status: "offline" };
+    await renderTask();
+    state = { ...state, status: "connected" };
+    headerSourceEpoch++;
+    await renderTask();
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => { reply(first); await vi.advanceTimersByTimeAsync(1); });
+    expect(composerProps.draft.text).toBe("Second");
+    expect((await drafts.readDurable(identity))?.text).toBe("Second");
+    expect(await drafts.pairedDraftCheckpoint(identity)).toEqual({ revision: "2", digest: second.digest });
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("retires a completed rich answer binding when its original writable task surface closes", async () => {
     const completion = create(EventSchema, { eventId: "rich-completed", identity: { sessionId: "current", runId: "run", backendId: "backend" },
       cursor: { generation: 1n, sequence: 5n }, payload: { kind: { case: "messageCompleted", value: { messageId: "rich-answer",

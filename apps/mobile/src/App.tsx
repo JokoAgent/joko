@@ -91,7 +91,7 @@ import { MOBILE_FILE_SHARE_MAXIMUM_BYTES, mobileNetwork } from "./network";
 import { draftLabels, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
 import { sha256 as pairedSha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex as pairedHex } from "@noble/hashes/utils.js";
-import { decodeMobileDraft, encodeMobileDraft } from "./paired-composer-draft";
+import { decodeMobileDraft, encodeMobileDraft, finishMobileDraftInstall, waitForMobileDraftInstall } from "./paired-composer-draft";
 import { mobileDeviceNameSource } from "./mobile-device-name";
 import { mobileDiscovery } from "./native-lan-discovery";
 import {
@@ -3816,9 +3816,12 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     };
     return followPairedDraft({
       current, notify: setPairedNotice, digest: bytes => pairedHex(pairedSha256(bytes)),
-      open: async signal => client.openNewComposerDraft(pairedKey, signal),
+      open: async signal => {
+        await waitForMobileDraftInstall(identity);
+        if (!signal.aborted && current()) return client.openNewComposerDraft(pairedKey, signal);
+      },
       encode: async signal => { await local(); return encodeMobileDraft(draft.input, profileId, mobileAttachmentFiles, signal); },
-      install: async (body, signal) => {
+      install: async (body, signal, acknowledge) => {
         const snap = await local();
         const staged = await decodeMobileDraft(body, profileId, mobileAttachmentFiles,
           client.newTaskAttachmentControls(draft.targetId)?.policy, randomUUID, signal);
@@ -3833,12 +3836,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         selectionRef.current = { start: end, end };
         setComposerSelection(selectionRef.current);
         setDraft(next);
-        await mobileNewTaskDrafts.flush(identity);
-        const retained = mobileNewTaskDrafts.readSync(identity);
-        for (const prior of draft.input.attachments) if (!retained?.input.attachments.some(a => a.attachmentId === prior.attachmentId)) {
-          await mobileAttachmentFiles.remove(profileId, prior);
-        }
-        return true;
+        return finishMobileDraftInstall(identity, mobileNewTaskDrafts.flush(identity), acknowledge,
+          mobileAttachmentFiles, draft.input.attachments, () => mobileNewTaskDrafts.readSync(identity));
       }
     });
   }, [pairedReady, pairedKey, profileId, draft, newTaskRevision, attachmentControls?.surfaceOwnerKey]);
@@ -3847,7 +3846,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     if (!identity || voice.busy) return;
     const submission = draftRef.current;
     if (submission.collaboration && !collaborationForm) { setError(mobileMessage(locale, "newTask.returnActive")); return; }
-    const clearPaired = pairedReady && pairedKey ? prepareNewComposerClear(async signal => client.openNewComposerDraft(pairedKey, signal),
+    const clearPaired = pairedReady && pairedKey ? prepareNewComposerClear(async signal => {
+      await waitForMobileDraftInstall(identity);
+      return client.openNewComposerDraft(pairedKey, signal);
+    },
       signal => encodeMobileDraft(submission.input, identity.profileId, mobileAttachmentFiles, signal), bytes => pairedHex(pairedSha256(bytes))) : undefined;
     const decision = new MobileUploadLeaveDecision();
     uploadLeaveDecisionRef.current?.dispose(); uploadLeaveDecisionRef.current = decision;
@@ -6501,11 +6503,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     return followPairedDraft({
       sessionId: identity.sessionId, current, notify: setPairedNotice, digest: bytes => pairedHex(pairedSha256(bytes)),
       open: async signal => {
+        await waitForMobileDraftInstall(identity);
+        if (signal.aborted || !current()) return;
         const port = client.openPairedDraft(identity.sessionId, key, signal);
         return port && { ...port, checkpoint: (next?: import("@joko/connection-transport").DraftCheckpoint) => mobileComposerDrafts.pairedDraftCheckpoint(identity, next) };
       },
       encode: async signal => { await local(); return encodeMobileDraft(draft, identity.profileId, mobileAttachmentFiles, signal); },
-      install: async (body, signal) => {
+      install: async (body, signal, acknowledge) => {
         const snap = await local();
         const staged = await decodeMobileDraft(body, identity.profileId, mobileAttachmentFiles, client.taskAttachmentControls(true)?.policy, randomUUID, signal);
         let adopted = false;
@@ -6517,12 +6521,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         setDraft(staged.draft);
         composerSelectionRef.current = { start: staged.draft.text.length, end: staged.draft.text.length };
         setComposerSelection(composerSelectionRef.current);
-        await mobileComposerDrafts.flush(identity);
-        const retained = mobileComposerDrafts.readSync(identity);
-        for (const prior of draft.attachments) if (!retained?.attachments.some(item => item.attachmentId === prior.attachmentId)) {
-          await mobileAttachmentFiles.remove(identity.profileId, prior);
-        }
-        return true;
+        return finishMobileDraftInstall(identity, mobileComposerDrafts.flush(identity), acknowledge,
+          mobileAttachmentFiles, draft.attachments, () => mobileComposerDrafts.readSync(identity));
       }
     });
   }, [pairedReady, draftIdentityKey, headerSourceKey, attachmentControls?.surfaceOwnerKey, draft, client]);

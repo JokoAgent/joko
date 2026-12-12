@@ -6,6 +6,38 @@ import { emptyMobileComposerDraft, mobileComposerAtomToken, normalizeMobileCompo
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
 import type { MobileAttachmentPolicy, MobileComposerAttachment } from "./mobile-attachments";
 import { parseMobileIncomingSharePartIdentity } from "./mobile-incoming-share-order";
+import type { MobileNewTaskDraft } from "./new-task-draft-store";
+
+type DraftOwner = { readonly profileId: string; readonly sessionId?: string };
+const installKey = (owner: DraftOwner) => JSON.stringify([owner.profileId, owner.sessionId]);
+const installing = new Map<string, Promise<void>>();
+
+/** Re-mounted editors share the durable store, not the previous effect's abort signal. */
+export async function waitForMobileDraftInstall(owner: DraftOwner) {
+  await installing.get(installKey(owner));
+}
+
+export async function finishMobileDraftInstall(owner: DraftOwner, persisted: Promise<void>, acknowledge: () => Promise<void>,
+  files: MobileAttachmentFiles, previous: readonly MobileComposerAttachment[], read: () => MobileComposerDraft | MobileNewTaskDraft | null) {
+  const key = installKey(owner);
+  const recorded = persisted.then(acknowledge);
+  installing.set(key, recorded);
+  try { await recorded; }
+  finally { if (installing.get(key) === recorded) installing.delete(key); }
+
+  // A later edit may have reclaimed a file while another removal was in flight.
+  for (const prior of previous) {
+    const uses = (draft?: MobileComposerDraft) => draft?.attachments.some(item =>
+      item.attachmentId === prior.attachmentId || item.annotation?.source.storageId === prior.attachmentId);
+    const retained = read();
+    if (retained && ("input" in retained
+      ? uses(retained.input) || uses(retained.submission?.input) || uses(retained.conversation?.input)
+        || retained.conversation?.followUps.some(item => uses(item.input))
+      : uses(retained))) continue;
+    await files.remove(owner.profileId, prior).catch(() => undefined);
+  }
+  return true;
+}
 
 export async function encodeMobileDraft(source: MobileComposerDraft, profileId: string, files: MobileAttachmentFiles, signal: AbortSignal) {
   if (source.replyQuote || source.todoQuote || source.mentions.length || source.slashCommands.length || source.attachments.length > pairedDraftFileCount
