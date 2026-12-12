@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants as fileConstants } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { Script, runInNewContext } from "node:vm";
@@ -408,6 +408,81 @@ describe("remote Git checkout authority", () => {
         await expect(retire()).resolves.toBe("released");
         await expect(recovered.inspectExact(plan)).resolves.toEqual({ status: "released" });
         await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(git(["show-ref", "--verify", "--hash", "refs/heads/" + plan.branch]).trim()).toBe(plan.sourceCommit);
+      } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  );
+
+  it.each(["preparing", "cleaning"] as const)(
+    "settles a missing %s checkout only against the original repository and vacant Git registration",
+    { timeout: 60_000 }, async phase => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-pending-")));
+      const repositoryRoot = join(root, "project");
+      const storageRoot = join(root, "remote worktrees");
+      const git = (args: readonly string[]) => execFileSync("git", args, {
+        cwd: repositoryRoot, encoding: "utf8", windowsHide: true, timeout: 30_000
+      });
+      try {
+        await mkdir(repositoryRoot);
+        git(["init", "--initial-branch=main"]);
+        git(["-c", "user.name=Joko Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"]);
+        const hooks = join(root, "hooks");
+        await mkdir(hooks);
+        await writeFile(join(hooks, "post-checkout"), "#!/bin/sh\nprintf interrupted > late.txt\n", { mode: 0o755 });
+        git(["config", "core.hooksPath", hooks]);
+        const service = await localRemoteCheckoutService(storageRoot);
+        const plan = await service.plan({
+          sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child", sourceCwd: repositoryRoot,
+          authority: { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
+        });
+        await expect(service.derive(plan)).rejects.toMatchObject({ code: "SOURCE_CHANGED", stateMayHaveChanged: true });
+        git(["config", "--unset", "core.hooksPath"]);
+        await rm(join(plan.path, "late.txt"));
+        if (phase === "cleaning") {
+          // Git refuses normal removal after cleanup durably records its intent.
+          git(["worktree", "lock", plan.path]);
+          await expect(service.cleanupPending(plan)).rejects.toMatchObject({ code: "REMOTE_FAILED", stateMayHaveChanged: true });
+          git(["worktree", "unlock", plan.path]);
+        }
+        const recovered = await localRemoteCheckoutService(storageRoot);
+        const manifestPath = join(storageRoot, "leases", plan.leaseId + ".json");
+        const manifest = await readFile(manifestPath, "utf8");
+        expect(JSON.parse(manifest)).toMatchObject({ phase, plan });
+        const assertPending = async (code: string) => {
+          await expect(recovered.cleanupPending(plan)).rejects.toMatchObject({ code });
+          expect(await readFile(manifestPath, "utf8")).toBe(manifest);
+          await expect(recovered.inspectExact(plan)).resolves.toEqual({ status: "pending" });
+        };
+
+        const moved = join(root, "moved");
+        await rename(plan.path, moved);
+        await assertPending("OUTCOME_UNKNOWN"); // Original path is still registered.
+        await rename(moved, plan.path);
+        git(["worktree", "move", plan.path, moved]);
+        await assertPending("OUTCOME_UNKNOWN"); // Git now registers the same branch elsewhere.
+        git(["worktree", "remove", moved]);
+
+        const original = join(root, "original-project");
+        await rename(repositoryRoot, original);
+        execFileSync("git", ["clone", "--local", original, repositoryRoot], { windowsHide: true, timeout: 30_000 });
+        expect(git(["rev-parse", "HEAD"]).trim()).toBe(plan.sourceCommit);
+        await writeFile(join(repositoryRoot, "unrelated.txt"), "user content");
+        await assertPending("LEASE_CONFLICT");
+        expect(await readFile(join(repositoryRoot, "unrelated.txt"), "utf8")).toBe("user content");
+        await rename(repositoryRoot, join(root, "replacement-project"));
+        await rename(original, repositoryRoot);
+
+        if (process.platform !== "win32") {
+          await symlink(moved, plan.path);
+          await assertPending("CHECKOUT_UNSAFE");
+          expect(await readlink(plan.path)).toBe(moved);
+          await rm(plan.path);
+        }
+        await expect(recovered.cleanupPending(plan)).resolves.toBe("released");
+        await expect(recovered.inspectExact(plan)).resolves.toEqual({ status: "released" });
+        await expect(recovered.cleanupPending(plan)).resolves.toBe("released");
         expect(git(["show-ref", "--verify", "--hash", "refs/heads/" + plan.branch]).trim()).toBe(plan.sourceCommit);
       } finally {
         await rm(root, { recursive: true, force: true, maxRetries: 3 });

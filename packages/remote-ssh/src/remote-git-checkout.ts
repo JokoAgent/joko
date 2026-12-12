@@ -648,7 +648,7 @@ function checkLayout(root,p) {
   ordinary(root); ordinary(path.join(root,'checkouts')); ordinary(path.join(root,'leases'));
 }
 function verifyLeaseRepository(m) {
-  const repositoryRoot=m.lease.repositoryRoot;
+  const repositoryRoot=m.lease?.repositoryRoot??m.plan.repositoryRoot;
   const source=metadata(repositoryRoot);
   if(!samePath(source.root,repositoryRoot)||!samePath(source.dir,source.common)||
     !samePath(source.common,m.repositoryCommon)||source.commonDev!==m.repositoryCommonDev||
@@ -728,9 +728,11 @@ function prepareSource(plan,root) {
   if(sourceSnapshot(current)!==plan.sourceSnapshot) fail('SOURCE_CHANGED');
   return capture(current.root);
 }
-function registered(root,checkout) {
-  const listing=out(root,['worktree','list','--porcelain']).split('\n');
-  return listing.some(line=>line.startsWith('worktree ')&&samePath(gitPath(root,line.slice(9),false),checkout));
+function registered(root,checkout,branch) {
+  const listing=utf8(git(root,['worktree','list','--porcelain','-z'])).split('\0');
+  if(!listing[0].startsWith('worktree ')) fail('OUTCOME_UNKNOWN',true);
+  return listing.some(line=>(line.startsWith('worktree ')&&samePath(gitPath(root,line.slice(9),false),checkout))||
+    (branch!==undefined&&line==='branch refs/heads/'+branch));
 }
 function branchPresent(root,branch) {
   const result=cp.spawnSync('git',['show-ref','--verify','--quiet','refs/heads/'+branch],{
@@ -783,17 +785,25 @@ function removableCheckout(cwd,gitDir) {
   if(fs.readdirSync(gitDir).some(name=>operations.has(name)||name.endsWith('.lock'))) return false;
   return git(cwd,['status','--porcelain=v2','-z','--untracked-files=all','--ignored=matching']).length===0;
 }
+function finishPendingCleanup(root,m) {
+  const plan=m.plan;
+  // An empty slot in a replacement repository does not prove that our checkout was retired.
+  verifyLeaseRepository(m);
+  if(registered(plan.repositoryRoot,plan.path,plan.branch)) fail('OUTCOME_UNKNOWN',true);
+  checkLayout(root,plan.path);
+  if(fs.lstatSync(plan.path,{throwIfNoEntry:false})!==undefined) fail('OUTCOME_UNKNOWN',true);
+  saveManifest(root,{...m,phase:'released'}); return 'released';
+}
 function cleanup(root,plan) {
   const m=readManifest(root,plan.leaseId);
   if(!m) { if(orphaned(plan)) fail('LEASE_CONFLICT'); return 'absent'; }
   if(!samePlan(m.plan,plan)) fail('LEASE_CONFLICT');
   if(m.phase==='released') return 'released';
   if((m.phase!=='preparing'&&m.phase!=='cleaning')||m.lease) fail('LEASE_CONFLICT');
-  if(!fs.existsSync(plan.path)) {
-    if(registered(m.repositoryRoot,plan.path)) fail('OUTCOME_UNKNOWN',true);
-    saveManifest(root,{...m,phase:'released'}); return 'released';
-  }
-  checkLayout(root,plan.path); ordinary(plan.path);
+  if(m.repositoryRoot!==plan.repositoryRoot||m.sourceHead!==plan.sourceCommit) fail('LEASE_CONFLICT');
+  checkLayout(root,plan.path);
+  if(fs.lstatSync(plan.path,{throwIfNoEntry:false})===undefined) return finishPendingCleanup(root,m);
+  ordinary(plan.path);
   const meta=metadata(plan.path), source=metadata(m.repositoryRoot);
   if(!samePath(meta.root,plan.path)||samePath(meta.dir,meta.common)||!samePath(meta.common,source.common)||
     !samePath(source.root,m.repositoryRoot)||meta.branch!==plan.branch||meta.head!==m.sourceHead||
@@ -802,8 +812,7 @@ function cleanup(root,plan) {
   if(!removableCheckout(plan.path,meta.dir)) return 'preserved';
   saveManifest(root,{...m,phase:'cleaning'});
   git(m.repositoryRoot,['worktree','remove',plan.path],{changed:true});
-  if(fs.existsSync(plan.path)||registered(m.repositoryRoot,plan.path)) fail('OUTCOME_UNKNOWN',true);
-  saveManifest(root,{...m,phase:'released'}); return 'released';
+  return finishPendingCleanup(root,m);
 }
 function release(root,lease) {
   const m=readManifest(root,lease.id);
