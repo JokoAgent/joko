@@ -16,7 +16,7 @@ import {
   type WorkspaceFilesSidebarHandle,
   type WorkspaceFilesSidebarProps
 } from "./WorkspaceFilesSidebar.js";
-import type { WorkspaceFilesEntryView } from "./workspace-tree-state.js";
+import { saveWorkspaceExpandedPaths, type WorkspaceFilesEntryView } from "./workspace-tree-state.js";
 
 const roots: Root[] = [];
 
@@ -171,6 +171,71 @@ describe("WorkspaceFilesSidebar search clearing", () => {
 });
 
 describe("WorkspaceFilesSidebar directory refresh lifecycle", () => {
+  const paths = Array.from({ length: 12 }, (_, index) => `pkg${index}`);
+  const folders = paths.map(path => ({ path, name: path, kind: "directory" as const }));
+
+  it("restores at most eight directories at once, releasing a slot on success or failure", async () => {
+    saveWorkspaceExpandedPaths("workspace-a", new Set(paths), localStorage);
+    const host = mountDirectoryHost();
+    await host.render("workspace-a");
+    const requested = () => host.requests.map(request => request.parentPath);
+    expect(requested()).toEqual(["", ...paths.slice(0, 7)]);
+
+    await act(async () => host.requests[0]!.resolve(folders));
+    expect(requested()).toEqual(["", ...paths.slice(0, 8)]);
+    expect(host.container.querySelector('[data-relative-path="pkg11"] .is-spinning')).not.toBeNull();
+    await act(async () => host.requests[1]!.reject(new Error("Unavailable")));
+    expect(requested()).toEqual(["", ...paths.slice(0, 9)]);
+    expect(host.container.textContent).toContain("Files could not be loaded.");
+    for (let index = 2; index < host.requests.length; index += 1) {
+      await act(async () => host.requests[index]!.resolve([]));
+      expect(host.requests.length - index - 1).toBeLessThanOrEqual(8);
+    }
+    expect(requested()).toEqual(["", ...paths]);
+    expect(host.container.querySelectorAll(".workspace-files-tree__empty-folder")).toHaveLength(11);
+    expect(host.container.querySelector(".workspace-files-tree__row .is-spinning")).toBeNull();
+  });
+
+  it("lets a selection and a reopened folder bypass restore without repeating them or reading a folded folder", async () => {
+    saveWorkspaceExpandedPaths("workspace-a", new Set(paths), localStorage);
+    const host = mountDirectoryHost();
+    await host.render("workspace-a", "pkg11/note.txt");
+    expect(host.requests.map(request => request.parentPath)).toEqual(["", ...paths.slice(0, 7), "pkg11"]);
+    await act(async () => host.requests[0]!.resolve(folders));
+    const folder = (path: string) => host.container.querySelector<HTMLButtonElement>(`[data-relative-path="${path}"]`)!;
+    await act(async () => { folder("pkg8").click(); folder("pkg10").click(); });
+    await act(async () => folder("pkg10").click());
+    expect(host.requests.at(-1)?.parentPath).toBe("pkg10");
+
+    await act(async () => { for (const request of host.requests.slice(1, 8)) request.resolve([]); });
+    expect(host.requests.map(request => request.parentPath)).toEqual(["", ...paths.slice(0, 7), "pkg11", "pkg7", "pkg10", "pkg9"]);
+    expect(folder("pkg8").getAttribute("aria-expanded")).toBe("false");
+    expect(folder("pkg8").querySelector(".is-spinning")).toBeNull();
+    await host.render("workspace-b");
+    await act(async () => { for (const request of host.requests.slice(8, 12)) request.resolve([]); });
+    expect(host.requests).toHaveLength(13);
+  });
+
+  it.each(["workspace switch", "collapse all"])("retires queued restores on %s", async action => {
+    saveWorkspaceExpandedPaths("workspace-a", new Set(paths), localStorage);
+    const host = mountDirectoryHost();
+    await host.render("workspace-a");
+    const started = host.requests.slice();
+    expect(started).toHaveLength(8);
+    if (action === "workspace switch") await host.render("workspace-b");
+    else await act(async () => host.container.querySelector<HTMLButtonElement>('button[aria-label="Collapse all folders"]')!.click());
+    await act(async () => {
+      for (const request of started) request.resolve(request.parentPath === "" ? folders : []);
+    });
+    expect(host.requests.filter(request => request.workspaceId === "workspace-a")).toHaveLength(8);
+    if (action === "workspace switch") {
+      expect(host.requests.at(-1)).toMatchObject({ workspaceId: "workspace-b", parentPath: "" });
+      expect(host.container.textContent).not.toContain("pkg0");
+    } else {
+      expect(host.container.querySelectorAll('[aria-expanded="false"][role="treeitem"]')).toHaveLength(paths.length);
+    }
+  });
+
   it("coalesces watcher bursts and keeps one successor read without starving the active request", async () => {
     vi.useFakeTimers();
     const host = mountDirectoryHost();
@@ -354,18 +419,21 @@ function mountDirectoryHost(searchWorkspace: WorkspaceFilesSidebarProps["searchW
   const ref = createRef<WorkspaceFilesSidebarHandle>();
   const requests: Array<{
     readonly workspaceId: string;
+    readonly parentPath: string;
     readonly resolve: (entries: readonly WorkspaceFilesEntryView[]) => void;
+    readonly reject: (error: Error) => void;
   }> = [];
-  const loadDirectory = ({ workspaceId }: { readonly workspaceId: string }) => new Promise<readonly WorkspaceFilesEntryView[]>((resolve) => {
-    requests.push({ workspaceId, resolve });
+  const loadDirectory: WorkspaceFilesSidebarProps["loadDirectory"] = ({ workspaceId, parentPath }) => new Promise((resolve, reject) => {
+    requests.push({ workspaceId, parentPath, resolve, reject });
   });
   return {
     container,
     requests,
-    render: async (workspaceId: string) => {
+    render: async (workspaceId: string, selectedPath?: string) => {
       await act(async () => root.render(<WorkspaceFilesSidebar
         ref={ref}
         workspaceId={workspaceId}
+        {...(selectedPath === undefined ? {} : { selectedPath })}
         workspaceDisplayName={workspaceId}
         loadDirectory={loadDirectory}
         searchWorkspace={searchWorkspace}

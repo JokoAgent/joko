@@ -80,6 +80,7 @@ import {
 import "./workspace-files-sidebar.css";
 
 const SEARCH_DEBOUNCE_MS = 250;
+const DIRECTORY_RESTORE_CONCURRENCY = 8;
 
 export interface WorkspaceFilesSearchRequest {
   readonly workspaceId: string;
@@ -777,7 +778,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
           {visibleRows.map((row) => {
             const directory = row.entry.kind === "directory" ? tree.directories.get(row.entry.path) : undefined;
             const expanded = row.entry.kind === "directory" && tree.expanded.has(row.entry.path);
-            const loading = directory?.status === "loading";
+            const loading = directory?.status === "loading" || (expanded && directory === undefined);
             const pendingChild = inlineOperation !== undefined
               && inlineOperation.kind !== "rename"
               && inlineOperation.parentPath === row.entry.path;
@@ -931,6 +932,7 @@ function useWorkspaceDirectoryTree(input: {
     const flight: DirectoryLoadFlight = {
       phase: inflight === undefined ? "running" : "queued",
       promise: Promise.resolve().then(async (): Promise<boolean> => {
+        if (generationRef.current !== generation) return false;
         if (inflight !== undefined) {
           await inflight.promise;
           if (generationRef.current !== generation || requestTokens.current.get(parentPath) !== token) return false;
@@ -966,7 +968,7 @@ function useWorkspaceDirectoryTree(input: {
   }, [input.loadDirectory, input.workspaceId, replaceDirectories]);
 
   useLayoutEffect(() => {
-    generationRef.current += 1;
+    const generation = ++generationRef.current;
     revealTokenRef.current += 1;
     requestTokens.current.clear();
     inflightRequests.current.clear();
@@ -979,7 +981,20 @@ function useWorkspaceDirectoryTree(input: {
     const restored = loadWorkspaceExpandedPaths(input.workspaceId, currentStorage());
     expandedRef.current = restored;
     setExpanded(restored);
-    void Promise.all(["", ...restored].map((path) => load(path, true)));
+
+    // Only background restore is budgeted. Direct reveals and user opens take
+    // their own token immediately, as do invalidations of a still-queued path.
+    const paths = ["", ...restored];
+    for (const path of paths) requestTokens.current.set(path, 0);
+    let next = 0;
+    const restore = async (): Promise<void> => {
+      while (generationRef.current === generation && next < paths.length) {
+        const path = paths[next++]!;
+        if (requestTokens.current.get(path) !== 0 || (path !== "" && !expandedRef.current.has(path))) continue;
+        await load(path, true);
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(DIRECTORY_RESTORE_CONCURRENCY, paths.length) }, restore));
   }, [currentStorage, input.initialDirectories, input.workspaceId, load]);
 
   const toggleDirectory = useCallback((requestedPath: string): void => {
@@ -1032,7 +1047,7 @@ function useWorkspaceDirectoryTree(input: {
     }, 50);
   }, [load]);
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     generationRef.current += 1;
     requestTokens.current.clear();
     inflightRequests.current.clear();
