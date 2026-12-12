@@ -883,7 +883,12 @@ function ModelRows({
         tabIndex={row.model.available ? 0 : -1}
         onFocus={() => onActivate(row.key)}
         onPointerMove={() => onActivate(row.key)}
-        onPointerEnter={() => { onActivate(row.key); if (row.model.available && layout !== "original") onConfigure(row.key); }}
+        onPointerEnter={(event) => {
+          onActivate(row.key);
+          // Touch dispatches pointer enter before a tap. Opening here would
+          // make the same tap on Configure close the flyout instead.
+          if (event.pointerType === "mouse" && row.model.available && layout !== "original") onConfigure(row.key);
+        }}
         onClick={() => onSelect(row)}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget || !row.model.available) return;

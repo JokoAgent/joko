@@ -9,6 +9,7 @@ import {
   addModelFavorite,
   readModelPickerOwnerPreferences,
   resetModelPickerPreferencesForTests,
+  setModelPickerLayout,
   providerPreferenceKey,
   setProviderDisplayOrder,
   setModelVisible,
@@ -58,6 +59,34 @@ describe("ModelPicker", () => {
     expect(rows()).toHaveLength(1);
     await act(async () => rows()[0]!.click());
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ backendId: hidden.backendId, modelId: hidden.modelId }));
+  });
+
+  it("uses a single touch tap to open configuration without treating the contact as mouse hover", async () => {
+    const onSelect = vi.fn();
+    setModelPickerLayout("classic");
+    await renderPicker(onSelect);
+    await openPicker();
+    const row = findRow("Small");
+    const configure = required(row.querySelector<HTMLButtonElement>(".model-picker__configure"));
+    const enter = (target: HTMLElement, pointerType: string) => {
+      const event = new MouseEvent("pointerover", { bubbles: true });
+      Object.defineProperty(event, "pointerType", { value: pointerType });
+      target.dispatchEvent(event);
+    };
+    const flyout = () => document.querySelector(".model-picker__config-flyout");
+    await act(async () => enter(configure, "touch"));
+    expect(configure.getAttribute("aria-expanded")).toBe("false");
+    expect(flyout()).toBeNull();
+    await act(async () => configure.click());
+    expect(configure.getAttribute("aria-expanded")).toBe("true");
+    expect(flyout()?.textContent).toContain("Small");
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await act(async () => configure.click());
+    expect(flyout()).toBeNull();
+    await act(async () => enter(row, "mouse"));
+    expect(flyout()?.textContent).toContain("Small");
+    expect(onSelect).not.toHaveBeenCalled();
   });
   it.each([false, true])("folds a covered subscription only in the offered list and retains the task's current device (%s)", async remoteCurrent => {
     const local = models[0]!;
