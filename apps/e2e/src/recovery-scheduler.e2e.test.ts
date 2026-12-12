@@ -94,7 +94,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     } finally { editor.gateway.disconnect(); }
   });
 
-  it("recovers a filtered plugin event batch from disk and dispatches once through the saved Web schedule", async () => {
+  it("recovers filtered plugin event batches and dispatches each once at the saved Web schedule's 15-second cadence", async () => {
     let clock = Date.now();
     const scheduler = { now: () => clock, heartbeatLeaseMs: 20 * 60_000 };
     const host = fixture = await OrchestratorE2eFixture.start({ scheduler });
@@ -136,6 +136,22 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(text).toContain("<untrusted-data>"); expect(text).toContain("&lt;/metadata&gt;");
     await expect.poll(() => restored.application.store.listScheduleRuns(scheduleId).map(run => run.status)).toEqual(["success"]);
 
+    const inbox = restored.application.scheduler.pluginEvents;
+    expect(inbox.publish(id, { ...event, id: "change-three", occurredAt: clock }, () => true).accepted).toBe(1);
+    clock += 14_999;
+    await restored.application.scheduler.tick();
+    expect(restored.adapter().sendCalls).toHaveLength(1);
+    expect(inbox.publish(id, { ...event, id: "change-four", occurredAt: clock }, () => true).accepted).toBe(1);
+    clock++;
+    await restored.application.scheduler.tick();
+    await expect.poll(() => restored.application.store.listScheduleRuns(scheduleId).map(run => run.status)).toEqual(["success", "success"]);
+    expect(restored.adapter().sendCalls).toHaveLength(2);
+    const nextText = restored.adapter().sendCalls[1]!.text;
+    expect(nextText).toContain("change-three");
+    expect(nextText).toContain("change-four");
+    expect(nextText).not.toContain("change-one");
+    expect(nextText).not.toContain("change-two");
+
     const second = await restored.pair("Pause plugin schedule");
     const review = await openWebScheduleEditor(restored, second);
     try {
@@ -145,8 +161,8 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
       await review.gateway.saveSchedule(scheduleId, { ...review.draft(scheduleId), enabled: true });
       clock += 6 * 60_000;
       await restored.application.scheduler.tick();
-      expect(restored.application.store.listScheduleRuns(scheduleId)).toHaveLength(1);
-      expect(restored.adapter().sendCalls).toHaveLength(1);
+      expect(restored.application.store.listScheduleRuns(scheduleId)).toHaveLength(2);
+      expect(restored.adapter().sendCalls).toHaveLength(2);
     } finally { review.gateway.disconnect(); }
   });
 

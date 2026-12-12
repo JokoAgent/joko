@@ -128,8 +128,10 @@ describe("SchedulerToolBridgeProvider", () => {
       queue.tick();
       await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
       expect(dispatch.mock.calls[1]![1]).toEqual(batch); expect(admitted.size).toBe(1);
+      await vi.waitFor(() => expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value)
+        .toMatchObject({ lastStarted: now }));
       expect(queue.publish(source.id, { ...published, id: "next" }, () => true).accepted).toBe(1);
-      now += 290_000; queue.tick(); expect(dispatch).toHaveBeenCalledTimes(2);
+      now += 14_999; queue.tick(); expect(dispatch).toHaveBeenCalledTimes(2);
       await call(provider, "schedule_pause", { id: schedule.id });
       await call(provider, "schedule_resume", { id: schedule.id });
       now += 60_000; queue.tick(); expect(dispatch).toHaveBeenCalledTimes(2);
@@ -170,6 +172,19 @@ describe("SchedulerToolBridgeProvider", () => {
         .toMatchObject({ lastStarted: now, pending: { events: [{ id: "second" }] } }));
       expect(dispatch.mock.calls[0]?.[1].events).toEqual(dispatch.mock.calls[2]?.[1].events);
       expect(dispatch.mock.calls[1]?.[1].operationId).not.toBe(dispatch.mock.calls[2]?.[1].operationId);
+
+      // The next batch already passed its debounce while creation was retried.
+      // Even after restart it must respect the prior admission, but only for 15 seconds.
+      queue.stop();
+      queue.start();
+      now += 14_999; queue.tick();
+      expect(dispatch).toHaveBeenCalledTimes(3);
+      now++; queue.tick();
+      await vi.waitFor(() => expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value)
+        .toMatchObject({ lastStarted: now }));
+      expect(dispatch).toHaveBeenCalledTimes(4);
+      expect(dispatch.mock.calls[3]![1].events.map(event => event.id)).toEqual(["second"]);
+      expect(dispatch.mock.calls[3]![1].operationId).not.toBe(dispatch.mock.calls[2]![1].operationId);
     } finally { queue.stop(); }
   });
 

@@ -9,7 +9,8 @@ import type { ScheduleCapacityDeferral } from "./scheduler-runtime-state.js";
 
 const receiptTtl = 24 * 60 * 60_000;
 const debounce = 15_000;
-const minimumGap = 5 * 60_000;
+// This inbox accepts installed extension events, not public HTTP webhooks.
+const minimumGap = 15_000;
 type Observation = { sourceId: string; id: string; type: string; occurredAt: number; subject?: string; fields: Record<string, string | number | boolean>; truncated?: boolean };
 export interface SchedulePluginBatch {
   operationId: string;
