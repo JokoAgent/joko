@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { assertManagedProviderOwner, ManagedProviderProxy, normalizeAgnesResponsesSearch } from "./managed-provider-proxy.js";
+import { isConfirmedTaskModelGroupOverload } from "./session-runtime-recovery.js";
 import { mkdtemp } from "./test-paths.js";
 
 type FixtureBody = string | ((turnMetadata: string | undefined) => string);
@@ -1166,20 +1167,22 @@ describe("Managed Provider native proxy", () => {
     const providerId = protocol === "openai-completions" ? "ollama" : "provider";
     const f = await fixture("environment", protocol, providerId);
     const { adapter, profile, target } = await installedCodex(f);
-    const events: EventPayload[] = [];
+    const events: { operationId: string; event: EventPayload }[] = [];
+    const dispatches: string[] = [];
     let binding: NativeSessionBinding | undefined;
     const context = (operationId: string): AdapterContext => ({ sessionId: "session", generation: 4, backendInstanceGeneration: 3, target,
       ...(binding === undefined ? {} : { binding }), modelSelection: { providerId, modelId: "model" }, operationId, signal: new AbortController().signal,
-      emit: async (event) => { events.push(event); }, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1_024,
+      onNativeTurnDispatch: () => { dispatches.push(operationId); },
+      emit: async event => { events.push({ operationId, event }); }, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1_024,
       storeArtifact: async () => { throw new Error("No artifacts in this fixture."); } });
     try {
       binding = await adapter.createSession({ target, providerId, modelId: "model", permissionMode: "auto", fastMode: false }, context("create"));
       const originalId = binding.nativeSessionId;
       const run = async (id: string) => {
-        const initial = events.filter((event) => event.type === "done").length;
+        const initial = events.filter(({ event }) => event.type === "done").length;
         await adapter.send({ disposition: "prompt", text: "Return the local response.", images: [], files: [], mentions: [] }, context(id));
-        await vi.waitFor(() => expect(events.filter((event) => event.type === "done")).toHaveLength(initial + 1), { timeout: 20_000 });
-        expect(events.at(-1)).toEqual({ type: "done", outcome: "completed" });
+        await vi.waitFor(() => expect(events.filter(({ event }) => event.type === "done")).toHaveLength(initial + 1), { timeout: 20_000 });
+        expect(events.at(-1)).toEqual({ operationId: id, event: { type: "done", outcome: "completed" } });
       };
       await run("one");
       await f.write(1n, "second-private-provider-credential");
@@ -1200,20 +1203,26 @@ describe("Managed Provider native proxy", () => {
         await vi.waitFor(async () => expect((await adapter.inspectSession(binding!, context("compact-inspect"))).streaming).toBe(false), { timeout: 5_000 });
       }
       const requestOffset = f.received.length;
+      const dispatchOffset = dispatches.length;
       const runFailure = async (id: string, status: number, error: Record<string, string>, code: string) => {
         const eventOffset = events.length;
         f.reject(status, JSON.stringify({ error: { ...error, message: "private rejection detail" } }));
         await adapter.send({ disposition: "prompt", text: "Return the local failure.", images: [], files: [], mentions: [] }, context(id));
-        await vi.waitFor(() => expect(events.slice(eventOffset).filter(event => event.type === "done")).toEqual([
-          { type: "done", outcome: "failed" }
+        await vi.waitFor(() => expect(events.slice(eventOffset).filter(({ event }) => event.type === "done")).toEqual([
+          { operationId: id, event: { type: "done", outcome: "failed" } }
         ]), { timeout: 20_000 });
-        expect(events.slice(eventOffset)).toContainEqual(expect.objectContaining({
-          type: "error", terminal: true, error: expect.objectContaining({ code })
-        }));
+        const failures = events.slice(eventOffset).flatMap(({ operationId, event }) =>
+          event.type === "error" && event.terminal ? [{ operationId, error: event.error }] : []);
+        expect(failures).toMatchObject([{ operationId: id, error: { code } }]);
+        return failures[0]!.error;
       };
       await runFailure("context-limit", 400, { type: "invalid_request_error", code: "context_length_exceeded" }, "CONTEXT_OVERFLOW");
       expect(f.received).toHaveLength(requestOffset + 1);
-      await runFailure("overloaded", 503, { type: "overloaded_error" }, "UPSTREAM_OVERLOADED");
+      const overload = await runFailure("overloaded", 503, { type: "overloaded_error" }, "UPSTREAM_OVERLOADED");
+      expect(overload).toMatchObject({ retryable: true, stateMayHaveChanged: true });
+      expect(isConfirmedTaskModelGroupOverload(overload)).toBe(false);
+      // Transport retries inside the native client are not new turns or permission to replay on another model.
+      expect(dispatches.slice(dispatchOffset)).toEqual(["context-limit", "overloaded"]);
       expect(f.received.length).toBeGreaterThan(requestOffset + 1);
       expect(f.received.slice(requestOffset)).toEqual(Array.from({ length: f.received.length - requestOffset }, () => ({
         path: f.requestPath, model: "model", authorization: "Bearer second-private-provider-credential"
@@ -1267,6 +1276,36 @@ describe("Managed Provider native proxy", () => {
         expect(f.received).toHaveLength(3);
       } finally { lease.release(); binding.dispose(); }
     } finally { await f.dispose(); }
+  });
+
+  it.each(["openai-responses", "openai-completions"] as const)(
+    "preserves bounded upstream error categories only for a live credential (delayed %s 503)", async protocol => {
+    const f = await fixture(false, protocol);
+    let unblock!: () => void;
+    f.delayHeadersUntil(new Promise<void>(resolve => { unblock = resolve; }));
+    try {
+      f.reject(503, JSON.stringify({ error: { type: "overloaded_error", message: "private rejection detail" } }));
+      const binding = await f.port.prepare(f.owner);
+      const lease = await binding.activate({ operationId: "delayed-overload", signal: new AbortController().signal, assertCurrent: () => undefined });
+      try {
+        const request = () => fetch(binding.baseUrl + "/responses", {
+          method: "POST", headers: { authorization: "Bearer " + f.token, "content-type": "application/json" },
+          body: JSON.stringify({ model: "model", input: "fixture" })
+        });
+        const pending = request();
+        await vi.waitFor(() => expect(f.received).toHaveLength(1), { timeout: 5_000 });
+        await f.credentials.delete("credential-0");
+        unblock();
+        const late = await pending;
+        const stale = await request();
+        for (const result of [late, stale]) {
+          expect(result.status).toBe(502);
+          expect(await result.json()).toEqual({ error: { type: "api_error", message: "The managed Provider request could not be completed." } });
+        }
+        expect(f.received).toEqual([{ path: f.requestPath, model: "model", authorization: "Bearer first-private-provider-credential" }]);
+        expect(f.nativeReceived).toEqual([]);
+      } finally { lease.release(); binding.dispose(); }
+    } finally { unblock(); await f.dispose(); }
   });
 
   it("requires both exact operation authority and authentication, pins the active route and never follows redirects", async () => {
