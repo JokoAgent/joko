@@ -59,6 +59,39 @@ describe("executeSchedulePreRunHook", () => {
       spawnError: "Project trust retired during validation" });
   });
 
+  it.each([
+    ["dns", "Check DNS"], ["timeout", "timed out"], ["auth", "authentication failure"], ["rate-limit", "rate limit"]
+  ] as const)("shows a fixed PR check hint for a complete blocked %s report", async (kind, hint) => {
+    const source = "console.log('ordinary output');console.log('JOKO_PR_CHECK_DIAGNOSIS '+JSON.stringify(" +
+      `{kind:'${kind}',host:'private.example',failures:2,retryAt:1800000,device:'untrusted-device'}));process.exitCode=1`;
+    const result = await executeSchedulePreRunHook({ command: nodeEval(source), stdinPayload: payload });
+    expect(result).toMatchObject({ status: "failed", decision: "block", exitCode: 1, error: expect.stringContaining(hint) });
+    expect(result.stdout.trim()).toBe("ordinary output");
+    expect(schedulePreRunFailureSummary(result)).toContain(hint);
+    const stored = durableSchedulePreRunHookResult(result);
+    expect(stored.error).toContain(hint);
+    expect(JSON.stringify(stored)).not.toMatch(/untrusted-device|private\.example|PR_CHECK_DIAGNOSIS/u);
+  });
+
+  const report = "const line='JOKO_PR_CHECK_DIAGNOSIS '+JSON.stringify({kind:'dns',host:'private.example',failures:1,retryAt:1800000});";
+  it.each([
+    ["successful", 0, "console.log(line)"],
+    ["skipped", 2, "console.log(line)"],
+    ["truncated", 1, "console.log(line);console.log('x'.repeat(9000))"],
+    ["duplicate", 1, "console.log(line);console.log(line)"],
+    ["stderr-only", 1, "console.error(line)"],
+    ["malformed", 1, "console.log(line.slice(0,-1))"],
+    ["invalid DNS host", 1, "console.log(line.replace('private.example','https://private.example'))"],
+    ["invalid retry", 1, "console.log(line.replace('1800000','-1'))"],
+    ["invalid count", 1, "console.log(line.replace('1','0'))"]
+  ] as const)("does not promote a %s PR check report", async (scenario, exitCode, output) => {
+    const result = await executeSchedulePreRunHook({ command: nodeEval(`${report}${output};process.exitCode=${exitCode}`), stdinPayload: payload });
+    expect(result.exitCode).toBe(exitCode);
+    expect(result.stdoutTruncated).toBe(scenario === "truncated");
+    expect(result.error).toBeUndefined();
+    expect(result.stdout + result.stderr).not.toContain("private.example");
+  });
+
   it("passes the structured schedule context on stdin", async () => {
     const source = "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const v=JSON.parse(d);console.log(v.event+':'+v.scheduleId);process.exit(v.scheduleId==='schedule-1'?2:1)})";
     const result = await executeSchedulePreRunHook({ command: nodeEval(source), stdinPayload: payload });

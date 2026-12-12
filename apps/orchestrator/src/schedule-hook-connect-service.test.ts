@@ -63,6 +63,21 @@ describe("Schedule hook management owner", () => {
       }
     }
   });
+  it("keeps a PR check hint but not the probe metadata in a recovered self-test receipt", async () => {
+    const f = fixture(), path = join(f.root, "probe.mjs"), operationId = "test-pr-diagnosis";
+    writeFileSync(path, `console.log('JOKO_PR_CHECK_DIAGNOSIS ' + JSON.stringify({
+      kind: 'auth', failures: 1, retryAt: 1800000, device: 'forged-probe-identity'
+    })); process.exitCode = 1;`);
+    const response = await f.api.testScheduleHook!(create(contract.TestScheduleHookRequestSchema, {
+      operationId, context: f.scope, hook: { command: scheduleHookScriptCommand(path) }
+    }), context());
+    expect(response.result).toMatchObject({ status: "failed", decision: "block", stdout: "",
+      error: expect.stringContaining("authentication failure") });
+    const recovered = await f.api.getScheduleHookOperation!(create(contract.GetScheduleHookOperationRequestSchema, { operationId }), context());
+    expect(recovered.result).toEqual({ case: "test", value: response });
+    expect(f.store.getOperation<{ responseJson: string }>(operationId).response?.responseJson).not.toContain("forged-probe-identity");
+  });
+
   it("executes a manual check once, returns timeout results, and fences unknown restart receipts", async () => {
     const f = fixture(); const marker = join(f.root, "count.txt"), path = join(f.root, "manual.mjs");
     writeFileSync(path, `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(marker)}, 'x'); process.exit(0);`);

@@ -193,6 +193,23 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     } finally { editor.gateway.disconnect(); }
   });
 
+  it("publishes only the fixed PR check hint for a blocked schedule without admitting a task", async () => {
+    const host = fixture = await OrchestratorE2eFixture.start();
+    const { clients, connectionId } = await host.pair("Schedule diagnostics");
+    const command = `joko-node -e "console.log('JOKO_PR_CHECK_DIAGNOSIS '+JSON.stringify({kind:'dns',host:'private.example',failures:2,retryAt:1800000}));process.exitCode=1"`;
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
+      backendId: host.adapter().id, targetId: host.targetId(), text: "Check the PR.", execution: { preRunHook: { command } }
+    })));
+    await submit(clients.operation, connectionId, triggerScheduleMutation(scheduleId));
+    const { history } = await clients.scheduler.listScheduleRunHistory({ scheduleId });
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ outcome: ScheduleRunOutcome.FAILED, sessionId: "",
+      error: { message: expect.stringContaining("Check DNS") },
+      preRun: { decision: "block", exitCode: 1, stdout: "", error: expect.stringContaining("Check DNS") } });
+    expect(JSON.stringify(host.application.store.listScheduleRuns(scheduleId)[0]!.detail)).not.toMatch(/private\.example|PR_CHECK_DIAGNOSIS/u);
+    expect(host.adapter().sendCalls).toHaveLength(0);
+  });
+
   it("explains a timed PR hook skip once without consuming the first readable merge", { timeout: 20_000 }, async () => {
     let clock = Date.now(), mergedAt: number | undefined;
     const url = "https://github.com/jokoagent/joko/pull/17";

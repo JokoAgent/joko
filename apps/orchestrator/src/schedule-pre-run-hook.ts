@@ -118,20 +118,23 @@ export async function executeSchedulePreRunHook(
       const normalizedSpawnError = spawnError === undefined
         ? undefined
         : redactSecrets(spawnError).slice(0, 2_048);
+      const output = hookOutput(stdout.text());
+      const hint = status === "failed" && exitCode !== null && !stdout.truncated && output.diagnosis !== undefined
+        ? prCheckFailureHint(output.diagnosis) : undefined;
       const error = normalizedSpawnError ?? syntaxError ?? (
         timedOut
           ? `Pre-run hook timed out after ${timeoutMs ?? 0}ms.`
           : !aborted && exitCode === null
             ? "Pre-run hook exited without a valid result."
-            : undefined
+            : hint
       );
       resolve({
         status,
         decision: status === "passed" ? "run" : status === "skipped" ? "skip" : "block",
         exitCode,
         durationMs: Math.max(0, now() - startedAt),
-        stdout: stdout.text(),
-        stderr: stderr.text(),
+        stdout: output.text,
+        stderr: hookOutput(stderr.text()).text,
         stdoutTruncated: stdout.truncated,
         stderrTruncated: stderr.truncated,
         timedOut,
@@ -225,6 +228,38 @@ export async function executeSchedulePreRunHook(
     };
     void launch();
   });
+}
+
+// A probe can supply untrusted metadata, not display text. Strip its control
+// lines even on malformed, truncated or non-failing output and self-test replay.
+function hookOutput(raw: string): { text: string; diagnosis: string | undefined } {
+  const prefix = "JOKO_PR_CHECK_DIAGNOSIS ";
+  const markers: string[] = [];
+  const text = raw.split("\n").filter(line => {
+    if (!line.startsWith(prefix)) return true;
+    markers.push(line.slice(prefix.length));
+    return false;
+  }).join("\n");
+  return { text, diagnosis: markers.length === 1 ? markers[0] : undefined };
+}
+
+function prCheckFailureHint(payload: string): string | undefined {
+  let value: unknown;
+  try { value = JSON.parse(payload); } catch { return undefined; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { kind, host, failures, retryAt } = value as Record<string, unknown>;
+  if (typeof failures !== "number" || !Number.isSafeInteger(failures) || failures < 1 ||
+    typeof retryAt !== "number" || !Number.isSafeInteger(retryAt) || retryAt < 1 || retryAt > 8_640_000_000_000_000) {
+    return undefined;
+  }
+  switch (kind) {
+    case "auth": return "The PR check reported an authentication failure. Check the code host sign-in and repository access.";
+    case "dns": return typeof host === "string" && /^[A-Za-z0-9.-]{1,253}$/u.test(host)
+      ? "The PR check could not resolve the code host. Check DNS on the device running the schedule." : undefined;
+    case "timeout": return "The PR check timed out. Check the connection to the code host.";
+    case "rate-limit": return "The PR check reached the code host's rate limit. Wait for it to reset before retrying.";
+    default: return undefined;
+  }
 }
 
 export function schedulePreRunSkipSummary(result: SchedulePreRunHookResult): string {
