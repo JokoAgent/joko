@@ -10,6 +10,7 @@ import {
   POLICY_DECISION_REQUEST_PREFIX
 } from "./policy-decision-bridge.js";
 import { COMMAND_GATE_REQUEST_PREFIX } from "./command-gate-bridge.js";
+import { PI_CANONICAL_THINKING_LEVELS } from "./config.js";
 
 export const MANAGED_SUBAGENT_RUNNER_FILE_NAME = "joko-managed-subagent-runner.cjs";
 export const MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS = {
@@ -28,6 +29,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const FORMAT = 1;
+const THINKING_LEVELS = new Set(${JSON.stringify(PI_CANONICAL_THINKING_LEVELS)});
 const MAX_JSON_BYTES = 512 * 1024;
 const MAX_RESULT_BYTES = 256 * 1024;
 const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024;
@@ -819,6 +821,9 @@ async function main() {
   let pendingMessageCount = 0;
   let childSessionId = config.nativeSessionId;
   let childSessionPath = config.resumeSessionPath;
+  let observedThinking = null;
+  let thinkingBound = false;
+  let turnSettled = false;
   let latestAssistant;
   let transcriptBytes = 0;
   let transcriptTruncated = false;
@@ -859,6 +864,7 @@ async function main() {
       task: truncateUtf8(redact(config.task), 32000),
       model: config.model,
       effort: config.effort,
+      observedThinking: observedThinking,
       toolClass: config.toolClass,
       readOnly: config.readOnly !== false,
       contextMode: config.contextMode === "fork" ? "fork" : "fresh",
@@ -1069,7 +1075,18 @@ async function main() {
       clearTimeout(item.timer);
       if (event.command !== item.command) item.reject(new Error("child response command mismatch"));
       else if (event.success !== true) item.reject(new Error(redact(event.error || (item.command + " failed"))));
-      else item.resolve(event.data);
+      else {
+        // Consume snapshots in wire order: a level change can follow in the
+        // same stdout chunk before the awaiting continuation runs.
+        if (item.command === "get_state" && event.data && event.data.sessionId === childSessionId
+            && event.data.isStreaming === false && !abortReason) {
+          thinkingBound = true;
+          if (event.data.thinkingLevel !== undefined) {
+            observedThinking = THINKING_LEVELS.has(event.data.thinkingLevel) ? event.data.thinkingLevel : null;
+          }
+        }
+        item.resolve(event.data);
+      }
       return;
     }
     if (event.type === "extension_ui_request") {
@@ -1093,13 +1110,21 @@ async function main() {
     }
     const transcript = safeTranscriptEvent(event);
     if (transcript !== undefined) appendTranscript(transcript);
+    if (event.type === "thinking_level_changed" && thinkingBound && !turnSettled && !abortReason && state === "running"
+        && (event.sessionId === undefined || event.sessionId === childSessionId)) {
+      const level = event.thinkingLevel ?? event.level;
+      observedThinking = THINKING_LEVELS.has(level) ? level : null;
+    }
     if (event.type === "tool_execution_start") toolUses += 1;
     if (event.type === "message_end" && event.message && event.message.role === "assistant") latestAssistant = sanitizedClone(event.message, redact);
     if (event.type === "queue_update" && expectedQueue) {
       const values = expectedQueue.action === "steer" ? event.steering : event.followUp;
       if (Array.isArray(values) && values.includes(expectedQueue.message)) expectedQueue.observed = true;
     }
-    if (event.type === "agent_settled") settledResolve({ closed: false });
+    if (event.type === "agent_settled") {
+      turnSettled = true;
+      settledResolve({ closed: false });
+    }
   }
 
   function closeChild() {

@@ -2375,7 +2375,8 @@ try {
         runner = await remoteRunnerFixture(fixture, 1, false);
         const runnerStatusPath = join(runner.runDirectory, "status.json");
         const runnerStatus = JSON.parse(await readFile(runnerStatusPath, "utf8")) as Record<string, unknown>;
-        await writeFile(runnerStatusPath, JSON.stringify({ ...runnerStatus, heartbeatAt: Date.now() - 60_000 }));
+        await writeFile(runnerStatusPath, JSON.stringify({ ...runnerStatus, heartbeatAt: Date.now() - 60_000,
+          observedThinking: "private-invalid-level" }));
         const history: string[] = [];
         for (let index = 1; index <= 110; index += 1) {
           const runId = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
@@ -2425,6 +2426,8 @@ try {
         });
         const frozen = await collect(first);
         expect(frozen.map((run) => run["runId"])).toEqual([...history, runner.runId].sort());
+        expect(frozen.find((run) => run["runId"] === runner?.runId)?.["status"]).toMatchObject({ observedThinking: null });
+        expect(JSON.stringify(frozen)).not.toContain("private-invalid-level");
         expect(first["revision"]).toBe(digest(JSON.stringify([
           fixture.productSessionId, ...frozen.map((run) => [run["runId"], run["revision"]])
         ])));
@@ -2442,10 +2445,11 @@ try {
         expect(await managedStoreRequest(fixture, authority, { ...scan, afterRevision: changed["revision"] }))
           .toMatchObject({ revision: changed["revision"], unchanged: true, runs: [] });
 
-        await writeFile(runnerStatusPath, JSON.stringify({ ...runnerStatus, heartbeatAt: Date.now() }));
+        await writeFile(runnerStatusPath, JSON.stringify({ ...runnerStatus, heartbeatAt: Date.now(), observedThinking: "minimal" }));
         const targetScan = await managedStoreRequest(fixture, authority, { ...scan, taskId: "remote-runner-task", limitBytes: 8192 });
         const runs = targetScan["runs"] as Record<string, unknown>[];
         expect(runs).toEqual([expect.objectContaining({ runId: runner.runId, controlSafe: true })]);
+        expect(runs[0]?.["status"]).toMatchObject({ observedThinking: "minimal" });
         const control = {
           format: 1, requestId: randomUUID(), runId: runner.runId, launchToken: runner.launchToken,
           productSessionId: fixture.productSessionId, productGeneration: 1,

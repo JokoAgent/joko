@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS } from "@joko/adapter-pi";
+import { MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS, PI_CANONICAL_THINKING_LEVELS } from "@joko/adapter-pi";
 
 export const REMOTE_PI_BROKER_PROTOCOL_VERSION = 1;
 export const REMOTE_PI_MANAGED_SCAN_LIMIT_BYTES = 64 * 1024 * 1024;
@@ -2122,6 +2122,7 @@ const MANAGED_CONFIG_FIELDS = [
   "title", "task", "route", "model", "effort", "toolClass", "readOnly", "nativeAuthRequired",
   "background", "contextMode", "timeoutMs", "turnCount", "createdAt", "nativeSessionId"
 ];
+const MANAGED_THINKING_LEVELS = new Set(${JSON.stringify(PI_CANONICAL_THINKING_LEVELS)});
 const MANAGED_STATUS_FIELDS = [
   "format", "runId", "launchToken", "productSessionId", "parentTaskId", "taskId", "childId",
   "agentName", "title", "task", "model", "effort", "toolClass", "readOnly", "contextMode",
@@ -2321,6 +2322,12 @@ async function inspectManagedRun(session, sessionId, runId, taskId) {
   ])));
   const transcriptBytes = transcriptSnapshot.size;
   const resultBytes = resultSnapshot.size;
+  const publicStatus = projectedRecord(status, MANAGED_STATUS_FIELDS);
+  if (Object.hasOwn(status, "observedThinking")) {
+    publicStatus.observedThinking = status.runnerPid > 0 && exactUuid(config.nativeSessionId)
+      && status.nativeSessionId === config.nativeSessionId && MANAGED_THINKING_LEVELS.has(status.observedThinking)
+      ? status.observedThinking : null;
+  }
   const revision = digestBytes(Buffer.from(JSON.stringify([
     runId,
     digestBytes(configBytes),
@@ -2343,7 +2350,7 @@ async function inspectManagedRun(session, sessionId, runId, taskId) {
     runnerScriptSha256,
     revision,
     config: projectedRecord(config, MANAGED_CONFIG_FIELDS),
-    status: projectedRecord(status, MANAGED_STATUS_FIELDS),
+    status: publicStatus,
     owner: projectedRecord(owner, MANAGED_OWNER_FIELDS),
     ...(claim === undefined ? {} : { claim: projectedRecord(claim, MANAGED_CLAIM_FIELDS) }),
     transcriptBytes,

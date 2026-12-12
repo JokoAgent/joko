@@ -36,6 +36,41 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 describe("managed Subagent public observation", () => {
+  it("uses only the current physical child's confirmed thinking level and keeps the launch route immutable", async () => {
+    const root = join(await mkdtemp(join(tmpdir(), "joko-subagent-thinking-")), "subagent-runs");
+    const sessionId = `session-${randomUUID()}`, taskId = "delegated-call:1";
+    const first = await physicalRun(root, sessionId, taskId, 1, 1, [], undefined, "completed", { observedThinking: "low" });
+    const events: EventPayload[] = [];
+    const observer = new ManagedSubagentObserver({ root, context: context(sessionId, 2, events), intervalMs: 60_000 });
+    const expectLevel = async (thinkingLevel?: string) => {
+      const before = events.length;
+      await observer.refresh();
+      expect(events).toHaveLength(before + 1);
+      const event = events.at(-1);
+      const route = { providerId: "local", modelId: "fixture", ...(thinkingLevel === undefined ? {} : { thinkingLevel }) };
+      expect(event?.type).toBe("subagent_run");
+      if (event?.type !== "subagent_run") throw new Error("Missing observed run");
+      expect(event.run.route).toEqual(route);
+      expect(event.run.children?.[0]?.route).toEqual(route);
+    };
+    try {
+      await expectLevel("low");
+      const second = await physicalRun(root, sessionId, taskId, 2, 2, [], first.nativeSessionPath, "running", { observedThinking: null });
+      await expectLevel();
+      const directory = join(root, managedSubagentSessionKey(sessionId), second.runId);
+      const path = join(directory, "status.json");
+      const status = JSON.parse(await readFile(path, "utf8"));
+      await writeFile(path, JSON.stringify({ ...status, observedThinking: "off" }));
+      await expectLevel("off");
+      await writeFile(path, JSON.stringify({ ...status, observedThinking: "private-level" }));
+      await expectLevel();
+      await writeFile(path, JSON.stringify({ ...status, observedThinking: "high", nativeSessionId: randomUUID() }));
+      await expectLevel();
+      expect(JSON.stringify(events)).not.toContain("private-level");
+      expect(JSON.parse(await readFile(join(directory, "config.json"), "utf8")).route.effort).toBe("high");
+    } finally { observer.stop(); }
+  });
+
   it("reads a retired launch reservation as a failed run without granting runner control", async () => {
     const root = join(await mkdtemp(join(tmpdir(), "joko-orphaned-launch-")), "subagent-runs");
     const productSessionId = "retired-reservation", taskId = "original-parent:step-1";
@@ -174,6 +209,7 @@ describe("managed Subagent public observation", () => {
       state: "completed",
       logicalAgentId: taskId,
       providerRunIds: [first.runId],
+      route: { thinkingLevel: "high" },
       capabilities: {
         viewActivity: true,
         viewReturnedResult: true,

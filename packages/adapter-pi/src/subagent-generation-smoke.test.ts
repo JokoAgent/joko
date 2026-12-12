@@ -117,6 +117,7 @@ describe("real managed Pi subagent smoke", () => {
       const recoveredCompletion = sink.events.find((event) => event.type === "background_task" && event.state === "completed");
       expect(recoveredCompletion).toMatchObject({ type: "background_task", title: "scout subagent", state: "completed" });
       expect(recoveredCompletion?.type === "background_task" ? recoveredCompletion.detail : "").toContain("[REDACTED]");
+      expect(recoveredCompletion?.type === "background_task" ? recoveredCompletion.detail : "").toContain("effort off");
       expect(sink.events.filter((event) => event.type === "background_task").map((event) => event.state)).toEqual(
         expect.arrayContaining(["queued", "completed"])
       );
@@ -131,6 +132,8 @@ describe("real managed Pi subagent smoke", () => {
           sessionId: context.sessionId,
           logicalAgentId: "joko-subagent-smoke-call:step-1",
           state: "completed",
+          route: { thinkingLevel: "off" },
+          children: [{ route: { thinkingLevel: "off" } }],
           capabilities: {
             viewActivity: true,
             viewReturnedResult: true,
@@ -171,7 +174,7 @@ describe("real managed Pi subagent smoke", () => {
 
       expect(durableRunIds).toHaveLength(1);
       const durableStatus = JSON.parse(await readFile(join(durableRunDirectory, "status.json"), "utf8")) as Record<string, unknown>;
-      expect(durableStatus).toMatchObject({ state: "completed", taskId: "joko-subagent-smoke-call:step-1" });
+      expect(durableStatus).toMatchObject({ state: "completed", taskId: "joko-subagent-smoke-call:step-1", observedThinking: "off" });
       const nativeSessionRelative = relative(
         resolve(durableRunDirectory, "sessions"),
         resolve(String(durableStatus["nativeSessionPath"]))
@@ -198,6 +201,7 @@ describe("real managed Pi subagent smoke", () => {
       const resumedStatus = JSON.parse(await readFile(join(resumedRunDirectory, "status.json"), "utf8")) as Record<string, unknown>;
       expect(resumedStatus).toMatchObject({
         state: "completed",
+        observedThinking: "off",
         taskId: "joko-subagent-smoke-call:step-1",
         nativeSessionId: durableStatus["nativeSessionId"],
         nativeSessionPath: durableStatus["nativeSessionPath"]

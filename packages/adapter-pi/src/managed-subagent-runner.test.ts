@@ -36,6 +36,24 @@ afterEach(async () => {
 });
 
 describe("managed detached subagent runner", () => {
+  it.each([
+    { source: "bound initial state", thinking: { initial: "low" }, expected: "low" },
+    { source: "same-chunk level change", thinking: { initial: "low", change: { level: "high" } }, expected: "high" },
+    { source: "confirmed final state", thinking: { initial: "low", change: { thinkingLevel: "high" }, final: "medium" }, expected: "medium" },
+    { source: "invalid change", thinking: { initial: "high", change: { thinkingLevel: "private-level" } }, expected: null },
+    { source: "unconfirmed state", thinking: {}, expected: null }
+  ])("records the observed thinking level from $source without replacing the launch route", { timeout: 20_000 }, async ({ thinking, expected }) => {
+    const fixture = await createRunnerFixture({ settleDelayMs: 10, thinking });
+    await runFixtureRunner(fixture);
+    const status = await waitForTerminalStatus(fixture.statusPath, 5_000);
+    expect(status).toMatchObject({ state: "completed", nativeSessionId: fixture.nativeSessionId, observedThinking: expected });
+    expect(JSON.parse(await readFile(fixture.configPath, "utf8"))).toMatchObject({
+      route: { provider: "native-provider", model: "fixture", effort: "off" }
+    });
+    expect(JSON.stringify(status)).not.toContain("private-level");
+    expect(await readFile(join(fixture.runDirectory, "transcript.jsonl"), "utf8")).not.toContain("private-level");
+  });
+
   it("records an oversized command as a readable failure before starting the child", { timeout: 20_000 }, async () => {
     const fixture = await createRunnerFixture({ settleDelayMs: 10 });
     const config = JSON.parse(await readFile(fixture.configPath, "utf8"));
@@ -1041,8 +1059,15 @@ interface RunnerFixture {
   readonly runnerPublicKey?: string;
 }
 
+interface ThinkingFixture {
+  readonly initial?: string;
+  readonly change?: { readonly level?: string; readonly thinkingLevel?: string };
+  readonly final?: string;
+}
+
 async function createRunnerFixture(options: {
   readonly settleDelayMs: number;
+  readonly thinking?: ThinkingFixture;
   readonly settleOnAbort?: boolean;
   readonly requestApproval?: true | string;
   readonly parallelCommandGate?: boolean;
@@ -1094,7 +1119,8 @@ async function createRunnerFixture(options: {
     writeFile(
       fakeChildPath,
       fakeChildSource(options.settleDelayMs, options.settleOnAbort ?? true, options.requestApproval,
-        options.refreshNativeAuth !== false, childTracePath, options.parallelCommandGate === true, options.transcriptEvidence === true),
+        options.refreshNativeAuth !== false, childTracePath, options.parallelCommandGate === true, options.transcriptEvidence === true,
+        options.thinking),
       { encoding: "utf8", mode: 0o600 }
     ),
     writeFile(childTracePath, "", { encoding: "utf8", mode: 0o600 }),
@@ -1318,7 +1344,8 @@ function fakeChildSource(
   refreshNativeAuth: boolean,
   childTracePath: string,
   parallelCommandGate: boolean,
-  transcriptEvidence: boolean
+  transcriptEvidence: boolean,
+  thinking?: ThinkingFixture
 ): string {
   const promptEffect = typeof requestApproval === "string"
     ? `send(${JSON.stringify({ type: "extension_ui_request", id: "fixture-approval", method: "input", title: requestApproval })});`
@@ -1329,6 +1356,7 @@ function fakeChildSource(
 const fs = require("node:fs");
 const path = require("node:path");
 const tracePath = ${JSON.stringify(childTracePath)};
+const thinking = ${JSON.stringify(thinking ?? null)};
 const parallelCommandGate = ${parallelCommandGate};
 const args = process.argv.slice(2);
 const valueAfter = (name) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
@@ -1383,6 +1411,7 @@ function complete(text) {
   assistant = { role: "assistant", content: [{ type: "text", text: text + " " + secret + " " + nativeSecret + " " + refreshedNativeSecret }], stopReason: "stop" };
   send({ type: "message_end", message: assistant });
   send({ type: "agent_settled" });
+  if (thinking) send({ type: "thinking_level_changed", level: "max" });
 }
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -1396,7 +1425,19 @@ process.stdin.on("data", (chunk) => {
     const command = JSON.parse(line);
     trace({ type: "command", command: command.type,
       ...(command.type === "get_state" ? { inheritedBridgeAuthority: Object.hasOwn(process.env, "JOKO_PI_MCP_TOKEN") } : {}) });
-    if (command.type === "get_state") send({ type: "response", id: command.id, command: command.type, success: true, data: { sessionId, sessionFile, isStreaming: false, pendingMessageCount: 0, messageCount: assistant ? 2 : 0 } });
+    if (command.type === "get_state") {
+      const state = { sessionId, sessionFile, isStreaming: false, pendingMessageCount: 0, messageCount: assistant ? 2 : 0,
+        thinkingLevel: assistant ? thinking?.final : thinking?.initial };
+      const frames = [];
+      if (thinking && !assistant) frames.push({ type: "thinking_level_changed", level: "xhigh" });
+      frames.push({ type: "response", id: command.id, command: command.type, success: true, data: state });
+      if (thinking && !assistant) {
+        if (thinking.change) frames.push({ type: "thinking_level_changed", ...thinking.change });
+        frames.push({ type: "thinking_level_changed", sessionId: "other-session", level: "max" });
+        frames.push({ type: "response", id: "unrelated", command: "get_state", success: true, data: { ...state, thinkingLevel: "max" } });
+      }
+      process.stdout.write(frames.map(frame => JSON.stringify(frame)).join("\\n") + "\\n");
+    }
     else if (command.type === "get_messages") send({ type: "response", id: command.id, command: command.type, success: true, data: { messages: assistant ? [assistant] : [] } });
     else if (command.type === "get_session_stats") send({ type: "response", id: command.id, command: command.type, success: true, data: { sessionId, tokens: { input: 4, output: 5, total: 9 }, cost: 0.01, toolCalls: 2 } });
     else if (command.type === "prompt") {

@@ -1088,8 +1088,19 @@ function durableTranscript(runDirectory) {
 
 function applyDurableSnapshot(job, runDirectory, reconciled, pi, announce, onUpdate) {
   const status = reconciled.snapshot.status;
+  const config = reconciled.snapshot.config;
   const previousStatus = job.status;
   const previousSummary = job.summary;
+  const previousThinking = job.observedThinking;
+  // Only legacy snapshots predate observedThinking. A new null is unknown,
+  // not permission to display the requested level as the actual one.
+  const bound = status.runnerPid > 0
+    && typeof config.nativeSessionId === "string" && status.nativeSessionId === config.nativeSessionId
+    && typeof config.runnerInstanceId === "string" && status.runnerInstanceId === config.runnerInstanceId;
+  const level = Object.hasOwn(status, "observedThinking")
+    ? bound ? status.observedThinking : undefined
+    : job.route.effort;
+  job.observedThinking = THINKING_LEVELS.has(level) ? level : undefined;
   job.status = reconciled.waiting ? "waiting" : status.state;
   job.summary = reconciled.waiting
     ? "durable runner heartbeat is stale; ownership is retained and PID signalling is withheld"
@@ -1106,7 +1117,7 @@ function applyDurableSnapshot(job, runDirectory, reconciled, pi, announce, onUpd
   job.startedAt = Number.isSafeInteger(status.startedAt) ? status.startedAt : undefined;
   job.endedAt = Number.isSafeInteger(status.endedAt) ? status.endedAt : undefined;
   job.error = terminalError(status.state, status.error || status.summary);
-  if (announce && (previousStatus !== job.status || previousSummary !== job.summary)) {
+  if (announce && (previousStatus !== job.status || previousSummary !== job.summary || previousThinking !== job.observedThinking)) {
     if (job.background) publishActivity(pi, job, job.status, job.summary);
     else reportUpdate(onUpdate, activityOf(job, job.status, job.summary));
   }
@@ -1482,6 +1493,7 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
       task: clampText(job.task, MAX_TASK_CHARS),
       model: config.model,
       effort: config.effort,
+      observedThinking: null,
       toolClass: config.toolClass,
       readOnly: job.profile.readOnly !== false,
       contextMode: job.contextMode,
@@ -1557,6 +1569,7 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
     resetCompletion(job);
     job.status = "queued";
     job.summary = "queued";
+    job.observedThinking = undefined;
     job.result = undefined;
     job.transcript = [];
     job.error = undefined;
@@ -1958,7 +1971,7 @@ function activityOf(job, status, summary) {
     task: clampText(job.task, 2048),
     summary: summary ? clampText(summary, 2048) : undefined,
     model: job.route.provider + "/" + job.route.model,
-    effort: job.route.effort,
+    effort: job.observedThinking,
     toolClass: job.profile.toolClass,
     readOnly: job.profile.readOnly !== false,
     title: job.title,

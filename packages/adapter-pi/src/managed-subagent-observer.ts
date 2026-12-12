@@ -1562,7 +1562,7 @@ function projectLogicalRun(
   const status = latest.status;
   const config = latest.config;
   const state = publicState(status["state"]);
-  const route = routeOf(config["route"]);
+  const route = routeOf(config, status);
   const usage = usageOf(status);
   const startedAt = Math.min(...physicalRuns.map((run) => timestamp(run.status["startedAt"], timestamp(run.status["createdAt"], 0))));
   const updatedAt = state === "queued"
@@ -1835,11 +1835,20 @@ function usageOf(status: Record<string, unknown>): SubagentUsage | undefined {
   return Object.keys(values).length === 0 ? undefined : values;
 }
 
-function routeOf(value: unknown): { readonly providerId?: string; readonly modelId?: string; readonly thinkingLevel?: string } | undefined {
+function routeOf(config: Record<string, unknown>, status: Record<string, unknown>): SubagentRunDetail["route"] {
+  const value = config["route"];
   if (!isRecord(value)) return undefined;
   const providerId = optionalString(value["provider"], 128, []);
   const modelId = optionalString(value["model"], 500, []);
-  const thinkingLevel = optionalString(value["effort"], 32, []);
+  // Preserve old run fingerprints on restart. New runners always publish
+  // observedThinking, including null while the child has not confirmed a level.
+  const bound = (safeInteger(status["runnerPid"]) ?? 0) > 0
+    && typeof config["nativeSessionId"] === "string" && status["nativeSessionId"] === config["nativeSessionId"]
+    && typeof config["runnerInstanceId"] === "string" && status["runnerInstanceId"] === config["runnerInstanceId"];
+  const level = Object.hasOwn(status, "observedThinking")
+    ? bound ? status["observedThinking"] : undefined
+    : value["effort"];
+  const thinkingLevel = typeof level === "string" && THINKING_LEVELS.has(level) ? level : undefined;
   const route = {
     ...(providerId === undefined ? {} : { providerId }),
     ...(modelId === undefined ? {} : { modelId }),
