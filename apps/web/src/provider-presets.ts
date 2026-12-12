@@ -156,9 +156,20 @@ export function modelInterfaceConfiguration(profile: PublicProviderInterface, en
     endpoint: profile.baseUrl.replace(/\/+$/u, "") === endpoint.replace(/\/+$/u, "") ? undefined : profile.baseUrl };
 }
 
+// A model override selects an existing, supported interface; it never creates a new route.
+function presetRouteInterface(route: PresetModelOptions["route"], candidates: ReturnType<typeof providerModelInterfaceOptions>) {
+  if (route === undefined) return undefined;
+  const compatibility = compatibilityForWireProtocol(route.wireProtocol);
+  return candidates.find(item => item.compatibility === compatibility && item.profile.baseUrl === route.baseUrl)?.profile;
+}
+
 export function discoveredProviderModelInterface(modelId: string, backend: BackendView, endpoint: string, catalogId?: string): PublicProviderInterface | undefined {
   const candidates = providerModelInterfaceOptions(backend, endpoint, modelId, catalogId);
-  return preferredPublicProviderInterface(candidates.map(item => item.profile), endpoint, backend.id, modelId)
+  const route = backend.id === "claude-code" && catalogId !== undefined
+    ? providerPresets.find(preset => preset.id === catalogId)?.models.find(model => model.id === modelId)?.engineOverrides?.["claude-code"]?.route
+    : undefined;
+  return presetRouteInterface(route, candidates)
+    ?? preferredPublicProviderInterface(candidates.map(item => item.profile), endpoint, backend.id, modelId)
     ?? (candidates.length === 1 && candidates[0]!.profile.modelIds?.includes(modelId) ? candidates[0]!.profile : undefined);
 }
 
@@ -245,13 +256,16 @@ function catalogSuggestions(id: string, endpoint: string, compatibility: Provide
 
 function presetModel(model: PresetModel, catalogId: string, endpoint: string, compatibility: ProviderCompatibilityView, backend: BackendView, kind: PresetBackend, modelSource = kind): ProviderModelConfigurationView {
   const defaults = emptyProviderModel(backend);
-  const options = { ...model, ...model.engineOverrides?.[modelSource] };
   const declaration = publicProviderModel(catalogId, model.id);
   const interfaces = providerModelInterfaceOptions(backend, endpoint, model.id, catalogId);
+  const override = model.engineOverrides?.[modelSource];
+  const route = kind === "claude-code" && modelSource === kind ? override?.route : undefined;
+  const routed = presetRouteInterface(route, interfaces);
+  const options = route !== undefined && routed === undefined ? model : { ...model, ...override };
   const api = compatibilityForWireProtocol(options.piApi);
   const preferred = kind === "pi" && declaration?.interfaces === undefined && api !== undefined
     ? interfaces.find(item => item.compatibility === api && (options.route === undefined || item.profile.baseUrl === options.route.baseUrl))?.profile
-    : preferredPublicProviderInterface(interfaces.map(item => item.profile), endpoint, kind, model.id);
+    : routed ?? preferredPublicProviderInterface(interfaces.map(item => item.profile), endpoint, kind, model.id);
   const maximumOutput = options.maxOutputTokens ?? model.maxOutput;
   const declared: PublicProviderModelDefaults = { ...declaration?.baseDefaults,
     ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),

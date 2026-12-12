@@ -3,11 +3,12 @@ import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-claude-code";
 import type { BackendDescriptor } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, routeFixtureDiscovery } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim()
@@ -38,6 +39,66 @@ describe("mounted Provider configuration", () => {
     await fixture?.close();
     fixture = undefined;
     vi.restoreAllMocks();
+  });
+
+  mountedIt("saves each Bailian preset's Claude model override without rerouting its other models", { timeout: 90_000 }, async () => {
+    const backendId = "claude-code", origin = "https://token-plan.cn-beijing.maas.aliyuncs.com";
+    class ClaudeProviderAdapter extends ManagedProviderAdapter {
+      override async describe(): Promise<BackendDescriptor> {
+        return { ...await super.describe(), providerRuntimeSupport: CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
+      }
+    }
+    fixture = await OrchestratorE2eFixture.start({
+      webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!), profiles: [],
+      backendFactories: [{ instanceId: backendId, adapterKind: "claude-agent-sdk-stdio", displayName: "Claude Code",
+        create: () => new ClaudeProviderAdapter({ ...PI_LIKE_PROFILE, id: backendId, displayName: "Claude Code" }) }],
+      createAuxiliaryServices: async (store, directory) => {
+        const vault = await CredentialVault.open(join(directory, "provider-vault.key"));
+        const credentials = new CredentialManager({ vault, storagePath: join(directory, "provider-credentials.json") });
+        await credentials.initialize();
+        const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+        providers.initialize();
+        const discover = providers.discoverProviderModels.bind(providers);
+        vi.spyOn(providers, "discoverProviderModels").mockImplementation((backend, id) =>
+          discover(backend, id, (async () => Response.json({ data: [] })) as typeof fetch));
+        return { credentials, providers };
+      }
+    });
+    const inspector = await fixture.pair("Bailian inspector");
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage(), errors = browserErrors(page);
+    await page.goto(`${fixture.baseUrl}/#/settings/providers`, { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, fixture, "Bailian Web");
+    const providers = fixture.application.providers!;
+    const modelId = "deepseek-v4.1-flash";
+    for (const [providerId, edition] of [["aliyun-bailian-token-plan-cn", "Personal"], ["aliyun-bailian-token-plan-team-cn", "Team"]] as const) {
+      const key = `mounted-bailian-${edition}-secret`;
+      await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();
+      await page.locator(".provider-add-wizard__catalog").getByText(`Alibaba Cloud Bailian Token Plan (${edition})`, { exact: true }).click();
+      const editor = page.locator(".provider-editor-modal");
+      await editor.locator('input[type="password"]').fill(key);
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await editor.waitFor({ state: "hidden", timeout: 20_000 });
+
+      const saved = (await inspector.clients.settings.getSettings({})).settings!.providers.find(item => item.providerId === providerId)!;
+      const runtime = saved.runtimes.find(item => item.backendId === backendId)!;
+      expect(runtime).toMatchObject({ catalogPresetId: providerId, endpoint: origin + "/apps/anthropic" });
+      expect(runtime.models.find(item => item.modelId === modelId)).toMatchObject({
+        endpoint: origin + "/compatible-mode/v1", reasoning: true, defaultEffort: "high",
+        thinkingLevels: ["low", "high", "max"].map(effortId => ({ effortId, nativeLevel: effortId }))
+      });
+      const route = providers.resolveInferenceRoute(backendId, providerId, modelId, { requireImages: true });
+      expect(route).toMatchObject({ backendId, providerId, modelId, api: "openai-completions",
+        baseUrl: origin + "/compatible-mode/v1", authorization: "Bearer " + key });
+      expect(route!.headers["x-api-key"]).toBeUndefined();
+      const sibling = providers.resolveInferenceRoute(backendId, providerId, "qwen3.8-max");
+      expect(sibling).toMatchObject({ backendId, providerId, modelId: "qwen3.8-max", api: "anthropic-messages",
+        baseUrl: origin + "/apps/anthropic", headers: { "x-api-key": key } });
+      expect(sibling!.authorization).toBeUndefined();
+    }
+    expect(errors).toEqual([]);
   });
 
   mountedIt("reads the selected official account, keeps exact decimal balances, and retires the expanded view", { timeout: 90_000 }, async () => {

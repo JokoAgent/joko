@@ -462,6 +462,54 @@ describe("Managed Provider native proxy", () => {
     } finally { await f.dispose(); }
   });
 
+  it.each(["aliyun-bailian-token-plan-cn", "aliyun-bailian-token-plan-team-cn"])(
+    "bridges the saved %s Claude override and stops forwarding when its original credential is revoked", async providerId => {
+      const origin = "https://token-plan.cn-beijing.maas.aliyuncs.com";
+      const modelId = "deepseek-v4.1-flash";
+      // The fixture redirects this exact origin to the local HTTP recorder.
+      const f = await fixture(false, "anthropic-messages", providerId, null, "anthropic-messages",
+        { baseUrl: origin + "/apps/anthropic", modelId });
+      const { backendId, backendInstanceGeneration } = f.owner;
+      const port = f.proxy.createRuntime({ backendId, generation: backendInstanceGeneration,
+        clientProtocol: "anthropic-messages", support: CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, assertCurrent() {} });
+      try {
+        const account = f.providers.get(backendId, providerId);
+        await f.providers.upsertConfiguration({
+          providerId, displayName: "Bailian", kind: "custom_endpoint", enabled: true, expectedVersion: account.version,
+          runtimes: [{ backendId, credentialOrigin: origin, credentialBindings: { PROVIDER_KEY: "credential-0" },
+            provider: { ...account.provider, catalogPresetId: providerId, models: [
+              { id: modelId, api: "openai-completions", baseUrl: origin + "/compatible-mode/v1", reasoning: true,
+                thinkingLevelMap: { low: "low", high: "high", max: "max" }, defaultEffort: "high" },
+              { id: "qwen3.8-max" }
+            ] } }]
+        });
+        const binding = await port.prepare(f.owner);
+        expect(binding.protocol).toBe("openai-completions");
+        expect(binding.thinkingLevelMap).toEqual({ low: "low", high: "high", max: "max" });
+        const lease = await binding.activate({ operationId: "bailian-claude-turn", signal: new AbortController().signal, assertCurrent() {} });
+        try {
+          const send = () => fetch(`${binding.baseUrl}/v1/messages`, {
+            method: "POST", headers: { "content-type": "application/json", "x-api-key": port.environment[port.secretEnvironmentNames[0]!]! },
+            body: JSON.stringify({ model: modelId, max_tokens: 100, stream: false, messages: [{ role: "user", content: "Fixture" }] })
+          });
+          f.respondWith([
+            { id: "bailian-response", choices: [{ index: 0, delta: { content: "Bailian reply" }, finish_reason: null }] },
+            { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+          ].map(chatEvent).join("") + "data: [DONE]\n\n");
+          const reply = await send();
+          expect(reply.status).toBe(200);
+          expect(await reply.json()).toMatchObject({ type: "message", content: [{ type: "text", text: "Bailian reply" }] });
+          expect(f.received).toEqual([{ path: "/compatible-mode/v1/chat/completions", model: modelId,
+            authorization: "Bearer first-private-provider-credential" }]);
+          expect(f.forwardedClaudeKeys).toEqual([undefined]);
+          await f.credentials.delete("credential-0");
+          expect((await send()).ok).toBe(false);
+          expect(f.received).toHaveLength(1);
+        } finally { lease.release(); binding.dispose(); }
+      } finally { port.dispose(); await f.dispose(); }
+    }
+  );
+
   it("returns Claude tool calls and tool history through the selected Chat Completions route", async () => {
     const f = await fixture(false, "openai-completions", "claude-chat-provider", null, "anthropic-messages");
     try {

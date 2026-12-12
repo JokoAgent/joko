@@ -25,6 +25,40 @@ it("offers Command Code through the selected Backend's native protocol with its 
   }
 });
 
+it.each(["aliyun-bailian-token-plan-cn", "aliyun-bailian-token-plan-team-cn"])(
+  "routes only the Claude Code DeepSeek V4.1 Flash model through the %s Chat Completions interface", id => {
+    const preset = providerPresets.find(item => item.id === id)!;
+    const origin = "https://token-plan.cn-beijing.maas.aliyuncs.com";
+    const modelId = "deepseek-v4.1-flash";
+    const runtime = providerPresetRuntime(preset, claude)!;
+    expect(runtime).toMatchObject({ catalogPresetId: id, endpoint: origin + "/apps/anthropic", compatibility: "anthropic" });
+    expect(runtime.models.filter(item => item.modelId === modelId)).toEqual([expect.objectContaining({
+      endpoint: origin + "/compatible-mode/v1", compatibility: "openaiCompletions", contextWindowTokens: 1_000_000,
+      inputModalities: ["text", "image"], reasoning: true, defaultEffort: "high",
+      thinkingLevels: ["low", "high", "max"].map(effortId => ({ effortId, nativeLevel: effortId }))
+    })]);
+    expect(discoveredProviderModelInterface(modelId, claude, runtime.endpoint, id)).toMatchObject({
+      api: "openai-completions", baseUrl: origin + "/compatible-mode/v1"
+    });
+    expect(runtime.models.find(item => item.modelId === "qwen3.8-max")).toMatchObject({ endpoint: undefined, compatibility: undefined });
+    for (const backend of [codex, pi]) {
+      const peer = providerPresetRuntime(preset, backend)!.models.find(item => item.modelId === modelId)!;
+      expect(peer.inputModalities).toEqual(backend === codex ? ["text"] : ["text", "image"]);
+      expect(peer.defaultEffort).toBeUndefined();
+    }
+
+    const limited = providerPresetRuntime(preset, { ...claude, providerRuntimeSupport: {
+      protocols: ["anthropic"], fields: ["modelThinkingLevels"]
+    } })!;
+    expect(limited.models.find(item => item.modelId === modelId)).toMatchObject({
+      endpoint: undefined, compatibility: undefined, thinkingLevels: [], defaultEffort: undefined
+    });
+    const changed = updateProviderPresetEndpoint(preset, runtime, claude, "https://replacement.example.test/v1");
+    expect(changed.models.find(item => item.modelId === modelId)).toMatchObject({ endpoint: undefined, compatibility: undefined });
+    expect(discoveredProviderModelInterface(modelId, claude, changed.endpoint, id)).toBeUndefined();
+  }
+);
+
 it("configures the Hy4 native off mapping and high reasoning default on both Pi gateways", () => {
   for (const providerId of ["openrouter", "vercel-ai-gateway"]) {
     const runtime = providerPresetRuntime(providerPresets.find(item => item.id === providerId)!, pi)!;
