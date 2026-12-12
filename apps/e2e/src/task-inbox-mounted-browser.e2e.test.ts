@@ -1,12 +1,93 @@
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
+import { OperationState, ScheduleRunOutcome, ScheduleSessionMode } from "@joko/contracts";
+import { JokoError } from "@joko/core";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { OrchestratorE2eFixture, pairMountedNode } from "./fixture.js";
-import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, waitFor } from "./fixture.js";
+import { createManualScheduleMutation, createSessionMutation, scheduleIdFrom, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE, webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
 const mountedIt = browserPath && webDirectory ? it : it.skip;
+
+mountedIt("keeps a read failure visible until a second window dismisses it, retains history and shows the next schedule failure", { timeout: 90_000 }, async () => {
+  let dispatches = 0;
+  const failure = (n: number) => `Scheduled check failure ${n}`;
+  const fixture = await OrchestratorE2eFixture.start({
+    webDirectory, profiles: [PI_LIKE_PROFILE],
+    // Distinct dispatch errors distinguish a new occurrence from the original banner resurfacing.
+    createAdapter: profile => new class extends InstrumentedFakeAdapter {
+      override async send(): Promise<void> {
+        throw new JokoError({
+          code: "SCHEDULE_CHECK_FAILED", phase: "dispatch", message: failure(++dispatches),
+          retryable: false, stateMayHaveChanged: false, recovery: "Inspect this run."
+        });
+      }
+    }(profile)
+  });
+  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  try {
+    const { clients, connectionId } = await fixture.pair("Schedule inspector");
+    const backendId = PI_LIKE_PROFILE.id, targetId = fixture.targetId();
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId,
+      createSessionMutation({ backendId, targetId, displayName: "Scheduled notices" })));
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
+      backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND, text: "Check this task."
+    })));
+    const history = async () => (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history;
+    expect((await submit(clients.operation, connectionId, triggerScheduleMutation(scheduleId))).state).toBe(OperationState.SUCCEEDED);
+    const original = (await waitFor(history, rows => rows.length === 1 && rows[0]?.outcome === ScheduleRunOutcome.FAILED,
+      "the first failed occurrence", 20_000))[0]!;
+    expect(original).toMatchObject({ sessionId, error: { message: failure(1) } });
+    expect(original.readAt).toBeUndefined();
+
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    const taskUrl = `${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`;
+    const notice = (page: Page) => page.locator(".session-bottom-overlay .error-tail-banner").filter({ hasText: "E2E unattended schedule" });
+    const card = (page: Page, runId: string) => page.locator(".schedule-history-card").filter({ has: page.getByText(runId, { exact: true }) });
+    const openHistory = (page: Page) => page.evaluate(id => { location.hash = "#/schedules?focus=" + encodeURIComponent(id); }, scheduleId);
+    const first = await context.newPage();
+    await first.goto(taskUrl);
+    await pairMountedNode(first, fixture, "Schedule browser");
+    await first.bringToFront();
+    await notice(first).getByText(failure(1), { exact: true }).waitFor();
+    await waitFor(history, rows => rows.some(row => row.triggerId === original.triggerId && row.readAt !== undefined),
+      "the foreground task to mark the original run read", 20_000);
+    const firstDocument = await first.evaluateHandle(() => document);
+
+    const second = await context.newPage();
+    await second.goto(taskUrl);
+    await reconnectSavedMountedNode(second, fixture.baseUrl);
+    await notice(second).getByText(failure(1), { exact: true }).waitFor();
+    expect(await notice(first).getByText(failure(1), { exact: true }).isVisible()).toBe(true);
+    await notice(second).getByRole("button", { name: "Dismiss", exact: true }).click();
+    await Promise.all([notice(first).waitFor({ state: "detached" }), notice(second).waitFor({ state: "detached" })]);
+    expect(await firstDocument.evaluate(doc => doc === document)).toBe(true);
+    await firstDocument.dispose();
+    expect(await first.locator(`.timeline[data-timeline-session-id="${sessionId}"]`).count()).toBe(1);
+
+    await openHistory(second);
+    await card(second, original.runId).getByText(failure(1), { exact: true }).waitFor();
+    expect(await history()).toMatchObject([{
+      triggerId: original.triggerId, runId: original.runId, sessionId, outcome: ScheduleRunOutcome.FAILED, readAt: expect.anything()
+    }]);
+    await second.locator(".schedule-detail__actions").getByRole("button", { name: "Run now", exact: true }).click();
+    const repeated = await waitFor(history, rows => rows.length === 2 &&
+      rows.some(row => row.triggerId !== original.triggerId && row.outcome === ScheduleRunOutcome.FAILED), "the next failed occurrence", 20_000);
+    const next = repeated.find(row => row.triggerId !== original.triggerId)!;
+    expect(next.runId).not.toBe(original.runId);
+    expect(next).toMatchObject({ sessionId, error: { message: failure(2) } });
+
+    await first.bringToFront();
+    await openHistory(first);
+    await card(first, original.runId).getByText(failure(1), { exact: true }).waitFor();
+    await card(first, next.runId).getByText(failure(2), { exact: true }).waitFor();
+    await card(first, next.runId).getByRole("button", { name: "Open task", exact: true }).click();
+    await notice(first).getByText(failure(2), { exact: true }).waitFor();
+    expect(await notice(first).getByText(failure(1), { exact: true }).count()).toBe(0);
+    expect(dispatches).toBe(2);
+  } finally { await browser.close(); await fixture.close(); }
+});
 
 mountedIt("cold-confirms the original deletion after the browser closes with its draft file still staged", { timeout: 90_000 }, async () => {
   const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
