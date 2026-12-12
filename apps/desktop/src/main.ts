@@ -29,6 +29,7 @@ import {
   type WebContents
 } from "electron";
 import windowStateKeeper from "electron-window-state";
+import { MainInspectorGeometry } from "./main-inspector-geometry.js";
 import { toggleApplicationWindowFullscreen } from "./window-fullscreen.js";
 import { broadcastDesktopUpdateSettings } from "./update-settings-broadcast.js";
 import { promoteExternalWindowActivation } from "./external-window-activation.js";
@@ -892,6 +893,7 @@ let globalVoiceMuteSystemAudio = true;
 let globalVoiceSystemAudioOwner: number | undefined;
 let globalVoiceSystemAudioOwnerSequence = 0;
 let managedMainWindowState: windowStateKeeper.State | undefined;
+const inspectorGeometry = new WeakMap<BrowserWindow, MainInspectorGeometry>();
 let managedRuntimeProcessMonitorWindowState: windowStateKeeper.State | undefined;
 const sessionWindows = new SessionWindowRegistry<BrowserWindow, WebContents>();
 const sessionMetadataFrames = new WeakMap<WebContents, WebContents["mainFrame"]>();
@@ -1568,7 +1570,9 @@ function createWindow(): void {
   window.on("hide", () => refreshDedicatedHardwarePrimaryVisibility(window));
   window.on("minimize", () => refreshDedicatedHardwarePrimaryVisibility(window));
   const restoreMaximized = savedMaximized && !mainWindowState.isMaximized;
-  mainWindowState.manage(window);
+  const geometry = new MainInspectorGeometry(window, bounds => screen.getDisplayMatching(bounds).workArea);
+  inspectorGeometry.set(window, geometry);
+  mainWindowState.manage(geometry.persistenceView);
   if (restoreMaximized && !window.isMaximized() && !window.isFullScreen()) window.maximize();
   if (process.platform === "win32") noteMainWindowRestore = installWindowsMainWindowMaximizeRecovery(window, screen);
   window.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
@@ -6829,7 +6833,9 @@ async function resetDesktopApplicationLayout(initiatingContents: WebContents): P
   const targets: ManagedWindowGeometry[] = [];
   if (managedMainWindowState !== undefined) {
     if (mainWindow !== undefined && !mainWindow.isDestroyed()) {
-      targets.push({ window: mainWindow, state: managedMainWindowState, defaults: MAIN_WINDOW_DEFAULT_GEOMETRY });
+      const geometry = inspectorGeometry.get(mainWindow);
+      geometry?.reset();
+      targets.push({ window: geometry?.persistenceView ?? mainWindow, state: managedMainWindowState, defaults: MAIN_WINDOW_DEFAULT_GEOMETRY });
     } else {
       resetDormantManagedWindowState(managedMainWindowState);
     }
@@ -6961,6 +6967,7 @@ function captureMainWindowDocument(contents: WebContents, claim: string): string
   }
   const capture = mainWindowDocuments.capture(contents, claim);
   if (capture.created) {
+    inspectorGeometry.get(window)?.setWidth(0);
     if (capture.retired !== undefined) {
       desktopSetupAppearance.retire(capture.retired.occurrence);
       desktopCodeHostLogin.retire(capture.retired.occurrence);
@@ -9621,6 +9628,11 @@ function registerIpc(): void {
       throw new Error("Runtime process monitor retirement crossed its owner occurrence.");
     }
     destroyRuntimeProcessMonitorWindow(false);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.layoutInspectorWidth, (event, ...parameters: unknown[]) => {
+    if (parameters.length !== 2) throw new TypeError("Inspector layout requires a document and width.");
+    assertCurrentMainApplicationDocumentSender(event, parameters[0]);
+    if (mainWindow !== undefined && !quitting) inspectorGeometry.get(mainWindow)?.setWidth(parameters[1]);
   });
   ipcMain.handle(DESKTOP_CHANNELS.layoutReset, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);

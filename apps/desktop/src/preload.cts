@@ -148,6 +148,7 @@ const DESKTOP_CHANNELS = {
   runtimeProcessDiagnosticsRetired: "joko:runtime-process-diagnostics:retired",
   runtimeProcessDiagnosticsRetiredAcknowledge: "joko:runtime-process-diagnostics:retired:acknowledge",
   layoutReset: "joko:layout:reset",
+  layoutInspectorWidth: "joko:layout:inspector-width",
   layoutResetBroadcast: "joko:layout:reset-broadcast",
   windowInteractionGet: "joko:window-interaction:get",
   windowInteractionSet: "joko:window-interaction:set",
@@ -398,6 +399,7 @@ const desktopCapabilities = Object.freeze([
   "hardware.dedicatedInput",
   ...(nativeGamepadDocumentOccurrence === undefined ? [] : ["hardware.nativeGamepad" as const]),
   "layout.reset",
+  ...(mainDocumentOccurrence === undefined ? [] : ["layout.inspectorWidth" as const]),
   ...((process.platform === "win32" || process.platform === "linux") ? ["window.mainCloseBehavior" as const] : []),
   "microphone.lifecycle",
   "notifications.session",
@@ -741,6 +743,12 @@ const desktopApi = Object.freeze({
     }
   }),
   layout: Object.freeze({
+    ...(mainDocumentOccurrence === undefined ? {} : {
+      setInspectorWidth: async (cssPixels: number): Promise<void> => {
+        if (!Number.isSafeInteger(cssPixels) || cssPixels < 0 || cssPixels > 2_048) throw new TypeError("Invalid right Inspector width.");
+        await ipcRenderer.invoke(DESKTOP_CHANNELS.layoutInspectorWidth, mainDocumentOccurrence, cssPixels);
+      }
+    }),
     reset: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.layoutReset),
     onReset: (listener: () => void): (() => void) => {
       if (typeof listener !== "function") throw new TypeError("Layout reset listener must be a function.");

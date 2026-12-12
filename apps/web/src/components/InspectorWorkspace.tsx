@@ -499,6 +499,15 @@ function DockGroup({ dock, place, tabs, edge, entry, t, activate, drop, canDetac
   readonly onResize: (edge: InspectorEdge, size: number) => void;
 }): JSX.Element {
   const body = useRef<HTMLDivElement>(null), root = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const desktop = window.jokoDesktop;
+    if (edge !== "right" || entry !== undefined || !desktop?.capabilities?.includes("layout.inspectorWidth")) return;
+    const resize = desktop.layout?.setInspectorWidth;
+    const width = Math.ceil(root.current?.getBoundingClientRect().width ?? 0);
+    if (!resize || width <= 0) return;
+    void resize(Math.min(width, 2_048)).catch(() => undefined);
+    return () => { void resize(0).catch(() => undefined); };
+  }, [edge, entry]);
   const addTrigger = useRef<HTMLButtonElement>(null), actionsTrigger = useRef<HTMLButtonElement>(null);
   const resizeCleanup = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => resizeCleanup.current?.(), []);

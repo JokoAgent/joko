@@ -22,6 +22,27 @@ afterEach(async () => {
 });
 
 describe("Inspector workspace production integration", () => {
+  it("requests main window width on right dock mount and restores it on collapse, not on a task switch", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.dataset.edge === "right" ? 331.25 : 250, 600);
+    });
+    const h = await fixture([], ["layout.inspectorWidth"]);
+    expect(h.setInspectorWidth.mock.calls).toEqual([[332]]);
+    await h.render("two");
+    expect(h.setInspectorWidth.mock.calls).toEqual([[332]]);
+    await h.render("two", false);
+    expect(h.setInspectorWidth.mock.calls).toEqual([[332], [0]]);
+    await h.render("two");
+    expect(h.setInspectorWidth.mock.calls).toEqual([[332], [0], [332]]);
+  });
+
+  it("never requests main window width for a left dock", async () => {
+    window.localStorage.setItem("joko.session.inspectorSide", "left");
+    const h = await fixture([], ["layout.inspectorWidth"]);
+    expect(h.host.querySelector('[data-edge="left"]')).not.toBeNull();
+    expect(h.setInspectorWidth).not.toHaveBeenCalled();
+  });
+
   it("opens a plugin page in each task and ignores opens from a retired viewer", async () => {
     const extension: ExtensionCatalogEntryView = {
       id: `extension_${"a".repeat(32)}`, revision: 1n, owner: { kind: "resource", resourceId: "resource", discoveredRevision: `sha256:${"a".repeat(64)}`, resourceRevision: 1n },
@@ -64,6 +85,7 @@ describe("Inspector workspace production integration", () => {
   it("keeps native window subscriptions behind the advertised Inspector capabilities", async () => {
     const h = await fixture([], ["navigation.deepLinks"]);
     expect(h.onClosed).not.toHaveBeenCalled();
+    expect(h.setInspectorWidth).not.toHaveBeenCalled();
     expect([...h.host.querySelectorAll('[role="tab"]')].some(tab => tab.textContent === t("context.title"))).toBe(true);
     await click(h.host, `button[aria-label="${t("a11y.inspectorTabActions")}"]`);
     expect([...h.host.querySelectorAll('[role="menuitem"]')].some(item => item.textContent === t("inspector.detachTab"))).toBe(false);
@@ -219,14 +241,15 @@ async function fixture(children: readonly ReturnType<typeof child>[] = [], capab
     listTerminals: vi.fn(async (sessionId: string) => [terminal(sessionId)]), getTerminal: vi.fn(async (sessionId: string) => terminal(sessionId)) } as unknown as AppController;
   const listeners = new Set<(event: { occurrence: string; reason: "user" | "child-failure" }) => void>();
   const onClosed = vi.fn((listener: (event: { occurrence: string; reason: "user" | "child-failure" }) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; });
-  Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { capabilities, inspectorWindow: { activate: vi.fn(async () => true), onClosed } } });
+  const setInspectorWidth = vi.fn(async (_width: number) => undefined);
+  Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { capabilities, layout: { setInspectorWidth }, inspectorWindow: { activate: vi.fn(async () => true), onClosed } } });
   const queue = [...children]; vi.spyOn(window, "open").mockImplementation(() => queue.shift()?.window ?? null);
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => { callback(0); return 1; });
   const host = document.body.appendChild(document.createElement("div")); host.className = "app";
   const root = createRoot(host); roots.push(root);
-  const render = async (id: string): Promise<void> => { state.route.sessionId = id; await act(async () => root.render(<InspectorWorkspace controller={controller} snapshot={snapshot} session={snapshot.sessions.find(session => session.id === id)} timeline={[]} open t={t} runAction={(_key, action) => { void action().catch(() => undefined); }} onClose={() => undefined} onSelectionQuote={() => undefined} />)); await settle(); };
+  const render = async (id: string, open = true): Promise<void> => { state.route.sessionId = id; await act(async () => root.render(<InspectorWorkspace controller={controller} snapshot={snapshot} session={snapshot.sessions.find(session => session.id === id)} timeline={[]} open={open} t={t} runAction={(_key, action) => { void action().catch(() => undefined); }} onClose={() => undefined} onSelectionQuote={() => undefined} />)); await settle(); };
   await render("one");
-  return { host, render, snapshot, createTerminal, closeTerminal, navigate, openExtensionTaskView, openExtensionMainView, taskViewWatchers, onClosed,
+  return { host, render, snapshot, createTerminal, closeTerminal, navigate, openExtensionTaskView, openExtensionMainView, taskViewWatchers, onClosed, setInspectorWidth,
     owner: inspectorLayoutOwner(state.activeProfile)!, notifyClosed: (occurrence: string, reason: "user" | "child-failure") => { for (const listener of listeners) listener({ occurrence, reason }); } };
 }
 async function click(root: ParentNode, selector: string, text?: string): Promise<void> {

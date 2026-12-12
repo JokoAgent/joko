@@ -36,6 +36,7 @@ export const DESKTOP_CHANNELS = {
   runtimeProcessDiagnosticsRetired: "joko:runtime-process-diagnostics:retired",
   runtimeProcessDiagnosticsRetiredAcknowledge: "joko:runtime-process-diagnostics:retired:acknowledge",
   layoutReset: "joko:layout:reset",
+  layoutInspectorWidth: "joko:layout:inspector-width",
   layoutResetBroadcast: "joko:layout:reset-broadcast",
   windowInteractionGet: "joko:window-interaction:get",
   windowInteractionSet: "joko:window-interaction:set",

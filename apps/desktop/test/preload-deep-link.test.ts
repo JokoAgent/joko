@@ -349,6 +349,24 @@ function loadPreload(
   };
 }
 
+it("offers bounded right Inspector layout requests only to the current main document", async () => {
+  const loaded = loadPreload("document-current");
+  expect(loaded.exposed["capabilities"]).toContain("layout.inspectorWidth");
+  const layout = loaded.exposed["layout"] as { setInspectorWidth(width: number): Promise<void> };
+  await expect(layout.setInspectorWidth(2_049)).rejects.toThrow("Invalid right Inspector width.");
+  await expect(layout.setInspectorWidth(NaN)).rejects.toThrow("Invalid right Inspector width.");
+  expect(loaded.invoke).not.toHaveBeenCalled();
+  await layout.setInspectorWidth(420);
+  await layout.setInspectorWidth(0);
+  expect(loaded.invoke.mock.calls).toEqual([
+    [DESKTOP_CHANNELS.layoutInspectorWidth, "document-current", 420],
+    [DESKTOP_CHANNELS.layoutInspectorWidth, "document-current", 0]
+  ]);
+  const auxiliary = loadPreload("");
+  expect(auxiliary.exposed["capabilities"]).not.toContain("layout.inspectorWidth");
+  expect(auxiliary.exposed["layout"]).not.toHaveProperty("setInspectorWidth");
+});
+
 it.each(["win32", "linux"] as const)("limits %s session history events to the captured main document", platform => {
   const loaded = loadPreload("document-current", undefined, undefined, platform);
   expect(loaded.exposed["capabilities"]).toContain("navigation.sessionHistory");

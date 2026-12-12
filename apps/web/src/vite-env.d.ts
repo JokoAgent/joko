@@ -286,6 +286,7 @@ type JokoDesktopCapability =
   | "inspector.detach"
   | "inspector.tabs"
   | "layout.reset"
+  | "layout.inspectorWidth"
   | "microphone.lifecycle"
   | "native.taskStatus"
   | "native.localAgents"
@@ -614,6 +615,7 @@ interface JokoDesktopApi {
       target: { readonly deviceId: string; readonly name: string; readonly inputHandoffRequestId?: string }): Promise<{ readonly focusedExisting: boolean }>;
   };
   readonly layout: {
+    setInspectorWidth?(cssPixels: number): Promise<void>;
     reset(): Promise<void>;
     onReset(listener: () => void): () => void;
   };
