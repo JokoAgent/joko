@@ -7040,6 +7040,13 @@ export class MobileClient {
     }
   }
 
+  // Preview only: never install an owner snapshot as the actionable catalog.
+  openingAutomationSchedules(state: MobileState): readonly MobileAutomationSchedule[] {
+    if (state !== this.#state || this.#disposed || this.#joinedTask || !this.#automationOwnerKey()) return [];
+    try { return projectMobileAutomationCatalog(state.owner?.schedules ?? []); }
+    catch { return []; } // An invalid preview must not prevent the live refresh.
+  }
+
   async openAutomations(): Promise<void> {
     this.#cancelAutomationRequests();
     if (this.#state.status !== "connected" || !this.#foreground) {

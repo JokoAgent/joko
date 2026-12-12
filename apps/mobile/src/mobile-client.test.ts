@@ -5565,6 +5565,52 @@ describe("native mobile push authority", () => {
 });
 
 describe("native mobile Automation ownership and recovery", () => {
+  it("previews the current owner on reopen without making the snapshot actionable", async () => {
+    const network = automationNetwork();
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    await app.openAutomations();
+    app.closeAutomations();
+    const closed = app.state;
+    expect(app.openingAutomationSchedules(closed).map((schedule) => schedule.displayName)).toEqual(["Morning check"]);
+
+    let resolveCatalog!: (value: readonly typeof automationSchedule[]) => void;
+    vi.mocked(network.listSchedules).mockImplementationOnce(() => new Promise((resolve) => { resolveCatalog = resolve; }));
+    const opening = app.openAutomations();
+    expect(app.openingAutomationSchedules(closed)).toEqual([]);
+    expect(app.openingAutomationSchedules(app.state).map((schedule) => schedule.displayName)).toEqual(["Morning check"]);
+    expect(app.state.automations).toMatchObject({ status: "loading", schedules: [], history: [] });
+    await expect(app.selectAutomation(automationSchedule.scheduleId)).rejects.toThrow(/current catalog/);
+    await expect(app.runAutomation(automationSchedule.scheduleId)).rejects.toThrow(/current Joko catalog/);
+    expect(network.submit).not.toHaveBeenCalled();
+
+    const fresh = create(ScheduleSchema, { ...automationSchedule, displayName: "Live check" });
+    vi.mocked(network.readSchedule).mockResolvedValueOnce(fresh);
+    resolveCatalog([fresh]);
+    await opening;
+    expect(app.state.automations).toMatchObject({
+      status: "ready", schedules: [{ displayName: "Live check" }], detail: { displayName: "Live check" }
+    });
+  });
+
+  it("retires the preview and discards a late catalog after forgetting the owner", async () => {
+    const network = automationNetwork();
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    let resolveCatalog!: (value: readonly typeof automationSchedule[]) => void;
+    vi.mocked(network.listSchedules).mockImplementationOnce(() => new Promise((resolve) => { resolveCatalog = resolve; }));
+    const opening = app.openAutomations();
+    const previous = app.state;
+    expect(app.openingAutomationSchedules(previous)).toHaveLength(1);
+    await app.forgetConnection(credential.profileId);
+    expect(app.openingAutomationSchedules(previous)).toEqual([]);
+    expect(app.openingAutomationSchedules(app.state)).toEqual([]);
+    resolveCatalog([automationSchedule]);
+    await opening;
+    expect(app.state.automations.schedules).toEqual([]);
+    expect(network.readSchedule).not.toHaveBeenCalled();
+  });
+
   it("loads exact catalog/detail/history pages and persists Schedule+trigger receipt before dispatch", async () => {
     const network = automationNetwork();
     const saved = memoryStorage(credential);

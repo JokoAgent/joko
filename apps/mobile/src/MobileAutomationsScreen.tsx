@@ -79,7 +79,7 @@ export interface MobileAutomationsColors {
 }
 
 export type MobileAutomationsClient = Pick<MobileClient,
-  "openAutomations" | "closeAutomations" | "setAutomationFilter" | "selectAutomation"
+  "openingAutomationSchedules" | "openAutomations" | "closeAutomations" | "setAutomationFilter" | "selectAutomation"
   | "refreshAutomations" | "loadMoreAutomationHistory" | "runAutomation" | "setAutomationEnabled"
   | "restartAutomationRun" | "markAutomationRunRead" | "markAutomationRunsRead"
   | "markAllAutomationRunsRead" | "deleteAutomationRun" | "openAutomationRunTask"
@@ -107,13 +107,19 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
   const [deleting, setDeleting] = useState<MobileAutomationSchedule>();
   const automations = state.automations;
   const wide = width >= 700;
-  const online = state.status === "connected" && automations.status === "ready";
+  const online = state.status === "connected" && automations.open && automations.status === "ready";
+  const opening = state.status === "connected" && (!automations.open
+    || (automations.status === "loading" && automations.lastSyncedAt === undefined && automations.schedules.length === 0));
+  const schedules = useMemo(
+    () => opening ? client.openingAutomationSchedules(state) : automations.schedules,
+    [client, state, opening, automations.schedules]
+  );
   const groups = useMemo(
-    () => groupMobileAutomationSchedules(automations.schedules, automations.filter),
-    [automations.filter, automations.schedules]
+    () => groupMobileAutomationSchedules(schedules, automations.filter),
+    [automations.filter, schedules]
   );
   const selected = automations.schedules.find((schedule) => schedule.scheduleId === automations.selectedScheduleId);
-  const unreadTotal = automations.schedules.reduce((total, schedule) => total + schedule.unreadRunCount, 0);
+  const unreadTotal = schedules.reduce((total, schedule) => total + schedule.unreadRunCount, 0);
 
   useEffect(() => {
     if (!automations.open) void client.openAutomations().catch((error) => setLocalError(errorText(error)));
@@ -152,13 +158,14 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
       <View style={styles.headerText}>
         <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "automation.title")}</Text>
         <Text style={[styles.caption, { color: colors.muted }]}>
-          {mobileMessage(locale, "automation.summary", { schedules: automations.schedules.length, unread: unreadTotal })}
+          {mobileMessage(locale, "automation.summary", { schedules: schedules.length, unread: unreadTotal })}
         </Text>
       </View>
       <Button label={mobileMessage(locale, "common.new")} colors={colors} disabled={!online || state.busy} onPress={() => openEditor()} />
-      <Button label={mobileMessage(locale, "common.refresh")} colors={colors} disabled={state.status !== "connected" || automations.status === "loading"}
+      <Button label={mobileMessage(locale, "common.refresh")} colors={colors} disabled={opening || state.status !== "connected" || automations.status === "loading"}
         onPress={() => void run(() => client.refreshAutomations())} />
     </View>
+    {opening && schedules.length > 0 && <Notice colors={colors} text={mobileMessage(locale, "automation.loading")} />}
     {automations.status === "offline" && <Notice colors={colors}
       text={mobileMessage(locale, "automation.offlineSummary")} />}
     {(localError || automations.error) && <Notice colors={colors} danger text={localError || automations.error || ""} />}
@@ -176,7 +183,7 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
     </View>
     {online && unreadTotal > 0 && <Button label={mobileMessage(locale, "automation.markAllRead")} colors={colors} disabled={state.busy}
       onPress={() => void run(() => client.markAllAutomationRunsRead())} />}
-    {automations.status === "loading" && automations.schedules.length === 0
+    {(opening || automations.status === "loading") && schedules.length === 0
       ? <Centered colors={colors} label={mobileMessage(locale, "automation.loading")} loading />
       : groups.length === 0
         ? <View style={styles.emptyState}>
@@ -193,7 +200,7 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
             <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale,
               group.kind === "project" ? "common.project" : "common.dialogue")}</Text>
             {group.schedules.map((schedule) => <ScheduleRow key={schedule.scheduleId} schedule={schedule}
-              selected={schedule.scheduleId === automations.selectedScheduleId} colors={colors} locale={locale}
+              selected={schedule.scheduleId === automations.selectedScheduleId} disabled={opening} colors={colors} locale={locale}
               onPress={() => select(schedule)} />)}
           </View>)}
         </ScrollView>}
@@ -220,9 +227,10 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
   </View>;
 }
 
-function ScheduleRow({ schedule, selected, colors, locale, onPress }: {
+function ScheduleRow({ schedule, selected, disabled, colors, locale, onPress }: {
   readonly schedule: MobileAutomationSchedule;
   readonly selected: boolean;
+  readonly disabled: boolean;
   readonly colors: MobileAutomationsColors;
   readonly locale: MobileSupportedLocale;
   readonly onPress: () => void;
@@ -230,7 +238,7 @@ function ScheduleRow({ schedule, selected, colors, locale, onPress }: {
   return <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "automation.schedule.open", {
     name: schedule.displayName
   })}
-    accessibilityState={{ selected }} onPress={onPress}
+    accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress}
     style={[styles.card, { backgroundColor: selected ? colors.brandBackground : colors.surface,
       borderColor: selected ? colors.accent : colors.border }]}>
     <View style={styles.rowBetween}>

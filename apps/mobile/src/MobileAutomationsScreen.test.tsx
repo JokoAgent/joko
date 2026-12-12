@@ -27,10 +27,11 @@ import { emptyMobileFilesState } from "./workspace-files";
 import { emptyMobilePartnerPrivateState } from "./mobile-partner-private";
 import type { MobileState } from "./mobile-client";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
-import type {
-  MobileAutomationRun,
-  MobileAutomationSchedule,
-  MobileAutomationsState
+import {
+  emptyMobileAutomationsState,
+  type MobileAutomationRun,
+  type MobileAutomationSchedule,
+  type MobileAutomationsState
 } from "./mobile-automation";
 import {
   MobileAutomationsScreen,
@@ -294,6 +295,7 @@ function mobileState(automationPatch: Partial<MobileAutomationsState> = {}, stat
 
 function mobileClient(): MobileAutomationsClient {
   return {
+    openingAutomationSchedules: vi.fn(() => []),
     openAutomations: vi.fn(async () => undefined),
     closeAutomations: vi.fn(() => undefined),
     setAutomationFilter: vi.fn(() => undefined),
@@ -383,6 +385,32 @@ function changeInput(element: HTMLInputElement | HTMLTextAreaElement, value: str
 }
 
 describe("MobileAutomationsScreen", () => {
+  it("shows a read-only list before the opening effect publishes and until the first live catalog", () => {
+    const client = mobileClient();
+    vi.mocked(client.openingAutomationSchedules).mockReturnValue([projectSchedule]);
+    const closed = mobileState({}, { automations: emptyMobileAutomationsState() });
+    const { container, rerender } = mount(closed, client);
+    expect(client.openingAutomationSchedules).toHaveBeenCalledWith(closed);
+    expect(client.openAutomations).toHaveBeenCalledTimes(1);
+    const row = button(container, "Open Automation Project check");
+    expect(row.disabled).toBe(true);
+    act(() => row.click());
+    expect(client.selectAutomation).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("Run history");
+
+    rerender(mobileState({}, { automations: emptyMobileAutomationsState(true, "loading") }));
+    expect(button(container, "Open Automation Project check").disabled).toBe(true);
+    rerender(mobileState());
+    expect(button(container, "Open Automation Project check").disabled).toBe(false);
+    expect(button(container, "Open Automation Personal reminder").disabled).toBe(false);
+
+    const empty = { ...emptyMobileAutomationsState(true, "ready"), lastSyncedAt: 1 };
+    rerender(mobileState({}, { automations: empty }));
+    expect(container.textContent).not.toContain("Project check");
+    rerender(mobileState({}, { automations: { ...empty, status: "loading" } }));
+    expect(container.textContent).not.toContain("Project check");
+  });
+
   it("renders grouped filters and uses a narrow list-to-detail selection", async () => {
     native.width = 390;
     const client = mobileClient();
