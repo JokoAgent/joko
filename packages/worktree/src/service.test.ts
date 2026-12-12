@@ -522,6 +522,134 @@ describe("EphemeralWorktreeService", () => {
     }
   });
 
+  test.each(["abort", "timeout", "late exit"] as const)(
+    "rolls back a worktree creation interrupted before applying the derived snapshot: %s",
+    { timeout: 35_000 }, async mode => {
+      const fixture = await createRepositoryFixture();
+      await writeFile(join(fixture.repositoryRoot, "tracked.txt"), "staged source\n");
+      await git(fixture.repositoryRoot, ["add", "tracked.txt"]);
+      const sourceIndex = await git(fixture.repositoryRoot, ["diff", "--cached", "--binary"]);
+      let now = 1;
+      const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, now: () => now });
+      unwrap(await service.initialize());
+      const request = { sessionId: "pending-derive", sourceSessionId: "ordinary", sourceCwd: fixture.repositoryRoot };
+      const abort = new AbortController();
+      let confirmExit!: () => void;
+      const closed = new Promise<void>(resolve => { confirmExit = resolve; });
+      const original = gitCommands.runGit;
+      const wrapped = vi.spyOn(gitCommands, "runGit").mockImplementation(async (args, cwd, control, options) => {
+        if (args[0] === "stash" && args[1] === "apply") {
+          expect(await persistedEntries(fixture.storageRoot)).toMatchObject([
+            { sessionId: request.sessionId, status: "creating", path: cwd }
+          ]);
+          expect(service.snapshot().active).toEqual([]);
+          if (mode === "late exit") {
+            options?.onUnconfirmedExit?.(closed);
+            throw new WorktreeServiceError("ABORTED", "Test apply exit is pending.", { gitExitUnconfirmed: true });
+          }
+          if (mode === "abort") abort.abort();
+          else now = 61_000;
+        }
+        return original(args, cwd, control, options);
+      });
+      try {
+        const result = await service.deriveFromCheckout(request, { signal: abort.signal, timeoutMs: 60_000 });
+        expectFailure(result, mode === "timeout" ? "OPERATION_TIMEOUT" : "ABORTED");
+        if (mode === "late exit") {
+          expect(result).toMatchObject({ error: { details: { gitExitUnconfirmed: true, cleanupPending: true } } });
+          expect(await persistedEntries(fixture.storageRoot)).toMatchObject([
+            { sessionId: request.sessionId, status: "creating", creationGitExitUnconfirmed: true }
+          ]);
+          expect((await git(fixture.repositoryRoot, ["worktree", "list"])).trim().split("\n")).toHaveLength(2);
+          confirmExit();
+          await vi.waitFor(() => expect(service.snapshot().residualCount).toBe(0), { timeout: 10_000 });
+        }
+        expect(service.snapshot()).toMatchObject({ active: [], residualCount: 0 });
+        expect(await persistedEntries(fixture.storageRoot)).toEqual([]);
+        expect(await git(fixture.repositoryRoot, ["for-each-ref", "refs/heads/joko/ephemeral"])).toBe("");
+        expect((await git(fixture.repositoryRoot, ["worktree", "list"])).trim().split("\n")).toHaveLength(1);
+        expect(await git(fixture.repositoryRoot, ["diff", "--cached", "--binary"])).toBe(sourceIndex);
+      } finally { wrapped.mockRestore(); service.dispose(); }
+    }
+  );
+
+  test("rolls back a worktree creation when the derivation source switches branches at the same commit", { timeout: 30_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const head = await git(fixture.repositoryRoot, ["rev-parse", "HEAD"]);
+    const original = gitCommands.runGit;
+    const wrapped = vi.spyOn(gitCommands, "runGit").mockImplementation(async (args, cwd, control, options) => {
+      const result = await original(args, cwd, control, options);
+      if (args.includes("worktree") && args.includes("add")) {
+        await git(fixture.repositoryRoot, ["switch", "-c", "replacement"]);
+      }
+      return result;
+    });
+    try {
+      expectFailure(await service.deriveFromCheckout({
+        sessionId: "switched-derive", sourceSessionId: "ordinary", sourceCwd: fixture.repositoryRoot
+      }), "SESSION_CONFLICT");
+      expect(service.snapshot()).toMatchObject({ active: [], residualCount: 0 });
+      expect(await persistedEntries(fixture.storageRoot)).toEqual([]);
+      expect(await git(fixture.repositoryRoot, ["for-each-ref", "refs/heads/joko/ephemeral"])).toBe("");
+      expect((await git(fixture.repositoryRoot, ["branch", "--show-current"])).trim()).toBe("replacement");
+      expect(await git(fixture.repositoryRoot, ["rev-parse", "HEAD"])).toBe(head);
+    } finally { wrapped.mockRestore(); service.dispose(); }
+  });
+
+  test.each(["abort", "edited"] as const)(
+    "reconciles an interrupted worktree creation after applying the derived snapshot: %s",
+    { timeout: 35_000 }, async mode => {
+      const fixture = await createRepositoryFixture();
+      await writeFile(join(fixture.repositoryRoot, "tracked.txt"), "staged source\n");
+      await git(fixture.repositoryRoot, ["add", "tracked.txt"]);
+      await writeFile(join(fixture.repositoryRoot, "tracked.txt"), "unstaged source\n");
+      const sourceIndex = await git(fixture.repositoryRoot, ["diff", "--cached", "--binary"]);
+      const sourceWorktree = await git(fixture.repositoryRoot, ["diff", "--binary"]);
+      const request = { sessionId: "interrupted-derive", sourceSessionId: "ordinary", sourceCwd: fixture.repositoryRoot };
+      const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+      unwrap(await service.initialize());
+      const abort = new AbortController();
+      const original = gitCommands.runGit;
+      const wrapped = vi.spyOn(gitCommands, "runGit").mockImplementation(async (args, cwd, control, options) => {
+        const result = await original(args, cwd, control, options);
+        if (args[0] === "stash" && args[1] === "apply" && cwd !== undefined) {
+          if (mode === "abort") abort.abort();
+          else await writeFile(join(cwd, "late.txt"), "keep this edit\n");
+        }
+        return result;
+      });
+      try {
+        const result = await service.deriveFromCheckout(request, { signal: abort.signal });
+        if (mode === "abort") {
+          expect(result).toMatchObject({ ok: false, error: { code: "ABORTED", details: { cleanupPending: true } } });
+        } else {
+          expectFailure(result, "CLEANUP_FAILED");
+        }
+        expect(service.snapshot()).toMatchObject({ active: [], residualCount: 1 });
+        expectFailure(await service.release(request.sessionId), "SESSION_CONFLICT");
+      } finally { wrapped.mockRestore(); service.dispose(); }
+
+      const entries = await persistedEntries(fixture.storageRoot);
+      expect(entries).toMatchObject([{ status: "creating", sessionId: request.sessionId }]);
+      const pendingPath = String(entries[0]!.path);
+      const reopened = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+      try {
+        const recovery = unwrap(await reopened.initialize({ retainSessionIds: [request.sessionId] }));
+        expect(recovery).toMatchObject({ removed: 0, preserved: 1 });
+        expect(reopened.snapshot()).toMatchObject({ active: [], residualCount: 1 });
+        expect(await persistedEntries(fixture.storageRoot)).toEqual(entries);
+        expect(await gitBranchExists(fixture.repositoryRoot, String(entries[0]!.branch))).toBe(true);
+        for (const root of [fixture.repositoryRoot, pendingPath]) {
+          expect(await git(root, ["diff", "--cached", "--binary"])).toBe(sourceIndex);
+          expect(await git(root, ["diff", "--binary"])).toBe(sourceWorktree);
+        }
+        if (mode === "edited") expect(await readFile(join(pendingPath, "late.txt"), "utf8")).toBe("keep this edit\n");
+      } finally { reopened.dispose(); }
+    }
+  );
+
   test("derives a distinct lease from one stable HEAD, index, tracked tree, and untracked tree", { timeout: 20_000 }, async () => {
     const fixture = await createRepositoryFixture();
     const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });

@@ -331,7 +331,8 @@ export class EphemeralWorktreeService {
         source,
         repositoryDetection,
         sourceHead,
-        (snapshotSha) => this.#sourceSnapshotStillCurrent(source, sourceHead, snapshotSha, control),
+        async (snapshotSha) => await attachedWorktreeBranch(source.path, control) === source.branch
+          && await this.#sourceSnapshotStillCurrent(source, sourceHead, snapshotSha, control),
         control
       );
     });
@@ -365,6 +366,7 @@ export class EphemeralWorktreeService {
           const current = await probeWorktreeCwd(accepted.sourceCwd, control);
           if (
             current.isLinkedWorktree
+            || current.currentBranch !== detection.currentBranch
             || !samePath(current.cwd, detection.cwd)
             || !samePath(current.repositoryRoot, detection.repositoryRoot)
             || !samePath(current.gitCommonDirectory, detection.gitCommonDirectory)
@@ -405,7 +407,7 @@ export class EphemeralWorktreeService {
         assertSourceCurrent();
         return await attachedWorktreeBranch(source.path, control) === source.branch
           && await this.#sourceSnapshotStillCurrent(source, head, snapshot, control);
-      }, control);
+      }, control, assertSourceCurrent);
     });
   }
 
@@ -415,7 +417,8 @@ export class EphemeralWorktreeService {
     repositoryDetection: WorktreeCwdDetection,
     sourceHead: string,
     sourceStillCurrent: (snapshotSha: string | undefined) => Promise<boolean>,
-    control: WorktreeOperationControl
+    control: WorktreeOperationControl,
+    assertSourceCurrent?: () => void
   ): Promise<WorktreeAcquisition> {
     const store = this.#requireStore();
     if (store.entries().some((entry) => entry.sessionId === sessionId)) {
@@ -430,45 +433,32 @@ export class EphemeralWorktreeService {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The source checkout changed while it was being captured.");
     }
 
-    let created: ManagedWorktreeEntry | undefined;
-    try {
-      created = await this.#createEntry(repositoryDetection, sessionId, {
-        ref: sourceHead,
-        commit: sourceHead,
-        refreshed: false,
-        strategy: "explicit",
-        reason: "derived_session_snapshot"
-      }, control, false);
+    // Applying a snapshot is part of creation, not work on a published lease.
+    // An interrupted apply must leave the same pending owner for reconciliation.
+    const created = await this.#createEntry(repositoryDetection, sessionId, {
+      ref: sourceHead,
+      commit: sourceHead,
+      refreshed: false,
+      strategy: "explicit",
+      reason: "derived_session_snapshot"
+    }, control, async (pending, onUnconfirmedExit) => {
       if (snapshotSha !== undefined) {
-        await runGit(["stash", "apply", "--index", snapshotSha], created.path, control);
-        if (!(await this.#snapshotMatchesWorktree(created, snapshotSha, control))) {
-          throw new WorktreeServiceError(
-            "SESSION_CONFLICT",
-            "The derived worktree did not reproduce the captured source state."
-          );
-        }
-      } else if (!(await isWorktreeCompletelyClean(created.path, control))) {
-        throw new WorktreeServiceError("SESSION_CONFLICT", "The clean derived worktree changed during creation.");
+        assertSourceCurrent?.();
+        await runGit(["stash", "apply", "--index", snapshotSha], pending.path, control, { onUnconfirmedExit });
       }
-      if (await worktreeHeadCommit(created.path, control) !== sourceHead || !(await sourceStillCurrent(snapshotSha))) {
+      assertSourceCurrent?.();
+      await this.#validateManagedPath(pending, true);
+      await copyWorktreeIncludeFiles(source.path, pending.path, control);
+      if (!(await sourceStillCurrent(snapshotSha))) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The source checkout changed before derivation completed.");
       }
-      await copyWorktreeIncludeFiles(source.path, created.path, control);
-      return Object.freeze({ lease: leaseFromEntry(created), existing: false });
-    } catch (error) {
-      if (created !== undefined) {
-        try {
-          await this.#destroyEntry(created, control);
-        } catch {
-          if (isTerminalError(error)) throw error;
-          throw new WorktreeServiceError(
-            "CLEANUP_FAILED",
-            "A failed derived worktree could not be destroyed safely."
-          );
-        }
+      await this.#validateManagedPath(pending, true);
+      if (await attachedWorktreeBranch(pending.path, control) !== pending.branch
+        || !(await this.#sourceSnapshotStillCurrent(pending, sourceHead, snapshotSha, control))) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The derived worktree did not reproduce the captured source state.");
       }
-      throw error;
-    }
+    }, assertSourceCurrent);
+    return Object.freeze({ lease: leaseFromEntry(created), existing: false });
   }
 
   previewRemoval(
@@ -659,7 +649,8 @@ export class EphemeralWorktreeService {
     sessionId: string,
     source: WorktreeSourceResolution,
     control: WorktreeOperationControl,
-    copyIncludes = true
+    prepareCheckout?: (entry: ManagedWorktreeEntry, onUnconfirmedExit: (closed: Promise<void>) => void) => Promise<void>,
+    assertSourceCurrent?: () => void
   ): Promise<ManagedWorktreeEntry> {
     const store = this.#requireStore();
     await validateOrdinaryDirectory(store.root, "STORAGE_UNSAFE", "The worktree storage root changed unsafely.");
@@ -696,9 +687,10 @@ export class EphemeralWorktreeService {
       createdAt: now,
       updatedAt: now
     };
-    await store.set(creating, control);
+    await store.set(creating, control, assertSourceCurrent);
 
     let lateGitExit: Promise<void> | undefined;
+    const onUnconfirmedExit = (closed: Promise<void>) => { lateGitExit = closed; };
     try {
       await runGit([
         "-c",
@@ -710,17 +702,16 @@ export class EphemeralWorktreeService {
         branch,
         path,
         source.commit
-      ], detection.repositoryRoot, control, {
-        onUnconfirmedExit: closed => { lateGitExit = closed; }
-      });
+      ], detection.repositoryRoot, control, { onUnconfirmedExit });
       await this.#validateManagedPath(creating, true);
       const attached = await attachedWorktreeBranch(path, control);
       if (attached !== branch || !(await isWorktreeCompletelyClean(path, control))) {
         throw new WorktreeServiceError("GIT_FAILED", "The created worktree did not reach a clean attached state.");
       }
-      if (copyIncludes) await copyWorktreeIncludeFiles(detection.repositoryRoot, path, control);
+      if (prepareCheckout !== undefined) await prepareCheckout(creating, onUnconfirmedExit);
+      else await copyWorktreeIncludeFiles(detection.repositoryRoot, path, control);
       const active: ManagedWorktreeEntry = { ...creating, status: "active", updatedAt: this.#now() };
-      await store.set(active, control);
+      await store.set(active, control, assertSourceCurrent);
       return active;
     } catch (error) {
       // The cancelled request can no longer publish a lease. Retire only the
@@ -1026,7 +1017,7 @@ export class EphemeralWorktreeService {
       preserved = { ...preserved, checkoutRemoval: undefined };
       await store.set(preserved, control);
     }
-    const result = await this.#destroyEntry(preserved, control, true, true);
+    const result = await this.#destroyEntry(preserved, control);
     if (retainForRestore) {
       return Object.freeze({
         status: "preserved",
@@ -2086,18 +2077,14 @@ export class EphemeralWorktreeService {
 
   async #destroyEntry(
     entry: ManagedWorktreeEntry,
-    control: WorktreeOperationControl,
-    retainForRestore = false,
-    safeRemoval = false
+    control: WorktreeOperationControl
   ): Promise<DestructionResult> {
-    return withWorktreeSourceLock(entry.path, () => this.#destroyLockedEntry(entry, control, retainForRestore, safeRemoval), control.signal);
+    return withWorktreeSourceLock(entry.path, () => this.#destroyLockedEntry(entry, control), control.signal);
   }
 
   async #destroyLockedEntry(
     entry: ManagedWorktreeEntry,
-    control: WorktreeOperationControl,
-    retainForRestore = false,
-    safeRemoval = false
+    control: WorktreeOperationControl
   ): Promise<DestructionResult> {
     const store = this.#requireStore();
     const current = store.get(entry.id) ?? entry;
@@ -2125,52 +2112,27 @@ export class EphemeralWorktreeService {
 
     if (!pathRemoved) {
       await this.#validateManagedPath(destroying, true);
-      if (safeRemoval && !repositoryAvailable) {
+      if (!repositoryAvailable) {
         await store.set(preservedEntry(destroying, this.#now()), control);
         throw new WorktreeServiceError("REPOSITORY_UNSAFE", "The repository is unavailable for safe worktree removal.");
       }
-      if (repositoryAvailable) {
-        try {
-          if (safeRemoval) {
-            await this.#assertRecordedBranchTip(destroying, control);
-            if (await attachedWorktreeBranch(destroying.path, control) !== destroying.branch) {
-              throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree branch changed before removal.");
-            }
-            if (await hasGitOperation(destroying.path, control)) {
-              throw new WorktreeServiceError("SESSION_CONFLICT", "A Git operation started before worktree removal.");
-            }
-          }
-          await runGit(
-            safeRemoval
-              ? ["worktree", "remove", destroying.path]
-              : ["worktree", "remove", "--force", destroying.path],
-            destroying.repositoryRoot,
-            control
-          );
-        } catch (error) {
-          if (isTerminalError(error)) throw error;
+      try {
+        await this.#assertRecordedBranchTip(destroying, control);
+        if (await attachedWorktreeBranch(destroying.path, control) !== destroying.branch) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree branch changed before removal.");
         }
-        pathRemoved = !(await pathExists(destroying.path));
+        if (await hasGitOperation(destroying.path, control)) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "A Git operation started before worktree removal.");
+        }
+        await runGit(["worktree", "remove", destroying.path], destroying.repositoryRoot, control);
+      } catch (error) {
+        if (isTerminalError(error)) throw error;
       }
-      if (!pathRemoved && !safeRemoval) {
-        await this.#validateManagedPath(destroying, true);
-        await rm(destroying.path, { recursive: true, force: true, maxRetries: 3 });
-        pathRemoved = !(await pathExists(destroying.path));
-      }
+      pathRemoved = !(await pathExists(destroying.path));
     }
     if (!pathRemoved) {
-      await store.set(
-        safeRemoval
-          ? preservedEntry(destroying, this.#now())
-          : { ...destroying, status: "failed", updatedAt: this.#now() },
-        control
-      );
-      throw new WorktreeServiceError(
-        safeRemoval ? "SESSION_CONFLICT" : "CLEANUP_FAILED",
-        safeRemoval
-          ? "The worktree changed before it could be removed safely."
-          : "The managed worktree directory could not be removed."
-      );
+      await store.set(preservedEntry(destroying, this.#now()), control);
+      throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree changed before it could be removed safely.");
     }
 
     if (repositoryAvailable) {
@@ -2181,12 +2143,7 @@ export class EphemeralWorktreeService {
     // Product worktree branches are durable recovery handles. Removing the
     // checkout must never force-delete the branch, even when it still matches
     // its source exactly; a later user action may merge or cherry-pick it.
-    if (retainForRestore) {
-      await store.set(preservedEntry({ ...destroying, checkoutRemoval: undefined }, this.#now()), control);
-    } else {
-      await store.delete(destroying.id, control);
-      await this.#removeEmptyRepositoryDirectory(destroying);
-    }
+    await store.set(preservedEntry({ ...destroying, checkoutRemoval: undefined }, this.#now()), control);
     return Object.freeze({ pathRemoved, branchPreserved: true });
   }
 
