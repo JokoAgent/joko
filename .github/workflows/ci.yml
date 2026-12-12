@@ -447,7 +447,7 @@ jobs:
         run: |
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/offline-task-inbox.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder|session history side buttons'
       - name: Verify Mobile inbox actions and persisted retry receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -758,9 +758,9 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/hosted-executor.test.ts -t 'releases the original tool scope'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/hosted-execution.test.ts
           pnpm --filter @joko/adapter-hosted exec vitest run --reporter=verbose src/adapter.test.ts -t 'original workspace retirement|handled deletion after an idle reopen'
-      - name: Verify Pi child retirement after a timeout or credential revocation
+      - name: Verify Pi child retirement and observed thinking
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles'
+        run: pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles|records the observed thinking level'
       - name: Verify managed Personal Development tasks and terminal authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
@@ -1498,7 +1498,7 @@ jobs:
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 25
         shell: bash
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts src/timeline-markdown.e2e.test.ts src/timeline-media-mounted-browser.e2e.test.ts src/message-reference-mounted-browser.e2e.test.ts src/browser-external-tab-lifecycle.e2e.test.ts src/codex-session.e2e.test.ts src/claude-extra-directories.e2e.test.ts src/extension-library-mounted-browser.e2e.test.ts src/extension-message-hooks.e2e.test.ts src/workspace-file-tree-mounted-browser.e2e.test.ts src/remote-host-directories.e2e.test.ts src/usage-limit-recovery-mounted-browser.e2e.test.ts src/paired-backends.e2e.test.ts src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/question-answer-mounted-browser.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts src/timeline-markdown.e2e.test.ts src/timeline-media-mounted-browser.e2e.test.ts src/message-reference-mounted-browser.e2e.test.ts src/browser-external-tab-lifecycle.e2e.test.ts src/codex-session.e2e.test.ts src/claude-extra-directories.e2e.test.ts src/extension-library-mounted-browser.e2e.test.ts src/extension-message-hooks.e2e.test.ts src/workspace-file-tree-mounted-browser.e2e.test.ts src/remote-host-directories.e2e.test.ts src/usage-limit-recovery-mounted-browser.e2e.test.ts src/paired-backends.e2e.test.ts src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/native-catalog-import-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/question-answer-mounted-browser.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
         env:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
