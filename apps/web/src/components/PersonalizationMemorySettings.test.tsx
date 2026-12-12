@@ -9,7 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { emptySnapshot, type AppSnapshot } from "../model.js";
+import type { SavedMemoryApi } from "../saved-memory.js";
 import { PersonalizationMemorySettings } from "./PersonalizationMemorySettings.js";
+import { SavedMemoryDialog } from "./SavedMemoryDialog.js";
 
 const roots: Root[] = [];
 
@@ -24,6 +26,107 @@ afterEach(async () => {
 });
 
 describe("PersonalizationMemorySettings", () => {
+  it.each(["en", "zh-CN"] as const)("groups only the active scope's search results and restores entry focus in %s", async locale => {
+    const zh = locale === "zh-CN";
+    const personal = create(SavedMemoryScopeSchema, { count: 3 });
+    const project = create(SavedMemoryScopeSchema, { targetId: "repo", targetRevision: 7n, displayName: "Release", count: 2 });
+    const note = (kind: string, title: string) => create(SavedMemoryEntrySchema, { entryId: title, kind, title, revision: 3n });
+    const privateRows = [note("feedback", "Bullets"), note("user", "Language"), note("feedback", "Concise")];
+    const projectRows = [note("reference", "Docs"), note("project", "Checklist")];
+    let deliver!: (rows: typeof privateRows) => void;
+    const pending = new Promise<typeof privateRows>(resolve => { deliver = resolve; });
+    const browse = vi.fn<SavedMemoryApi["browse"]>(async (scope, selection) => {
+      const rows = scope.targetId ? projectRows : privateRows;
+      if (selection.case === "entryId") return [{ ...rows.find(row => row.entryId === selection.value)!, body: "Original" }];
+      if (selection.value === "pending") return pending;
+      return rows.filter(row => row.title.includes(selection.value));
+    });
+    const api = { scopes: vi.fn(async () => [personal, project]), browse, change: vi.fn() };
+    const controller = { state: { connectionState: "connected", effectiveLocale: locale, activeProfile: { id: "p", serverId: "server" },
+      connectionGeneration: 1 }, savedMemoryApi: () => api } as unknown as AppController;
+    const value = snapshot(true);
+    const container = await render(controller, { ...value, settings: { ...value.settings,
+      memory: { ...value.settings.memory, savedEntriesAvailable: true } } });
+    const button = (text: string) => [...container.querySelectorAll("button")].find(item => item.textContent?.trim() === text)!;
+    const headings = () => [...container.querySelectorAll(".partner-memory section h3")].map(item => item.textContent);
+    const search = () => container.querySelector<HTMLInputElement>('.partner-memory input[type="search"]')!;
+    const query = async (text: string) => act(async () => {
+      const input = search();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(zh ? "查看已保存的记忆" : "View saved memories").click());
+    expect(headings()).toEqual(zh ? ["关于你 1", "你的要求 2"] : ["About you 1", "Your preferences 2"]);
+    expect(container.textContent).not.toContain("Checklist");
+    await query("Bullets");
+    expect(headings()).toEqual([zh ? "你的要求 1" : "Your preferences 1"]);
+    await act(async () => { button("Bullets").focus(); button("Bullets").click(); });
+    expect(browse).toHaveBeenLastCalledWith(personal, { case: "entryId", value: "Bullets" }, expect.any(AbortSignal));
+    expect(document.activeElement).toBe(container.querySelector(".partner-memory input"));
+    await act(async () => button(zh ? "返回" : "Back").click());
+    expect(document.activeElement).toBe(button("Bullets"));
+    expect(search().value).toBe("Bullets");
+
+    await query("pending");
+    const signal = browse.mock.lastCall![2];
+    expect(headings()).toEqual([]);
+    expect(container.querySelector(".partner-memory [role=status]")?.textContent).toBe(zh ? "正在读取记忆…" : "Reading memories…");
+    const scope = container.querySelector<HTMLSelectElement>(".partner-memory select")!;
+    await act(async () => { scope.value = "repo"; scope.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(signal.aborted).toBe(true);
+    expect(browse).toHaveBeenLastCalledWith(project, { case: "query", value: "" }, expect.any(AbortSignal));
+    await act(async () => deliver(privateRows));
+    expect(headings()).toEqual(zh ? ["项目 1", "参考 1"] : ["Projects 1", "References 1"]);
+    expect(container.textContent).not.toContain("Bullets");
+    expect(search().value).toBe("");
+    await query("unmatched");
+    expect(headings()).toEqual([]);
+    expect(container.querySelector(".partner-memory [role=status]")?.textContent).toBe(zh ? "没有匹配的记忆。" : "No matching memories.");
+    expect(api.change).not.toHaveBeenCalled();
+  });
+
+  it("retires the prior editor and late reads when the API changes, including project-only and empty scope lists", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const show = (api: SavedMemoryApi) => act(async () => root.render(<SavedMemoryDialog api={api} zh={false} onClose={vi.fn()} />));
+    const project = create(SavedMemoryScopeSchema, { targetId: "only", targetRevision: 7n, displayName: "Project", count: 1 });
+    const row = create(SavedMemoryEntrySchema, { entryId: "same-id", kind: "project", title: "Checklist", revision: 3n });
+    const privateEntry = { ...row, body: "Original owner only" };
+    const first = { scopes: vi.fn(async () => [project]), change: vi.fn<SavedMemoryApi["change"]>(), browse: vi.fn<SavedMemoryApi["browse"]>(
+      async (_scope, selection) => [selection.case === "query" ? row : privateEntry]) };
+    await show(first);
+    expect(container.querySelector("select")?.value).toBe("only");
+    expect(first.browse).toHaveBeenCalledExactlyOnceWith(project, { case: "query", value: "" }, expect.any(AbortSignal));
+    const open = () => act(async () => container.querySelector<HTMLButtonElement>(".partner-memory__list button")!.click());
+    await open();
+    const editor = container.querySelector("textarea")!;
+    expect(editor.value).toBe(privateEntry.body);
+
+    let finish!: (entries: (typeof row)[]) => void;
+    const pending = new Promise<(typeof row)[]>(resolve => { finish = resolve; });
+    const second = { scopes: vi.fn(async () => [project]), change: vi.fn<SavedMemoryApi["change"]>(), browse: vi.fn<SavedMemoryApi["browse"]>(
+      async (_scope, selection) => selection.case === "query" ? [{ ...row, title: "New owner" }] : pending) };
+    await show(second);
+    expect(editor.isConnected).toBe(false);
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.textContent).toContain("New owner");
+    expect(container.textContent).not.toContain("Checklist");
+    await open();
+    const signal = second.browse.mock.lastCall![2];
+    const empty = { scopes: vi.fn(async () => []), browse: vi.fn<SavedMemoryApi["browse"]>(), change: vi.fn<SavedMemoryApi["change"]>() };
+    await show(empty);
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish([privateEntry]));
+    expect(container.querySelector("[role=status]")?.textContent).toBe("No saved memories.");
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(empty.browse).not.toHaveBeenCalled();
+    expect(first.change).not.toHaveBeenCalled();
+    expect(second.change).not.toHaveBeenCalled();
+    expect(empty.change).not.toHaveBeenCalled();
+  });
+
   it("opens a private entry from settings and keeps the editor after a revision conflict", async () => {
     const scope = create(SavedMemoryScopeSchema, { count: 1 });
     const entry = create(SavedMemoryEntrySchema, { entryId: "language", kind: "user", title: "Language", revision: 3n });
