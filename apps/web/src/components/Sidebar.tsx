@@ -6409,6 +6409,38 @@ interface SessionMenuContextRequest {
   readonly sequence: number;
 }
 
+/** Only the eligible, open menu owns a timer. Updating the label in place
+ * leaves focus, the current Session and the action's own live checks intact. */
+function SessionSnoozeLabel({ deadline, ownerDocument, t }: {
+  readonly deadline: number;
+  readonly ownerDocument: Document;
+  readonly t: Translator;
+}): JSX.Element {
+  const [now, setNow] = useState(Date.now);
+  useLayoutEffect(() => {
+    const ownerWindow = ownerDocument.defaultView;
+    if (!ownerWindow || !Number.isFinite(deadline) || deadline <= 0) return;
+    let timer: number | undefined;
+    const refresh = (): void => {
+      if (timer !== undefined) ownerWindow.clearTimeout(timer);
+      const current = Date.now();
+      setNow(current);
+      timer = deadline > current && ownerDocument.visibilityState !== "hidden"
+        ? ownerWindow.setTimeout(refresh, Math.max(1, Math.min(2_147_483_647, deadline - current)))
+        : undefined;
+    };
+    refresh();
+    ownerWindow.addEventListener("focus", refresh);
+    ownerDocument.addEventListener("visibilitychange", refresh);
+    return () => {
+      if (timer !== undefined) ownerWindow.clearTimeout(timer);
+      ownerWindow.removeEventListener("focus", refresh);
+      ownerDocument.removeEventListener("visibilitychange", refresh);
+    };
+  }, [deadline, ownerDocument]);
+  return <>{t(deadline > now ? "inbox.wake" : "inbox.snooze")}</>;
+}
+
 function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = false, writeActionsDisabled = false, statusHeader, restoreFocusRef, onOpenChange, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
   readonly session: SessionView;
   readonly t: Translator;
@@ -6732,7 +6764,7 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
         {(remoteMode || !session.archived) && <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onOpenSessionWindow)}><ExternalLink aria-hidden="true" /><span>{t("session.openNewWindow")}</span><kbd className="session-menu__shortcut" aria-hidden="true">{shortcutHint}</kbd></button>}
         <div className="menu-separator" role="separator" />
         {!remoteMode && onSnooze && session.inboxSnoozeAllowed && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
-          <Clock aria-hidden="true" />{t(taskSnoozeDeadline(session.snooze) > Date.now() ? "inbox.wake" : "inbox.snooze")}
+          <Clock aria-hidden="true" /><SessionSnoozeLabel deadline={taskSnoozeDeadline(session.snooze)} ownerDocument={ownerDocument} t={t} />
         </button>}
         {!remoteMode && !session.archived && session.projectId !== undefined && session.remoteWorkspace === undefined && onOpenProjectSettings !== undefined && <>
           <button type="button" role="menuitem" onClick={() => { close(false); onOpenProjectSettings(session.projectId!); }}><Settings aria-hidden="true" />{t("session.projectSettings")}</button>

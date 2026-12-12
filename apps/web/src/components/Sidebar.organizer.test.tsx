@@ -1401,6 +1401,62 @@ describe("Sidebar organizer display controls", () => {
     expect(resizedMenu.isConnected).toBe(false);
   });
 
+  it("keeps the original focused snooze action open and flips its label exactly at the task deadline", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-08-25T12:00:00Z");
+    vi.setSystemTime(now);
+    const task = { ...session(), inboxSnoozeAllowed: true, snooze: { setAt: now, until: now + 1_000 } };
+    const onSnooze = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: scheduleSnapshot([task]), onSnooze
+    });
+    const row = required(view.container.querySelector<HTMLElement>("[data-session-id='session']"));
+    await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 82, clientY: 90 })));
+    const menu = required(document.body.querySelector<HTMLElement>(".session-menu-popover"));
+    const action = buttonWithText(menu, "inbox.wake");
+    await act(async () => vi.advanceTimersByTime(999));
+    await act(async () => action.focus());
+    expect(action.textContent).toBe("inbox.wake");
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(buttonWithText(menu, "inbox.snooze")).toBe(action);
+    expect(document.activeElement).toBe(action);
+    expect(onSnooze).not.toHaveBeenCalled();
+    await act(async () => action.click());
+    expect(onSnooze).toHaveBeenCalledExactlyOnceWith(task);
+    expect(onSnooze.mock.calls[0]?.[0]).toBe(task);
+    expect(document.body.contains(menu)).toBe(false);
+  });
+
+  it("rechecks the open task menu on focus and visibility, follows replacement deadlines and retires revoked actions", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-08-25T12:00:00Z");
+    vi.setSystemTime(now);
+    const task = { ...session(), inboxSnoozeAllowed: true, snooze: { setAt: now, until: now + 60_000 } };
+    const onSnooze = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: scheduleSnapshot([task]), onSnooze
+    });
+    const trigger = required(view.container.querySelector<HTMLButtonElement>(".session-row .session-menu > button[aria-haspopup='menu']"));
+    await act(async () => trigger.click());
+    const menu = required(document.body.querySelector<HTMLElement>(".session-menu-popover"));
+    const action = buttonWithText(menu, "inbox.wake");
+    vi.setSystemTime(now + 61_000);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(action.textContent).toBe("inbox.snooze");
+    await view.rerenderSnapshot(scheduleSnapshot([{ ...task, snooze: { setAt: now, until: now + 120_000 } }]));
+    expect(buttonWithText(menu, "inbox.wake")).toBe(action);
+    vi.setSystemTime(now + 121_000);
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(action.textContent).toBe("inbox.snooze");
+    await view.rerenderSnapshot(scheduleSnapshot([{ ...task, snooze: { setAt: now } }]));
+    expect(buttonWithText(menu, "inbox.wake")).toBe(action);
+    await view.rerenderSnapshot(scheduleSnapshot([{ ...task, inboxSnoozeAllowed: false }]));
+    expect(menu.isConnected).toBe(true);
+    expect(menu.textContent).not.toContain("inbox.wake");
+    expect(menu.textContent).not.toContain("inbox.snooze");
+    expect(onSnooze).not.toHaveBeenCalled();
+  });
+
   it("opens the task menu at the row context point and supports synchronous selection, inline rename, bulk actions, and quick archive", async () => {
     const onNavigate = vi.fn();
     const onRename = vi.fn();
@@ -2053,6 +2109,7 @@ interface SidebarRenderOptions {
   readonly onSetTargetSessionsArchived?: SidebarProps["onSetTargetSessionsArchived"];
   readonly onCopyTargetLink?: SidebarProps["onCopyTargetLink"];
   readonly onArchive?: SidebarProps["onArchive"];
+  readonly onSnooze?: SidebarProps["onSnooze"];
   readonly onBulkArchive?: SidebarProps["onBulkArchive"];
   readonly onSidebarOwnerLayoutChange?: SidebarProps["onSidebarOwnerLayoutChange"];
   readonly onRunSchedule?: SidebarProps["onRunSchedule"];
@@ -2157,6 +2214,7 @@ async function renderSidebar(
       onSetTargetSessionsArchived={options.onSetTargetSessionsArchived}
       onCopyTargetLink={options.onCopyTargetLink}
       onArchive={options.onArchive ?? noop}
+      onSnooze={options.onSnooze}
       onDelete={noop}
       onBulkArchive={options.onBulkArchive}
       onRunSchedule={options.onRunSchedule}
