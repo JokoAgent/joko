@@ -30,7 +30,7 @@ let host: HTMLDivElement, root: Root;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 
-async function renderConversation(locale: "en" | "zh-CN", busy: boolean) {
+async function renderConversation(locale: "en" | "zh-CN", busy: boolean, stop?: () => boolean) {
   const values = new Map<string, string>();
   const store = new MobileNewTaskDraftStore({ getItem: async key => values.get(key) ?? null,
     setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } });
@@ -39,7 +39,9 @@ async function renderConversation(locale: "en" | "zh-CN", busy: boolean) {
     connectionId: "connection", serverId: "server", backendId: "backend", targetRevision: "1", createOperationId: "create-one", model: null });
   await store.openConversation(identity, "create-one");
   const reconcile = vi.fn(async () => {});
-  const client = { state: { activeProfileId: "profile", busy, status: "connected" }, newTaskAttachmentControls: () => undefined, reconcile } as unknown as MobileClient;
+  const newTaskCreationStop = vi.fn(() => stop);
+  const client = { state: { activeProfileId: "profile", busy, status: "connected" }, newTaskAttachmentControls: () => undefined,
+    newTaskCreationStop, reconcile } as unknown as MobileClient;
   function Harness() {
     useSyncExternalStore(listener => store.subscribe(listener), () => store.revision(identity));
     return <MobilePendingNewTaskConversation client={client} store={store} identity={identity} draft={store.readSync(identity)!}
@@ -47,8 +49,21 @@ async function renderConversation(locale: "en" | "zh-CN", busy: boolean) {
   }
   await act(async () => root.render(<Harness />));
   const button = (label: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent === label);
-  return { store, identity, values, reconcile, button };
+  return { store, identity, values, reconcile, button, newTaskCreationStop };
 }
+
+it.each([{ locale: "en", label: "Stop creating and keep input" }, { locale: "zh-CN", label: "停止创建，保留输入" }] as const)(
+  "offers only the live preflight stop, never a receipt check or first-send stop ($locale)", async ({ locale, label }) => {
+    const stop = vi.fn(() => true);
+    const { store, identity, button, reconcile, newTaskCreationStop } = await renderConversation(locale, true, stop);
+    expect(newTaskCreationStop).toHaveBeenCalledWith(identity, store.readSync(identity)!.submission);
+    expect(button(label)?.disabled).toBe(false);
+    act(() => button(label)!.click());
+    expect(stop).toHaveBeenCalledOnce();
+    expect(reconcile).not.toHaveBeenCalled();
+    await act(async () => { await store.advanceToSending(identity, "create-one", "task", 1n); });
+    expect(button(label)).toBeUndefined();
+  });
 
 it.each([
   { locale: "en", resume: "Check status · Continue", check: "Check retained status",
@@ -83,6 +98,7 @@ it.each([
 
 it("shows the frozen first message and persists additional input while the create request is still unresolved", async () => {
   const { store, identity, values, button } = await renderConversation("en", true);
+  expect(button("Stop creating and keep input")).toBeUndefined();
   expect(button("Check status · Continue")?.disabled).toBe(true);
   expect(host.textContent).toContain("First message"); expect(rich.editable).toBe(true);
   act(() => rich.onEdit({ draft: plainTextMobileComposerDraft("Follow-up before creation"), selection: { start: 25, end: 25 } }, rich.draft));

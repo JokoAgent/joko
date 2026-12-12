@@ -84,6 +84,8 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
   const checkLabel = !conversation.sealed && rows.some(row => row.state === "queued")
     ? `${mobileMessage(locale, "receipt.check")} · ${mobileMessage(locale, "common.continue")}`
     : mobileMessage(locale, "newTask.checkRetained");
+  const stopCreation = submission.phase === "creating" && !conversation.sealed
+    ? client.newTaskCreationStop?.(identity, submission) : undefined;
   return <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled" testID="newTask.localConversation">
     {action(mobileMessage(locale, "common.tasks"), onBack)}
     <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{draft.name.trim() || mobileMessage(locale, "newTask.localConversation")}</Text>
@@ -141,6 +143,9 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
       })().catch(fail); }, !editable || !conversation.input.text.trim() && !conversation.input.attachments.length)}
     </View>
     {(localError || error) && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{localError || error}</Text>}
+    {stopCreation && action(mobileMessage(locale, "newTask.stopCreation"), () => {
+      if (mounted.current && AppState.currentState === "active" && !picker.current) stopCreation();
+    }, !editable)}
     {action(checkLabel, () => { void client.reconcile().catch(fail); }, client.state.busy || client.state.status !== "connected")}
   </ScrollView>;
 }

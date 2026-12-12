@@ -7930,6 +7930,163 @@ describe("native mobile connection and operation ownership", () => {
       app.dispose();
     });
 
+  async function heldNewTaskPreflight(stage: "target" | "worktree" | "owner", remote?: PairedCredential) {
+    const owner = create(SnapshotSchema, { ...attachmentSnapshot, scope: automationAuthoringOwnerSnapshot.scope!,
+      targets: automationAuthoringOwnerSnapshot.targets, workspaces: automationAuthoringOwnerSnapshot.workspaces });
+    const network = projectedNetwork(owner), worktree = configureNewTaskWorktree(network);
+    vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: owner });
+    const saved = memoryStorage(remote ? [credential, remote] : credential, credential.profileId);
+    const drafts = memoryDraftStores(), files = attachmentFileFixture();
+    const identity = { profileId: credential.profileId }, operationId = "preflight-create", screen = new AbortController();
+    const app = client(network, saved.storage, undefined, undefined, () => operationId, undefined, drafts, files.files);
+    await app.start();
+    let release!: () => void, signal: AbortSignal | undefined;
+    // The transport deliberately ignores abort and can finish after the form is editable again.
+    const hold = (request?: AbortSignal) => new Promise<void>(resolve => { signal = request; release = resolve; });
+    if (stage === "target") vi.mocked(network.prepareTarget).mockImplementationOnce((_credential, _target, signal) => hold(signal));
+    if (stage === "worktree") vi.mocked(network.probeTargetWorktree).mockImplementationOnce(async (_credential, targetId, signal) => {
+      await hold(signal);
+      return { targetId, eligibility: "eligible" as const, canRefreshRemote: true };
+    });
+    if (stage === "owner") vi.mocked(network.readOwner).mockImplementationOnce(async (_credential, _source, signal) => {
+      await hold(signal);
+      return { connection, device, snapshot: owner };
+    });
+    const creating = app.create("target", "Review", localAttachmentDraft("First"), undefined, undefined, {
+      optimisticConversation: true, signal: screen.signal, waitForLeaveDecision: async () => false,
+      onUploadingChange: () => undefined }, worktree);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const submission = drafts.newTask.readSync(identity)!.submission!;
+    const stop = app.newTaskCreationStop(identity, submission);
+    expect(stop).toBeTypeOf("function");
+    return { app, saved, drafts, files, identity, network, owner, worktree, operationId, screen, creating, submission,
+      stop: stop!, signal: signal!, release };
+  }
+
+  it.each(["target", "worktree", "owner"] as const)(
+    "stops only the original undispatched creation during %s and restores all local input through cold reopen", async stage => {
+      const { app, saved, drafts, files, identity, network, owner, worktree, operationId, screen, creating, submission,
+        stop, signal, release } = await heldNewTaskPreflight(stage);
+      drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Queued"));
+      await drafts.newTask.queueFollowUp(identity, operationId, "follow-up", plainTextMobileComposerDraft("Queued"));
+      drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Still typing"));
+      expect(app.newTaskCreationStop({ profileId: otherCredential.profileId }, submission)).toBeUndefined();
+      expect(app.newTaskCreationStop(identity, { ...submission, createOperationId: "another" })).toBeUndefined();
+      expect(app.newTaskCreationStop(identity, { ...submission, connectionId: otherCredential.connectionId })).toBeUndefined();
+      expect(app.newTaskCreationStop(identity, { ...submission, targetId: "another" })).toBeUndefined();
+      expect(stop()).toBe(true);
+      expect(stop()).toBe(false);
+      expect(app.newTaskCreationStop(identity, submission)).toBeUndefined();
+      expect(signal.aborted).toBe(true);
+      expect(screen.signal.aborted).toBe(false);
+      await expect(creating).resolves.toEqual({ created: false, sent: false, definitive: true });
+      const restored = { targetId: "target", name: "Review", worktree, input: localAttachmentDraft("First\n\nQueued\n\nStill typing") };
+      expect(drafts.newTask.readSync(identity)).toEqual(restored);
+      expect(app.state.busy).toBe(false);
+      expect(saved.pending()).toEqual([]);
+      expect(saved.storage.savePending).not.toHaveBeenCalled();
+      release();
+      const cold = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) };
+      expect(await cold.newTask.read(identity)).toEqual(restored);
+      expect(network.submit).not.toHaveBeenCalled();
+      expect(network.uploadBlob).not.toHaveBeenCalled();
+      expect(files.removed).toEqual([]);
+      if (stage === "target") expect(network.probeTargetWorktree).not.toHaveBeenCalled();
+      if (stage !== "owner") expect(network.listTargetWorktreeSources).not.toHaveBeenCalled();
+      app.dispose();
+      const restarted = projectedNetwork(owner);
+      await client(restarted, saved.storage, undefined, undefined, undefined, undefined, cold).start();
+      expect(cold.newTask.readSync(identity)).toEqual(restored);
+      expect(restarted.getOperation).not.toHaveBeenCalled();
+      expect(restarted.submit).not.toHaveBeenCalled();
+    });
+
+  it.each([false, true])("closes the stop gate before pending persistence and keeps an unknown creation after restart, screen left=%s", async left => {
+    const { app, saved, drafts, identity, network, owner, operationId, screen, creating, submission,
+      stop, signal, release } = await heldNewTaskPreflight("owner");
+    if (left) {
+      screen.abort();
+      expect(stop()).toBe(false);
+      expect(signal.aborted).toBe(false);
+    }
+    let persist!: () => void;
+    const original = saved.storage.savePending;
+    vi.mocked(saved.storage.savePending).mockImplementationOnce(async items => {
+      await new Promise<void>(resolve => { persist = resolve; });
+      await original(items);
+    });
+    vi.mocked(network.submit).mockRejectedValueOnce(new Error("lost creation reply"));
+    release();
+    await vi.waitFor(() => expect(persist).toBeTypeOf("function"));
+    expect(network.submit).not.toHaveBeenCalled();
+    expect(app.newTaskCreationStop(identity, submission)).toBeUndefined();
+    expect(stop()).toBe(false);
+    persist();
+    await expect(creating).resolves.toEqual({ created: false, sent: false, definitive: false });
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(saved.pending()).toMatchObject([{ kind: "create", operationId, state: "unknown" }]);
+    expect(stop()).toBe(false);
+    app.dispose();
+    const cold = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) };
+    const restarted = projectedNetwork(owner);
+    const recovered = client(restarted, saved.storage, undefined, undefined, undefined, undefined, cold);
+    await recovered.start();
+    expect(cold.newTask.readSync(identity)?.submission).toEqual(submission);
+    expect(recovered.newTaskCreationStop(identity, submission)).toBeUndefined();
+    expect(restarted.submit).not.toHaveBeenCalled();
+  });
+
+  it("retires the original stop across background and A to B to A even while the old request ignores abort", async () => {
+    const remote = { ...otherCredential, origin: "http://192.168.1.21:4318", serverId: "node-2" };
+    const { app, drafts, identity, network, owner, creating, submission, stop, release } = await heldNewTaskPreflight("target", remote);
+    const remoteOwner = create(SnapshotSchema, { ...owner, server: { ...owner.server!, serverId: remote.serverId },
+      connections: [otherConnection], devices: [otherDevice] });
+    vi.mocked(network.inspect).mockImplementation(async origin => origin === remote.origin ? { ...node, serverId: remote.serverId } : node);
+    vi.mocked(network.readOwner).mockImplementation(async value => value.serverId === remote.serverId
+      ? { connection: otherConnection, device: otherDevice, snapshot: remoteOwner } : { connection, device, snapshot: owner });
+    vi.mocked(network.readSession).mockImplementation(async value => value.serverId === remote.serverId ? remoteOwner : owner);
+    const failed = expect(creating).rejects.toThrow();
+    app.setForeground(false);
+    expect(stop()).toBe(false);
+    app.setForeground(true);
+    await vi.waitFor(() => expect(app.state).toMatchObject({ status: "connected", busy: false }));
+    await app.connectSaved(remote.profileId);
+    expect(app.state.activeProfileId).toBe(remote.profileId);
+    expect(stop()).toBe(false);
+    await app.connectSaved(credential.profileId);
+    expect(app.state.activeProfileId).toBe(identity.profileId);
+    expect(app.newTaskCreationStop(identity, submission)).toBeUndefined();
+    expect(stop()).toBe(false);
+    release();
+    await failed;
+    expect(network.submit).not.toHaveBeenCalled();
+    expect(drafts.newTask.readSync(identity)?.input).toEqual(localAttachmentDraft("First"));
+    expect(drafts.newTask.readSync({ profileId: remote.profileId })).toBeNull();
+  });
+
+  it("does not create across service generation drift during the original preflight", async () => {
+    const { network, owner, creating, stop, release } = await heldNewTaskPreflight("target");
+    const restarted = clone(SnapshotSchema, owner);
+    restarted.generation++;
+    vi.mocked(network.readOwner).mockResolvedValueOnce({ connection, device, snapshot: restarted });
+    release();
+    await expect(creating).rejects.toThrow(/changed/);
+    expect(stop()).toBe(false);
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a failed stop write and keeps the original editable draft available for a durable retry", async () => {
+    const { drafts, identity, network, creating, stop, release } = await heldNewTaskPreflight("target");
+    vi.spyOn(drafts.newTask.driver, "setItem").mockRejectedValueOnce(new Error("device full"));
+    expect(stop()).toBe(true);
+    await expect(creating).rejects.toThrow();
+    release();
+    expect(drafts.newTask.readSync(identity)?.submission).toBeUndefined();
+    await drafts.newTask.flush(identity);
+    expect((await new MobileNewTaskDraftStore(drafts.newTask.driver).read(identity))?.input).toEqual(localAttachmentDraft("First"));
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("keeps an optimistic local conversation editable before creation resolves and recovers a create failure=%s", async fails => {
     const network = fakeNetwork(), drafts = memoryDraftStores(), identity = { profileId: credential.profileId };
     let request = 0, release!: () => void;

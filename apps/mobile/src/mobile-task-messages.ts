@@ -237,6 +237,7 @@ const mobileTaskMessageRows = [
   ["newTask.nativeCopy", "Import file snapshot · {name}", "导入文件快照 · {name}", "匯入檔案快照 · {name}", "ファイルのスナップショットを取り込む · {name}", "파일 스냅샷 가져오기 · {name}"],
   ["newTask.firstMessage", "First message", "第一条消息", "第一則訊息", "最初のメッセージ", "첫 메시지"],
   ["newTask.inputLabel", "First message", "第一条消息", "第一則訊息", "最初のメッセージ", "첫 메시지"],
+  ["newTask.stopCreation", "Stop creating and keep input", "停止创建，保留输入", "停止建立，保留輸入", "作成を停止して入力を保持", "생성 중지 및 입력 유지"],
   ["newTask.inputHint", "This structured message is sent after the task is created", "此结构化消息会在任务创建后发送", "此結構化訊息會在任務建立後傳送", "この構造化メッセージはタスク作成後に送信されます", "이 구조화된 메시지는 작업 생성 후 전송됩니다"],
   ["newTask.placeholder", "What should Joko do?", "希望 Joko 做什么？", "希望 Joko 做什麼？", "Joko に何をしてほしいですか？", "Joko가 무엇을 해야 하나요?"],
   ["newTask.restoring", "Restoring saved draft…", "正在恢复已保存的草稿…", "正在還原已儲存的草稿…", "保存済みの下書きを復元中…", "저장된 초안을 복원하는 중…"],

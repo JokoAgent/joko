@@ -1157,6 +1157,11 @@ export class MobileClient {
   #queueEditLease?: MobileQueueEditLease;
   #queueInteractionLease?: MobileQueueInteractionLease;
   #newTaskSubmissionActive = false;
+  #newTaskPreflight?: {
+    readonly submission: MobileNewTaskCreateSubmission;
+    readonly current: () => boolean;
+    readonly stop: () => void;
+  };
   readonly #taskOutbox?: MobileTaskOutboxStore;
   #taskOutboxFlight?: Promise<void>;
   readonly #taskOutboxCleanup = new Map<MobileTaskOutboxRecord, Promise<void>>();
@@ -4498,6 +4503,8 @@ export class MobileClient {
       next = { ...next, timelinePreview: undefined };
     }
     this.#state = next;
+    // A transient loss of the original authority must not give an old button back its grant.
+    if (this.#newTaskPreflight && !this.#newTaskPreflight.current()) this.#newTaskPreflight = undefined;
     if (patch.status === "offline") void this.#loadOfflineInbox();
     if ((this.#filesPreviewPager && !this.#filesPreviewPagerCurrent(this.#filesPreviewPager)) || (next.files.previewPager && !this.#filesPreviewPager)) {
       this.#retireFilesPreviewPager(); this.#filesPreviewAbort?.abort();
@@ -11312,6 +11319,32 @@ export class MobileClient {
     if (!result.accepted || !result.definitive) throw new Error("The model favorite result is unconfirmed. It was not resent.");
   }
 
+  // Only the live caller can prove that it has not entered #submitTerminal.
+  // A retained "creating" draft or a missing receipt is never such proof.
+  newTaskCreationStop(identity: MobileNewTaskDraftIdentity, submission: MobileNewTaskSubmission): (() => boolean) | undefined {
+    const gate = this.#newTaskPreflight;
+    if (!gate) return undefined;
+    const original = gate.submission;
+    const matches = (item?: MobileNewTaskSubmission) => item?.phase === "creating" && !item.objective && !item.collaboration
+      && item.createOperationId === original.createOperationId && item.connectionId === original.connectionId
+      && item.serverId === original.serverId && item.targetId === original.targetId && item.backendId === original.backendId
+      && item.targetRevision === original.targetRevision && item.targetRevisionEtag === original.targetRevisionEtag;
+    const current = () => {
+      if (this.#newTaskPreflight !== gate || !gate.current() || identity.profileId !== this.#activeProfileId
+        || !matches(submission) || this.#state.pending.some(item => item.kind === "create")) return false;
+      const retained = this.newTaskDrafts?.readSync(identity);
+      return matches(retained?.submission) && !!retained?.conversation && !retained.conversation.sealed
+        && retained.conversation.followUps.every(item => item.state === "queued");
+    };
+    if (!current()) return undefined;
+    return () => {
+      if (!current()) return false;
+      this.#newTaskPreflight = undefined;
+      gate.stop();
+      return true;
+    };
+  }
+
   async create(targetId: string, name: string, firstInput: MobileComposerDraft, objective?: MobileObjectiveInput, collaboration?: MobileWorkerForm,
     uploadObserver?: MobileNewTaskUploadObserver, worktree?: MobileNewTaskWorktree, taskModelGroup?: MobileNewTaskGroup): Promise<MobileNewTaskResult> {
     const input = normalizeMobileComposerDraft(firstInput);
@@ -11369,6 +11402,7 @@ export class MobileClient {
     }
     const identity = { profileId: credential.profileId } satisfies MobileNewTaskDraftIdentity;
     const createOperationId = this.newId();
+    const epoch = this.#epoch, lifetime = this.#abort!.signal, serviceGeneration = owner?.generation;
     const action = this.#claimMutation();
     this.#newTaskSubmissionActive = true;
     this.#newTaskUploadObserver = uploadObserver;
@@ -11386,13 +11420,16 @@ export class MobileClient {
         ...(workerForm === undefined ? {} : { collaboration: workerForm }),
         createOperationId
       });
-      if (uploadObserver?.optimisticConversation && objectiveInput === undefined) {
-        await this.newTaskDrafts.openConversation(identity, createOperationId);
-      }
-      try {
-        await this.network.prepareTarget(credential, target, this.#abort?.signal);
+      const optimistic = uploadObserver?.optimisticConversation && objectiveInput === undefined;
+      const stop = optimistic && !workerForm && owner?.scope?.kind.case === "owner" && (serviceGeneration ?? 0n) > 0n
+        ? new AbortController() : undefined;
+      const signal = stop && AbortSignal.any([lifetime, stop.signal]);
+      const prepare = async () => {
+        signal?.throwIfAborted();
+        await this.network.prepareTarget(credential, target, signal ?? this.#abort?.signal);
+        signal?.throwIfAborted();
         if (submission.worktree) {
-          const proof = await this.loadNewTaskWorktree(targetId);
+          const proof = await this.loadNewTaskWorktree(targetId, signal);
           this.#assertNewTaskCreateAuthority(submission);
           if (proof.eligibility !== "eligible" || submission.worktree.sourceRef !== undefined
             && !proof.sources.some(source => source.ref === submission.worktree!.sourceRef)
@@ -11400,9 +11437,41 @@ export class MobileClient {
             throw new Error("The selected Worktree source is unavailable. Review the retained draft and reload its branches.");
           }
         }
-        if (objectiveInput === undefined) await this.#validateNewTaskSubmissionInput(submission, authorityKey);
+        if (objectiveInput === undefined) await this.#validateNewTaskSubmissionInput(submission, authorityKey, signal, stop && serviceGeneration);
         else this.#assertNewTaskCreateAuthority(submission);
+      };
+      try {
+        if (stop && signal) {
+          const current = () => this.#current(epoch) && !signal.aborted && this.#mutationOwner === action
+            && this.#credential === credential && !this.#joinedTask && this.#state.activeProfileId === identity.profileId
+            && this.#state.owner?.scope?.kind.case === "owner" && this.#state.owner.generation === serviceGeneration
+            && this.#newTaskAuthorityKey(targetId) === authorityKey;
+          if (!current()) throw new Error("The project or saved node changed while this task was being prepared.");
+          let wake!: () => void;
+          const stopped = new Promise<void>(resolve => { wake = resolve; });
+          // Leaving the screen revokes the button, not the creation or a later upload.
+          const gate = { submission, current: () => current() && !uploadObserver!.signal.aborted,
+            stop: () => { stop.abort(); wake(); } };
+          this.#newTaskPreflight = gate;
+          try {
+            await this.newTaskDrafts.openConversation(identity, createOperationId);
+            // Race only preflight, never a draft write, a creation or a send.
+            await Promise.race([prepare(), stopped]);
+            signal.throwIfAborted();
+            if (!current()) throw new Error("The project or saved node changed while this task was being prepared.");
+          } finally {
+            // Synchronously retire even before the initial pending-receipt write.
+            if (this.#newTaskPreflight === gate) this.#newTaskPreflight = undefined;
+          }
+        } else {
+          if (optimistic) await this.newTaskDrafts.openConversation(identity, createOperationId);
+          await prepare();
+        }
       } catch (error) {
+        if (stop?.signal.aborted) {
+          await this.newTaskDrafts.clearSubmission(identity, createOperationId);
+          return { created: false, sent: false, definitive: true };
+        }
         await this.newTaskDrafts.clearSubmission(identity, createOperationId).catch(() => undefined);
         throw error;
       }
@@ -13324,6 +13393,7 @@ export class MobileClient {
     }
     const resolutions: MobileWorkspacePathPasteResolution[] = [];
     for (const [parent, candidates] of groupWorkspacePathPasteCandidates(candidateRelativePaths)) {
+      signal?.throwIfAborted();
       const result = await this.network.listWorkspaceDirectory(
         fresh.credential,
         controls.workspaceId,
@@ -16870,6 +16940,7 @@ export class MobileClient {
     readonly credential: PairedCredential;
     readonly snapshot: Snapshot;
   }> {
+    signal?.throwIfAborted();
     const credential = this.#ready();
     const node = this.#state.node;
     const profileId = this.#activeProfileId;
@@ -16877,6 +16948,7 @@ export class MobileClient {
       throw new Error("Reconnect to the exact saved Joko node before checking new-task references.");
     }
     const owner = await this.network.readOwner(credential, this.deviceNameSource(), signal ?? this.#abort?.signal);
+    signal?.throwIfAborted();
     if (this.#credential !== credential || this.#activeProfileId !== profileId
       || this.#state.node?.serverId !== node.serverId || !this.#foreground) {
       throw new Error("The saved Joko connection changed while new-task references were being checked.");
@@ -16887,8 +16959,11 @@ export class MobileClient {
 
   async #validateNewTaskSubmissionInput(
     submission: MobileNewTaskSubmission,
-    expectedAuthorityKey = this.#newTaskAuthorityKey(submission.targetId)
+    expectedAuthorityKey = this.#newTaskAuthorityKey(submission.targetId),
+    signal?: AbortSignal,
+    expectedGeneration?: bigint
   ): Promise<void> {
+    signal?.throwIfAborted();
     const input = normalizeMobileComposerDraft(submission.input);
     if (input.mentions.some((mention) => mention.kind === "resource" || mention.kind === "artifact")) {
       throw new Error("A new task cannot reference runtime Resources or Artifacts before its Session exists.");
@@ -16897,8 +16972,9 @@ export class MobileClient {
     const hasWorkspaceMentions = input.mentions.some((mention) => mention.kind === "workspace");
     const workspacePathAtoms = mobileComposerWorkspacePathAtoms(input);
     const preview = input.attachments.length && submission.taskModelGroup && submission.phase === "creating"
-      ? await this.taskModelGroupTransport(submission.targetId)?.preview(submission.taskModelGroup, input.attachments.some(item => item.kind === "image"), this.#abort!.signal)
+      ? await this.taskModelGroupTransport(submission.targetId)?.preview(submission.taskModelGroup, input.attachments.some(item => item.kind === "image"), signal ?? this.#abort!.signal)
       : undefined;
+    signal?.throwIfAborted();
     const initialAttachmentPolicy = this.#newTaskSubmissionAttachmentPolicy(submission, this.#state.owner, preview);
     if (input.attachments.length > 0) {
       if (!initialAttachmentPolicy) throw new Error("This Backend no longer accepts the retained attachments.");
@@ -16908,10 +16984,11 @@ export class MobileClient {
     const initialWorkspaceControls = this.newTaskWorkspaceMentionControls(submission.targetId);
     const initialWorkspacePathControls = this.newTaskWorkspacePathPasteControls(submission.targetId);
     assertMobileWorkspacePathPasteDraft(initialWorkspacePathControls, input);
-    const fresh = await this.#readNewTaskOwner();
+    const fresh = await this.#readNewTaskOwner(signal);
     this.#assertNewTaskCreateAuthority(submission, fresh.snapshot);
     const freshAuthorityKey = this.#newTaskAuthorityKey(submission.targetId, fresh.snapshot);
-    if (!expectedAuthorityKey || freshAuthorityKey !== expectedAuthorityKey) {
+    if (!expectedAuthorityKey || freshAuthorityKey !== expectedAuthorityKey
+      || expectedGeneration !== undefined && fresh.snapshot.generation !== expectedGeneration) {
       throw new Error("The project, Backend, or Workspace changed while the structured first message was being checked.");
     }
     const sessionControls = this.#newTaskSessionMentionControlsFromOwner(submission.targetId, fresh.snapshot);
@@ -16948,15 +17025,16 @@ export class MobileClient {
       workspacePathResolutions = await this.validateNewTaskWorkspacePathPasteCandidates(
         submission.targetId,
         workspacePathControls!.surfaceOwnerKey,
-        workspacePathAtoms.map((atom) => atom.relativePath)
+        workspacePathAtoms.map((atom) => atom.relativePath),
+        signal
       );
       assertMobileWorkspacePathPasteResolutions(workspacePathControls!, input, workspacePathResolutions);
     }
     if (hasWorkspaceMentions) {
-      await this.#revalidateNewTaskWorkspaceMentionPaths(fresh.credential, workspaceControls!, input);
+      await this.#revalidateNewTaskWorkspaceMentionPaths(fresh.credential, workspaceControls!, input, signal);
     }
     if (!hasWorkspaceMentions && workspacePathAtoms.length === 0) return;
-    const finalOwner = await this.#readNewTaskOwner();
+    const finalOwner = await this.#readNewTaskOwner(signal);
     this.#assertNewTaskCreateAuthority(submission, finalOwner.snapshot);
     const finalAuthorityKey = this.#newTaskAuthorityKey(submission.targetId, finalOwner.snapshot);
     const finalSessionControls = this.#newTaskSessionMentionControlsFromOwner(submission.targetId, finalOwner.snapshot);
@@ -16972,6 +17050,7 @@ export class MobileClient {
     );
     const finalAttachmentPolicy = this.#newTaskSubmissionAttachmentPolicy(submission, finalOwner.snapshot, preview);
     if (finalAuthorityKey !== freshAuthorityKey
+      || expectedGeneration !== undefined && finalOwner.snapshot.generation !== expectedGeneration
       || hasSessionMentions && finalSessionControls?.surfaceOwnerKey !== sessionControls?.surfaceOwnerKey
       || hasWorkspaceMentions && finalWorkspaceControls?.surfaceOwnerKey !== workspaceControls?.surfaceOwnerKey
       || workspacePathAtoms.length > 0
@@ -17012,7 +17091,8 @@ export class MobileClient {
   async #revalidateNewTaskWorkspaceMentionPaths(
     credential: PairedCredential,
     controls: MobileWorkspaceMentionControls,
-    draft: MobileComposerDraft
+    draft: MobileComposerDraft,
+    signal?: AbortSignal
   ): Promise<void> {
     const mentions = draft.mentions.filter((mention) => mention.kind === "workspace");
     const byParent = new Map<string, typeof mentions>();
@@ -17021,11 +17101,12 @@ export class MobileClient {
       byParent.set(parent, [...(byParent.get(parent) ?? []), mention]);
     }
     for (const [parent, expected] of byParent) {
+      signal?.throwIfAborted();
       const result = await this.network.listWorkspaceDirectory(
         credential,
         controls.workspaceId,
         parent,
-        this.#abort?.signal
+        signal ?? this.#abort?.signal
       );
       const directory = projectMobileWorkspaceMentionDirectory(controls, parent, result.entries, result.revision);
       for (const mention of expected) {
