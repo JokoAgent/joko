@@ -24,6 +24,9 @@ import {
   type AppShortcutValidationIssue
 } from "../app-shortcuts.js";
 import type { AppController } from "../controller.js";
+import { isExtensionApplicationWindow } from "../extension-window-navigation.js";
+import { partnerApplicationWindowIdentity } from "../partner-window-navigation.js";
+import { isSessionApplicationWindow } from "../session-window-navigation.js";
 import { readVoiceInputPreferences, type VoiceInputShortcutPreference } from "../voice-input-preferences.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, SegmentedControl } from "./ui.js";
@@ -72,6 +75,9 @@ export function ShortcutComboKeycaps({
 
 export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
   if (id === "capture-region") return window.jokoDesktop?.regionCapture !== undefined;
+  if (id === "open-task-new-window") return window.jokoDesktop?.capabilities?.includes("session.windows") === true
+    && typeof window.jokoDesktop.sessionWindows?.open === "function" && !isSessionApplicationWindow(window.location)
+    && !isExtensionApplicationWindow(window.location) && partnerApplicationWindowIdentity(window.location) === undefined;
   if (id === "toggle-right-sidebar" || id === "session-history-back" || id === "session-history-forward") return window.jokoDesktop !== undefined;
   return true;
 }

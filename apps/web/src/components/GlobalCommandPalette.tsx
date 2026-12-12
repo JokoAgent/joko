@@ -8,17 +8,20 @@ import { isStartupUpdateInteractionBlocked } from "../startup-update-interaction
 import { useAppShortcut } from "../use-app-shortcut.js";
 import { ShortcutComboKeycaps, shortcutAvailableInWindow } from "./AppShortcutsSettings.js";
 import { canOpenShortcutDialog } from "./ShortcutHelpDialog.js";
-import type { PaletteTask } from "./command-palette-tasks.js";
+import { captureTaskCommandFocus, type PaletteTask, type TaskCommandFocus } from "./command-palette-tasks.js";
 import type { Translator } from "./types.js";
 import { Modal, modalOwnsKeyboardEvent } from "./ui.js";
 
 // Never synthesize keystrokes or infer executable actions from translated labels.
 const commandIds = [
   "new-maker", "open-settings", "toggle-sidebar", "toggle-right-sidebar", "session-history-back", "session-history-forward",
-  "zoom-in", "zoom-out", "zoom-reset"
+  "open-task-new-window", "zoom-in", "zoom-out", "zoom-reset"
 ] as const satisfies readonly AppShortcutId[];
 type CommandId = (typeof commandIds)[number];
-export type WindowCommands = Readonly<Record<CommandId, (() => void) | string>>;
+type CommandAction = (() => void) | string;
+export type WindowCommands = Readonly<Record<CommandId, CommandAction | {
+  readonly forTask: (focus: TaskCommandFocus | undefined) => CommandAction;
+}>>;
 
 interface PaletteRow {
   readonly id: string;
@@ -39,6 +42,7 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
   readonly t: Translator;
 }): JSX.Element | null {
   const [open, setOpen] = useState(false);
+  const [taskFocus, setTaskFocus] = useState<TaskCommandFocus>();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>();
   const containsTask = useRef(tasks?.contains);
@@ -62,6 +66,7 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
     if (tasks && (document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]')
       || document.querySelector('[data-conversation-search-popover="true"]'))) return false;
     committed.current = false;
+    setTaskFocus(shortcutAvailableInWindow("open-task-new-window") ? captureTaskCommandFocus(document) : undefined);
     setQuery("");
     setSelected(undefined);
     setOpen(true);
@@ -86,7 +91,8 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
     const label = t(definition.labelKey), description = t(definition.descriptionKey);
     const combos = effectiveAppShortcutCombos(id, overrides, platform);
     if (!matchesAppShortcutSearch({ label, description: description + " " + id, combos, platform, query: search })) continue;
-    results.push({ id, label, description, combos, action: actions[id] });
+    const command = actions[id];
+    results.push({ id, label, description, combos, action: typeof command === "object" ? command.forTask(taskFocus) : command });
   }
   // Pin even the implicit first task. A live reorder must not retarget Enter.
   const active = selected === undefined ? results[0] : results.find(row => row.id === selected);

@@ -21,6 +21,7 @@ export const APP_SHORTCUT_IDS = [
   "right-tab-next",
   "open-terminal",
   "copy-conversation-markdown",
+  "open-task-new-window",
   "capture-region",
   "open-settings",
   "command-palette",
@@ -123,6 +124,7 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
     : [combo("PageDown", { ctrl: true }), combo("Tab", { ctrl: true })]),
   definition("open-terminal", "app", () => [combo("Backquote", { ctrl: true })]),
   definition("copy-conversation-markdown", "app", () => []),
+  definition("open-task-new-window", "app", () => []),
   definition("capture-region", "app", (platform) => [combo("KeyA", platform === "darwin"
     ? { ctrl: true, shift: true } : { alt: true, shift: true })], { menuBacked: true, platforms: ["darwin", "win32"] }),
   definition("open-settings", "app", () => [combo("Comma", { meta: true })], {

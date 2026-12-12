@@ -75,9 +75,10 @@ import {
   type DesktopApplicationMenuPreferenceView
 } from "./desktop-application-menu.js";
 import { useAppShortcut } from "./use-app-shortcut.js";
+import { shortcutAvailableInWindow } from "./components/AppShortcutsSettings.js";
 import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
-import { paletteTasks, type PaletteTaskScope } from "./components/command-palette-tasks.js";
+import { captureTaskCommandFocus, focusedCommandTask, paletteTasks, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import { useSessionHistoryInput } from "./use-session-history-input.js";
 import { windowZoomAfterIntent, type WindowZoomIntent } from "./appearance-settings.js";
@@ -1787,6 +1788,21 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     && state.sessionAccess === undefined && state.taskSource?.kind !== "joined" && activeReviewerRun === undefined && !inspectorDetached
     ? () => runAction("toggle-inspector", () => controller.setInspectorOpen(!shortcutInspectorOpen))
     : undefined;
+  const taskWindowAvailable = !auxiliaryApplicationWindow && shortcutAvailableInWindow("open-task-new-window")
+    && activeSession !== undefined && !backgroundTaskRoute && !explicitSessionOwnerPending && connectionOwner !== undefined;
+  const taskWindowCommand = (focus: TaskCommandFocus | undefined) => {
+    if (!taskWindowAvailable || !focus || !nativeTaskStatusVisibleSessionIds.includes(focus.sessionId)) return;
+    const task = focusedCommandTask(state, focus);
+    if (!task) return;
+    return () => {
+      const current = controllerRef.current;
+      if (current.isMachineRouteHandoffPending?.() || !shortcutAvailableInWindow("open-task-new-window")
+        || authenticatedConnectionKey(current.state) !== connectionOwner || current.state.navigationRevision !== state.navigationRevision
+        || focusedCommandTask(current.state, focus)?.targetId !== task.targetId) return false;
+      openTaskWindow(task);
+      return true;
+    };
+  };
   const navigateFromApplicationMenu = async (route: Parameters<AppController["navigate"]>[0], canNavigate: () => boolean = () => true): Promise<boolean> => {
     if (state.route.kind !== "files") {
       if (!canNavigate()) return false;
@@ -2081,10 +2097,17 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     setWindowNavigationOpen(!effectiveNavigationOpen);
     return true;
   });
-  useAppShortcut("toggle-right-sidebar", shortcutOverrides, event => {
+  const ownsTaskShortcut = (event: KeyboardEvent): boolean => {
     const owned = ".browser-canvas, .remote-browser__viewport, [role=menu], [role=dialog], [role=listbox]";
-    if (!toggleTaskInspector || !canOpenShortcutDialog(event) || document.activeElement?.closest(owned)
-      || event.composedPath().some(node => node instanceof Element && node.matches(owned))) return false;
+    return canOpenShortcutDialog(event) && !document.activeElement?.closest(owned)
+      && !event.composedPath().some(node => node instanceof Element && node.matches(owned));
+  };
+  useAppShortcut("open-task-new-window", shortcutOverrides, event => {
+    if (!ownsTaskShortcut(event)) return false;
+    return taskWindowCommand(captureTaskCommandFocus(document))?.() === true;
+  }, { enabled: taskWindowAvailable });
+  useAppShortcut("toggle-right-sidebar", shortcutOverrides, event => {
+    if (!toggleTaskInspector || !ownsTaskShortcut(event)) return false;
     toggleTaskInspector();
     return true;
   }, { enabled: toggleTaskInspector !== undefined });
@@ -2262,6 +2285,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "open-settings": settingsRoute ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "settings" }),
     "toggle-sidebar": settingsRoute || formalFilesMode ? t("commandPalette.sidebarUnavailable") : () => setWindowNavigationOpen(!effectiveNavigationOpen),
     "toggle-right-sidebar": toggleTaskInspector ?? t("commandPalette.sidebarUnavailable"),
+    "open-task-new-window": { forTask: focus => taskWindowCommand(focus) ?? t("common.unavailable") },
     "session-history-back": visitCommand(previousVisit),
     "session-history-forward": visitCommand(nextVisit),
     "zoom-in": zoomCommand("zoom-in", "increase"),

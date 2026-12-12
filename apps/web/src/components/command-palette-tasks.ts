@@ -1,7 +1,9 @@
 import type { ControllerState } from "../controller.js";
+import { currentAppInputTaskRoot } from "../app-input-owners.js";
 import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
 import { selectedReachableRemoteProfileIds } from "../machine-federation.js";
 import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
+import { reviewRunForReviewerSession } from "./reviewer-session.js";
 
 export type PaletteTaskScope = (profile: ConnectionProfile, snapshot: AppSnapshot) => readonly SessionView[];
 
@@ -22,6 +24,33 @@ function savedOwner(state: ControllerState, profile: ConnectionProfile): boolean
   const saved = state.profiles.filter(candidate => candidate.id === profile.id);
   return saved.length === 1 && savedConnectionProfileKey(saved[0]!) === savedConnectionProfileKey(profile)
     && (saved[0]!.managedLocal === true) === (profile.managedLocal === true);
+}
+
+export interface TaskCommandFocus {
+  readonly sessionId: string;
+  readonly generation: string;
+}
+
+/** Freeze the focused pane before a command dialog takes focus. Never fall back to the route. */
+export function captureTaskCommandFocus(doc: Document): TaskCommandFocus | undefined {
+  const pane = currentAppInputTaskRoot(doc);
+  const sessionId = pane?.dataset.inputSessionId;
+  const generation = pane?.dataset.inputSessionGeneration;
+  return sessionId && generation ? { sessionId, generation } : undefined;
+}
+
+/** Pane attributes select a candidate. Only the current authenticated snapshot can authorize it. */
+export function focusedCommandTask(state: ControllerState, focus: TaskCommandFocus | undefined): SessionView | undefined {
+  const primary = state.activeProfile;
+  if (!focus || !state.ready || !primary || !authenticatedConnectionKey(state) || !savedOwner(state, primary)
+    || state.route.kind !== "session" || state.route.backgroundExtensionId !== undefined || state.machineRouteHandoffPending
+    || state.sessionAccess !== undefined || state.taskSource?.kind === "joined" || state.machinePresenceByProfile[primary.id] !== "current"
+    || state.snapshot.generation <= 0n || state.snapshot.revision <= 0n) return;
+  const session = state.snapshot.sessions.find(candidate => candidate.id === focus.sessionId);
+  if (!session || session.hidden || session.archived || session.state === "closed" || session.provisionalDraftId !== undefined
+    || session.generation <= 0n || session.generation.toString() !== focus.generation
+    || reviewRunForReviewerSession(state.snapshot.reviewRuns, session.id) !== undefined) return;
+  return session;
 }
 
 /** No message search, cache hydration or profile activation. Only paired live snapshots can supply a jump. */

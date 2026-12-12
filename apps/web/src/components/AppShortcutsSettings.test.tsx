@@ -84,10 +84,33 @@ describe("application shortcut settings", () => {
         <ShortcutHelpDialog overrides={overrides} t={(id, values) => translate("en", id, values)} onCustomize={vi.fn()} />
       </>));
       expect(container.querySelector('[aria-label="Edit shortcut for Toggle task details"]')).not.toBeNull();
+      expect(container.querySelector('[data-shortcut-id="open-task-new-window"]')).toBeNull();
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "Slash", key: "/", ctrlKey: true, cancelable: true })); });
       const row = required(document.querySelector('[data-shortcut-help="toggle-right-sidebar"]'));
       expect(row.textContent).toContain("Toggle task details");
       expect([...row.querySelectorAll("kbd")].map(node => node.textContent)).toEqual(["Ctrl", "Shift", "G"]);
+    } finally { Reflect.deleteProperty(window, "jokoDesktop"); }
+  });
+
+  it("offers open task in new window on a capable Desktop and lists its unbound command on search", async () => {
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      platform: "win32", capabilities: ["session.windows"], sessionWindows: { open: vi.fn() }
+    } });
+    try {
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      roots.push(root);
+      await act(async () => root.render(<>
+        <AppShortcutsSettings controller={{} as AppController} overrides={{}} t={(id, values) => translate("en", id, values)} />
+        <ShortcutHelpDialog overrides={{}} t={(id, values) => translate("en", id, values)} onCustomize={vi.fn()} />
+      </>));
+      expect(container.querySelector('[aria-label="Edit shortcut for Open task in new window"]')).not.toBeNull();
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "Slash", key: "/", ctrlKey: true, cancelable: true })); });
+      const row = () => document.querySelector('[data-shortcut-help="open-task-new-window"]');
+      expect(row()).toBeNull();
+      await setSearchValue(required(document.querySelector<HTMLInputElement>(".shortcut-help input")), "open-task-new-window");
+      expect(row()?.textContent).toContain("Open task in new window");
+      expect(row()?.textContent).toContain("Not set");
     } finally { Reflect.deleteProperty(window, "jokoDesktop"); }
   });
 

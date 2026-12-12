@@ -29,12 +29,21 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(35);
+    expect(APP_SHORTCUT_IDS).toHaveLength(36);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
     expect(effectiveAppShortcutCombos("copy-conversation-markdown", {}, "win32")).toEqual([]);
     expect(SWITCH_SESSION_SHORTCUT_IDS).toHaveLength(9);
+  });
+
+  it("leaves open task in new window unbound until explicitly assigned", () => {
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      expect(effectiveAppShortcutCombos("open-task-new-window", {}, platform)).toEqual([]);
+      const saved = withAppShortcutOverride({}, "open-task-new-window", ctrlG, platform);
+      expect(effectiveAppShortcutCombos("open-task-new-window", saved, platform)).toEqual([ctrlG]);
+      expect(findAppShortcutConflict("copy-conversation-markdown", ctrlG, saved, platform)).toBe("open-task-new-window");
+    }
   });
 
   it("keeps the mixed task picker on its own chord and leaves sidebar search and user bindings alone", () => {
@@ -230,6 +239,7 @@ describe("application shortcut registry", () => {
       "right-tab-next",
       "open-terminal",
       "copy-conversation-markdown",
+      "open-task-new-window",
       "command-palette",
       "command-palette-commands",
       "shortcut-cheatsheet",
@@ -254,6 +264,7 @@ describe("application shortcut registry", () => {
       "right-tab-next",
       "open-terminal",
       "copy-conversation-markdown",
+      "open-task-new-window",
       "capture-region",
       "command-palette",
       "command-palette-commands",

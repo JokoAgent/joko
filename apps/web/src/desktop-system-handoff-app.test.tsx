@@ -53,6 +53,81 @@ afterEach(async () => {
 });
 
 describe("Desktop system handoff App boundary", () => {
+  it("uses open task in new window on focused split B while the route stays on A, including from the palette", async () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_000);
+    const { state, open, press } = taskWindowShortcutFixture();
+    const [a, b] = state.snapshot.sessions;
+    const profile = state.activeProfile!;
+    const navigate = vi.fn();
+    writeSessionSplitLayout(profile.serverId, addSessionSplit({}, b!.id, a!.id, "right"));
+    const view = renderApp(state, { navigate });
+    const command = () => document.querySelector<HTMLButtonElement>('[data-command-id="open-task-new-window"]');
+    try {
+      await view.render();
+      const pane = view.container.querySelector<HTMLElement>('[data-session-split-pane="task-b"]')!;
+      await act(async () => { pane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+      expect(pane.classList.contains("is-focused")).toBe(true);
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      trigger.focus();
+      await act(async () => {
+        expect(press(view.container.querySelector<HTMLInputElement>("#conversation-search-input")!)).toBe(false);
+        expect(press(trigger, { repeat: true })).toBe(false);
+        expect(press(trigger)).toBe(true);
+      });
+      const target = { profileId: profile.id, sessionId: b!.id };
+      expect(open).toHaveBeenCalledExactlyOnceWith(target);
+      const showCommands = async () => {
+        trigger.focus();
+        await act(async () => { expect(press(trigger, { code: "KeyP", key: "P" })).toBe(true); });
+        expect(command()?.disabled).toBe(false);
+      };
+      await showCommands();
+      const row = command()!;
+      expect([...row.querySelectorAll("kbd")].map(node => node.textContent)).toEqual(["Ctrl", "Shift", "G"]);
+      await act(async () => { expect(press(row)).toBe(false); row.click(); row.click(); });
+      expect(open.mock.calls).toEqual([[target], [target]]);
+      await showCommands();
+      const stale = command()!;
+      await view.render({ ...state, snapshot: { ...state.snapshot, sessions: [a!, { ...b!, generation: 9n }] } });
+      expect(command()?.disabled).toBe(true);
+      await act(async () => stale.click());
+      await view.render({ ...state, connectionGeneration: 2 });
+      expect(command()).toBeNull();
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      await view.dispose();
+      writeSessionSplitLayout(profile.serverId, {});
+    }
+  });
+
+  it("does not open task in new window from a guest, provisional draft, cached state or auxiliary window", async () => {
+    const { state, open, press } = taskWindowShortcutFixture();
+    const profile = state.activeProfile!;
+    const fallback = vi.spyOn(window, "open").mockReturnValue(null);
+    const view = renderApp(state);
+    const attempt = async (next: ControllerState) => {
+      await view.render(next);
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      trigger.focus();
+      await act(async () => { expect(press(trigger)).toBe(false); });
+    };
+    const previousUrl = window.location.href;
+    try {
+      await attempt({ ...state, sessionAccess: { role: "guest", editableQueueItemIds: new Set<string>() } });
+      await attempt({ ...state, snapshot: { ...state.snapshot, sessions: [{ ...state.snapshot.sessions[0]!, provisionalDraftId: "draft" }] } });
+      await attempt({ ...state, machineRouteHandoffPending: true });
+      await attempt({ ...state, snapshot: { ...state.snapshot, generation: 0n } });
+      await attempt({ ...state, machineCaches: [machineCacheFromSnapshot(profile, state.snapshot)],
+        machinePresenceByProfile: { [profile.id]: "offline" } });
+      await attempt({ ...state, preferences: { ...state.preferences, appShortcutOverrides: { "open-task-new-window": null } } });
+      window.history.replaceState(null, "", "?sessionWindow=1&bootSession=task-a#/tasks/task-a");
+      await attempt(state);
+      expect(open).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+    } finally { window.history.replaceState(null, "", previousUrl); }
+  });
+
   it("uses the current task Inspector shortcut and command without stealing editor, browser or modal keys", async () => {
     Object.defineProperty(window, "jokoDesktop", { configurable: true, value: desktopDeepLinkApi(vi.fn(), async () => true) });
     const state = connectedState({ route: { kind: "session", sessionId: "current" }, sessions: [session("current")] });
@@ -1949,6 +2024,28 @@ function delivery(
   navigation: JokoDesktopDeepLinkNavigation
 ): JokoDesktopDeepLinkDelivery {
   return { documentOccurrence: "document-one", deliveryOccurrence, navigation };
+}
+
+function taskWindowShortcutFixture() {
+  const open = vi.fn<JokoDesktopApi["sessionWindows"]["open"]>().mockResolvedValue({ opened: true });
+  Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+    ...desktopDeepLinkApi(vi.fn(), async () => true), capabilities: ["navigation.deepLinks", "session.windows"], sessionWindows: { open }
+  } });
+  const base = connectedState({ route: { kind: "session", sessionId: "task-a" },
+    sessions: [session("task-a"), { ...session("task-b"), generation: 8n }] });
+  const profile = { ...base.activeProfile!, serverId: "task-window-shortcut-test" };
+  const state: ControllerState = { ...base, profiles: [profile], activeProfile: profile,
+    machinePresenceByProfile: { [profile.id]: "current" }, snapshot: { ...base.snapshot, generation: 5n },
+    preferences: { ...base.preferences, appShortcutOverrides: {
+      "open-task-new-window": { code: "KeyG", ctrl: true, shift: true, alt: false, meta: false }
+    } } };
+  const press = (target: HTMLElement, extra: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { code: "KeyG", key: "G", bubbles: true, cancelable: true,
+      ctrlKey: true, shiftKey: true, ...extra });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  return { state, open, press };
 }
 
 function desktopDeepLinkApi(
