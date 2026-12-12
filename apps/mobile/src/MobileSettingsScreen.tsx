@@ -831,7 +831,7 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
     };
     for (const { usage } of result.quotas) {
       for (const window of mobileAccountUsageWindows(usage, undefined, now)) consider(window.resetAt);
-      const credits = usage.resetCredits;
+      const credits = usage?.resetCredits;
       if (credits && Number.isInteger(credits.availableCount) && credits.availableCount >= 0) consider(mobileUsageTimestamp(credits.earliestExpiryAt));
     }
   }
