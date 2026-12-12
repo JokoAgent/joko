@@ -16,7 +16,7 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 import {
   archiveMutation,
@@ -53,6 +53,7 @@ class SearchFixtureAdapter extends InstrumentedFakeAdapter {
 }
 
 let fixture: OrchestratorE2eFixture | undefined;
+let secondFixture: OrchestratorE2eFixture | undefined;
 let embeddingServer: Server | undefined;
 let desktop: ElectronApplication | undefined;
 let desktopIdentity: OwnedWindowsDesktopProcess | undefined;
@@ -67,8 +68,9 @@ afterEach(async ({ task }) => {
   try {
     await closeDesktop(task.result?.state === "fail");
   } finally {
-    await fixture?.close();
+    await Promise.all([fixture?.close(), secondFixture?.close()]);
     fixture = undefined;
+    secondFixture = undefined;
     if (embeddingServer !== undefined) {
       embeddingServer.closeAllConnections();
       await new Promise<void>((resolveClose, rejectClose) => embeddingServer!.close((error) =>
@@ -86,10 +88,56 @@ afterEach(async ({ task }) => {
   }
 }, 90_000);
 
+async function launchSearchDesktop() {
+  const executablePath = resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
+  profileDirectory = await mkdtemp(join(tmpdir(), "joko-search-desktop-"));
+  desktop = await _electron.launch({
+    executablePath,
+    env: {
+      ...process.env,
+      JOKO_DESKTOP_MANAGED_ORCHESTRATOR: "0",
+      JOKO_DESKTOP_PACKAGED_SMOKE: "1",
+      JOKO_DESKTOP_SMOKE_SCOPE: "external",
+      ...startupEvidence.environment(profileDirectory),
+      JOKO_DESKTOP_SMOKE_USER_DATA: profileDirectory
+    },
+    timeout: 60_000
+  });
+  console.info("Packaged search: Desktop launch returned.");
+  const launcherPid = desktop.process().pid;
+  if (launcherPid === undefined) throw new Error("Search Desktop returned no spawned process ID.");
+  const identity = await readLaunchedWindowsDesktopProcess(launcherPid, executablePath);
+  if (resolve(identity.executablePath).toLowerCase() !== executablePath.toLowerCase()) {
+    throw new Error("Search Desktop launched an unexpected executable.");
+  }
+  desktopIdentity = identity;
+  console.info("Packaged search: owned process confirmed.");
+  const page = await desktop.firstWindow({ timeout: 60_000 });
+  console.info("Packaged search: first window ready.");
+  let profileDeadline: ReturnType<typeof setTimeout> | undefined;
+  const profile = await Promise.race([
+    desktop.evaluate(({ app }) => ({ pid: process.pid, path: app.getPath("userData") })),
+    new Promise<never>((_resolve, reject) => {
+      profileDeadline = setTimeout(() => reject(new Error("Search Desktop did not report its Main process and profile.")), 15_000);
+    })
+  ]).finally(() => clearTimeout(profileDeadline));
+  const profileRelative = relative(profileDirectory, profile.path);
+  expect(profile.pid).toBe(identity.pid);
+  if (profileRelative.startsWith("..") || isAbsolute(profileRelative)) {
+    throw new Error("Search Desktop did not use its isolated profile.");
+  }
+  page.setDefaultTimeout(30_000);
+  page.setDefaultNavigationTimeout(30_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.locator(".connection-screen").waitFor({ state: "visible", timeout: 30_000 });
+  console.info("Packaged search: connection page visible.");
+  return { page, pageErrors };
+}
+
 packagedIt("searches completed and paged older messages through packaged Desktop without stale results", {
   timeout: 300_000
 }, async () => {
-  const executablePath = resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
   const embeddingQueries: string[] = [];
   embeddingServer = createServer(async (request, response) => {
     try {
@@ -178,48 +226,7 @@ packagedIt("searches completed and paged older messages through packaged Desktop
   const challenge = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Search Desktop" }, { timeoutMs: 30_000 });
   if (challenge.challenge === undefined) throw new Error("Desktop pairing returned no challenge.");
   console.info("Packaged search: pairing challenge ready.");
-  profileDirectory = await mkdtemp(join(tmpdir(), "joko-search-desktop-"));
-  desktop = await _electron.launch({
-    executablePath,
-    env: {
-      ...process.env,
-      JOKO_DESKTOP_MANAGED_ORCHESTRATOR: "0",
-      JOKO_DESKTOP_PACKAGED_SMOKE: "1",
-      JOKO_DESKTOP_SMOKE_SCOPE: "external",
-      ...startupEvidence.environment(profileDirectory),
-      JOKO_DESKTOP_SMOKE_USER_DATA: profileDirectory
-    },
-    timeout: 60_000
-  });
-  console.info("Packaged search: Desktop launch returned.");
-  const launcherPid = desktop.process().pid;
-  if (launcherPid === undefined) throw new Error("Search Desktop returned no spawned process ID.");
-  const identity = await readLaunchedWindowsDesktopProcess(launcherPid, executablePath);
-  if (resolve(identity.executablePath).toLowerCase() !== executablePath.toLowerCase()) {
-    throw new Error("Search Desktop launched an unexpected executable.");
-  }
-  desktopIdentity = identity;
-  console.info("Packaged search: owned process confirmed.");
-  const page = await desktop.firstWindow({ timeout: 60_000 });
-  console.info("Packaged search: first window ready.");
-  let profileDeadline: ReturnType<typeof setTimeout> | undefined;
-  const profile = await Promise.race([
-    desktop.evaluate(({ app }) => ({ pid: process.pid, path: app.getPath("userData") })),
-    new Promise<never>((_resolve, reject) => {
-      profileDeadline = setTimeout(() => reject(new Error("Search Desktop did not report its Main process and profile.")), 15_000);
-    })
-  ]).finally(() => clearTimeout(profileDeadline));
-  const profileRelative = relative(profileDirectory, profile.path);
-  expect(profile.pid).toBe(identity.pid);
-  if (profileRelative.startsWith("..") || isAbsolute(profileRelative)) {
-    throw new Error("Search Desktop did not use its isolated profile.");
-  }
-  page.setDefaultTimeout(30_000);
-  page.setDefaultNavigationTimeout(30_000);
-  const pageErrors: string[] = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.locator(".connection-screen").waitFor({ state: "visible", timeout: 30_000 });
-  console.info("Packaged search: connection page visible.");
+  const { page, pageErrors } = await launchSearchDesktop();
   await page.locator(".connection-tabs > button").nth(2).click();
   await page.locator('details.device-authorization__manual > summary').click();
   await page.getByLabel("Joko node address").fill(fixture.baseUrl);
@@ -370,13 +377,105 @@ packagedIt("searches completed and paged older messages through packaged Desktop
   await closeDesktop();
 });
 
-async function chooseSearchFilter(page: Page, field: string, option: string): Promise<void> {
+packagedIt("filters task sources across two paired nodes and reopens the original remote hit in packaged Desktop", {
+  timeout: 180_000
+}, async () => {
+  const west = fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], serverId: "search-west" });
+  const east = secondFixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], serverId: "search-east" });
+  const addTasks = async (node: OrchestratorE2eFixture, name: string) => {
+    const owner = await node.pair(name + " owner");
+    const { store } = node.application;
+    const addTask = async (kind: string, installation = "") => {
+      const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: node.targetId(), displayName: name + " " + kind })));
+      // Seed the durable origin receipt, not a catalog entry or a renderer cache.
+      if (installation) store.setSetting("service", "extension-task-owners", sessionId, {
+        version: 1, sessionId, extensionId: "reports", installation
+      });
+      const session = store.getSession(sessionId).descriptor;
+      for (const ordinal of ["one", "two", "three", "four"]) {
+        store.appendEvent({ id: `source-${sessionId}-${ordinal}`, backendId: session.backendId, targetId: session.targetId,
+          sessionId, generation: session.binding.generation, traceId: sessionId,
+          payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "sourcewitness " + ordinal }] } });
+      }
+      const detail = await owner.clients.session.getSession({ sessionId });
+      expect(detail.session?.taskSource).toMatchObject({ extensionId: installation ? "reports" : "", installationId: installation });
+      return sessionId;
+    };
+    await addTask("ordinary");
+    await addTask("second", name.toLowerCase() + "-two-installation");
+    return addTask("first", name.toLowerCase() + "-one-installation");
+  };
+  const westFirst = await addTasks(west, "West");
+  await addTasks(east, "East");
+
+  const { page, pageErrors } = await launchSearchDesktop();
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await pairMountedNode(page, west, "West Desktop");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await pairMountedNode(page, east, "East Desktop");
+  const switcher = page.locator(".machine-switcher");
+  await switcher.locator("summary").click();
+  await switcher.locator(".machine-switcher__profile-main").filter({ hasText: east.baseUrl }).locator("em").waitFor();
+  await switcher.locator(".machine-switcher__all").click();
+  await switcher.locator('.machine-switcher__all[aria-checked="true"]').waitFor();
+  await switcher.locator(".machine-switcher__profile-main").filter({ hasText: west.baseUrl })
+    .getByRole("img", { name: "Online", exact: true }).waitFor();
+  await switcher.locator("summary").click();
+
+  const results = page.locator(".conversation-search-result");
+  const expectTasks = async (...titles: string[]) => {
+    await expect.poll(async () => (await results.locator(".conversation-search-result__title").allTextContents()).sort(),
+      { timeout: 30_000 }).toEqual(titles.sort());
+    expect(await page.locator(".sidebar-search__status--error").count()).toBe(0);
+  };
+  // The installation choice appears only once the selected peer has a live
+  // authenticated snapshot, not merely a saved name or cached search title.
+  await page.locator("#conversation-search-input").fill("sourcewitness");
+  await chooseSearchFilter(page, "Task source", /^reports · .+ · west-two$/u);
+  await expectTasks("West second");
+  await chooseSearchFilter(page, "Task source", "All sources");
+  await expectTasks("West ordinary", "West first", "West second", "East ordinary", "East first", "East second");
+  await chooseSearchFilter(page, "Task source", "Ordinary tasks");
+  await expectTasks("West ordinary", "East ordinary");
+  await chooseSearchFilter(page, "Task source", "All plugin tasks");
+  await expectTasks("West first", "West second", "East first", "East second");
+  await chooseSearchFilter(page, "Task source", /^reports · .+ · east-two$/u);
+  await expectTasks("East second");
+  await chooseSearchFilter(page, "Task source", /^reports · .+ · west-one$/u);
+  await expectTasks("West first");
+  const openFilter = page.locator(".conversation-search-filter[open] > summary");
+  if (await openFilter.isVisible()) await openFilter.click();
+
+  const remote = page.locator(".conversation-search-result--remote");
+  const hits = remote.locator(".conversation-search-result__hit");
+  expect(await hits.count()).toBe(3);
+  await remote.locator(".conversation-search-result__more").click();
+  expect(await hits.count()).toBe(4);
+  const hiddenHit = hits.nth(3);
+  const snippet = await hiddenHit.locator("strong").innerText();
+  expect(snippet).toMatch(/^sourcewitness (one|two|three|four)$/u);
+  await hiddenHit.press("Enter");
+  const focused = page.locator(`.timeline[data-timeline-session-id="${westFirst}"] .timeline__row.is-search-focus`);
+  await focused.waitFor({ state: "visible" });
+  expect(await focused.evaluate(row => row.ownerDocument.activeElement === row)).toBe(true);
+  expect(await focused.innerText()).toContain(snippet);
+  const [path, params] = (await page.evaluate(() => location.hash)).split("?");
+  expect(path).toBe("#/tasks/" + encodeURIComponent(westFirst));
+  expect(new URLSearchParams(params).get("event")).toBe(`source-${westFirst}-${snippet.split(" ")[1]}`);
+  await switcher.locator("summary").click();
+  await switcher.locator(".machine-switcher__profile-main").filter({ hasText: west.baseUrl }).locator("em").waitFor();
+  expect(pageErrors).toEqual([]);
+  await closeDesktop();
+});
+
+async function chooseSearchFilter(page: Page, field: string, option: string | RegExp): Promise<void> {
   await openSearchFilter(page);
   const trigger = page.locator(".conversation-search-filter label").filter({ has: page.getByText(field, { exact: true }) }).getByRole("combobox");
   const bounds = await trigger.boundingBox();
   if (bounds === null) throw new Error("Search filter trigger has no visible bounds.");
   await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  await page.getByRole("listbox").getByRole("option", { name: option, exact: true }).click();
+  await page.getByRole("listbox").getByRole("option", { name: option, exact: typeof option === "string" }).click();
 }
 
 async function openSearchFilter(page: Page): Promise<void> {
