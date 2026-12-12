@@ -10111,6 +10111,9 @@ export class OperationalStore {
         operationId
       );
       if (result.changes !== 1) throw new OperationInProgressError(operationId);
+      // The product Session event carries the nested creation ID, not the
+      // authenticated RPC ID. Wake its watcher only once the outer transaction commits.
+      if (operation.kind === "createSession") this.currentFrame().operationChanges.push(operationId);
       return {
         replayed: false,
         value,
@@ -10153,7 +10156,7 @@ export class OperationalStore {
         throw new StoreError(`Operation ${operation.id} already completed.`);
       }
       if (operation.status === "failed") return operation;
-      this.database.prepare(`
+      const failed = this.database.prepare(`
         UPDATE operations
         SET status = 'failed', error_json = ?, updated_at = ?, revision = ?
         WHERE id = ? AND status = 'started' AND completion_mode = 'external_effect'
@@ -10163,6 +10166,9 @@ export class OperationalStore {
         asSqlInteger(this.requireActiveRevision()),
         operationId
       );
+      if (failed.changes === 1 && operation.connectionId !== undefined && operation.kind === "createSession") {
+        this.currentFrame().operationChanges.push(operationId);
+      }
       return this.getOperation(operationId);
     });
   }

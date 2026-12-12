@@ -191,7 +191,7 @@ it("admits only an authored Partner starter for the original task's first input"
   } finally { drain.mockRestore(); await host.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
-it.each(["before-write", "revoked", "stale-precondition", "lost-reply"] as const)("commits fresh CreateSession receipts with the Session at %s", async boundary => {
+it.each(["before-write", "revoked", "stale-precondition", "rollback", "lost-reply"] as const)("commits fresh CreateSession receipts with the Session at %s", async boundary => {
   const directory = mkdtempSync(join(tmpdir(), "joko-create-receipt-"));
   const store = new OperationalStore(join(directory, "store.db"));
   const coldPath = `${store.filePath}.history-maintenance.work`;
@@ -207,6 +207,9 @@ it.each(["before-write", "revoked", "stale-precondition", "lost-reply"] as const
     return { host, adapter, createNative, closeNative, operations };
   };
   const { host, adapter, createNative, closeNative, operations } = await open(store, "artifacts");
+  const watching = new AbortController();
+  const wakeups: { id: string; status: string }[] = [];
+  const unsubscribe = store.subscribeOperationChanges(id => wakeups.push({ id, status: store.getOperation(id).status }));
   try {
     await host.registerTarget({ id: "project", backendId: adapter.id, displayName: "Project", workspaceRoot: directory, managed: false, trusted: true });
     const target = store.getTarget("project");
@@ -231,19 +234,41 @@ it.each(["before-write", "revoked", "stale-precondition", "lost-reply"] as const
       return created;
     });
     const createTask = host.createSession.bind(host);
+    const watchOriginal = () => operations.watchOperation({ operationId: request.operationId }, { ...auth, signal: watching.signal })[Symbol.asyncIterator]();
+    let watch!: ReturnType<typeof watchOriginal>, running: contract.Operation | undefined, staged: string | undefined;
     const child = vi.spyOn(host, "createSession").mockImplementationOnce(async input => {
-      const result = await createTask(input);
+      // Reconnect after the original claim but before native creation. Watch only the public ID.
+      watch = watchOriginal();
+      const first = await watch.next();
+      if (!first.done) running = first.value.operation;
+      const commit = input.commitCreationReceipt;
+      const result = await createTask(boundary === "rollback" && commit ? { ...input, commitCreationReceipt: (scope, creation) => {
+        commit(scope, creation);
+        staged = scope.getOperation(request.operationId).status;
+        throw new StoreError("Injected failure after both receipts were staged, before COMMIT.");
+      } } : input);
       if (boundary === "lost-reply") {
         // Freeze the durable state before the enclosing RPC can receive the child or return its reply.
         await expect(store.createHistoryMaintenanceCopy({ workingPath: coldPath, expectedRevision: store.health().revision })).resolves.toBe(true);
       }
       return result;
     });
-    await operations.submitOperation(request, auth);
+    const submitted = await operations.submitOperation(request, auth);
     expect(createNative).toHaveBeenCalledOnce();
     expect(write).toHaveBeenCalledOnce();
     const childId = child.mock.calls[0]![0].operationId;
+    const original = { operationId: request.operationId, connectionId: owner.id, requestSha256Hex: operationBodyHash(mutation).slice("sha256:".length) };
+    expect(running).toMatchObject({ ...original, state: contract.OperationState.RUNNING });
+    if (boundary === "rollback") expect(staged).toBe("completed");
+    const expectedWake = [{ id: request.operationId, status: boundary === "lost-reply" ? "completed" : "failed" }];
+    expect(wakeups).toEqual(expectedWake);
+    const terminal = await watch.next();
+    if (terminal.done) throw new Error("The original creation watch closed without its terminal receipt.");
+    expect(terminal.value.operation).toMatchObject(original);
+    expect((await watch.next()).done).toBe(true);
     if (boundary !== "lost-reply") {
+      expect(terminal.value.operation).toMatchObject({ state: contract.OperationState.FAILED, error: { code: "EFFECT_FAILED" } });
+      expect(terminal.value.operation?.error).toEqual(submitted.operation?.error);
       expect(store.getOperation(request.operationId).status).toBe("failed");
       expect(store.getOperation(childId).status).toBe("failed");
       expect(store.listSessions({ includeArchived: true, includeDeleted: true })).toEqual([]);
@@ -253,6 +278,7 @@ it.each(["before-write", "revoked", "stale-precondition", "lost-reply"] as const
       expect(closeNative.mock.calls[0]![0]).toEqual(await createNative.mock.results[0]!.value);
       expect((await operations.submitOperation(request, auth)).operation?.state).toBe(contract.OperationState.FAILED);
       expect(createNative).toHaveBeenCalledOnce();
+      expect(wakeups).toEqual(expectedWake);
       return;
     }
     expect(closeNative).not.toHaveBeenCalled();
@@ -266,8 +292,13 @@ it.each(["before-write", "revoked", "stale-precondition", "lost-reply"] as const
       expect(cold.getOperation(request.operationId)).toMatchObject({ status: "completed", connectionId: owner.id, bodyHash: operationBodyHash(mutation),
         revision: nested.revision, response: { accepted: true, resultCase: "session", entityId: sessionId } });
       const receipt = { state: contract.OperationState.SUCCEEDED, result: { payload: { case: "session", value: { sessionId } } } };
+      expect(terminal.value.operation).toMatchObject(receipt);
+      const coldWake = vi.fn();
+      const stopCold = cold.subscribeOperationChanges(coldWake);
       expect((await restarted.operations.getOperation({ operationId: request.operationId }, auth)).operation).toMatchObject(receipt);
       expect((await restarted.operations.submitOperation(request, auth)).operation).toMatchObject(receipt);
+      stopCold();
+      expect(coldWake).not.toHaveBeenCalled();
       const changed = create(contract.OperationMutationSchema, { payload: mutation.payload, preconditions: mutation.preconditions.slice(0, 1) });
       await expect(restarted.operations.submitOperation({ ...request, mutation: changed }, auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
       const other = cold.createConnection({ id: "other", name: "Other", authKeyDigest: digestAuthKey("other-key") });
@@ -276,7 +307,7 @@ it.each(["before-write", "revoked", "stale-precondition", "lost-reply"] as const
       expect(cold.listSessions({ includeArchived: true, includeDeleted: true }).map(item => item.descriptor.id)).toEqual([sessionId]);
       expect(restarted.createNative).not.toHaveBeenCalled();
     } finally { await restarted.host.dispose(); cold.close(); }
-  } finally { await host.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { watching.abort(); unsubscribe(); await host.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
 it.each(["success", "target-changed", "binding-changed", "revoked"] as const)("finalizes only the exact resumed Session generation while retaining %s fences", async boundary => {
