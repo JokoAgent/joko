@@ -10,6 +10,7 @@ import { PiBackendAdapter } from "@joko/adapter-pi";
 import type { CodeHostProvider } from "@joko/code-host";
 import * as contract from "@joko/contracts";
 import { NotFoundError, OperationConflictError, OperationPreviouslyFailedError, OperationalStore, StoreError, operationBodyHash, type PersistedEvent, type PersistedSessionEvent } from "@joko/store";
+import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import type { BrowserProvider } from "@joko/tool-browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -188,6 +189,94 @@ it("admits only an authored Partner starter for the original task's first input"
     expect(drain).toHaveBeenCalledExactlyOnceWith("partner-task");
     expect(await readOpening()).toMatchObject({ case: "messageCompleted", value: { partnerPackageOpening: { starterAvailable: false } } });
   } finally { drain.mockRestore(); await host.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+it.each(["before-write", "revoked", "stale-precondition", "lost-reply"] as const)("commits fresh CreateSession receipts with the Session at %s", async boundary => {
+  const directory = mkdtempSync(join(tmpdir(), "joko-create-receipt-"));
+  const store = new OperationalStore(join(directory, "store.db"));
+  const coldPath = `${store.filePath}.history-maintenance.work`;
+  const open = async (database: OperationalStore, root: string) => {
+    const artifacts = new ArtifactStore({ rootDirectory: join(directory, root), repository: new OperationalArtifactRepository(database), ingestRoots: [directory] });
+    await artifacts.initialize();
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const createNative = vi.spyOn(adapter, "createSession"), closeNative = vi.spyOn(adapter, "closeSession");
+    const host = new SessionHost(database, artifacts, [adapter]);
+    await host.initialize();
+    const application = { ...stubApplication({ store: database }), connections: new ConnectionManager(database), sessionHost: host };
+    const operations = createClient(contract.OperationService, createRouterTransport(router => registerConnectServices(router, application)));
+    return { host, adapter, createNative, closeNative, operations };
+  };
+  const { host, adapter, createNative, closeNative, operations } = await open(store, "artifacts");
+  try {
+    await host.registerTarget({ id: "project", backendId: adapter.id, displayName: "Project", workspaceRoot: directory, managed: false, trusted: true });
+    const target = store.getTarget("project");
+    const guard = store.upsertTarget({ ...target.descriptor, id: "guard", workspaceRoot: join(directory, "guard") });
+    const token = "create-owner-key";
+    const owner = store.createConnection({ id: "create-owner", name: "Owner", authKeyDigest: digestAuthKey(token) });
+    const auth = { headers: { authorization: `Bearer ${token}` } };
+    const mutation = create(contract.OperationMutationSchema, {
+      preconditions: [target, guard].map(item => ({ entity: { kind: contract.EntityKind.TARGET, id: item.descriptor.id }, expectedRevision: { value: item.revision } })),
+      payload: { case: "createSession", value: { backendId: adapter.id, targetId: "project", displayName: "Original",
+        nativeStart: { kind: { case: "newSession", value: { parentNativeReference: "" } } },
+        permissionMode: contract.PermissionMode.ASK, initialPlacement: contract.NativeSessionPlacement.PROJECT } }
+    });
+    const request = { operationId: "create-original", connectionId: owner.id, mutation };
+    const insert = store.createSession.bind(store);
+    const write = vi.spyOn(store, "createSession").mockImplementationOnce((descriptor, options) => {
+      if (boundary === "before-write") throw new StoreError("Injected failure before Session insertion.");
+      const created = insert(descriptor, options);
+      // These test-only changes occur after the inner credential check, inside adoption.
+      if (boundary === "revoked") store.revokeConnection(owner.id);
+      if (boundary === "stale-precondition") store.upsertTarget({ ...guard.descriptor, displayName: "Changed" });
+      return created;
+    });
+    const createTask = host.createSession.bind(host);
+    const child = vi.spyOn(host, "createSession").mockImplementationOnce(async input => {
+      const result = await createTask(input);
+      if (boundary === "lost-reply") {
+        // Freeze the durable state before the enclosing RPC can receive the child or return its reply.
+        await expect(store.createHistoryMaintenanceCopy({ workingPath: coldPath, expectedRevision: store.health().revision })).resolves.toBe(true);
+      }
+      return result;
+    });
+    await operations.submitOperation(request, auth);
+    expect(createNative).toHaveBeenCalledOnce();
+    expect(write).toHaveBeenCalledOnce();
+    const childId = child.mock.calls[0]![0].operationId;
+    if (boundary !== "lost-reply") {
+      expect(store.getOperation(request.operationId).status).toBe("failed");
+      expect(store.getOperation(childId).status).toBe("failed");
+      expect(store.listSessions({ includeArchived: true, includeDeleted: true })).toEqual([]);
+      expect(store.getTarget("guard").revision).toBe(guard.revision);
+      expect(store.getConnection(owner.id).state).toBe("active");
+      expect(closeNative).toHaveBeenCalledOnce();
+      expect(closeNative.mock.calls[0]![0]).toEqual(await createNative.mock.results[0]!.value);
+      expect((await operations.submitOperation(request, auth)).operation?.state).toBe(contract.OperationState.FAILED);
+      expect(createNative).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(closeNative).not.toHaveBeenCalled();
+    const sessionId = write.mock.calls[0]![0].id;
+    const cold = new OperationalStore(coldPath);
+    cold.recoverStartup();
+    const restarted = await open(cold, "cold-artifacts");
+    try {
+      const nested = cold.getOperation(childId);
+      expect(nested).toMatchObject({ status: "completed", connectionId: owner.id, response: { sessionId } });
+      expect(cold.getOperation(request.operationId)).toMatchObject({ status: "completed", connectionId: owner.id, bodyHash: operationBodyHash(mutation),
+        revision: nested.revision, response: { accepted: true, resultCase: "session", entityId: sessionId } });
+      const receipt = { state: contract.OperationState.SUCCEEDED, result: { payload: { case: "session", value: { sessionId } } } };
+      expect((await restarted.operations.getOperation({ operationId: request.operationId }, auth)).operation).toMatchObject(receipt);
+      expect((await restarted.operations.submitOperation(request, auth)).operation).toMatchObject(receipt);
+      const changed = create(contract.OperationMutationSchema, { payload: mutation.payload, preconditions: mutation.preconditions.slice(0, 1) });
+      await expect(restarted.operations.submitOperation({ ...request, mutation: changed }, auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
+      const other = cold.createConnection({ id: "other", name: "Other", authKeyDigest: digestAuthKey("other-key") });
+      await expect(restarted.operations.submitOperation({ ...request, connectionId: other.id }, { headers: { authorization: "Bearer other-key" } }))
+        .rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect(cold.listSessions({ includeArchived: true, includeDeleted: true }).map(item => item.descriptor.id)).toEqual([sessionId]);
+      expect(restarted.createNative).not.toHaveBeenCalled();
+    } finally { await restarted.host.dispose(); cold.close(); }
+  } finally { await host.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
 it.each(["success", "target-changed", "binding-changed", "revoked"] as const)("finalizes only the exact resumed Session generation while retaining %s fences", async boundary => {

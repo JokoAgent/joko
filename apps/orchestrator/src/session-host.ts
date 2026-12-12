@@ -621,6 +621,8 @@ export interface CreateSessionInput {
   readonly operationId: string;
   /** The authenticated product request whose effect is this exact creation. */
   readonly requestOperationId?: string;
+  /** Synchronously finish the original RPC inside the same transaction as fresh task adoption. */
+  readonly commitCreationReceipt?: (store: OperationalStore, creation: OperationExecution<{ readonly sessionId: string }>) => void;
   readonly connection: ConnectionRecord;
   readonly targetId: string;
   /** Prepared by the original project host from its visible product timeline. */
@@ -15595,6 +15597,7 @@ export class SessionHost {
               store.completeAuthorizedDeferredEffectOperation(input.connection.id, input.connection.authKeyDigest, parent.id, parent.bodyHash,
                 () => ({ accepted: true, resultCase: "session", entityId: sessionId }));
             }
+            input.commitCreationReceipt?.(store, execution);
             return execution;
           })
           : this.#store.completeDeferredEffectOperation(

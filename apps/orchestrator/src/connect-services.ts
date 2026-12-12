@@ -354,6 +354,7 @@ import {
   InteractionDecisionValidationError,
   type BackendProviderAuthenticationEvidence,
   type BackendProviderAuthenticationRetirement,
+  type CreateSessionInput,
   type InteractionDecisionSubmission,
   type InteractionQuestionAnswerSubmission,
   type SessionHost,
@@ -19311,6 +19312,34 @@ async function dispatchMutation(
         }
         return presented(execution);
       }
+      const withCreationReceipt = (
+        createTask: (receipt?: CreateSessionInput["commitCreationReceipt"]) => Promise<void>
+      ): Pick<HostMutationInput<OperationOutcome>, "effect" | "complete"> => {
+        const freshProjectTask = initialPlacement === "project" && catalogImport === undefined && taskModelGroup === undefined
+          && provisionalDraftId === undefined && reuseProvisionalSessionId === undefined
+          && (nativeStart?.case === undefined || nativeStart.case === "newSession" && nativeStart.value.parentNativeReference === "");
+        if (!freshProjectTask) return { effect: createTask };
+        // A crash after adoption must not leave the public Operation started. Reuse its
+        // original commit so credentials and every protocol precondition are checked again.
+        return { complete: async commit => {
+          let receipt: OperationExecution<OperationOutcome> | undefined;
+          await createTask((store, child) => {
+            const parent = store.getOperation(operationId);
+            if (store !== dependencies.store || parent.kind !== "createSession" || parent.status !== "started"
+              || parent.connectionId !== connection.id || parent.bodyHash !== operationBodyHash(mutation)
+              || store.getConnection(connection.id).deviceId !== connection.deviceId
+              || child.replayed || child.operation.id !== nestedId || child.operation.kind !== "create_session"
+              || child.operation.connectionId !== connection.id || child.operation.status !== "completed"
+              || child.value.sessionId !== sessionId || store.getSession(sessionId).descriptor.targetId !== payload.value.targetId) {
+              throw new StoreError("Fresh task adoption does not match the original creation request.");
+            }
+            const completed = commit();
+            store.afterCommit(() => { receipt = completed; });
+          });
+          if (!receipt) throw new StoreError("Fresh task adoption did not commit its original receipt.");
+          return receipt;
+        } };
+      };
       const execution = await host.mutate({
         operationId,
         connection,
@@ -19322,11 +19351,12 @@ async function dispatchMutation(
           const adoption = dependencies.store.findNativeCatalogAdoptionForRequest(operationId);
           return adoption?.state === "claimed" || adoption?.state === "unknown";
         },
-        effect: async () => {
+        ...withCreationReceipt(async commitCreationReceipt => {
           let nested: Awaited<ReturnType<typeof dependencies.sessionHost.createSession>>;
           try {
             nested = await dependencies.sessionHost.createSession({
               operationId: nestedId,
+              ...(commitCreationReceipt === undefined ? {} : { commitCreationReceipt }),
               ...(catalogImport === undefined ? {} : { requestOperationId: operationId }),
               connection,
               targetId: payload.value.targetId,
@@ -19368,7 +19398,7 @@ async function dispatchMutation(
             throw error;
           }
           if (nested.value.sessionId !== sessionId) throw new Error("CreateSession returned a non-deterministic Session ID.");
-        }
+        })
       });
       if (!execution.replayed && execution.value.accepted && reuseProvisionalSessionId === undefined) {
         dependencies.extensionMessageHooks?.publishSessionLifecycle("did-session-created", sessionId, () => dependencies.connections.fence(connection));
