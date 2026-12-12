@@ -4857,6 +4857,78 @@ describe("ClaudeCodeAdapter", () => {
       } finally { await adapter.dispose(); }
     });
 
+  test.each(["assistant stop", "assistant details", "result only", "result after prose"] as const)(
+    "classifies the final Claude reply as a refusal without publishing the Result tail (%s)", async mode => {
+      const runtime = new FakeSdkRuntime({ autoAdmitTurns: true }), adapter = adapterFor(runtime);
+      try {
+        const binding = await adapter.createSession(createInput(), contextFor().context);
+        const turn = contextFor(binding, { operationId: "refused" });
+        await adapter.send(textPrompt("Continue."), turn.context);
+        const query = runtime.queries[0]!, id = binding.nativeSessionId!;
+        const prefix = mode === "result only" ? "" : "Already shown. ";
+        if (prefix) {
+          const assistant = assistantMessage(id, randomUUID(), [{ type: "text", text: prefix }]);
+          const stop = mode === "assistant details" ? { stop_details: { type: "refusal", category: "private category" } }
+            : mode === "assistant stop" ? { stop_reason: "refusal" } : {};
+          query.push({ ...assistant, message: { ...assistant.message, ...stop } });
+          if (mode === "assistant details") {
+            query.push(assistantMessage(id, randomUUID(), []));
+            const child = assistantMessage(id, randomUUID(), []);
+            query.push({ ...child, parent_tool_use_id: "child", message: { ...child.message, stop_reason: "end_turn" } });
+            query.push({ ...child, uuid: randomUUID(), parent_agent_id: "child", message: { ...child.message, stop_reason: "end_turn" } });
+          }
+        }
+        const result = resultMessage(id, { result: prefix + "private diagnostic", totalCostUsd: 0.02 });
+        query.push(mode.startsWith("result") ? { ...result, stop_reason: "refusal" } : result);
+        await eventually(() => turn.events.some(event => event.type === "done"));
+        expect(turn.events.filter(event => event.type === "error" || event.type === "done")).toEqual([
+          expect.objectContaining({ type: "error", terminal: true,
+            error: expect.objectContaining({ code: "CONTENT_POLICY", retryable: false, stateMayHaveChanged: true }) }),
+          { type: "done", outcome: "failed" }
+        ]);
+        expect(turn.events.filter(event => event.type === "usage")).toMatchObject([{ usage: { totalTokens: 18, cost: 0.02 } }]);
+        const prose = turn.events.flatMap(event => event.type === "message_complete" && event.role === "assistant"
+          ? event.blocks.flatMap(block => block.kind === "text" ? [block.text] : []) : []).join("");
+        expect(prose).toBe(prefix);
+        expect(JSON.stringify(turn.events)).not.toContain("private");
+
+        const next = contextFor(binding, { operationId: "after-refusal" });
+        await adapter.send(textPrompt("Try a new task."), next.context);
+        query.push(resultMessage(id, { result: "An ordinary answer about refusal.", totalCostUsd: 0.04 }));
+        await eventually(() => next.events.some(event => event.type === "done"));
+        expect(next.events.at(-1)).toEqual({ type: "done", outcome: "completed" });
+        expect(next.events).toContainEqual(expect.objectContaining({ type: "message_complete",
+          blocks: [{ kind: "text", text: "An ordinary answer about refusal." }] }));
+        expect(runtime.queries).toHaveLength(1);
+      } finally { await adapter.dispose(); }
+    });
+
+  test.each(["child tool", "child agent", "superseded", "category only", "aborted"] as const)(
+    "classifies the final Claude reply without treating a %s signal as a parent refusal", async mode => {
+      const runtime = new FakeSdkRuntime({ autoAdmitTurns: true }), adapter = adapterFor(runtime);
+      try {
+        const binding = await adapter.createSession(createInput(), contextFor().context);
+        const turn = contextFor(binding, { operationId: "not-refused" });
+        await adapter.send(textPrompt("Continue."), turn.context);
+        const query = runtime.queries[0]!, id = binding.nativeSessionId!;
+        const assistant = assistantMessage(id, randomUUID(), []);
+        query.push({ ...assistant,
+          ...(mode === "child tool" ? { parent_tool_use_id: "child" } : mode === "child agent" ? { parent_agent_id: "child" } : {}),
+          message: { ...assistant.message, stop_details: mode === "category only" ? { category: "refusal" } : { type: "refusal" } }
+        });
+        if (mode === "superseded") {
+          const next = assistantMessage(id, randomUUID(), [{ type: "text", text: "Answer" }]);
+          query.push({ ...next, message: { ...next.message, stop_reason: "end_turn" } });
+        }
+        if (mode === "aborted") await adapter.abort(turn.context);
+        query.push(resultMessage(id, { result: "Answer", totalCostUsd: 0.02, terminalReason: mode === "aborted" ? "aborted_tools" : "completed" }));
+        await eventually(() => turn.events.some(event => event.type === "done"));
+        expect(turn.events.filter(event => event.type === "error" || event.type === "done")).toEqual([
+          { type: "done", outcome: mode === "aborted" ? "aborted" : "completed" }
+        ]);
+      } finally { await adapter.dispose(); }
+    });
+
   test("keeps one Query across turns and translates partial, assistant, and Result authority", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime, { redactValues: ["super-secret"] });

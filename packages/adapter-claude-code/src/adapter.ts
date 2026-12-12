@@ -5100,7 +5100,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           || block?.["type"] === "text" && block["text"] === "";
       });
     }
-    if (typeof envelope["parent_agent_id"] !== "string") turn.parentRefusal = nativeMessage?.["stop_reason"] === "refusal";
+    const parentAgentId = envelope["parent_agent_id"];
+    if ((parentAgentId === undefined || parentAgentId === null) && nativeMessage?.["role"] === "assistant") {
+      const stop = nativeMessage["stop_reason"];
+      if (stop === "refusal" || record(nativeMessage["stop_details"])?.["type"] === "refusal") turn.parentRefusal = true;
+      else if (stop === "end_turn" || stop === "stop_sequence") turn.parentRefusal = false;
+    }
     const entryId = uuid !== undefined && uuidPattern().test(uuid) && error === undefined
       && typeof envelope["parent_agent_id"] !== "string" ? uuid.toLowerCase() : undefined;
     const nativeBlock = Array.isArray(nativeContent) && nativeContent.length === 1 ? record(nativeContent[0]) : undefined;
@@ -5311,7 +5316,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (!this.#isTurnCurrent(runtime, turn) || turn.terminalClaimed) return;
     await this.#projectPermissionDenials(runtime, turn, envelope["permission_denials"]);
     if (!this.#isTurnCurrent(runtime, turn) || turn.terminalClaimed) return;
-    const refusal = turn.parentRefusal || envelope["stop_reason"] === "refusal";
+    const parentAgentId = envelope["parent_agent_id"], parentToolUseId = envelope["parent_tool_use_id"];
+    const refusal = (parentAgentId === undefined || parentAgentId === null) && (parentToolUseId === undefined || parentToolUseId === null)
+      && (turn.parentRefusal || envelope["stop_reason"] === "refusal");
     const ordinaryReply = !stopRequested && !turn.manualCompaction && !turn.sawCompactionBoundary && !refusal && turn.steers.size === 0;
     const apiObserved = turn.parentStreamMessages > 0 || turn.parentAssistantMessages > 0;
     const emptyBody = !turn.visibleParentText && !envelope["result"] && apiObserved && !turn.seenToolStarts.size
@@ -5333,7 +5340,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const counters = record(envelope["usage"]);
     const explicitlyZero = counters?.["input_tokens"] === 0 && counters["output_tokens"] === 0
       && (counters["cache_read_input_tokens"] ?? 0) === 0 && (counters["cache_creation_input_tokens"] ?? 0) === 0;
-    if (refusal && result.outcome === "completed" && !stopRequested && !visibleParent) {
+    if (refusal && result.outcome === "completed" && !stopRequested) {
       result = { ...projected, outcome: "failed", error: { code: "CONTENT_POLICY", phase: "stream", retryable: false, stateMayHaveChanged: true,
         message: "The model provider declined this response.", recovery: "Review the provider response before sending a new request." } };
     } else if (canObserveEmptyReply && !visibleParent && emptyBody
@@ -5377,7 +5384,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       throw nativeCompactionOutcomeUnknown();
     }
     if (result.error?.code !== "CLAUDE_CODE_EMPTY_RESPONSE") runtime.lastUsage = usage;
-    if (result.fallbackText && result.fallbackText.startsWith(parentProse) && result.fallbackText.length > parentProse.length) {
+    // Keep already observed prose, but never turn a refusal's Result diagnostic into an answer.
+    if (!refusal && result.fallbackText && result.fallbackText.startsWith(parentProse) && result.fallbackText.length > parentProse.length) {
       appendTurnBlocks(turn, [{ kind: "text", text: result.fallbackText.slice(parentProse.length) }]);
     }
     const generation = this.#generationProjection(turn, result.messageUsage, result.durationMs);
