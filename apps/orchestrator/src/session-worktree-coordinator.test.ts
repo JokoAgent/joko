@@ -907,6 +907,39 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
 });
 
 describe("remote checkout coordination", () => {
+  test("does not inspect or re-register a Device peer checkout owned by a pending archive after restart", async () => {
+    const f = await remoteFixture("claude-agent-sdk-stdio", "device_peer");
+    const binding = remoteBindingFromLease(f.plan.workspaceId, f.lease);
+    const task = f.session("child", "native://child");
+    f.store.createSession({ ...task, worktree: binding });
+    await f.worktrees.initialize();
+    expect(f.owner.assertExact).toHaveBeenCalledWith(task.id, binding);
+    expect(f.workspaces.listRegistrations()).toContainEqual(expect.objectContaining({
+      id: binding.workspaceId, root: binding.path,
+      remote: { targetId: task.targetId, binding: { ...f.plan.remote.binding, workspaceRoot: binding.path } }
+    }));
+
+    const connection = f.store.createConnection({ id: "archive-peer-owner", deviceId: "controller", name: "Owner", authKeyDigest: "peer-digest" });
+    const operationId = "archive-peer-checkout";
+    const { operation } = f.store.claimAuthorizedDeferredEffectOperation(connection.id, connection.authKeyDigest, {
+      id: operationId, kind: "archiveSession", body: { sessionId: task.id, archived: true }
+    });
+    f.store.prepareSessionLifecycleCleanup({ operationId, sessionId: task.id, disposition: "archive", releaseWorktree: true });
+    const pending = f.store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
+    expect(pending).toMatchObject({ state: "pending", closeCompleted: true, nativeCompleted: true, worktreeCompleted: false });
+    f.owner.assertExact.mockClear();
+    f.registerRemote.mockClear();
+
+    await f.restart();
+    expect(f.workspaces.listRegistrations()).toEqual([]);
+    await expect(f.worktrees.archive(task.id)).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
+    for (const call of Object.values(f.owner)) expect(call).not.toHaveBeenCalled();
+    expect(f.registerRemote).not.toHaveBeenCalled();
+    expect(f.store.getOperation(operationId)).toEqual(operation);
+    expect(f.store.findPendingSessionLifecycleCleanup(task.id)).toEqual(pending);
+    expect(f.store.getSession(task.id).descriptor).toMatchObject({ archived: false, binding: task.binding, worktree: binding });
+  });
+
   test("archives and restores the exact retained SSH checkout without a remote write", async () => {
     const f = await remoteFixture();
     const binding = remoteBindingFromLease(f.plan.workspaceId, f.lease);
@@ -1113,7 +1146,7 @@ describe("remote checkout coordination", () => {
   });
 });
 
-async function remoteFixture(adapterKind = "fixture") {
+async function remoteFixture(adapterKind = "fixture", kind: "ssh" | "device_peer" = "ssh") {
   const root = await mkdtemp(join(tmpdir(), "joko-remote-worktree-coordinator-"));
   const databasePath = join(root, "store.db");
   const storageRoot = join(root, "local-checkouts");
@@ -1121,16 +1154,33 @@ async function remoteFixture(adapterKind = "fixture") {
   store.upsertBackend({ id: "remote-backend", adapterKind, displayName: "Remote",
     version: "1", instanceGeneration: 0, health: "healthy", installationState: "installed",
     authenticationState: "not_required", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
-  const remoteWorkspace = { kind: "ssh" as const, hostTargetId: "remote-target", hostId: "ssh", workspaceRoot: "/srv/project" };
+  const endpoint = kind === "device_peer"
+    ? { kind, controllerDeviceId: "controller", targetDeviceId: "peer" } as const
+    : { kind, hostTargetId: "remote-target", hostId: "ssh" } as const;
+  if (endpoint.kind === "device_peer") {
+    store.createDevice({ id: endpoint.controllerDeviceId, defaultName: "Controller", kind: "desktop" });
+    store.createDevice({ id: endpoint.targetDeviceId, defaultName: "Peer", kind: "desktop" });
+    store.setDeviceRemoteControlEnabled(endpoint.targetDeviceId, true);
+    store.setDeviceControlRelation({ controllerDeviceId: endpoint.controllerDeviceId,
+      targetDeviceId: endpoint.targetDeviceId, outboundEnabled: true, inboundAllowed: true });
+  }
+  const remoteWorkspace = { ...endpoint, workspaceRoot: "/srv/project" };
   store.upsertTarget({ id: "remote-target", backendId: "remote-backend", displayName: "Remote project",
     workspaceRoot: join(root, "placeholder"), managed: true, trusted: true, remoteWorkspace });
-  let host = store.createRemoteHost({ ownerId: "owner", targetId: "remote-target", id: "ssh",
-    hostname: "host.example.test", user: "builder", source: "manual" });
-  host = store.pinRemoteHostTrust({ ownerId: host.ownerId, targetId: host.targetId, id: host.id,
-    expectedRevision: host.revision, algorithm: "ssh-ed25519", fingerprint: `SHA256:${"A".repeat(43)}` });
-  for (const state of ["connecting", "authenticating", "ready"] as const) {
-    host = store.updateRemoteHostStatus({ ownerId: host.ownerId, targetId: host.targetId,
-      id: host.id, expectedRevision: host.revision, state });
+  let executionIdentity = JSON.stringify(endpoint);
+  if (endpoint.kind === "ssh") {
+    let host = store.createRemoteHost({ ownerId: "owner", targetId: endpoint.hostTargetId, id: endpoint.hostId,
+      hostname: "host.example.test", user: "builder", source: "manual" });
+    host = store.pinRemoteHostTrust({ ownerId: host.ownerId, targetId: host.targetId, id: host.id,
+      expectedRevision: host.revision, algorithm: "ssh-ed25519", fingerprint: `SHA256:${"A".repeat(43)}` });
+    for (const state of ["connecting", "authenticating", "ready"] as const) {
+      host = store.updateRemoteHostStatus({ ownerId: host.ownerId, targetId: host.targetId,
+        id: host.id, expectedRevision: host.revision, state });
+    }
+    executionIdentity = JSON.stringify({
+      ...endpoint, ownerId: host.ownerId, hostname: host.hostname, port: host.port, user: host.user,
+      algorithm: host.trust!.algorithm, fingerprint: host.trust!.fingerprint
+    });
   }
   const session = (id: string, opaqueRef: string): SessionDescriptor => ({
     id, backendId: "remote-backend", targetId: "remote-target", title: id,
@@ -1145,11 +1195,7 @@ async function remoteFixture(adapterKind = "fixture") {
   const authority = {
     targetId: "remote-target",
     binding: remoteWorkspace,
-    executionIdentity: JSON.stringify({
-      kind: "ssh", hostTargetId: remoteWorkspace.hostTargetId, hostId: remoteWorkspace.hostId,
-      ownerId: host.ownerId, hostname: host.hostname, port: host.port, user: host.user,
-      algorithm: host.trust!.algorithm, fingerprint: host.trust!.fingerprint
-    }),
+    executionIdentity,
     targetRevision: store.getTarget("remote-target").revision.toString(),
   };
   const plan: RemoteGitCheckoutPlan = {
@@ -1175,8 +1221,9 @@ async function remoteFixture(adapterKind = "fixture") {
     assertReleased: vi.fn(async () => undefined),
     releaseExact: vi.fn(async (): Promise<"released" | "preserved"> => "released")
   };
+  const registerRemote = vi.fn(async (registration: WorkspaceRegistration) => registration);
   const delegate = {
-    register: async (registration: WorkspaceRegistration) => registration,
+    register: registerRemote,
     unregister: vi.fn(),
     close: async () => undefined
   } as unknown as RemoteWorkspaceDelegate;
@@ -1195,7 +1242,7 @@ async function remoteFixture(adapterKind = "fixture") {
     get store() { return store; },
     get workspaces() { return workspaces; },
     get worktrees() { return worktrees; },
-    owner, plan, lease, session,
+    owner, plan, lease, session, registerRemote,
     async restart() {
       await close();
       store = new OperationalStore(databasePath);

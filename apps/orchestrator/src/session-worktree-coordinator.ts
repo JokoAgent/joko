@@ -343,8 +343,9 @@ export class SessionWorktreeCoordinator {
     if (this.#remoteOwner !== undefined) {
       for (const session of remoteSessions) {
         const binding = session.descriptor.worktree!;
+        const pending = this.#store.findPendingSessionLifecycleCleanup(session.descriptor.id);
         if (session.descriptor.archived || binding.state !== "active"
-          || (binding.remote?.binding.kind === "ssh" && this.#store.findPendingSessionLifecycleCleanup(session.descriptor.id) !== undefined)) {
+          || (pending !== undefined && (pending.disposition === "archive" || binding.remote?.binding.kind === "ssh"))) {
           this.#workspaces.unregister(binding.workspaceId);
           continue;
         }
