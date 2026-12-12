@@ -76,7 +76,7 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
     const backend = snapshot.backends.find(item => item.id === route.backendId);
     return { name: backend?.name ?? route.backendId, generation: backend?.instanceGeneration,
       readable: ownerId !== undefined && runtime === undefined && route.available && route.routingEnabled !== false
-        && (route.source === undefined || route.source.kind === "local") && backend?.health !== "unavailable"
+        && route.source?.kind === "local" && backend?.health !== "unavailable"
         && backend?.capabilities.get("model.working_context")?.supported === true };
   });
   const fastMode = (chatRoutes[0] ?? primary).metadata?.fastMode;

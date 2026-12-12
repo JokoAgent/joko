@@ -115,6 +115,13 @@ describe("ProviderSettings model advanced journey", () => {
   const first = { backendId: "a", providerId: "provider", modelId: "model-primary" };
   const second = { backendId: "b", providerId: "provider", modelId: "model-secondary" };
   const group = { ...first, relatedTargets: [second] };
+  const localSource = (nativeAdapterKind: string) => ({
+    kind: "local" as const, displayName: "Provider", nodeId: "", nodeName: "", nativeAdapterKind, groupMemberCount: 0, grouped: false
+  });
+  const localPair = () => [
+    model("a", first.modelId, { source: localSource("pi") }),
+    model("b", second.modelId, { source: localSource("codex") })
+  ];
   const facts = (label: string) => required([...document.querySelectorAll(".model-advanced-drawer .model-advanced-fact")]
     .find(row => row.firstElementChild?.textContent === label)).lastElementChild!;
 
@@ -126,8 +133,8 @@ describe("ProviderSettings model advanced journey", () => {
         : context({ target: second, mixed: false, limitTokens: 80_000, defaultContextWindowTokens: 128_000, effectiveContextWindowTokens: 80_000 });
     });
     const mounted = await mount({ workingContexts: true, getModelWorkingContext: get, models: [
-      model("a", first.modelId, { contextWindow: 1_000_000, metadata: { contextWindowSource: "estimated", contextWindowMax: 1_050_000 } }),
-      model("b", second.modelId, { contextWindow: 128_000, metadata: { contextWindowSource: "declared" } })
+      model("a", first.modelId, { source: localSource("pi"), contextWindow: 1_000_000, metadata: { contextWindowSource: "estimated", contextWindowMax: 1_050_000 } }),
+      model("b", second.modelId, { source: localSource("codex"), contextWindow: 128_000, metadata: { contextWindowSource: "declared" } })
     ] });
     await open();
     expect(facts("Context window tokens").textContent).toContain("Runtime a · 1,000,000 tokens");
@@ -146,11 +153,42 @@ describe("ProviderSettings model advanced journey", () => {
     expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
   });
 
+  it("only adds per-engine reads for explicit local sources and retires them when the source is withdrawn", async () => {
+    const primary = model("a", first.modelId, { source: localSource("pi") });
+    const missing = model("b", second.modelId, { contextWindow: 128_000 });
+    const get = vi.fn(async (target: ModelWorkingContextTarget, _signal: AbortSignal) => target.backendId === "a"
+      ? context({ mixed: false }) : context({ target: second, mixed: false, effectiveContextWindowTokens: 64_000 }));
+    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get, models: [primary, missing] });
+    const replaceSource = async (route: ModelView) => {
+      mounted.api.state.snapshot = { ...mounted.api.state.snapshot, models: [primary, route] };
+      await act(async () => mounted.root.render(mounted.element()));
+    };
+    const reads = () => get.mock.calls.map(([target]) => target);
+    await open();
+    expect(reads()).toEqual([group, first]);
+    expect(facts("Runtime a · Effective budget").textContent).toContain("100,123");
+    expect(facts("Context window tokens").textContent).toContain("Runtime b · 128,000 tokens");
+    await replaceSource({ ...missing, source: { ...localSource("codex"), kind: "device", nodeId: "other", nodeName: "Other" } });
+    expect(reads()).toEqual([group, first]);
+    await replaceSource({ ...missing, source: localSource("codex") });
+    expect(reads()).toEqual([group, first, first, second]);
+    expect(facts("Runtime b").textContent).toContain("Effective budget · 64,000");
+    const signal = get.mock.calls[3]![1];
+    expect(signal.aborted).toBe(false);
+    await replaceSource(missing);
+    expect(signal.aborted).toBe(true);
+    expect(reads()).toEqual([group, first, first, second]);
+    expect(document.body.textContent).not.toContain("64,000");
+    expect(facts("Context window tokens").textContent).toContain("Runtime b · 128,000 tokens");
+    expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
+    expect(mounted.api.resetModelWorkingContext).not.toHaveBeenCalled();
+  });
+
   it.each(["unknown", "different target", "old revision"] as const)("never borrows a sibling budget for a route with %s", async kind => {
     const get = vi.fn(async (target: ModelWorkingContextTarget) => target.backendId === "a" ? context({ mixed: false })
       : context({ mixed: false, target: kind === "different target" ? first : second, revision: kind === "old revision" ? 6n : 7n,
         defaultContextWindowTokens: undefined, effectiveContextWindowTokens: kind === "unknown" ? undefined : 512_345 }));
-    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get });
+    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get, models: localPair() });
     await open();
     expect(facts("Runtime a").textContent).toContain("Effective budget · 100,123");
     expect(facts("Runtime b").textContent).toContain("Effective budget · Not declared");
@@ -167,7 +205,7 @@ describe("ProviderSettings model advanced journey", () => {
       oldSignal = signal;
       return new Promise<ModelWorkingContextView>(resolve => { finish = resolve; });
     });
-    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get });
+    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get, models: localPair() });
     await open();
     expect(oldSignal?.aborted).toBe(false);
     await act(async () => { mounted.api.state.connectionGeneration++; mounted.root.render(mounted.element()); });
@@ -388,7 +426,7 @@ async function mount({ models, workingContexts, ...overrides }: Record<string, u
   };
   const controller = api as unknown as AppController;
   const container = document.body.appendChild(document.createElement("div")); const root = createRoot(container); roots.push(root);
-  const element = (value = controller) => <ProviderSettings controller={value} snapshot={snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />;
+  const element = (value = controller) => <ProviderSettings controller={value} snapshot={value.state.snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />;
   await act(async () => root.render(element())); return { root, container, api, element };
 }
 function context(overrides: Partial<ModelWorkingContextView> = {}): ModelWorkingContextView { return { target: { backendId: "a", providerId: "provider", modelId: "model-primary" }, defaultContextWindowTokens: 100_123, effectiveContextWindowTokens: 100_123, customized: true, mixed: true, revision: 7n, sourceRevision: "source-7", canConfigure: true, ...overrides }; }
