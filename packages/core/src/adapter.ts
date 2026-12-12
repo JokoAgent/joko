@@ -90,6 +90,8 @@ export interface AdapterContext {
   readonly onNativeInterruptDispatch?: () => void;
   /** Host-owned attachments appended for this dispatch, outside the durable user input. */
   readonly transientPromptAttachments?: Pick<PromptInput, "images" | "files">;
+  /** Private to this dispatch. Resolve a pending handoff only after the native command catalog is known. */
+  readonly runtimeCommandHandoff?: (placement: "before" | "after" | "defer") => string;
   /** Private authority of the requested Run and Attempt for an interrupt. */
   readonly assertRunControlCurrent?: () => void;
   /** Authorizes adopting a managed child result within this original user Run. */

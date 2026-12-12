@@ -120,7 +120,7 @@ import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
-import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages, shouldReplaceParkedHandoff } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
@@ -17696,6 +17696,7 @@ export class SessionHost {
         let releaseMcpAppSignal: (() => void) | undefined;
         let releaseTelegramHistorySignal: (() => void) | undefined;
         let telegramHistory: PreparedTelegramHistory | undefined;
+        let preparingCommandHandoff = false;
         try {
           let active: ActiveSession | undefined;
           try {
@@ -17996,7 +17997,24 @@ export class SessionHost {
           if (preparedHandoff !== undefined && !handoffText) {
             this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
           }
-          const prefix = refreshPrefix + (handoffText ? `${handoffText}\n\n` : "");
+          let handoffAttached = !!handoffText;
+          if (handoffText && claimBackend.adapterKind === "pi" && !refreshPrefix && !protectedInput && !reviewReadOnly
+            && item.disposition === "prompt" && dispatchBody.text.startsWith("/") && dispatchBody.text === originalPrompt.text
+            && !dispatchBody.images.length && !dispatchBody.files.length && !dispatchBody.mentions.length
+            && this.isOwnerRunInput(item) && this.isOrdinaryLocalSession(stored)) {
+            // Only the live Pi adapter knows which leading tokens can run without a model turn.
+            preparingCommandHandoff = true;
+            handoffAttached = false;
+            sendContext = { ...sendContext, runtimeCommandHandoff: placement => {
+              handoffAttached = placement !== "defer";
+              if (!handoffAttached) {
+                this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
+                return "";
+              }
+              return placement === "after" ? trailingSessionHandoff(handoffText) : handoffText;
+            } };
+          }
+          const prefix = refreshPrefix + (handoffAttached ? `${handoffText}\n\n` : "");
           if (prefix) {
             dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
               ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),
@@ -18093,7 +18111,8 @@ export class SessionHost {
               operationId: item.operationId
             });
             markNativeDispatchRecoveryAccepted(store, sessionId, item.id);
-            if (handoffText) this.#runtimeHandoffs.consumeInjection(sessionId, item.id);
+            if (handoffAttached) this.#runtimeHandoffs.consumeInjection(sessionId, item.id);
+            else if (handoffText) this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
             consumeWorktreeMergedRefreshNotice(store, sessionId, item.id);
             if (!reviewReadOnly) {
               appendAcceptedResourceUsageEvidence(store, {
@@ -18263,6 +18282,7 @@ export class SessionHost {
               ...(groupRecovery ? { holdTerminalAttention: true } : {})
             });
             if (attemptId !== undefined) store.finishAttempt(attemptId, failure);
+            if (!uncertain && preparingCommandHandoff) this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
             if (!uncertain) releaseUndispatchedWorktreeMergedRefreshNotice(store, sessionId, item.id);
             if (recoveryTrigger !== undefined) {
               store.armPendingContextRebuild({

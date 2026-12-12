@@ -400,6 +400,12 @@ export function buildSessionHandoffText(
 }
 
 const HANDOFF_TERMINATOR = "== End of handoff note; the user's new message follows ==";
+
+/** A Skill invocation must stay first. Shorten only the generated footer, never historical text. */
+export function trailingSessionHandoff(note: string): string {
+  return note.endsWith(HANDOFF_TERMINATOR) ? note.slice(0, -HANDOFF_TERMINATOR.length) + "== End of handoff note ==" : note;
+}
+
 const CLOSED_TURN = "[Error] The provider declined an earlier turn. It is closed.";
 const HANDOFF_LABEL = "[Session handoff · internal context]";
 

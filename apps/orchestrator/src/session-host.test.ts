@@ -9,7 +9,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 
 import { create } from "@bufbuild/protobuf";
-import { createPiAdapter, type PiProcessHandle, type PiProcessSpec } from "@joko/adapter-pi";
+import { composePiCommandHandoff, createPiAdapter, resolvePiComposerSlashCommand, type PiProcessHandle, type PiProcessSpec } from "@joko/adapter-pi";
 import {
   AppServerHost as CodexAppServerHost,
   CodexBackendAdapter,
@@ -1195,6 +1195,63 @@ describe("SessionHost", () => {
     const after = enqueue("handoff-budget-consumed", "One more input.");
     await eventually(() => f.store.getRun(after.runId).descriptor.state === "completed");
     expect(sent.mock.calls.at(-1)?.[0].text).toBe("One more input.");
+  });
+
+  it("reserves the assembled prompt before consuming a runtime handoff on a leading Pi Skill", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+      ? { ...capability, options: ["ask", "auto"] } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
+    const first = new FakeBackendAdapter({ ...profile, id: "slash-first" });
+    const wire: string[] = [];
+    const commands: RuntimeCommand[] = [
+      { name: "skill:audit", description: "", source: "skill", inputMode: "text", resourceId: "audit-skill", loaded: true },
+      { name: "skill:learn", description: "", source: "skill", inputMode: "text", resourceId: "learn-skill", loaded: true },
+      { name: "audit", description: "", source: "extension", inputMode: "text", loaded: true },
+      { name: "release", description: "", source: "prompt", inputMode: "text", loaded: true }
+    ];
+    const second = new class extends FakeBackendAdapter {
+      override async describe() { return { ...await super.describe(), adapterKind: "pi" }; }
+      override async send(input: PromptInput, context: AdapterContext): Promise<void> {
+        const command = resolvePiComposerSlashCommand(input.text, input.disposition, commands);
+        const text = context.runtimeCommandHandoff
+          ? composePiCommandHandoff(input.text, command, context.runtimeCommandHandoff) : command.message;
+        wire.push(text);
+        if (command.extensionCommand) {
+          setImmediate(() => void context.emit({ type: "done", outcome: "completed" }));
+          return;
+        }
+        return super.send({ ...input, text }, context);
+      }
+    }({ ...profile, id: "slash-second" });
+    const f = await createMultiAdapterFixture([first, second]);
+    await f.host.registerTarget({ id: "slash-target", backendId: first.id, displayName: "Workspace",
+      workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "slash-device", name: "Owner", authKeyDigest: "digest" });
+    const { sessionId } = (await f.host.createSession({ operationId: "slash-create", connection, targetId: "slash-target",
+      title: "Keep commands leading", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask",
+      planMode: false, fastMode: false })).value;
+    const send = async (operationId: string, text: string) => {
+      const { runId, queueItemId } = f.host.enqueueInput({ operationId, connection, sessionId,
+        prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => f.store.getRun(runId).descriptor.state === "completed");
+      expect(f.store.getQueueItem(queueItemId).body.text).toBe(text);
+    };
+    await send("slash-before", "Check the original workspace.");
+    await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId: second.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    const handoffs = new SessionRuntimeHandoffStore(f.store);
+    for (const [index, command] of ["/audit only-this", "/skill:learn now", "/release v1"].entries()) {
+      await send("slash-defer-" + index, command);
+      expect(wire.at(-1)).toBe(command);
+      expect(handoffs.read(sessionId)?.injection?.text).toContain("Check the original workspace.");
+      expect(handoffs.read(sessionId)?.injection?.queueItemId).toBeUndefined();
+    }
+    const prepared = handoffs.read(sessionId)!.injection!.text;
+    await send("slash-skill", "/skill:audit current");
+    expect(wire.at(-1)).toBe("/skill:audit current\n\n" + prepared.replace(/; the user's new message follows ==$/u, " =="));
+    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
+    await send("slash-after", "Continue.");
+    expect(wire.at(-1)).toBe("Continue.");
   });
 
   it("discards parked bindings and unsent runtime handoff text when clearing context", async () => {

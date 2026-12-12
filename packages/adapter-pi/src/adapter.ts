@@ -1558,7 +1558,8 @@ export class PiBackendAdapter implements
       : richAnswerLiteral
         ? { message: ` ${composedMessage}` }
         : await this.#resolveComposerSlashInput(runtime, context, composedMessage, input.disposition);
-    const message = composerCommand.message;
+    const message = context.runtimeCommandHandoff === undefined ? composerCommand.message
+      : composePiCommandHandoff(composedMessage, composerCommand, context.runtimeCommandHandoff);
     const images = bridged === undefined ? await this.#resolveImages(durableInput, options) : [];
     const dispatchState = input.images.length > 0
       ? bridged === undefined
@@ -1788,6 +1789,20 @@ export class PiBackendAdapter implements
         try {
           if (transientPath !== undefined) await atomicWriteFile(transientPath, JSON.stringify(transientPrompt));
           if (runtime.abortRequested) throw piPromptAbortedBeforeDispatch();
+          if (context.runtimeCommandHandoff && composerCommand.skillResourceId && message !== composerCommand.message) {
+            // The live catalog can change while preparing the durable fence. Never turn history into extension arguments.
+            const current = await this.#resolveComposerSlashInput(runtime, context, composedMessage, input.disposition);
+            if (this.#runtimes.get(runtime.key) !== runtime || runtime.transport.generation !== context.generation
+              || current.skillResourceId !== composerCommand.skillResourceId || current.message !== composerCommand.message
+              || current.extensionCommand !== undefined) {
+              context.runtimeCommandHandoff("defer");
+              throw piError("PI_SKILL_COMMAND_CHANGED", "The selected Skill changed before dispatch", "dispatch", {
+                retryable: true, recovery: "Refresh the task's loaded commands and retry the Skill invocation."
+              });
+            }
+            runtime.nativeSkills?.assertCurrent();
+            if (runtime.abortRequested) throw piPromptAbortedBeforeDispatch();
+          }
           context.signal.throwIfAborted();
           assertDirectoriesCurrent();
           commandSent = true;
@@ -1827,6 +1842,7 @@ export class PiBackendAdapter implements
         && !runtime.abortRequested && !context.signal.aborted) {
         runtime.lifecycle = undefined;
         runtime.translator.setContext(runtime.context);
+        context.runtimeCommandHandoff?.("defer");
         this.#publishExtensionTerminal(runtime, context, { namespace: "pi.extension_input", fields: {} },
           () => runtime.lifecycle === undefined && !context.signal.aborted);
       }
@@ -7746,6 +7762,27 @@ interface ResolvedPiComposerSlashCommand {
   readonly extensionCommand?: string;
   /** Exact managed Skill owner from the live runtime command catalog. */
   readonly skillResourceId?: string;
+}
+
+/** Pi checks extension commands before model input and splits Skill arguments on an ASCII space. */
+export function composePiCommandHandoff(
+  input: string, command: ResolvedPiComposerSlashCommand, handoff: NonNullable<AdapterContext["runtimeCommandHandoff"]>
+): string {
+  if (!input.trimStart().startsWith("/")) return handoff("before") + "\n\n" + input;
+  const requested = input.match(/^\/(\S+)(?:\s|$)/u)?.[1];
+  if (requested && !command.extensionCommand && !isProductSlashCommand(requested)
+    && !/^(?:compact|(?:skill|cindy|joko):learn)$/iu.test(requested)) {
+    if (command.skillResourceId && command.message === input && /^\/skill:\S+(?: |$)/u.test(input)) {
+      return input + (input.includes(" ") ? "\n\n" : " \n") + handoff("after");
+    }
+    // Unknown slash text (for example an absolute path) is literal, not a command.
+    if (command.message === " " + input && !MANAGED_INTERNAL_PI_COMMANDS.has(requested)) {
+      return handoff("before") + "\n\n" + input;
+    }
+  }
+  // An extension may complete synchronously. A template can drop its arguments entirely.
+  handoff("defer");
+  return command.message;
 }
 
 export function resolvePiComposerSlashCommand(

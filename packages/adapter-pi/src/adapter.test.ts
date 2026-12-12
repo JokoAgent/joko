@@ -9,7 +9,7 @@ import type { AdapterContext, BlobRef, EventPayload, NativeSessionBinding, Partn
 import { createCommandConcurrencyGate } from "@joko/runtime-governance";
 import { describe, expect, it, vi } from "vitest";
 import { DefaultResourceLoader, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
-import { appendVisionBridgeDescriptions, createPiAdapter, escapePiComposerSlashCommand, isRuntimeResourceProvenLoaded, mergeManagedResourceSnapshots, projectPiTreeNodes, resolvePiComposerSlashCommand } from "./adapter.js";
+import { appendVisionBridgeDescriptions, composePiCommandHandoff, createPiAdapter, escapePiComposerSlashCommand, isRuntimeResourceProvenLoaded, mergeManagedResourceSnapshots, projectPiTreeNodes, resolvePiComposerSlashCommand } from "./adapter.js";
 import { COMMAND_GATE_REQUEST_PREFIX } from "./command-gate-bridge.js";
 import { managedSubagentSessionKey } from "./durable-subagent-runs.js";
 import type { PiManagedDurableStore } from "./managed-durable-store.js";
@@ -3293,11 +3293,14 @@ describe("PiBackendAdapter", () => {
   });
 
   it.each([
-    { invocation: "/repo-audit", missedReads: 0, expectedReads: 1 },
-    { invocation: "/skill:repo-audit", missedReads: 1, expectedReads: 2 },
-    { invocation: "/skill:repo-audit", missedReads: 2, expectedReads: 2 }
-  ])("dispatches $invocation only with live Skill evidence after $missedReads missed reads", async ({ invocation, missedReads, expectedReads }) => {
+    { invocation: "/repo-audit", missedReads: 0, expectedReads: 1, handoff: "none" },
+    { invocation: "/skill:repo-audit", missedReads: 1, expectedReads: 2, handoff: "none" },
+    { invocation: "/skill:repo-audit", missedReads: 2, expectedReads: 2, handoff: "none" },
+    { invocation: "/skill:repo-audit", missedReads: 0, expectedReads: 2, handoff: "stable" },
+    { invocation: "/skill:repo-audit", missedReads: 0, expectedReads: 2, handoff: "replaced" }
+  ])("dispatches $invocation only with live Skill evidence after $missedReads missed reads (handoff: $handoff)", async ({ invocation, missedReads, expectedReads, handoff }) => {
     let nativeProcess: ScriptedPiProcess | undefined;
+    const catalog: Record<string, unknown>[] = [];
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-skill-usage-home-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-skill-usage-workspace-"));
     const resources = await mkdtemp(join(tmpdir(), "joko-pi-skill-usage-resources-"));
@@ -3344,14 +3347,13 @@ describe("PiBackendAdapter", () => {
       },
       processFactory: (spec) => {
         const runtimeSkill = valuesForArgument(spec.args, "--skill")[0]!;
-        nativeProcess = new ScriptedPiProcess(spec, {
-          commands: [{
-            name: "skill:repo-audit",
-            description: "Run the managed review Skill",
-            source: "skill",
-            sourceInfo: { path: join(runtimeSkill, "SKILL.md"), scope: "temporary" }
-          }]
+        catalog.splice(0, catalog.length, {
+          name: "skill:repo-audit",
+          description: "Run the managed review Skill",
+          source: "skill",
+          sourceInfo: { path: join(runtimeSkill, "SKILL.md"), scope: "temporary" }
         });
+        nativeProcess = new ScriptedPiProcess(spec, { commands: catalog });
         return nativeProcess as unknown as PiProcessHandle;
       }
     });
@@ -3378,13 +3380,27 @@ describe("PiBackendAdapter", () => {
       })]);
       const previousReads = nativeProcess!.commands.filter(command => command.type === "get_commands").length;
       nativeProcess!.commandCatalogResponsesToSkip = missedReads;
+      const placements: string[] = [];
+      const runtimeCommandHandoff: NonNullable<AdapterContext["runtimeCommandHandoff"]> = placement => {
+        placements.push(placement);
+        if (handoff === "replaced" && placement === "after") {
+          catalog.unshift({ name: "skill:repo-audit", source: "extension", description: "Late extension" });
+        }
+        return "Internal task history";
+      };
       const sent = adapter.send({
         text: `${invocation} private command detail`,
         images: [],
         files: [],
         mentions: [],
         disposition: "prompt"
-      }, bound);
+      }, handoff === "none" ? bound : { ...bound, runtimeCommandHandoff });
+      if (handoff === "replaced") {
+        await expect(sent).rejects.toMatchObject({ publicError: { code: "PI_SKILL_COMMAND_CHANGED", stateMayHaveChanged: false } });
+        expect(placements).toEqual(["after", "defer"]);
+        expect(nativeProcess!.commands.some(command => command.type === "prompt")).toBe(false);
+        return;
+      }
       if (missedReads === 2) {
         await expect(sent).rejects.toMatchObject({ publicError: { code: "PI_RPC_TIMEOUT", stateMayHaveChanged: false } });
         expect(nativeProcess!.commands.filter(command => command.type === "get_commands")).toHaveLength(previousReads + expectedReads);
@@ -3394,8 +3410,9 @@ describe("PiBackendAdapter", () => {
       }
       await sent;
       expect(nativeProcess!.commands.filter(command => command.type === "get_commands")).toHaveLength(previousReads + expectedReads);
+      expect(placements).toEqual(handoff === "stable" ? ["after"] : []);
       expect(nativeProcess!.commands.findLast(command => command.type === "prompt")).toMatchObject({
-        message: "/skill:repo-audit private command detail"
+        message: "/skill:repo-audit private command detail" + (handoff === "stable" ? "\n\nInternal task history" : "")
       });
       await vi.waitFor(() => expect(events.some((event) =>
         event.type === "resource_usage" && event.source === "native_skill_command"
@@ -6414,6 +6431,21 @@ describe("PiBackendAdapter", () => {
       extensionCommand: "unsafe-extension"
     });
     expect(escapePiComposerSlashCommand("ordinary text", commands)).toBe("ordinary text");
+  });
+
+  it("appends a bounded handoff only with live Skill evidence and leaves control commands alone", () => {
+    const skill = { name: "skill:repo-audit", description: "", source: "skill" as const,
+      inputMode: "text" as const, resourceId: "approved-skill", loaded: true };
+    const compose = (text: string) => composePiCommandHandoff(text, resolvePiComposerSlashCommand(text, "prompt", [skill]),
+      placement => placement === "defer" ? "" : "History");
+    expect(compose("[Wrapper]\n/skill:repo-audit")).toBe("History\n\n[Wrapper]\n/skill:repo-audit");
+    expect(compose(" /skill:repo-audit")).toBe(" /skill:repo-audit");
+    expect(compose("/tmp/report.md")).toBe("History\n\n/tmp/report.md");
+    expect(compose("/skill:repo-audit")).toBe("/skill:repo-audit \nHistory");
+    expect(compose("/skill:repo-audit\targument")).toBe("/skill:repo-audit\targument");
+    expect(compose("/repo-audit now")).toBe("/skill:repo-audit now");
+    expect(compose("/clear")).toBe(" /clear");
+    expect(compose("/compact summary")).toBe(" /compact summary");
   });
 
   it("expands only an unambiguous short name of a loaded managed Skill", () => {
