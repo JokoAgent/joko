@@ -10479,7 +10479,7 @@ function registerIpc(): void {
       },
       openPath: (path) => shell.openPath(path)
     });
-    return nativeWorkspaceFileSource.execute(parameters[0], nativeFileActionScope(event), () => !owner.isDestroyed() && owner.isFocused());
+    return nativeWorkspaceFileSource.execute(parameters[0], nativeFileActionScope(event), owner);
   });
   ipcMain.handle(DESKTOP_CHANNELS.cancelWorkspaceFileSource, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);

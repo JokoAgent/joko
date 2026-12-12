@@ -18,6 +18,13 @@ interface NativeWorkspaceFileSourceOptions {
   readonly openPath: (path: string) => Promise<string>;
 }
 
+interface WorkspaceFileSourceOwner {
+  isDestroyed(): boolean;
+  isFocused(): boolean;
+  once(event: "blur", listener: () => void): unknown;
+  removeListener(event: "blur", listener: () => void): unknown;
+}
+
 export class NativeWorkspaceFileSource {
   readonly #requests = new NativeFileActionRequests<DesktopWorkspaceFileSourceResult>();
   readonly #options: NativeWorkspaceFileSourceOptions;
@@ -25,28 +32,39 @@ export class NativeWorkspaceFileSource {
 
   constructor(options: NativeWorkspaceFileSourceOptions) { this.#options = options; }
 
-  async execute(value: unknown, scope: NativeFileActionScope, isFocused: () => boolean): Promise<DesktopWorkspaceFileSourceResult> {
+  async execute(value: unknown, scope: NativeFileActionScope, owner: WorkspaceFileSourceOwner): Promise<DesktopWorkspaceFileSourceResult> {
     const input = parseRequest(value);
     const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     const existing = this.#requests.replay(scope, input.requestId, digest);
     if (existing !== undefined) return existing === false ? { status: "cancelled" } : existing;
     const abort = new AbortController();
-    const current = () => !this.#closed && !abort.signal.aborted && scope.isCurrent() && isFocused();
+    const current = () => !this.#closed && !abort.signal.aborted && scope.isCurrent() && !owner.isDestroyed() && owner.isFocused();
     if (!current()) return { status: "cancelled" };
     if (this.#requests.pendingCount >= 1_024) return { status: "failed" };
+    // Refocusing the window cannot revive a gesture abandoned during source verification.
+    const cancelOnBlur = () => abort.abort();
+    const unwatch = () => { owner.removeListener("blur", cancelOnBlur); };
+    owner.once("blur", cancelOnBlur);
+    abort.signal.addEventListener("abort", unwatch, { once: true });
     const result = Promise.resolve().then(async (): Promise<DesktopWorkspaceFileSourceResult> => {
-      if (!current()) return { status: "cancelled" };
       let source: VerifiedWorkspacePdfSource;
       try {
+        if (!current()) return { status: "cancelled" };
         source = await this.#options.resolveSource(input, abort.signal);
+        if (!current()) return { status: "cancelled" };
         const canonical = await realpath(source.path);
         const info = await lstat(source.path);
         if (!info.isFile() || info.isSymbolicLink() || extname(source.path).toLowerCase() !== ".pdf"
           || relative(canonical, source.path) !== "" || workspaceFileMetadataRevision(info) !== source.metadataRevision) {
           return { status: current() ? "unavailable" : "cancelled" };
         }
+        if (!current() || !source.isCurrent()) return { status: "cancelled" };
       } catch { return { status: current() ? "unavailable" : "cancelled" }; }
-      if (!current() || !source.isCurrent()) return { status: "cancelled" };
+      finally {
+        // Opening the OS application may itself blur this window. Keep the actual shell receipt.
+        abort.signal.removeEventListener("abort", unwatch);
+        unwatch();
+      }
       try {
         const target = input.action === "reveal" ? dirname(source.path) : source.path;
         if (await this.#options.openPath(target) !== "") return { status: "failed" };

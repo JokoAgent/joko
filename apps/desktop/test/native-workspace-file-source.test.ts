@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { lstat, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,13 +9,31 @@ import type { DesktopWorkspaceFileSourceRequest } from "../src/channels.js";
 import { NativeWorkspaceFileSource } from "../src/native-workspace-file-source.js";
 import { mkdtemp } from "./test-paths.js";
 
+class SourceWindow extends EventEmitter {
+  focused = true;
+  isFocused(): boolean { return this.focused; }
+  isDestroyed(): boolean { return false; }
+}
+
+function request(ordinal: number, action: DesktopWorkspaceFileSourceRequest["action"]): DesktopWorkspaceFileSourceRequest {
+  return {
+    requestId: nativeFileActionRequestId(ordinal, randomUUID()),
+    profileId: "managed-local",
+    serverId: "orchestrator-owner",
+    workspaceId: "project",
+    path: "manual.pdf",
+    revision: "fixture-revision",
+    action
+  };
+}
+
 it("opens the verified original PDF and its folder only while the same source and window are current", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-native-workspace-pdf-")));
   try {
     const path = join(root, "manual.pdf");
     await writeFile(path, "%PDF-1.7\n%%EOF\n");
     let managedAuthorityCurrent = true;
-    let focused = true;
+    const owner = new SourceWindow();
     const source = {
       path,
       metadataRevision: workspaceFileMetadataRevision(await lstat(path)),
@@ -24,34 +43,91 @@ it("opens the verified original PDF and its folder only while the same source an
     const openPath = vi.fn(async () => "");
     const native = new NativeWorkspaceFileSource({ resolveSource, openPath });
     const scope = { id: randomUUID(), isCurrent: () => true };
-    const request = (ordinal: number, action: DesktopWorkspaceFileSourceRequest["action"]): DesktopWorkspaceFileSourceRequest => ({
-      requestId: nativeFileActionRequestId(ordinal, randomUUID()),
-      profileId: "managed-local",
-      serverId: "orchestrator-owner",
-      workspaceId: "project",
-      path: "manual.pdf",
-      revision: "fixture-revision",
-      action
-    });
-    const isFocused = () => focused;
     const open = request(1, "open");
-    await expect(native.execute(open, scope, isFocused)).resolves.toEqual({ status: "opened" });
-    await expect(native.execute(open, scope, isFocused)).resolves.toEqual({ status: "opened" });
-    await expect(native.execute(request(2, "reveal"), scope, isFocused)).resolves.toEqual({ status: "revealed" });
+    await expect(native.execute(open, scope, owner)).resolves.toEqual({ status: "opened" });
+    await expect(native.execute(open, scope, owner)).resolves.toEqual({ status: "opened" });
+    await expect(native.execute(request(2, "reveal"), scope, owner)).resolves.toEqual({ status: "revealed" });
     expect(openPath.mock.calls).toEqual([[path], [dirname(path)]]);
     expect(resolveSource).toHaveBeenCalledTimes(2);
 
-    resolveSource.mockImplementationOnce(async () => { focused = false; return source; });
-    await expect(native.execute(request(3, "open"), scope, isFocused)).resolves.toEqual({ status: "cancelled" });
-    focused = true;
+    resolveSource.mockImplementationOnce(async () => { owner.focused = false; return source; });
+    await expect(native.execute(request(3, "open"), scope, owner)).resolves.toEqual({ status: "cancelled" });
+    owner.focused = true;
     resolveSource.mockImplementationOnce(async () => { managedAuthorityCurrent = false; return source; });
-    await expect(native.execute(request(4, "reveal"), scope, isFocused)).resolves.toEqual({ status: "cancelled" });
+    await expect(native.execute(request(4, "reveal"), scope, owner)).resolves.toEqual({ status: "cancelled" });
     managedAuthorityCurrent = true;
     await writeFile(path, "%PDF-1.7\n% changed original\n%%EOF\n");
-    await expect(native.execute(request(5, "open"), scope, isFocused)).resolves.toEqual({ status: "unavailable" });
+    await expect(native.execute(request(5, "open"), scope, owner)).resolves.toEqual({ status: "unavailable" });
     expect(openPath).toHaveBeenCalledTimes(2);
+    expect(owner.listenerCount("blur")).toBe(0);
     native.dispose();
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it.each(["open", "reveal"] as const)("retires only the pending PDF %s on blur, not a dispatched shell receipt", async (action) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-native-workspace-pdf-")));
+  try {
+    const path = join(root, "manual.pdf");
+    await writeFile(path, "%PDF-1.7\n%%EOF\n");
+    const source = { path, metadataRevision: workspaceFileMetadataRevision(await lstat(path)), isCurrent: () => true };
+    const owner = new SourceWindow(), peer = new SourceWindow();
+    const scope = { id: randomUUID(), isCurrent: () => true };
+    const peerScope = { id: randomUUID(), isCurrent: () => true };
+    const first = request(1, action);
+    const resolving = deferred<AbortSignal>(), release = deferred<void>();
+    const resolveSource = vi.fn(async (input: DesktopWorkspaceFileSourceRequest, signal: AbortSignal) => {
+      if (input.requestId === first.requestId) {
+        resolving.resolve(signal);
+        await release.promise; // A late resolver may still return a valid path after cancellation.
+      }
+      return source;
+    });
+    const openPath = vi.fn(async (_target: string) => "");
+    const native = new NativeWorkspaceFileSource({ resolveSource, openPath });
+    const pending = native.execute(first, scope, owner);
+    const signal = await resolving.promise;
+    const replay = native.execute(first, scope, owner);
+    expect(owner.listenerCount("blur")).toBe(1);
+    const other = native.execute(request(1, "reveal"), peerScope, peer);
+    owner.focused = false;
+    owner.emit("blur");
+    owner.focused = true;
+    expect(signal.aborted).toBe(true);
+    release.resolve();
+    await expect(other).resolves.toEqual({ status: "revealed" });
+    for (const result of [pending, replay, native.execute(first, scope, owner)]) {
+      await expect(result).resolves.toEqual({ status: "cancelled" });
+    }
+    expect(resolveSource).toHaveBeenCalledTimes(2);
+    expect(openPath.mock.calls).toEqual([[dirname(path)]]);
+    expect(peer.listenerCount("blur")).toBe(0);
+    expect(owner.listenerCount("blur")).toBe(0);
+
+    const next = request(2, action);
+    const submitted = deferred<void>(), shell = deferred<string>();
+    openPath.mockImplementationOnce(() => { submitted.resolve(); return shell.promise; });
+    const dispatched = native.execute(next, scope, owner);
+    await submitted.promise;
+    expect(owner.listenerCount("blur")).toBe(0);
+    owner.focused = false;
+    owner.emit("blur");
+    expect(resolveSource.mock.calls.at(-1)?.[1].aborted).toBe(false);
+    shell.resolve("");
+    const receipt = { status: action === "open" ? "opened" : "revealed" };
+    await expect(dispatched).resolves.toEqual(receipt);
+    owner.focused = true;
+    await expect(native.execute(next, scope, owner)).resolves.toEqual(receipt);
+    expect(openPath.mock.calls).toEqual([[dirname(path)], [action === "open" ? path : dirname(path)]]);
+    native.dispose();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((accept) => { resolve = accept; });
+  return { promise, resolve };
+}
