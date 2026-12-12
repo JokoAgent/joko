@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { AuthenticationState, CapabilitySupport, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, ProviderSharingInsightsSchema,
   ProviderSharingReceivedSchema, UsageHistorySchema, capabilityNames, type ProviderSharingReceived } from "@joko/contracts";
 import { describe, expect, it } from "vitest";
-import { mobileComputerUsage, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
+import { mobileComputerUsage, mobileUsageTokenCard, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
 
 const now = Date.parse("2026-03-16T00:02:00Z");
 const timestamp = (ms: number) => ({ seconds: BigInt(Math.floor(ms / 1000)), nanos: ms % 1000 * 1_000_000 });
@@ -33,6 +33,15 @@ function shared(grant: ProviderSharingReceived, observedAt: number, ...percentag
 }
 
 describe("Mobile computer usage snapshots", () => {
+  it("chooses just one verified receipt for today, breaking ties by receipt time then roster order", () => {
+    const a = { profileId: "a", day: "2026-03-16", receivedAt: now - 100, generatedAt: now - 1000, totalTokens: 71n };
+    const b = { ...a, profileId: "b", receivedAt: now, totalTokens: 0n };
+    expect(mobileUsageTokenCard([a, b, { ...b, profileId: "c", totalTokens: 150n }], now)).toBe(b);
+    expect(mobileUsageTokenCard([b, { ...a, generatedAt: now - 200 }], now)?.profileId).toBe("a");
+    expect(mobileUsageTokenCard([undefined, { ...b, receivedAt: now + 1 }, { ...b, day: "2026-03-15" },
+      { ...b, generatedAt: now - 180_000 }, { ...b, generatedAt: now + 61_000 }], now)).toBeUndefined();
+  });
+
   it("chooses one exact UTC ledger, not the largest count, an undated summary or a sum; keeps the selected source", () => {
     const computers = [computer("a"), computer("b"), computer("c")];
     const large = 9_007_199_254_740_999n;

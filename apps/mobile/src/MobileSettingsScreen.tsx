@@ -15,6 +15,8 @@ import {
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
+import { Code } from "@connectrpc/connect";
+import { mobileUsageTokenCard } from "./mobile-computer-usage";
 import { ConnectionState, DeviceKind, type Device } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
 import type { MobileThemePreference, MobileThemePreferenceState } from "./mobile-theme-preference";
@@ -353,8 +355,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
 
   if (usageOpen && client.readComputerUsage && state.taskSource?.kind !== "joined") {
     const scope = JSON.stringify([foreground, state.status, state.activeProfileId, state.owner?.generation.toString(),
-      current?.device.version?.revision?.value.toString(), state.saved.map(row => [row.profileId, row.origin, row.serverId,
-        row.connectionId, row.deviceId, row.entryId, row.endpointPublicKey, row.transportKind, row.credentialState])]);
+      current?.ownerKey, current?.profile.entryId, current?.device.version?.revision?.value.toString()]);
     return <ComputerUsageSettings key={scope} client={client} state={state} foreground={foreground} colors={colors}
       language={locale.effectiveLocale} onBack={() => setUsageOpen(false)} />;
   }
@@ -773,16 +774,23 @@ function mobileLocaleLabel(language: MobileSupportedLocale, locale: MobileLocale
 
 function usageCopy(locale: MobileSupportedLocale) {
   return locale === "zh-CN" ? {
-    title: "用量与配额", choose: "选择一台已配对的电脑查看今日用量，不会切换当前连接。",
+    title: "用量与配额", choose: "选择已配对的电脑查看今日用量，不会切换当前连接。",
+    all: "所有已配对电脑", singleLedger: "Token 只显示一台电脑最新的当日快照，不跨电脑相加。", offline: "电脑离线或暂时无法访问。",
     empty: "没有可用的配对电脑。", loading: "正在核对这台电脑的用量…", failed: "无法核实用量。请检查电脑是否在线且仍已配对。",
     source: "统计来源", tokens: "今日 Token", quota: "账户额度", unavailable: "暂无可用数据", partial: "部分账户额度暂不可用。",
     cancel: "取消读取", refresh: "快照已过期，请重新选择电脑。"
   } : {
-    title: "Usage and quotas", choose: "Choose a paired computer to see today’s usage without switching your connection.",
+    title: "Usage and quotas", choose: "Choose paired computers to see today’s usage without switching your connection.",
+    all: "All paired computers", singleLedger: "Tokens come from one computer’s latest snapshot for today, not a sum.", offline: "Offline or unreachable.",
     empty: "No paired computers available.", loading: "Checking usage on this computer…", failed: "Couldn’t verify usage. Check that the computer is online and still paired.",
     source: "Source", tokens: "Today’s tokens", quota: "Account limits", unavailable: "Unavailable", partial: "Some account limits are unavailable.",
     cancel: "Cancel read", refresh: "Snapshot expired. Choose the computer again."
   };
+}
+
+function usageRoute(profile: SavedMobileConnection) {
+  return JSON.stringify([profile.profileId, profile.origin, profile.serverId, profile.connectionId, profile.deviceId,
+    profile.entryId, profile.endpointPublicKey, profile.transportKind ?? "https", profile.credentialState]);
 }
 
 function ComputerUsageSettings({ client, state, foreground, colors, language, onBack }: {
@@ -791,39 +799,86 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
 }) {
   type Result = Awaited<ReturnType<MobileClient["readComputerUsage"]>>;
   const copy = usageCopy(language);
-  const request = useRef<AbortController | undefined>(undefined);
-  const [read, setRead] = useState<{ client: MobileSettingsClient; profileId: string; result?: Result; error?: "failed" | "refresh" }>();
-  const profiles = state.saved.filter(row => !["missing", "unreadable", "identity-conflict"].includes(row.credentialState)
+  type Read = { client: MobileSettingsClient; route: string; all: boolean; controller: AbortController;
+    result?: Result; error?: "failed" | "refresh" | "offline" };
+  const controllers = useRef<AbortController[]>([]);
+  const running = useRef(new Map<AbortController, string>());
+  const started = useRef(new WeakSet<AbortController>());
+  const [reads, setReads] = useState<Read[]>([]);
+  const profiles = state.saved.filter(row => row.profileId && !["missing", "unreadable", "identity-conflict", "unavailable"].includes(row.credentialState)
     && state.saved.filter(candidate => candidate.profileId === row.profileId).length === 1);
-  const selected = foreground && read && read.client === client ? profiles.find(row => row.profileId === read.profileId) : undefined;
-  const visible = selected ? read : undefined;
-  const result = visible?.result?.isCurrent() && !request.current?.signal.aborted ? visible.result : undefined;
-  useEffect(() => () => request.current?.abort(), [client]);
+  const routes = new Map(profiles.map(profile => [usageRoute(profile), profile]));
+  const now = Date.now();
+  // Never paint a retired receipt while waiting for effect cleanup.
+  const visible = reads.flatMap(read => {
+    const profile = routes.get(read.route);
+    if (!foreground || !profile || read.client !== client || read.controller.signal.aborted) return [];
+    const result = read.result && read.result.expiresAt > now ? read.result : undefined;
+    if (result && !result.isCurrent()) return [];
+    return [{ read, profile, result }];
+  });
+  const tokenCard = mobileUsageTokenCard(visible.map(row => row.result?.tokenCard), now);
+  const tokenSource = visible.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
+  // Cancellation retires the receipt, not its transport slot. Only its own finally releases that origin.
+  const stop = () => { for (const controller of controllers.current) controller.abort(); controllers.current = []; };
+  useEffect(() => stop, [client]);
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => { onBack(); return true; });
     return () => subscription.remove();
   }, [onBack]);
-  useEffect(() => {
-    if (!result) return;
-    const timeout = setTimeout(() => setRead(previous => previous?.result === result
-      ? { client, profileId: result.profileId, error: "refresh" } : previous), Math.max(0, result.expiresAt - Date.now()));
-    return () => clearTimeout(timeout);
-  }, [client, result]);
 
-  const cancel = () => { request.current?.abort(); setRead(undefined); };
-  const load = async (profileId: string) => {
+  // A click freezes route identities. Roster changes may retire rows, never enqueue replacements.
+  const load = (selected: readonly SavedMobileConnection[], all: boolean) => {
     if (!foreground || !client.readComputerUsage) return;
-    request.current?.abort();
-    const next = new AbortController();
-    request.current = next;
-    setRead({ client, profileId });
-    try {
-      const value = await client.readComputerUsage(profileId, next.signal);
-      if (next.signal.aborted) return;
-      if (value.profileId !== profileId || !value.isCurrent()) throw new Error("Usage source changed.");
-      setRead({ client, profileId, result: value });
-    } catch { if (!next.signal.aborted) setRead({ client, profileId, error: "failed" }); }
+    stop();
+    setReads(selected.map(profile => {
+      const controller = new AbortController();
+      controllers.current.push(controller);
+      return { client, route: usageRoute(profile), all, controller };
+    }));
   };
+  const cancel = (read: Read) => {
+    read.controller.abort();
+    setReads(previous => previous.filter(row => row.controller !== read.controller));
+  };
+
+  useEffect(() => {
+    for (const read of reads) if (!visible.some(row => row.read === read)) read.controller.abort();
+    if (visible.length !== reads.length) setReads(previous => previous.filter(row => !row.controller.signal.aborted));
+    const pending = visible.filter(({ read }) => !read.result && !read.error && !read.controller.signal.aborted);
+    const busy = new Set(running.current.values());
+    for (const { read, profile } of pending) {
+      if (busy.size >= 2) break;
+      if (busy.has(profile.origin) || started.current.has(read.controller)) continue;
+      started.current.add(read.controller);
+      busy.add(profile.origin);
+      running.current.set(read.controller, profile.origin);
+      const signal = read.controller.signal;
+      const finish = (patch: Partial<Read>) => {
+        if (!signal.aborted) setReads(previous => previous.map(row => row.controller === read.controller ? { ...row, ...patch } : row));
+      };
+      void (async () => {
+        try {
+          const value = await client.readComputerUsage!(profile.profileId, signal);
+          if (signal.aborted) return;
+          if (value.profileId !== profile.profileId || value.tokenCard && value.tokenCard.profileId !== profile.profileId
+            || !value.isCurrent() || value.expiresAt <= Date.now()) throw new Error("Usage source changed.");
+          finish({ result: value });
+          // Successful receipts still depend on this signal. Retire only this row at its own deadline.
+          const timeout = setTimeout(() => finish({ result: undefined, error: "refresh" }), value.expiresAt - Date.now());
+          signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+        } catch (error) {
+          finish({ error: profile.credentialState === "offline" || (error as { code?: number })?.code === Code.Unavailable
+            || error instanceof Error && error.name === "TimeoutError" ? "offline" : "failed" });
+        } finally {
+          // A cancelled transport can finish late. Do not start a second request to its origin until it settles.
+          if (running.current.delete(read.controller) && signal.aborted && controllers.current.some(item => !item.signal.aborted)) {
+            setReads(previous => [...previous]);
+          }
+        }
+      })();
+    }
+  }, [client, reads, visible]);
 
   return <ScrollView contentContainerStyle={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
     <BackButton label={mobileMessage(language, "settings.title")} language={language} onPress={onBack} colors={colors} />
@@ -831,24 +886,41 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
       <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{copy.title}</Text>
       <Text style={[styles.description, { color: colors.muted }]}>{profiles.length ? copy.choose : copy.empty}</Text>
     </View>
+    {foreground && profiles.length > 1 && <NavigationRow colors={colors} label={copy.all} description={copy.singleLedger}
+      onPress={() => load(profiles, true)} />}
     {foreground && profiles.map(profile => <NavigationRow key={profile.profileId} colors={colors}
-      label={profile.displayName + " · " + profile.origin} description={profile.serverId}
-      onPress={() => void load(profile.profileId)} />)}
-    {visible && !visible.result && !visible.error && <>
-      <Notice text={copy.loading} colors={colors} />
-      <Button label={copy.cancel} onPress={cancel} colors={colors} />
-    </>}
-    {visible?.error && <ErrorNotice text={copy[visible.error]} colors={colors} />}
-    {visible?.result && !result && <ErrorNotice text={copy.refresh} colors={colors} />}
-    {result && selected && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-      <InformationRow label={copy.source} value={result.name + " · " + selected.origin + " · " + new Date(result.receivedAt).toLocaleString(language)} colors={colors} />
-      <InformationRow label={copy.tokens} value={result.tokenCard
-        ? result.tokenCard.totalTokens.toString() + " · " + result.tokenCard.day + " UTC" : copy.unavailable} colors={colors} />
-      {!result.quotas.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
-      {result.quotas.map(row => <MobileAccountUsageSummary key={JSON.stringify([row.backendId, row.providerId])}
-        snapshot={row.usage} providerName={row.name + " · " + row.backendId} now={result.receivedAt} colors={colors} locale={language} />)}
-      {result.partial && <Text style={{ color: colors.muted }}>{copy.partial}</Text>}
+      label={profile.displayName + " · " + profile.origin}
+      description={profile.serverId}
+      onPress={() => load([profile], false)} />)}
+    {visible[0]?.read.all && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <Text style={[styles.label, { color: colors.ink }]}>{copy.all}</Text>
+      <InformationRow label={copy.tokens} value={tokenCard
+        ? tokenCard.totalTokens.toString() + " · " + tokenCard.day + " UTC" : copy.unavailable} colors={colors} />
+      {tokenCard && tokenSource?.result && <InformationRow label={copy.source} value={tokenSource.result.name + " · "
+        + tokenSource.profile.origin + " · " + new Date(tokenCard.generatedAt).toLocaleString(language)} colors={colors} />}
+      <Text style={[styles.caption, { color: colors.muted }]}>{copy.singleLedger}</Text>
     </View>}
+    {visible.map(({ read, profile, result }) => {
+      const label = (result?.name || profile.displayName) + " · " + profile.origin;
+      return <View key={read.route} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <InformationRow label={copy.source} value={result ? label + " · " + new Date(result.receivedAt).toLocaleString(language) : label} colors={colors} />
+        {!read.result && !read.error && <>
+          <Notice text={copy.loading} colors={colors} />
+          <Button label={copy.cancel} accessibilityLabel={read.all ? copy.cancel + " · " + label : copy.cancel}
+            onPress={() => cancel(read)} colors={colors} />
+        </>}
+        {read.error && <ErrorNotice text={copy[read.error]} colors={colors} />}
+        {read.result && !result && <ErrorNotice text={copy.refresh} colors={colors} />}
+        {result && <>
+          {!read.all && <InformationRow label={copy.tokens} value={tokenCard
+            ? tokenCard.totalTokens.toString() + " · " + tokenCard.day + " UTC" : copy.unavailable} colors={colors} />}
+          {!result.quotas.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
+          {result.quotas.map(row => <MobileAccountUsageSummary key={JSON.stringify([profile.profileId, row.backendId, row.providerId])}
+            snapshot={row.usage} providerName={row.name + " · " + row.backendId} now={now} colors={colors} locale={language} />)}
+          {result.partial && <Text style={{ color: colors.muted }}>{copy.partial}</Text>}
+        </>}
+      </View>;
+    })}
   </ScrollView>;
 }
 

@@ -717,6 +717,10 @@ describe("MobileSettingsScreen", () => {
     select();
     act(() => button(mounted.container, "取消读取").click());
     select();
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => finish.shift()!());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(mounted.container.textContent).not.toContain("Retired computer");
     mounted.rerender({ foreground: false });
     mounted.rerender({ foreground: true });
     select();
@@ -726,6 +730,103 @@ describe("MobileSettingsScreen", () => {
     expect(mounted.container.textContent).not.toContain("Retired computer");
     expect(mounted.container.textContent).toContain("没有可用的配对电脑。");
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  function delayedUsage(saved: SavedMobileConnection[]) {
+    type Read = NonNullable<MobileSettingsClient["readComputerUsage"]>;
+    const pending: { id: string; signal: AbortSignal; finish: (tokens: bigint, age: number, ttl?: number) => void; offline: () => void }[] = [];
+    const read = vi.fn<Read>((id, signal) => new Promise<Awaited<ReturnType<Read>>>((resolve, reject) => {
+      // Deliberately ignore cancellation to test late replies rather than a cooperative mock.
+      pending.push({ id, signal, offline: () => reject(new ConnectError("Offline", Code.Unavailable)),
+        finish: (tokens, age, ttl = 60_000) => {
+          const receivedAt = Date.now(), generatedAt = receivedAt - age;
+          resolve({ profileId: id, name: "Node " + id, receivedAt, expiresAt: receivedAt + ttl, partial: false, isCurrent: () => true,
+            tokenCard: { profileId: id, totalTokens: tokens, day: new Date(generatedAt).toISOString().slice(0, 10), generatedAt, receivedAt },
+            quotas: [{ backendId: "same", providerId: "same", name: "Limit " + id, usage: create(ProviderAccountUsageSnapshotSchema, {
+              providerId: "same", observedAt: { seconds: BigInt(Math.floor(receivedAt / 1000)) }, primaryWindow: { usedPercent: 21 }
+            }) }] });
+        } });
+    }));
+    const mounted = mount({ state: mobileState({ saved }), client: mobileClient({ readComputerUsage: read }) });
+    act(() => button(mounted.container, "Usage and quotas").click());
+    expect(read).not.toHaveBeenCalled();
+    act(() => button(mounted.container, "All paired computers").click());
+    return { ...mounted, pending, ids: () => pending.map(item => item.id) };
+  }
+
+  it("limits explicit all-computer reads to two origins, cancels one independently and never adds ledgers or merges ordinary limits", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-03-16T13:00:00Z") });
+    try {
+      const second = { ...profile, profileId: "second", displayName: "Second phone", deviceId: "second-device", connectionId: "second-connection" };
+      const office = { ...profile, profileId: "office", origin: "https://office.example" };
+      const laptop = { ...profile, profileId: "laptop", origin: "https://laptop.example" };
+      const view = delayedUsage([profile, second, office, laptop]);
+      expect(view.ids()).toEqual([profile.profileId, "office"]);
+      act(() => button(view.container, "Cancel read · Field phone · " + profile.origin).click());
+      expect(view.pending[0]!.signal.aborted).toBe(true);
+      expect(view.pending[1]!.signal.aborted).toBe(false);
+      await act(async () => view.pending[1]!.finish(222n, 5000));
+      expect(view.ids()).toEqual([profile.profileId, "office", "laptop"]);
+      await act(async () => view.pending[0]!.finish(111n, 0));
+      expect(view.ids()).toEqual([profile.profileId, "office", "laptop", "second"]);
+      await act(async () => { view.pending[2]!.offline(); view.pending[3]!.finish(333n, 1000); });
+      const text = view.container.textContent!;
+      expect(text).toContain("333 · 2026-03-16 UTC");
+      expect(text).not.toContain("555 ·"); expect(text).not.toContain("222 ·");
+      expect(text).not.toContain("Limit " + profile.profileId);
+      expect(text).toContain("Limit second"); expect(text).toContain("Limit office");
+      expect(text).toContain("Offline or unreachable");
+      expect(view.pending[1]!.signal.aborted).toBe(false);
+      view.rerender({ state: mobileState({ saved: [profile, { ...second, credentialState: "missing" }, office, laptop] }) });
+      expect(view.container.textContent).toContain("222 · 2026-03-16 UTC");
+      expect(view.container.textContent).not.toContain("Limit second");
+      expect(view.pending[3]!.signal.aborted).toBe(true);
+      expect(view.pending[1]!.signal.aborted).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("holds the original origin until a cancelled all-computer read settles before starting a same-origin selection", async () => {
+    const second = { ...profile, profileId: "second", displayName: "Second phone", deviceId: "second-device", connectionId: "second-connection" };
+    const office = { ...profile, profileId: "office", origin: "https://office.example" };
+    const view = delayedUsage([profile, second, office]);
+    expect(view.ids()).toEqual([profile.profileId, "office"]);
+    act(() => button(view.container, "Second phone · " + profile.origin).click());
+    expect(view.pending.map(call => call.signal.aborted)).toEqual([true, true]);
+    await act(async () => view.pending[1]!.finish(222n, 0));
+    expect(view.ids()).toEqual([profile.profileId, "office"]);
+    expect(view.container.textContent).not.toContain("Limit office");
+    await act(async () => view.pending[0]!.finish(111n, 0));
+    expect(view.ids()).toEqual([profile.profileId, "office", "second"]);
+    expect(view.container.textContent).not.toContain("Limit " + profile.profileId);
+    expect(view.container.textContent).not.toContain("111 ·");
+    await act(async () => view.pending[2]!.finish(333n, 0));
+    expect(view.container.textContent).toContain("333 ·");
+    expect(view.container.textContent).toContain("Limit second");
+  });
+
+  it("freezes the tapped routes, expires one snapshot at a time and ignores replies across a switch to a single computer", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-03-16T13:00:00Z") });
+    try {
+      const office = { ...profile, profileId: "office", origin: "https://office.example" };
+      const queued = { ...profile, profileId: "queued", origin: "https://queued.example" };
+      const late = { ...profile, profileId: "late", origin: "https://late.example" };
+      const view = delayedUsage([profile, office, queued, late]);
+      view.rerender({ state: mobileState({ saved: [profile, office, { ...queued, entryId: "replacement" }, late,
+        { ...profile, profileId: "new", origin: "https://new.example" }] }) });
+      await act(async () => { view.pending[0]!.finish(77n, 5000); view.pending[1]!.finish(0n, 1000, 1000); });
+      expect(view.ids()).toEqual([profile.profileId, "office", "late"]);
+      expect(view.container.textContent).toContain("0 · 2026-03-16 UTC");
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      expect(view.container.textContent).toContain("77 · 2026-03-16 UTC");
+      expect(view.container.textContent).not.toContain("Limit office");
+      act(() => button(view.container, "Field phone · " + profile.origin).click());
+      expect(view.pending[2]!.signal.aborted).toBe(true);
+      expect(view.container.textContent).not.toContain("77 ·");
+      await act(async () => { view.pending[2]!.finish(444n, 0); view.pending[3]!.finish(88n, 0); });
+      expect(view.container.textContent).toContain("88 · 2026-03-16 UTC");
+      expect(view.container.textContent).not.toContain("Limit late");
+      expect(view.ids()).toEqual([profile.profileId, "office", "late", profile.profileId]);
+    } finally { vi.useRealTimers(); }
   });
 
   it("renders exact node/device/about identity, changes theme, copies ID, and navigates", async () => {

@@ -32,6 +32,23 @@ interface TokenCard {
   totalTokens: bigint;
 }
 
+/** Selection follows the same UTC ledger rule for raw snapshots and verified per-computer receipts.
+ * Keep roster order on exact ties, not the order in which the network happened to finish. */
+export function mobileUsageTokenCard(cards: readonly (TokenCard | undefined)[], now: number): TokenCard | undefined {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const midnight = new Date(now).setUTCHours(0, 0, 0, 0);
+  let selected: TokenCard | undefined;
+  for (const card of cards) {
+    if (!card?.profileId || card.day !== today || card.totalTokens < 0n || !Number.isSafeInteger(card.receivedAt)
+      || card.receivedAt <= 0 || card.receivedAt > now || !Number.isSafeInteger(card.generatedAt) || card.generatedAt < 0
+      || card.generatedAt > card.receivedAt + 60_000 || card.generatedAt < midnight || card.generatedAt >= midnight + 86_400_000) continue;
+    if (!selected || card.generatedAt > selected.generatedAt || card.generatedAt === selected.generatedAt && card.receivedAt > selected.receivedAt) {
+      selected = card;
+    }
+  }
+  return selected;
+}
+
 interface QuotaCard {
   profileId: string;
   backendId: string;
@@ -101,7 +118,7 @@ function preferQuota(next: QuotaCard, previous: QuotaCard): boolean {
 export function mobileComputerUsage(computers: readonly MobileUsageComputer[], snapshots: ReadonlyMap<string, MobileComputerUsageSnapshot>,
   now: number, selectedProfileId?: string) {
   const history: { profileId: string; state: "offline" | "waiting" | "different-day" | "ready"; day?: string }[] = [];
-  let tokenCard: TokenCard | undefined;
+  const cards: TokenCard[] = [];
   const quotas: QuotaCard[] = [], shared = new Map<string, QuotaCard>(), access = quotaAccess(computers, snapshots, now);
   for (const { profileId, source, receivedShares } of computers) {
     if (!profileId || selectedProfileId !== undefined && profileId !== selectedProfileId) continue;
@@ -116,9 +133,7 @@ export function mobileComputerUsage(computers: readonly MobileUsageComputer[], s
     // The undated "today" summary is not a fallback. Never add ledgers across computers.
     if (day === today && generatedAt !== undefined && totalTokens !== undefined) {
       history.push({ profileId, state: "ready", day });
-      if (!tokenCard || generatedAt > tokenCard.generatedAt || generatedAt === tokenCard.generatedAt && receivedAt > tokenCard.receivedAt) {
-        tokenCard = { profileId, day, generatedAt, receivedAt, totalTokens };
-      }
+      cards.push({ profileId, day, generatedAt, receivedAt, totalTokens });
     } else history.push({ profileId, state: day && day !== today ? "different-day" : "waiting", day });
 
     // A normal provider ID, name or matching allowance is never proof of a shared account.
@@ -146,5 +161,5 @@ export function mobileComputerUsage(computers: readonly MobileUsageComputer[], s
       if (!previous || preferQuota(card, previous)) shared.set(key, card);
     }
   }
-  return { history, tokenCard, quotas: [...quotas, ...shared.values()] };
+  return { history, tokenCard: mobileUsageTokenCard(cards, now), quotas: [...quotas, ...shared.values()] };
 }
