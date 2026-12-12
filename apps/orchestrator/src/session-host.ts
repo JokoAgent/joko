@@ -5717,7 +5717,10 @@ export class SessionHost {
           return input.result(committed.session);
         },
         afterCommit: execution => {
-          if (!execution.replayed) this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
+          if (execution.replayed) return;
+          this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
+          this.#sessionRuntimeControl.clear(input.sessionId);
+          this.getSessionRuntimeControl(input.sessionId);
         }
       });
     } finally {

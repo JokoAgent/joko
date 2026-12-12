@@ -1234,7 +1234,6 @@ describe("SessionHost", () => {
       body: { sessionId }, result: session => session.descriptor.id });
     expect(f.store.getSession(sessionId).descriptor).toMatchObject({ backendId: second.id, providerId: "test", modelId: "text" });
     expect(handoffs.read(sessionId)).toEqual({ format: 1, generation: previousGeneration + 1, parked: [] });
-    expect(f.host.getSessionRuntimeControl(sessionId)).not.toHaveProperty("pending");
 
     // Simulate older service data that still refers to the cleared bindings.
     handoffs.save(sessionId, { ...legacy, generation: previousGeneration + 1 });
@@ -1242,6 +1241,8 @@ describe("SessionHost", () => {
     const secondSend = vi.spyOn(second, "send");
     await send("clear-handoff-new", "Only the new history.");
     expect(secondSend.mock.calls.at(-1)?.[0].text).toBe("Only the new history.");
+    expect(f.host.getSessionRuntimeControl(sessionId)).toMatchObject({ effective: { backendId: second.id } });
+    expect(f.host.getSessionRuntimeControl(sessionId)).not.toHaveProperty("pending");
 
     const firstResume = vi.spyOn(first, "resumeSession"), firstSend = vi.spyOn(first, "send");
     await select(first.id);
@@ -19182,6 +19183,7 @@ describe("SessionHost", () => {
       type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "old answer" }]
     });
     const before = fixture.store.getSession(sessionId);
+    const runtimeGeneration = fixture.host.getSessionRuntimeControl(sessionId).generation;
 
     const cleared = await fixture.host.resetSession({
       operationId: "clear-session-context",
@@ -19198,6 +19200,7 @@ describe("SessionHost", () => {
     expect(after.descriptor.binding.nativeSessionId).not.toBe(before.descriptor.binding.nativeSessionId);
     expect(after.descriptor.binding.generation).toBeGreaterThan(before.descriptor.binding.generation);
     expect(adapter.resetCalls).toBe(1);
+    expect(new SessionRuntimeHandoffStore(fixture.store).read(sessionId)).toEqual({ format: 1, generation: runtimeGeneration + 1, parked: [] });
     expect(fixture.store.listEvents({ sessionId }).map(({ payload, generation }) => ({ payload, generation }))).toEqual([
       { payload: { type: "session_changed" }, generation: after.descriptor.binding.generation },
       { payload: { type: "session_reset" }, generation: after.descriptor.binding.generation }

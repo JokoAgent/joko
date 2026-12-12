@@ -13195,8 +13195,9 @@ export class OperationalStore {
       const handoff = handoffs.read(sessionId);
 
       this.retireSessionTimeline(sessionId, operationId, eventBoundary, at);
-      if (handoff !== undefined) {
-        handoffs.save(sessionId, { format: 1, generation: Math.max(handoff.generation + 1, input.runtimeControlGeneration ?? 0), parked: [] });
+      if (handoff !== undefined || input.runtimeControlGeneration !== undefined) {
+        const generation = Math.max((handoff?.generation ?? 0) + 1, input.runtimeControlGeneration ?? 0);
+        handoffs.save(sessionId, { format: 1, generation, parked: [] });
       }
 
       // Runtime observations/widgets are context state, while user choices
