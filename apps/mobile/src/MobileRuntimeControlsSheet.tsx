@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
+import { MobileModelSourceFilters, mobileModelSourceFilter } from "./MobileModelSourceFilters";
 import { mobileModelSupportsSpeed, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import {
   Modal,
@@ -85,6 +86,7 @@ export function MobileRuntimeControlsSheet({
 }) {
   const [view, setView] = useState<RuntimeControlsView>({ kind: "root" });
   const [query, setQuery] = useState("");
+  const [source, setSource] = useState("all");
   const [selection, setSelection] = useState<MobileModelControlSelection>();
   const [settling, setSettling] = useState(false);
   const mountedRef = useRef(true);
@@ -115,6 +117,7 @@ export function MobileRuntimeControlsSheet({
   useEffect(() => {
     setView({ kind: "root" });
     setQuery("");
+    setSource("all");
     setSelection(undefined);
     setSettling(false);
     rootScrollOffsetRef.current = 0;
@@ -244,6 +247,7 @@ export function MobileRuntimeControlsSheet({
               }
             }} />}
           {view.kind === "root" && <RootControls controls={controls} routes={routes} query={query}
+            source={source} onSource={key => { setSource(key); setQuery(""); }}
             providerUsageTransport={providerUsageTransport} accountUsage={accountUsage}
             disabled={disabled} colors={colors} locale={locale} onQuery={setQuery} onOpenModel={openModel}
             onOpenPermission={() => setView({ kind: "permission" })}
@@ -274,11 +278,13 @@ export function MobileRuntimeControlsSheet({
   </Modal>;
 }
 
-function RootControls({ controls, routes, query, disabled, colors, locale, onQuery, onOpenModel, onOpenPermission, onSetPlanMode,
+function RootControls({ controls, routes, query, source, onSource, disabled, colors, locale, onQuery, onOpenModel, onOpenPermission, onSetPlanMode,
   providerUsageTransport, accountUsage }: {
   readonly controls: MobileRuntimeControls;
   readonly routes: readonly MobileModelRoute[];
   readonly query: string;
+  readonly source: string;
+  readonly onSource: (source: string) => void;
   readonly disabled: boolean;
   readonly colors: MobileInteractionSheetColors;
   readonly locale: MobileSupportedLocale;
@@ -294,12 +300,14 @@ function RootControls({ controls, routes, query, disabled, colors, locale, onQue
     && (controls.canSetEffort || controls.canSetFastMode);
   const quotaFor = (route: MobileModelRoute) => mobileModelAccountQuota(accountUsage.snapshots[mobileUsageProviderKey(route)], route,
     accountUsage.now, locale, accountUsage.failed);
-  const favoriteRows = controls.favorites.flatMap((favorite) => {
+  const availableFavorites = controls.favorites.flatMap((favorite) => {
     const route = controls.models.find((candidate) => candidate.backendId === favorite.backendId && candidate.providerId === favorite.providerId
       && candidate.modelId === favorite.modelId);
-    if (route === undefined || !mobileModelRouteMatchesQuery(route, query)) return [];
-    return [{ favorite, route }];
+    return route ? [{ favorite, route }] : [];
   });
+  const filter = mobileModelSourceFilter(controls.models, source, query, availableFavorites.length > 0, locale);
+  const filteredRoutes = routes.filter(filter.includes);
+  const favoriteRows = availableFavorites.filter(({ route }) => filter.includes(route) && mobileModelRouteMatchesQuery(route, query));
   let previousProvider = "";
   return <View style={styles.stack}>
     <SectionTitle label={mobileMessage(locale, "common.model")} colors={colors} />
@@ -329,6 +337,7 @@ function RootControls({ controls, routes, query, disabled, colors, locale, onQue
       <TextInput accessibilityLabel={mobileMessage(locale, "controls.searchModelsLabel")} value={query} editable={!disabled}
         onChangeText={onQuery} placeholder={mobileMessage(locale, "controls.searchModels")} placeholderTextColor={colors.muted}
         style={[styles.search, { color: colors.ink, borderColor: colors.border, backgroundColor: colors.background }]} />
+      <MobileModelSourceFilters filter={filter} colors={colors} locale={locale} disabled={disabled} onSelect={onSource} />
       {favoriteRows.length > 0 && <>
         <Text style={[styles.providerHeading, { color: colors.muted }]}>{mobileMessage(locale, "controls.favorites")}</Text>
         {favoriteRows.map(({ favorite, route }) => {
@@ -351,7 +360,7 @@ function RootControls({ controls, routes, query, disabled, colors, locale, onQue
           </Pressable>;
         })}
       </>}
-      {foldDuplicateSubscriptionModels(routes, controls.currentModel && { backendId: controls.backend.backendId, ...controls.currentModel }).map((route) => {
+      {!filter.favoritesOnly && foldDuplicateSubscriptionModels(filteredRoutes, controls.currentModel && { backendId: controls.backend.backendId, ...controls.currentModel }).map((route) => {
         const sourceKey = JSON.stringify([route.backendId, route.providerId]);
         const showProvider = sourceKey !== previousProvider;
         previousProvider = sourceKey;
@@ -377,7 +386,7 @@ function RootControls({ controls, routes, query, disabled, colors, locale, onQue
           </Pressable>
         </View>;
       })}
-      {routes.length === 0 && <Text style={[styles.body, { color: colors.muted }]}>
+      {filteredRoutes.length === 0 && favoriteRows.length === 0 && <Text style={[styles.body, { color: colors.muted }]}>
         {mobileMessage(locale, query.trim() ? "controls.noModelMatch" : "controls.noTextModel")}
       </Text>}
     </>}

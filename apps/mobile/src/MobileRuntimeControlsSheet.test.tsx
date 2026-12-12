@@ -206,6 +206,74 @@ async function clickText(text: string): Promise<void> {
 }
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
+  it.each(["new task", "existing task"] as const)("filters exact device and provider routes before subscription folding on %s", async surface => {
+    const local = controls.models[0]!;
+    const studio = { ...local, key: "studio", backendId: "studio", displayName: "Studio copy", canSetEffort: true,
+      source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nodeId: "one", nodeName: "Studio",
+        displayName: "Alpha", nativeAdapterKind: "pi", duplicateSubscriptionSource: local, coveredSubscriptionSource: local }) };
+    const second = { ...local, key: "second", backendId: "other", displayName: "Other copy",
+      source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nodeId: "two", nodeName: "Studio", displayName: "Alpha" }) };
+    const beta = { ...local, key: "beta", backendId: studio.backendId, providerId: "beta", displayName: "Beta copy",
+      source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nodeId: "one", nodeName: "Studio", displayName: "Beta" }) };
+    const share = { ...local, key: "share", backendId: "shared", displayName: "Team copy",
+      source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.SHARE, nodeId: "three", nodeName: "Team", displayName: "Alpha" }) };
+    const select = vi.fn(async () => undefined);
+    const show = async (models: MobileRuntimeControls["models"]) => {
+      if (surface === "new task") {
+        await act(async () => root.render(createElement(MobileNewTaskModelSelector, { models, colors, locale: "en", disabled: false,
+          favorites: create(ModelFavoriteSettingsSchema, { favorites: [{ favoriteId: "local", backendId: local.backendId,
+            selection: { model: { providerId: local.providerId, modelId: local.modelId } } }] }), onSelect: select })));
+      } else await render({ ...controls, models, unifiedSources: true });
+    };
+    const models = [local, studio, second, beta, share];
+    await show(models);
+    if (surface === "new task") await click("Model");
+    const rows = () => Array.from(host.querySelectorAll('button[role="radio"]'), button => button.textContent);
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Search task models"]')!;
+    const search = async (text: string) => act(async () => {
+      input.value = text;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    const first = "Show models: Studio · Alpha";
+    expect(rows().some(row => row?.includes("Studio copy"))).toBe(false);
+    await click("Show models: Favorites");
+    expect(host.querySelectorAll('button[aria-label*="Saved favorite"]')).toHaveLength(1);
+    expect(rows().some(row => row?.includes("Other copy"))).toBe(false);
+    await click(first);
+    expect(rows()).toEqual([expect.stringContaining("Studio copy")]);
+    expect(host.querySelector('button[aria-label*="Saved favorite"]')).toBeNull();
+    await search("Other copy");
+    expect(rows()).toEqual([expect.stringContaining("Other copy")]);
+    await search("");
+    expect(button(first).getAttribute("aria-checked")).toBe("true");
+    await search("Other copy");
+    await click("Show models: Studio · Beta");
+    expect(input.value).toBe("");
+    expect(rows()).toEqual([expect.stringContaining("Beta copy")]);
+    await click("Show models: Studio · Alpha (2)");
+    expect(rows()).toEqual([expect.stringContaining("Other copy")]);
+    await click("Show models: Shared · Team · Alpha");
+    expect(rows()).toEqual([expect.stringContaining("Team copy")]);
+    await show([local, studio, second, beta]);
+    expect(button("Show models: All sources").getAttribute("aria-checked")).toBe("true");
+    expect(rows().some(row => row?.includes("Team copy"))).toBe(false);
+    expect(select).not.toHaveBeenCalled();
+    expect(setModel).not.toHaveBeenCalled();
+    expect(mutateFavorite).not.toHaveBeenCalled();
+    await click(first);
+    await clickText("Studio copy");
+    if (surface === "existing task") {
+      await click("Back");
+      expect(rows()).toEqual([expect.stringContaining("Studio copy")]);
+      await clickText("Studio copy");
+    }
+    await clickText("High");
+    await clickText("Apply model settings");
+    const expected = { backendId: studio.backendId, providerId: studio.providerId, modelId: studio.modelId, effortId: "high", fastMode: false };
+    if (surface === "new task") expect(select).toHaveBeenCalledExactlyOnceWith(expected);
+    else expect(setModel).toHaveBeenCalledExactlyOnceWith(controls.authorityKey, expected);
+  });
+
   it.each(["new task", "existing task"] as const)("retains exact-machine search and selected routes while folding a covered subscription on %s", async surface => {
     const local = controls.models[0]!;
     const remote = { ...local, key: "studio-model", backendId: "studio", displayName: "Remote copy",
