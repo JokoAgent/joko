@@ -29,7 +29,7 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(34);
+    expect(APP_SHORTCUT_IDS).toHaveLength(35);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
@@ -65,6 +65,17 @@ describe("application shortcut registry", () => {
     expect(effectiveAppShortcutCombos("shortcut-cheatsheet", overrides, "win32")).toEqual([]);
     expect(effectiveAppShortcutCombos("new-maker", overrides, "win32")).toEqual([slash]);
     expect(findAppShortcutConflict("shortcut-cheatsheet", slash, overrides, "win32")).toBe("new-maker");
+  });
+
+  it("keeps the task Inspector distinct from the task list and yields its default to existing bindings", () => {
+    const chord = { code: "KeyB", meta: false, ctrl: true, shift: true, alt: false };
+    expect(effectiveAppShortcutCombos("toggle-right-sidebar", {}, "linux")).toEqual([chord]);
+    expect(effectiveAppShortcutCombos("toggle-right-sidebar", {}, "darwin")).toEqual([{ ...chord, meta: true, ctrl: false }]);
+    expect(effectiveAppShortcutCombos("toggle-sidebar", {}, "win32")).toEqual([{ ...chord, shift: false }]);
+    const prior = withAppShortcutOverride({}, "new-maker", chord, "win32");
+    expect(effectiveAppShortcutCombos("toggle-right-sidebar", prior, "win32")).toEqual([]);
+    expect(effectiveAppShortcutCombos("new-maker", prior, "win32")).toEqual([chord]);
+    expect(findAppShortcutConflict("toggle-right-sidebar", chord, prior, "win32")).toBe("new-maker");
   });
 
   it("keeps platform defaults and exact physical-key matching", () => {
@@ -211,6 +222,7 @@ describe("application shortcut registry", () => {
     expect(visible.map((definition) => definition.id)).toEqual([
       "new-maker",
       "toggle-sidebar",
+      "toggle-right-sidebar",
       "cycle-permission-mode",
       "session-history-back",
       "session-history-forward",
@@ -234,6 +246,7 @@ describe("application shortcut registry", () => {
     expect(visibleAppShortcutDefinitions("darwin").map((definition) => definition.id)).toEqual([
       "new-maker",
       "toggle-sidebar",
+      "toggle-right-sidebar",
       "cycle-permission-mode",
       "session-history-back",
       "session-history-forward",

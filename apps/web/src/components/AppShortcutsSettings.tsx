@@ -72,7 +72,7 @@ export function ShortcutComboKeycaps({
 
 export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
   if (id === "capture-region") return window.jokoDesktop?.regionCapture !== undefined;
-  if (id === "session-history-back" || id === "session-history-forward") return window.jokoDesktop !== undefined;
+  if (id === "toggle-right-sidebar" || id === "session-history-back" || id === "session-history-forward") return window.jokoDesktop !== undefined;
   return true;
 }
 

@@ -53,6 +53,60 @@ afterEach(async () => {
 });
 
 describe("Desktop system handoff App boundary", () => {
+  it("uses the current task Inspector shortcut and command without stealing editor, browser or modal keys", async () => {
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: desktopDeepLinkApi(vi.fn(), async () => true) });
+    const state = connectedState({ route: { kind: "session", sessionId: "current" }, sessions: [session("current")] });
+    const initial = { ...state, preferences: { ...state.preferences, inspectorOpen: false } };
+    const setInspectorOpen = vi.fn(async (_open: boolean) => undefined);
+    const app = renderApp(initial, { setInspectorOpen });
+    await app.render();
+    const trigger = app.container.querySelector<HTMLElement>(".skip-link")!;
+    const press = (code: string, target: HTMLElement = trigger, extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { code, key: code.slice(-1), bubbles: true, cancelable: true,
+        ctrlKey: true, shiftKey: true, ...extra });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    trigger.focus();
+    const browser = app.container.appendChild(document.createElement("div"));
+    browser.className = "browser-canvas";
+    await act(async () => {
+      expect(press("KeyB", browser)).toBe(false);
+      expect(press("KeyB", app.container.querySelector<HTMLInputElement>("#conversation-search-input")!)).toBe(false);
+      expect(press("KeyB", trigger, { isComposing: true })).toBe(false);
+      expect(press("KeyB", trigger, { repeat: true })).toBe(false);
+    });
+    browser.remove();
+    expect(setInspectorOpen).not.toHaveBeenCalled();
+    await act(async () => { expect(press("KeyB")).toBe(true); });
+    expect(setInspectorOpen).toHaveBeenCalledExactlyOnceWith(true);
+    trigger.focus();
+    await act(async () => { expect(press("KeyP")).toBe(true); });
+    const command = document.querySelector<HTMLButtonElement>('[data-command-id="toggle-right-sidebar"]')!;
+    expect(command.disabled).toBe(false);
+    expect([...command.querySelectorAll("kbd")].map(node => node.textContent)).toEqual(["Ctrl", "Shift", "B"]);
+    await act(async () => {
+      expect(press("KeyB", command)).toBe(false);
+      command.click();
+    });
+    expect(setInspectorOpen.mock.calls).toEqual([[true], [true]]);
+
+    await app.render({ ...initial, preferences: { ...initial.preferences, inspectorOpen: true,
+      appShortcutOverrides: { "toggle-right-sidebar": { code: "KeyG", ctrl: true, shift: true, alt: false, meta: false } } } });
+    trigger.focus();
+    await act(async () => {
+      expect(press("KeyB")).toBe(false);
+      expect(press("KeyG")).toBe(true);
+    });
+    expect(setInspectorOpen).toHaveBeenLastCalledWith(false);
+    await app.render({ ...initial, preferences: { ...initial.preferences, appShortcutOverrides: { "toggle-right-sidebar": null } } });
+    trigger.focus();
+    await act(async () => { expect(press("KeyB")).toBe(false); });
+    await app.render({ ...initial, route: { kind: "session", sessionId: "missing" } });
+    await act(async () => { expect(press("KeyB", document.body)).toBe(false); });
+    expect(setInspectorOpen).toHaveBeenCalledTimes(3);
+  });
+
   it("accepts only passive macOS session history swipes with native two-finger phases and a free horizontal axis", async () => {
     let phase!: (value: "begin" | "cancel" | "end") => void;
     const unsubscribe = vi.fn();

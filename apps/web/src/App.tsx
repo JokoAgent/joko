@@ -75,7 +75,7 @@ import {
   type DesktopApplicationMenuPreferenceView
 } from "./desktop-application-menu.js";
 import { useAppShortcut } from "./use-app-shortcut.js";
-import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
+import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
 import { paletteTasks, type PaletteTaskScope } from "./components/command-palette-tasks.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
@@ -1780,6 +1780,13 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     && state.route.kind === "session"
     && activeSession !== undefined
     && activeReviewerRun === undefined;
+  // Keep the host browser's bookmarks shortcut and independent Inspector windows untouched.
+  const toggleTaskInspector = window.jokoDesktop !== undefined && !auxiliaryApplicationWindow
+    && state.ready && connectionOwner !== undefined && state.route.kind === "session"
+    && !backgroundTaskRoute && !explicitSessionOwnerPending && activeSession !== undefined && !activeSession.hidden
+    && state.sessionAccess === undefined && state.taskSource?.kind !== "joined" && activeReviewerRun === undefined && !inspectorDetached
+    ? () => runAction("toggle-inspector", () => controller.setInspectorOpen(!shortcutInspectorOpen))
+    : undefined;
   const navigateFromApplicationMenu = async (route: Parameters<AppController["navigate"]>[0], canNavigate: () => boolean = () => true): Promise<boolean> => {
     if (state.route.kind !== "files") {
       if (!canNavigate()) return false;
@@ -2074,6 +2081,13 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     setWindowNavigationOpen(!effectiveNavigationOpen);
     return true;
   });
+  useAppShortcut("toggle-right-sidebar", shortcutOverrides, event => {
+    const owned = ".browser-canvas, .remote-browser__viewport, [role=menu], [role=dialog], [role=listbox]";
+    if (!toggleTaskInspector || !canOpenShortcutDialog(event) || document.activeElement?.closest(owned)
+      || event.composedPath().some(node => node instanceof Element && node.matches(owned))) return false;
+    toggleTaskInspector();
+    return true;
+  }, { enabled: toggleTaskInspector !== undefined });
   useAppShortcut("open-settings", shortcutOverrides, (event) => {
     if (shortcutBlocked(event)) return false;
     navigateFromShortcut({ kind: "settings" });
@@ -2247,6 +2261,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "new-maker": creatingNewSession ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "newSession" }),
     "open-settings": settingsRoute ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "settings" }),
     "toggle-sidebar": settingsRoute || formalFilesMode ? t("commandPalette.sidebarUnavailable") : () => setWindowNavigationOpen(!effectiveNavigationOpen),
+    "toggle-right-sidebar": toggleTaskInspector ?? t("commandPalette.sidebarUnavailable"),
     "session-history-back": visitCommand(previousVisit),
     "session-history-forward": visitCommand(nextVisit),
     "zoom-in": zoomCommand("zoom-in", "increase"),

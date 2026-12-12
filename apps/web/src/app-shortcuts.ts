@@ -12,6 +12,7 @@ import { isSystemReservedShortcut } from "./keyboard-reserved.js";
 export const APP_SHORTCUT_IDS = [
   "new-maker",
   "toggle-sidebar",
+  "toggle-right-sidebar",
   "cycle-permission-mode",
   "close-tab-or-window",
   "session-history-back",
@@ -106,6 +107,7 @@ const MODIFIER_CODES = new Set([
 const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   definition("new-maker", "app", (platform) => [modCombo("KeyN", platform)], { menuBacked: true }),
   definition("toggle-sidebar", "app", (platform) => [modCombo("KeyB", platform)]),
+  definition("toggle-right-sidebar", "app", platform => [modCombo("KeyB", platform, { shift: true })], { yieldsToUserBindings: true }),
   definition("cycle-permission-mode", "composer", () => [combo("Tab", { shift: true })]),
   definition("close-tab-or-window", "app", (platform) => [modCombo("KeyW", platform)], {
     rebindable: false,

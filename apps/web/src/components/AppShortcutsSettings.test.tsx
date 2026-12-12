@@ -53,6 +53,7 @@ describe("application shortcut settings", () => {
     modal.remove();
     expect(await press()).toBe(true);
     const search = required(help()?.querySelector<HTMLInputElement>("input"));
+    expect(help()?.querySelector('[data-shortcut-help="toggle-right-sidebar"]')).toBeNull();
     expect(help()?.querySelector('[data-shortcut-help="copy-conversation-markdown"]')).toBeNull();
     expect(help()?.textContent).toContain("Quick-switch sessions 1–9");
     await setSearchValue(search, mac ? "⌘/" : "Ctrl+/");
@@ -69,6 +70,25 @@ describe("application shortcut settings", () => {
     expect(help()).toBeNull();
     expect(await press()).toBe(true);
     expect(help()?.querySelector("input")?.value).toBe("");
+  });
+
+  it("shows the live task Inspector shortcut in Desktop help and settings", async () => {
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { platform: "win32", capabilities: [] } });
+    try {
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      roots.push(root);
+      const overrides = { "toggle-right-sidebar": { code: "KeyG", shift: true, ctrl: true, meta: false, alt: false } };
+      await act(async () => root.render(<>
+        <AppShortcutsSettings controller={{} as AppController} overrides={overrides} t={(id, values) => translate("en", id, values)} />
+        <ShortcutHelpDialog overrides={overrides} t={(id, values) => translate("en", id, values)} onCustomize={vi.fn()} />
+      </>));
+      expect(container.querySelector('[aria-label="Edit shortcut for Toggle task details"]')).not.toBeNull();
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "Slash", key: "/", ctrlKey: true, cancelable: true })); });
+      const row = required(document.querySelector('[data-shortcut-help="toggle-right-sidebar"]'));
+      expect(row.textContent).toContain("Toggle task details");
+      expect([...row.querySelectorAll("kbd")].map(node => node.textContent)).toEqual(["Ctrl", "Shift", "G"]);
+    } finally { Reflect.deleteProperty(window, "jokoDesktop"); }
   });
 
   it("renders accessible editors with tokenized physical <kbd> keycaps while keeping delegated actions hidden", async () => {
