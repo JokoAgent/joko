@@ -15025,7 +15025,10 @@ export class MobileClient {
     const target = owner.targets.find((value) => value.targetId === session.targetId)!;
     const events = this.#state.window ?? [...this.#state.older, ...detail.timeline, ...this.#state.live];
     const source = resolveMobileMessageRewindSource(events, session.sessionId, eventId, owner.generation,
-      mobileScopedSessionCapability(backend, "session.rewind_to_start", target));
+      mobileScopedSessionCapability(backend, "session.rewind_to_start", target), {
+        session, backend, owner: this.#joinedTask ? undefined : owner.sessions.find(item => item.sessionId === session.sessionId),
+        ownerBackend: owner.backends.find(item => item.backendId === session.backendId)
+      });
     if (!source || !timelineRows(events).some((row) => row.id === source.messageId && row.eventId === eventId && row.completed && row.kind === "user")) return undefined;
     const workspaceId = session.localWorkspace?.workspaceId || session.worktree?.workspaceId || target.workspaceId;
     const workspaces = owner.workspaces.filter((value) => value.workspaceId === workspaceId && value.targetId === session.targetId);
@@ -15036,11 +15039,12 @@ export class MobileClient {
     const idle = mobileMessageRewindIdle(session, detail)
       && !this.#state.pending.some((value) => value.sessionId === session.sessionId
         && (value.kind.startsWith("session-") || value.kind === "workspace-rewind"));
-    const canDialogue = idle && source.target !== undefined && mobileRewindCapability(backend, capabilityNames.sessionRewind);
+    const canDialogue = idle && (source.rebuildFromHistory === true
+      || source.target !== undefined && mobileRewindCapability(backend, capabilityNames.sessionRewind));
     const canFiles = idle && workspace !== undefined && source.runId !== undefined && mobileRewindCapability(backend, "workspace.rewind");
-    return { authorityKey: JSON.stringify([context.controls.authorityKey, source.sourceKey, workspace?.workspaceId ?? "",
+    return { authorityKey: JSON.stringify([context.controls.authorityKey, context.controls.surfaceOwnerKey, source.sourceKey, workspace?.workspaceId ?? "",
       entityVersionKey(workspace?.version), workspace?.serverPathDisplay ?? "", workspace?.location?.kind ?? null]),
-      surfaceOwnerKey: context.controls.surfaceOwnerKey, sessionId: session.sessionId, source,
+      surfaceOwnerKey: JSON.stringify([context.controls.surfaceOwnerKey, source.sourceKey]), sessionId: session.sessionId, source,
       ...(workspace ? { workspace } : {}), canDialogue, canFiles, canRewind: canDialogue || canFiles };
   }
 
@@ -15085,6 +15089,7 @@ export class MobileClient {
     const credential = this.#ready(); const epoch = this.#epoch; const profileId = this.#activeProfileId!;
     const session = this.#selectedSession()!; const operationId = this.newId(); const identity = { profileId, sessionId: session.sessionId };
     const serviceGeneration = this.#state.owner!.generation;
+    const history = mode === "dialogue" && controls.source.rebuildFromHistory === true;
     const current = (): boolean => !signal.aborted && this.#current(epoch) && this.#foreground && this.#credential === credential
       && this.#state.status === "connected" && this.#state.selectedId === session.sessionId
       && this.#selectedSession()?.backendId === session.backendId && this.#selectedSession()?.targetId === session.targetId;
@@ -15097,15 +15102,17 @@ export class MobileClient {
         if (!this.composerDrafts) throw new Error("Retained task drafts are unavailable on this mobile client.");
         await this.composerDrafts.flush(identity);
         if (!dispatchCurrent()) return { kind: "retired" };
-        await this.composerDrafts.retainOperationInput(identity, operationId, original.source.draft);
-        retained = true;
-        if (!dispatchCurrent()) { await this.composerDrafts.clearOperationInput(identity, operationId); return { kind: "retired" }; }
+        if (!history) {
+          await this.composerDrafts.retainOperationInput(identity, operationId, controls.source.draft);
+          retained = true;
+          if (!dispatchCurrent()) { await this.composerDrafts.clearOperationInput(identity, operationId); return { kind: "retired" }; }
+        }
       }
       const mutation = create(OperationMutationSchema, {
         preconditions: [this.#sessionRuntimePrecondition(session)],
         payload: mode === "dialogue" ? { case: "navigateSessionBranch", value: create(NavigateSessionBranchMutationSchema, {
-          sessionId: session.sessionId, target: original.source.target!, summarize: false, customInstructions: "",
-          sourceMessageId: original.source.messageId, sourceEventId: original.source.eventId
+          sessionId: session.sessionId, ...(history ? { rebuildFromHistory: true } : { target: controls.source.target! }),
+          sourceMessageId: controls.source.messageId, sourceEventId: eventId
         }) } : { case: "executeWorkspaceRewind", value: create(ExecuteWorkspaceRewindMutationSchema, {
           workspaceId: controls.workspace!.workspaceId, previewId: files!.previewId, changeSetId: files!.changeSetId,
           confirmFileRestore: true, allowDialogueOnly: false
@@ -15114,9 +15121,11 @@ export class MobileClient {
       const receipt = { kind: mode === "dialogue" ? "session-rewind" as const : "workspace-rewind" as const,
         sessionId: session.sessionId, eventId, backendId: session.backendId, targetId: session.targetId,
         sourceGeneration: session.nativeBinding!.runtimeGeneration.toString(),
+        ...(history ? { historyRewind: { messageId: controls.source.messageId,
+          mutationDigest: bytesToHex(sha256(toBinary(OperationMutationSchema, mutation))) } } : {}),
         ...(mode === "files" ? { workspaceId: controls.workspace!.workspaceId, changeSetId: files!.changeSetId } : {}) };
       const result = await this.#submitTerminal(mutation, receipt, operationId, true, false, {
-        signal, isCurrent: current, beforeDispatch: dispatchCurrent,
+        signal, isCurrent: current, beforeDispatch: dispatchCurrent, retireUndispatched: history,
         beforeTerminalReceipt: async (operation) => {
           if (operation.state !== OperationState.SUCCEEDED) return;
           await this.#recoverMessageRewindReceipt({ ...receipt, operationId, connectionId: credential.connectionId, state: "unknown" },
@@ -15183,6 +15192,15 @@ export class MobileClient {
       throw new Error("The saved conversation rewind no longer has its exact task authority. Its operation was not resent.");
     }
     let restoreCurrent = current;
+    if (pending.historyRewind) {
+      // Rebuild commits a new binding. No edit-and-resend input belongs to this Operation.
+      if (!this.#operationReceiptMatches(operation, pending) || binding.runtimeGeneration <= sourceGeneration
+        || session.version?.generation !== binding.runtimeGeneration || operation.generation !== owner.snapshot.generation
+        || (operation.version?.revision?.value ?? 0n) < 1n || (owner.snapshot.revision?.value ?? 0n) < operation.version!.revision!.value) {
+        throw new Error("The new conversation binding is not confirmed. Check the original rewind operation.");
+      }
+      return;
+    }
     if (binding.runtimeGeneration === sourceGeneration) {
       const serviceGeneration = dispatch?.serviceGeneration ?? originalOwner?.generation ?? 0n;
       const mutation = operation.mutation, payload = mutation?.payload;
@@ -19017,7 +19035,7 @@ export class MobileClient {
         || pending.kind === "queue-resume" || authority?.retireUndispatched) {
         try { await this.#retireUndispatchedReceipt(pending); }
         finally { this.#preparingInteractionReceipts.delete(pending); }
-        if (pending.kind === "workspace-rewind" && markBusy && this.#current(epoch)) this.#set({ busy: false });
+        if ((pending.kind === "workspace-rewind" || pending.historyRewind) && markBusy && this.#current(epoch)) this.#set({ busy: false });
         return { accepted: false, definitive: true };
       }
       return { accepted: false, definitive: false };
@@ -19174,6 +19192,19 @@ export class MobileClient {
   }
 
   #operationReceiptMatches(operation: Operation, pending: PendingOperation): boolean {
+    if (pending.kind === "session-rewind") {
+      const mutation = operation.mutation;
+      const request = mutation?.payload.case === "navigateSessionBranch" ? mutation.payload.value : undefined;
+      if (pending.historyRewind) {
+        return !this.#joinedTask && !pending.taskJoinId && operation.operationId === pending.operationId
+          && operation.connectionId === pending.connectionId && !!mutation && request?.rebuildFromHistory === true
+          && request.sessionId === pending.sessionId && request.sourceEventId === pending.eventId
+          && request.sourceMessageId === pending.historyRewind.messageId
+          && mutation.preconditions[0]?.expectedGeneration.toString() === pending.sourceGeneration
+          && bytesToHex(sha256(toBinary(OperationMutationSchema, mutation))) === pending.historyRewind.mutationDigest;
+      }
+      if (request?.rebuildFromHistory) return false;
+    }
     if (pending.taskJoinId !== undefined) {
       if (this.#joinedTask?.source.joined.joinId !== pending.taskJoinId) return false;
       try { assertMobileSharedTaskOperation(this.#joinedTask.source, pending.operationId, operation); }
@@ -19313,6 +19344,10 @@ export class MobileClient {
             continue;
           }
           const messageRewind = pending.kind === "session-rewind" || pending.kind === "workspace-rewind";
+          if (messageRewind && !this.#operationReceiptMatches(operation, pending)) {
+            this.#set({ error: "The rewind result does not match the saved operation. It was not resent." });
+            continue;
+          }
           const exactOperation = operation.operationId === pending.operationId && operation.connectionId === pending.connectionId;
           if (isMobileExtensionReceiptKind(pending.kind)
             && exactOperation && operation.state === OperationState.SUCCEEDED) {
@@ -19325,7 +19360,7 @@ export class MobileClient {
             if (!this.#current(epoch)) return;
           }
           await this.#receipt(operation, pending, epoch, true);
-          if (pending.kind === "session-rewind" && exactOperation && isTerminal(operation.state) && this.#current(epoch)
+          if (pending.kind === "session-rewind" && !pending.historyRewind && exactOperation && isTerminal(operation.state) && this.#current(epoch)
             && !this.#state.pending.some((value) => value.operationId === pending.operationId)) {
             await this.composerDrafts?.clearOperationInput({ profileId: pending.taskJoinId
               ? mobileSharedTaskDraftProfileId(credential.profileId, credential.serverId, credential.origin, pending.taskJoinId)

@@ -49,6 +49,7 @@ export interface PendingOperation {
   readonly runId?: string;
   readonly eventId?: string;
   readonly sourceMessageId?: string;
+  readonly historyRewind?: { readonly messageId: string; readonly mutationDigest: string };
   readonly nativeEntryId?: string;
   readonly historyForkTarget?: { readonly backendId: string; readonly providerId: string; readonly modelId: string;
     readonly effortId?: string; readonly fastMode: boolean | "ultrafast" };
@@ -664,6 +665,13 @@ function isPending(value: unknown): value is PendingOperation {
   if (["session-rewind", "workspace-rewind"].includes(String(record.kind)) && (!validReceiptIdentity(record.sessionId)
     || !validReceiptIdentity(record.eventId) || !validReceiptIdentity(record.targetId) || !validReceiptIdentity(record.backendId)
     || record.sourceGeneration === undefined)) return false;
+  if (record.historyRewind !== undefined) {
+    const history = record.historyRewind;
+    if (record.kind !== "session-rewind" || record.taskJoinId !== undefined || !history || typeof history !== "object"
+      || !("messageId" in history) || !validReceiptIdentity(history.messageId, 1_024)
+      || !("mutationDigest" in history) || typeof history.mutationDigest !== "string" || !/^[0-9a-f]{64}$/u.test(history.mutationDigest)
+      || Object.keys(history).some(key => key !== "messageId" && key !== "mutationDigest")) return false;
+  }
   if (record.kind === "workspace-rewind" && (!validReceiptIdentity(record.workspaceId) || !validReceiptIdentity(record.changeSetId))) return false;
   if (["schedule-run", "schedule-enable", "schedule-runs-read"].includes(String(record.kind))
     && !validReceiptIdentity(record.scheduleId)) return false;

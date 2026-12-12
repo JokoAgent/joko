@@ -14379,6 +14379,108 @@ describe("native message rewinds", () => {
     return (await app.loadTaskMessageRewindPreview(controls.authorityKey, "rewind-complete", new AbortController().signal))!;
   }
 
+  function historyRewindFixture(generation = 7n) {
+    const f = fixture();
+    f.state.source.historyRewindAllowed = true;
+    for (const event of f.state.events) {
+      event.identity!.generation = generation;
+      event.identity!.backendId = generation < 8n ? "former-backend" : "backend";
+      event.identity!.targetId = "target";
+      if (event.payload?.kind.case === "messageStarted") event.payload.kind.value.inputDelivery = MessageInputDelivery.PROMPT;
+    }
+    return f;
+  }
+
+  it.each(["cross-generation", "no-native-rewind"] as const)(
+    "submits an authorized %s history rewind without replaying the input or changing the existing draft", async path => {
+      const f = historyRewindFixture(path === "cross-generation" ? 7n : 8n);
+      if (path === "no-native-rewind") {
+        f.backend.capabilities!.capabilities.find(item => item.name === capabilityNames.sessionRewind)!.support = CapabilitySupport.UPSTREAM_MISSING;
+      }
+      const saved = memoryStorage(credential), drafts = memoryDraftStores();
+      const identity = { profileId: credential.profileId, sessionId: "session" };
+      drafts.composer.save(identity, plainTextMobileComposerDraft("My unsent text"));
+      const retain = vi.spyOn(drafts.composer, "retainOperationInput");
+      vi.mocked(f.network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
+        expect(saved.pending()).toMatchObject([{ kind: "session-rewind", connectionId: credential.connectionId, operationId,
+          sessionId: "session", sourceGeneration: "8", eventId: "rewind-complete", state: "unknown",
+          historyRewind: { messageId: "rewind-message", mutationDigest: expect.stringMatching(/^[a-f0-9]{64}$/u) } }]);
+        expect(mutation.preconditions).toMatchObject([{ entity: { kind: EntityKind.SESSION, id: "session" },
+          expectedGeneration: 8n, expectedRevision: { value: 9n } }]);
+        expect(mutation.payload).toMatchObject({ case: "navigateSessionBranch", value: { sessionId: "session",
+          sourceMessageId: "rewind-message", sourceEventId: "rewind-complete", rebuildFromHistory: true,
+          summarize: false, customInstructions: "", requireLatestUser: false } });
+        if (mutation.payload.case === "navigateSessionBranch") expect(mutation.payload.value.target).toBeUndefined();
+        f.advance(); f.state.source.nativeBinding!.opaqueReference = "rebuilt";
+        return f.inPlaceReceipt(operationId, mutation);
+      });
+      const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, drafts); await app.start();
+      const value = await preview(app);
+      expect(value.controls).toMatchObject({ canDialogue: true, source: { rebuildFromHistory: true } });
+      expect(value.controls.source.target).toBeUndefined();
+      if (path === "cross-generation") {
+        expect(value.controls.canFiles).toBe(false);
+        expect(f.network.listWorkspaceChangeSets).not.toHaveBeenCalled();
+        await expect(app.commitTaskMessageRewind(value, "files", new AbortController().signal)).rejects.toThrow(/preview changed/u);
+      }
+      await expect(app.commitTaskMessageRewind(value, "dialogue", new AbortController().signal)).resolves.toEqual({ kind: "rewound", mode: "dialogue" });
+      expect(saved.pending()).toEqual([]);
+      expect(app.state.detail!.sessions[0]!.nativeBinding!.runtimeGeneration).toBe(9n);
+      expect(app.state.detail!.timeline).toEqual([]);
+      expect(retain).not.toHaveBeenCalled();
+      expect((await drafts.composer.readDurable(identity))?.text).toBe("My unsent text");
+      expect(app.state.restoredComposerDraft).toBeUndefined();
+      expect(f.network.submit).toHaveBeenCalledOnce();
+    }
+  );
+
+  it("checks only the original history rewind after a lost response and keeps mismatched receipts pending across restart", async () => {
+    const f = historyRewindFixture(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    const identity = { profileId: credential.profileId, sessionId: "session" };
+    drafts.composer.save(identity, plainTextMobileComposerDraft("Do not replace"));
+    let receipt!: Operation;
+    vi.mocked(f.network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
+      receipt = f.inPlaceReceipt(operationId, mutation);
+      throw new Error("Lost response");
+    });
+    const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, drafts); await app.start();
+    await expect(app.commitTaskMessageRewind(await preview(app), "dialogue", new AbortController().signal)).resolves.toEqual({ kind: "unknown" });
+    expect(app.taskMessageRewindControls("rewind-complete")?.canRewind).toBe(false);
+    app.dispose(); f.advance(); f.state.source.nativeBinding!.opaqueReference = "rebuilt";
+    const wrong = clone(OperationSchema, receipt);
+    if (wrong.mutation?.payload.case !== "navigateSessionBranch") throw new Error("Missing history rewind");
+    wrong.mutation.payload.value.sourceMessageId = "another-message";
+    const stale = clone(OperationSchema, receipt);
+    stale.mutation!.preconditions[0]!.expectedRevision!.value = 7n;
+    vi.mocked(f.network.getOperation).mockResolvedValueOnce(wrong).mockResolvedValueOnce(stale).mockResolvedValue(receipt);
+    const cold = { ...drafts, composer: new MobileComposerDraftStore(drafts.composer.driver) };
+    const restarted = client(f.network, saved.storage, undefined, undefined, undefined, undefined, cold); await restarted.start();
+    expect(saved.pending()).toMatchObject([{ operationId: receipt.operationId, historyRewind: { messageId: "rewind-message" } }]);
+    await restarted.reconcile();
+    expect(saved.pending()).toHaveLength(1);
+    expect(restarted.state.restoredComposerDraft).toBeUndefined();
+    await restarted.reconcile();
+    expect(saved.pending()).toEqual([]);
+    expect(f.network.getOperation).toHaveBeenCalledWith(credential, receipt.operationId, expect.any(AbortSignal));
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    expect((await cold.composer.readDurable(identity))?.text).toBe("Do not replace");
+    expect(restarted.state.restoredComposerDraft).toBeUndefined();
+  });
+
+  it("rejects a history confirmation when the original grant disappears during receipt storage", async () => {
+    const f = historyRewindFixture(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, drafts); await app.start();
+    const save = saved.storage.savePending;
+    saved.storage.savePending = vi.fn(async items => {
+      await save(items);
+      if (items.some(item => item.historyRewind)) app.state.owner!.sessions[0]!.historyRewindAllowed = false;
+    });
+    await expect(app.commitTaskMessageRewind(await preview(app), "dialogue", new AbortController().signal)).resolves.toEqual({ kind: "rejected" });
+    expect(saved.pending()).toEqual([]);
+    expect(app.state.busy).toBe(false);
+    expect(f.network.submit).not.toHaveBeenCalled();
+  });
+
   async function openOldRewindWindow(app: MobileClient, network: MobileNetwork, events: readonly Event[]) {
     const source = events.map(item => create(EventSchema, { ...item, cursor: { ...item.cursor!, opaqueToken: `cursor-${item.cursor!.sequence}` } }));
     vi.mocked(network.readAround).mockResolvedValueOnce(source);
@@ -14391,7 +14493,7 @@ describe("native message rewinds", () => {
   }
 
   it("persists approved input and body-free receipt before native dialogue rewind, then merges the draft before receipt clearance and refreshes new history", async () => {
-    const f = fixture(); const saved = memoryStorage(credential); const drafts = memoryDraftStores();
+    const f = historyRewindFixture(8n); const saved = memoryStorage(credential); const drafts = memoryDraftStores();
     const identity = { profileId: credential.profileId, sessionId: "session" };
     drafts.composer.save(identity, plainTextMobileComposerDraft("Keep newer input")); await drafts.composer.flush(identity);
     vi.mocked(f.network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
@@ -14401,6 +14503,7 @@ describe("native message rewinds", () => {
       expect(mutation).toMatchObject({ preconditions: [{ expectedGeneration: 8n, expectedRevision: { value: 9n } }],
         payload: { case: "navigateSessionBranch", value: { sessionId: "session", target: { kind: { case: "nativeEntryId", value: "public-boundary" } },
           sourceMessageId: "rewind-message", sourceEventId: "rewind-complete", requireLatestUser: false, summarize: false, customInstructions: "" } } });
+      if (mutation.payload.case === "navigateSessionBranch") expect(mutation.payload.value.rebuildFromHistory).toBeUndefined();
       f.advance(); return f.operation(operationId);
     });
     const save = saved.storage.savePending;

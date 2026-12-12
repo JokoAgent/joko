@@ -57,6 +57,25 @@ function button(label: string) {
 async function click(label: string) { await act(async () => button(label).click()); }
 
 describe("native message rewind preview and confirmation", () => {
+  it("explains the history cut without promising an input restore and requires explicit dialogue-only confirmation", async () => {
+    const history = { ...controls, source: { ...controls.source, rebuildFromHistory: true as const }, canFiles: false };
+    load.mockResolvedValue({ controls: history });
+    commit.mockResolvedValue({ kind: "unknown" });
+    await render(history);
+    expect(host.textContent).toContain("Original input");
+    expect(host.textContent).toContain("removes this message and everything after it");
+    expect(host.textContent).toContain("Your files and draft stay unchanged. Nothing is resent.");
+    expect(host.textContent).not.toContain("restores this input");
+    expect(button("Restore files only").disabled).toBe(true);
+    expect(commit).not.toHaveBeenCalled();
+    await click("Rewind dialogue only");
+    expect(commit).toHaveBeenCalledExactlyOnceWith({ controls: history }, "dialogue", expect.any(AbortSignal));
+    expect(button("Rewind dialogue only").disabled).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    await render(history, true, false, "zh-CN");
+    expect(host.textContent).toContain("文件和当前草稿不变，不会重新发送");
+  });
+
   it("shows exact changes and gaps, dispatches the selected mode once, and keeps unknown results read-only until operation reconciliation", async () => {
     let finish!: (result: MobileMessageRewindResult) => void;
     commit.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));

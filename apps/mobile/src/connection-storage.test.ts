@@ -489,7 +489,10 @@ describe("current-v1 mobile connection storage", () => {
         sessionId: "session-one", eventId: "event-one", backendId: "backend", targetId: "target", sourceGeneration: "8", state: "unknown" as const },
       { operationId: "files-rewind", connectionId: first.connectionId, kind: "workspace-rewind" as const,
         sessionId: "session-one", eventId: "event-one", backendId: "backend", targetId: "target", sourceGeneration: "8",
-        workspaceId: "workspace", changeSetId: "checkpoint", state: "unknown" as const }
+        workspaceId: "workspace", changeSetId: "checkpoint", state: "unknown" as const },
+      { operationId: "history-rewind", connectionId: first.connectionId, kind: "session-rewind" as const,
+        sessionId: "session-one", eventId: "event-one", backendId: "backend", targetId: "target", sourceGeneration: "8",
+        historyRewind: { messageId: "message-one", mutationDigest: "a".repeat(64) }, state: "unknown" as const }
     ];
 
     await storage.savePending(receipts);
@@ -509,7 +512,12 @@ describe("current-v1 mobile connection storage", () => {
       { operationId: "clone-without-session", connectionId: first.connectionId, kind: "session-clone", state: "unknown" },
       { operationId: "fork-without-event", connectionId: first.connectionId, kind: "session-fork", sessionId: "session-one", state: "unknown" },
       { ...receipts[7], operationId: "rewind-no-generation", sourceGeneration: undefined },
-      { ...receipts[8], operationId: "files-no-checkpoint", changeSetId: undefined }
+      { ...receipts[8], operationId: "files-no-checkpoint", changeSetId: undefined },
+      { ...receipts[9], operationId: "guest-history", taskJoinId: "guest" },
+      { ...receipts[9], operationId: "wrong-body", historyRewind: { messageId: "message-one", mutationDigest: "bad" } },
+      { ...receipts[9], operationId: "missing-message", historyRewind: { mutationDigest: "a".repeat(64) } },
+      { ...receipts[9], operationId: "saved-body", historyRewind: { ...receipts[9]!.historyRewind, text: "private" } },
+      { ...receipts[8], operationId: "files-with-history", historyRewind: receipts[9]!.historyRewind }
     ]));
     await expect(storage.loadPending()).resolves.toEqual(receipts);
   });

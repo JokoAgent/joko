@@ -99,14 +99,15 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
     <Text style={[styles.buttonText, { color: mobileAccentInk }]}>{label}</Text>
   </Pressable>;
   const files = preview?.files; const expired = expires !== undefined && expires <= Date.now();
+  const history = controls?.source.rebuildFromHistory === true;
   const ready = phase === "ready" && !busy && preview?.controls.authorityKey === controls?.authorityKey;
   return <Modal visible={active} animationType="slide" onRequestClose={close}>
     <SafeAreaView style={[styles.fill, { backgroundColor: colors.background }]}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "rewind.title")}</Text>
-        <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "rewind.body")}</Text>
+        <Text style={[styles.body, { color: history ? colors.negative : colors.muted }]}>{mobileMessage(locale, history ? "rewind.historyBody" : "rewind.body")}</Text>
         <Text selectable style={[styles.source, { color: colors.ink, backgroundColor: colors.surface }]}>{controls?.source.draft.text.slice(0, 480)}</Text>
-        {controls?.canDialogue && <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "rewind.attachments")}</Text>}
+        {controls?.canDialogue && !history && <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "rewind.attachments")}</Text>}
         {!controls?.canDialogue && <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "rewind.dialogueUnavailable")}</Text>}
         {phase === "loading" && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{mobileMessage(locale, "rewind.loading")}</Text>}
         {phase === "committing" && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{mobileMessage(locale, "rewind.working")}</Text>}

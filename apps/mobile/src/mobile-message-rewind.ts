@@ -2,7 +2,7 @@ import { clone, toBinary } from "@bufbuild/protobuf";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
-  BackgroundTaskState, CapabilitySupport, EventSchema, InteractionState, MessageRole, NativeNavigationTargetSchema,
+  BackgroundTaskState, capabilityNames, CapabilitySupport, EventSchema, InteractionState, MessageInputDelivery, MessageRole, NativeNavigationTargetSchema,
   QueueItemState, RewindSafety, RunState, SessionState,
   type BackendDescriptor, type Event, type NativeNavigationTarget, type Session, type Snapshot, type Target,
   type WorkspaceChangeSet, type WorkspaceDescriptor, type WorkspaceRewindPreview
@@ -12,6 +12,7 @@ import { canonicalWorkspacePath } from "./workspace-files";
 
 export interface MobileMessageRewindSource {
   readonly eventId: string; readonly messageId: string; readonly sourceKey: string;
+  readonly rebuildFromHistory?: true;
   readonly target?: NativeNavigationTarget; readonly runId?: string; readonly draft: MobileComposerDraft;
 }
 export interface MobileMessageRewindControls {
@@ -52,9 +53,24 @@ export function mobileMessageRewindIdle(session: Session, detail: Snapshot): boo
       && [BackgroundTaskState.QUEUED, BackgroundTaskState.RUNNING, BackgroundTaskState.WAITING].includes(value.state));
 }
 
-/** Only a public rewind_before proves this user boundary. parent_entry_id is never a rewind substitute. */
+interface RewindRuntime {
+  readonly session: Session;
+  readonly backend: BackendDescriptor;
+  readonly owner?: Session;
+  readonly ownerBackend?: BackendDescriptor;
+}
+
+function lacksNativeRewind(backend: BackendDescriptor | undefined): boolean {
+  const manifest = backend?.capabilities;
+  if (!manifest?.schemaVersion || !manifest.revision?.value) return false;
+  const matches = manifest.capabilities.filter(value => value.name === capabilityNames.sessionRewind);
+  return matches.length === 0 || matches.length === 1 && [CapabilitySupport.UPSTREAM_MISSING,
+    CapabilitySupport.NOT_IMPLEMENTED, CapabilitySupport.PLATFORM_LIMITED].includes(matches[0]!.support);
+}
+
+/** Only a public rewind_before proves a native boundary. A history rebuild never consumes it. */
 export function resolveMobileMessageRewindSource(events: readonly Event[], sessionId: string, eventId: string,
-  generation: bigint, allowStart: boolean): MobileMessageRewindSource | undefined {
+  generation: bigint, allowStart: boolean, runtime?: RewindRuntime): MobileMessageRewindSource | undefined {
   const exact = events.filter((event) => event.eventId === eventId);
   if (exact.length !== 1 || !validId(eventId) || !validId(sessionId)) return undefined;
   const event = exact[0]!; const payload = event.payload?.kind;
@@ -66,6 +82,29 @@ export function resolveMobileMessageRewindSource(events: readonly Event[], sessi
   if (starts.length > 1) return undefined;
   const start = starts[0]; const started = start?.payload?.kind.case === "messageStarted" ? start.payload.kind.value : undefined;
   if (started && started.role !== MessageRole.USER) return undefined;
+  // The cursor belongs to the service. Only EventIdentity carries the original runtime generation.
+  const sourceGeneration = event.identity.generation;
+  const activeGeneration = runtime?.session.nativeBinding?.runtimeGeneration;
+  if (runtime && activeGeneration && (sourceGeneration > activeGeneration
+    || start?.identity?.generation && start.identity.generation !== sourceGeneration
+    || event.identity.targetId && event.identity.targetId !== runtime.session.targetId
+    || sourceGeneration === activeGeneration && event.identity.backendId && event.identity.backendId !== runtime.session.backendId)) return undefined;
+  const priorRuntime = !!activeGeneration && sourceGeneration > 0n && sourceGeneration < activeGeneration;
+  const rebuildFromHistory = runtime?.session.historyRewindAllowed === true && runtime.owner?.historyRewindAllowed === true
+    && runtime.owner.nativeBinding?.opaqueReference === runtime.session.nativeBinding?.opaqueReference
+    && !!runtime.session.nativeBinding?.opaqueReference && runtime.session.nativeBinding.backendId === runtime.session.backendId
+    && (priorRuntime || sourceGeneration === activeGeneration && sourceGeneration > 0n
+      && lacksNativeRewind(runtime.backend) && lacksNativeRewind(runtime.ownerBackend))
+    && payload.case === "messageCompleted" && event.cursor.sequence > 0n
+    && !payload.value.sharedTaskAuthor && !payload.value.partnerPrivateOrigin && !payload.value.partnerPackageOpening
+    && !started?.automaticContinuation && !started?.objectiveContinuation && !started?.inputHandoffContinuation
+    && !started?.backgroundCommandContinuation && !started?.automationOrigin && !started?.partnerPrivateOrigin
+    && !started?.collaborationReportOrigin && !started?.taskMessageOrigin && !started?.sharedTaskAuthor
+    && (!started || [MessageInputDelivery.UNSPECIFIED, MessageInputDelivery.PROMPT].includes(started.inputDelivery))
+    && (!start || !!start.cursor && start.cursor.sequence < event.cursor.sequence)
+    && events.filter(item => item.identity?.sessionId === sessionId && item.payload?.kind.case === "messageCompleted"
+      && item.payload.kind.value.messageId === payload.value.messageId).length === 1;
+  if (priorRuntime && !rebuildFromHistory) return undefined;
   const current = payload.value.nativeIdentity; const before = started?.nativeIdentity;
   if (current && before && ["entryId", "parentEntryId"].some((key) => {
     const field = key as "entryId" | "parentEntryId";
@@ -83,8 +122,9 @@ export function resolveMobileMessageRewindSource(events: readonly Event[], sessi
       ? restoreMobileComposerInput(started.userInput, { sessionId, messageId: payload.value.messageId, eventId: start!.eventId })
       : plainTextMobileComposerDraft(payload.case === "messageCompleted"
         ? payload.value.blocks.flatMap((block) => block.content.case === "text" ? [block.content.value] : []).join("\n") : "");
-    return { eventId, messageId: payload.value.messageId, draft, ...(target ? { target: clone(NativeNavigationTargetSchema, target) } : {}),
-      ...(runId && validId(runId) ? { runId } : {}), sourceKey: JSON.stringify([eventId,
+    return { eventId, messageId: payload.value.messageId, draft,
+      ...(rebuildFromHistory ? { rebuildFromHistory: true as const } : target ? { target: clone(NativeNavigationTargetSchema, target) } : {}),
+      ...(!priorRuntime && runId && validId(runId) ? { runId } : {}), sourceKey: JSON.stringify([eventId, rebuildFromHistory,
         bytesToHex(sha256(toBinary(EventSchema, event))), start ? bytesToHex(sha256(toBinary(EventSchema, start))) : ""]) };
   } catch { return undefined; }
 }
