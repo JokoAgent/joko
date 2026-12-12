@@ -349,15 +349,20 @@ describe("OperationalStore", () => {
         toolInputJson: '{"key":"child-input-sentinel"}', ...patch
       } }
     });
+    // Missing wire fields must be absent: the Store encodes explicit undefined as null.
+    const without = (source: ReturnType<typeof start>, key: "toolInputJson" | "childId" | "toolCallId") => {
+      const { [key]: _omitted, ...entry } = source.payload.entry;
+      return { ...source, payload: { ...source.payload, entry } };
+    };
     const legacy = start(1);
     const controls = [
-      start(2, { toolPhase: "end", content: "unproven old result", toolInputJson: undefined }),
-      start(3, { toolName: "mcp__ordinary__memory_read" }), start(4, { childId: undefined }),
+      without(start(2, { toolPhase: "end", content: "unproven old result" }), "toolInputJson"),
+      start(3, { toolName: "mcp__ordinary__memory_read" }), without(start(4), "childId"),
       start(5, { id: "another-entry" }), { ...start(6), metadata: { ...metadata, namespace: "other" } },
       { ...start(7), metadata: { ...metadata, fields: { ...metadata.fields, nativeTaskProjection: false } } },
       { ...start(8), metadata: { ...metadata, fields: { ...metadata.fields, sessionGeneration: 1 } } },
       { ...start(9), metadata: { ...metadata, fields: { ...metadata.fields, queryGeneration: 0 } } },
-      start(10, { toolCallId: undefined })
+      without(start(10), "toolCallId")
     ];
     const visible = { ...legacy.payload, entry: { ...legacy.payload.entry, toolInputJson: "[private memory payload withheld]" } };
     const published: unknown[] = [];
