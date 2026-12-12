@@ -9157,6 +9157,31 @@ export class OperationalStore {
     });
   }
 
+  /** Read the same current leaf used by message actions, never the raw native tree. */
+  readSessionRuntimeHandoffHistory(sessionId: string): PersistedEvent[] {
+    const history: PersistedEvent[] = [];
+    const limit = 100_000;
+    let afterCursor = 0n;
+    for (;;) {
+      const page = this.listEvents({ sessionId, activeNativeTimeline: true, afterCursor, limit });
+      for (const event of page) {
+        const row = event.payload;
+        if (row.type === "message_complete" && (row.partnerPrivateOrigin !== undefined || isInternalContinuation(row))) continue;
+        // Keep the conversation and the evidence used by full/delta handoffs,
+        // not native leaf markers, queue state or other runtime control traffic.
+        if (row.type === "message_complete" || row.type === "text_delta" || row.type === "artifact"
+          || row.type === "tool_start" || row.type === "tool_update" || row.type === "tool_result"
+          || row.type === "interaction_opened" || row.type === "interaction_resolved" || row.type === "interaction_dismissed"
+          || row.type === "runtime_handoff" || row.type === "error"
+          || row.type === "run_state" && row.state === "failed" && row.error?.code === "CONTENT_POLICY") {
+          history.push(event);
+        }
+      }
+      if (page.length < limit) return history;
+      afterCursor = page[page.length - 1]!.globalCursor;
+    }
+  }
+
   /** Adopt one prepared native handoff without changing the product work target. */
   adoptSessionRuntimeHandoff(sessionId: string, generation: number): StoredSession {
     return this.write(() => {
@@ -9178,6 +9203,12 @@ export class OperationalStore {
         throw new StoreError("The native handoff binding belongs to another product Session.");
       }
       const at = this.now();
+      // Capture the active branch while the source still owns its binding.
+      // A same-binding resume or a native provider fork owns its own history.
+      if (!pending.nativeProvider && (pending.profile.backendId !== source.backendId || pending.binding.opaqueRef !== source.binding.opaqueRef)) {
+        const history = this.readSessionRuntimeHandoffHistory(sessionId);
+        this.saveRetainedSessionContextCursors(sessionId, history.map(event => event.globalCursor), at);
+      }
       this.database.prepare("UPDATE product_sessions SET backend_id = ? WHERE id = ?").run(pending.profile.backendId, sessionId);
       const updated = this.updateSession(sessionId, { binding: pending.binding, providerId: pending.profile.providerId,
         modelId: pending.profile.modelId, effort: pending.profile.effort ?? null, fastMode: pending.profile.fastMode }, current.revision, at);
@@ -12831,7 +12862,7 @@ export class OperationalStore {
     return row === undefined ? undefined : stringValue(row["handoff"]);
   }
 
-  /** Exact Product events carried through a native replacement by message deletion. */
+  /** Exact Product events carried through a native replacement or runtime handoff. */
   getRetainedSessionContextCursors(sessionId: string): ReadonlySet<bigint> | undefined {
     const setting = this.findSetting<{ format: number; cursors: string[] }>("session", sessionId, RETAINED_CONTEXT_EVENTS_KEY);
     if (setting === undefined) return undefined;

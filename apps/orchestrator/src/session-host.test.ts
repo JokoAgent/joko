@@ -1149,6 +1149,70 @@ describe("SessionHost", () => {
       .toMatchObject({ type: "runtime_handoff", toBackendId: first.id, resumed });
   });
 
+  it("hands off at the next send from the active leaf only and preserves product anchors without granting native rewind", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+      ? { ...capability, options: ["ask", "auto"] } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
+    const first = new FakeBackendAdapter({ ...profile, id: "branch-first" });
+    const second = new FakeBackendAdapter({ ...profile, id: "branch-second" });
+    const third = new FakeBackendAdapter({ ...profile, id: "branch-third" });
+    const f = await createMultiAdapterFixture([first, second, third]);
+    await f.host.registerTarget({ id: "branch-target", backendId: first.id, displayName: "Workspace",
+      workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "branch-device", name: "Owner", authKeyDigest: "digest" });
+    const { sessionId } = (await f.host.createSession({ operationId: "branch-create", connection, targetId: "branch-target",
+      title: "Keep one branch", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const { backendId, targetId, binding } = f.store.getSession(sessionId).descriptor;
+    const scope = { backendId, targetId, sessionId, generation: binding.generation };
+    const metadata = { namespace: "fake.native_history", fields: {
+      nativeHydration: true, [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: nativeBindingFingerprint(binding.opaqueRef)
+    } };
+    const add = (entryId: string, text: string) => f.store.appendEvent({
+      ...scope, metadata, traceId: entryId, payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text }],
+        nativeHistory: { identity: { entryId, rewindBefore: { kind: "session_start" } } } }
+    });
+    const abandoned = add("abandoned-user", "Discarded sibling branch");
+    const selected = add("selected-user", "Selected conversation prefix");
+    const marker = f.store.appendEvent({ ...scope, traceId: "selected-leaf", payload: {
+      type: "native_session_changed", opaqueRef: binding.opaqueRef, leafId: "selected-user",
+      ...(binding.nativeSessionId === undefined ? {} : { nativeSessionId: binding.nativeSessionId })
+    } });
+    appendSessionEvent(f.store, sessionId, "private-branch", Date.now(), { type: "message_complete", role: "user",
+      blocks: [{ kind: "text", text: "Private partner input" }], partnerPrivateOrigin: {
+        threadId: "private", messageId: "private", recipientPartnerId: "p1", senderPartnerId: "p2", senderDisplayName: "Private" } });
+    const move = async (target: FakeBackendAdapter, text: string) => {
+      const send = vi.spyOn(target, "send");
+      await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+        patch: { backendId: target.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+      const queued = f.host.enqueueInput({ operationId: target.id, connection, sessionId,
+        prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => f.store.getRun(queued.runId).descriptor.state === "completed");
+      const input = send.mock.calls[0]![0].text;
+      expect(input).toContain("Selected conversation prefix");
+      expect(input).not.toMatch(/Discarded sibling branch|Private partner input/u);
+      const session = f.store.getSession(sessionId);
+      const retained = f.store.getRetainedSessionContextCursors(sessionId);
+      expect(retained?.has(selected.globalCursor)).toBe(true);
+      expect(retained?.has(abandoned.globalCursor)).toBe(false);
+      expect(retained?.has(marker.globalCursor)).toBe(false);
+      for (const events of [f.store.listEvents({ sessionId, activeNativeTimeline: true }),
+        activeNativeTimeline(f.store.listEvents({ sessionId }), session.descriptor.binding, retained)]) {
+        expect(events.filter(event => event.id === selected.id)).toHaveLength(1);
+        expect(events.some(event => event.id === abandoned.id)).toBe(false);
+      }
+      const origin = { sessionId, eventId: selected.id, role: "user" as const };
+      expect(f.store.findVisibleSessionMessageOrigin(origin)).toEqual({ messageId: "selected-user", eventId: selected.id });
+      expect(f.store.findVisibleSessionMessageOrigin({ ...origin, includeRetainedContext: false })).toBeUndefined();
+      const mapped = toProtoEvent(selected, { session }).payload?.kind;
+      expect(mapped).toMatchObject({ case: "messageStarted", value: { messageId: "selected-user" } });
+      expect(mapped?.case === "messageStarted" && mapped.value.nativeIdentity).toBeUndefined();
+      return input;
+    };
+    await move(second, "Continue the selected branch");
+    expect(await move(third, "Check the selected branch")).toContain("Continue the selected branch");
+    expect(f.store.findEvent(abandoned.id)).toBeDefined();
+  });
+
   it("reserves the assembled prompt before consuming a runtime handoff", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto"] } : capability) };

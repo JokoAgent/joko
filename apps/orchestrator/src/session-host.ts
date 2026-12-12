@@ -7860,7 +7860,7 @@ export class SessionHost {
       };
       if (pending.phase === "pending") {
         const target = this.#store.getTarget(stored.descriptor.targetId);
-        const events = listAllVisibleSessionEvents(this.#store, sessionId);
+        const lastEvent = this.#store.listEvents({ sessionId, order: "desc", limit: 1 })[0];
         const workspaceRoot = this.targetForSession(stored).workspaceRoot;
         const realWorkspaceRoot = await realpath(workspaceRoot);
         const active = this.#active.get(sessionId);
@@ -7871,7 +7871,7 @@ export class SessionHost {
           && adapter.hasEmptyModelProviderHandoffSource?.(stored.descriptor.binding, this.contextFor(stored)) === true;
         const origin: RuntimeHandoffSource = { backendId: stored.descriptor.backendId, binding: stored.descriptor.binding,
           backendInstanceGeneration: this.#store.getBackend(stored.descriptor.backendId).descriptor.instanceGeneration,
-          cursor: events.at(-1)?.globalCursor.toString() ?? "0", targetId: stored.descriptor.targetId, targetRevision: target.revision.toString(),
+          cursor: lastEvent?.globalCursor.toString() ?? "0", targetId: stored.descriptor.targetId, targetRevision: target.revision.toString(),
           workspaceRoot, realWorkspaceRoot, worktreeJson: JSON.stringify(stored.descriptor.worktree ?? null),
           permissionMode: stored.descriptor.permissionMode, planMode: stored.descriptor.planMode, promptDigest: this.serviceRuntimeDigest(stored.descriptor),
           ...(stored.descriptor.providerId === undefined ? {} : { providerId: stored.descriptor.providerId }),
@@ -7923,7 +7923,7 @@ export class SessionHost {
       if (pending.phase === "closed") {
         const parkedCandidate = pending.fresh || nativeProvider ? undefined : record!.parked.find(row => row.backendId === profile.backendId)
           ?? (origin.backendId === profile.backendId ? origin : undefined);
-        const events = listAllVisibleSessionEvents(this.#store, sessionId);
+        const events = this.#store.readSessionRuntimeHandoffHistory(sessionId);
         const findInteraction = (id: string) => this.#store.findInteraction(id);
         const all = sessionHandoffMessages(events, { findInteraction });
         const generation = origin.binding.generation + 1;

@@ -646,12 +646,16 @@ describe("OperationalStore", () => {
   ])("adopts a runtime binding and all accepted attempts atomically while retaining parked ownership across reopen ($budget)", ({ handoff }) => {
     const f = createFixture(), store = f.store, handoffs = new SessionRuntimeHandoffStore(store);
     store.upsertBackend({ ...store.getBackend("pi").descriptor, id: "second-runtime" });
+    const original = store.appendEvent({
+      backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0, traceId: "handoff-visible-user",
+      payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Visible original request" }] }
+    });
     store.createAttempt({ id: "handoff-attempt", runId: "run-1", ordinal: 1, generation: 0, startedAt: 3 });
     store.runOperation({ id: "handoff-prompt", kind: "prompt", body: f.prompt }, owner => {
       owner.enqueueQueueItem({ id: "handoff-queue", sessionId: "session-1", runId: "run-1", attemptId: "handoff-attempt",
         operationId: "handoff-prompt", disposition: "prompt", body: f.prompt }); return {};
     });
-    const source = { backendId: "pi", binding: store.getSession("session-1").descriptor.binding, backendInstanceGeneration: 0, cursor: "0",
+    const source = { backendId: "pi", binding: store.getSession("session-1").descriptor.binding, backendInstanceGeneration: 0, cursor: original.globalCursor.toString(),
       targetId: "target-1", targetRevision: store.getTarget("target-1").revision.toString(), workspaceRoot: "D:/workspace", realWorkspaceRoot: "D:/workspace",
       worktreeJson: "null", permissionMode: "ask" as const, planMode: false, promptDigest: "a".repeat(64),
       contextTokens: 321 };
@@ -660,6 +664,7 @@ describe("OperationalStore", () => {
     handoffs.stage("session-1", 1, profile, "agent");
     handoffs.transition("session-1", 1, { generation: 1, source: "agent", profile, origin: source, phase: "unknown", effect: "create" });
     expect(() => store.adoptSessionRuntimeHandoff("session-1", 1)).toThrow(/receipt/u);
+    expect(store.getRetainedSessionContextCursors("session-1")).toBeUndefined();
     expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
     handoffs.transition("session-1", 1, { generation: 1, source: "agent", profile, origin: source, phase: "ready",
       binding, backendInstanceGeneration: 0, resumed: false, handoff });
@@ -673,8 +678,12 @@ describe("OperationalStore", () => {
     expect(store.getAttempt(queued.attemptId!).descriptor.generation).toBe(1);
     const path = store.filePath; store.close(); f.replaceStore(new OperationalStore(path));
     const reopened = new SessionRuntimeHandoffStore(f.store);
+    expect(f.store.getRetainedSessionContextCursors("session-1")?.has(original.globalCursor)).toBe(true);
+    expect(f.store.findVisibleSessionMessageOrigin({ sessionId: "session-1", eventId: original.id }))
+      .toEqual({ eventId: original.id, messageId: original.id });
+    expect(f.store.findVisibleSessionMessageOrigin({ sessionId: "session-1", eventId: original.id, includeRetainedContext: false })).toBeUndefined();
     expect(reopened.read("session-1")?.parked).toEqual([{
-      backendId: "pi", binding: source.binding, backendInstanceGeneration: 0, cursor: "0", contextTokens: 321
+      backendId: "pi", binding: source.binding, backendInstanceGeneration: 0, cursor: source.cursor, contextTokens: 321
     }]);
     expect(reopened.claimInjection("session-1", queued.id)).toBe(handoff || undefined);
     expect(() => f.store.createSession({ ...f.store.getSession("session-1").descriptor, id: "steal-parked", backendId: "pi", binding: source.binding }))
