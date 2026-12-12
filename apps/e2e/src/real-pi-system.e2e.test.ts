@@ -68,6 +68,7 @@ import {
   compactMutation,
   createManualScheduleMutation,
   createSessionMutation,
+  deleteSessionMessageMutation,
   editQueuedInputMutation,
   navigateMutation,
   pauseQueueMutation,
@@ -103,6 +104,74 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     releaseCompactionGate = undefined;
     await fixture?.close();
     fixture = undefined;
+  });
+
+  it("rewinds a retained user anchor through real Pi and binary Connect without resending the retired input", { timeout: 120_000 }, async () => {
+    const node = fixture = await RealPiSystemFixture.start({ workspaceTrusted: true });
+    const owner = await node.pair("Dialogue rewind owner");
+    const { store, sessionHost } = node.application;
+    const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: "Retained real Pi anchor",
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off"
+    })));
+    const binding = () => store.getSession(sessionId).descriptor.binding;
+    const send = async (text: string) => {
+      const sent = await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(sessionId, BigInt(binding().generation), text));
+      const runId = queueRunIdFrom(sent);
+      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED,
+        "the original Pi input to settle: " + text, 30_000);
+      await sessionHost.currentQueueDrain(sessionId);
+      const source = store.findVisibleSessionMessageOrigin({ sessionId, role: "user", includeRetainedContext: false });
+      if (!source) throw new Error("The accepted input has no visible original history anchor.");
+      return source;
+    };
+    const keep = "retained-prefix-olive";
+    const cut = "retired-boundary-azure";
+    const deleted = "temporary-native-branch-lime";
+    const tail = "retired-later-turn-sienna";
+    const followUp = "fresh-user-input-vermilion";
+    const original = binding();
+    await send(keep);
+    const anchor = await send(cut);
+    const temporary = await send(deleted);
+    const removed = await submit(owner.clients.operation, owner.connectionId,
+      deleteSessionMessageMutation(sessionId, temporary.eventId, BigInt(binding().generation)));
+    expect(removed.state).toBe(OperationState.SUCCEEDED);
+    await send(tail); // The existing deletion entry rebuilds the native context before the new turn.
+    const before = binding();
+    expect(before.generation).toBeGreaterThan(original.generation);
+    expect(store.findVisibleSessionMessageOrigin({ sessionId, eventId: anchor.eventId, role: "user" })).toEqual(anchor);
+    expect(store.findVisibleSessionMessageOrigin({ sessionId, eventId: anchor.eventId, role: "user", includeRetainedContext: false })).toBeUndefined();
+    const marker = join(node.workspaceDirectory, "keep-after-rewind.txt");
+    await writeFile(marker, "File effects remain untouched.\n");
+    const operationId = randomUUID();
+    const mutation = create(OperationMutationSchema, {
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: BigInt(before.generation) }],
+      payload: { case: "navigateSessionBranch", value: { sessionId, sourceMessageId: anchor.messageId, sourceEventId: anchor.eventId,
+        rebuildFromHistory: true } }
+    });
+    const requestCount = node.providerRequests.length;
+    const rewind = () => submit(owner.clients.operation, owner.connectionId, mutation, operationId);
+    const receipt = await rewind();
+    expect(receipt.state).toBe(OperationState.SUCCEEDED);
+    expect(receipt.result?.payload).toMatchObject({ case: "acknowledgement", value: { accepted: true } });
+    const resumed = binding();
+    expect(resumed.generation).toBeGreaterThan(before.generation);
+    expect(resumed.nativeSessionId).not.toBe(before.nativeSessionId);
+    expect(await rewind()).toEqual(receipt);
+    expect(binding()).toEqual(resumed);
+    expect(node.providerRequests).toHaveLength(requestCount);
+    expect(await readFile(marker, "utf8")).toBe("File effects remain untouched.\n");
+
+    await send(followUp);
+    expect(node.providerRequests).toHaveLength(requestCount + 1);
+    const messages = JSON.stringify(node.providerRequests.at(-1)?.body["messages"]);
+    expect(messages).toContain(keep);
+    expect(messages).toContain(followUp);
+    expect(messages).not.toContain(cut);
+    expect(messages).not.toContain(deleted);
+    expect(messages).not.toContain(tail);
   });
 
   it("dispatches the saved Pi follow-up once after its original turn settles while paused", { timeout: 90_000 }, async () => {
