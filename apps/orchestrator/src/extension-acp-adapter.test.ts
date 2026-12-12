@@ -134,6 +134,7 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
 function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] }) {
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
+  let promptId: number;
   let mode = permissions?.choices[0];
   let reportMode = true;
   const configOptions = () => permissions === undefined ? [] : [{ id: "mode", category: "mode", type: "select", currentValue: mode,
@@ -146,6 +147,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     source: { sessionId: "source", targetId: "project", generation: 1 },
     channel: { endpoint: "http://127.0.0.1:1234/hosted-agent", bearer: "x".repeat(48) }, assertCurrent() {} };
   const emit = vi.fn<AdapterContext["emit"]>(async () => { lifetime.signal.throwIfAborted(); });
+  const emitBackground = vi.fn<ExtensionAcpAdapterOptions["emitBackground"]>(async () => { lifetime.signal.throwIfAborted(); });
   const context: AdapterContext = { sessionId: "host-owned", generation: 1, signal: lifetime.signal, hostedExecution: execution,
     target: { id: "virtual", backendId: "engine", displayName: "Project", workspaceRoot: root, managed: true, trusted: false },
     emit, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1024,
@@ -162,6 +164,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
       if (method === "initialize") receive({ id, result: { protocolVersion: 1, agentInfo: { name: permissions?.agentName },
         agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
       else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native", configOptions: configOptions() } });
+      else if (method === "session/prompt") promptId = id;
       else if (method === "session/set_config_option") {
         mode = params.value;
         receive({ id, result: reportMode ? { configOptions: configOptions() } : {} });
@@ -173,15 +176,143 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   const adapter = new ExtensionAcpAdapter({ id: "engine", name: "Engine", generation: 1, approved: () => true,
     remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open,
     hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted },
-    catalogChanged() {}, sessionCatalogChanged() {}, emitBackground: async () => { lifetime.signal.throwIfAborted(); },
+    catalogChanged() {}, sessionCatalogChanged() {}, emitBackground,
     readBlob: async () => new Uint8Array() });
   const start = () => adapter.createSession({ target: context.target, permissionMode: "ask", fastMode: false }, context);
   const send = () => adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] }, context);
   const loseWriter = () => { running = false; };
   const emitExit = () => peer.onExit(new TransportFault("process_exited", "Fixture engine exited."));
-  return { adapter, context, emit, lifetime, start, send, receive, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted,
+  const finish = (stopReason: string) => receive({ id: promptId, result: { stopReason } });
+  const receivePromptChunk = (before: object, response: object, after: object) => peer.onData(Buffer.from(
+    [before, { id: promptId, ...response }, after].map(record => JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n").join("")
+  ));
+  return { adapter, context, emit, emitBackground, lifetime, start, send, receive, finish, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted,
+    receivePromptChunk,
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
+
+it("replaces one bound ACP plan per prompt without admitting foreign, malformed, duplicate or late snapshots", async () => {
+  const f = acpLifecycleFixture();
+  const update = (body: object, sessionId = "native") => f.receive({ method: "session/update", params: { sessionId, update: body } });
+  const plan = (entries: unknown[], sessionId?: string) => update({ sessionUpdate: "plan", entries }, sessionId);
+  try {
+    const binding = await f.start();
+    await f.send();
+    plan([{ content: "wrong task" }], "foreign");
+    plan([{ content: "Inspect", status: "in_progress", priority: "high", private: "drop" }, { title: "Test" }]);
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledOnce());
+    const first = f.emit.mock.calls[0]![0];
+    if (first.type !== "tool_start") throw new Error("Expected the first plan snapshot.");
+    const identity = { callId: first.callId, name: "update_plan", nativeHistory: {} };
+    expect(first).toEqual({ ...identity, type: "tool_start", input: JSON.stringify({ plan: [
+      { step: "Inspect", status: "in_progress" }, { step: "Test", status: "pending" }
+    ] }) });
+    plan([{ step: "Inspect", status: "running" }, { content: "Test", status: "pending" }]);
+    plan([{ content: "partial" }, { content: " " }]);
+    plan([{ content: "x".repeat(8_192) }]);
+    update({ sessionUpdate: "tool_call", title: "Other", toolCallId: first.callId, status: "completed" });
+    update({ sessionUpdate: "plan_update", plan: { entries: [
+      { content: "Inspect", status: "done" }, { step: "Test", status: "inProgress", _meta: { secret: "drop" } }
+    ] } });
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    expect(f.emit.mock.calls.map(([event]) => event)).toEqual([
+      first, { ...identity, type: "tool_update", output: "", outputMode: "replace", input: JSON.stringify({ plan: [
+        { step: "Inspect", status: "completed" }, { step: "Test", status: "in_progress" }
+      ] }) },
+      { ...identity, type: "tool_result", output: "", isError: false }, { type: "done", outcome: "completed" }
+    ]);
+    f.emit.mockClear();
+    plan([{ content: "after completion" }]);
+    await f.send();
+    plan([{ content: "Authorization: Bearer abcdefghijklmnopqrstuvwxyz" }]);
+    plan([]);
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const resumed = f.emit.mock.calls.map(([event]) => event);
+    const next = resumed[0];
+    if (next?.type !== "tool_start") throw new Error("Expected a new plan identity.");
+    expect(next.callId).not.toBe(first.callId);
+    expect(next.input).toContain("[REDACTED]");
+    expect(next.input).not.toContain("abcdefghijklmnopqrstuvwxyz");
+    expect(resumed).toEqual([
+      next, expect.objectContaining({ type: "tool_update", callId: next.callId, input: '{"plan":[]}', outputMode: "replace" }),
+      expect.objectContaining({ type: "tool_result", callId: next.callId, isError: false }), { type: "done", outcome: "completed" }
+    ]);
+    expect(f.emitBackground).not.toHaveBeenCalled();
+    await f.adapter.closeSession(binding, f.context);
+  } finally { await f.adapter.dispose(); }
+});
+
+it.each(["result", "error"] as const)("keeps only the ACP plan preceding the prompt %s in a single wire chunk", async kind => {
+  const f = acpLifecycleFixture();
+  const plan = (content: string) => ({ method: "session/update", params: {
+    sessionId: "native", update: { sessionUpdate: "plan", entries: [{ content }] }
+  } });
+  try {
+    await f.start();
+    await f.send();
+    f.receivePromptChunk(plan("before"), kind === "result"
+      ? { result: { stopReason: "end_turn" } } : { error: { code: -32603, message: "Rejected" } }, plan("after"));
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: kind === "result" ? "completed" : "failed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    expect(events.filter(event => event.type.startsWith("tool_"))).toEqual([
+      expect.objectContaining({ type: "tool_start", name: "update_plan", input: '{"plan":[{"step":"before","status":"pending"}]}' }),
+      expect.objectContaining({ type: "tool_result", name: "update_plan", isError: kind === "error" })
+    ]);
+    expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { await f.adapter.dispose(); }
+});
+
+it("does not bind a queued idle ACP plan to the next prompt after session/load", async () => {
+  const f = acpLifecycleFixture();
+  const gate = Promise.withResolvers<void>();
+  const update = (body: object) => f.receive({ method: "session/update", params: { sessionId: "native", update: body } });
+  try {
+    const binding = await f.start();
+    await f.adapter.closeSession(binding, f.context);
+    await f.adapter.resumeSession(binding, f.context);
+    f.emitBackground.mockImplementationOnce(() => gate.promise);
+    update({ sessionUpdate: "usage_update", used: 42, size: 100 });
+    await vi.waitFor(() => expect(f.emitBackground).toHaveBeenCalledOnce());
+    update({ sessionUpdate: "plan", entries: [{ content: "stale" }] });
+    await f.send();
+    update({ sessionUpdate: "plan", entries: [{ content: "fresh" }] });
+    gate.resolve();
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    expect(f.emit.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ type: "tool_start", name: "update_plan", input: '{"plan":[{"step":"fresh","status":"pending"}]}' }),
+      expect.objectContaining({ type: "tool_result", name: "update_plan" }), { type: "done", outcome: "completed" }
+    ]);
+    expect(f.emitBackground).toHaveBeenCalledOnce();
+  } finally { gate.resolve(); await f.adapter.dispose(); }
+});
+
+it.each(["cancelled", "refusal"] as const)("does not report a successful ACP plan for %s", async stopReason => {
+  const f = acpLifecycleFixture();
+  const plan = () => f.receive({ method: "session/update", params: { sessionId: "native", update: {
+    sessionUpdate: "plan", entries: [{ content: "Inspect", status: "in_progress" }]
+  } } });
+  try {
+    await f.start();
+    await f.send();
+    plan();
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledOnce());
+    if (stopReason === "cancelled") {
+      await f.adapter.abort(f.context);
+      f.receive({ method: "session/update", params: { sessionId: "native", update: { sessionUpdate: "plan", entries: [] } } });
+    }
+    f.finish(stopReason);
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: stopReason === "cancelled" ? "aborted" : "failed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    expect(events.filter(event => event.type.startsWith("tool_"))).toEqual([
+      expect.objectContaining({ type: "tool_start", name: "update_plan" }),
+      expect.objectContaining({ type: "tool_result", name: "update_plan", ...(stopReason === "cancelled" ? { aborted: true } : { isError: true }) })
+    ]);
+    expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { await f.adapter.dispose(); }
+});
 
 it("keeps a resumable ACP session idle when its writer vanishes before prompt dispatch", async () => {
   const f = acpLifecycleFixture();

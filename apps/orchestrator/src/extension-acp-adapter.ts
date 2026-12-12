@@ -94,6 +94,8 @@ interface AcpTurn extends AcpReply {
   cancelTimer?: ReturnType<typeof setTimeout>;
   dispatched: boolean;
   cancelled: boolean;
+  responseReceived?: boolean;
+  plan?: { readonly callId: string; readonly input: string };
 }
 
 interface AcpToolCall {
@@ -115,6 +117,7 @@ interface AcpLiveSession {
   readonly canResume: "session/load" | "session/resume" | undefined;
   readonly canUseImages: boolean;
   readonly binding: NativeSessionBinding;
+  readonly planPrefix: string;
   readonly tools: Map<string, AcpToolCall>;
   readonly closedTools: Set<string>;
   permissionMode: PermissionMode;
@@ -362,9 +365,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           }
           session.owner.account?.assertDispatchable(model);
         },
-        onDispatch: () => { context.onNativeTurnDispatch?.(); session.needsWorkspaceNote = false; turn.dispatched = true; resolve(); }
+        onDispatch: () => { context.onNativeTurnDispatch?.(); session.needsWorkspaceNote = false; turn.dispatched = true; resolve(); },
+        onResponseObserved: () => { turn.responseReceived = true; }
       }));
       void request.then(async result => {
+        turn.responseReceived = true;
         await session.drainNotifications();
         const response = record(result);
         const reason = response?.["stopReason"];
@@ -385,6 +390,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const stopReason = typeof reason === "string" && COMPLETED_STOP_REASONS.has(reason) ? reason : "end_turn";
         await this.finishTurn(session, turn, "completed", undefined, stopReason, usage);
       }).catch(async failure => {
+        turn.responseReceived = true;
         if (!turn.dispatched) {
           if (this.clearTurn(session, turn)) this.armOpenToolTimer(session);
           reject(acpError("ACP_PROMPT_REJECTED", "The task engine could not accept the prompt."));
@@ -481,15 +487,19 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       let engineExited = false;
       const transport = owner.transport;
       let delivered = Promise.resolve();
-      const projectionReceipts = new WeakMap<Notification, () => void>();
+      const projectionReceipts = new WeakMap<Notification, { resolve: () => void; planOwner?: AcpTurn }>();
       await transport.start({
         onNotificationObserved: notification => {
-          const projected = new Promise<void>(resolve => projectionReceipts.set(notification, resolve));
+          // A queued idle or late snapshot must not attach to the next prompt.
+          const turn = live?.turn;
+          const planOwner = turn?.dispatched && !turn.responseReceived ? turn : undefined;
+          const projected = new Promise<void>(resolve => projectionReceipts.set(notification, { resolve, planOwner }));
           delivered = delivered.then(() => projected);
         },
         onNotification: async notification => {
-          try { if (live !== undefined) await this.onUpdate(live, notification); }
-          finally { projectionReceipts.get(notification)?.(); }
+          const receipt = projectionReceipts.get(notification);
+          try { if (live !== undefined) await this.onUpdate(live, notification, receipt?.planOwner); }
+          finally { receipt?.resolve(); }
         },
         onRequest: request => this.onRequest(live, transport, request),
         onExit: () => {
@@ -530,7 +540,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         config: configurations, reportedSelection: selectionSignature(configurations),
         peakContextTokens: 0, watermarkWindow: 0, autoCompactBaseline: 0, latestCompactedContext: null,
         defaultIsManual, permissionMode: "ask", hasNativeMode: configurations.some(option => option.category === "mode"),
-        tools: new Map(), closedTools: new Set()
+        planPrefix: `plan:${randomUUID()}:`, tools: new Map(), closedTools: new Set()
       };
       await this.applyPermissionMode(live, permissionMode);
       if (engineExited || !transport.running) throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine exited before confirming its session.");
@@ -756,7 +766,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     return result;
   }
 
-  private async onUpdate(session: AcpLiveSession, raw: Notification): Promise<void> {
+  private async onUpdate(session: AcpLiveSession, raw: Notification, planOwner?: AcpTurn): Promise<void> {
     const params = record(raw.params);
     if (session.closing !== undefined || raw.method !== "session/update" || params === undefined || params["sessionId"] !== session.binding.nativeSessionId) return;
     const update = record(params["update"]);
@@ -782,6 +792,18 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
     const turn = session.turn;
     if (turn?.cancelled || this.sessions.get(session.id) !== session) return;
+    if (kind === "plan" || kind === "plan_update") {
+      if (!turn || turn !== planOwner || turn.context.signal.aborted) return;
+      const input = acpPlanInput(update);
+      const previous = turn.plan;
+      if (input === undefined || previous?.input === input) return;
+      const callId = previous?.callId ?? session.planPrefix + turn.blockId;
+      turn.plan = { callId, input };
+      const snapshot = { callId, name: "update_plan", input, nativeHistory: {} };
+      await turn.context.emit(previous === undefined ? { type: "tool_start", ...snapshot }
+        : { type: "tool_update", ...snapshot, output: "", outputMode: "replace" });
+      return;
+    }
     if (kind === "context_compacted") {
       await this.trackAgentContext(session, turn, 0, true);
       return;
@@ -913,7 +935,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   private async updateTool(session: AcpLiveSession, update: Readonly<Record<string, unknown>>): Promise<void> {
     const id = safeIdentifier(update["toolCallId"]);
-    if (id === undefined || session.closedTools.has(id)) return;
+    // Only this binding's private namespace is reserved; ordinary ACP tools can use "plan:" IDs.
+    if (id === undefined || id.startsWith(session.planPrefix) || session.closedTools.has(id)) return;
     let tool = session.tools.get(id);
     if (tool === undefined) {
       const turn = session.turn;
@@ -1022,6 +1045,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     errorCode = "ACP_PROMPT_INTERRUPTED"
   ): Promise<void> {
     if (!this.clearTurn(session, turn)) return;
+    // Unlike an ordinary ACP tool, a plan never carries over as a background operation.
+    if (turn.plan) await turn.context.emit({
+      type: "tool_result", callId: turn.plan.callId, name: "update_plan", output: "", nativeHistory: {},
+      isError: outcome === "failed", ...(outcome === "aborted" ? { aborted: true } : {})
+    });
     for (const [id, tool] of session.tools) {
       if (tool.turn !== turn) continue;
       if (outcome === "completed" && stopReason === "end_turn") tool.turn = undefined;
@@ -1109,6 +1137,30 @@ function manualMode(option: ConfigOption | undefined, defaultIsManual: boolean):
 
 function displayAcpValue(value: unknown): string {
   return value === undefined ? "" : redactSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, MAXIMUM_TOOL_OUTPUT_CHARS);
+}
+
+function acpPlanInput(update: Readonly<Record<string, unknown>>): string | undefined {
+  const entries = Array.isArray(update["entries"]) ? update["entries"] : record(update["plan"])?.["entries"];
+  if (!Array.isArray(entries)) return undefined;
+  // Only an explicit empty array clears a plan. Never present an incomplete snapshot.
+  const plan: Array<{ step: string; status: string }> = [];
+  let remaining = MAXIMUM_TOOL_OUTPUT_CHARS;
+  for (const item of entries) {
+    const entry = record(item);
+    const text = [entry?.["content"], entry?.["title"], entry?.["step"]]
+      .find((value): value is string => typeof value === "string" && value.trim() !== "");
+    if (text === undefined || text.length > remaining) return undefined;
+    const step = redactSecrets(text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "").trim());
+    if (!step) return undefined;
+    const raw = entry?.["status"];
+    const state = typeof raw === "string" ? raw.toLowerCase() : "";
+    const status = ["completed", "done", "cancelled", "canceled", "skipped"].includes(state) ? "completed"
+      : ["in_progress", "inprogress", "running"].includes(state) ? "in_progress" : "pending";
+    remaining -= text.length;
+    plan.push({ step, status });
+  }
+  const input = JSON.stringify({ plan });
+  return input.length <= MAXIMUM_TOOL_OUTPUT_CHARS ? input : undefined;
 }
 
 function acpToolWorkDetails(update: Readonly<Record<string, unknown>>, previous: ToolWorkDetails): ToolWorkDetails {

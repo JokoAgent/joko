@@ -36,6 +36,8 @@ export interface RpcRequestOptions {
   readonly beforeDispatchAsync?: (signal: AbortSignal) => Promise<void>;
   /** Synchronous ownership handoff immediately before a native record can be written. */
   readonly onDispatch?: () => void;
+  /** Valid result or RPC error for this dispatched request, before reading the next wire record. */
+  readonly onResponseObserved?: () => void;
   /** A write may have reached the app-server before a timeout or disconnect. */
   readonly mutation?: boolean;
 }
@@ -104,6 +106,7 @@ export interface StdioJsonRpcTransportOptions {
 interface PendingRequest {
   readonly method: string;
   readonly resumeThreadId?: string;
+  readonly onResponseObserved?: () => void;
   readonly mutation: boolean;
   dispatched: boolean;
   readonly resolve: (value: JsonValue) => void;
@@ -374,6 +377,7 @@ export class StdioJsonRpcTransport implements RpcTransport {
         ...(method === "thread/resume" && isJsonObject(params) && typeof params["threadId"] === "string"
           ? { resumeThreadId: params["threadId"] } : {}),
         mutation: options.mutation ?? false,
+        ...(options.onResponseObserved === undefined ? {} : { onResponseObserved: options.onResponseObserved }),
         dispatched: false,
         resolve,
         reject,
@@ -712,6 +716,7 @@ export class StdioJsonRpcTransport implements RpcTransport {
       ));
       return true;
     }
+    let failure: ReturnType<typeof remoteRpcFault> | undefined;
     if (hasError) {
       const error = value["error"];
       if (!isJsonObject(error) || typeof error["code"] !== "number" || !Number.isFinite(error["code"])) {
@@ -722,10 +727,17 @@ export class StdioJsonRpcTransport implements RpcTransport {
         ));
         return true;
       }
-      pending.reject(remoteRpcFault(error["code"], error["message"], error["data"], pending.resumeThreadId, pending.method));
+      failure = remoteRpcFault(error["code"], error["message"], error["data"], pending.resumeThreadId, pending.method);
+    }
+    try {
+      if (pending.dispatched) pending.onResponseObserved?.();
+    } catch {
+      pending.reject(new TransportFault("protocol_violation", "The RPC response could not be observed safely.",
+        { stateMayHaveChanged: pending.mutation }));
       return true;
     }
-    pending.resolve(value["result"] as JsonValue);
+    if (failure !== undefined) pending.reject(failure);
+    else pending.resolve(value["result"] as JsonValue);
     return true;
   }
 
