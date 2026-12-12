@@ -133,8 +133,9 @@ function nativeTaskPhase(
     return "interaction";
   }
   if (session.state === "error" || session.attention?.kind === "error" && session.attention.unread) return "error";
-  if (session.attention?.kind === "done" && session.attention.unread) return "completed";
+  // An unread completion belongs to a prior turn; keep it without masking live activity.
   if (session.state === "running" || session.state === "waiting" || session.state === "retrying") return "running";
+  if (session.attention?.kind === "done" && session.attention.unread) return "completed";
   return undefined;
 }
 

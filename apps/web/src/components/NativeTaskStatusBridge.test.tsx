@@ -115,6 +115,16 @@ it("keeps an observed archived completion retired after restore and publishes a 
     return publish.mock.lastCall?.[0].sessions;
   };
   expect(await show(original)).toMatchObject([{ title: "Original task", phase: "completed" }]);
+  for (const state of ["running", "waiting", "retrying"] as const) {
+    const active = await show({ ...original, state, activeRunStartedAt: 11, updatedAt: 11 });
+    expect(active).toMatchObject([{ phase: "running", startedAt: 11 }]);
+    expect(active?.[0]).not.toHaveProperty("completionIdentity");
+  }
+  expect(await show({ ...original, updatedAt: 11 })).toMatchObject([
+    { phase: "completed", completionIdentity: '["4","2","5","2"]' }
+  ]);
+  expect(await show({ ...original, state: "running", updatedAt: 11, attention: { ...original.attention!, kind: "error" } }))
+    .toMatchObject([{ phase: "error" }]);
   expect(await show({ ...original, archived: true, updatedAt: 11 })).toEqual([]);
   expect(await show({ ...original, updatedAt: 11 })).toEqual([]);
   expect(original.attention?.unread).toBe(true);
