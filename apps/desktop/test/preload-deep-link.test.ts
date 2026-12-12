@@ -1,4 +1,7 @@
 import { runInNewContext } from "node:vm";
+import { EventEmitter } from "node:events";
+import type { BrowserWindow } from "electron";
+import { installNativeTrackpad } from "../src/native-trackpad.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   DESKTOP_CHANNELS,
@@ -385,10 +388,66 @@ it.each(["win32", "linux"] as const)("limits %s session history events to the ca
   expect(loaded.invoke).not.toHaveBeenCalled();
 });
 
-it("does not grant session history to auxiliary windows or macOS", () => {
+it("does not grant side-button session history to auxiliary windows or macOS", () => {
   for (const { exposed } of [loadPreload(""), loadPreload("document-current", undefined, undefined, "darwin")]) {
     expect(exposed["capabilities"]).not.toContain("navigation.sessionHistory");
     expect(exposed["sessionHistory"]).toBeUndefined();
+  }
+});
+
+it("limits macOS session swipes to active main-document phases without starting extension capture", () => {
+  const loaded = loadPreload("document-current", undefined, undefined, "darwin");
+  expect(loaded.exposed["capabilities"]).toContain("navigation.sessionSwipe");
+  const swipe = loaded.exposed["sessionSwipe"] as { onPhase(listener: (phase: string) => void): () => void };
+  const phase = vi.fn();
+  const off = swipe.onPhase(phase);
+  const receive = loaded.listeners.get(DESKTOP_CHANNELS.sessionHistorySwipe)!;
+  receive({}, "retired", "begin");
+  receive({}, "document-current", { phase: "begin", touches: [] });
+  receive({}, "document-current", "forward");
+  expect(phase).not.toHaveBeenCalled();
+
+  let observed!: (value: unknown) => void;
+  let focused = true;
+  const contents = Object.assign(new EventEmitter(), {
+    debugger: new EventEmitter(), isDestroyed: () => false, isFocused: () => focused
+  });
+  const window = Object.assign(new EventEmitter(), {
+    webContents: contents, isDestroyed: () => false, isVisible: () => true, isFocused: () => focused,
+    getNativeWindowHandle: () => Buffer.alloc(8)
+  });
+  const native = {
+    start: vi.fn(() => null), stop: vi.fn(), position: vi.fn(() => null),
+    watchSessionSwipe: vi.fn((_handle: Buffer, listener: typeof observed) => { observed = listener; return 42; }),
+    unwatchSessionSwipe: vi.fn()
+  };
+  installNativeTrackpad(window as unknown as BrowserWindow, {
+    platform: "darwin", directory: "", load: () => native, isCurrent: () => true,
+    onSessionSwipe: value => receive({}, "document-current", value)
+  });
+  observed("end");
+  observed("begin");
+  observed("end");
+  observed("begin");
+  focused = false;
+  observed("end");
+  observed("begin");
+  focused = true;
+  observed("end");
+  observed("begin");
+  observed("cancel");
+  contents.emit("destroyed");
+  observed("begin");
+  expect(phase.mock.calls).toEqual([["begin"], ["end"], ["begin"], ["cancel"], ["begin"], ["cancel"]]);
+  expect(native.unwatchSessionSwipe).toHaveBeenCalledExactlyOnceWith(42);
+  expect(native.start).not.toHaveBeenCalled();
+  expect(native.stop).not.toHaveBeenCalled();
+  expect(loaded.invoke).not.toHaveBeenCalled();
+  off();
+  expect(loaded.listeners.has(DESKTOP_CHANNELS.sessionHistorySwipe)).toBe(false);
+  for (const other of [loadPreload("", undefined, undefined, "darwin"), loadPreload("document-current")]) {
+    expect(other.exposed["sessionSwipe"]).toBeUndefined();
+    expect(other.exposed["capabilities"]).not.toContain("navigation.sessionSwipe");
   }
 });
 

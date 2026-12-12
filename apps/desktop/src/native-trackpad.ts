@@ -23,12 +23,15 @@ interface TrackedSurface {
 }
 
 interface NativeTrackpad {
+  readonly watchSessionSwipe?: (handle: Buffer, receive: (phase: unknown) => void) => number | null;
+  readonly unwatchSessionSwipe?: (token: number) => void;
   readonly start: (handle: Buffer, receive: (text: string) => void) => number | null;
   readonly stop: (token: number) => void;
   readonly position: (handle: Buffer) => Point | null;
 }
 
 interface TrackingOptions {
+  readonly onSessionSwipe?: (phase: "begin" | "end" | "cancel") => void;
   readonly directory: string;
   readonly isCurrent: () => boolean;
   readonly bootstrapBaseUrl?: () => string;
@@ -91,9 +94,11 @@ export function configureNativeTrackpadInput(commandLine: App["commandLine"], pl
 export function loadNativeTrackpad(options: NativeHelperModuleOptions): NativeTrackpad | undefined {
   if (options.platform !== "darwin" || !["arm64", "x64"].includes(options.architecture)) return undefined;
   const native = loadHashedNativeHelper(options, "joko-macos-trackpad.node", 2 * 1024 * 1024);
-  if (!nativeHelperRecord(native) || Object.keys(native).sort().join(",") !== "position,protocolVersion,start,stop"
-    || native.protocolVersion !== 1 || typeof native.start !== "function" || typeof native.stop !== "function"
+  if (!nativeHelperRecord(native) || native.protocolVersion !== 1 || typeof native.start !== "function" || typeof native.stop !== "function"
     || typeof native.position !== "function") return undefined;
+  const keys = Object.keys(native).sort().join(",");
+  if (keys !== "position,protocolVersion,start,stop" && (keys !== "position,protocolVersion,start,stop,unwatchSessionSwipe,watchSessionSwipe"
+    || typeof native.watchSessionSwipe !== "function" || typeof native.unwatchSessionSwipe !== "function")) return undefined;
   return native as unknown as NativeTrackpad;
 }
 
@@ -126,6 +131,38 @@ export function installNativeTrackpad(window: BrowserWindow, options: TrackingOp
 
   const current = () => !window.isDestroyed() && !contents.isDestroyed() && window.isVisible()
     && window.isFocused() && contents.isFocused() && options.isCurrent();
+
+  const onSwipe = options.onSessionSwipe;
+  let interruptSwipe: (() => void) | undefined;
+  if (onSwipe && native.watchSessionSwipe && native.unwatchSessionSwipe) {
+    let active = false;
+    let watching = true;
+    interruptSwipe = () => {
+      if (!active || !watching) return;
+      active = false;
+      onSwipe("cancel");
+    };
+    const stop = native.unwatchSessionSwipe;
+    const receive = (phase: unknown) => {
+      if (!watching) return;
+      const allowed = current() && captureToken === null && capture === undefined && retirement === undefined;
+      if (allowed && phase === "begin") {
+        active = true;
+        onSwipe("begin");
+      } else if (active) {
+        active = false;
+        onSwipe(allowed && phase === "end" ? "end" : "cancel");
+      }
+    };
+    try {
+      const token = native.watchSessionSwipe(window.getNativeWindowHandle(), receive);
+      if (token === null) watching = false;
+      else contents.once("destroyed", () => {
+        watching = false;
+        try { stop(token); } catch { /* The native window has already closed. */ }
+      });
+    } catch { watching = false; } // Optional navigation must not disable extension contacts.
+  }
 
   const releaseObject = (objectId: string, session?: string) =>
     debuggerSession.sendCommand("Runtime.releaseObject", { objectId }, session).catch(() => undefined);
@@ -294,6 +331,7 @@ export function installNativeTrackpad(window: BrowserWindow, options: TrackingOp
       capture = { objectId: surfaceObject, frameObjectId: parentObject, bounds, frame, bootstrapUrl, mode: rect.mode,
         ...(frameSession === undefined ? {} : { session: frameSession }) };
       captureToken = token;
+      interruptSwipe?.();
       originUrl = selectedUrl;
       zoom = selectedZoom;
     } catch { /* The input continues through the ordinary AppKit gesture path. */ }

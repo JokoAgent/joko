@@ -4,10 +4,12 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include "session-swipe.h"
 
 struct DeliveryState {
   std::atomic_bool overflowed{false};
   bool reportedOverflow = false;
+  bool sessionSwipe = false;
 };
 
 static void Deliver(napi_env env, napi_value callback, void *context, void *data) {
@@ -17,7 +19,7 @@ static void Deliver(napi_env env, napi_value callback, void *context, void *data
   if (state->overflowed) {
     if (state->reportedOverflow) return;
     state->reportedOverflow = true;
-    *frame = R"({"phase":"cancel","touches":[]})";
+    *frame = state->sessionSwipe ? "cancel" : R"({"phase":"cancel","touches":[]})";
   }
   napi_value receiver, argument;
   napi_get_undefined(env, &receiver);
@@ -196,6 +198,8 @@ static NSWindow *WindowForHandle(napi_env env, napi_value input) {
   return view.window;
 }
 
+static void InterruptSessionSwipe(NSWindow *window);
+
 static napi_value Start(napi_env env, napi_callback_info info) {
   size_t count = 2;
   napi_value args[2], result;
@@ -242,6 +246,7 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   }
   next.resignObserver = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResignKeyNotification
       object:window queue:nil usingBlock:^(NSNotification *) { [weak stop]; }];
+  InterruptSessionSwipe(window);
   napi_create_uint32(env, next.serial, &result);
   return result;
 }
@@ -254,6 +259,145 @@ static napi_value Stop(napi_env env, napi_callback_info info) {
   if ([NSThread isMainThread] && count == 1 && napi_get_value_uint32(env, input, &serial) == napi_ok && capture.serial == serial) {
     [capture stop];
     capture = nil;
+  }
+  napi_get_undefined(env, &result);
+  return result;
+}
+
+// A passive observer, separate from the opt-in extension contact stream.
+// Only phase names leave AppKit. Every event continues to its original target.
+@interface JokoSessionSwipe : NSObject {
+  joko::SessionSwipe gate;
+}
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, strong) id monitor;
+@property(nonatomic, strong) id resign;
+@property(nonatomic) napi_threadsafe_function callback;
+@property(nonatomic) DeliveryState *delivery;
+@property(nonatomic) uint32_t serial;
+- (void)observe:(NSEvent *)event;
+- (void)interrupt;
+- (void)reset;
+- (void)stop;
+@end
+static JokoSessionSwipe *sessionSwipe;
+
+static void InterruptSessionSwipe(NSWindow *window) {
+  if (sessionSwipe.window == window) [sessionSwipe interrupt];
+}
+
+@implementation JokoSessionSwipe
+- (void)publish:(joko::SwipePhase)phase {
+  if (!self.callback || phase == joko::SwipePhase::Ignore) return;
+  auto frame = std::make_unique<std::string>(phase == joko::SwipePhase::Begin ? "begin" :
+      phase == joko::SwipePhase::End ? "end" : "cancel");
+  if (napi_call_threadsafe_function(self.callback, frame.get(), napi_tsfn_nonblocking) == napi_ok) {
+    frame.release();
+  } else {
+    self.delivery->overflowed = true;
+    [self stop];
+  }
+}
+- (void)interrupt {
+  [self publish:gate.cancel()];
+}
+- (void)reset {
+  [self interrupt];
+  gate = {};
+}
+- (void)observe:(NSEvent *)event {
+  NSWindow *window = self.window;
+  if (!window || event.window != window) return;
+  if (!NSApp.isActive || !window.isKeyWindow) {
+    [self reset];
+    return;
+  }
+  if (capture.window == window && capture.callback) {
+    [self interrupt];
+    return;
+  }
+  if (event.type == NSEventTypeGesture) {
+    unsigned active = 0;
+    BOOL indirect = NO, cancelled = NO;
+    for (NSTouch *touch in [event touchesMatchingPhase:NSTouchPhaseAny inView:nil]) {
+      if (touch.type != NSTouchTypeIndirect) continue;
+      indirect = YES;
+      if (touch.phase == NSTouchPhaseCancelled) cancelled = YES;
+      if (touch.phase & NSTouchPhaseTouching) ++active;
+    }
+    if (indirect) [self publish:gate.contacts(active, cancelled)];
+    return;
+  }
+  if (event.type != NSEventTypeScrollWheel || !event.hasPreciseScrollingDeltas ||
+      (event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand |
+                              NSEventModifierFlagOption | NSEventModifierFlagShift))) {
+    [self publish:gate.cancel()];
+    return;
+  }
+  if (event.phase == NSEventPhaseBegan) {
+    [self publish:gate.begin([NSEvent isSwipeTrackingFromScrollEventsEnabled])];
+  } else if (event.phase == NSEventPhaseEnded) {
+    [self publish:gate.end()];
+  } else if (event.phase == NSEventPhaseCancelled || event.momentumPhase == NSEventPhaseBegan) {
+    [self publish:gate.cancel()];
+  }
+}
+- (void)stop {
+  if (self.monitor) [NSEvent removeMonitor:self.monitor];
+  if (self.resign) [[NSNotificationCenter defaultCenter] removeObserver:self.resign];
+  self.monitor = nil;
+  self.resign = nil;
+  if (self.callback) napi_release_threadsafe_function(self.callback, napi_tsfn_release);
+  self.callback = nullptr;
+  self.delivery = nullptr;
+}
+@end
+
+static napi_value WatchSessionSwipe(napi_env env, napi_callback_info info) {
+  size_t count = 2;
+  napi_value args[2], result, label;
+  napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+  napi_get_null(env, &result);
+  napi_valuetype type;
+  if (count != 2 || napi_typeof(env, args[1], &type) != napi_ok || type != napi_function) return result;
+  NSWindow *window = WindowForHandle(env, args[0]);
+  if (!window) return result;
+  napi_create_string_utf8(env, "JokoSessionSwipe", NAPI_AUTO_LENGTH, &label);
+  napi_threadsafe_function callback;
+  auto delivery = std::make_unique<DeliveryState>();
+  delivery->sessionSwipe = true;
+  if (napi_create_threadsafe_function(env, args[1], nullptr, label, 32, 1, delivery.get(),
+      [](napi_env, void *state, void *) { delete static_cast<DeliveryState *>(state); }, delivery.get(), Deliver, &callback) != napi_ok) return result;
+  napi_unref_threadsafe_function(env, callback);
+  [sessionSwipe stop];
+  JokoSessionSwipe *next = [JokoSessionSwipe new];
+  next.window = window;
+  next.serial = ++lastSerial;
+  next.callback = callback;
+  next.delivery = delivery.release();
+  __weak JokoSessionSwipe *weak = next;
+  next.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:
+      NSEventMaskGesture | NSEventMaskMagnify | NSEventMaskRotate | NSEventMaskSwipe | NSEventMaskScrollWheel |
+      NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown handler:^NSEvent *(NSEvent *event) {
+    [weak observe:event];
+    return event;
+  }];
+  if (!next.monitor) { [next stop]; return result; }
+  next.resign = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResignKeyNotification
+      object:window queue:nil usingBlock:^(NSNotification *) { [weak reset]; }];
+  sessionSwipe = next;
+  napi_create_uint32(env, next.serial, &result);
+  return result;
+}
+
+static napi_value UnwatchSessionSwipe(napi_env env, napi_callback_info info) {
+  size_t count = 1;
+  napi_value input, result;
+  uint32_t serial;
+  napi_get_cb_info(env, info, &count, &input, nullptr, nullptr);
+  if ([NSThread isMainThread] && count == 1 && napi_get_value_uint32(env, input, &serial) == napi_ok && sessionSwipe.serial == serial) {
+    [sessionSwipe stop];
+    sessionSwipe = nil;
   }
   napi_get_undefined(env, &result);
   return result;
@@ -286,9 +430,14 @@ NAPI_MODULE_INIT() {
   napi_property_descriptor methods[] = {
     {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default_jsproperty, nullptr},
     {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default_jsproperty, nullptr},
-    {"position", nullptr, Position, nullptr, nullptr, nullptr, napi_default_jsproperty, nullptr}
+    {"position", nullptr, Position, nullptr, nullptr, nullptr, napi_default_jsproperty, nullptr},
+    {"watchSessionSwipe", nullptr, WatchSessionSwipe, nullptr, nullptr, nullptr, napi_default_jsproperty, nullptr},
+    {"unwatchSessionSwipe", nullptr, UnwatchSessionSwipe, nullptr, nullptr, nullptr, napi_default_jsproperty, nullptr}
   };
   napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
-  napi_add_env_cleanup_hook(env, [](void *) { if ([NSThread isMainThread]) { [capture stop]; capture = nil; } }, nullptr);
+  napi_add_env_cleanup_hook(env, [](void *) { if ([NSThread isMainThread]) {
+    [sessionSwipe stop]; sessionSwipe = nil;
+    [capture stop]; capture = nil;
+  } }, nullptr);
   return exports;
 }

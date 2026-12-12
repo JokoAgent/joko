@@ -57,6 +57,7 @@ export const DESKTOP_CHANNELS = {
   preferredSystemLocaleGet: "joko:locale:preferred-system:get",
   applicationMenuCommand: "joko:application-menu:command",
   sessionHistoryNavigate: "joko:session-history:navigate",
+  sessionHistorySwipe: "joko:session-history:swipe",
   applicationMenuConfigure: "joko:application-menu:configure",
   selectionContextMenuAddToChat: "joko:selection-context-menu:add-to-chat",
   selectionContextMenuSetLocale: "joko:selection-context-menu:set-locale",

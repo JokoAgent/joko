@@ -292,6 +292,7 @@ type JokoDesktopCapability =
   | "native.localAgents"
   | "navigation.deepLinks"
   | "navigation.sessionHistory"
+  | "navigation.sessionSwipe"
   | "notifications.session"
   | "page.search"
   | "power.keepAwake"
@@ -553,6 +554,9 @@ interface JokoDesktopApi {
   readonly capabilities: readonly JokoDesktopCapability[];
   readonly sessionHistory?: {
     onNavigate(listener: (direction: -1 | 1) => void): () => void;
+  };
+  readonly sessionSwipe?: {
+    onPhase(listener: (phase: "begin" | "end" | "cancel") => void): () => void;
   };
   readonly regionCapture?: {
     configure(owner: string | null, accelerator: string | null): Promise<boolean>;

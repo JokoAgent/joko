@@ -169,6 +169,7 @@ const DESKTOP_CHANNELS = {
   preferredSystemLocaleGet: "joko:locale:preferred-system:get",
   applicationMenuCommand: "joko:application-menu:command",
   sessionHistoryNavigate: "joko:session-history:navigate",
+  sessionHistorySwipe: "joko:session-history:swipe",
   applicationMenuConfigure: "joko:application-menu:configure",
   selectionContextMenuAddToChat: "joko:selection-context-menu:add-to-chat",
   selectionContextMenuSetLocale: "joko:selection-context-menu:set-locale",
@@ -376,6 +377,7 @@ if (nativeTaskStatusSupported) {
 const preferredSystemLocale = readPreferredSystemLocale();
 const sessionHistorySupported = mainDocumentOccurrence !== undefined
   && (process.platform === "win32" || process.platform === "linux");
+const sessionSwipeSupported = mainDocumentOccurrence !== undefined && process.platform === "darwin";
 const attentionBadgeSupported = process.platform === "darwin" || process.platform === "win32"
   || process.platform === "linux";
 const desktopCapabilities = Object.freeze([
@@ -383,6 +385,7 @@ const desktopCapabilities = Object.freeze([
   ...((process.platform === "win32" && process.arch === "x64" || (process.platform === "darwin" || process.platform === "linux") && (process.arch === "x64" || process.arch === "arm64")) ? ["development.personal" as const] : []),
   "navigation.deepLinks",
   ...(sessionHistorySupported ? ["navigation.sessionHistory" as const] : []),
+  ...(sessionSwipeSupported ? ["navigation.sessionSwipe" as const] : []),
   "app.update",
   "appearance.zoom",
   "appearance.wallpaper",
@@ -431,6 +434,16 @@ const startupTheme = process.platform === "win32" && (themeArgument === "light" 
   ? themeArgument : undefined;
 
 const desktopApi = Object.freeze({
+  ...(sessionSwipeSupported ? { sessionSwipe: Object.freeze({
+    onPhase: (listener: (phase: "begin" | "end" | "cancel") => void): (() => void) => {
+      if (typeof listener !== "function") throw new TypeError("Expected a session swipe listener.");
+      const receive = (_event: unknown, occurrence: unknown, phase: unknown): void => {
+        if (occurrence === mainDocumentOccurrence && (phase === "begin" || phase === "end" || phase === "cancel")) listener(phase);
+      };
+      ipcRenderer.on(DESKTOP_CHANNELS.sessionHistorySwipe, receive);
+      return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.sessionHistorySwipe, receive); };
+    }
+  }) } : {}),
   ...(sessionHistorySupported ? { sessionHistory: Object.freeze({
     onNavigate: (listener: (direction: -1 | 1) => void): (() => void) => {
       if (typeof listener !== "function") throw new TypeError("Expected a session history listener.");

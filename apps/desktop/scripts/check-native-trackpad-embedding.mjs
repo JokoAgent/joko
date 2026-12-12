@@ -68,10 +68,15 @@ async function run() {
 
     let pointer = { x: 575 * zoom, y: 90 * zoom };
     let callback, started = 0, stopped = 0;
+    let swipePhase;
+    const historyPhases = [];
     let owner = true;
     installNativeTrackpad(window, {
       directory: profile, platform: "darwin", isCurrent: () => owner,
+      onSessionSwipe: value => historyPhases.push(value),
       load: () => ({
+        watchSessionSwipe: (_handle, listener) => { swipePhase = listener; return 43; },
+        unwatchSessionSwipe: token => { assert.equal(token, 43); },
         start: (_handle, listener) => { callback = listener; return ++started; },
         stop: token => { assert.equal(token, started); stopped++; },
         position: () => pointer
@@ -89,8 +94,15 @@ async function run() {
     assert.equal(started, 0, "the marked frame without a document opt-in keeps ordinary input");
 
     phase = "delivering contacts to the opted-in isolated frame";
+    swipePhase("begin");
+    assert.deepEqual(historyPhases, ["begin"]);
     await pointAt(100, 110);
     await until(() => started === 1, "the contact-mode owner under the zoomed pointer");
+    assert.deepEqual(historyPhases, ["begin", "cancel"], "taking the extension lease must immediately cancel history");
+    swipePhase("end");
+    swipePhase("begin");
+    swipePhase("end");
+    assert.deepEqual(historyPhases, ["begin", "cancel"], "no history while the extension owns contacts");
     sequence(callback);
     const contacts = await until(async () => {
       const frames = await contents.executeJavaScript("window.records.contacts");

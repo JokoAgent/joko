@@ -12236,8 +12236,20 @@ function bindNativeTrackpadForApplicationWindow(window: BrowserWindow, portal?: 
   readonly isCurrent: () => boolean;
 }): void {
   const contents = window.webContents;
+  let swipeDocument: string | undefined;
   installNativeTrackpad(window, {
     directory: resolve(app.isPackaged ? process.resourcesPath : sourceDirectory, "native-trackpad"),
+    ...(window === mainWindow ? { onSessionSwipe: (phase: "begin" | "end" | "cancel") => {
+      const occurrence = mainWindowDocuments.currentFor(contents);
+      const started = swipeDocument;
+      swipeDocument = phase === "begin" ? occurrence : undefined;
+      if (occurrence === undefined || (phase !== "begin" && started !== occurrence)
+        || quitting || mainWindow !== window || window.isDestroyed() || contents.isDestroyed()
+        || contents.isCrashed() || contents.isLoadingMainFrame() || !isTrustedApplicationContents(contents)) return;
+      const gated = desktopUpdateStartupPhase !== undefined || !window.isFocused();
+      try { contents.send(DESKTOP_CHANNELS.sessionHistorySwipe, occurrence, gated ? "cancel" : phase); }
+      catch { swipeDocument = undefined; } // The main document can retire before dispatch.
+    } } : {}),
     ...(portal === undefined ? {} : { bootstrapBaseUrl: portal.bootstrapBaseUrl }),
     isCurrent: () => !quitting && (portal?.isCurrent() ?? trustedApplicationWindowForContents(contents) === window)
   });

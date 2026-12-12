@@ -53,6 +53,69 @@ afterEach(async () => {
 });
 
 describe("Desktop system handoff App boundary", () => {
+  it("accepts only passive macOS session history swipes with native two-finger phases and a free horizontal axis", async () => {
+    let phase!: (value: "begin" | "cancel" | "end") => void;
+    const unsubscribe = vi.fn();
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      ...desktopDeepLinkApi(vi.fn(), async () => true), platform: "darwin",
+      capabilities: ["navigation.deepLinks", "navigation.sessionSwipe"],
+      sessionSwipe: { onPhase(listener: typeof phase) { phase = listener; return unsubscribe; } }
+    } });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const sessions = [session("task-a"), session("task-b")];
+    const at = (sessionId: string) => connectedState({ route: { kind: "session", sessionId }, sessions });
+    const navigate = vi.fn<AppController["navigate"]>();
+    const app = renderApp(at("task-a"), { navigate });
+    await app.render();
+    await app.render(at("task-b"));
+    const unfocusEditor = () => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); };
+    unfocusEditor();
+    navigate.mockClear();
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const wheel = (extra: WheelEventInit = {}, target: HTMLElement = document.body, count = 4) => {
+      for (let i = 0; i < count; i++) {
+        const event = new WheelEvent("wheel", { deltaX: -26, bubbles: true, cancelable: true, ...extra });
+        expect(target.dispatchEvent(event)).toBe(true);
+        now += 16;
+      }
+    };
+    wheel(); phase("end");
+    for (const options of [{ ctrlKey: true }, { shiftKey: true }, { deltaMode: 1 }, { deltaY: 24 }, { deltaX: -20 }]) {
+      phase("begin"); wheel(options); phase("end");
+    }
+    phase("begin"); wheel({ deltaX: -55 }, document.body, 3); phase("end");
+    phase("begin"); wheel(); phase("cancel"); phase("end");
+    phase("begin"); wheel(); window.dispatchEvent(new KeyboardEvent("keydown", { key: "F19", metaKey: true })); phase("end");
+    phase("begin"); wheel(); window.dispatchEvent(new Event("blur")); phase("end");
+    const overlay = document.body.appendChild(document.createElement("div"));
+    overlay.setAttribute("data-joko-trackpad", "contacts");
+    phase("begin"); wheel({}, overlay); phase("end");
+    overlay.removeAttribute("data-joko-trackpad");
+    overlay.style.overflowX = "auto";
+    Object.defineProperty(overlay, "scrollWidth", { value: 500 });
+    phase("begin"); wheel({}, overlay); phase("end");
+    overlay.remove();
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    phase("begin"); wheel({}, frame); phase("end");
+    frame.remove();
+    expect(navigate).not.toHaveBeenCalled();
+
+    await act(async () => { phase("begin"); wheel(); expect(navigate).not.toHaveBeenCalled(); phase("end"); wheel(); phase("end"); });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(at("task-a").route);
+    await app.render(at("task-a"));
+    unfocusEditor();
+    await act(async () => { phase("begin"); wheel({ deltaX: 26 }); phase("end"); });
+    expect(navigate).toHaveBeenLastCalledWith(at("task-b").route);
+    const retired = phase;
+    phase("begin"); wheel({ deltaX: 26 });
+    await app.render({ ...at("task-a"), connectionGeneration: 2 });
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    retired("end");
+    expect(navigate).toHaveBeenCalledTimes(2);
+  });
+
   it("routes session history side buttons, browser keys and native commands through the same task cursor", async () => {
     let native!: (direction: -1 | 1) => void;
     const unsubscribe = vi.fn();
