@@ -913,6 +913,11 @@ message NavigateSessionBranchMutation {
   optional string source_event_id = 6;
   // Inline editing may rewind only the latest visible ordinary user message.
   bool require_latest_user = 7;
+  // Dialogue only: create a fresh context from the visible prefix before the
+  // exact source user message. Requires the current Session generation and
+  // both source IDs, with no native target, summary or edit-and-resend.
+  // Presence keeps old native-navigation Operation body hashes unchanged.
+  optional bool rebuild_from_history = 8;
 }
 
 message StartReviewMutation {

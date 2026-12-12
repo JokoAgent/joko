@@ -425,7 +425,7 @@ export interface ContextRebuildMessage {
   readonly blocks: readonly MessageBlock[];
 }
 
-export type ContextRebuildReason = "message_deletion" | "context_overflow" | "prompt_timeout" | "manual_restart";
+export type ContextRebuildReason = "message_deletion" | "message_rewind" | "context_overflow" | "prompt_timeout" | "manual_restart";
 
 export interface ContextRebuildInput {
   readonly reason: ContextRebuildReason;

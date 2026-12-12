@@ -19926,13 +19926,23 @@ async function dispatchMutation(
       if (payload.value.sessionId.trim() === "") throw invalidArgument("navigate_session_branch.session_id is required");
       const sourceMessage = derivationSourceMessageInput(payload.value.sourceMessageId, payload.value.sourceEventId, "navigate_session_branch");
       if (payload.value.requireLatestUser && sourceMessage === undefined) throw invalidArgument("navigate_session_branch.require_latest_user requires the original source message");
-      let navigationTarget: import("@joko/core").NativeNavigationTarget;
-      try { navigationTarget = fromProtoNativeNavigationTarget(payload.value.target); }
-      catch { throw invalidArgument("navigate_session_branch.target is invalid"); }
       const generation = mutation.preconditions.find((value) => value.entity?.kind === contract.EntityKind.SESSION && value.entity.id === payload.value.sessionId)?.expectedGeneration;
       if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw invalidArgument("navigate_session_branch requires the source Session generation precondition");
       }
+      if (payload.value.rebuildFromHistory) {
+        if (!sourceMessage || mutation.preconditions.length !== 1 || payload.value.target !== undefined
+          || payload.value.summarize || payload.value.customInstructions !== "" || payload.value.requireLatestUser) {
+          throw invalidArgument("A dialogue history rewind requires the exact source message and current generation only.");
+        }
+        return presented(await host.rewindMessageHistory({
+          connection, operationId, body: mutation, precondition: store => validatePreconditions(store, mutation),
+          source: { sessionId: payload.value.sessionId, generation: Number(generation), ...sourceMessage }
+        }));
+      }
+      let navigationTarget: import("@joko/core").NativeNavigationTarget;
+      try { navigationTarget = fromProtoNativeNavigationTarget(payload.value.target); }
+      catch { throw invalidArgument("navigate_session_branch.target is invalid"); }
       const customInstructions = payload.value.customInstructions.trim();
       if (customInstructions.length > 4_000) {
         throw invalidArgument("navigate_session_branch.custom_instructions must not exceed 4000 characters");

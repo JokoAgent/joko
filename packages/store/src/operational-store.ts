@@ -9160,7 +9160,7 @@ export class OperationalStore {
   }
 
   /** Read the same current leaf used by message actions, never the raw native tree. */
-  readSessionRuntimeHandoffHistory(sessionId: string): PersistedEvent[] {
+  readSessionRuntimeHandoffHistory(sessionId: string, options: { readonly includeRebuildBoundaries?: boolean } = {}): PersistedEvent[] {
     const history: PersistedEvent[] = [];
     const limit = 100_000;
     let afterCursor = 0n;
@@ -9175,6 +9175,7 @@ export class OperationalStore {
           || row.type === "tool_start" || row.type === "tool_update" || row.type === "tool_result"
           || row.type === "interaction_opened" || row.type === "interaction_resolved" || row.type === "interaction_dismissed"
           || row.type === "runtime_handoff" || row.type === "error"
+          || options.includeRebuildBoundaries && row.type === "context_rebuild"
           || row.type === "run_state" && row.state === "failed" && row.error?.code === "CONTENT_POLICY") {
           history.push(event);
         }
@@ -9208,7 +9209,7 @@ export class OperationalStore {
       // Capture the active branch while the source still owns its binding.
       // A same-binding resume or a native provider fork owns its own history.
       if (!pending.nativeProvider && (pending.profile.backendId !== source.backendId || pending.binding.opaqueRef !== source.binding.opaqueRef)) {
-        const history = this.readSessionRuntimeHandoffHistory(sessionId);
+        const history = this.readSessionRuntimeHandoffHistory(sessionId, { includeRebuildBoundaries: true });
         this.saveRetainedSessionContextCursors(sessionId, history.map(event => event.globalCursor), at);
       }
       this.database.prepare("UPDATE product_sessions SET backend_id = ? WHERE id = ?").run(pending.profile.backendId, sessionId);
@@ -23767,7 +23768,7 @@ function nativeNavigationOperationSession(operation: OperationRecord): string | 
   const payload = body !== undefined && isRecord(body["payload"]) ? body["payload"] : undefined;
   const value = payload !== undefined && isRecord(payload["value"]) ? payload["value"] : undefined;
   if (operation.kind === "navigate_session" && typeof body?.["sourceSessionId"] === "string") return body["sourceSessionId"];
-  if ((operation.kind === "navigateSessionBranch" && payload?.["case"] === "navigateSessionBranch"
+  if ((operation.kind === "navigateSessionBranch" && payload?.["case"] === "navigateSessionBranch" && value?.["rebuildFromHistory"] !== true
     || operation.kind === "sendInput" && payload?.["case"] === "sendInput" && isRecord(value?.["messageEdit"]))
     && typeof value?.["sessionId"] === "string") return value["sessionId"];
   return undefined;

@@ -1213,6 +1213,124 @@ describe("SessionHost", () => {
     expect(f.store.findEvent(abandoned.id)).toBeDefined();
   });
 
+  it("rewinds only the visible conversation across a runtime handoff and durably replays the original Operation", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+      ? { ...capability, options: ["ask", "auto"] } : capability), models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
+    const first = new FakeBackendAdapter({ ...profile, id: "history-first" });
+    const second = new FakeBackendAdapter({ ...profile, id: "history-second" });
+    const f = await createMultiAdapterFixture([first, second]);
+    await f.host.registerTarget({ id: "history-target", backendId: first.id, displayName: "Workspace",
+      workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "history-device", name: "Owner", authKeyDigest: "digest" });
+    const { sessionId } = (await f.host.createSession({ operationId: "history-create", connection, targetId: "history-target",
+      title: "Keep one prefix", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const append = (id: string, role: "user" | "assistant", text: string) => appendSessionEvent(f.store, sessionId, id, Date.now(),
+      { type: "message_complete", role, blocks: [{ kind: "text", text }] });
+    append("history-keep", "user", "Keep this request");
+    append("history-answer", "assistant", "Keep this response");
+    appendSessionEvent(f.store, sessionId, "history-private", Date.now(), { type: "message_complete", role: "user",
+      blocks: [{ kind: "text", text: "Private input" }], partnerPrivateOrigin: {
+        threadId: "private", messageId: "private", recipientPartnerId: "p1", senderPartnerId: "p2", senderDisplayName: "Private" } });
+    append("history-cut", "user", "Do not resend");
+    append("history-tail", "assistant", "Do not recover");
+    appendSessionEvent(f.store, sessionId, "history-boundary", Date.now(), { type: "context_rebuild",
+      reason: "manual_restart", handoff: "Do not recover", replayScheduled: false });
+    const original = f.store.getSession(sessionId).descriptor.binding;
+    const rewind = (operationId: string, generation: number, eventId = "history-cut", messageId = eventId) =>
+      f.host.rewindMessageHistory({ operationId, connection, source: { sessionId, generation, messageId, eventId },
+        precondition: () => undefined, body: { generation, payload: { case: "navigateSessionBranch", value: {
+          sessionId, rebuildFromHistory: true, sourceMessageId: messageId, sourceEventId: eventId } } } });
+    await expect(rewind("history-same", original.generation)).rejects.toThrow("Use native navigation");
+    await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId: second.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    const queued = f.host.enqueueInput({ operationId: "history-new", connection, sessionId,
+      prompt: { text: "Later request", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    await eventually(() => f.store.getRun(queued.runId).descriptor.state === "completed");
+    await f.host.currentQueueDrain(sessionId);
+    const before = f.store.getSession(sessionId).descriptor.binding;
+    expect(before.generation).toBeGreaterThan(original.generation);
+    const marker = join(f.directory, "workspace-marker.txt");
+    writeFileSync(marker, "File state after the selected turn");
+    const rebuild = vi.spyOn(second, "rebuildContext"), send = vi.spyOn(second, "send"), navigate = vi.spyOn(second, "navigateTree");
+    await expect(rewind("history-stale", original.generation)).rejects.toThrow();
+    await expect(rewind("history-missing", before.generation, "missing")).rejects.toThrow();
+    await expect(rewind("history-wrong-id", before.generation, "history-cut", "history-keep")).rejects.toThrow();
+    await expect(rewind("history-not-user", before.generation, "history-answer")).rejects.toThrow();
+    await expect(rewind("history-not-public", before.generation, "history-private")).rejects.toThrow();
+    expect(rebuild).not.toHaveBeenCalled();
+    const operationId = "history-confirmed";
+    const pending = rewind(operationId, before.generation);
+    await expect(rewind("history-concurrent", before.generation)).rejects.toMatchObject({ publicError: { code: "SESSION_MESSAGE_DELETE_IN_PROGRESS" } });
+    const receipt = await pending;
+    expect(rebuild).toHaveBeenCalledOnce();
+    const [context] = rebuild.mock.calls[0]!;
+    expect(context.reason).toBe("message_rewind");
+    expect(context.messages).toEqual([
+      { role: "user", blocks: [{ kind: "text", text: "Keep this request" }] },
+      { role: "assistant", blocks: [{ kind: "text", text: "Keep this response" }] }
+    ]);
+    expect(context.handoff).not.toMatch(/Do not resend|Do not recover|Later request|Private input/u);
+    const adopted = f.store.getSession(sessionId).descriptor.binding;
+    expect(adopted.generation).toBeGreaterThan(before.generation);
+    expect(adopted.opaqueRef).not.toBe(before.opaqueRef);
+    expect(receipt.value).toMatchObject({ accepted: true, generation: adopted.generation,
+      prefixDigest: expect.stringMatching(/^sha256:/u), bindingFingerprint: nativeBindingFingerprint(adopted.opaqueRef) });
+    const visible = (store: OperationalStore) => store.readSessionRuntimeHandoffHistory(sessionId)
+      .filter(event => event.payload.type === "message_complete").map(event => event.id);
+    expect(visible(f.store)).toEqual(["history-keep", "history-answer"]);
+    expect(f.store.findEvent("history-cut")).toBeUndefined();
+    expect(f.store.findEvent("history-boundary")).toBeUndefined();
+    expect(f.store.findMessageRewindContinuation(f.store.getSession(sessionId), connection.id, operationId)).toBeUndefined();
+    expect(f.store.findEvent("history-cut", { includeTombstoned: true })).toBeDefined();
+    expect(f.store.findPendingContextRebuild(sessionId)).toBeUndefined();
+    expect(new SessionRuntimeHandoffStore(f.store).read(sessionId)?.parked).toEqual([]);
+    await expect(rewind(operationId, before.generation)).resolves.toMatchObject({ replayed: true, value: receipt.value });
+    await expect(rewind(operationId, before.generation, "history-keep")).rejects.toThrow();
+    await expect(rewind("history-tombstone", adopted.generation)).rejects.toThrow();
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(await readFile(marker, "utf8")).toBe("File state after the selected turn");
+    await f.host.dispose();
+    f.store.close();
+    const reopened = new OperationalStore(join(f.directory, "store.db"));
+    try {
+      expect(visible(reopened)).toEqual(["history-keep", "history-answer"]);
+      expect(reopened.getSession(sessionId).descriptor.binding).toEqual(adopted);
+      expect(reopened.getOperation(operationId)).toMatchObject({ kind: "navigateSessionBranch", status: "completed", response: receipt.value });
+    } finally { reopened.close(); }
+  });
+
+  it.each(["remote", "revoked", "changed", "failed"] as const)("rejects dialogue rewind without retiring the original context (%s)", async failure => {
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability =>
+      capability.key !== "session.rewind") });
+    const { host, store, connection } = await createFixture(adapter);
+    const { sessionId } = (await host.createSession({ operationId: "rewind-new", connection, targetId: "target-one",
+      title: "Do not truncate", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const binding = store.getSession(sessionId).descriptor.binding;
+    appendSessionEvent(store, sessionId, "rewind-original", Date.now(), { type: "message_complete", role: "user",
+      blocks: [{ kind: "text", text: "Keep on failure" }] });
+    if (failure === "remote") store.upsertTarget({ ...store.getTarget("target-one").descriptor,
+      remoteWorkspace: { kind: "ssh", hostTargetId: "target-one", hostId: "host-a", workspaceRoot: "/workspace" } });
+    const rebuild = vi.spyOn(adapter, "rebuildContext").mockImplementation(async input => {
+      expect(input.messages).toEqual([]);
+      if (failure === "failed") throw new Error("Unconfirmed replacement");
+      if (failure === "revoked") store.revokeConnection(connection.id);
+      if (failure === "changed") appendSessionEvent(store, sessionId, "new-input", Date.now(),
+        { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Arrived while preparing" }] });
+      return { opaqueRef: "fake://independent", nativeSessionId: "independent", generation: binding.generation + 1 };
+    });
+    const source = { sessionId, generation: binding.generation, eventId: "rewind-original", messageId: "rewind-original" };
+    await expect(host.rewindMessageHistory({ operationId: "rewind-failed", connection, source, body: source,
+      precondition: () => undefined })).rejects.toThrow();
+    expect(rebuild).toHaveBeenCalledTimes(failure === "remote" ? 0 : 1);
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+    expect(store.findEvent("rewind-original")).toBeDefined();
+    if (failure === "changed") expect(store.findEvent("new-input")).toBeDefined();
+    expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+    expect(store.listEvents({ sessionId }).some(event => event.payload.type === "message_deleted")).toBe(false);
+  });
+
   it("reserves the assembled prompt before consuming a runtime handoff", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto"] } : capability) };

@@ -1359,7 +1359,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
       if (!Buffer.from(handoff, "utf8").equals(handoffBytes) || !handoff.trim()) {
         throw new Error("Invalid context rebuild handoff");
       }
-      const reason = descriptor.reason === "context_overflow" || descriptor.reason === "prompt_timeout"
+      const reason = descriptor.reason === "context_overflow" || descriptor.reason === "prompt_timeout" || descriptor.reason === "message_rewind"
         ? descriptor.reason
         : "message_deletion";
       const result = await ctx.newSession({

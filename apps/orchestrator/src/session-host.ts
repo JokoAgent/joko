@@ -11371,6 +11371,110 @@ export class SessionHost {
     }
   }
 
+  /** Dialogue only. No native tree target, file restore or resend is inferred from this anchor. */
+  async rewindMessageHistory(input: {
+    readonly operationId: string;
+    readonly connection: ConnectionRecord;
+    readonly source: HistoryForkSource;
+    readonly body: unknown;
+    readonly precondition: (store: OperationalStore) => void;
+  }) {
+    const { sessionId } = input.source;
+    this.#assertOpen();
+    this.assertMessageDeletionAdmission(sessionId);
+    const release = this.beginBackendAdmissionEffect(this.#store.getSession(sessionId).descriptor.backendId);
+    this.#messageDeletionLocks.add(sessionId);
+    let prepared: ReturnType<typeof messageRewindPlan> | undefined;
+    let replacement: NativeSessionBinding | undefined;
+    let restoreRuntimeHandoff = false;
+    const assertCurrent = (store: OperationalStore): void => {
+      this.#assertOpen();
+      store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+      input.precondition(store);
+      this.assertSessionNotPendingScheduleDeletion(sessionId);
+      this.assertMessageDeletionIdle(sessionId, store);
+      this.assertMessageDeletionSupported(sessionId);
+      const session = this.historyForkSource(input.source);
+      this.assertSessionProviderAuthenticationAvailable(store.getSession(sessionId));
+      if (store.findSessionRuntimePolicy(sessionId) !== undefined || store.findCollaborationWorkerBySession(sessionId) !== undefined
+        || store.listCollaborationGoals({ leadSessionId: sessionId }).length > 0) {
+        throw new StoreError("A managed runtime cannot rewind its dialogue independently.");
+      }
+      const handoff = this.#runtimeHandoffs.read(sessionId);
+      if (this.#sessionRuntimeMutationMustDefer(sessionId) || this.getSessionRuntimeControl(sessionId).pending
+        || handoff?.pending || handoff?.injection?.queueItemId !== undefined || store.findPendingContextRebuild(sessionId)) {
+        throw new StoreError("A runtime transition or unresolved input prevents dialogue rewind.");
+      }
+      const current = messageRewindPlan(store, session, input.source);
+      if (prepared !== undefined && (prepared.fence !== current.fence || !sameEventIds(prepared.deletedEventIds, current.deletedEventIds))) {
+        throw new StoreError("The visible conversation or its owner changed during dialogue rewind.");
+      }
+      prepared = current;
+    };
+    try {
+      return await this.mutate({
+        operationId: input.operationId, connection: input.connection, kind: "navigateSessionBranch", body: input.body,
+        precondition: assertCurrent,
+        effect: async () => {
+          const adapter = this.assertMessageDeletionSupported(sessionId);
+          const backendGeneration = this.requireAdapterGeneration(this.#store.getSession(sessionId).descriptor.backendId, adapter);
+          this.#clearSessionRuntimeRecovery(sessionId);
+          await this.prepareMessageDeletion(sessionId, adapter, () => assertCurrent(this.#store));
+          await this.refreshServiceRuntimePrompt(sessionId, () => assertCurrent(this.#store));
+          assertCurrent(this.#store);
+          const stored = this.#store.getSession(sessionId);
+          this.assertCurrentAdapterGeneration(stored.descriptor.backendId, adapter, backendGeneration);
+          // A prior rebuild's system handoff may contain the very tail being removed.
+          const { appendSystemPrompt: _old, ...base } = this.contextFor(stored, undefined, undefined, input.operationId, undefined, backendGeneration);
+          const prompt = this.serviceRuntimePrompt(stored.descriptor);
+          const context = { ...base, ...(prompt === undefined ? {} : { appendSystemPrompt: prompt }), emit: async () => undefined };
+          restoreRuntimeHandoff = adapter.rebuildContext === undefined;
+          replacement = adapter.rebuildContext !== undefined
+            ? await adapter.rebuildContext(prepared!.rebuild, context)
+            : adapter.prepareRestartContext !== undefined
+              ? await adapter.prepareRestartContext(context)
+              : await this.createContextReplacement(stored, { latestDeletionOperationId: input.operationId }, adapter, prepared!.rebuild, backendGeneration);
+          this.assertCurrentAdapterGeneration(stored.descriptor.backendId, adapter, backendGeneration);
+          if (replacement.generation <= input.source.generation || replacement.opaqueRef === stored.descriptor.binding.opaqueRef
+            || replacement.nativeSessionId !== undefined && replacement.nativeSessionId === stored.descriptor.binding.nativeSessionId
+            || this.#store.listNativeBindingOwners(stored.descriptor.backendId, replacement.opaqueRef).length > 0) {
+            throw new StoreError("Dialogue rewind requires a fresh native context.");
+          }
+        },
+        commit: store => {
+          if (!replacement || !prepared) throw new StoreError("Dialogue rewind has no confirmed replacement.");
+          // Reuse the deletion transaction's search retirement and rebuild claim.
+          // The claim never escapes this commit or reaches the automatic replay path.
+          store.commitMessageDeletion({
+            sessionId, requestedEventId: input.source.eventId, deletedEventIds: prepared.deletedEventIds, operationId: input.operationId,
+            retainContextEventCursors: prepared.retainedEventCursors, traceId: `message-rewind:${input.operationId}:tail`
+          });
+          const claim = store.claimPendingContextRebuild(sessionId);
+          if (claim?.latestDeletionOperationId !== input.operationId || claim.reason !== "message_deletion") {
+            throw new StoreError("Dialogue rewind lost its context replacement claim.");
+          }
+          const generation = this.getSessionRuntimeControl(sessionId).generation + 1;
+          this.#runtimeHandoffs.save(sessionId, { format: 1, generation, parked: [] });
+          const adopted = store.completePendingContextRebuild({
+            sessionId, claimToken: claim.claimToken, binding: replacement, operationId: input.operationId,
+            handoff: prepared.rebuild.handoff, restoreRuntimeHandoff, traceId: `message-rewind:${input.operationId}:binding`
+          });
+          return { accepted: true, resultCase: "acknowledgement", prefixDigest: prepared.prefixDigest,
+            generation: adopted.descriptor.binding.generation, bindingFingerprint: nativeBindingFingerprint(replacement.opaqueRef) } as const;
+        },
+        afterCommit: execution => {
+          if (execution.replayed) return;
+          this.#preparedRuntimeHandoffPrompts.delete(sessionId);
+          this.#sessionRuntimeControl.clear(sessionId);
+          this.getSessionRuntimeControl(sessionId);
+        }
+      });
+    } finally {
+      this.#messageDeletionLocks.delete(sessionId);
+      release();
+    }
+  }
+
   async navigateTree(
     sessionId: string,
     target: import("@joko/core").NativeNavigationTarget,
@@ -16971,7 +17075,7 @@ export class SessionHost {
     };
   }
 
-  private async createContextReplacement(stored: StoredSession, pending: PendingContextRebuild,
+  private async createContextReplacement(stored: StoredSession, pending: Pick<PendingContextRebuild, "latestDeletionOperationId">,
     adapter: BackendAdapter, input: ContextRebuildInput, backendInstanceGeneration: number): Promise<NativeSessionBinding> {
     const session = stored.descriptor;
     const operationId = stableId("context-start", pending.latestDeletionOperationId);
@@ -22613,6 +22717,51 @@ function isSubstantiveSessionRuntimeProgress(payload: EventPayload): boolean {
 
 function hasVisibleRuntimeText(value: string): boolean {
   return value.replace(/[\s\u200b\u200c\u200d\ufeff]/gu, "").length > 0;
+}
+
+function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, source: HistoryForkSource) {
+  const origin = store.findVisibleSessionMessageOrigin({ sessionId: session.id, eventId: source.eventId, role: "user" });
+  if (!origin || origin.messageId !== source.messageId) throw new StoreError("The original user message is no longer visible.");
+  // A later rebuild card can contain a literal projection of the removed turn.
+  const events = store.readSessionRuntimeHandoffHistory(session.id, { includeRebuildBoundaries: true });
+  const index = events.findIndex(event => event.id === origin.eventId);
+  const anchor = events[index];
+  if (!anchor || anchor.payload.type !== "message_complete" || anchor.payload.role !== "user"
+    || anchor.payload.inputDelivery !== undefined && anchor.payload.inputDelivery !== "prompt"
+    || anchor.payload.taskMessageOrigin || anchor.payload.automationOrigin || anchor.payload.collaborationReportOrigin || anchor.payload.partnerPackageOpening) {
+    throw new StoreError("Dialogue rewind requires a visible user turn boundary.");
+  }
+  const backend = store.getBackend(session.backendId).descriptor;
+  if (backend.adapterKind === "plugin-acp" || backend.capabilities.get("model.remote_execution")?.supported === true) {
+    throw new StoreError("Dialogue rewind requires a local runtime owner.");
+  }
+  if (anchor.generation === source.generation && backend.capabilities.get("session.rewind")?.supported === true
+    && !store.getRetainedSessionContextCursors(session.id)?.has(anchor.globalCursor)) {
+    throw new StoreError("Use native navigation for this message in the current context.");
+  }
+  const prefix = events.slice(0, index);
+  const deletedEventIds = events.slice(index).map(event => event.id);
+  if (deletedEventIds.length > 10_000) throw new StoreError("The dialogue rewind exceeds the message retirement limit.");
+  const retainedEventCursors = prefix.map(event => event.globalCursor);
+  // Apply the original provider refusal fence, and never inject tool calls,
+  // private reasoning, unfinished output or the selected user input.
+  const history = sessionHandoffMessages(prefix.filter(event => event.payload.type === "message_complete"
+    || event.payload.type === "run_state" || event.payload.type === "error"));
+  const messages = history.flatMap((row): ContextRebuildInput["messages"][number][] =>
+    (row.role === "user" || row.role === "assistant") && typeof row.content === "string"
+      ? [{ role: row.role, blocks: [{ kind: "text", text: row.content }] }] : []);
+  const handoff = redactSecrets([
+    "[JOKO SAFE CONTEXT HANDOFF]", "Reason: message_rewind",
+    "Only the retained conversation before the selected message follows. Do not recover or replay removed work. Wait for new user input.",
+    ...messages.map(renderContextHandoffMessage)
+  ].join("\n"));
+  assertMessageDeletionHandoffBound(handoff);
+  const rebuild: ContextRebuildInput = { reason: "message_rewind", messages, handoff };
+  const prefixDigest = operationBodyHash({ source, cursors: retainedEventCursors.map(cursor => cursor.toString()), handoff });
+  const fence = operationBodyHash({ prefixDigest, scope: historyForkSourceScope(session), backendGeneration: backend.instanceGeneration,
+    targetRevision: store.getTarget(session.targetId).revision.toString(), provider: session.providerId ?? null,
+    model: session.modelId ?? null, effort: session.effort ?? null, fast: session.fastMode });
+  return { rebuild, retainedEventCursors, deletedEventIds, prefixDigest, fence };
 }
 
 function contextRebuildInput(

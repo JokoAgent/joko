@@ -1730,6 +1730,45 @@ describe("Connect typed feature boundaries", () => {
     expect(navigateTree).toHaveBeenCalledOnce();
   });
 
+  it("routes dialogue rewind only from an exact, generation-fenced user anchor and replays its original receipt", async () => {
+    let receipt: OperationRecord<unknown> | undefined;
+    const store = { findOperation: (id: string) => receipt?.id === id ? receipt : undefined };
+    const navigateTree = vi.fn(completedNavigation);
+    const rewindMessageHistory = vi.fn(async ({ operationId, body }: { operationId: string; body: unknown }) => {
+      const value = { accepted: true, resultCase: "acknowledgement" };
+      receipt = completedRecord(operationId, "navigateSessionBranch", body, value);
+      return { replayed: false, value, operation: receipt };
+    });
+    const services = createConnectServices(stubApplication({ store, sessionHost: immediateHost(store, { navigateTree, rewindMessageHistory }) }));
+    const rewind = (operationId: string, patch: Partial<contract.NavigateSessionBranchMutation> = {}, generation = 3n,
+      connectionId = connection.id) => {
+      const request = create(contract.SubmitOperationRequestSchema, { operationId, connectionId, mutation: {
+        preconditions: generation === 0n ? [] : [{ entity: { kind: contract.EntityKind.SESSION, id: "history" }, expectedGeneration: generation }],
+        payload: { case: "navigateSessionBranch", value: { sessionId: "history", rebuildFromHistory: true,
+          sourceMessageId: "old-user", sourceEventId: "old-event", ...patch } }
+      } });
+      return invoke(services.operation.submitOperation, fromBinary(contract.SubmitOperationRequestSchema,
+        toBinary(contract.SubmitOperationRequestSchema, request)));
+    };
+    await expect(rewind("no-generation", {}, 0n)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(rewind("foreign-connection", {}, 3n, "guest")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    for (const [index, patch] of [
+      { sourceMessageId: "" }, { sourceEventId: "" }, { requireLatestUser: true }, { summarize: true }, { customInstructions: "resend" },
+      { target: create(contract.NativeNavigationTargetSchema, { kind: { case: "sessionStart", value: {} } }) }
+    ].entries()) {
+      await expect(rewind(`invalid-history-${index}`, patch)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    expect(rewindMessageHistory).not.toHaveBeenCalled();
+    await rewind("history-receipt");
+    await rewind("history-receipt");
+    await expect(rewind("history-receipt", { sourceEventId: "different" })).rejects.toThrow();
+    expect(rewindMessageHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      operationId: "history-receipt", source: { sessionId: "history", generation: 3, messageId: "old-user", eventId: "old-event" }
+    }));
+    expect(navigateTree).not.toHaveBeenCalled();
+    expect(Object.hasOwn(create(contract.NavigateSessionBranchMutationSchema), "rebuildFromHistory")).toBe(false);
+  });
+
   it("requires an explicit start target and its source generation before admitting native navigation", async () => {
     const store = { findOperation: () => undefined };
     const navigateTree = vi.fn(completedNavigation);

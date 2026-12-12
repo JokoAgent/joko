@@ -3723,7 +3723,7 @@ export class PiBackendAdapter implements
     // Message deletion admission already proves idle. Repeat the Adapter-owned
     // fence if a caller kept a runtime alive; unhealthy recovery deliberately
     // skips all RPC inspection because resume/state can be the broken path.
-    if (previousRuntime !== undefined && input.reason === "message_deletion") {
+    if (previousRuntime !== undefined && (input.reason === "message_deletion" || input.reason === "message_rewind")) {
       const state = await this.#requestState(previousRuntime, context);
       if (
         state.isStreaming ||

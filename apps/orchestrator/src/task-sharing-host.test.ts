@@ -175,6 +175,19 @@ it("returns the same public denial for absent, retired and mismatched invitation
   f.host.end({ operationId: "end", shareId: f.share.shareId });
   await verify(f.invitation);
 });
+it("rejects dialogue rewind from a task guest before claiming an Operation", async () => {
+  const f = await fixture(), { lease } = f.member("a");
+  const runtime = createTaskSharingRuntime({ store: f.store, sessionHost: {} } as unknown as ConnectServiceDependencies, {
+    snapshot: f.host.readSnapshot.bind(f.host), read: async () => new Uint8Array(), projectEvent: () => undefined
+  } as unknown as Pick<TaskSharingRuntimePort, "snapshot" | "read" | "projectEvent">);
+  const request = create(contract.SubmitOperationRequestSchema, { operationId: "guest-history-rewind", mutation: {
+    preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: "session" }, expectedGeneration: 1n }],
+    payload: { case: "navigateSessionBranch", value: { sessionId: "session", sourceMessageId: "user", sourceEventId: "event", rebuildFromHistory: true } }
+  } });
+  expect(() => runtime.prepareOperation(lease, request)).toThrow(/not available/);
+  expect(f.store.findOperation(request.operationId)).toBeUndefined();
+});
+
 it("does not let a task guest dispatch, resume, approve or switch through an owner remote Agent source", async () => {
   const f = await fixture(), guest = f.member("a");
   const local = f.store.getBackend("backend").descriptor;
