@@ -1525,6 +1525,21 @@ interface NativeImportSource {
   readonly backend: BackendView;
 }
 
+interface NativeImportBatch {
+  readonly controller: AppController;
+  readonly scan: NativeImportScan;
+  readonly selection: ReadonlySet<string>;
+  readonly items: readonly NativeImportItem[];
+  readonly hiddenCount: number;
+  readonly isCurrentOwner: () => boolean;
+}
+
+function nativeImportScanOwner(state: AppController["state"]): string {
+  return state.activeProfile === undefined
+    ? "disconnected"
+    : JSON.stringify([savedConnectionProfileKey(state.activeProfile), authenticatedConnectionKey(state)]);
+}
+
 interface NativeImportScanFlight {
   readonly version: number;
   readonly abort: AbortController;
@@ -1536,6 +1551,7 @@ const nativeImportScanFlights = new Map<string, NativeImportScanFlight>();
 const nativeImportScanVersions = new Map<string, number>();
 const MAXIMUM_NATIVE_IMPORT_SCAN_CACHE_ENTRIES = 16;
 const NATIVE_IMPORT_DAY_MS = 86_400_000;
+const NATIVE_IMPORT_REVIEW_THRESHOLD = 50;
 
 async function collectNativeImportScan(
   controller: AppController,
@@ -1652,9 +1668,7 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
   const sources = useMemo<readonly NativeImportSource[]>(() => snapshot.backends
     .filter((backend) => backend.capabilities.get("session.catalog")?.supported === true)
     .map((backend) => ({ backend })), [snapshot.backends]);
-  const scanOwnerKey = controller.state.activeProfile === undefined
-    ? "disconnected"
-    : `${controller.state.activeProfile.serverId}\u0000${controller.state.activeProfile.id}`;
+  const scanOwnerKey = nativeImportScanOwner(controller.state);
   const sourceScanKey = sources.map(({ backend }) =>
     `${backend.id}\u0000${backend.instanceGeneration ?? 0}`).sort().join("\u0001");
   const scanCacheKey = `${scanOwnerKey}\u0002${sourceScanKey}`;
@@ -1679,6 +1693,7 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [collapsedMatches, setCollapsedMatches] = useState<ReadonlySet<string>>(() => new Set());
+  const [review, setReview] = useState<NativeImportBatch>();
   const [importing, setImporting] = useState(false);
   const [adoptionRefresh, setAdoptionRefresh] = useState(0);
   const [itemStates, setItemStates] = useState<ReadonlyMap<string, "success" | "error">>(() => new Map());
@@ -1710,12 +1725,19 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
     setSelected(new Set());
     setExpandedGroups(new Set());
     setCollapsedMatches(new Set());
+    setReview(undefined);
     setItemStates(new Map());
     if (sourcesRef.current.length > 0) void runScan(false);
     return () => {
       scanGeneration.current += 1;
     };
   }, [runScan, scanCacheKey]);
+
+  useEffect(() => {
+    if (review && (scanning || review.scan !== scan || review.selection !== selected || !review.isCurrentOwner())) {
+      setReview(undefined);
+    }
+  }, [controller, review, scan, scanning, selected, snapshot.backends]);
 
   const currentItems = useMemo(() => {
     const backends = new Map(sources.map(({ backend }) => [backend.id, backend] as const));
@@ -1792,9 +1814,9 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
     });
   };
   const importSelected = (): void => {
-    if (selectedItems.length === 0 || importing) return;
+    if (selectedItems.length === 0 || importing || scanning || !scan || review) return;
     const batchController = controllerRef.current;
-    const batchProfile = batchController.state.activeProfile;
+    const authenticated = authenticatedConnectionKey(batchController.state) !== undefined;
     const batchConnectionGeneration = batchController.state.connectionGeneration;
     const batchConnectionState = batchController.state.connectionState;
     const batchBackendGenerations = new Map(selectedItems.map((item) => [
@@ -1802,12 +1824,12 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
       snapshotRef.current.backends.find((backend) => backend.id === item.backendId)?.instanceGeneration
     ] as const));
     const isCurrentBatchOwner = (): boolean => {
-      const currentProfile = batchController.state.activeProfile;
-      return controllerRef.current === batchController
-        && currentProfile?.id === batchProfile?.id
-        && currentProfile?.serverId === batchProfile?.serverId
-        && batchController.state.connectionGeneration === batchConnectionGeneration
-        && batchController.state.connectionState === batchConnectionState
+      const current = controllerRef.current;
+      // Ordinary snapshot updates recreate the controller, but not the authenticated connection.
+      return (authenticated || current === batchController)
+        && nativeImportScanOwner(current.state) === scanOwnerKey
+        && current.state.connectionGeneration === batchConnectionGeneration
+        && current.state.connectionState === batchConnectionState
         && [...batchBackendGenerations].every(([backendId, generation]) => {
           const backend = snapshotRef.current.backends.find((item) => item.id === backendId);
           return backend !== undefined
@@ -1815,21 +1837,31 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
             && backend.capabilities.get("session.catalog")?.supported === true;
         });
     };
+    const batch: NativeImportBatch = {
+      controller: batchController, scan, selection: selected, items: selectedItems,
+      hiddenCount: hiddenSelectedCount, isCurrentOwner: isCurrentBatchOwner
+    };
+    if (selectedItems.length > NATIVE_IMPORT_REVIEW_THRESHOLD) setReview(batch);
+    else startImport(batch);
+  };
+  const startImport = (batch: NativeImportBatch): void => {
+    if (importing || scanning || batch.scan !== scan || batch.selection !== selected || !batch.isCurrentOwner()) return;
+    const { controller: batchController, items: batchItems, isCurrentOwner: isCurrentBatchOwner } = batch;
     const assertBatchOwner = (): void => {
       if (!isCurrentBatchOwner()) throw new Error(tRef.current("settings.sessionImport.ownerChanged"));
     };
     setImporting(true);
     setItemStates((current) => {
       const next = new Map(current);
-      for (const item of selectedItems) next.delete(item.key);
+      for (const item of batchItems) next.delete(item.key);
       return next;
     });
     runAction("import-native-sessions", async () => {
       try {
         assertBatchOwner();
-        const pending = [...selectedItems];
+        const pending = [...batchItems];
         const preflightResults = new Map<string, NativeSessionCatalogView | Error>();
-        await Promise.all([...new Set(selectedItems.map((item) => item.backendId))].map(async (backendId) => {
+        await Promise.all([...new Set(batchItems.map((item) => item.backendId))].map(async (backendId) => {
           try {
             preflightResults.set(
               backendId,
@@ -1886,7 +1918,9 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
               if (preflight instanceof Error) throw preflight;
               const candidate = preflight.entries.find((fresh) =>
                 fresh.reference === item.candidate.reference && fresh.placement === item.candidate.placement);
-              if (candidate === undefined) throw new Error(tRef.current("settings.sessionImport.changed"));
+              if (candidate === undefined || !sameNativeImportDestination(item.candidate, candidate)) {
+                throw new Error(tRef.current("settings.sessionImport.changed"));
+              }
               if (candidate.existingSessionId !== undefined) {
                 if (candidate.placement === "project") {
                   const projectDirectory = candidate.projectDirectory ?? candidate.workingDirectory;
@@ -1964,7 +1998,7 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
             }
           }
         };
-        await Promise.all(Array.from({ length: Math.min(3, selectedItems.length) }, () => worker()));
+        await Promise.all(Array.from({ length: Math.min(3, batchItems.length) }, () => worker()));
         let ownerChanged = !isCurrentBatchOwner();
         let cleanupError: unknown;
         try {
@@ -2094,15 +2128,37 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
                 </section>;
               })}
             </div>
-            <footer className="task-import-footer"><p>{t("settings.sessionImport.selected", { count: selectedItems.length })}{hiddenSelectedCount > 0 ? ` · ${t("settings.sessionImport.selectedOutsideFilter", { count: hiddenSelectedCount })}` : ""}</p><Button tone="primary" disabled={selectedItems.length === 0 || importing} onClick={importSelected}><Check aria-hidden="true" />{importing ? t("settings.sessionImport.importing") : t("settings.sessionImport.importSelected")}</Button></footer>
+            <footer className="task-import-footer"><p>{t("settings.sessionImport.selected", { count: selectedItems.length })}{hiddenSelectedCount > 0 ? ` · ${t("settings.sessionImport.selectedOutsideFilter", { count: hiddenSelectedCount })}` : ""}</p><Button tone="primary" disabled={selectedItems.length === 0 || importing || scanning} onClick={importSelected}><Check aria-hidden="true" />{importing ? t("settings.sessionImport.importing") : t("settings.sessionImport.importSelected")}</Button></footer>
           </>}
     </section>
+    {review && <Modal open size="small" dialogRole="alertdialog"
+      title={t("settings.sessionImport.reviewTitle", { count: review.items.length })}
+      description={t("settings.sessionImport.reviewBody")}
+      onClose={() => setReview(undefined)}>
+      {review.hiddenCount > 0 && <p>{t("settings.sessionImport.reviewHidden", { count: review.hiddenCount })}</p>}
+      <div className="modal__actions">
+        <Button onClick={() => setReview(undefined)}>{t("common.cancel")}</Button>
+        <Button tone="primary" onClick={() => {
+          setReview(undefined);
+          startImport(review);
+        }}>{t("settings.sessionImport.reviewConfirm", { count: review.items.length })}</Button>
+      </div>
+    </Modal>}
   </div>;
 }
 
 function nativeImportWorkspaceKey(backendId: string, workspaceRoot: string): string {
   const normalized = nativeImportNormalizedPath(workspaceRoot);
   return `${backendId}\u0000${normalized}`;
+}
+
+function sameNativeImportDestination(scanned: NativeSessionCatalogEntryView, fresh: NativeSessionCatalogEntryView): boolean {
+  return scanned.id === fresh.id
+    && scanned.existingSessionId === fresh.existingSessionId
+    && scanned.targetId === fresh.targetId
+    && scanned.projectTargetId === fresh.projectTargetId
+    && scanned.workingDirectory === fresh.workingDirectory
+    && scanned.projectDirectory === fresh.projectDirectory;
 }
 
 function nativeImportItemSelectable(item: NativeImportItem): boolean {

@@ -10,7 +10,7 @@ const browserPath = process.env.JOKO_BROWSER_EXECUTABLE;
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
 const mountedIt = browserPath && webDirectory ? it : it.skip;
 
-mountedIt("imports only the recent filtered project task through the mounted Settings catalog", { timeout: 90_000 }, async () => {
+mountedIt("imports only the recent filtered project task through the mounted Settings catalog after cancelling a 51-task review", { timeout: 90_000 }, async () => {
   const profile = {
     ...CODEX_LIKE_PROFILE,
     capabilities: [...CODEX_LIKE_PROFILE.capabilities, { key: "session.catalog", supported: true }]
@@ -30,7 +30,8 @@ mountedIt("imports only the recent filtered project task through the mounted Set
         entries: [
           row("recent", "Quartz draft", 2, "project"),
           row("older", "Quartz notes", 12, "project"),
-          row("dialogue", "Unrelated dialogue", 1, "dialogue")
+          row("dialogue", "Unrelated dialogue", 1, "dialogue"),
+          ...Array.from({ length: 48 }, (_, index) => row(`archive-${index}`, `Archive ${index}`, 40, "project"))
         ].filter((entry) => !bound.includes(entry.nativeReference)),
         rejectedCount: 0
       };
@@ -66,11 +67,18 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     const titles = catalog.locator(".task-import-row strong");
     const footer = catalog.locator(".task-import-footer p");
     await catalog.locator(".task-import-select-all").getByRole("checkbox").click();
-    await expect.poll(() => footer.textContent()).toBe("3 selected");
+    await expect.poll(() => footer.textContent()).toBe("51 selected");
     await search.fill("  QuaRTz  ");
     await catalog.getByRole("radio", { name: "Last 7 days", exact: true }).click();
     await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft"]);
-    expect(await footer.textContent()).toContain("2 outside the current filters");
+    expect(await footer.textContent()).toContain("50 outside the current filters");
+    await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
+    const review = page.getByRole("alertdialog", { name: "Import 51 tasks?" });
+    await review.getByText("Selected tasks outside the current filters: 50.", { exact: true }).waitFor();
+    await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    await review.waitFor({ state: "hidden" });
+    expect(await footer.textContent()).toContain("51 selected");
+    expect(bound).toEqual([]);
     await catalog.getByRole("radio", { name: "Last 30 days", exact: true }).click();
     await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft", "Quartz notes"]);
     await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();

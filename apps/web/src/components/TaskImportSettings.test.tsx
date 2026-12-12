@@ -176,6 +176,100 @@ describe("TaskImportSettings", () => {
     expect(createSession.mock.calls.map(([draft]) => draft.nativeStart)).toEqual([{ kind: "attach", reference: "native://recent" }]);
   });
 
+  it("starts exactly 50 eligible imports without a bulk review", async () => {
+    const data = catalog([...batchEntries(50), entry({ id: "ineligible", workingDirectory: undefined })]);
+    const createSession = vi.fn<AppController["createSession"]>(async (draft) => ({ sessionId: `session:${draft.name}`, generation: 1n }));
+    let actionPromise: Promise<void> | undefined;
+    const container = await renderSettings(controller({ scanNativeSessionCatalog: async () => data, createSession }),
+      makeSnapshot([backend("fifty", true, "Fifty")]), (_key, action) => { actionPromise = action(); });
+    await waitFor(() => container.querySelector(".task-import-group") !== null);
+    await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    await act(async () => { await actionPromise; });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(createSession).toHaveBeenCalledTimes(50);
+  });
+
+  it("reviews 51 across sources, cancels without preflight, then imports the frozen set on the same connection", async () => {
+    const first = batchEntries(50);
+    const last = entry({ id: "last", reference: "native://last", title: "Hidden", placement: "dialogue", targetId: "target-last" });
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async (backendId, options) => {
+      if (backendId === "backend-review-b") return catalog([last]);
+      return catalog(options?.force ? [...first, entry({ id: "new", reference: "native://new" })] : first);
+    });
+    const createSession = vi.fn<AppController["createSession"]>(async (draft) => ({ sessionId: `session:${draft.name}`, generation: 1n }));
+    const snapshot = makeSnapshot([backend("review-a", true, "One source"), backend("review-b", true, "Another source")]);
+    const base = controller({ scanNativeSessionCatalog, createSession });
+    const connected: AppController = { ...base, state: {
+      ...base.state, snapshot, connectionState: "connected", connectionGeneration: 3,
+      activeProfile: { id: "review", serverId: "node", deviceId: "browser", name: "Review", origin: "https://review.test" }
+    } };
+    let actionPromise: Promise<void> | undefined;
+    const runAction: RunAction = (_key, action) => { actionPromise = action(); };
+    const container = await renderSettings(connected, snapshot, runAction);
+    await waitFor(() => container.querySelector(".task-import-group") !== null);
+    await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await clickRadio(container, "One source");
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    const review = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(review.textContent).toContain("settings.sessionImport.reviewTitle:51");
+    expect(review.textContent).toContain("settings.sessionImport.reviewHidden:1");
+    await act(async () => buttonWithText(review, "common.cancel").click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:51");
+    expect(scanNativeSessionCatalog).toHaveBeenCalledTimes(2);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(actionPromise).toBeUndefined();
+
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    const updated = { ...connected, state: { ...connected.state, snapshot: { ...snapshot } } };
+    await act(async () => roots.at(-1)!.render(<TaskImportSettings controller={updated}
+      snapshot={updated.state.snapshot} runAction={runAction} onSuccess={() => undefined} t={t} />));
+    await act(async () => buttonWithText(document, "settings.sessionImport.reviewConfirm:51").click());
+    await act(async () => { await actionPromise; });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(createSession.mock.calls.map(([draft]) => draft.nativeStart)).toEqual(expect.arrayContaining(
+      [...first, last].map(({ reference }) => ({ kind: "attach", reference }))
+    ));
+    expect(createSession).toHaveBeenCalledTimes(51);
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
+  });
+
+  it("does not submit a stale review when the connection generation changes before confirmation", async () => {
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => catalog(batchEntries(51)));
+    const current = controller({ scanNativeSessionCatalog });
+    const runAction = vi.fn<RunAction>();
+    const container = await renderSettings(current, makeSnapshot([backend("review-stale", true, "Review stale")]), runAction);
+    await waitFor(() => container.querySelector(".task-import-group") !== null);
+    await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    (current.state as unknown as { connectionGeneration: number }).connectionGeneration = 2;
+    await act(async () => buttonWithText(document, "settings.sessionImport.reviewConfirm:51").click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(runAction).not.toHaveBeenCalled();
+    expect(scanNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(current.createSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects a changed import destination during preflight instead of moving a different existing task", async () => {
+    const item = batchEntries(1)[0]!;
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async (_id, options) =>
+      catalog([options?.force ? { ...item, existingSessionId: "unexpected" } : item]));
+    const current = controller({ scanNativeSessionCatalog });
+    let actionPromise: Promise<void> | undefined;
+    const container = await renderSettings(current, makeSnapshot([backend("changed-target", true, "Changed")]), (_key, action) => {
+      actionPromise = action();
+      void actionPromise.catch(() => undefined);
+    });
+    await waitFor(() => container.querySelector(".task-import-group") !== null);
+    await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    await act(async () => { await expect(actionPromise).rejects.toThrow("settings.sessionImport.changed"); });
+    expect(current.moveSessionProject).not.toHaveBeenCalled();
+    expect(current.createSession).not.toHaveBeenCalled();
+    expect(current.createTarget).not.toHaveBeenCalled();
+  });
+
   it("keeps the first scan non-blocking, reuses cached results on remount, and forces manual refresh", async () => {
     const first = deferred<NativeSessionCatalogView>();
     const firstScan = vi.fn<AppController["scanNativeSessionCatalog"]>(() => first.promise);
@@ -565,6 +659,13 @@ function entry(overrides: Partial<NativeSessionCatalogEntryView> = {}): NativeSe
     placement: "project",
     ...overrides
   };
+}
+
+function batchEntries(count: number): NativeSessionCatalogEntryView[] {
+  return Array.from({ length: count }, (_, index) => entry({
+    id: `task-${index}`, reference: `native://task-${index}`, title: `Task ${index}`,
+    targetId: "target-batch", projectTargetId: "target-batch"
+  }));
 }
 
 function deferred<T>(): { readonly promise: Promise<T>; readonly resolve: (value: T) => void } {
