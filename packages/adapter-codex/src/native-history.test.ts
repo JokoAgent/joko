@@ -5,6 +5,62 @@ import type { JsonObject, NativeThread, NativeThreadItem } from "./protocol.js";
 import { CodexEventTranslator, createTranslatorState } from "./translator.js";
 
 describe("Codex native history projection", () => {
+  it.each(["memory_scopes", "memory_list", "memory_read", "memory_search", "memory_write", "memory_delete",
+    "memory_review", "memory_consolidate"])("withholds built-in %s payloads live and on reopen, not from the native caller", tool => {
+    const server = "joko_joko_memory_a07305b8fd52", name = server + "/" + tool;
+    const item: NativeThreadItem = {
+      id: "original", type: "mcpToolCall", server, tool, status: "completed",
+      arguments: tool === "memory_review" || tool === "memory_scopes" ? {} : { entry_id: "sentinel-input" },
+      result: { content: [{ type: "text", text: "sentinel-text" }], structuredContent: tool === "memory_review"
+        ? { suggestions: "sentinel-advice" } : { entry: { body: "sentinel-body" } } }
+    };
+    const failed: NativeThreadItem = { ...item, id: "failed", status: "failed", result: null, error: { message: "sentinel-error" } };
+    const before = structuredClone([item, failed]);
+    const translator = new CodexEventTranslator(), state = createTranslatorState("thread");
+    const params = { threadId: "thread", turnId: "turn" };
+    const live = [
+      ...translator.translate("item/started", { ...params, item: { ...item, status: "inProgress", result: null } }, state),
+      ...translator.translate("item/mcpToolCall/progress", { ...params, itemId: item.id, message: "sentinel-progress" }, state),
+      ...translator.translate("item/completed", { ...params, item }, state),
+      // Reconnect can deliver a completion with no matching start in this renderer.
+      ...translator.translate("item/completed", { ...params, item: failed }, state)
+    ];
+    const input = "[private memory payload withheld]", output = "[private memory result withheld]";
+    expect(live).toEqual([
+      { type: "tool_start", callId: item.id, name, input },
+      { type: "tool_update", callId: item.id, name, outputMode: "replace", output },
+      { type: "tool_result", callId: item.id, name, output, isError: false },
+      { type: "tool_result", callId: failed.id, name, output, isError: true }
+    ]);
+    const history = projectCodexNativeHistory({ id: "thread", historyMode: "paginated",
+      turns: [{ id: "turn", status: "completed", items: [item, failed] }] }, { maximumEvents: 10 });
+    expect(history.events.filter(event => event.projectionKind.startsWith("tool_")).map(event => event.payload)).toEqual([
+      live[0], live[2], { type: "tool_start", callId: failed.id, name, input }, live[3]
+    ]);
+    expect(JSON.stringify({ live, history })).not.toContain("sentinel-");
+    expect([item, failed]).toEqual(before);
+  });
+
+  it.each([
+    ["joko_records_a07305b8fd52", "memory_read"],
+    ["joko_joko_memory_a07305b8fd52", "memory_read_other"],
+    ["joko_joko_memory_a07305b8fd52_extra", "memory_review"]
+  ])("keeps ordinary MCP arguments and results for %s/%s", (server, tool) => {
+    const item: NativeThreadItem = { type: "mcpToolCall", id: "other", server, tool, status: "completed",
+      arguments: { query: "public-input" }, result: { content: [{ type: "text", text: "public-result" }] } };
+    const translator = new CodexEventTranslator(), state = createTranslatorState("thread");
+    const params = { threadId: "thread", turnId: "turn", item };
+    const live = [...translator.translate("item/started", params, state), ...translator.translate("item/completed", params, state)];
+    const history = projectCodexNativeHistory({ id: "thread", turns: [{ id: "turn", status: "completed", items: [item] }] },
+      { maximumEvents: 10 });
+    for (const events of [live, history.events.map(event => event.payload)]) {
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "tool_start", input: expect.stringContaining("public-input") }),
+        expect.objectContaining({ type: "tool_result", output: expect.stringContaining("public-result") })
+      ]));
+    }
+  });
+
   it.each<{ duration: JsonObject; input: string; output?: string }>([
     { duration: { durationMs: 500 }, input: "500ms" },
     { duration: { durationMs: 15_000 }, input: "15s" },

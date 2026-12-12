@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD, NATIVE_HISTORY_USER_IMAGES_FIELD } from "@joko/core";
+import { NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD, NATIVE_HISTORY_USER_IMAGES_FIELD, redactCodexMemoryToolEvent } from "@joko/core";
 import type {
   AdapterContext,
   AdapterEventMetadata,
@@ -213,9 +213,10 @@ function projectItem(
       return reasoningProjections(item);
     case "functionCallOutput":
       return [functionCallOutputProjection(item)];
+    case "mcpToolCall":
+      return toolProjections(item).map(event => ({ ...event, payload: redactCodexMemoryToolEvent(event.payload) }));
     case "commandExecution":
     case "fileChange":
-    case "mcpToolCall":
     case "dynamicToolCall":
     case "collabAgentToolCall":
       return toolProjections(item);

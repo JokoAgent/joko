@@ -737,6 +737,20 @@ export const NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD = "nativeHistoryLegacyRe
 /** Original inline images associated with immutable native user completions. */
 export const NATIVE_HISTORY_USER_IMAGES_FIELD = "nativeHistoryUserImages";
 
+// CodexMcpBridgeManager registers the built-in joko_memory provider under
+// a per-launch alias. Never match an unrelated server by tool name alone.
+const CODEX_MEMORY_TOOL = /^joko_joko_memory_[a-f0-9]{12}\/memory_(?:scopes|list|read|search|write|delete|review|consolidate)$/u;
+
+/** Project only Codex MCP events, not the native response consumed by the model. */
+export function redactCodexMemoryToolEvent(payload: EventPayload): EventPayload {
+  if ((payload.type !== "tool_start" && payload.type !== "tool_update" && payload.type !== "tool_result")
+    || !CODEX_MEMORY_TOOL.test(payload.name)) return payload;
+  const input = "[private memory payload withheld]";
+  if (payload.type === "tool_start") return { ...payload, input };
+  return { ...payload, ...(payload.type === "tool_update" && payload.input !== undefined ? { input } : {}),
+    output: "[private memory result withheld]" };
+}
+
 export function nativeHistoryEventContext(payload: EventPayload): NativeHistoryEventContext | undefined {
   switch (payload.type) {
     case "text_delta":

@@ -209,6 +209,55 @@ describe("OperationalStore", () => {
     expect(f.store.listSessionNativeBindings("other-session", "pi", 2, Date.now())).not.toContainEqual(first);
   });
 
+  it("reopens legacy Codex memory events with the same private projection without weakening native replay checks", () => {
+    const f = createFixture("codex"), file = f.store.filePath;
+    const base = { backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0, traceId: "codex-fixture" };
+    const callId = "read", name = "joko_joko_memory_a07305b8fd52/memory_read";
+    const nativeHistory = { identity: { entryId: callId } };
+    const binding = f.store.getSession(base.sessionId).descriptor.binding;
+    const metadata = { namespace: "codex.native_history", fields: {
+      nativeBindingFingerprint: `sha256:${createHash("sha256").update(binding.opaqueRef).digest("hex")}`,
+      nativeHydration: true, nativeEntryType: "mcpToolCall", entryId: callId, turnId: "turn", turnStatus: "completed"
+    } };
+    // Insert the original event shapes as written by the old adapter, before redaction.
+    const start = { ...base, id: "old-start", metadata,
+      payload: { type: "tool_start" as const, callId, name, input: "sentinel-entry", nativeHistory } };
+    const result = { ...base, id: "old-result", metadata,
+      payload: { type: "tool_result" as const, callId, name, output: "sentinel-body", isError: false, nativeHistory } };
+    const first = f.store.appendEvent(start), last = f.store.appendEvent(result);
+    f.store.appendEvent({ ...base, id: "old-progress",
+      metadata: { namespace: "codex.app_server", fields: { method: "item/mcpToolCall/progress" } },
+      payload: { type: "tool_update", callId, name, outputMode: "replace", output: "sentinel-progress" } });
+    const ordinary = { ...result, id: "ordinary", payload: { ...result.payload, name: "joko_records_a07305b8fd52/memory_read", output: "visible" } };
+    f.store.appendEvent(ordinary);
+    f.store.appendEvent({ ...result, id: "other-source", metadata: { ...metadata, namespace: "other.native_history" },
+      payload: { ...result.payload, output: "other-visible" } });
+    f.store.close();
+    f.replaceStore(new OperationalStore(file));
+    const input = "[private memory payload withheld]", output = "[private memory result withheld]";
+    const replay = { ...result, payload: { ...result.payload, output } };
+    expect(f.store.appendEventIfAbsent({ ...start, payload: { ...start.payload, input } }))
+      .toEqual({ ...first, payload: { ...start.payload, input } });
+    expect(f.store.appendEventIfAbsent(replay)).toEqual({ ...last, payload: replay.payload });
+    expect(f.store.findEvent("old-progress")?.payload).toMatchObject({ name, callId, output, outputMode: "replace" });
+    expect(f.store.findEvent("other-source")?.payload).toMatchObject({ name, output: "other-visible" });
+    expect(f.store.findEvent("ordinary")?.payload).toEqual(ordinary.payload);
+    const handoff = f.store.readSessionRuntimeHandoffHistory(base.sessionId);
+    expect(handoff.map(event => event.id)).toEqual(expect.arrayContaining([start.id, result.id, "old-progress"]));
+    expect(JSON.stringify(handoff.map(event => event.payload))).not.toContain("sentinel-");
+    for (const changed of [{ isError: true }, { callId: "other" }, { name: "joko_joko_memory_a07305b8fd52/memory_review" }]) {
+      expect(() => f.store.appendEventIfAbsent({ ...replay, payload: { ...replay.payload, ...changed } })).toThrow("Deterministic event ID collision");
+    }
+    expect(() => f.store.appendEventIfAbsent({ ...ordinary, payload: { ...ordinary.payload, output: "different" } }))
+      .toThrow("Deterministic event ID collision");
+    // This is a read projection, not a rewrite or a second durable receipt.
+    f.store.close();
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(db.prepare("SELECT payload_json FROM events WHERE id = ?").get(result.id)?.["payload_json"]).toContain("sentinel-body");
+    } finally { db.close(); }
+  });
+
   it("keeps a Side Chat's native prefix private across pagination, search, quotes and a cold restart", () => {
     const f = createFixture(), source = f.store.getSession("session-1").descriptor;
     const fingerprint = (reference: string) => `sha256:${createHash("sha256").update(reference).digest("hex")}`;

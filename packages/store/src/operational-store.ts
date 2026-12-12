@@ -83,6 +83,7 @@ import {
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD,
   nativeHistoryEventContext,
+  redactCodexMemoryToolEvent,
   redactSecrets
 } from "@joko/core";
 import { ProviderGroupStore } from "./provider-group-store.js";
@@ -24678,7 +24679,7 @@ function eventFromRow(row: Row): PersistedEvent {
       emittedAt: numberValue(row["emitted_at"]), backendId: "", targetId: "", sessionId: "", generation: 0,
       traceId: stringValue(row["trace_id"]), payload: payload.type === "device_changed" ? parseDeviceContentEvent(stored.payload) : payload };
   }
-  return {
+  const event: PersistedEvent = {
     id: stringValue(row["id"]),
     globalCursor: toBigInt(row["global_cursor"]),
     sequence: toBigInt(row["session_sequence"]),
@@ -24707,6 +24708,19 @@ function eventFromRow(row: Row): PersistedEvent {
         }
       })
   };
+  // Old Codex rows predate the adapter's private projection. Read them exactly
+  // as a new hydration would, without rewriting history or relaxing ID checks.
+  const source = event.metadata;
+  if (source?.namespace === "codex.native_history" && source.fields["nativeHydration"] === true
+    && source.fields["nativeEntryType"] === "mcpToolCall"
+    || source?.namespace === "codex.app_server" && (
+      payload.type === "tool_start" && source.fields["method"] === "item/started"
+      || payload.type === "tool_update" && source.fields["method"] === "item/mcpToolCall/progress"
+      || payload.type === "tool_result" && source.fields["method"] === "item/completed")) {
+    const projected = redactCodexMemoryToolEvent(payload);
+    if (projected !== payload) return { ...event, payload: projected };
+  }
+  return event;
 }
 
 function interactionFromRow(row: Row): InteractionRecord {

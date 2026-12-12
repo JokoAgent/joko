@@ -4,6 +4,7 @@ import { basename, isAbsolute, relative, resolve } from "node:path";
 import {
   JokoError,
   NATIVE_PROMPT_IMAGE_MEDIA_TYPES,
+  redactCodexMemoryToolEvent,
   redactSecrets,
   validInputMentionRanges,
   type AdapterContext,
@@ -522,13 +523,13 @@ export class CodexEventTranslator {
       case "item/mcpToolCall/progress": {
         const record = objectValue(params, "MCP progress");
         const itemId = stringValue(record["itemId"], "MCP item id");
-        return [{
+        return [redactCodexMemoryToolEvent({
           type: "tool_update",
           callId: itemId,
           name: state.itemNames.get(itemId) ?? "mcp_tool",
           outputMode: "replace",
           output: safeText(typeof record["message"] === "string" ? record["message"] : "", 8_192)
-        }];
+        })];
       }
       case "item/started": {
         const events = this.#itemStarted(params, state);
@@ -610,12 +611,13 @@ export class CodexEventTranslator {
     const tool = toolIdentity(item);
     if (tool === undefined) return [];
     rememberItemName(state.itemNames, item.id, tool.name);
-    return [{
+    const started: EventPayload = {
       type: "tool_start",
       callId: item.id,
       name: tool.name,
       input: tool.input
-    }];
+    };
+    return [item.type === "mcpToolCall" ? redactCodexMemoryToolEvent(started) : started];
   }
 
   #itemUpdated(params: JsonValue, state: TranslatorState): readonly EventPayload[] {
@@ -694,7 +696,7 @@ export class CodexEventTranslator {
         const output = item["result"] === null || item["result"] === undefined
           ? mcpToolCallErrorMessage(item) ?? ""
           : safeJson(item["result"], 256 * 1024);
-        return [toolResult(item, state, output, mcpToolCallFailed(item))];
+        return [redactCodexMemoryToolEvent(toolResult(item, state, output, mcpToolCallFailed(item)))];
       }
       case "dynamicToolCall": {
         const output = item["contentItems"] === undefined ? "" : safeJson(item["contentItems"], 256 * 1024);
