@@ -202,6 +202,7 @@ import { useMobileAudioArtwork } from "./use-mobile-audio-artwork";
 import { projectMobileInlinePlans } from "./mobile-plan-projection";
 import { mobilePlanMessage } from "./mobile-plan-messages";
 import { isWorkGroup, mobilePiWorkThinkingPreview, mobileWorkContains, mobileWorkExpansionKeys, mobileWorkItems, type MobileWorkItem } from "./mobile-work-projection";
+import { mobileReplyOverflows, mobileTailReply, replyTopInset, type MobileReplyFollow } from "./mobile-reply-follow";
 import { mobileExpandedBlockStore } from "./mobile-expanded-block-memory";
 import { MobileToolCallCard } from "./MobileToolCallCard";
 import { MobileDelegatedTaskCard } from "./MobileDelegatedTaskCard";
@@ -4391,6 +4392,7 @@ interface MobileTaskTimelineFollow {
   viewportHeight?: number;
   earlierRequested?: string;
   streamingWhenUnpinned?: ReadonlySet<string>;
+  reply?: MobileReplyFollow;
   measurement?: { readonly width: number; readonly height: number; readonly older: MobileClient["state"]["older"] };
   tail?: { readonly row: TimelineRow; readonly older: MobileClient["state"]["older"] };
 }
@@ -5204,6 +5206,18 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const visibleTimelineMessages = useMemo(() => displayRows.filter((row): row is TimelineRow => !isWorkGroup(row)
     && !row.optimistic && !row.workActivity && (row.kind === "user" || row.kind === "assistant")), [displayRows]);
   const stableTimelineMessages = useMemo(() => visibleTimelineMessages.filter(row => row.completed), [visibleTimelineMessages]);
+  const tailReply = useMemo(() => timelineFollow && !interactions.length && !queueEdit && !useReadingPosition
+    ? mobileTailReply(displayRows) : undefined, [displayRows, timelineFollow, interactions.length, queueEdit, useReadingPosition]);
+  useLayoutEffect(() => {
+    if (!timelineFollow) return;
+    const previous = timelineFollow.reply;
+    if (previous && tailReply && previous.turn.key === tailReply.key) {
+      previous.turn = tailReply;
+      return;
+    }
+    if (previous?.mode === "holding") setNewTimelineMessages(undefined);
+    timelineFollow.reply = tailReply && { turn: tailReply, heights: new Map() };
+  }, [timelineFollow, tailReply]);
   useLayoutEffect(() => {
     const follow = currentTimelineFollow();
     if (!follow) return;
@@ -5319,6 +5333,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         follow.streamingWhenUnpinned = new Set(visibleTimelineMessages.filter(row => !row.completed).map(row => row.id));
       }
       if (distance <= 1 && (follow.position === "unmeasured" || previousOffset !== undefined && offset > previousOffset)) {
+        if (follow.reply && follow.position === "earlier") follow.reply.mode = "bottom";
         follow.position = "latest";
         follow.streamingWhenUnpinned = undefined;
         setNewTimelineMessages(undefined);
@@ -5339,9 +5354,25 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     if (follow.position === "unmeasured" && follow.motion === "idle" && follow.initialRequested
       && follow.measurement && follow.viewportHeight && follow.measurement.height <= follow.viewportHeight) follow.position = "latest";
   };
+  const holdLongReply = (follow: MobileTaskTimelineFollow): boolean => {
+    const reply = follow.reply;
+    if (reply?.mode === "holding") return true;
+    const list = timelineListRef.current;
+    if (!reply || reply.turn !== tailReply || !reply.grew || reply.mode === "bottom" || !list
+      || follow.position !== "latest" || follow.motion === "dragging" || follow.motion === "momentum"
+      || !follow.viewportHeight || !follow.measurement || follow.measurement.height <= follow.viewportHeight
+      || state.historyBusy || client.state.historyBusy || follow.measurement.older !== state.older || client.state.older !== state.older
+      || hasAcceptedFollow || latestSendFollowRef.current !== undefined || !mobileReplyOverflows(reply, follow.viewportHeight)) return false;
+    reply.mode = "holding";
+    setNewTimelineMessages(follow);
+    list.scrollToIndex({ index: reply.turn.index, animated: false, viewPosition: 0, viewOffset: replyTopInset });
+    return true;
+  };
   const jumpToLatestTimeline = (): void => {
     const follow = currentTimelineFollow(), list = timelineListRef.current;
-    if (!follow || !list || follow.position !== "earlier" || newTimelineMessages !== follow || state.historyBusy || client.state.historyBusy) return;
+    if (!follow || !list || (follow.position !== "earlier" && follow.reply?.mode !== "holding")
+      || newTimelineMessages !== follow || state.historyBusy || client.state.historyBusy) return;
+    if (follow.reply) follow.reply.mode = "bottom";
     retireSendFollowForTimeline();
     follow.position = "latest";
     follow.motion = "idle";
@@ -8140,6 +8171,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         retireSendFollowForTimeline();
         const follow = currentTimelineFollow();
         if (follow) {
+          if (follow.reply?.mode === "holding") {
+            follow.position = "earlier";
+            follow.reply.mode = undefined;
+          }
           follow.motion = "dragging";
           follow.dragStart = event?.nativeEvent.contentOffset.y ?? follow.offset;
           follow.earlierRequested = undefined;
@@ -8170,6 +8205,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const follow = currentTimelineFollow(), previous = follow?.measurement;
         if (follow) {
           follow.measurement = { width, height, older: state.older };
+          if (follow.reply && (!previous || previous.width !== width || previous.older !== state.older)) follow.reply.grew = false;
           if (previous && previous.older !== state.older && follow.position === "latest") {
             follow.position = "unmeasured";
             follow.initialRequested = false;
@@ -8185,6 +8221,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         if (initialScroll || hasAcceptedFollow || latestSendFollowRef.current !== undefined || state.historyBusy || client.state.historyBusy
           || follow?.position !== "latest" || follow.motion === "dragging" || follow.motion === "momentum"
           || !previous || previous.older !== state.older || client.state.older !== state.older || previous.width !== width || previous.height >= height) return;
+        if (follow.reply?.turn !== tailReply) return;
+        if (follow.reply) follow.reply.grew = true;
+        if (holdLongReply(follow)) return;
         timelineListRef.current?.scrollToEnd({ animated: false });
       }}
       onScrollToIndexFailed={({ averageItemLength, index }) => {
@@ -8193,6 +8232,15 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           // can then retry the same user row at its current index.
           acceptedFollow.seek.waitingForMeasurement = true;
           acceptedFollow.list.scrollToOffset({ offset: Math.max(0, averageItemLength * index), animated: false });
+          return;
+        }
+        const follow = currentTimelineFollow();
+        if (follow?.reply?.mode === "holding" && follow.reply.turn === tailReply && follow.reply.turn.index === index) {
+          // Don't lock an unmeasured list at the old offset. Retry only on later growth.
+          follow.reply.mode = undefined;
+          follow.reply.grew = false;
+          setNewTimelineMessages(undefined);
+          timelineListRef.current?.scrollToEnd({ animated: false });
           return;
         }
         const search = searchScrollRef.current;
@@ -8264,7 +8312,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       renderItem={({ item }) => {
         const focused = searchVisible && searchFocus?.scope === searchScope && searchFocus.itemKey === item.id;
         const content = renderTimelineItem(item, focused);
-        return <View style={focused ? { outlineWidth: 1, outlineOffset: 1, outlineColor: colors.accent } : undefined}>{partnerIdentity.partner && !isWorkGroup(item) ? <MobilePartnerConversationRow row={item}
+        return <View onLayout={tailReply?.ids.has(item.id) ? event => {
+          const follow = currentTimelineFollow();
+          const height = event.nativeEvent.layout.height;
+          if (!follow?.reply || follow.reply.turn !== tailReply || !Number.isFinite(height) || height <= 0) return;
+          follow.reply.heights.set(item.id, height);
+          holdLongReply(follow);
+        } : undefined} style={focused ? { outlineWidth: 1, outlineOffset: 1, outlineColor: colors.accent } : undefined}>{partnerIdentity.partner && !isWorkGroup(item) ? <MobilePartnerConversationRow row={item}
           ownerKey={partnerConversationTransport!.ownerKey} preset={partnerIdentity.partner.avatar} partner={partnerIdentity.partner} timestamp={partnerTimeGroups.get(item.id)}
           colors={colors} locale={locale} animate={state.status === "connected" && state.window === undefined && !state.historyBusy}>
           {content}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, useImperativeHandle, useRef, type ComponentProps, type ReactNode } from "react";
+import { act, createElement, forwardRef, isValidElement, useImperativeHandle, useRef, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { AuthenticationState, CapabilitySupport, CodeHostPullRequestProjectionSchema, EventCursorSchema, EventIdentitySchema, EventPayloadSchema, EventSchema, FileKind, FileRevisionSchema, InteractionKind, InteractionSchema, InteractionState, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
@@ -45,8 +45,9 @@ type TimelineScrollHandlers = {
   onContentSizeChange?: (width: number, height: number) => void;
   onScrollToIndexFailed?: TimelineScrollFailure;
 };
-let timelineList: ({ data: readonly unknown[]; instance: object; onViewableItemsChanged: TimelineVisibility } & TimelineScrollHandlers) | undefined;
-const scrollTimelineToIndex = vi.fn<(options: { index: number; animated: boolean; viewPosition?: number }) => void>();
+let timelineList: ({ data: readonly unknown[]; instance: object; onViewableItemsChanged: TimelineVisibility;
+  measureRow: (index: number, height: number) => void } & TimelineScrollHandlers) | undefined;
+const scrollTimelineToIndex = vi.fn<(options: { index: number; animated: boolean; viewPosition?: number; viewOffset?: number }) => void>();
 const scrollTimelineToOffset = vi.fn();
 const scrollTimelineToEnd = vi.fn();
 type NativeAppStatus = "active" | "inactive" | "background";
@@ -191,8 +192,15 @@ beforeAll(async () => {
       renderItem?: (value: { item: unknown; index: number }) => ReactNode; onViewableItemsChanged?: TimelineVisibility } & TimelineScrollHandlers, ref) => {
       const instance = useRef({}).current;
       useImperativeHandle(ref, () => ({ scrollToIndex: scrollTimelineToIndex, scrollToOffset: scrollTimelineToOffset, scrollToEnd: scrollTimelineToEnd }), []);
-      if (onViewableItemsChanged) timelineList = { data: data ?? [], instance, onViewableItemsChanged, ...scrollHandlers };
-      return createElement("div", null, data?.map((item, index) => createElement("div", { key: index }, renderItem?.({ item, index }))), ListFooterComponent);
+      const items = data?.map((item, index) => renderItem?.({ item, index }));
+      if (onViewableItemsChanged) timelineList = { data: data ?? [], instance, onViewableItemsChanged, ...scrollHandlers,
+        measureRow: (index, height) => {
+          const item = items?.[index];
+          if (isValidElement<{ onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void }>(item)) {
+            item.props.onLayout?.({ nativeEvent: { layout: { height } } });
+          }
+        } };
+      return createElement("div", null, items?.map((item, index) => createElement("div", { key: index }, item)), ListFooterComponent);
     }), TextInput: forwardRef(() => null),
     Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible ? createElement("div", { "data-native-modal": true }, children) : null,
     Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode | ((value: { pressed: boolean }) => ReactNode); onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, typeof children === "function" ? children({ pressed: false }) : children),
@@ -689,6 +697,95 @@ it("follows the measured ordinary tail through streaming growth until the reader
   renderedState = { ...renderedState, live: [...renderedState.live, taskAssistantAnswer("stream-completed", 5n, "streaming-reply")] };
   await act(async () => root.render(taskScreen()));
   expect(timelineLatestButton()).toBeUndefined();
+});
+
+it("releases an unmeasured reply anchor and retries only on later growth", async () => {
+  vi.useFakeTimers();
+  sendFollowSourceKey = "task-source";
+  renderedState = { ...state, live: [taskUserInput("prompt", "prompt-operation", 1n, "A question"), taskAssistantAnswer("answer", 2n)] };
+  await mountMeasuredTimelineTail();
+  await act(async () => {
+    timelineList!.measureRow(1, 600);
+    timelineList!.onContentSizeChange!(400, 2_000);
+    timelineList!.onScrollToIndexFailed!({ index: 1, averageItemLength: 100 });
+    timelineList!.measureRow(1, 620);
+  });
+  expect(scrollTimelineToIndex).toHaveBeenCalledTimes(1);
+  expect(scrollTimelineToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+  expect(timelineLatestButton()).toBeUndefined();
+  await act(async () => timelineList!.onContentSizeChange!(400, 2_020));
+  expect(scrollTimelineToIndex).toHaveBeenCalledTimes(2);
+  expect(timelineLatestButton()).toBeDefined();
+});
+
+it.each(["jump button", "manual return"] as const)("holds the measured long reply once until %s, then follows this answer only", async mode => {
+  vi.useFakeTimers();
+  sendFollowSourceKey = "task-source";
+  const streaming = create(SnapshotSchema, { sessions: [create(SessionSchema, { ...session, state: SessionState.RUNNING })] });
+  const prompt = taskUserInput("prompt", "prompt-operation", 1n, "A task question");
+  const first = taskAssistantDelta("first-delta", 2n, "A short answer");
+  renderedState = { ...state, owner: streaming, detail: streaming, live: [prompt, first] };
+  await mountMeasuredTimelineTail();
+  await act(async () => {
+    timelineList!.measureRow(1, 120);
+    timelineList!.onContentSizeChange!(400, 1_700);
+  });
+  expect(scrollTimelineToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+  scrollTimelineToEnd.mockClear();
+
+  renderedState = { ...renderedState, live: [prompt, first, taskAssistantDelta("long", 3n, "\nMore content".repeat(25))] };
+  await act(async () => root.render(taskScreen()));
+  await act(async () => {
+    timelineList!.measureRow(1, 600);
+    timelineList!.onContentSizeChange!(400, 2_180);
+  });
+  expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, animated: false, viewPosition: 0, viewOffset: 16 });
+  expect(timelineLatestButton()).toBeDefined();
+  await act(async () => {
+    timelineList!.onScroll!(timelineScrollSample(1_564, 2_180));
+    timelineList!.measureRow(1, 720);
+    timelineList!.onContentSizeChange!(400, 2_300);
+  });
+  expect(scrollTimelineToIndex).toHaveBeenCalledTimes(1);
+  expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+
+  if (mode === "jump button") {
+    await act(async () => timelineLatestButton()!.click());
+    expect(scrollTimelineToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+  } else {
+    await act(async () => {
+      const current = timelineScrollSample(1_564, 2_300), mid = timelineScrollSample(1_750, 2_300);
+      timelineList!.onScrollBeginDrag!(current);
+      timelineList!.onScroll!(mid);
+      timelineList!.onScrollEndDrag!(mid);
+      timelineList!.onContentSizeChange!(400, 2_400);
+    });
+    expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+    await act(async () => {
+      const mid = timelineScrollSample(1_750, 2_400), bottom = timelineScrollSample(2_000, 2_400);
+      timelineList!.onScrollBeginDrag!(mid);
+      timelineList!.onScroll!(bottom);
+      timelineList!.onScrollEndDrag!(bottom);
+    });
+  }
+  expect(timelineLatestButton()).toBeUndefined();
+  scrollTimelineToEnd.mockClear();
+  await act(async () => {
+    timelineList!.measureRow(1, 1_000);
+    timelineList!.onContentSizeChange!(400, 2_580);
+  });
+  expect(scrollTimelineToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+  expect(scrollTimelineToIndex).toHaveBeenCalledTimes(1);
+
+  const next = taskUserInput("next", "next-operation", 5n, "Next question");
+  renderedState = { ...state, live: [prompt, taskAssistantAnswer("first-answer", 4n), next, taskAssistantAnswer("next-answer", 6n)] };
+  await act(async () => root.render(taskScreen()));
+  await act(async () => {
+    timelineList!.measureRow(3, 560);
+    timelineList!.onContentSizeChange!(400, 3_000);
+  });
+  expect(scrollTimelineToIndex).toHaveBeenLastCalledWith({ index: 3, animated: false, viewPosition: 0, viewOffset: 16 });
+  expect(timelineLatestButton()).toBeDefined();
 });
 
 it.each(["jump button", "manual return"] as const)("preserves older reading until a stable new tail and clears its notice by %s", async (returnMode) => {
