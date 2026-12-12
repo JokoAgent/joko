@@ -410,6 +410,37 @@ it("reads image sides from the index, parent commit and merge base on the remote
   } finally { await f.close(); }
 });
 
+it.each(["ssh", "device_peer"] as const)("reads the first-parent merge patch over %s with literal path scope", { timeout: 30_000 }, async kind => {
+  const f = await fixture({ ssh: kind === "ssh" });
+  try {
+    const selected = "report[1].txt", excluded = "report1.txt";
+    await writeFile(join(f.root, "base.txt"), "root content\n");
+    await f.git("add", "-A"); await f.git("commit", "-m", "root");
+    const root = await f.git("rev-parse", "HEAD");
+    await writeFile(join(f.root, "first.txt"), "only on first parent\n");
+    await f.git("add", "-A"); await f.git("commit", "-m", "first parent");
+    const first = await f.git("rev-parse", "HEAD");
+    await f.git("checkout", "--detach", root);
+    await writeFile(join(f.root, selected), "merged selected\n");
+    await writeFile(join(f.root, excluded), "merged sibling\n");
+    await f.git("add", "-A"); await f.git("commit", "-m", "second parent");
+    const second = await f.git("rev-parse", "HEAD");
+    await f.git("checkout", "main"); await f.git("merge", "--no-ff", "-m", "merge", second);
+    const head = await f.git("rev-parse", "HEAD");
+    const review = await f.workspaces.gitReviewDiff("workspace", { source: "commit", sourceRevision: head });
+    expect(review).toMatchObject({ baseRevision: first, headRevision: head, sourceRevision: head, index: "", workingTree: "" });
+    expect(review.comparison).toContain("+merged selected");
+    expect(review.comparison).toContain("+merged sibling");
+    expect(review.comparison).not.toContain("+only on first parent");
+    const scoped = await f.workspaces.gitReviewDiff("workspace", { source: "commit", sourceRevision: head, paths: [selected] });
+    expect(scoped.comparison).toContain("+merged selected");
+    expect(scoped.comparison).not.toContain("+merged sibling");
+    const initial = await f.workspaces.gitReviewDiff("workspace", { source: "commit", sourceRevision: root });
+    expect(initial.baseRevision).toBeUndefined();
+    expect(initial.comparison).toContain("+root content");
+  } finally { await f.close(); }
+});
+
 it("rejects the parent repository of a remote project before reading or changing Git content", { timeout: 30_000 }, async () => {
   const f = await fixture();
   try {

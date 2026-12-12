@@ -931,8 +931,17 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const source = input.sourceRevision;
     if (source === undefined || !immutableRevision(source)) throw new WorkspaceGitReviewError("Remote Review source is invalid.", "invalid");
     if (input.source === "commit") {
-      const base = await gitOptional(processes, registration.root, ["rev-parse", `${source}^`]);
-      const comparison = (await runRemote(processes, "git", ["show", "--format=", "--no-ext-diff", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), source, "--", ...(input.paths ?? []).map(literalGitPathspec)], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+      const parents = (await runRemote(processes, "git", ["rev-list", "--parents", "-n", "1", source], registration.root, 20_000, 1024 * 1024)).stdout.trim().split(/\s+/u);
+      const [commit, base] = parents;
+      if (commit === undefined || !immutableRevision(commit) || (base !== undefined && !immutableRevision(base))) {
+        throw new WorkspaceGitReviewError("Remote Review commit or first parent is invalid.", "unsupported");
+      }
+      const patchOptions = ["--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : [])];
+      const pathArgs = ["--", ...(input.paths ?? []).map(literalGitPathspec)];
+      const args = base === undefined
+        ? ["diff-tree", "--root", "--no-commit-id", "-r", "-p", ...patchOptions, commit, ...pathArgs]
+        : ["diff", ...patchOptions, base, commit, ...pathArgs];
+      const comparison = (await runRemote(processes, "git", args, registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
       return { ...current, index: "", workingTree: "", comparison, headRevision: source, ...(base === undefined ? {} : { baseRevision: base }), source: "commit", sourceRevision: source };
     }
     const mergeBase = (await runRemote(processes, "git", ["merge-base", "HEAD", source], registration.root, 20_000, 1024 * 1024)).stdout.trim();
