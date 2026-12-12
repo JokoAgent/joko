@@ -746,10 +746,10 @@ function orphaned(plan) {
   return branchPresent(plan.repositoryRoot,plan.branch);
 }
 // SSH can kill the helper without stopping Git. Publish a private FIFO with the
-// preparing record and pass its read end to Git. Liveness belongs to the kernel,
+// writer's intent and pass its read end to Git. Liveness belongs to the kernel,
 // not the existence or age of a lock file. No data is sent through this pipe.
-function tracksSshWriter(plan) {
-  return plan.authority.binding.kind==='ssh'&&(process.platform==='linux'||process.platform==='darwin');
+function tracksSshWriter(authority) {
+  return authority.binding.kind==='ssh'&&(process.platform==='linux'||process.platform==='darwin');
 }
 function writerPath(root,plan,nonce) {
   if(typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce)) fail('OUTCOME_UNKNOWN',true);
@@ -766,7 +766,7 @@ function checkedWriterPath(root,plan,writer) {
   return p;
 }
 function openWriter(root,plan) {
-  if(!tracksSshWriter(plan)) return;
+  if(!tracksSshWriter(plan.authority)) return;
   const nonce=crypto.randomBytes(16).toString('hex'), p=writerPath(root,plan,nonce);
   const result=cp.spawnSync('mkfifo',['-m','600',p],{env:{PATH:'/usr/bin:/bin'},stdio:'ignore',timeout:5000});
   if(result.error||result.signal||result.status!==0) fail('REMOTE_FAILED');
@@ -779,14 +779,14 @@ function openWriter(root,plan) {
   return {fd,writer};
 }
 function assertWriterExited(root,m) {
-  if(!tracksSshWriter(m.plan)) return;
+  if(!tracksSshWriter(m.plan.authority)) return;
   const p=checkedWriterPath(root,m.plan,m.pendingWriter);
   let fd;
   try { fd=fs.openSync(p,fs.constants.O_WRONLY|fs.constants.O_NONBLOCK|fs.constants.O_NOFOLLOW); }
   catch(e) {
     if(e.code!=='ENXIO') fail('OUTCOME_UNKNOWN',true);
     checkedWriterPath(root,m.plan,m.pendingWriter);
-    // The writer may have published active between our first read and its exit.
+    // The writer may have published a new phase between our first read and its exit.
     if(JSON.stringify(readManifest(root,m.plan.leaseId))!==JSON.stringify(m)) fail('LEASE_CONFLICT');
     return;
   }
@@ -794,7 +794,7 @@ function assertWriterExited(root,m) {
   fail('OUTCOME_UNKNOWN',true);
 }
 function discardWriter(root,m) {
-  if(!tracksSshWriter(m.plan)) return;
+  if(!tracksSshWriter(m.plan.authority)) return;
   try { fs.unlinkSync(checkedWriterPath(root,m.plan,m.pendingWriter)); }
   catch { /* Never unlink an unverified replacement or reverse a terminal receipt. */ }
 }
@@ -805,16 +805,19 @@ function derive(root,plan) {
   if(!equalCapture(source,capture(source.root))) fail('SOURCE_CHANGED');
   if(sourceSnapshot(probeSource(plan,root))!==plan.sourceSnapshot) fail('SOURCE_CHANGED');
   ensureRoot(root);
-  const held=openWriter(root,plan);
-  const record={format:1,phase:'preparing',plan,pendingWriter:held?.writer,sourceHead:source.head,repositoryRoot:source.root,
+  const record={format:1,phase:'preparing',plan,sourceHead:source.head,repositoryRoot:source.root,
     repositoryCommon:source.common,repositoryCommonDev:source.commonDev,repositoryCommonIno:source.commonIno};
+  return withWriter(root,record,(intent,reader)=>materialize(root,intent,source,reader));
+}
+function withWriter(root,record,work) {
+  const held=openWriter(root,record.plan), intent={...record,pendingWriter:held?.writer};
   try {
-    saveManifest(root,record,true);
-    return materialize(root,record,source,held?.fd);
+    saveManifest(root,intent,record.phase==='preparing');
+    return work(intent,held?.fd);
   } finally {
     if(held) {
       fs.closeSync(held.fd);
-      if(readManifest(root,plan.leaseId)?.pendingWriter?.nonce!==held.writer.nonce) discardWriter(root,record);
+      if(readManifest(root,record.plan.leaseId)?.pendingWriter?.nonce!==held.writer.nonce) discardWriter(root,intent);
     }
   }
 }
@@ -851,15 +854,24 @@ function removableCheckout(cwd,gitDir) {
   if(fs.readdirSync(gitDir).some(name=>operations.has(name)||name.endsWith('.lock'))) return false;
   return git(cwd,['status','--porcelain=v2','-z','--untracked-files=all','--ignored=matching']).length===0;
 }
-function finishPendingCleanup(root,m) {
+function finishRemoval(root,m) {
   const plan=m.plan;
   // An empty slot in a replacement repository does not prove that our checkout was retired.
-  verifyLeaseRepository(m);
+  const source=verifyLeaseRepository(m);
+  if(m.lease) {
+    // Moving a checkout and detaching its branch still leaves its linked Git directory.
+    const dir=m.checkoutGitDirectory, parent=path.join(source.common,'worktrees');
+    if(!absolute(dir)||!samePath(path.dirname(dir),parent)||!m.checkoutGitDevice||!m.checkoutGitInode) fail('LEASE_CONFLICT');
+    if(fs.lstatSync(parent,{throwIfNoEntry:false})!==undefined) ordinary(parent);
+    if(fs.lstatSync(dir,{throwIfNoEntry:false})!==undefined) fail('OUTCOME_UNKNOWN',true);
+  }
   if(registered(plan.repositoryRoot,plan.path,plan.branch)) fail('OUTCOME_UNKNOWN',true);
   checkLayout(root,plan.path);
   if(fs.lstatSync(plan.path,{throwIfNoEntry:false})!==undefined) fail('OUTCOME_UNKNOWN',true);
+  if(m.lease&&JSON.stringify(readManifest(root,plan.leaseId))!==JSON.stringify(m)) fail('LEASE_CONFLICT');
   saveManifest(root,{...m,phase:'released',pendingWriter:undefined});
-  discardWriter(root,m); return 'released';
+  if(m.pendingWriter) discardWriter(root,m);
+  return 'released';
 }
 function cleanup(root,plan) {
   const m=readManifest(root,plan.leaseId);
@@ -870,7 +882,7 @@ function cleanup(root,plan) {
   if(m.repositoryRoot!==plan.repositoryRoot||m.sourceHead!==plan.sourceCommit) fail('LEASE_CONFLICT');
   checkLayout(root,plan.path);
   assertWriterExited(root,m);
-  if(fs.lstatSync(plan.path,{throwIfNoEntry:false})===undefined) return finishPendingCleanup(root,m);
+  if(fs.lstatSync(plan.path,{throwIfNoEntry:false})===undefined) return finishRemoval(root,m);
   ordinary(plan.path);
   const meta=metadata(plan.path), source=metadata(m.repositoryRoot);
   if(!samePath(meta.root,plan.path)||samePath(meta.dir,meta.common)||!samePath(meta.common,source.common)||
@@ -880,12 +892,27 @@ function cleanup(root,plan) {
   if(!removableCheckout(plan.path,meta.dir)) return 'preserved';
   saveManifest(root,{...m,phase:'cleaning'});
   git(m.repositoryRoot,['worktree','remove',plan.path],{changed:true});
-  return finishPendingCleanup(root,m);
+  return finishRemoval(root,m);
 }
 function release(root,lease) {
   const m=readManifest(root,lease.id);
   if(!m||!m.lease||!sameLease(m.lease,lease)) fail('LEASE_CONFLICT');
   if(m.phase==='released') return 'released';
+  const tracked=tracksSshWriter(lease.remote);
+  if(tracked) {
+    const p=m.plan;
+    if(!sameOwner(lease.remote,p.authority)||lease.remote.targetRevision!==p.authority.targetRevision||
+      lease.remote.manifestId!==p.manifestId||lease.id!==p.leaseId||lease.sessionId!==p.sessionId||
+      lease.branch!==p.branch||lease.path!==p.path||p.storageRoot!==root||lease.path!==path.join(root,'checkouts',lease.id)||
+      lease.repositoryRoot!==p.repositoryRoot||m.repositoryRoot!==p.repositoryRoot||
+      lease.source.commit!==p.sourceCommit||m.sourceHead!==p.sourceCommit) fail('LEASE_CONFLICT');
+    if(m.phase==='releasing') {
+      // Reconcile only. Even a clean checkout or an exited writer is not another
+      // remove authorization. Older receipts can only prove an already absent checkout.
+      if(m.pendingWriter!==undefined) assertWriterExited(root,m);
+      return finishRemoval(root,m);
+    }
+  }
   if(m.phase==='releasing') {
     checkLayout(root,lease.path);
     if(fs.lstatSync(lease.path,{throwIfNoEntry:false})===undefined) {
@@ -898,6 +925,17 @@ function release(root,lease) {
   if(!removableCheckout(lease.path,m.checkoutGitDirectory)) {
     if(m.phase==='releasing') saveManifest(root,{...m,phase:'active'});
     return 'preserved';
+  }
+  if(tracked) {
+    const pending=withWriter(root,{...m,phase:'releasing'},(intent,reader)=>{
+      verifyActive(root,intent);
+      if(!removableCheckout(lease.path,intent.checkoutGitDirectory)) fail('OUTCOME_UNKNOWN',true);
+      if(JSON.stringify(readManifest(root,lease.id))!==JSON.stringify(intent)) fail('LEASE_CONFLICT');
+      git(lease.repositoryRoot,['worktree','remove',lease.path],{changed:true,reader});
+      return intent;
+    });
+    assertWriterExited(root,pending);
+    return finishRemoval(root,pending);
   }
   saveManifest(root,{...m,phase:'releasing'});
   git(lease.repositoryRoot,['worktree','remove',lease.path],{changed:true});

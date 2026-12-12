@@ -606,6 +606,87 @@ describe("remote Git checkout authority", () => {
     }
   );
 
+  it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+    "reconciles an SSH releasing lease without reopening or repeating an uncertain removal",
+    { timeout: 60_000 }, async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-release-recovery-")));
+      const repositoryRoot = join(root, "project");
+      const storageRoot = join(root, "worktrees");
+      const git = (args: readonly string[]) => execFileSync("git", args, {
+        cwd: repositoryRoot, encoding: "utf8", timeout: 30_000
+      }).trim();
+      try {
+        await mkdir(repositoryRoot);
+        git(["init", "--initial-branch=main"]);
+        git(["-c", "user.name=Joko Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"]);
+        const service = await localRemoteCheckoutService(storageRoot);
+        const plan = await service.plan({
+          sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child", sourceCwd: repositoryRoot,
+          authority: { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
+        });
+        const lease = await service.derive(plan);
+        git(["worktree", "lock", lease.path]);
+        await expect(service.releaseExact(lease)).rejects.toMatchObject({ code: "REMOTE_FAILED", stateMayHaveChanged: true });
+        git(["worktree", "unlock", lease.path]);
+        const manifestPath = join(storageRoot, "leases", lease.id + ".json");
+        const manifest = await readFile(manifestPath, "utf8");
+        const record = JSON.parse(manifest) as {
+          phase: string; pendingWriter: { nonce: string }; repositoryCommon: string;
+          checkoutGitDirectory: string; checkoutGitDevice: string; checkoutGitInode: string;
+        };
+        expect(record).toMatchObject({ phase: "releasing", plan, lease });
+        const recovered = await localRemoteCheckoutService(storageRoot);
+        const assertPending = async () => {
+          await expect(recovered.releaseExact(lease)).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN", stateMayHaveChanged: true });
+          expect(await readFile(manifestPath, "utf8")).toBe(manifest);
+          await expect(recovered.inspectExact(plan)).resolves.toEqual({ status: "releasing", lease });
+          await expect(recovered.assertExact(lease)).rejects.toMatchObject({ code: "LEASE_CONFLICT" });
+          await expect(recovered.assertReleased(lease)).rejects.toMatchObject({ code: "LEASE_CONFLICT" });
+        };
+        await expect(recovered.releaseExact({ ...lease, acquiredAt: lease.acquiredAt + 1 })).rejects.toMatchObject({ code: "LEASE_CONFLICT" });
+        await assertPending();
+        const late = join(lease.path, "late.txt");
+        await writeFile(late, "user bytes");
+        await assertPending();
+        expect(await readFile(late, "utf8")).toBe("user bytes");
+        await rm(late);
+        await assertPending(); // Cleaning the checkout cannot grant another remove.
+
+        const moved = join(root, "moved");
+        git(["worktree", "move", lease.path, moved]);
+        expect(git(["-C", moved, "rev-parse", "--path-format=absolute", "--git-common-dir"])).toBe(record.repositoryCommon);
+        expect(git(["-C", moved, "rev-parse", "--absolute-git-dir"])).toBe(record.checkoutGitDirectory);
+        const identity = await lstat(record.checkoutGitDirectory, { bigint: true });
+        expect([String(identity.dev), String(identity.ino)]).toEqual([record.checkoutGitDevice, record.checkoutGitInode]);
+        await assertPending();
+        git(["-C", moved, "switch", "--quiet", "--detach"]);
+        await assertPending(); // Neither the old path nor its branch is registered, but the linked directory survives.
+
+        const other = join(root, "other");
+        git(["worktree", "add", "--quiet", other, lease.branch]);
+        await writeFile(join(other, "unrelated.txt"), "keep me");
+        git(["worktree", "remove", moved]);
+        await expect(lstat(record.checkoutGitDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+        await assertPending();
+        expect(git(["-C", other, "branch", "--show-current"])).toBe(lease.branch);
+        git(["-C", other, "switch", "--quiet", "--detach"]);
+
+        const fifo = join(storageRoot, "leases", lease.id + "." + plan.manifestId + "." + record.pendingWriter.nonce + ".fifo");
+        const reader = await open(fifo, fileConstants.O_RDONLY | fileConstants.O_NONBLOCK | fileConstants.O_NOFOLLOW);
+        try { await assertPending(); }
+        finally { await reader.close(); }
+        await expect(recovered.releaseExact(lease)).resolves.toBe("released");
+        await expect(recovered.assertReleased(lease)).resolves.toBeUndefined();
+        await expect(recovered.releaseExact(lease)).resolves.toBe("released");
+        await expect(lstat(fifo)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await readFile(join(other, "unrelated.txt"), "utf8")).toBe("keep me");
+        expect(git(["show-ref", "--verify", "--hash", "refs/heads/" + lease.branch])).toBe(plan.sourceCommit);
+      } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  );
+
   it("resumes a released Git checkout from its exact releasing lease", { timeout: 60_000 }, async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-release-")));
     const repositoryRoot = join(root, "project");
@@ -629,6 +710,11 @@ describe("remote Git checkout authority", () => {
       await expect(service.assertReleased(lease)).rejects.toMatchObject({ code: "LEASE_CONFLICT", stateMayHaveChanged: false });
       await expect(service.assertExact(lease)).resolves.toBeUndefined();
       await writeFile(manifestPath, JSON.stringify({ ...active, phase: "releasing" }));
+      if (process.platform === "linux" || process.platform === "darwin") {
+        // A pre-writer receipt authorizes no retry while the checkout still exists.
+        await expect(service.releaseExact(lease)).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN", stateMayHaveChanged: true });
+        await expect(service.inspectExact(plan)).resolves.toEqual({ status: "releasing", lease });
+      }
       git(["worktree", "remove", lease.path]);
       await expect(readFile(join(lease.path, ".git"))).rejects.toMatchObject({ code: "ENOENT" });
       expect(git(["worktree", "list", "--porcelain"]).split(/\r?\n/u)
