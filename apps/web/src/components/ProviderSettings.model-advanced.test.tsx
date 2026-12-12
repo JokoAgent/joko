@@ -221,6 +221,70 @@ describe("ProviderSettings model advanced journey", () => {
     expect(mounted.api.resetModelWorkingContext).not.toHaveBeenCalled();
   });
 
+  it("retires the drawer and its price editor when the logical model leaves the same owner's catalog", async () => {
+    const sibling = model("a", "other", { logicalId: "other" }); // Same display name, different logical row.
+    const models = [model("a", first.modelId), model("b", second.modelId), sibling];
+    const get = vi.fn(async (_target: ModelWorkingContextTarget, _signal: AbortSignal) =>
+      context({ mixed: false, effectiveContextWindowTokens: 72_345 }));
+    let finish!: (price: ModelPriceOverrideView) => void;
+    const pending = new Promise<ModelPriceOverrideView>(resolve => { finish = resolve; });
+    const prices = vi.fn((_backend: string, _provider: string, _model: string, _signal: AbortSignal) => pending);
+    const setPrice = vi.fn(), resetPrice = vi.fn();
+    const mounted = await mount({ models, workingContexts: true, getModelWorkingContext: get,
+      getModelPriceOverride: prices, setModelPriceOverride: setPrice, resetModelPriceOverride: resetPrice });
+    await open();
+    expect(facts("Runtime a · Effective budget").textContent).toContain("72,345");
+    await clickText("Edit API estimate");
+    expect(document.querySelector(".model-price-dialog")).not.toBeNull();
+    expect(get.mock.calls.map(([target]) => target)).toEqual([group, first]);
+    expect(prices.mock.calls.map(([backend, provider, id]) => [backend, provider, id])).toEqual([
+      ["a", "provider", first.modelId], ["a", "provider", first.modelId]
+    ]);
+    const signals = [...get.mock.calls.map(([, signal]) => signal), ...prices.mock.calls.map(([, , , signal]) => signal)];
+    expect(signals.every(signal => !signal.aborted)).toBe(true);
+
+    await mounted.projectModels([sibling]);
+    expect(document.querySelector(".model-advanced-drawer, .model-price-dialog")).toBeNull();
+    expect(document.body.textContent).not.toContain("72,345");
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    await mounted.projectModels(models);
+    await act(async () => finish({ ...first, reference: { currency: "USD" }, effective: { currency: "USD", inputPerMillion: 99 },
+      referenceAvailable: true, allowedCurrencies: ["USD"] }));
+    expect(mounted.container.querySelectorAll(".provider-model-advanced-button")).toHaveLength(2);
+    expect(document.querySelector(".model-advanced-drawer, .model-price-dialog")).toBeNull();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(prices).toHaveBeenCalledTimes(2);
+    expect(setPrice).not.toHaveBeenCalled();
+    expect(resetPrice).not.toHaveBeenCalled();
+    expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
+    expect(mounted.api.resetModelWorkingContext).not.toHaveBeenCalled();
+    expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
+    expect(mounted.api.saveProvider).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing drawer for filtered, disabled and unavailable rows still in the catalog", async () => {
+    const models = localPair();
+    const others = Array.from({ length: 8 }, (_, index) =>
+      model("a", `other-${index}`, { logicalId: `other-${index}`, name: `Other ${index}` }));
+    const mounted = await mount({ models: [...models, ...others] });
+    const search = required(mounted.container.querySelector<HTMLInputElement>(".provider-model-search input"));
+    await open();
+    const drawer = required(document.querySelector(".model-advanced-drawer"));
+    await edit(search, "Other");
+    expect(mounted.container.querySelectorAll(".provider-model-row")).toHaveLength(8);
+    expect(document.querySelector(".model-advanced-drawer")).toBe(drawer);
+    await edit(search, "");
+    await mounted.projectModels(models.map(route => ({ ...route, routingEnabled: false })));
+    expect(mounted.container.querySelector(".provider-model-group--disabled .provider-model-row")).not.toBeNull();
+    expect(document.querySelector(".model-advanced-drawer")).toBe(drawer);
+    await mounted.projectModels(models.map(route => ({ ...route, available: false })));
+    expect(mounted.container.querySelector(".provider-model-route-empty")).not.toBeNull();
+    expect(document.querySelector(".model-advanced-drawer")).toBe(drawer);
+    expect(mounted.api.getModelWorkingContext).toHaveBeenCalledOnce();
+    expect(mounted.api.getModelPriceOverride).toHaveBeenCalledOnce();
+    expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
+  });
+
   it("preserves exact unedited K values and saves one grouped context above declared capacity", async () => {
     const mounted = await mount(); await open();
     const input = contextInput();
@@ -427,7 +491,11 @@ async function mount({ models, workingContexts, ...overrides }: Record<string, u
   const controller = api as unknown as AppController;
   const container = document.body.appendChild(document.createElement("div")); const root = createRoot(container); roots.push(root);
   const element = (value = controller) => <ProviderSettings controller={value} snapshot={value.state.snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />;
-  await act(async () => root.render(element())); return { root, container, api, element };
+  const projectModels = async (rows: readonly ModelView[]) => {
+    api.state.snapshot = { ...api.state.snapshot, models: rows };
+    await act(async () => root.render(element()));
+  };
+  await act(async () => root.render(element())); return { root, container, api, element, projectModels };
 }
 function context(overrides: Partial<ModelWorkingContextView> = {}): ModelWorkingContextView { return { target: { backendId: "a", providerId: "provider", modelId: "model-primary" }, defaultContextWindowTokens: 100_123, effectiveContextWindowTokens: 100_123, customized: true, mixed: true, revision: 7n, sourceRevision: "source-7", canConfigure: true, ...overrides }; }
 function model(backendId: string, modelId: string, overrides: Partial<ModelView> = {}): ModelView { return { backendId, providerId: "provider", providerName: "Provider", modelId, logicalId: "logical-model", name: "Advanced Model", available: true, routingEnabled: true, supportsImages: false, inputModalities: ["text"], outputModalities: ["text"], supportsFast: true, efforts: ["low", "high"], contextWindow: 100_123, maximumOutputTokens: 4_096, inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, currencyCode: "USD", metadata: { description: "A declared description", defaultEffort: "high", displayEfforts: ["ultra"], fastMode: false, imageInput: undefined, contextWindowSource: "declared", maxOutputTokensSource: "estimated", outboundProtocol: "openai-responses", referenceProtocol: "openai-responses", protocolMode: "matching" }, ...overrides }; }

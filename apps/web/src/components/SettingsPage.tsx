@@ -3738,7 +3738,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
   }>();
   const [credentialEditorOpen, setCredentialEditorOpen] = useState(false);
   const [priceModel, setPriceModel] = useState<ModelView>();
-  const [advancedModel, setAdvancedModel] = useState<{ readonly ownerKey: string; readonly model: ProviderLogicalModel }>();
+  const [advancedModel, setAdvancedModel] = useState<{ readonly ownerKey: string; readonly id: string }>();
   const [advancedPriceRevision, setAdvancedPriceRevision] = useState(0);
   const [modelQuery, setModelQuery] = useState("");
   const [selectedItem, setSelectedItem] = useState(() => {
@@ -3950,6 +3950,16 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     relatedProviderRouteKeys.has(providerPreferenceKey(model.backendId, model.providerId)));
   const credentialSurfaceModels = providerRuntime === undefined ? [] : providerCredentialSurfaceModels(snapshot, providerRuntime);
   const providerModels = uniqueModelsByRoute([...providerModelRoutes, ...credentialSurfaceModels]);
+  // An open editor must follow the full catalog, not search results or a copy of withdrawn routes.
+  const currentAdvancedModel = advancedModel !== undefined && advancedModel.ownerKey === advancedOwnerKey
+    ? providerLogicalModels(providerModels).find((model) => model.id === advancedModel.id)
+    : undefined;
+  const retireSelection = currentAdvancedModel === undefined && (advancedModel !== undefined || priceModel !== undefined);
+  useLayoutEffect(() => {
+    if (!retireSelection) return;
+    setAdvancedModel(undefined);
+    setPriceModel(undefined);
+  }, [retireSelection]);
   const logicalProviderModelIds = new Set(providerModels.map(providerModelLogicalId));
   const selectedImageCredentialSurfaces = providerRuntime?.credentialSurfaces.filter((surface) =>
     surface.capability === "imageGeneration") ?? [];
@@ -4108,7 +4118,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
                 refreshing={refreshingProviderKey !== undefined}
                 refreshActive={refreshingProviderKey === selectedProviderEntry!.id}
                 onRefresh={providerRuntime?.supportsModelRefresh === true ? () => void refreshModels(selectedProviderEntry!) : undefined}
-                onAdvanced={(model) => setAdvancedModel({ ownerKey: advancedOwnerKey, model })}
+                onAdvanced={(model) => setAdvancedModel({ ownerKey: advancedOwnerKey, id: model.id })}
                 onSetModelEnabled={(routes, enabled) => runAction(`${enabled ? "enable" : "disable"}-model:${routes.map((route) => `${route.backendId}:${route.providerId}:${route.modelId}`).join(",")}`, () => Promise.all(routes.map((route) => controller.updateBackendSettings(route.backendId, { modelAccessUpdate: { providerId: route.providerId, modelId: route.modelId, enabled } }))).then(() => undefined))}
                 t={t}
               />
@@ -4143,11 +4153,11 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
       key={withdrawal.review.reviewId} review={withdrawal.review} controller={controller} t={t}
       backend={snapshot.backends.find(backend => backend.id === withdrawal.review.backendId)?.name ?? withdrawal.review.backendId}
       onClose={() => setWithdrawal(current => current === withdrawal ? undefined : current)} />}
-    <ModelPriceOverrideDialog controller={controller} model={priceModel} variants={priceVariants} t={t} onClose={() => { setPriceModel(undefined); setAdvancedPriceRevision(value => value + 1); }} />
-    {advancedModel !== undefined && advancedModel.ownerKey === advancedOwnerKey && <ModelAdvancedDrawer
-      key={`${advancedOwnerKey}:${advancedModel.model.id}`}
+    {currentAdvancedModel !== undefined && <ModelPriceOverrideDialog controller={controller} model={priceModel} variants={priceVariants} t={t} onClose={() => { setPriceModel(undefined); setAdvancedPriceRevision(value => value + 1); }} />}
+    {currentAdvancedModel !== undefined && <ModelAdvancedDrawer
+      key={`${advancedOwnerKey}:${currentAdvancedModel.id}`}
       controller={controller} snapshot={snapshot}
-      routes={providerLogicalModels(providerModels).find((model) => model.id === advancedModel.model.id)?.routes ?? advancedModel.model.routes.map((route) => ({ ...route, available: false }))}
+      routes={currentAdvancedModel.routes}
       configuration={snapshot.settings.providers.find((provider) => provider.id === selectedProvider?.id && selectedProviderEntry?.runtime?.ownerManaged === true)}
       ownerId={pickerOwnerId} ownerKey={advancedOwnerKey} priceRevision={advancedPriceRevision} t={t}
       onClose={() => setAdvancedModel(undefined)}
