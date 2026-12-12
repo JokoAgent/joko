@@ -19620,6 +19620,11 @@ async function dispatchMutation(
         if (!payload.value.archived && personalPurpose.editing === "ended") throw new ConnectError("Create a new personal task or resolve the retained source merge from Settings.", Code.FailedPrecondition);
       }
       if (!payload.value.archived) {
+        // A crash after SSH registration but before the Session commit leaves the
+        // checkout active while the task is still archived. Recheck that exact lease.
+        const worktree = existing.descriptor.worktree;
+        const interruptedSsh = existing.descriptor.archived && worktree?.state === "active"
+          && worktree.remote?.binding.kind === "ssh" ? worktree : undefined;
         return updateSessionOperation(
           dependencies,
           operationId,
@@ -19628,7 +19633,7 @@ async function dispatchMutation(
           payload.case,
           payload.value.sessionId,
           { archived: false, preserveActivityOnRestore: true },
-          existing.descriptor.deletedAt === undefined && existing.descriptor.worktree?.state === "preserved"
+          existing.descriptor.deletedAt === undefined && (worktree?.state === "preserved" || interruptedSsh !== undefined)
             ? async () => {
                 if (dependencies.sessionWorktrees === undefined) {
                   throw new ConnectError("Isolated workspace lifecycle is unavailable.", Code.FailedPrecondition);
@@ -19639,7 +19644,9 @@ async function dispatchMutation(
                   if (dependencies.store.getSession(sessionId).descriptor.deletedAt !== undefined) throw new NotFoundError("Session", sessionId);
                 };
                 assertCurrent();
-                await dependencies.sessionWorktrees.restore(sessionId, { assertCurrent });
+                await dependencies.sessionWorktrees.restore(sessionId, {
+                  assertCurrent, ...(interruptedSsh === undefined ? {} : { interruptedSsh })
+                });
               }
             : undefined
         );

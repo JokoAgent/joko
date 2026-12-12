@@ -5,6 +5,9 @@ import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { create } from "@bufbuild/protobuf";
+import { createClient, createRouterTransport } from "@connectrpc/connect";
+import * as contract from "@joko/contracts";
 import type {
   AdapterContext,
   NativeSessionBinding,
@@ -19,8 +22,11 @@ import type { RemoteGitCheckoutLease, RemoteGitCheckoutPlan } from "@joko/remote
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import type { OrchestratorApplication } from "./application.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
+import { createConnectServices } from "./connect-services.js";
+import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { remoteBindingFromLease } from "./remote-claude-worktree-owner.js";
 import { ReviewCoordinator } from "./review-coordinator.js";
 import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
@@ -981,6 +987,78 @@ describe("remote checkout coordination", () => {
     expect(f.owner.releaseExact).not.toHaveBeenCalled();
   });
 
+  test("rechecks the original SSH lease on explicit unarchive after the workspace activation outlives its Operation", async () => {
+    const f = await remoteFixture();
+    const task = f.session("child", "native://child");
+    const binding = remoteBindingFromLease(f.plan.workspaceId, f.lease);
+    f.store.createSession({ ...task, worktree: binding });
+    await f.worktrees.initialize();
+    const operationId = "archive-before-interrupted-restore";
+    f.store.prepareSessionLifecycleCleanup({ operationId, sessionId: task.id, disposition: "archive", releaseWorktree: true });
+    f.store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
+    await f.worktrees.archive(task.id);
+    f.store.advanceSessionLifecycleCleanup({ operationId, phase: "worktree" });
+    const archive = f.store.finalizeSessionLifecycleCleanup({ operationId });
+
+    const token = "ssh-restore-owner-key";
+    const owner = f.store.createConnection({ id: "ssh-restore-owner", name: "Owner", authKeyDigest: digestAuthKey(token) });
+    const request = (id: string, sessionId = task.id) => create(contract.SubmitOperationRequestSchema, {
+      operationId: id, connectionId: owner.id,
+      mutation: { payload: { case: "archiveSession", value: { sessionId, archived: false } } }
+    });
+    // Stop between the real restore effect and completion of its authorized Store transaction.
+    const original = request("interrupted-ssh-restore");
+    f.store.claimAuthorizedDeferredEffectOperation(owner.id, owner.authKeyDigest, {
+      id: original.operationId, kind: "archiveSession", body: original.mutation!
+    });
+    await f.worktrees.restore(task.id, { assertCurrent: () => { f.store.authorizeConnection(owner.id, owner.authKeyDigest); } });
+    const active = f.store.getSession(task.id).descriptor.worktree!;
+    expect(active).toMatchObject({ state: "active", leaseId: binding.leaseId, remote: binding.remote });
+    expect(f.store.getSession(task.id).descriptor.archived).toBe(true);
+    f.owner.assertExact.mockClear();
+    f.registerRemote.mockClear();
+    await f.restart();
+
+    const artifactRepository = new OperationalArtifactRepository(f.store);
+    const artifacts = new ArtifactStore({ rootDirectory: join(f.root, "artifacts"), repository: artifactRepository, ingestRoots: [] });
+    const host = new SessionHost(f.store, artifacts, [], { worktrees: f.worktrees });
+    cleanups.push(() => host.dispose());
+    await host.initialize();
+    const application = {
+      config: { publicOrigin: "http://127.0.0.1:4318" }, store: f.store, sessionHost: host, sessionWorktrees: f.worktrees,
+      workspaces: f.workspaces, connections: new ConnectionManager(f.store), artifacts, artifactRepository,
+      adapters: [], scheduler: {}, blobTransfers: {}, workspaceChanges: {}, browserActivity: [],
+      registerServiceCleanup: (close: () => void) => { cleanups.push(close); return () => undefined; }
+    } as unknown as OrchestratorApplication;
+    const client = createClient(contract.OperationService, createRouterTransport(router =>
+      router.service(contract.OperationService, createConnectServices(application).operation)));
+    const auth = { headers: { authorization: `Bearer ${token}` } };
+    const interrupted = f.store.getOperation(original.operationId);
+    expect(interrupted).toMatchObject({ status: "failed", error: { code: "EFFECT_OUTCOME_UNKNOWN" } });
+    expect((await client.submitOperation(original, auth)).operation?.state).toBe(contract.OperationState.FAILED);
+    expect(f.owner.assertExact).not.toHaveBeenCalled();
+
+    f.owner.assertExact.mockRejectedValueOnce(new Error("The original SSH lease no longer matches."));
+    const denied = request("recheck-mismatched-ssh-lease");
+    expect((await client.submitOperation(denied, auth)).operation?.state).toBe(contract.OperationState.FAILED);
+    expect(f.owner.assertExact).toHaveBeenCalledWith(task.id, active, undefined);
+    expect(f.registerRemote).not.toHaveBeenCalled();
+    expect(f.workspaces.listRegistrations()).toEqual([]);
+    expect(f.store.getSession(task.id).descriptor).toMatchObject({ archived: true, binding: task.binding, worktree: active });
+    expect(f.store.listRuns({ sessionId: task.id })).toHaveLength(0);
+
+    expect((await client.submitOperation(request("recheck-confirmed-ssh-lease"), auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(f.store.getSession(task.id).descriptor).toMatchObject({ archived: false, binding: task.binding, worktree: active });
+    expect(f.registerRemote).toHaveBeenCalledOnce();
+    expect(f.store.getOperation(original.operationId)).toEqual(interrupted);
+    expect(f.store.getSessionLifecycleCleanup(operationId)).toEqual(archive);
+    f.store.updateSession("source", { archived: true });
+    expect((await client.submitOperation(request("restore-without-worktree", "source"), auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(f.owner.assertExact).toHaveBeenCalledTimes(2);
+    expect(f.owner.derive).not.toHaveBeenCalled();
+    expect(f.owner.releaseExact).not.toHaveBeenCalled();
+  });
+
   test("settles only the original SSH deletion after the released binding survives a restart", async () => {
     const f = await remoteFixture();
     const binding = remoteBindingFromLease(f.plan.workspaceId, f.lease);
@@ -1242,7 +1320,7 @@ async function remoteFixture(adapterKind = "fixture", kind: "ssh" | "device_peer
     get store() { return store; },
     get workspaces() { return workspaces; },
     get worktrees() { return worktrees; },
-    owner, plan, lease, session, registerRemote,
+    root, owner, plan, lease, session, registerRemote,
     async restart() {
       await close();
       store = new OperationalStore(databasePath);

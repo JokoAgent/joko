@@ -198,6 +198,12 @@ export type SessionWorktreeRecycleSafetyCheck = (sessionId: string, binding: Ses
 type RemoteWorktreeOwnerPort = Pick<RemoteClaudeWorktreeOwner,
   "plan" | "derive" | "inspectExact" | "cleanupPending" | "assertExact" | "assertReleased" | "releaseExact">;
 
+type RestoreOptions = WorktreeCallOptions & {
+  readonly startFreshWhenMerged?: boolean;
+  /** Only an explicit unarchive can resume registration of a previously activated SSH lease. */
+  readonly interruptedSsh?: SessionWorktreeBinding;
+};
+
 export class SessionWorktreeCoordinatorError extends Error {
   readonly code: WorktreeErrorCode;
 
@@ -1342,7 +1348,7 @@ export class SessionWorktreeCoordinator {
 
   async restore(
     sessionId: string,
-    options?: WorktreeCallOptions & { readonly startFreshWhenMerged?: boolean }
+    options?: RestoreOptions
   ): Promise<WorktreeMergedRefreshNotice | undefined> {
     const pending = this.#sendRestores.get(sessionId);
     if (pending !== undefined && options?.startFreshWhenMerged !== true) pending.manualRestoreRequested = true;
@@ -1360,12 +1366,17 @@ export class SessionWorktreeCoordinator {
 
   async #restore(
     sessionId: string,
-    options: WorktreeCallOptions | undefined,
+    options: RestoreOptions | undefined,
     mayRefresh?: () => boolean
   ): Promise<WorktreeMergedRefreshNotice | undefined> {
     this.#requireInitialized();
     const session = this.#store.getSession(sessionId);
     const binding = session.descriptor.worktree;
+    const interrupted = options?.interruptedSsh;
+    if (interrupted !== undefined && (binding?.remote?.binding.kind !== "ssh" || binding.state !== "active"
+      || !samePersistedBinding(binding, interrupted))) {
+      throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+    }
     if (binding === undefined) return undefined;
     const target = this.#store.getTarget(session.descriptor.targetId);
     const assertCurrent = (): void => {
@@ -1387,10 +1398,15 @@ export class SessionWorktreeCoordinator {
     let mergedRefresh: WorktreeMergedRefreshNotice | undefined;
     if (binding.remote !== undefined) {
       if (binding.remote.binding.kind !== "ssh" || !session.descriptor.archived
-        || session.descriptor.deletedAt !== undefined || binding.state !== "preserved") {
+        || session.descriptor.deletedAt !== undefined || (binding.state !== "preserved" && interrupted === undefined)) {
         throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
       }
       assertCurrent();
+      if (interrupted !== undefined) {
+        // A previous attempt in this process may still have the registration.
+        this.#activeBindings.delete(sessionId);
+        this.#workspaces.unregister(binding.workspaceId);
+      }
       await this.#requireRemoteOwner().assertExact(sessionId, { ...binding, state: "active" }, options?.signal);
     } else {
       const result = await this.#service.acquire({
