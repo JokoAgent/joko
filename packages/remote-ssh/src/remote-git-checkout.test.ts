@@ -323,6 +323,98 @@ describe("remote Git checkout authority", () => {
     expect(await service.cleanupPending(plan)).toBe("preserved");
   });
 
+  it.each(["preparing", "active", "tracked keep"] as const)(
+    "preserves a %s remote checkout when an empty Git status is not removal evidence",
+    { timeout: 60_000 }, async phase => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-preserve-")));
+      const repositoryRoot = join(root, "project");
+      const storageRoot = join(root, "worktrees");
+      const git = (args: readonly string[], cwd = repositoryRoot) => execFileSync("git", args, {
+        cwd, encoding: "utf8", windowsHide: true, timeout: 30_000
+      });
+      try {
+        await mkdir(repositoryRoot);
+        git(["init", "--initial-branch=main"]);
+        git(["config", "user.name", "Joko Fixture"]);
+        git(["config", "user.email", "fixture@example.invalid"]);
+        await writeFile(join(repositoryRoot, "tracked.txt"), "initial\n");
+        if (phase === "tracked keep") await writeFile(join(repositoryRoot, ".worktree-keep"), "retain\n");
+        git(["add", "."]);
+        git(["commit", "-m", "initial"]);
+        const good = git(["rev-parse", "HEAD"]).trim();
+        git(["commit", "--allow-empty", "-m", "intermediate"]);
+        git(["commit", "--allow-empty", "-m", "bad"]);
+        if (phase === "preparing") {
+          const hooks = join(root, "hooks");
+          await mkdir(hooks);
+          await writeFile(join(hooks, "post-checkout"), "#!/bin/sh\nprintf interrupted > late.txt\n", { mode: 0o755 });
+          git(["config", "core.hooksPath", hooks]);
+        }
+        const service = await localRemoteCheckoutService(storageRoot);
+        const plan = await service.plan({
+          sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child", sourceCwd: repositoryRoot,
+          authority: { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
+        });
+        let lease: RemoteGitCheckoutLease | undefined;
+        if (phase === "preparing") {
+          await expect(service.derive(plan)).rejects.toMatchObject({ code: "SOURCE_CHANGED", stateMayHaveChanged: true });
+          git(["config", "--unset", "core.hooksPath"]);
+          expect(await readFile(join(plan.path, "late.txt"), "utf8")).toBe("interrupted");
+          await rm(join(plan.path, "late.txt"));
+        } else {
+          lease = await service.derive(plan);
+        }
+
+        const manifestPath = join(storageRoot, "leases", plan.leaseId + ".json");
+        const manifest = await readFile(manifestPath);
+        const recovered = await localRemoteCheckoutService(storageRoot);
+        const retire = () => lease === undefined ? recovered.cleanupPending(plan) : recovered.releaseExact(lease);
+        const assertRetained = async () => {
+          expect(git(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching"], plan.path)).toBe("");
+          await expect(retire()).resolves.toBe("preserved");
+          expect(await readFile(manifestPath)).toEqual(manifest);
+          await expect(recovered.inspectExact(plan)).resolves.toEqual(lease === undefined
+            ? { status: "pending" } : { status: "active", lease });
+          expect(git(["branch", "--show-current"], plan.path).trim()).toBe(plan.branch);
+        };
+        if (phase === "tracked keep") {
+          await assertRetained();
+          expect(git(["ls-files", ".worktree-keep"], plan.path).trim()).toBe(".worktree-keep");
+          return;
+        }
+
+        const file = join(plan.path, "tracked.txt");
+        const original = await readFile(file);
+        for (const flag of ["assume-unchanged", "skip-worktree"]) {
+          git(["update-index", "--" + flag, "tracked.txt"], plan.path);
+          await writeFile(file, "hidden edit\n");
+          await assertRetained();
+          expect(await readFile(file, "utf8")).toBe("hidden edit\n");
+          await writeFile(file, original);
+          git(["update-index", "--no-" + flag, "tracked.txt"], plan.path);
+        }
+        const lock = join(git(["rev-parse", "--absolute-git-dir"], plan.path).trim(), "HEAD.lock");
+        await writeFile(lock, "pending", { flag: "wx" });
+        await assertRetained();
+        expect(await readFile(lock, "utf8")).toBe("pending");
+        await rm(lock);
+
+        git(["bisect", "start", "--no-checkout", "HEAD", good], plan.path);
+        const log = git(["bisect", "log"], plan.path);
+        await assertRetained();
+        expect(git(["bisect", "log"], plan.path)).toBe(log);
+        git(["bisect", "reset"], plan.path);
+
+        await expect(retire()).resolves.toBe("released");
+        await expect(recovered.inspectExact(plan)).resolves.toEqual({ status: "released" });
+        await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(git(["show-ref", "--verify", "--hash", "refs/heads/" + plan.branch]).trim()).toBe(plan.sourceCommit);
+      } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  );
+
   it("resumes a released Git checkout from its exact releasing lease", { timeout: 60_000 }, async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-release-")));
     const repositoryRoot = join(root, "project");
@@ -334,16 +426,7 @@ describe("remote Git checkout authority", () => {
       await mkdir(repositoryRoot);
       git(["init", "--initial-branch=main"]);
       git(["-c", "user.name=Joko Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"]);
-      const service = new RemoteGitCheckoutService({
-        storageRoot, nodeExecutable: await realpath(process.execPath),
-        pathStyle: process.platform === "win32" ? "win32" : "posix",
-        assertCurrent: () => undefined,
-        execute: async (request) => ({
-          stdout: execFileSync(request.executable, request.args, {
-            input: request.input, encoding: "utf8", windowsHide: true, timeout: request.timeoutMs
-          }), stderr: "", exitCode: 0, outputCapped: false
-        })
-      });
+      const service = await localRemoteCheckoutService(storageRoot);
       const plan = await service.plan({
         sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child", sourceCwd: repositoryRoot,
         authority: { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
@@ -387,6 +470,19 @@ describe("remote Git checkout authority", () => {
     }
   });
 });
+
+async function localRemoteCheckoutService(storageRoot: string): Promise<RemoteGitCheckoutService> {
+  return new RemoteGitCheckoutService({
+    storageRoot, nodeExecutable: await realpath(process.execPath),
+    pathStyle: process.platform === "win32" ? "win32" : "posix",
+    assertCurrent: () => undefined,
+    execute: async (request) => ({
+      stdout: execFileSync(request.executable, request.args, {
+        input: request.input, encoding: "utf8", windowsHide: true, timeout: request.timeoutMs
+      }), stderr: "", exitCode: 0, outputCapped: false
+    })
+  });
+}
 
 function extractRemoteHelper(request: RemoteGitCheckoutExecutionOptions): string {
   if (request.args.length !== 2 || request.args[0] !== "-e" || request.args[1] === undefined) {

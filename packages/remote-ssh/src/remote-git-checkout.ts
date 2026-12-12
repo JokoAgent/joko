@@ -498,9 +498,12 @@ function metadata(cwd) {
   return {root,common,dir,commonDev:String(commonStat.dev),commonIno:String(commonStat.ino),
     dirDev:String(dirStat.dev),dirIno:String(dirStat.ino),head,branch:optional(cwd,['symbolic-ref','--quiet','--short','HEAD'])};
 }
-function filePaths(cwd) {
+function hiddenIndexEntries(cwd) {
   const tracked=utf8(git(cwd,['ls-files','-v','-z'])).split('\0');
-  if(tracked.some(v=>v.length>2 && v[1]===' ' && (v[0]==='S'||v[0]!==v[0].toUpperCase()))) fail('SOURCE_UNSAFE');
+  return tracked.some(v=>v.length>2 && v[1]===' ' && (v[0]==='S'||v[0]!==v[0].toUpperCase()));
+}
+function filePaths(cwd) {
+  if(hiddenIndexEntries(cwd)) fail('SOURCE_UNSAFE');
   const stages=utf8(git(cwd,['ls-files','--stage','-z'])).split('\0');
   if(stages.some(v=>{
     if(!v) return false;
@@ -772,6 +775,14 @@ function derive(root,plan) {
     checkoutGitDevice:made.dirDev,checkoutGitInode:made.dirIno});
   return lease;
 }
+// A clean status can hide local bytes, an explicit keep request, or a paused Git operation.
+function removableCheckout(cwd,gitDir) {
+  if(fs.lstatSync(path.join(cwd,'.worktree-keep'),{throwIfNoEntry:false})!==undefined||hiddenIndexEntries(cwd)) return false;
+  const operations=new Set(['MERGE_HEAD','MERGE_AUTOSTASH','CHERRY_PICK_HEAD','REVERT_HEAD','BISECT_START',
+    'rebase-merge','rebase-apply','sequencer']);
+  if(fs.readdirSync(gitDir).some(name=>operations.has(name)||name.endsWith('.lock'))) return false;
+  return git(cwd,['status','--porcelain=v2','-z','--untracked-files=all','--ignored=matching']).length===0;
+}
 function cleanup(root,plan) {
   const m=readManifest(root,plan.leaseId);
   if(!m) { if(orphaned(plan)) fail('LEASE_CONFLICT'); return 'absent'; }
@@ -788,8 +799,7 @@ function cleanup(root,plan) {
     !samePath(source.root,m.repositoryRoot)||meta.branch!==plan.branch||meta.head!==m.sourceHead||
     !samePath(source.common,m.repositoryCommon)||source.commonDev!==m.repositoryCommonDev||
     source.commonIno!==m.repositoryCommonIno) return 'preserved';
-  const state=git(plan.path,['status','--porcelain=v2','-z','--untracked-files=all','--ignored=matching']).toString('utf8');
-  if(state.length>0) return 'preserved';
+  if(!removableCheckout(plan.path,meta.dir)) return 'preserved';
   saveManifest(root,{...m,phase:'cleaning'});
   git(m.repositoryRoot,['worktree','remove',plan.path],{changed:true});
   if(fs.existsSync(plan.path)||registered(m.repositoryRoot,plan.path)) fail('OUTCOME_UNKNOWN',true);
@@ -808,8 +818,10 @@ function release(root,lease) {
     }
   }
   verifyActive(root,m);
-  const state=git(lease.path,['status','--porcelain=v2','-z','--untracked-files=all','--ignored=matching']).toString('utf8');
-  if(state.length>0) { if(m.phase==='releasing') saveManifest(root,{...m,phase:'active'}); return 'preserved'; }
+  if(!removableCheckout(lease.path,m.checkoutGitDirectory)) {
+    if(m.phase==='releasing') saveManifest(root,{...m,phase:'active'});
+    return 'preserved';
+  }
   saveManifest(root,{...m,phase:'releasing'});
   git(lease.repositoryRoot,['worktree','remove',lease.path],{changed:true});
   if(fs.existsSync(lease.path)||registered(lease.repositoryRoot,lease.path)) fail('OUTCOME_UNKNOWN',true);
