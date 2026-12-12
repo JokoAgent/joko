@@ -41,8 +41,8 @@ describe("mounted Provider configuration", () => {
     vi.restoreAllMocks();
   });
 
-  mountedIt("saves each Bailian preset's Claude model override without rerouting its other models", { timeout: 90_000 }, async () => {
-    const backendId = "claude-code", origin = "https://token-plan.cn-beijing.maas.aliyuncs.com";
+  async function openClaudePresets(label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>) {
+    const backendId = "claude-code";
     class ClaudeProviderAdapter extends ManagedProviderAdapter {
       override async describe(): Promise<BackendDescriptor> {
         return { ...await super.describe(), providerRuntimeSupport: CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
@@ -61,26 +61,62 @@ describe("mounted Provider configuration", () => {
         const discover = providers.discoverProviderModels.bind(providers);
         vi.spyOn(providers, "discoverProviderModels").mockImplementation((backend, id) =>
           discover(backend, id, (async () => Response.json({ data: [] })) as typeof fetch));
+        await seed?.(providers);
         return { credentials, providers };
       }
     });
-    const inspector = await fixture.pair("Bailian inspector");
+    const inspector = await fixture.pair(label + " inspector");
     browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
     const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
     await routeFixtureDiscovery(context, fixture.baseUrl);
     const page = await context.newPage(), errors = browserErrors(page);
     await page.goto(`${fixture.baseUrl}/#/settings/providers`, { waitUntil: "domcontentloaded" });
-    await pairMountedNode(page, fixture, "Bailian Web");
-    const providers = fixture.application.providers!;
-    const modelId = "deepseek-v4.1-flash";
-    for (const [providerId, edition] of [["aliyun-bailian-token-plan-cn", "Personal"], ["aliyun-bailian-token-plan-team-cn", "Team"]] as const) {
-      const key = `mounted-bailian-${edition}-secret`;
+    await pairMountedNode(page, fixture, label + " Web");
+    const add = async (name: string, key: string) => {
       await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();
-      await page.locator(".provider-add-wizard__catalog").getByText(`Alibaba Cloud Bailian Token Plan (${edition})`, { exact: true }).click();
+      await page.locator(".provider-add-wizard__catalog").getByText(name, { exact: true }).click();
       const editor = page.locator(".provider-editor-modal");
       await editor.locator('input[type="password"]').fill(key);
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await editor.waitFor({ state: "hidden", timeout: 20_000 });
+    };
+    return { backendId, inspector, providers: fixture.application.providers!, add, errors };
+  }
+
+  mountedIt("saves the LongCat image preset without replacing an existing 2.0 configuration", { timeout: 90_000 }, async () => {
+    const baseUrl = "https://api.longcat.chat/anthropic";
+    const { backendId, inspector, providers, add, errors } = await openClaudePresets("LongCat", catalog =>
+      catalog.upsertConfiguration({
+        providerId: "longcat", displayName: "Original text endpoint", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId: "claude-code", credentialBindings: {}, credentialOrigin: "",
+          provider: { id: "longcat", catalogPresetId: "longcat", keyless: true, baseUrl, api: "anthropic-messages",
+            models: [{ id: "LongCat-2.0", name: "My text model", defaultVisible: true, contextWindow: 64_000 }] } }]
+      }));
+    await add("LongCat", "mounted-longcat-secret");
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === "longcat-2")!;
+    const runtime = saved.runtimes.find(item => item.backendId === backendId)!;
+    expect(runtime).toMatchObject({ catalogPresetId: "longcat", endpoint: baseUrl, models: [
+      { modelId: "LongCat-2.5", contextWindowTokens: 1_000_000n },
+      { modelId: "LongCat-2.0", contextWindowTokens: 1_000_000n, defaultVisible: false }
+    ] });
+    expect(runtime.models[0]!.defaultVisible).not.toBe(false);
+    expect(providers.resolveInferenceRoute(backendId, saved.providerId, "LongCat-2.5", { requireImages: true }))
+      .toMatchObject({ providerId: saved.providerId, modelId: "LongCat-2.5", baseUrl, api: "anthropic-messages" });
+    expect(providers.resolveInferenceRoute(backendId, saved.providerId, "LongCat-2.0", { requireImages: true })).toBeUndefined();
+    expect(settings.providers.find(item => item.providerId === "longcat")?.runtimes).toMatchObject([
+      { backendId, models: [{ modelId: "LongCat-2.0", displayName: "My text model", defaultVisible: true, contextWindowTokens: 64_000n }] }
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  mountedIt("saves each Bailian preset's Claude model override without rerouting its other models", { timeout: 90_000 }, async () => {
+    const { backendId, inspector, providers, add, errors } = await openClaudePresets("Bailian");
+    const origin = "https://token-plan.cn-beijing.maas.aliyuncs.com";
+    const modelId = "deepseek-v4.1-flash";
+    for (const [providerId, edition] of [["aliyun-bailian-token-plan-cn", "Personal"], ["aliyun-bailian-token-plan-team-cn", "Team"]] as const) {
+      const key = `mounted-bailian-${edition}-secret`;
+      await add(`Alibaba Cloud Bailian Token Plan (${edition})`, key);
 
       const saved = (await inspector.clients.settings.getSettings({})).settings!.providers.find(item => item.providerId === providerId)!;
       const runtime = saved.runtimes.find(item => item.backendId === backendId)!;

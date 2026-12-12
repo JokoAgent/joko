@@ -59,6 +59,25 @@ it.each(["aliyun-bailian-token-plan-cn", "aliyun-bailian-token-plan-team-cn"])(
   }
 );
 
+it("offers the LongCat 2.5 image model and keeps 2.0 hidden by default on the original LongCat interfaces", () => {
+  const preset = providerPresets.find(item => item.id === "longcat")!;
+  for (const [backend, compatibility, endpoint] of [
+    [claude, "anthropic", "https://api.longcat.chat/anthropic"],
+    [codex, "openaiResponses", "https://api.longcat.chat/openai/v1"],
+    [pi, "openaiCompletions", "https://api.longcat.chat/openai/v1"]
+  ] as const) {
+    const runtime = providerPresetRuntime(preset, backend)!;
+    expect(runtime).toMatchObject({ catalogPresetId: "longcat", compatibility, endpoint });
+    const contextWindowTokens = backend.providerRuntimeSupport!.fields.includes("modelLimits") ? 1_000_000 : 0;
+    expect(runtime.models).toMatchObject([
+      { modelId: "LongCat-2.5", name: "LongCat 2.5", contextWindowTokens, inputModalities: ["text", "image"] },
+      { modelId: "LongCat-2.0", name: "LongCat 2.0", contextWindowTokens, inputModalities: ["text"], defaultVisible: false }
+    ]);
+    expect(runtime.models[0]!.defaultVisible).not.toBe(false);
+    expect(runtime.models.every(model => model.compatibility === undefined && model.endpoint === undefined)).toBe(true);
+  }
+});
+
 it("configures the Hy4 native off mapping and high reasoning default on both Pi gateways", () => {
   for (const providerId of ["openrouter", "vercel-ai-gateway"]) {
     const runtime = providerPresetRuntime(providerPresets.find(item => item.id === providerId)!, pi)!;
