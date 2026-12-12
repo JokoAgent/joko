@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { AuthenticationState, BackendDescriptorSchema, CapabilitySupport, ModelFavoriteSettingsSchema, ModelSourceDescriptorSchema, ModelSourceKind, PermissionMode,
-  ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, SessionSchema, capabilityNames, type ProviderAccountUsageSnapshot } from "@joko/contracts";
+  ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, SessionSchema, capabilityNames, encodeModelSpeed, type ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileRuntimeControls } from "./mobile-runtime-controls";
 import type { MobileProviderUsageTransport } from "./mobile-account-usage";
@@ -206,6 +206,56 @@ async function clickText(text: string): Promise<void> {
 }
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
+  it.each(["new task", "existing task"] as const)("identifies usable saved settings before selecting a same-route favorite on %s", async surface => {
+    const route = { ...controls.models[0]!, canSetEffort: true, canSetFastMode: true, supportsUltrafastMode: true };
+    const identity = { backendId: route.backendId, providerId: route.providerId, modelId: route.modelId };
+    const favorites: MobileRuntimeControls["favorites"] = [
+      { ...identity, favoriteId: "low-fast", effortId: "low", fastMode: true },
+      { ...identity, favoriteId: "high-fast", effortId: "high", fastMode: true },
+      { ...identity, favoriteId: "high-ultra", effortId: "high", fastMode: "ultrafast" },
+      { ...identity, favoriteId: "plain", fastMode: false }
+    ];
+    const select = vi.fn(async () => undefined);
+    const show = async (model: MobileRuntimeControls["models"][number]) => {
+      if (surface === "new task") {
+        await act(async () => root.render(createElement(MobileNewTaskModelSelector, { models: [model], colors, locale: "en", disabled: false,
+          favorites: create(ModelFavoriteSettingsSchema, { favorites: favorites.map(({ favoriteId, backendId, providerId, modelId, effortId, fastMode }) =>
+            ({ favoriteId, backendId, selection: { model: { providerId, modelId }, effortId: effortId ?? "", ...encodeModelSpeed(fastMode) } })) }),
+          onSelect: select })));
+      } else await render({ ...controls, models: [model], favorites, unifiedSources: true });
+    };
+    const rows = () => Array.from(host.querySelectorAll<HTMLButtonElement>('button[aria-label*="Saved favorite"]'));
+    const check = (expected: readonly string[]) => {
+      expect(rows()).toHaveLength(expected.length);
+      rows().forEach((row, index) => {
+        const description = expected[index]!;
+        const label = row.getAttribute("aria-label")!;
+        expect(label.split("Saved favorite")[1]).toBe(description ? ", " + description : "");
+        const captions = Array.from(row.querySelectorAll("span"), item => item.textContent).filter(text => /effort|fast|standard/i.test(text ?? ""));
+        expect(captions).toEqual(description ? [description] : []);
+      });
+    };
+    await show(route);
+    if (surface === "new task") await click("Model");
+    await click("Show models: Favorites");
+    check(["Effort Low · Fast", "Effort High · Fast", "Effort High · Ultrafast", ""]);
+    await show({ ...route, efforts: route.efforts.map(item => ({ ...item, label: "Balanced" })) });
+    check(["Effort Balanced (low) · Fast", "Effort Balanced (high) · Fast", "Effort Balanced (high) · Ultrafast", ""]);
+    await show({ ...route, efforts: route.efforts.slice(0, 1), supportsUltrafastMode: false });
+    check(["Effort Low · Fast", "Fast", "", ""]);
+    await show({ ...route, canSetEffort: false, canSetFastMode: false });
+    check(["", "", "", ""]);
+    await show(route);
+    await act(async () => rows()[2]!.click());
+    expect(select).not.toHaveBeenCalled();
+    expect(setModel).not.toHaveBeenCalled();
+    await clickText("Apply model settings");
+    const expected = { ...identity, effortId: "high", fastMode: "ultrafast" };
+    if (surface === "new task") expect(select).toHaveBeenCalledExactlyOnceWith(expected);
+    else expect(setModel).toHaveBeenCalledExactlyOnceWith(controls.authorityKey, expected);
+    expect(mutateFavorite).not.toHaveBeenCalled();
+  });
+
   it.each(["new task", "existing task"] as const)("filters exact device and provider routes before subscription folding on %s", async surface => {
     const local = controls.models[0]!;
     const studio = { ...local, key: "studio", backendId: "studio", displayName: "Studio copy", canSetEffort: true,
@@ -303,7 +353,7 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
   });
   it("shows reported capacity separately from the estimated working window in the actual model editor", async () => {
     await render({ ...controls, models: controls.models.map(route => ({ ...route, contextWindowMaxTokens: 1_000_000n, contextWindowSource: "estimated" })) });
-    await click("Alpha Model, Saved favorite");
+    await click("Alpha Model, Saved favorite, Effort Low");
     expect(host.textContent).toContain("128K context");
     expect(host.textContent).toContain("Estimated working window");
     expect(host.textContent).toContain("Maximum capacity: 1M context");
@@ -324,7 +374,7 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
     vi.useFakeTimers();
     const now = Date.now();
     const seconds = BigInt(Math.floor(now / 1000));
-    const route = { ...controls.models[0]!, modelId: "gpt-5.3-codex-spark", displayName: "Spark", source: create(ModelSourceDescriptorSchema,
+    const route = { ...controls.models[0]!, canSetEffort: true, modelId: "gpt-5.3-codex-spark", displayName: "Spark", source: create(ModelSourceDescriptorSchema,
       { kind: ModelSourceKind.LOCAL, nativeAdapterKind: "codex", displayName: "Codex account" }) };
     const models = [route,
       { ...route, key: "other-model", modelId: "unmatched", displayName: "Unmatched" },
@@ -345,7 +395,7 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
     if (surface === "new task") {
       await act(async () => root.render(createElement(MobileNewTaskModelSelector, { models, colors, locale: "en", disabled: false,
         providerUsageTransport: transport, favorites: create(ModelFavoriteSettingsSchema, { favorites: [{ favoriteId: "spark-favorite",
-          backendId: route.backendId, selection: { model: { providerId: route.providerId, modelId: route.modelId } } }] }),
+          backendId: route.backendId, selection: { model: { providerId: route.providerId, modelId: route.modelId }, effortId: "low" } }] }),
         onSelect: async () => undefined, onFavorite: async () => undefined })));
       expect(read).not.toHaveBeenCalled();
       await click("Model");
@@ -360,6 +410,9 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
     }
     const spark = Array.from(host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Spark,"]'));
     expect(spark).toHaveLength(2);
+    const saved = spark.find(item => item.getAttribute("aria-label")?.includes("Saved favorite"));
+    expect(saved?.textContent).toContain("Effort Low");
+    expect(saved?.getAttribute("aria-label")).toContain("Effort Low");
     for (const item of spark) {
       expect(item.textContent).toContain("10% remaining · Resets in 20s");
       expect(item.getAttribute("aria-label")).toContain("10% remaining · Resets in 20s");
@@ -426,7 +479,7 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
       search.value = "Alpha";
       search.dispatchEvent(new InputEvent("input", { bubbles: true }));
     });
-    await click("Alpha Model, Saved favorite");
+    await click("Alpha Model, Saved favorite, Effort Low");
     await clickText("High");
     await click("Save favorite");
 
@@ -449,7 +502,7 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
       favoriteRevision: 5n,
       favorites: [{ ...controls.favorites[0]!, effortId: "high" }]
     });
-    await click("Alpha Model, Saved favorite");
+    await click("Alpha Model, Saved favorite, Effort High");
     await click("Apply model settings");
     expect(setModel).toHaveBeenCalledExactlyOnceWith("authority-one", {
       providerId: "alpha",

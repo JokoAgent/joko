@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-
 import { ModelSourceKind, decodeModelSpeed, foldDuplicateSubscriptionModels, type Snapshot } from "@joko/contracts";
 import { resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
-import { MobileModelSourceFilters, mobileModelSourceFilter } from "./MobileModelSourceFilters";
+import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
@@ -86,10 +86,13 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
         {!!saved.length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "controls.favorites")}</Text>}
         {saved.map(({ entry, favorite, selection }) => {
           const quota = quotaFor(entry);
+          const configuration = mobileModelFavoriteLabel(entry, selection, locale);
           return <Pressable key={favorite.favoriteId} disabled={busy || disabled} accessibilityRole="button"
-            accessibilityLabel={[entry.displayName, mobileMessage(locale, "controls.savedFavorite"), quota?.weekly && quota.label].filter(Boolean).join(", ")}
+            accessibilityLabel={[entry.displayName, label(entry), mobileMessage(locale, "controls.savedFavorite"),
+              configuration, quota?.weekly && quota.label].filter(Boolean).join(", ")}
             onPress={() => choose(entry, selection)} style={styles.model}><Text style={{ color: colors.ink }}>★ {entry.displayName}</Text>
             <Text style={{ color: colors.muted }}>{label(entry)}</Text>
+            {!!configuration && <Text style={{ color: colors.muted }}>{configuration}</Text>}
             {quota?.weekly && <MobileModelAccountQuota quota={quota} colors={colors} />}
           </Pressable>;
         })}

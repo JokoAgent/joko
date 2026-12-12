@@ -3,8 +3,24 @@ import { ModelSourceKind } from "@joko/contracts";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
-import type { MobileModelRoute } from "./mobile-runtime-controls";
+import { mobileModelSpeedChoices } from "./MobileModelSpeedControl";
+import { resolveMobileModelSpeed, type MobileModelControlSelection, type MobileModelRoute, type MobileRuntimeControls } from "./mobile-runtime-controls";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
+
+/** A saved configuration can outlive a catalog or permission change. Describe
+ * only explicit options the picker can still use, not a fallback as saved. */
+export function mobileModelFavoriteLabel(route: MobileModelRoute, favorite: MobileModelControlSelection,
+  locale: MobileSupportedLocale, controls?: Pick<MobileRuntimeControls, "canSetEffort" | "canSetFastMode">): string {
+  const effort = (route.canSetEffort ?? controls?.canSetEffort) && favorite.effortId
+    ? route.efforts.find(item => item.id === favorite.effortId) : undefined;
+  const effortLabel = effort && route.efforts.some(item => item.id !== effort.id && item.label === effort.label)
+    ? `${effort.label} (${effort.id})` : effort?.label;
+  const speed = resolveMobileModelSpeed(route, favorite.fastMode, route.canSetFastMode ?? controls?.canSetFastMode ?? false);
+  return [
+    effortLabel && mobileMessage(locale, "controls.effortValue", { effort: effortLabel }),
+    speed && mobileModelSpeedChoices(locale, route.supportsFastMode, route.supportsUltrafastMode).find(item => item.value === speed)?.label
+  ].filter(Boolean).join(" · ");
+}
 
 function sourceKey(route: MobileModelRoute): string {
   return JSON.stringify([route.backendId, route.providerId, route.source?.kind, route.source?.nodeId]);

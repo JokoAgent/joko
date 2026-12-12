@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
-import { MobileModelSourceFilters, mobileModelSourceFilter } from "./MobileModelSourceFilters";
+import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
 import { mobileModelSupportsSpeed, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import {
   Modal,
@@ -343,17 +343,16 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
         {favoriteRows.map(({ favorite, route }) => {
           const selected = sameModelConfiguration(current ? { ...current, backendId: controls.backend.backendId } : undefined, favorite);
           const quota = quotaFor(route);
+          const configuration = mobileModelFavoriteLabel(route, favorite, locale, controls);
           return <Pressable key={favorite.favoriteId} accessibilityRole="radio" accessibilityState={{ selected, disabled }}
             disabled={disabled} accessibilityLabel={[route.displayName, route.source && mobileModelSourceLabel(route),
-              mobileMessage(locale, "controls.savedFavorite"), quota?.weekly && quota.label].filter(Boolean).join(", ")}
+              mobileMessage(locale, "controls.savedFavorite"), configuration, quota?.weekly && quota.label].filter(Boolean).join(", ")}
             onPress={() => onOpenModel(route, favorite)}
             style={[styles.routeRow, { borderColor: selected ? colors.accent : colors.border }, disabled && styles.disabled]}>
             <View style={styles.flex}>
               <Text style={[styles.rowLabel, { color: colors.ink }]}>★ {route.displayName}</Text>
               {route.source && <Text style={[styles.caption, { color: colors.muted }]}>{mobileModelSourceLabel(route)}</Text>}
-              <Text style={[styles.caption, { color: colors.muted }]}>{favorite.effortId
-                ? mobileMessage(locale, "controls.effortValue", { effort: favorite.effortId })
-                : mobileMessage(locale, "controls.defaultEffort")}{favorite.fastMode === "ultrafast" ? " · Ultrafast" : favorite.fastMode ? mobileMessage(locale, "controls.fastSuffix") : ""}</Text>
+              {!!configuration && <Text style={[styles.caption, { color: colors.muted }]}>{configuration}</Text>}
               {quota?.weekly && <MobileModelAccountQuota quota={quota} colors={colors} />}
             </View>
             <Text style={[styles.disclosure, { color: selected ? colors.accent : colors.muted }]}>{selected ? "✓" : "›"}</Text>
