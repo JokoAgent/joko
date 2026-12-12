@@ -11482,7 +11482,12 @@ export class MobileClient {
       const result = await this.#submitTerminal(
         this.#newTaskCreateMutation(submission),
         { kind: "create" },
-        createOperationId
+        createOperationId, true, true, {
+          signal: lifetime,
+          isCurrent: () => this.#current(epoch) && this.#credential === credential,
+          // Retire the local-only proof synchronously before network.submit.
+          beforeDispatch: () => this.newTaskDrafts!.takeUndispatchedCreation(identity, submission)
+        }
       );
       if (this.#mutationOwner === action) this.#set({ busy: true });
       return await this.#continueNewTaskCreation(identity, submission, result);
@@ -19708,7 +19713,7 @@ export class MobileClient {
         if (!this.#current(epoch)) return;
         if (observed === "not-dispatched") {
           await this.newTaskDrafts.clearSubmission(identity, submission.createOperationId);
-          this.#set({ error: "The retained creation had no durable operation receipt and was not dispatched. Its draft is ready to review and retry." });
+          this.#set({ error: "The retained creation stopped during local preparation and was not dispatched. Its draft is ready to review and retry." });
           return;
         }
         if (!observed) return;
@@ -19779,8 +19784,12 @@ export class MobileClient {
       return undefined;
     }
     if (!this.#current(epoch)) return undefined;
+    // A queued create can still be absent from GetOperation. Even the local
+    // pending index can be gone after a crash between receipt and draft writes.
     if (!operation) {
-      if (!this.#state.pending.some((item) => item.operationId === operationId)) return "not-dispatched";
+      if (!this.#state.pending.some((item) => item.operationId === operationId)
+        && (submission.phase !== "creating"
+          || this.newTaskDrafts?.takeUndispatchedCreation({ profileId: credential.profileId }, submission))) return "not-dispatched";
       this.#set({ error: `Operation ${operationId} is not yet confirmed. Its retained new-task input was not resent automatically.` });
       return undefined;
     }
@@ -19790,6 +19799,7 @@ export class MobileClient {
       this.#set({ error: `Operation ${operationId} does not match the retained request. Its input has not been resent.` });
       return undefined;
     }
+    if (submission.phase === "creating") this.newTaskDrafts?.takeUndispatchedCreation({ profileId: credential.profileId }, submission);
     const pending = this.#state.pending.find((item) => item.operationId === operationId)
       ?? (submission.phase === "creating" || submission.sendOperationId === undefined
         ? { operationId, connectionId: submission.connectionId, kind: "create" as const, state: "accepted" as const }
@@ -19821,6 +19831,7 @@ export class MobileClient {
     const credential = this.#ready();
     const pending = this.#state.pending.find((item) => item.operationId === operationId && item.connectionId === credential.connectionId);
     if (!pending || pending.state !== "unknown") throw new Error("Only an unconfirmed operation can be cleared.");
+    if (pending.kind === "create") throw new Error("Task creation cannot be discarded without its original result. Check the retained status instead.");
     if (this.#preparingInteractionReceipts.has(pending)) throw new Error("The permission response is still being prepared.");
     if (pending.kind.startsWith("objective-") || pending.kind.startsWith("collaboration-")) {
       await this.reconcile();
@@ -19846,15 +19857,10 @@ export class MobileClient {
         const identity = { profileId: this.#activeProfileId };
         const draft = await this.newTaskDrafts.read(identity);
         const submission = draft?.submission;
-        const retainedOperationId = submission?.phase === "sending" && submission.sendOperationId
-          ? submission.sendOperationId
-          : submission?.createOperationId;
-        if (submission && retainedOperationId === operationId) {
-          if (submission.phase === "creating") await this.newTaskDrafts.clearSubmission(identity, operationId);
-          else {
-            await this.#recoverNewTaskComposerDraft(identity, submission.sessionId, submission.input);
-            await this.newTaskDrafts.clear(identity);
-          }
+        if (submission?.phase === "sending" && submission.sendOperationId === operationId
+          && submission.connectionId === credential.connectionId && submission.serverId === credential.serverId) {
+          await this.#recoverNewTaskComposerDraft(identity, submission.sessionId, submission.input);
+          await this.newTaskDrafts.clear(identity);
         }
       }
     }

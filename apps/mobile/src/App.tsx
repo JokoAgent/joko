@@ -2487,7 +2487,7 @@ function PendingReceipts({ items, colors, locale, disabled = false, onError }: {
     <View style={styles.actionRow}>
       <Action label={mobileMessage(locale, "receipt.check")} compact colors={colors} disabled={disabled}
         onPress={() => void client.reconcile().catch((error) => onError(errorText(error, locale)))} />
-      {item.state === "unknown" && <Action label={mobileMessage(locale, "receipt.verify")} compact colors={colors}
+      {item.state === "unknown" && item.kind !== "create" && <Action label={mobileMessage(locale, "receipt.verify")} compact colors={colors}
         disabled={disabled} onPress={() => Alert.alert(
         mobileMessage(locale, "receipt.clearTitle"),
         mobileMessage(locale, "receipt.clearBody"),

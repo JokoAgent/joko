@@ -830,6 +830,18 @@ it("removes individual bound shares before target selection and leaves the choos
   expect(sendTask).not.toHaveBeenCalled();
 });
 
+it("offers a status check but no generic discard for an unconfirmed task creation", async () => {
+  state = { ...state, pending: [{ kind: "create", operationId: "original-create", state: "unknown", connectionId: homeConnectionId }] };
+  await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack,
+    onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false })));
+  expect(host.textContent).toContain("original-create");
+  expect(host.textContent).not.toContain(message("receipt.verify"));
+  await press(message("receipt.check"));
+  expect(reconcile).toHaveBeenCalledOnce();
+  expect(dismissUnconfirmed).not.toHaveBeenCalled();
+  expect(createNewTask).not.toHaveBeenCalled();
+});
+
 it("browses and imports a Pi snapshot independently of the first-message form", async () => {
   const { NativeSessionCandidateSchema, NativeSessionCandidateState } = await import("@joko/contracts");
   const row = create(NativeSessionCandidateSchema, { nativeReference: "opaque", name: "Earlier work",

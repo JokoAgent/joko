@@ -9319,6 +9319,63 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.composer.readSync({ profileId: credential.profileId, sessionId: "session" })).toBeNull();
   });
 
+  it.each([false, true])("keeps a dispatched creation on a missing host and local receipt, cold store=%s", async cold => {
+    const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    const identity = { profileId: credential.profileId }, operationId = "queued-creation";
+    const worktree = configureNewTaskWorktree(network);
+    vi.mocked(network.submit).mockRejectedValueOnce(new Error("creation response lost"));
+    const first = client(network, saved.storage, undefined, undefined, () => operationId, undefined, drafts);
+    await first.start();
+    await expect(first.create("target", "Retained", plainTextMobileComposerDraft("First"), undefined, undefined, {
+      optimisticConversation: true, signal: new AbortController().signal, waitForLeaveDecision: async () => false,
+      onUploadingChange: () => undefined }, worktree)).resolves.toEqual({ created: false, sent: false, definitive: false });
+    drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Queued"));
+    await drafts.newTask.queueFollowUp(identity, operationId, "original-follow-up", plainTextMobileComposerDraft("Queued"));
+    drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editing"));
+    await drafts.newTask.flush(identity);
+    const retained = drafts.newTask.readSync(identity)!;
+    await expect(first.dismissUnconfirmed(operationId)).rejects.toThrow(/creation.*original result/);
+    expect(network.getOperation).not.toHaveBeenCalled();
+    expect(saved.pending()).toMatchObject([{ kind: "create", operationId, state: "unknown" }]);
+    expect(network.submit).toHaveBeenCalledOnce();
+    first.dispose();
+
+    // Simulate losing the pending index while the original conversation survives.
+    await saved.storage.savePending([]);
+    const reopened = cold ? { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) } : drafts;
+    const next = fakeNetwork();
+    configureNewTaskWorktree(next);
+    const app = client(next, saved.storage, undefined, undefined, () => "not-a-retry", undefined, reopened);
+    await app.start();
+    expect(next.getOperation).toHaveBeenCalledExactlyOnceWith(credential, operationId, expect.any(AbortSignal));
+    expect(reopened.newTask.readSync(identity)).toEqual(retained);
+    expect(app.newTaskCreationStop(identity, retained.submission!)).toBeUndefined();
+    expect(next.submit).not.toHaveBeenCalled();
+    const original = vi.mocked(network.submit).mock.calls[0]![2];
+    vi.mocked(next.getOperation).mockResolvedValueOnce(create(OperationSchema, {
+      operationId, connectionId: credential.connectionId, mutation: original, state: OperationState.FAILED
+    }));
+    await app.reconcile();
+    expect(next.getOperation).toHaveBeenCalledTimes(2);
+    expect(next.submit).not.toHaveBeenCalled();
+    expect(next.probeTargetWorktree).not.toHaveBeenCalled();
+    expect(await reopened.newTask.readDurable(identity)).toEqual({ targetId: "target", name: "Retained", worktree,
+      input: plainTextMobileComposerDraft("First\n\nQueued\n\nEditing") });
+  });
+
+  it("retains proof of local preparation if the initial receipt write fails before dispatch", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    const app = client(network, saved.storage, undefined, undefined, () => "local-only", undefined, drafts);
+    await app.start();
+    vi.mocked(saved.storage.savePending).mockRejectedValueOnce(new Error("device storage unavailable"));
+    const input = plainTextMobileComposerDraft("Keep this");
+    await expect(app.create("target", "Local", input)).rejects.toThrow("device storage unavailable");
+    await app.reconcile();
+    expect(network.submit).not.toHaveBeenCalled();
+    expect(saved.pending()).toEqual([]);
+    expect(await drafts.newTask.readDurable({ profileId: credential.profileId })).toEqual({ targetId: "target", name: "Local", input });
+  });
+
   it("releases a retained creation that could not have been dispatched because no receipt exists", async () => {
     const network = fakeNetwork();
     const drafts = memoryDraftStores();

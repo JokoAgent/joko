@@ -125,6 +125,9 @@ const maximumStoredCharacters = 12_110_000;
 
 export class MobileNewTaskDraftStore {
   readonly #memory = new Map<string, MobileNewTaskDraft>();
+  // Never reconstructed from storage: a retained "creating" row can also
+  // represent a request that already reached the host.
+  readonly #undispatched = new Map<string, MobileNewTaskSubmission>();
   readonly #cleared = new Set<string>();
   readonly #dirty = new Set<string>();
   readonly #identities = new Map<string, MobileNewTaskDraftIdentity>();
@@ -356,8 +359,15 @@ export class MobileNewTaskDraftStore {
       ...(editable.taskModelGroup ? { taskModelGroup: editable.taskModelGroup } : {}),
       ...(editable.worktree === undefined ? {} : { worktree: editable.worktree })
     });
+    this.#undispatched.set(key, submission);
     await this.#replace(exact, { ...editable, submission });
     return cloneSubmission(submission) as MobileNewTaskCreateSubmission;
+  }
+
+  takeUndispatchedCreation(identity: MobileNewTaskDraftIdentity, submission: MobileNewTaskCreateSubmission): boolean {
+    const key = identityKey(identity), original = this.#undispatched.get(key), retained = this.#memory.get(key)?.submission;
+    if (!original || !retained || !sameSubmission(original, submission) || !sameSubmission(original, retained)) return false;
+    return this.#undispatched.delete(key);
   }
 
   async advanceToSending(
@@ -470,6 +480,7 @@ export class MobileNewTaskDraftStore {
     this.#cancelTimer(key);
     this.#bumpRevision(key);
     this.#memory.delete(key);
+    this.#undispatched.delete(key);
     this.#cleared.add(key);
     this.#dirty.add(key);
     this.#identities.set(key, exact);
@@ -505,6 +516,7 @@ export class MobileNewTaskDraftStore {
     const value = normalizeDraft(draft);
     const serialized = serializeRecord(identity, value);
     const key = identityKey(identity);
+    if (value.submission?.phase !== "creating") this.#undispatched.delete(key);
     this.#cancelTimer(key);
     this.#bumpRevision(key);
     this.#memory.set(key, value);
