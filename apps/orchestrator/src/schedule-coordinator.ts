@@ -522,18 +522,19 @@ export class ScheduleCoordinator {
         const rule = timedPullRequestCheck(extension);
         if (rule !== undefined) {
           const nextRunAt = nextScheduleOccurrenceOrUndefined(schedule, dueAt);
-          // Polling is independent of the cadence. A skipped gate is not proof
-          // the provider replied, and must not consume a later watcher wakeup.
+          // A status-only round has a receipt even without a configured gate.
+          // It proves neither a provider reply nor a watcher dispatch.
           this.#store.upsertSchedule(copyScheduleForCoordinator(schedule, {
             enabled: nextRunAt !== undefined,
             ...(nextRunAt === undefined ? {} : { nextRunAt }),
             expectedRevision: schedule.revision,
             now: dueAt
-          }), extension?.preRunHook !== undefined ? {
-            kind: "pr_hook_status_only",
+          }), {
+            kind: "pr_status_only",
+            hookSkipped: extension?.preRunHook !== undefined,
             runId: scheduledRunId(`pr-status-${occurrenceOperationId(schedule.id, schedule.nextRunAt ?? dueAt)}`),
             pullRequestUrl: rule.url
-          } : undefined);
+          });
           continue;
         }
         const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic" }, extension);

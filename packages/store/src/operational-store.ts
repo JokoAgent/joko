@@ -17350,7 +17350,10 @@ export class OperationalStore {
   }
 
   upsertSchedule(input: UpsertScheduleInput, occurrence?: "consume_one_shot" | {
-    readonly kind: "pr_hook_status_only"; readonly runId: string; readonly pullRequestUrl: string;
+    readonly kind: "pr_status_only";
+    readonly hookSkipped: boolean;
+    readonly runId: string;
+    readonly pullRequestUrl: string;
   }): ScheduleRecord {
     return this.write(() => {
       if (this.findPendingScheduleDeletionCleanupForSchedule(input.id) !== undefined) {
@@ -17457,7 +17460,7 @@ export class OperationalStore {
         )) this.deleteSetting("service", input.id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY);
       }
       const saved = this.getSchedule(input.id);
-      if (typeof occurrence === "object" && occurrence.kind === "pr_hook_status_only") {
+      if (typeof occurrence === "object" && occurrence.kind === "pr_status_only") {
         if (existing?.nextRunAt === undefined || existing.nextRunAt > now) {
           throw new StoreError("A PR status receipt requires a due Schedule.");
         }
@@ -17466,7 +17469,10 @@ export class OperationalStore {
         this.upsertScheduleRunHistory({
           schedule: saved, runId: occurrence.runId, firedAt: existing.nextRunAt, finishedAt: now,
           status: "skipped", historyOnly: true,
-          detail: { reason: "PR_HOOK_STATUS_ONLY", pullRequestUrl: occurrence.pullRequestUrl, costAttribution: "zero" }
+          detail: {
+            reason: occurrence.hookSkipped ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY",
+            pullRequestUrl: occurrence.pullRequestUrl, costAttribution: "zero"
+          }
         });
       }
       if (existing !== undefined) {
