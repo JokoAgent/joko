@@ -239,10 +239,17 @@ export class ScheduleCoordinator {
 
   start(): void {
     if (this.#timer !== undefined) return;
-    this.#store.reconcileConsumedOneShotSchedules();
-    this.connectRunLifecycle();
-    this.observeAdmittedRuns();
+    if (!this.#recovery.isSuperseded()) {
+      this.#store.reconcileConsumedOneShotSchedules();
+      this.connectRunLifecycle();
+      this.observeAdmittedRuns();
+    }
     this.#recovery.start();
+    // A failed owner pulse retires local slots, not the successor's queued work.
+    if (this.#recovery.isSuperseded()) {
+      this.#recovery.stop();
+      return;
+    }
     this.pluginEvents.start();
     this.reconcileInterruptedScripts();
     void this.#host.reconcileScheduledWorktrees?.();
@@ -310,6 +317,7 @@ export class ScheduleCoordinator {
   private wakeQueuedRuns(): void {
     if (this.#unsubscribeRuns === undefined) return;
     for (const run of this.#store.listQueuedScheduleRuns()) {
+      if (this.#recovery.isSuperseded()) return;
       if (run.sessionId !== undefined) this.#host.requestQueueDrain(run.sessionId);
     }
   }
@@ -319,19 +327,22 @@ export class ScheduleCoordinator {
     if (history?.sessionId === undefined || history.status !== "queued") return false;
     const item = this.#store.findQueueItemByRunId(history.sessionId, runId);
     if (item?.state !== "accepted" || this.#now() - item.createdAt < SCHEDULE_BUSY_WAIT_MS) return false;
-    this.#store.transaction((store) => {
+    const expired = this.#store.transaction((store) => {
+      // A successor can adopt this Run between the queue scan and this write.
+      if (this.#recovery.isSuperseded()) return false;
       store.cancelQueueItem({ queueItemId: item.id, traceId: `schedule:${runId}:busy-expired`, at: this.#now() });
       if (item.attemptId !== undefined) store.finishAttempt(item.attemptId, undefined, this.#now());
       store.recordScheduleRun(history.scheduleId, runId, "skipped", {
         reason: "task remained busy beyond the Schedule queue grace period"
       }, history.firedAt);
+      return true;
     });
-    void this.#host.reconcileScheduledWorktrees();
-    return true;
+    if (expired) void this.#host.reconcileScheduledWorktrees();
+    return expired;
   }
 
   private acquireRunSlot(runId: string): boolean {
-    if (this.expireQueuedRun(runId)) return false;
+    if (this.expireQueuedRun(runId) || this.#recovery.isSuperseded()) return false;
     const history = this.#store.findScheduleRunByRunId(runId);
     if (history === undefined) return true;
     const current = this.#runtime.find(runId);
@@ -485,12 +496,13 @@ export class ScheduleCoordinator {
   }
 
   async tick(): Promise<void> {
-    if (this.#ticking) return;
+    if (this.#ticking || this.#recovery.isSuperseded()) return;
     this.#ticking = true;
     const dispatches: Promise<void>[] = [];
     try {
       for (const run of this.#store.listQueuedScheduleRuns()) this.expireQueuedRun(run.runId);
       this.wakeQueuedRuns();
+      if (this.#recovery.isSuperseded()) return;
       void this.#host.reconcileScheduledWorktrees?.();
       const dueAt = this.#now(), dueSchedules: ScheduleRecord[] = [];
       this.expireSchedulesAt(dueAt);

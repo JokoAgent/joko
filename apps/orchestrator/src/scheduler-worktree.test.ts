@@ -359,7 +359,8 @@ describe("scheduled isolated workspaces", () => {
   it.each(["accepted", "backend_accepted"] as const)(
     "drops the old scheduler's local slot without cancelling a restored Run adopted at %s", async state => {
       const { store, host, adapter, worktrees } = await createFixture();
-      const before = new ScheduleCoordinator(store, host, { schedulerInstanceId: "before-adoption" });
+      let oldNow: number | undefined;
+      const before = new ScheduleCoordinator(store, host, { schedulerInstanceId: "before-adoption", now: () => oldNow ?? Date.now() });
       cleanups.push(() => before.stop());
       const id = "adopt-restored";
       store.upsertSchedule(worktreeSchedule(id));
@@ -386,13 +387,24 @@ describe("scheduled isolated workspaces", () => {
       expect(adopted.ownerId).toBe("after-adoption");
       expect(adopted.ownerGeneration).toBeGreaterThan(original.ownerGeneration);
       const heartbeat = vi.spyOn(store, "touchSchedulerRuntimeOwner");
+      const drain = vi.spyOn(host, "requestQueueDrain");
       before.start();
       expect(heartbeat).toHaveReturnedWith(false);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(abort).not.toHaveBeenCalled();
+      expect(drain).not.toHaveBeenCalled();
       expect(before.runtimeSnapshot().inFlight).toBe(0);
       expect(after.runtimeSnapshot().inFlightRuns.map(run => run.runId)).toEqual([runId]);
       expect(store.getScheduleRuntimeOccurrence(runId)).toEqual(adopted);
-      expect(cancel).not.toHaveBeenCalled();
-      expect(abort).not.toHaveBeenCalled();
+      if (state === "accepted") {
+        // Even a subsequent direct scan past the old scheduler's busy grace cannot expire the adopted item.
+        oldNow = item.createdAt + 30 * 60_000 + 1;
+        await before.tick();
+        expect(cancel).not.toHaveBeenCalled();
+        expect(abort).not.toHaveBeenCalled();
+        expect(drain).not.toHaveBeenCalled();
+        expect(store.getScheduleRuntimeOccurrence(runId)).toEqual(adopted);
+      }
       expect(store.getRun(runId).descriptor.state).toBe(state === "accepted" ? "queued" : "running");
       expect(store.getQueueItem(item.id)).toMatchObject({ runId, state, operationId: "manual-schedule-adopt-original" });
       expect(store.listQueueItems({ sessionId }).filter(row => row.runId === runId)).toHaveLength(1);
@@ -403,7 +415,8 @@ describe("scheduled isolated workspaces", () => {
       if (state === "accepted") {
         expect(send).not.toHaveBeenCalled();
         store.setQueuePaused({ sessionId, paused: false, traceId: "release-adoption" });
-        host.requestQueueDrain(sessionId);
+        await after.tick();
+        expect(drain).toHaveBeenCalledWith(sessionId);
         await eventually(() => store.getRun(runId).descriptor.state === "completed");
       } else {
         await after.abortSchedule(id);

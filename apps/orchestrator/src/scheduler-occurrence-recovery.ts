@@ -175,6 +175,14 @@ export class SchedulerOccurrenceRecovery {
     this.#timer = undefined;
   }
 
+  /** Direct ticks may precede the first claim. Never claim or adopt an owner just to check it. */
+  isSuperseded(): boolean {
+    const owner = this.#owner;
+    if (owner === undefined) return false;
+    const current = this.#store.getSchedulerRuntimeOwner();
+    return current?.ownerId !== owner.ownerId || current.generation !== owner.generation;
+  }
+
   begin(input: ScheduleOccurrenceBeginInput): void {
     const owner = this.#ensureOwner();
     const now = this.#now();
@@ -363,11 +371,10 @@ export class SchedulerOccurrenceRecovery {
         generation: owner.generation,
         heartbeatAt: now,
         leaseExpiresAt: now + this.#heartbeatLeaseMs
-      })) {
+      }) || this.isSuperseded()) {
         this.#fenceAllTracked();
         return;
       }
-      this.#owner = this.#store.getSchedulerRuntimeOwner();
       this.#absorbSuspendGap(now);
       for (const tracked of [...this.#tracked.values()]) this.#pulseTracked(tracked, now);
       for (const recovery of [...this.#recovering.values()]) {
