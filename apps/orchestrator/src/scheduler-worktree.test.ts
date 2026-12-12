@@ -356,6 +356,67 @@ describe("scheduled isolated workspaces", () => {
       expect(adapter.creationRoots).toHaveLength(1);
     });
 
+  it.each(["current", "superseded"] as const)("checks bound restore authority inside the overlap skip transaction (%s)", async mode => {
+    const { store, host, adapter, worktrees } = await createFixture();
+    const scheduler = new ScheduleCoordinator(store, host);
+    cleanups.push(() => scheduler.stop());
+    const id = "restore-overlap", operationId = "manual-schedule-overlap";
+    store.upsertSchedule(worktreeSchedule(id));
+    const first = await scheduler.runNowWithResult(id, "initial-overlap");
+    await eventually(() => store.getRun(first.runId).descriptor.state === "completed");
+    await host.reconcileScheduledWorktrees();
+    const sessionId = first.sessionId!, schedule = store.getSchedule(id);
+    const bound = store.upsertSchedule(worktreeSchedule(id, { sessionMode: "bound", sessionId, overlapPolicy: "skip",
+      expectedRevision: schedule.revision, executionSnapshot: withoutNewWorktree(schedule.executionSnapshot) }));
+    const historyCount = store.countScheduleRuns(id);
+    const send = vi.spyOn(adapter, "send"), create = vi.spyOn(store, "createRun"), enqueue = vi.spyOn(store, "enqueueQueueItem");
+    let busyRun!: ReturnType<OperationalStore["getRun"]>, busyItem!: ReturnType<OperationalStore["getQueueItem"]>;
+    const restore = host.restoreScheduledTarget.bind(host);
+    vi.spyOn(host, "restoreScheduledTarget").mockImplementationOnce(async input => {
+      const restored = await restore(input);
+      // A separate input wins the task after the archive lock is released, without editing the Schedule.
+      const busy = host.enqueueServiceInput({ sessionId, operationId: "busy-input", source: "system", prompt: bound.prompt, deferDispatch: true }).value;
+      busyRun = store.getRun(busy.runId);
+      busyItem = store.getQueueItem(busy.queueItemId);
+      return restored;
+    });
+    let checkedAt: string | undefined;
+    const skip = host.skipScheduledOccurrence.bind(host);
+    vi.spyOn(host, "skipScheduledOccurrence").mockImplementationOnce(input => {
+      if (mode === "superseded") {
+        const owner = store.getSchedulerRuntimeOwner()!, now = Date.now();
+        store.claimSchedulerRuntimeOwner({ ownerId: owner.ownerId, startedAt: now, leaseExpiresAt: now + 60_000 });
+      }
+      return skip({ ...input, assertOccurrenceCurrent: () => {
+        checkedAt = store.findOperation(operationId)?.status;
+        input.assertOccurrenceCurrent?.();
+      } });
+    });
+    const pending = scheduler.runNowWithResult(id, "overlap");
+    if (mode === "current") {
+      const skipped = await pending;
+      expect(skipped).toMatchObject({ sessionId, status: "skipped" });
+      expect(store.getRun(skipped.runId).descriptor).toMatchObject({ source: "schedule", state: "aborted" });
+      expect(store.findScheduleRunByRunId(skipped.runId)).toMatchObject({ status: "skipped", detail: { reason: "task is busy; overlap policy is skip" } });
+      expect(store.countScheduleRuns(id)).toBe(historyCount + 1);
+      expect(store.getSchedule(id).revision).toBeGreaterThan(bound.revision);
+    } else {
+      await expect(pending).rejects.toThrow(/occurrence authority/u);
+      expect(store.countScheduleRuns(id)).toBe(historyCount);
+      expect(store.getSchedule(id).revision).toBe(bound.revision);
+    }
+    expect(checkedAt).toBe("started");
+    expect(store.getOperation(operationId)).toMatchObject({ kind: "schedule_skip", status: mode === "current" ? "completed" : "failed" });
+    expect(create.mock.calls.map(([run]) => run.source)).toEqual(mode === "current" ? ["system", "schedule"] : ["system"]);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(store.getRun(busyRun.descriptor.id)).toEqual(busyRun);
+    expect(store.getQueueItem(busyItem.id)).toEqual(busyItem);
+    expect(store.getOperation(operationId + "-restore").status).toBe("completed");
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, worktree: { state: "active" } });
+    expect(worktrees.restores).toEqual([sessionId]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each(["accepted", "backend_accepted"] as const)(
     "drops the old scheduler's local slot without cancelling a restored Run adopted at %s", async state => {
       const { store, host, adapter, worktrees } = await createFixture();

@@ -1197,6 +1197,7 @@ export class ScheduleCoordinator {
         schedule,
         sessionId,
         scheduledAt,
+        ...(assertOccurrenceCurrent === undefined ? {} : { assertOccurrenceCurrent }),
         ...(nextRunAt === undefined ? {} : { nextRunAt }),
         reason: alreadyQueued ? "this Schedule already has a queued input for the task" : "task is busy; overlap policy is skip"
       });

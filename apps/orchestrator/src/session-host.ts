@@ -5041,6 +5041,7 @@ export class SessionHost {
     readonly operationId: string;
     readonly schedule: ScheduleRecord;
     readonly sessionId: string;
+    readonly assertOccurrenceCurrent?: () => void;
     readonly scheduledAt: number;
     readonly nextRunAt?: number;
     readonly reason: string;
@@ -5060,6 +5061,7 @@ export class SessionHost {
         }
       },
       (store) => {
+        input.assertOccurrenceCurrent?.();
         store.createRun({
           id: runId,
           sessionId,
