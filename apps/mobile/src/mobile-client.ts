@@ -19084,9 +19084,11 @@ export class MobileClient {
         return { ...base, kind: "media", ...lease };
       }
       if (isMobilePdfPreviewMediaType(blobType)) {
-        if (blob.byteSize > BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES)) {
-          return { ...base, kind: "unsupported",
-            reason: `This PDF is ${blob.byteSize.toString(10)} bytes and exceeds the mobile preview limit.` };
+        // Inline workspace PDFs have a smaller budget than Blob downloads.
+        // Keep the canonical revision for a separate, user-initiated share.
+        const limitMiB = 30;
+        if (blob.byteSize > BigInt(limitMiB * 1024 * 1024)) {
+          return { ...base, kind: "unsupported", reason: { kind: "pdf-too-large", limitMiB } };
         }
         if (!this.pdfPreviewFiles) {
           return { ...base, kind: "unsupported", reason: "PDF preview is unavailable on this mobile runtime." };

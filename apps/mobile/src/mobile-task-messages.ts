@@ -1015,6 +1015,8 @@ const mobileTaskMessageRows = [
   ["preview.pdfError", "PDF preview failed", "PDF 预览失败", "PDF 預覽失敗", "PDF プレビューに失敗しました", "PDF 미리보기 실패"],
   ["preview.pdfLabel", "PDF viewer for {title}", "{title} 的 PDF 查看器", "{title} 的 PDF 檢視器", "{title} の PDF ビューアー", "{title}용 PDF 뷰어"],
   ["preview.pdfTitle", "PDF preview", "PDF 预览", "PDF 預覽", "PDF プレビュー", "PDF 미리보기"],
+  ["preview.pdfOversize", "In-app PDF previews are limited to {limit} MiB.", "应用内仅可预览不超过 {limit} MiB 的 PDF。", "App 內僅可預覽不超過 {limit} MiB 的 PDF。", "アプリ内でプレビューできる PDF は {limit} MiB までです。", "앱 내 PDF 미리보기는 {limit} MiB까지 가능합니다."],
+  ["preview.pdfOversizeShare", "This PDF exceeds the {limit} MiB preview limit. Use Share to open the original in another app.", "这份 PDF 超过了 {limit} MiB 的预览上限。可点“分享”，用其他应用打开原件。", "這份 PDF 超過了 {limit} MiB 的預覽上限。可點「分享」，用其他 App 打開原件。", "この PDF はプレビュー上限の {limit} MiB を超えています。「共有」で元のファイルを別のアプリで開けます。", "PDF 미리보기 한도인 {limit} MiB를 초과했습니다. 공유를 눌러 다른 앱에서 원본을 열 수 있습니다."],
   ["preview.pdfControls", "PDF preview controls", "PDF 预览控件", "PDF 預覽控制項", "PDF プレビューコントロール", "PDF 미리보기 컨트롤"],
   ["preview.pdfFitLabel", "Fit PDF pages to width", "使 PDF 页面适合宽度", "讓 PDF 頁面符合寬度", "PDF ページを幅に合わせる", "PDF 페이지를 너비에 맞추기"],
   ["preview.pdfFit", "Fit", "适合", "符合", "幅に合わせる", "맞춤"],

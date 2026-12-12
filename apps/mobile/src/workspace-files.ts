@@ -109,7 +109,7 @@ export type MobileFilePreview =
     } & MobileModelPreviewLease)
   | (MobilePreviewBase & {
       readonly kind: "unsupported";
-      readonly reason: string;
+      readonly reason: string | { readonly kind: "pdf-too-large"; readonly limitMiB: number };
     })
   | (MobilePreviewBase & {
       readonly kind: "error";

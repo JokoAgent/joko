@@ -9067,6 +9067,9 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
     : undefined;
   const currentPreviewSource = files.previewPager?.pages[files.previewPager.index]?.source ?? previewSource;
   const currentPreviewPage = files.previewPager?.pages[files.previewPager.index];
+  // Name-only search results have no size until the original is resolved.
+  const pdfOverShareLimit = files.preview?.kind === "unsupported" && typeof files.preview.reason !== "string"
+    && files.preview.reason.kind === "pdf-too-large" && !shareableBlobSize(files.preview.byteSize);
   const previewShareOwner = files.preview && JSON.stringify([
     authorityKey, files.previewPager?.id, currentPreviewPage?.key, files.preview.sourceLabel, files.preview.revisionKey
   ]);
@@ -9368,7 +9371,7 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
       onCopy={files.previewPager && currentPreviewPage && files.preview?.kind !== "loading"
         ? () => { void copyFilesValue(() => client.prepareFilesPreviewPathCopy(files, files.previewPager!.id, currentPreviewPage.key)); }
         : undefined}
-      onShare={currentPreviewSource && shareableMobileFilesSource(currentPreviewSource)
+      onShare={currentPreviewSource && shareableMobileFilesSource(currentPreviewSource) && !pdfOverShareLimit
         ? () => shareFile(currentPreviewSource, previewShareOwner) : undefined}
       onAdd={addToComposer} onOpenImage={openGallery} onClose={() => {
         setPreviewSource(undefined);
@@ -9654,7 +9657,9 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
             <Text accessibilityRole="alert" style={[styles.label, { color: preview.kind === "error" ? colors.negative : colors.ink }]}>
               {mobileMessage(locale, preview.kind === "error" ? "preview.unavailable" : "preview.noInApp")}
             </Text>
-            <Text selectable style={[styles.description, { color: colors.muted }]}>{preview.reason}</Text>
+            <Text selectable style={[styles.description, { color: colors.muted }]}>{typeof preview.reason === "string"
+              ? preview.reason : mobileMessage(locale, onShare ? "preview.pdfOversizeShare" : "preview.pdfOversize",
+                { limit: preview.reason.limitMiB })}</Text>
             {preview.kind === "error" && onRetry && <Action label={mobileMessage(locale, "common.retry")} colors={colors}
               disabled={blocked} onPress={onRetry} />}
           </View>}

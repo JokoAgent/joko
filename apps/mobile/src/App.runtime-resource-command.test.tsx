@@ -259,7 +259,7 @@ beforeAll(async () => {
   vi.doMock("./MobileInputHandoffPanel", () => ({ MobileInputHandoffPanel: (props: { api: import("./mobile-input-handoff").MobileInputHandoffApi }) => createElement("div", { "data-input-handoff-owner": props.api.ownerKey }, "Owner input handoff") }));
   const screens = ["MobileSharedConnectionScreen", "MobileFileTextPreview", "MobileFilesPreviewPager", "MobileTimelineImage", "MobileNativeIntentNotice", "MobilePhotoLibrarySheet", "MobileThinkingCard", "MobileWorkGroupCard", "MobilePlanCard", "MobileAudioMetadataCard", "MobileToolCallCard", "MobileDelegatedTaskCard", "MobileDrawer", "MobileTaskDerivationSheet", "MobileMessageRewindSheet", "MobileSessionDerivationMarker", "MobileComposerAtomSheet", "MobileCommandHelpSheet", "MobileQuoteSelectionSheet", "MobileRuntimeControlsSheet", "MobileNativeTreeSheet", "MobileSessionMentionSheet", "MobileWorkspaceMentionSheet", "MobileCatalogMentionSheet", "MobileConversationShareBar", "MobileConversationShareRenderer", "MobileImageLightbox", "MobileMediaPlayer", "MobilePdfViewer", "MobileModelViewer", "MobileOfflineNotice", "MobileAutomationsScreen", "MobilePartnersScreen", "MobilePartnerDirectoryScreen", "MobilePartnerWorkingStatus", "MobilePartnerProfileSheet", "MobilePartnerResourcesScreen", "MobileExtensionsScreen", "MobileFilesBrowser", "MobileSettingsScreen", "MobileRemoteDesktopScreen", "MobileUpdateSurface"];
   for (const name of screens) vi.doMock(`./${name}`, () => new Proxy({}, {
-    get: (_object, key) => key === "then" ? undefined : () => null,
+    get: (_object, key) => key === "then" ? undefined : key === "MobileFilesPreviewPager" ? surface : () => null,
     has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: () => null })
   }));
@@ -370,6 +370,41 @@ it("opens the linked Workspace preview when its direct preview was retired befor
   await renderFiles();
   await renderFiles();
   expect(openFilesPreviewPager).toHaveBeenCalledExactlyOnceWith(source, "name");
+});
+
+it.each([
+  { locale: "en", byteSize: 30n * 1024n * 1024n + 1n, share: true },
+  { locale: "zh-CN", byteSize: 256n * 1024n * 1024n, share: true },
+  { locale: "en", byteSize: 256n * 1024n * 1024n + 1n, share: false }
+] as const)("offers Share only for an eligible oversized PDF opened by name ($byteSize bytes)", async ({ locale, byteSize, share }) => {
+  const source: MobileFilesComposerSource = { kind: "search-result", result: { kind: "workspace-name", relativePath: "paper.pdf" } };
+  const preview: MobileFilePreview = { kind: "unsupported", title: "paper.pdf", sourceLabel: "paper.pdf", workspacePath: "paper.pdf",
+    revisionKey: "original", mediaType: "application/pdf", byteSize, reason: { kind: "pdf-too-large", limitMiB: 30 } };
+  renderedState = { ...state, files: { ...emptyMobileFilesState(), open: true, status: "ready", authorityKey: "workspace-owner",
+    searchResults: [source.result], preview } };
+  await act(async () => root.render(createElement(FilesScreen, { colors, state: renderedState, locale,
+    initialSource: source, onBack() {}, onAdded() {} })));
+  const modal = host.querySelector<HTMLElement>("[data-native-modal]")!;
+  expect(modal.textContent).toContain(mobileMessage(locale, share ? "preview.pdfOversizeShare" : "preview.pdfOversize", { limit: 30 }));
+  const button = modal.querySelector<HTMLButtonElement>(`button[aria-label="${mobileMessage(locale, "preview.shareTitle", { title: "paper.pdf" })}"]`);
+  expect(shareFilesItem).not.toHaveBeenCalled();
+  if (!share) { expect(button).toBeNull(); return; }
+  await act(async () => button!.click());
+  expect(shareFilesItem.mock.calls.map(([item]) => item)).toEqual([source]);
+});
+
+it("keeps the existing name-only action and explanation for a non-PDF unsupported preview", async () => {
+  const source: MobileFilesComposerSource = { kind: "search-result", result: { kind: "workspace-name", relativePath: "raw.bin" } };
+  const preview: MobileFilePreview = { kind: "unsupported", title: "raw.bin", sourceLabel: "raw.bin", workspacePath: "raw.bin",
+    revisionKey: "binary", mediaType: "application/octet-stream", byteSize: 256n * 1024n * 1024n + 1n, reason: "Unknown binary format" };
+  renderedState = { ...state, files: { ...emptyMobileFilesState(), open: true, status: "ready", authorityKey: "workspace-owner",
+    searchResults: [source.result], preview } };
+  await act(async () => root.render(createElement(FilesScreen, { colors, state: renderedState, locale: "en",
+    initialSource: source, onBack() {}, onAdded() {} })));
+  const modal = host.querySelector<HTMLElement>("[data-native-modal]")!;
+  expect(modal.textContent).toContain("Unknown binary format");
+  expect(modal.querySelector(`button[aria-label="${mobileMessage("en", "preview.shareTitle", { title: "raw.bin" })}"]`)).not.toBeNull();
+  expect(shareFilesItem).not.toHaveBeenCalled();
 });
 
 it("shows the original file share failure in the open preview and retires it when the source changes", async () => {
