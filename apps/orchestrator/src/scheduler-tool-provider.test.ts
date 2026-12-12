@@ -774,6 +774,44 @@ describe("SchedulerToolBridgeProvider", () => {
     }))).toMatchObject({ errorCode: "INVALID_ARGS" });
   });
 
+  it("explains selective GitHub PR hook timing only on successful edits to the bound schedule", async () => {
+    const { store, provider } = fixture();
+    const { id } = resultData(await call(provider, "schedule_create", {
+      name: "Review changes", prompt: "Check the changes", manual: true, bindToCurrentSession: true
+    })) as { id: string };
+    // The trigger is saved by the schedule editor, not supplied by the hook tool.
+    const setRule = (change: "any" | "review" | "checks", url = "https://github.com/acme/repo/pull/42") => {
+      const current = store.getSchedule(id);
+      store.upsertSchedule({ ...current, expectedRevision: current.revision,
+        executionSnapshot: withScheduleExtensionSnapshot(current.executionSnapshot, {
+          ...scheduleExtensionSnapshot(current.executionSnapshot), followPullRequest: { url, change }
+        }) });
+    };
+    setRule("review");
+    const update = async (patch: Record<string, unknown>) => resultData(await call(provider, "schedule_update", { id, ...patch }));
+    expect(await update({ name: "Review only" })).not.toHaveProperty("prTriggerPreRunHookWarning");
+    const installed = resultData(await call(provider, "schedule_set_pre_run_hook", { scheduleId: id, script: "process.exit(2)" }));
+    expect(installed).toMatchObject({
+      attached: true, test: { status: "skipped" },
+      prTriggerPreRunHookWarning: { message: expect.stringMatching(/no timed checks.*review.*discussion comments.*"any".*enable a recurrence/) }
+    });
+    const denied = await call(provider, "schedule_update", { id, intervalMs: 60_000 }, context("session-b", "target-b"));
+    expect(errorData(denied)).toMatchObject({ errorCode: "NOT_FOUND" });
+    expect(denied.structuredContent).not.toHaveProperty("prTriggerPreRunHookWarning");
+    expect(await update({ intervalMs: 60_000 })).toMatchObject({
+      prTriggerPreRunHookWarning: { message: expect.stringMatching(/status only.*skip the pre-run hook.*review.*"any"/) }
+    });
+    setRule("any");
+    expect(await update({ name: "Any activity" })).not.toHaveProperty("prTriggerPreRunHookWarning");
+    setRule("review", "https://git.team.example/group/project/-/merge_requests/7");
+    expect(await update({ name: "Merge request" })).not.toHaveProperty("prTriggerPreRunHookWarning");
+    setRule("checks");
+    expect(await update({ name: "Check results" })).toMatchObject({
+      prTriggerPreRunHookWarning: { message: expect.stringMatching(/status only.*checks.*"any"/) }
+    });
+    expect(await update({ preRunHook: null })).not.toHaveProperty("prTriggerPreRunHookWarning");
+  });
+
   it("replaces a GUI command-only hook and preserves its timeout and skip result", async () => {
     const { store, provider } = fixture();
     const { id } = resultData(await call(provider, "schedule_create", baseCron())) as { id: string };

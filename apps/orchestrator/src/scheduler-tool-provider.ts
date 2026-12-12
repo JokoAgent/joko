@@ -375,8 +375,10 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
         }
         case "schedule_create":
           return toolResult(await this.#create(arguments_, caller, context, signal));
-        case "schedule_update":
-          return toolResult(publicSchedule(await this.#update(arguments_, caller, context, signal)));
+        case "schedule_update": {
+          const updated = await this.#update(arguments_, caller, context, signal);
+          return toolResult({ ...publicSchedule(updated), ...pullRequestHookAdvisory(updated) });
+        }
         case "schedule_delete": {
           assertKeys(arguments_, ["id", "expectedRevision"]);
           const schedule = this.#requireOwnedSchedule(requiredId(arguments_, "id"), context.targetId);
@@ -874,7 +876,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       command: installed.command,
       filePath: installed.filePath,
       attached: attachedSchedule !== undefined,
-      ...(attachedSchedule === undefined ? {} : { schedule: publicSchedule(attachedSchedule) }),
+      ...(attachedSchedule === undefined ? {} : { schedule: publicSchedule(attachedSchedule), ...pullRequestHookAdvisory(attachedSchedule) }),
       test: durableSchedulePreRunHookResult(installed.test),
       content: installed.content.length > 4_000
         ? `${installed.content.slice(0, 4_000)}…[truncated]`
@@ -1450,6 +1452,18 @@ function copyScheduleExecution(
     }),
     executionSnapshot
   };
+}
+
+function pullRequestHookAdvisory(schedule: ScheduleRecord): { prTriggerPreRunHookWarning?: { message: string } } {
+  const { followPullRequest: rule, preRunHook } = safeScheduleExtensions(schedule.executionSnapshot);
+  if (!preRunHook || !rule?.url.startsWith("https://github.com/") || rule.change === "any") return {};
+  const manual = schedule.kind === "manual";
+  const timing = manual ? "There are no timed checks." : "Scheduled rounds check PR status only and skip the pre-run hook.";
+  const review = rule.change === "review" ? " Ordinary PR discussion comments do not count as reviews." : "";
+  const action = manual ? 'choose "any" and enable a recurrence' : 'choose "any"';
+  return { prTriggerPreRunHookWarning: {
+    message: `${timing} Only matching PR changes (${rule.change}) trigger the hook automatically.${review} To run it every scheduled round, ${action} in the schedule editor.`
+  } };
 }
 
 function publicSchedule(schedule: ScheduleRecord): Readonly<Record<string, unknown>> {

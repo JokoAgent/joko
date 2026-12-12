@@ -283,12 +283,14 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
   const checkActivityChanged = (current.checks !== undefined && previous.checks !== current.checks) || changed("checkCounts");
   const checksChanged = checkActivityChanged || pipelineChanged;
   const reviewDecisionChanged = current.reviewDecision !== undefined && previous.reviewDecision !== current.reviewDecision;
-  const review = reviewDecisionChanged || changed("threads") || changed("comments") || changed("reviewComments");
+  const review = reviewDecisionChanged || changed("threads") || changed("reviewComments");
+  const comments = changed("comments");
   const onlyChecksOrMergeabilityChanged =
     !changed("state")
     && !changed("draft")
     && !changed("headSha")
     && !review
+    && !comments
     && !pipelineChanged;
   if (previous.draft && current.draft && onlyChecksOrMergeabilityChanged) return false;
   if (onlyChecksOrMergeabilityChanged
@@ -299,9 +301,10 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
   }
   switch (rule.change) {
     case "merged": return previous.state !== "merged" && current.state === "merged";
-    case "review": return review;
+    // GitHub separates conversation comments from reviews. GitLab reports MR notes.
+    case "review": return review || (comments && rule.url.includes("/-/merge_requests/"));
     case "checks": return checksChanged;
-    case "any": return review || checksChanged || changed("state") || changed("draft") || changed("headSha") || changed("mergeState");
+    case "any": return review || comments || checksChanged || changed("state") || changed("draft") || changed("headSha") || changed("mergeState");
   }
 }
 

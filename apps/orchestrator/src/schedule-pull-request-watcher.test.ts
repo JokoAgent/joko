@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodeHostProvider, CodeHostProviderResult } from "@joko/code-host";
+import type { SchedulePullRequestRule } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { SchedulePullRequestAuthorization, SchedulePullRequestWatcher } from "./schedule-pull-request-watcher.js";
 
@@ -12,7 +13,9 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function createFixture(responses: CodeHostProviderResult[]) {
+function createFixture(responses: CodeHostProviderResult[], rule: SchedulePullRequestRule = {
+  url: "https://github.com/acme/repo/pull/42", change: "any"
+}) {
   const dir = mkdtempSync(join(tmpdir(), "joko-pr-watch-"));
   const store = new OperationalStore(join(dir, "store.db"));
   cleanups.push(() => {
@@ -33,7 +36,6 @@ function createFixture(responses: CodeHostProviderResult[]) {
     title: "PR task", fastMode: false, permissionMode: "ask", planMode: false,
     archived: false, pinned: false, createdAt: 1, updatedAt: 1
   });
-  const prUrl = "https://github.com/acme/repo/pull/42";
   store.upsertSchedule({
     id: "sched-pr",
     name: "Watch PR",
@@ -53,7 +55,7 @@ function createFixture(responses: CodeHostProviderResult[]) {
         silentWhenIdle: false,
         notify: { desktop: false },
         executionMode: "agent",
-        followPullRequest: { url: prUrl, change: "any" }
+        followPullRequest: rule
       }
     }
   });
@@ -111,6 +113,25 @@ function prResult(overrides: Partial<CodeHostProviderResult>): CodeHostProviderR
 }
 
 describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
+  it.each([
+    ["https://github.com/acme/repo/pull/42", "review", 0],
+    ["https://github.com/acme/repo/pull/42", "any", 1],
+    ["https://git.team.example/group/project/-/merge_requests/7", "review", 1]
+  ] as const)("distinguishes discussion from review activity on %s for %s", async (url, change, afterComment) => {
+    const observed = (commentCount: number, unresolvedReviewThreadCount: number) =>
+      prResult({ activity: { headSha: "abc", commentCount }, unresolvedReviewThreadCount });
+    const f = createFixture([observed(1, 0), observed(2, 0), observed(2, 1)], { url, change });
+    await f.pollOnce();
+    expect(f.dispatch).not.toHaveBeenCalled();
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(afterComment);
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(afterComment + 1);
+    expect(f.dispatch.mock.calls.at(-1)?.[1]).toMatchObject({ url });
+  });
+
   it("retains the same pending wakeup until its promotion retry time", async () => {
     const f = createFixture([prResult({ draft: true }), prResult({ draft: false })]);
     await f.pollOnce();
