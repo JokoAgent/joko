@@ -1740,7 +1740,9 @@ describe("Connect typed feature boundaries", () => {
       return { replayed: false, value, operation: receipt };
     });
     const services = createConnectServices(stubApplication({ store, sessionHost: immediateHost(store, { navigateTree, rewindMessageHistory }) }));
-    const rewind = (operationId: string, patch: Partial<contract.NavigateSessionBranchMutation> = {}, generation = 3n,
+    type RewindPatch = Partial<Pick<contract.NavigateSessionBranchMutation,
+      "sourceMessageId" | "sourceEventId" | "requireLatestUser" | "summarize" | "customInstructions" | "target">>;
+    const rewind = (operationId: string, patch: RewindPatch = {}, generation = 3n,
       connectionId = connection.id) => {
       const request = create(contract.SubmitOperationRequestSchema, { operationId, connectionId, mutation: {
         preconditions: generation === 0n ? [] : [{ entity: { kind: contract.EntityKind.SESSION, id: "history" }, expectedGeneration: generation }],
