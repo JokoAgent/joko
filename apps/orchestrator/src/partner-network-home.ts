@@ -159,8 +159,19 @@ export class PartnerNetworkHome {
     let partner: contract.PartnerNetworkActor | undefined;
     if (request.action === "add-partner") { const local = this.options.partner(request.actorId); partner = create(contract.PartnerNetworkActorSchema,
       { partnerId: local.id, name: local.name, description: local.description }); }
-    const result = await this.#client(row, auth, ["remove-list", "restore-list"].includes(request.action)).client.managePartnerNetwork({ ...request, $typeName: undefined, ...(partner ? { partner } : {}) }, { signal: auth.signal }); this.#check(auth);
+    const restoring = request.action === "restore-list";
+    if (restoring && (row.status !== "joined" || request.actorId && request.actorId !== row.memberId)) throw denied();
+    const result = await this.#client(row, auth, request.action === "remove-list").client.managePartnerNetwork({ ...request, $typeName: undefined, ...(partner ? { partner } : {}) }, { signal: auth.signal }); this.#check(auth);
     if (!result.room) throw invalid(); this.#validateRoom(result.room, row);
+    if (restoring) {
+      if (row.status !== "joined" || result.room.state !== "active" || result.room.availability !== "available" || result.room.selfId !== row.memberId
+        || !result.room.members.some(member => member.id === row.memberId && member.kind === "human" && member.state === "joined")) throw denied();
+      const current = this.#public(row);
+      if (result.room.removedFromList || result.room.revision !== request.expectedRevision + 1n
+        || result.room.revision < current.revision || result.room.revision === current.revision && current.removedFromList) {
+        throw new ConnectError("Refresh this conversation before restoring it.", Code.Aborted);
+      }
+    }
     row.room = toJsonString(contract.PartnerNetworkRoomSchema, result.room); if (request.action === "leave") row.status = "left";
     await this.#save(); this.#check(auth); return this.#public(row);
   }

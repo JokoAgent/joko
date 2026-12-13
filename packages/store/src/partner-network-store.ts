@@ -188,11 +188,16 @@ export class PartnerNetworkStore {
   }
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
     partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean }): NetworkRoom {
-    this.member(this.get(input.roomId), input.actorId, !["remove-list", "restore-list"].includes(input.action));
-    return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
-      const room = this.get(input.roomId), actor = this.member(room, input.actorId, !["remove-list", "restore-list"].includes(input.action));
+    const current = this.get(input.roomId), restoring = input.action === "restore-list";
+    this.member(current, input.actorId, input.action !== "remove-list");
+    if (restoring) {
+      this.#active(current);
+      if (input.targetId && input.targetId !== input.actorId) throw new PartnerNetworkStoreError("denied");
+    }
+    const result = this.operation(input.roomId, input.actorId, input.operationId, input, () => {
+      const room = this.get(input.roomId), actor = this.member(room, input.actorId, input.action !== "remove-list");
       const target = room.members.find(member => member.id === input.targetId);
-      if (["remove-list", "restore-list"].includes(input.action)) { actor.removedFromList = input.action === "remove-list"; return this.#save(room); }
+      if (input.action === "remove-list") { actor.removedFromList = true; return this.#save(room); }
       if (["mark-read", "follow-thread"].includes(input.action)) {
         this.#writeReader(room, actor, input); return this.#save(room);
       }
@@ -200,6 +205,11 @@ export class PartnerNetworkStore {
       if (["rename", "archive", "restore", "dissolve", "remove-member", "set-role", "revoke-link", "reply-mode", "speaking-mode", "organizer"].includes(input.action)) this.#admin(actor);
       if (room.state === "dissolved" && input.action !== "leave") throw new PartnerNetworkStoreError("denied");
       switch (input.action) {
+        case "restore-list":
+          this.#active(room);
+          if (actor.removedFromList !== true) throw new PartnerNetworkStoreError("changed", "This group is no longer hidden.");
+          actor.removedFromList = false;
+          break;
         case "rename": room.name = networkText(input.value.trim(), 120); break;
         case "archive": room.state = "archived"; this.plans.stop(room.id); this.#cancel(room.id); break;
         case "restore": room.state = "active"; break;
@@ -241,6 +251,9 @@ export class PartnerNetworkStore {
       }
       return this.#save(room);
     });
+    // A replayed receipt must not make a newer hidden room visible again.
+    if (restoring) this.#revision(this.get(input.roomId), result.revision);
+    return result;
   }
   #remove(room: NetworkRoom, actor: NetworkActor): void {
     if (actor.role === "owner" && room.members.filter(member => member.kind === "human" && member.role === "owner" && member.state === "joined").length < 2 && room.state !== "dissolved") throw new PartnerNetworkStoreError("denied", "Transfer ownership or dissolve the group before leaving.");

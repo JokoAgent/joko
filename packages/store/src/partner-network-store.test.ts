@@ -118,6 +118,36 @@ describe("conversation authority and foreign membership", () => {
     f.send("second"); f.manage("archive"); expect(f.store.executions(f.room.id).find(job => job.status === "queued")).toBeUndefined(); expect(() => f.send("blocked")).toThrow();
     f.manage("restore"); f.send("third"); f.manage("dissolve"); expect(() => f.manage("restore")).toThrow(); expect(f.store.messages(f.room.id)).toHaveLength(3);
   });
+  it("restores only the current hidden list entry and never replays over a later hide or departure", () => {
+    const f = fixture();
+    f.invite("restore"); f.accept("restore");
+    const hidden = f.manage("remove-list", f.guestId);
+    const input = { roomId: f.room.id, actorId: f.guestId, targetId: "", action: "restore-list",
+      operationId: "restore-hidden", expectedRevision: hidden.revision, throughSequence: 0, value: "" };
+    expect(() => f.store.manage({ ...input, targetId: f.ownerId })).toThrow();
+    expect(() => f.store.manage({ ...input, expectedRevision: hidden.revision - 1 })).toThrow();
+    expect(f.current()).toEqual(hidden);
+    const restored = f.store.manage(input);
+    expect(restored.members.find(actor => actor.id === f.guestId)).toEqual({
+      ...hidden.members.find(actor => actor.id === f.guestId), removedFromList: false
+    });
+    expect(f.store.manage(input)).toEqual(restored);
+    expect(() => f.manage("restore-list", f.guestId)).toThrow();
+    expect(f.current()).toEqual(restored);
+
+    const hiddenAgain = f.manage("remove-list", f.guestId);
+    expect(() => f.store.manage(input)).toThrow();
+    expect(() => f.store.manage({ ...input, operationId: "stale-restore" })).toThrow();
+    expect(f.current()).toEqual(hiddenAgain);
+    f.manage("archive");
+    expect(() => f.manage("restore-list", f.guestId)).toThrow();
+    f.manage("restore"); f.manage("leave", f.guestId);
+    const left = f.manage("remove-list", f.guestId);
+    expect(() => f.manage("restore-list", f.guestId)).toThrow();
+    expect(() => f.store.manage(input)).toThrow();
+    expect(f.current()).toEqual(left);
+  });
+
   it("keeps self messages from adding unread and retains history for current members only", () => {
     const f = fixture(); f.send("my message"); let owner = f.current().members.find(member => member.id === f.ownerId)!;
     expect(owner.unreadSequence).toBe(0); f.invite("join"); f.accept("join"); f.send("guest message", f.guestId);

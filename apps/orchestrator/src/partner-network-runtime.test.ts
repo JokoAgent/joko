@@ -137,6 +137,61 @@ describe("Built-in conversation authority and execution", () => {
     const replies = f.host.storage.messages(f.room.id).filter(message => message.authorId === actor.id && message.threadRootId);
     expect(replies.every(message => message.threadRootId === rootB.id)).toBe(true);
   }, 20_000);
+  it("fences hidden group restoration to the current human and revision through owner and guest RPCs", async () => {
+    const f = await fixture(), roomId = f.room.id;
+    const hidden = (await f.manage("remove-list")).room!;
+    const request = { roomId, action: "restore-list", operationId: "owner-restore", expectedRevision: hidden.revision };
+    await expect(f.owner.managePartnerNetwork({ ...request, actorId: f.joined.selfId })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(f.owner.managePartnerNetwork({ ...request, expectedRevision: hidden.revision - 1n })).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await f.owner.listPartnerNetwork({})).rooms[0]).toMatchObject({ removedFromList: true, revision: hidden.revision });
+    const restored = (await f.owner.managePartnerNetwork(request)).room!;
+    expect(restored).toMatchObject({ removedFromList: false, revision: hidden.revision + 1n, readSequence: hidden.readSequence });
+    expect((await f.owner.managePartnerNetwork(request)).room).toEqual(restored);
+    await expect(f.owner.managePartnerNetwork({ ...request, operationId: "not-hidden", expectedRevision: restored.revision }))
+      .rejects.toMatchObject({ code: Code.Aborted });
+
+    const guest = (action: string, operationId: string, expectedRevision: bigint) => f.foreign.manage(
+      create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId: f.joined.joinId, action, operationId, expectedRevision }), authority());
+    const removed = await guest("remove-list", "guest-hide", restored.revision);
+    const visible = await guest("restore-list", "guest-restore", removed.revision);
+    expect(visible).toMatchObject({ selfId: f.joined.selfId, removedFromList: false, readSequence: removed.readSequence });
+    expect(await guest("restore-list", "guest-restore", removed.revision)).toEqual(visible);
+    const newer = await guest("remove-list", "guest-hide-again", visible.revision);
+    await expect(guest("restore-list", "guest-restore", removed.revision)).rejects.toMatchObject({ code: Code.Aborted });
+    expect(f.foreign.directory()[0]).toMatchObject({ removedFromList: true, revision: newer.revision });
+    expect((await f.owner.listPartnerNetwork({})).rooms[0]?.removedFromList).toBe(false);
+    await f.manage("remove-member", f.joined.selfId);
+    await expect(guest("restore-list", "guest-restore", removed.revision)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(f.foreign.directory()[0]?.removedFromList).toBe(true);
+  });
+
+  it("keeps a later hide in Home when an older successful restore reply arrives last", async () => {
+    const f = await fixture(), target = { roomId: f.room.id, joinId: f.joined.joinId };
+    const hidden = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, action: "remove-list", operationId: "first-hide", expectedRevision: f.joined.revision }), authority());
+    let home: PartnerNetworkHome;
+    const connect = (options: PartnerNetworkRemoteOptions) => {
+      const remote = createPartnerNetworkRemote(options);
+      return { ...remote, client: { ...remote.client,
+        managePartnerNetwork: async (...args: Parameters<typeof remote.client.managePartnerNetwork>) => {
+          const result = await remote.client.managePartnerNetwork(...args);
+          if (args[0].action === "restore-list") {
+            await home.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, action: "remove-list",
+              operationId: "second-hide", expectedRevision: result.room!.revision }), authority());
+          }
+          return result;
+        }
+      } };
+    };
+    home = new PartnerNetworkHome({ ...f.foreignOptions, connect }); await home.initialize(); cleanups.push(() => home.close());
+    await expect(home.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target,
+      action: "restore-list", operationId: "slow-restore", expectedRevision: hidden.revision }), authority()))
+      .rejects.toMatchObject({ code: Code.Aborted });
+    expect(home.directory()[0]).toMatchObject({ removedFromList: true, revision: hidden.revision + 2n });
+    const reopened = new PartnerNetworkHome(f.foreignOptions); await reopened.initialize(); cleanups.push(() => reopened.close());
+    expect(reopened.directory()[0]).toMatchObject({ removedFromList: true, revision: hidden.revision + 2n });
+  });
+
   it("reads and follows a Thread as the original human across paired readers without changing the main read position", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const root = (await f.owner.sendPartnerNetwork({ operationId: "read-root", roomId: f.room.id, text: "Read source", mentions: [actor.id] })).message!;
