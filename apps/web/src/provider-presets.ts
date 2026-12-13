@@ -88,11 +88,13 @@ const huggingFaceHy4 = "tencent/Hy4-preview";
 // These seeds belong to the existing, catalog-derived Zen wizard only. They
 // do not identify a saved endpoint or declare a discovery route for the host.
 const zenRoot = "https://opencode.ai/inference/anthropic";
+const zenCodexRoot = "https://opencode.ai/zen/v1";
+const zenCodexRuntime = { baseUrl: zenCodexRoot, wireProtocol: "openai-chat", modelsUrl: zenCodexRoot + "/models" };
 const zenSeeds = [
   { id: "amazon-ergo-1.0", name: "Amazon Ergo 1.0", api: "openai-completions", defaultEnabled: true,
     contextWindow: 1_048_576, maxOutputTokens: 131_072, supportsImageInput: false },
   { id: "deepseek-v4.1-flash-ultra-fast", name: "DeepSeek V4.1 Flash Ultra Fast", api: "openai-completions", defaultEnabled: false,
-    contextWindow: 1_000_000, maxOutputTokens: 384_000, supportsImageInput: true },
+    contextWindow: 1_000_000, maxOutputTokens: 384_000, supportsImageInput: true, engineOverrides: { codex: { supportsImageInput: false } } },
   { id: "tinsel-alpha-free", name: "Tinsel Alpha Free", api: "openai-responses", defaultEnabled: false,
     contextWindow: 1_048_576, maxOutputTokens: 524_288, supportsImageInput: true },
   { id: "subq-savant-1.4-free", name: "SubQ Savant 1.4 Free", api: "openai-responses", defaultEnabled: false,
@@ -128,7 +130,8 @@ export const providerPresets: readonly ProviderPreset[] = [...presets.map(withPo
   ...[...modelCatalog].flatMap(([source, [first]]) => {
     const id = connectionIds[source] ?? source;
     return first && !staticPresetIds.has(id) ? [{ id, name: catalogNames[id] ?? id, regionHint: source.endsWith("-cn") ? "cn" : "global",
-      runtimes: everyBackend({ baseUrl: first.endpoint, wireProtocol: first.api }), models: source === "opencode" ? zenSeeds : [] }] : [];
+      runtimes: { ...everyBackend({ baseUrl: first.endpoint, wireProtocol: first.api }),
+        ...(source === "opencode" ? { codex: zenCodexRuntime } : {}) }, models: source === "opencode" ? zenSeeds : [] }] : [];
   }),
   { id: "nous", name: "Nous Research (Hermes)", regionHint: "global", docsUrl: "https://hermes-agent.nousresearch.com/docs/integrations/nous-portal",
     runtimes: everyBackend({ baseUrl: "https://inference-api.nousresearch.com/v1", wireProtocol: "openai-chat",
@@ -214,6 +217,9 @@ function supportedPresetRuntime(preset: ProviderPreset, backend: BackendView) {
   if (backendId === undefined || backend.capabilities.get(capabilityNames.providerManagedCatalog)?.supported !== true) return undefined;
   const spec = preset.runtimes[backendId];
   if (spec === undefined) return undefined;
+  if (preset.id === "opencode" && backendId === "codex" && (spec.baseUrl !== zenCodexRoot
+    || spec.wireProtocol !== zenCodexRuntime.wireProtocol || spec.modelsUrl !== zenCodexRuntime.modelsUrl
+    || !supportsProviderField(backend, "modelEndpoint"))) return undefined;
   const compatibility = compatibilityForWireProtocol(spec.wireProtocol ?? defaultProtocol[backendId]);
   if (compatibility === undefined || backend.providerRuntimeSupport?.protocols.includes(compatibility) !== true) return undefined;
   const keyless = preset.authMethod === "none";
@@ -230,6 +236,7 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
   const runtime = supportedPresetRuntime(preset, backend);
   if (runtime === undefined) return undefined;
   const { backendId, spec, compatibility, keyless } = runtime;
+  const zenCodex = preset.id === "opencode" && backendId === "codex";
   const models = preset.models.filter(model => (model.engines === undefined || model.engines.includes(spec.modelSource ?? backendId))
     // A seed with a required route cannot fall back to the provider's default protocol or path.
     && (model.requiredInterfaceId === undefined
@@ -247,10 +254,10 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
     authHeader: !keyless && supportsProviderField(backend, "authHeader") && compatibility !== "anthropic",
     models: [...models.flatMap(model => {
       const seed = preset.id === "opencode" && zenSeeds.find(item => item.id === model.id);
-      if (!seed) return [presetModel(model, preset.id, spec.baseUrl, compatibility, backend, backendId, spec.modelSource)];
+      if (!seed) return zenCodex ? [] : [presetModel(model, preset.id, spec.baseUrl, compatibility, backend, backendId, spec.modelSource)];
       // modelEndpoint and the supported API select a route. modelCompatibility
       // is for advanced wire options, which these explicit seeds do not set.
-      if (backendId === "codex" || spec.baseUrl !== zenRoot || compatibility !== "anthropic"
+      if ((!zenCodex && (spec.baseUrl !== zenRoot || compatibility !== "anthropic"))
         || !supportsProviderField(backend, "modelEndpoint")) return [];
       const group = modelCatalog.get("opencode")?.find(item => item.api === seed.api
         && item.endpoint === "https://opencode.ai/inference/openai/v1");
@@ -261,8 +268,8 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
       freshSeeds?.add(row);
       return [row];
     }),
-      ...catalogSuggestions(preset.id, spec.baseUrl, compatibility, backend, backendId, new Set(preset.models.map(model => model.id)),
-        spec.wireProtocol === "openai-completions" ? seeds : undefined)]
+      ...(zenCodex ? [] : catalogSuggestions(preset.id, spec.baseUrl, compatibility, backend, backendId, new Set(preset.models.map(model => model.id)),
+        spec.wireProtocol === "openai-completions" ? seeds : undefined))]
   };
   // Standalone previews are final. In the editor, do not copy this route's
   // recommendation into edited rows, transfers or a credential retry draft.
@@ -390,10 +397,11 @@ export function updateProviderPresetEndpoint(
   if (candidate.baseUrl !== selfHostedEndpoint) {
     // Same-origin products (including Go) must not inherit Zen-only defaults.
     // Only the original objects belong to this wizard. Edits replace the row.
-    if (freshSeeds && preset.id === "opencode" && runtime.endpoint === zenRoot && endpoint !== zenRoot) {
+    const originalZenRoot = backendId === "codex" ? zenCodexRoot : zenRoot;
+    if (freshSeeds && preset.id === "opencode" && runtime.endpoint === originalZenRoot && endpoint !== originalZenRoot) {
       runtime = { ...runtime, models: runtime.models.filter(model => !freshSeeds.has(model)) };
     }
-    const oldDefault = candidate.modelsUrl;
+    const oldDefault = preset.id === "opencode" && backendId === "codex" && !freshSeeds ? undefined : candidate.modelsUrl;
     const modelsEndpoint = supportsCatalog && (runtime.modelsEndpoint === undefined || runtime.modelsEndpoint === oldDefault)
       ? endpoint.replace(/\/+$/u, "") === candidate.baseUrl.replace(/\/+$/u, "") ? oldDefault : undefined
       : runtime.modelsEndpoint;

@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Locator, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
+import { CODEX_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-codex";
 import { PI_MANAGED_PROVIDER_SUPPORT, piProviderModel } from "@joko/adapter-pi";
 import type { BackendDescriptor } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
@@ -47,17 +48,22 @@ describe("mounted Provider configuration", () => {
     return openPresets("claude-code", label, seed);
   }
 
-  async function openPresets(backendId: "pi" | "claude-code", label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>) {
-    const displayName = backendId === "pi" ? "Pi" : "Claude Code";
+  function presetFactory(id: "pi" | "claude-code" | "codex") {
+    const displayName = id === "pi" ? "Pi" : id === "codex" ? "Codex" : "Claude Code";
     class PresetProviderAdapter extends ManagedProviderAdapter {
       override async describe(): Promise<BackendDescriptor> {
-        return { ...await super.describe(), providerRuntimeSupport: backendId === "pi" ? PI_MANAGED_PROVIDER_SUPPORT : CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
+        return { ...await super.describe(), providerRuntimeSupport: id === "pi" ? PI_MANAGED_PROVIDER_SUPPORT
+          : id === "codex" ? CODEX_MANAGED_PROVIDER_SUPPORT : CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
       }
     }
+    return { instanceId: id, adapterKind: id === "claude-code" ? "claude-agent-sdk-stdio" : id, displayName,
+      create: () => new PresetProviderAdapter({ ...PI_LIKE_PROFILE, id, displayName }) } as const;
+  }
+
+  async function openPresets(backendId: "pi" | "claude-code" | "codex", label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>, withPi = false) {
     fixture = await OrchestratorE2eFixture.start({
       webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!), profiles: [],
-      backendFactories: [{ instanceId: backendId, adapterKind: backendId === "pi" ? "pi" : "claude-agent-sdk-stdio", displayName,
-        create: () => new PresetProviderAdapter({ ...PI_LIKE_PROFILE, id: backendId, displayName }) }],
+      backendFactories: [presetFactory(backendId), ...(withPi ? [presetFactory("pi")] : [])],
       createAuxiliaryServices: async (store, directory) => {
         const vault = await CredentialVault.open(join(directory, "provider-vault.key"));
         const credentials = new CredentialManager({ vault, storagePath: join(directory, "provider-credentials.json") });
@@ -78,10 +84,11 @@ describe("mounted Provider configuration", () => {
     const page = await context.newPage(), errors = browserErrors(page);
     await page.goto(`${fixture.baseUrl}/#/settings/providers`, { waitUntil: "domcontentloaded" });
     await pairMountedNode(page, fixture, label + " Web");
-    const add = async (name: string, key: string) => {
+    const add = async (name: string, key: string, select?: (editor: Locator) => Promise<void>) => {
       await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();
       await page.locator(".provider-add-wizard__catalog").getByText(name, { exact: true }).click();
       const editor = page.locator(".provider-editor-modal");
+      await select?.(editor);
       await editor.locator('input[type="password"]').fill(key);
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await editor.waitFor({ state: "hidden", timeout: 20_000 });
@@ -120,6 +127,56 @@ describe("mounted Provider configuration", () => {
     expect(JSON.parse(await readFile(join(snapshot.agentHome, "models.json"), "utf8"))).toMatchObject({
       providers: { [saved.providerId]: { baseUrl: root, api: "openai-completions", models: [{ id: modelId, thinkingLevelMap: levels }] } }
     });
+    expect(errors).toEqual([]);
+  });
+
+  for (const withPi of [false, true]) mountedIt("saves only the four Codex Zen routes " + (withPi
+    ? "after explicit selection without displacing the Pi default" : "on a Codex-only node"), { timeout: 90_000 }, async () => {
+    const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
+    const key = "mounted-codex-zen-secret", shared = "subq-savant-1.4-free";
+    const { backendId, inspector, providers, add, errors } = await openPresets("codex", "Codex Zen", async catalog => {
+      for (const id of ["opencode", "opencode-go"]) {
+        await catalog.upsertConfiguration({
+          providerId: id, displayName: "Original " + id, kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+          runtimes: [{ backendId: "codex", credentialBindings: {}, credentialOrigin: "",
+            provider: { id, catalogPresetId: id, keyless: true, baseUrl: id === "opencode" ? root : "https://opencode.ai/zen/go/v1",
+              api: "openai-completions", models: [{ id: shared, name: "Original model" }] } }]
+        });
+      }
+    }, withPi);
+    const old = providers.resolveInferenceRoute(backendId, "opencode", shared);
+    const go = providers.resolveInferenceRoute(backendId, "opencode-go", shared);
+    expect(old).toMatchObject({ baseUrl: root, api: "openai-completions" });
+    expect(go).toMatchObject({ baseUrl: "https://opencode.ai/zen/go/v1", api: "openai-completions" });
+    await add("OpenCode Zen", key, async editor => {
+      const tab = editor.getByRole("tab", { name: "Codex", exact: true });
+      await tab.waitFor();
+      expect(await editor.getByRole("tab").allTextContents()).toEqual(withPi ? ["Codex", "Pi"] : ["Codex"]);
+      expect(await editor.getByRole("tab", { selected: true }).textContent()).toBe(withPi ? "Pi" : "Codex");
+      if (withPi) await editor.getByRole("button", { name: "Remove runtime configuration", exact: true }).click();
+      await tab.click();
+      if (withPi) await editor.getByRole("button", { name: "Configure Codex", exact: true }).click();
+      expect(await editor.locator('input[type="url"]').first().inputValue()).toBe(root);
+    });
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === "opencode-2")!;
+    expect(saved.runtimes).toMatchObject([{ backendId, catalogPresetId: "opencode", endpoint: root,
+      modelsEndpoint: root + "/models", credentialOrigin: "https://opencode.ai", keyless: false }]);
+    const models = saved.runtimes[0]!.models;
+    expect(models).toHaveLength(4);
+    for (const [modelId, api, defaultVisible, supportsImages] of [
+      ["amazon-ergo-1.0", "openai-completions", true, false],
+      ["deepseek-v4.1-flash-ultra-fast", "openai-completions", false, false],
+      ["tinsel-alpha-free", "openai-responses", false, true],
+      [shared, "openai-responses", false, true]
+    ] as const) {
+      expect(models.find(model => model.modelId === modelId)).toMatchObject({ endpoint, defaultVisible });
+      expect(providers.resolveInferenceRoute(backendId, saved.providerId, modelId)).toMatchObject({
+        api, baseUrl: endpoint, supportsImages, authorization: "Bearer " + key
+      });
+    }
+    expect(providers.resolveInferenceRoute(backendId, "opencode", shared)).toEqual(old);
+    expect(providers.resolveInferenceRoute(backendId, "opencode-go", shared)).toEqual(go);
     expect(errors).toEqual([]);
   });
 

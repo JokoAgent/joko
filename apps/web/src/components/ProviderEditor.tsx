@@ -27,13 +27,15 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
     preset === undefined ? emptyProviderRuntime(backend) : providerPresetRuntime(preset.definition, backend, provider ? undefined : freshSeeds);
   const available = backends.filter((backend) => backend.capabilities.get(capabilityNames.providerManagedCatalog)?.supported === true
     && (backend.providerRuntimeSupport?.protocols.length ?? 0) > 0 && (preset === undefined || supportsProviderPreset(preset.definition, backend)));
+  // Adding a Codex option must not displace Zen's previously selected Claude/Pi runtime.
+  const first = preset?.definition.id === "opencode" ? available.find(item => item.id !== "codex") ?? available[0] : available[0];
   const initial = (): ProviderDraft => provider === undefined ? {
     id: preset === undefined ? "" : uniqueProviderId(preset.definition.id, providerIds),
     name: preset?.name ?? "",
     kind: "customEndpoint",
     enabled: true,
     revision: 0n,
-    runtimes: available[0] === undefined ? [] : [newRuntime(available[0])!]
+    runtimes: first === undefined ? [] : [newRuntime(first)!]
   } : { id: provider.id, name: provider.name, kind: provider.kind, enabled: provider.enabled, revision: provider.revision, runtimes: provider.runtimes };
   const [draft, setDraft] = useState<ProviderDraft>(initial);
   const [activeId, setActiveId] = useState(() => draft.runtimes[0]?.backendId ?? available[0]?.id ?? "");
