@@ -95,7 +95,8 @@ it("filters Windows separators before looking up remote directory entries", asyn
   try {
     await workspaces.register({ id: "workspace", root, displayName: "Remote", trusted: true, remote: { binding, targetId: "target" } });
     expect(await workspaces.list("workspace")).toMatchObject([{ path: "safe.txt" }]);
-    expect(stat.mock.calls.map(([path]) => path)).toEqual([root, root + "\\safe.txt"]);
+    // Both the captured root and the directory being traversed must be checked.
+    expect(stat.mock.calls.map(([path]) => path)).toEqual([root, root, root + "\\safe.txt"]);
   } finally { await workspaces.close(); }
 });
 
@@ -105,13 +106,15 @@ it.skipIf(process.platform === "win32")("keeps literal POSIX backslashes through
     const name = "\\qa-backslash", path = name + "/note.txt";
     await mkdir(join(f.root, name));
     await mkdir(join(f.root, "qa-backslash"));
-    await writeFile(join(f.root, path), "needle in literal name\n");
+    const text = "needle in literal name\n";
+    await writeFile(join(f.root, path), text);
     await writeFile(join(f.root, "qa-backslash", "note.txt"), "sibling content\n");
     const entries = await f.workspaces.list("workspace", "", { recursive: true });
     expect(entries).toContainEqual(expect.objectContaining({ name, path: name, kind: "directory" }));
     const entry = entries.find(item => item.path === path);
-    expect(entry).toMatchObject({ name: "note.txt", kind: "file" });
-    expect(await f.workspaces.preview("workspace", path)).toMatchObject({ entry, text: "needle in literal name\n" });
+    expect(entry).toMatchObject({ name: "note.txt", kind: "file", revision: expect.stringMatching(/^remote-version:/u) });
+    const revision = `sha256:${createHash("sha256").update(text).digest("hex")}:${Buffer.byteLength(text)}`;
+    expect(await f.workspaces.preview("workspace", path)).toMatchObject({ entry: { ...entry, revision }, text });
     const result = await f.workspaces.searchPage("workspace", "needle", { includeEntryRevisions: true });
     expect(result.matches).toMatchObject([{ path, entryRevision: entry }]);
     await f.git("add", "-A");
