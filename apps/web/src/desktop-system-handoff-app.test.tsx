@@ -277,7 +277,9 @@ describe("Desktop system handoff App boundary", () => {
     const defaults = { ...state, preferences: { ...state.preferences, appShortcutOverrides: {} } };
     const chord = { code: "KeyJ", key: "j", shiftKey: false };
     writeSessionSplitLayout(profile.serverId, addSessionSplit({}, b!.id, a!.id, "right"));
-    const view = renderApp(defaults, { navigate, readDraftSnapshot: async () => ({ revision: 0 }), saveDraft: vi.fn(async () => undefined) });
+    const roster = deferred<Awaited<ReturnType<AppController["listPartners"]>>>();
+    const view = renderApp(defaults, { navigate, listPartners: () => roster.promise,
+      readDraftSnapshot: async () => ({ revision: 0 }), saveDraft: vi.fn(async () => undefined) });
     try {
       await view.render();
       const pane = view.container.querySelector<HTMLElement>('[data-session-split-pane="task-b"]')!;
@@ -289,6 +291,12 @@ describe("Desktop system handoff App boundary", () => {
       editor.addEventListener("focus", () => locks.push(document.body.classList.contains("modal-open")));
       await act(async () => { pane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
       trigger.focus();
+      // Neither pane owns an enabled composer until its task identity is confirmed.
+      await act(async () => { expect(press(trigger, chord)).toBe(false); });
+      expect(document.activeElement).toBe(trigger);
+      await act(async () => roster.resolve({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0,
+        errorCount: 0, updatedAt: 1, templates: [], avatarPresets: [] } }));
+      expect(editor.getAttribute("contenteditable")).toBe("true");
       await act(async () => {
         expect(press(terminal, chord)).toBe(false);
         expect(press(view.container.querySelector<HTMLInputElement>("#conversation-search-input")!, chord)).toBe(false);
