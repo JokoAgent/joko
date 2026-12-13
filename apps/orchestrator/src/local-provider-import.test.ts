@@ -273,6 +273,10 @@ env_http_headers = { Authorization = "MY_TOKEN" }
       }));
 
       const manager = new LocalProviderImportManager({ contextProvider: () => ctx });
+      const owner = new AbortController();
+      const scanning = manager.scan("retired", providers, undefined, () => owner.signal.throwIfAborted());
+      owner.abort(new Error("Device retired while reading."));
+      await expect(scanning).rejects.toThrow("Device retired while reading.");
       const firstScan = await manager.scan("conn-1", providers);
       const item = firstScan.items.find((i) => i.source === "claude-code")!;
       expect(item.issue).toBeUndefined();
@@ -299,9 +303,24 @@ env_http_headers = { Authorization = "MY_TOKEN" }
       expect(renamed.issue).toBeUndefined();
       expect(renamed.endpoints[0]?.hasCredential).toBe(true);
 
+      await expect(manager.confirm(secondItem.importId, "another-device", { store, credentials, providers }))
+        .rejects.toMatchObject({ code: "not_found" });
+      const keyFilter = { providerId: "local-team-claude-relay" };
+      await expect(manager.confirm(secondItem.importId, "conn-1", {
+        store, credentials, providers,
+        assertCurrent() {
+          if (credentials.list(keyFilter).length) throw new Error("Connection retired after credential write.");
+        }
+      })).rejects.toThrow("Connection retired after credential write.");
+      expect(credentials.list(keyFilter)).toEqual([]);
+      expect(providers.hasManagedProvider("claude-code", keyFilter.providerId)).toBe(false);
+
       const confirmed = await manager.confirm(secondItem.importId, "conn-1", { store, credentials, providers });
       expect(confirmed.providerId).toBe("local-team-claude-relay");
       expect(confirmed.backendIds).toEqual(["claude-code"]);
+      expect(manager.cancel(secondItem.importId, "conn-1")).toBe(false);
+      expect(await manager.confirm(secondItem.importId, "conn-1", { store, credentials, providers })).toEqual(confirmed);
+      expect(credentials.list(keyFilter)).toHaveLength(1);
 
       const saved = providers.get("claude-code", confirmed.providerId);
       expect(saved.displayName).toBe("Team Claude Relay");

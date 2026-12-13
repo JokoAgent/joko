@@ -1251,10 +1251,11 @@ interface LocalImportDraftRecord {
   issue?: LocalProviderIssue;
   expiresAt: number;
   confirming: boolean;
-  completedProviderId?: string;
+  completed?: LocalProviderImportConfirmResult;
 }
 
 export interface LocalProviderImportConfirmDependencies {
+  readonly assertCurrent?: () => void;
   readonly store: OperationalStore;
   readonly credentials: CredentialManager;
   readonly providers: ProviderCatalogManager;
@@ -1353,11 +1354,14 @@ export class LocalProviderImportManager {
   async scan(
     ownerScope: string,
     providers?: ProviderCatalogManager,
-    contextOverride?: LocalSourceContext
+    contextOverride?: LocalSourceContext,
+    assertCurrent?: () => void
   ): Promise<LocalProviderImportScanView> {
+    assertCurrent?.();
     this.#pruneExpired();
     const ctx = contextOverride ?? this.#contextProvider();
     const results = await Promise.all(LOCAL_SOURCE_IDS.map((source) => readLocalProviderSource(source, ctx)));
+    assertCurrent?.();
     const items: LocalProviderImportItemView[] = [];
     const sources: { readonly source: LocalProviderSource; readonly issue?: LocalProviderIssue }[] = [];
 
@@ -1402,7 +1406,7 @@ export class LocalProviderImportManager {
     providers?: ProviderCatalogManager
   ): LocalProviderImportItemView {
     const record = this.#requireDraft(importId, ownerScope);
-    if (record.confirming || record.completedProviderId !== undefined || record.entry.issue || record.issue === "changed") {
+    if (record.confirming || record.completed !== undefined || record.entry.issue || record.issue === "changed") {
       throw new LocalProviderImportError("conflict", "Local provider import cannot be edited in its current state.");
     }
     const name = input.name.trim();
@@ -1489,18 +1493,12 @@ export class LocalProviderImportManager {
     ownerScope: string,
     deps: LocalProviderImportConfirmDependencies
   ): Promise<LocalProviderImportConfirmResult> {
+    deps.assertCurrent?.();
     const record = this.#requireDraft(importId, ownerScope);
     if (record.confirming) {
       throw new LocalProviderImportError("conflict", "Local provider import confirmation is already running.");
     }
-    if (record.completedProviderId !== undefined) {
-      return {
-        importId,
-        providerId: record.completedProviderId,
-        displayName: record.entry.name,
-        backendIds: []
-      };
-    }
+    if (record.completed !== undefined) return record.completed;
     if (record.issue && record.issue !== "duplicate") {
       throw new LocalProviderImportError(record.issue, `Local provider import cannot be confirmed (${record.issue}).`);
     }
@@ -1508,6 +1506,7 @@ export class LocalProviderImportManager {
     record.confirming = true;
     try {
       const fresh = await record.reload();
+      deps.assertCurrent?.();
       if (record.expiresAt <= this.#now()) {
         this.#drafts.delete(importId);
         throw new LocalProviderImportError("expired", "Local provider import expired.");
@@ -1551,6 +1550,7 @@ export class LocalProviderImportManager {
               secret: ep.apiKey
             });
             committedCredentialIds.push(refId);
+            deps.assertCurrent?.();
             credentialBindings[apiKeyEnv] = refId;
           }
 
@@ -1568,6 +1568,7 @@ export class LocalProviderImportManager {
                 secret: headerValue
               });
               committedCredentialIds.push(refId);
+              deps.assertCurrent?.();
               credentialBindings[envName] = refId;
               managedHeaders[headerName] = { env: envName };
             }
@@ -1614,6 +1615,14 @@ export class LocalProviderImportManager {
           enabled: true,
           expectedVersion: 0n,
           runtimes
+        }, {
+          createOnly: true,
+          // Recheck inside the serialized mutation, after any earlier catalog writer.
+          stillActive: () => {
+            deps.assertCurrent?.();
+            if (record.expiresAt <= this.#now()) throw new LocalProviderImportError("expired", "Local provider import expired.");
+            return true;
+          }
         });
       } catch (error) {
         // Roll back any sealed credentials created during a failed confirm
@@ -1627,15 +1636,10 @@ export class LocalProviderImportManager {
         await deps.refreshBackends(usedBackendIds).catch(() => undefined);
       }
 
-      record.completedProviderId = providerId;
+      record.completed = { importId, providerId, displayName: record.entry.name, backendIds: [...usedBackendIds] };
       // Scrub secrets from memory once committed
       record.entry = { ref: "", name: record.entry.name, endpoints: [] };
-      return {
-        importId,
-        providerId,
-        displayName: record.entry.name,
-        backendIds: [...usedBackendIds]
-      };
+      return record.completed;
     } finally {
       record.confirming = false;
     }
@@ -1643,7 +1647,7 @@ export class LocalProviderImportManager {
 
   cancel(importId: string, ownerScope?: string): boolean {
     const record = this.#drafts.get(importId);
-    if (!record || record.confirming) return false;
+    if (!record || record.confirming || record.completed !== undefined) return false;
     if (ownerScope !== undefined && record.ownerScope !== ownerScope) return false;
     return this.#drafts.delete(importId);
   }

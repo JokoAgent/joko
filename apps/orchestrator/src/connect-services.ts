@@ -5572,7 +5572,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     scanLocalProviderConfigs: async (_request, context) => {
       const connection = authenticate(context);
-      const scanned = await localProviderImport.scan(connection.id, dependencies.providers);
+      const scanned = await localProviderImport.scan(connection.id, dependencies.providers, undefined, () => {
+        context.signal.throwIfAborted();
+        fenceConnection(connection);
+      });
       return create(contract.ScanLocalProviderConfigsResponseSchema, {
         items: scanned.items.map(toProtoLocalProviderImportItem),
         sources: scanned.sources.map((s) => create(contract.LocalProviderImportSourceStatusSchema, { source: s.source, issue: s.issue ?? "" }))
@@ -5634,11 +5637,14 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       try {
         const result = await localProviderImport.confirm(importId, connection.id, {
+          assertCurrent: () => { context.signal.throwIfAborted(); fenceConnection(connection); },
           store: dependencies.store,
           credentials: dependencies.credentials,
           providers: dependencies.providers,
           refreshBackends: (backendIds) => refreshManagedProviderBackends(dependencies, backendIds)
         });
+        context.signal.throwIfAborted();
+        fenceConnection(connection);
         return create(contract.ConfirmLocalProviderImportResponseSchema, {
           importId: result.importId,
           providerId: result.providerId,
