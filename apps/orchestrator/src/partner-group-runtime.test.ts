@@ -9,7 +9,7 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { OperationalStore, PartnerGroupStore, PartnerStore, TaskShareStore, type PartnerProfileRecord } from "@joko/store";
-import type { AdapterContext } from "@joko/core";
+import type { AdapterContext, SessionDescriptor } from "@joko/core";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { PartnerManager } from "./partner-manager.js";
@@ -44,7 +44,8 @@ class OwnerProbeAdapter extends FakeBackendAdapter {
     return super.createSession(input, context);
   }
 }
-async function fixture(onGroupMemberPresentationChanged?: (partnerId: string) => void) {
+async function fixture(onGroupMemberPresentationChanged?: (partnerId: string) => void,
+  resolveServiceRuntimeConfiguration?: (session: SessionDescriptor) => string | undefined) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-runtime-"));
   const store = new OperationalStore(join(root, "operations.db")), profiles = new PartnerStore(join(root, "profiles.db")), groups = new PartnerGroupStore(join(root, "groups.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
@@ -52,6 +53,7 @@ async function fixture(onGroupMemberPresentationChanged?: (partnerId: string) =>
   const collaborationPartners = new CollaborationPartners(store, profiles, () => true, () => true);
   let runtime: PartnerGroupSessionRuntime;
   const host = new SessionHost(store, artifacts, [adapter], { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || runtime?.isHeld(id) === true,
+    resolveServiceRuntimeConfiguration,
     partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || runtime?.isRetiring(id) === true,
     partnerTargetRetired: id => profiles.isPartnerTargetRetired(id),
     workerMemoryHome: (...args) => collaborationPartners.admitWorkerHome(...args) });
@@ -240,7 +242,9 @@ describe("Local Partners in collaboration Goals", () => {
   });
 
   it("computes Partner connection and skill runtime identities for authorized Workers and clears them on revocation or shared Leads", async () => {
-    const { store, host, profiles, partners, collaborationPartners, root, members } = await fixture();
+    let configuration: ((session: SessionDescriptor) => string | undefined) | undefined;
+    const { store, host, profiles, partners, collaborationPartners, root, members, adapter } =
+      await fixture(undefined, session => configuration?.(session));
     const partner = members[0]!;
     const manager = new CollaborationGoalManager({ store, sessionHost: host, partners: collaborationPartners, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
     cleanups.push(() => manager.close());
@@ -277,14 +281,15 @@ describe("Local Partners in collaboration Goals", () => {
     });
     await piResources.initialize();
     const readHome = (sessionId: string, tid: string, bid?: string) => collaborationPartners.workerHome(sessionId, tid, bid);
-    const refreshed: string[] = [];
+    const refreshed = vi.spyOn(host, "requestServiceRuntimeRefresh");
     const prefs = new PartnerConnectionPreferences(store);
-    const partnerConnections = new PartnerConnectionsManager(partners, profiles, store, prefs, router, undefined, piResources, undefined, readHome, readHome, id => {
-      refreshed.push(id);
-      for (const workerSid of collaborationPartners.activeWorkerSessionsForPartner(partner.id)) refreshed.push(workerSid);
-      return true;
-    });
+    const partnerConnections = new PartnerConnectionsManager(partners, profiles, store, prefs, router, undefined, piResources, undefined, readHome, readHome,
+      id => collaborationPartners.refreshRuntimeSessions(id, sessionId => host.requestServiceRuntimeRefresh(sessionId)));
     const partnerSkills = new PartnerSkillsManager(partners, profiles, store, piResources, new SkillMutationCoordinator(), undefined, readHome);
+    configuration = session => {
+      const connections = partnerConnections.runtimeIdentity(session), skills = partnerSkills.runtimeIdentity(session);
+      return connections === undefined && skills === undefined ? undefined : JSON.stringify([connections ?? null, skills ?? null]);
+    };
 
     const beforeConn = partnerConnections.runtimeIdentity(privateSession);
     const beforeSkill = partnerSkills.runtimeIdentity(privateSession);
@@ -292,6 +297,16 @@ describe("Local Partners in collaboration Goals", () => {
     expect(beforeSkill).toBeTypeOf("string");
     expect(partnerConnections.runtimeIdentity(sharedSession)).toBeUndefined();
     expect(partnerSkills.runtimeIdentity(sharedSession)).toBeUndefined();
+
+    const run = async (session: SessionDescriptor, phase: string) => {
+      const { queueItemId } = host.enqueueInput({ operationId: phase + "-" + session.id, connection, sessionId: session.id,
+        prompt: { text: phase, disposition: "prompt", images: [], files: [], mentions: [] } }).value;
+      await vi.waitFor(() => expect(store.getQueueItem(queueItemId).state).toBe("completed"), { timeout: 5000 });
+    };
+    await run(privateSession, "before");
+    await run(sharedSession, "before");
+    const original = store.getSession(privateSession.id).descriptor.binding;
+    const close = vi.spyOn(adapter, "closeSession"), resume = vi.spyOn(adapter, "resumeSession");
 
     // Updating Partner connection preferences changes Worker runtimeIdentity and triggers idle refresh
     const current = partnerConnections.read(partner.id);
@@ -304,7 +319,15 @@ describe("Local Partners in collaboration Goals", () => {
       skills: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: [] }
     }));
     expect(partnerConnections.runtimeIdentity(privateSession)).not.toBe(beforeConn);
-    expect(refreshed).toContain(privateSession.id);
+    expect(refreshed).toHaveBeenCalledWith(privateSession.id);
+    expect(refreshed).not.toHaveBeenCalledWith(sharedSession.id);
+    await run(privateSession, "after");
+    await run(sharedSession, "after");
+    const owners = (calls: readonly (readonly [unknown, AdapterContext])[]) =>
+      calls.map(([, context]) => context.sessionId).filter(id => id === privateSession.id || id === sharedSession.id);
+    expect(owners(close.mock.calls)).toEqual([privateSession.id]);
+    expect(owners(resume.mock.calls)).toEqual([privateSession.id]);
+    expect(store.getSession(privateSession.id).descriptor.binding.nativeSessionId).toBe(original.nativeSessionId);
 
     // Pausing Partner revokes Worker runtime identity cleanly without throwing
     await partners.setLifecycle(partner.id, partner.revision, "paused");

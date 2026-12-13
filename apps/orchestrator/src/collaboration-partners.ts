@@ -84,6 +84,15 @@ export class CollaborationPartners {
     return preparing ? this.store.getCollaborationWorker(preparing.workerId) : this.store.findCollaborationWorkerBySession(sessionId);
   }
 
+  refreshRuntimeSessions(sessionId: string, requestRefresh: (id: string) => boolean): boolean {
+    const refreshed = requestRefresh(sessionId);
+    const link = this.profiles.getSessionLink(sessionId);
+    if (link) {
+      for (const workerSessionId of this.activeWorkerSessionsForPartner(link.partnerId)) requestRefresh(workerSessionId);
+    }
+    return refreshed;
+  }
+
   activeWorkerSessionsForPartner(partnerId: string): readonly string[] {
     const sessions: string[] = [];
     for (const worker of this.store.listCollaborationWorkers()) {

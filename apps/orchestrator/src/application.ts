@@ -3307,16 +3307,8 @@ export async function createOrchestratorApplication(
     store, profiles: partnerStore, partners, imports: partnerImports, host: sessionHost
   }));
   partnerRoutines.setImportedRuntime(partnerImportRuntime);
-  const refreshPartnerRuntimeSessions = (sessionId: string): boolean => {
-    const refreshed = sessionHost.requestServiceRuntimeRefresh(sessionId);
-    const link = partnerStore.getSessionLink(sessionId);
-    if (link) {
-      for (const workerSessionId of collaborationPartners.activeWorkerSessionsForPartner(link.partnerId)) {
-        sessionHost.requestServiceRuntimeRefresh(workerSessionId);
-      }
-    }
-    return refreshed;
-  };
+  const refreshPartnerRuntimeSessions = (sessionId: string): boolean =>
+    collaborationPartners.refreshRuntimeSessions(sessionId, id => sessionHost.requestServiceRuntimeRefresh(id));
   partnerConnections = new PartnerConnectionsManager(partners, partnerStore, store, partnerConnectionPreferences, mcpRouter,
     (sessionId, targetId, id) => toolPolicies.enabledForSession(sessionId, targetId, id), piResources,
     (partnerId, signal, backendId) => partnerSkills!.referenceMetadata(partnerId, signal, backendId),
