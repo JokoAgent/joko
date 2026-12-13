@@ -167,4 +167,26 @@ describe("path containment", () => {
     expect(isWithin("../secret", "/work/project", "posix")).toBe(false);
     expect(isWithin("src/index.ts", "/work/project", "posix")).toBe(true);
   });
+
+  it("preserves literal backslashes in POSIX relative workspace paths", () => {
+    const policySnapshot: PolicySnapshot = {
+      generation: "1",
+      backendId: "source",
+      targetId: "peer-target",
+      workspaceRoot: "/work/project",
+      rules: [{
+        id: "backslash-dir",
+        subjectKind: "file_write",
+        workspaceRelativePathPrefix: "\\qa-backslash",
+        effect: "deny",
+        ceiling: "critical",
+        priority: 1,
+        order: 0
+      }]
+    };
+    expect(decideToolCall(
+      { name: "write", args: { path: "/work/project/\\qa-backslash/notes.txt" } },
+      { ...context, mode: "acceptEdits", workspaceRoot: "/work/project", pathStyle: "posix", policySnapshot }
+    ).action).toBe("deny");
+  });
 });

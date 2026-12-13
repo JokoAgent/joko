@@ -98,6 +98,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   NodeDevicePeerAgentExecutor,
+  validateDevicePeerDirectoryEntryName,
   type NodeDevicePeerAgentEmission
 } from "./node-agent-executor.js";
 import { DevicePeerRemoteDesktopHostError } from "./ports.js";
@@ -118,6 +119,12 @@ afterEach(async () => {
 });
 
 describe("Node Device peer recent project ownership", () => {
+  it("preserves literal backslashes in POSIX directory entry names while rejecting them on Windows", () => {
+    expect(validateDevicePeerDirectoryEntryName("\\qa-backslash", "posix")).toBe("\\qa-backslash");
+    expect(() => validateDevicePeerDirectoryEntryName("\\qa-backslash", "win32")).toThrow();
+    expect(() => validateDevicePeerDirectoryEntryName("a/b", "posix")).toThrow();
+    expect(() => validateDevicePeerDirectoryEntryName("..", "posix")).toThrow();
+  });
   it("atomically creates receipt downloads and refuses to overwrite an existing target", async () => {
     const root = await testRoot(), file = join(root, "download.bin");
     const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "recent.json") });

@@ -192,8 +192,13 @@ function emptyTargetDraft(snapshot: AppSnapshot): TargetDraft {
   return { backendId: snapshot.backends[0]?.id ?? "", name: "", workspaceKind: "userProject", serverPath: "", createIfMissing: false };
 }
 
+function isWindowsPathLike(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\") || path.startsWith("//");
+}
+
 function projectNameFromDirectory(path: string): string {
-  return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
+  const parts = (isWindowsPathLike(path) ? path.split(/[\\/]/u) : path.split("/")).filter(Boolean);
+  return parts.at(-1) ?? path;
 }
 
 export type ProjectPickerOwner = { readonly profileId: string; readonly deviceId: string; readonly serverId: string; readonly origin: string };

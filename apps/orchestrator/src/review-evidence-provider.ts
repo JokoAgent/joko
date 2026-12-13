@@ -718,9 +718,9 @@ function addReviewPath(target: Set<string>, path: string): void {
   if (!isSensitiveReviewPath(canonical)) target.add(canonical);
 }
 
-function canonicalReviewPath(value: string): string {
+function canonicalReviewPath(value: string, platform: NodeJS.Platform = process.platform): string {
   const path = value.normalize("NFC");
-  if (path === "" || isAbsolute(path) || path.includes("\\")
+  if (path === "" || isAbsolute(path) || (platform === "win32" && path.includes("\\"))
     || path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
     || /[\0\p{Cc}]/u.test(path)) {
     throw new ReviewEvidenceCaptureError("artifact-unavailable", "Review evidence contains an unsafe workspace path.");

@@ -113,8 +113,9 @@ class PeerFiles implements DevicePeerFileTransportPort {
       create(contract.DevicePeerListFilesActionSchema, { path: peerPath(path) })
     ), signal, "fileList") as contract.DevicePeerFileListResult;
     if (!Array.isArray(value.entries)) throw protocolFailure("The peer returned an invalid file list.");
+    const pathStyle = isWindowsPeerPath(path) ? "win32" : "posix";
     return Object.freeze(value.entries.map((entry) => Object.freeze({
-      name: safeName(entry.name),
+      name: safeName(entry.name, pathStyle),
       kind: fileKind(entry.kind)
     })));
   }
@@ -1000,8 +1001,12 @@ function requiredIdentifier(value: string, label: string): string {
   return value;
 }
 
-function safeName(value: string): string {
-  if (value === "" || value === "." || value === ".." || value.includes("/") || value.includes("\\") || value.includes("\0")) {
+function isWindowsPeerPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\");
+}
+
+function safeName(value: string, pathStyle: "posix" | "win32" = "win32"): string {
+  if (value === "" || value === "." || value === ".." || value.includes("/") || (pathStyle === "win32" && value.includes("\\")) || value.includes("\0")) {
     throw protocolFailure("The peer returned an unsafe file name.");
   }
   return value;

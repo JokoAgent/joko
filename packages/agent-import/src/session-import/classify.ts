@@ -39,7 +39,7 @@ export function normalizeWorkingDirForStorage(raw: string | null | undefined): s
 }
 
 export function collapseWorktreeDirForGrouping(normalizedPath: string): string {
-  const slash = normalizedPath.replace(/\\/g, '/');
+  const slash = isWindowsPathLike(normalizedPath) ? normalizedPath.replace(/\\/g, '/') : normalizedPath;
   const segments = slash.split('/');
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]?.toLowerCase();
@@ -115,7 +115,8 @@ export function defaultClassifyEnv(params: {
 }
 
 function pathKey(p: string, platform: NodeJS.Platform): string {
-  const n = (normalizeWorkingDirForStorage(p) ?? p).replace(/\\/g, '/');
+  const stored = normalizeWorkingDirForStorage(p) ?? p;
+  const n = platform === 'win32' || isWindowsPathLike(p) ? stored.replace(/\\/g, '/') : stored;
   return platform === 'win32' || platform === 'darwin' || isWindowsPathLike(p) ? n.toLowerCase() : n;
 }
 
@@ -192,8 +193,10 @@ export function createWorktreeResolver(env: ClassifyEnv): (cwd: string) => strin
 }
 
 export function displayPath(p: string, homeDir: string): string {
-  const n = (normalizeWorkingDirForGrouping(p) ?? p).replace(/\\/g, '/');
-  const h = (normalizeWorkingDirForGrouping(homeDir) ?? homeDir).replace(/\\/g, '/').replace(/\/+$/, '');
+  const groupedPath = normalizeWorkingDirForGrouping(p) ?? p;
+  const groupedHome = normalizeWorkingDirForGrouping(homeDir) ?? homeDir;
+  const n = isWindowsPathLike(groupedPath) ? groupedPath.replace(/\\/g, '/') : groupedPath;
+  const h = (isWindowsPathLike(groupedHome) ? groupedHome.replace(/\\/g, '/') : groupedHome).replace(/\/+$/, '');
   if (h && n === h) return '~';
   if (h && n.startsWith(`${h}/`)) return `~${n.slice(h.length)}`;
   return n;

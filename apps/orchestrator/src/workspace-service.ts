@@ -3996,20 +3996,19 @@ function normalizeWorkspacePreviewMaximumBytes(value: number): number {
 }
 
 function canonicalWorkspaceRelativePath(value: string): string {
+  const isWin32 = process.platform === "win32";
   if (
     value === "" ||
     Buffer.byteLength(value, "utf8") > 4_096 ||
     isAbsolute(value) ||
-    /^[a-z]:\//iu.test(value) ||
-    value.includes("\\") ||
-    /[\0-\x1f\x7f]/u.test(value) ||
-    (process.platform === "win32" && /[:*?"<>|]/u.test(value))
+    (isWin32 && (/^[a-z]:\//iu.test(value) || value.includes("\\") || /[:*?"<>|]/u.test(value))) ||
+    /[\0-\x1f\x7f]/u.test(value)
   ) {
     throw new WorkspaceTextFileWriteError("Workspace path must be a canonical relative path.", "invalid");
   }
   const parts = value.split("/");
   const invalidPart = parts.some((part) => part === "" || part === "." || part === "..");
-  const invalidWindowsPart = process.platform === "win32" && parts.some((part) => part.endsWith(".") || part.endsWith(" "));
+  const invalidWindowsPart = isWin32 && parts.some((part) => part.endsWith(".") || part.endsWith(" "));
   if (invalidPart || invalidWindowsPart) {
     throw new WorkspaceTextFileWriteError("Workspace path must be a canonical relative path.", "invalid");
   }
@@ -4445,21 +4444,20 @@ function isImmutableGitObjectId(value: string): boolean {
 }
 
 function canonicalGitRelativePath(value: string): string {
+  const isWin32 = process.platform === "win32";
   if (
     value === "" ||
     Buffer.byteLength(value, "utf8") > 4_096 ||
     isAbsolute(value) ||
-    /^[a-z]:[\\/]/iu.test(value) ||
-    value.includes("\\") ||
-    /[\0-\x1f\x7f]/u.test(value) ||
-    (process.platform === "win32" && /[:*?"<>|]/u.test(value))
+    (isWin32 && (/^[a-z]:[\\/]/iu.test(value) || value.includes("\\") || /[:*?"<>|]/u.test(value))) ||
+    /[\0-\x1f\x7f]/u.test(value)
   ) {
     throw new WorkspaceGitReviewError("Review paths must be canonical workspace-relative paths.", "invalid");
   }
   const parts = value.split("/");
   if (
     parts.some((part) => part === "" || part === "." || part === "..") ||
-    (process.platform === "win32" && parts.some((part) => part.endsWith(".") || part.endsWith(" ")))
+    (isWin32 && parts.some((part) => part.endsWith(".") || part.endsWith(" ")))
   ) {
     throw new WorkspaceGitReviewError("Review paths must be canonical workspace-relative paths.", "invalid");
   }

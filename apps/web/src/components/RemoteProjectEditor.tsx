@@ -549,7 +549,14 @@ function absoluteDevicePath(path: string): boolean {
     && (path.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(path) || /^\\\\[^\\/]+[\\/][^\\/]+/u.test(path));
 }
 
-function projectName(path: string): string { return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path; }
+function isWindowsPathLike(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\") || path.startsWith("//");
+}
+
+function projectName(path: string): string {
+  const parts = (isWindowsPathLike(path) ? path.split(/[\\/]/u) : path.split("/")).filter(Boolean);
+  return parts.at(-1) ?? path;
+}
 
 function remoteProjectOwner(controller: AppController): string | undefined {
   const { activeProfile: profile, connectionState, route, snapshot, navigationRevision } = controller.state;

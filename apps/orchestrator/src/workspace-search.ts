@@ -191,9 +191,9 @@ function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function canonicalRipgrepRelativePath(raw: string): string | undefined {
-  const normalized = raw.replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, "");
-  if (normalized === "" || normalized.startsWith("/") || /^[A-Za-z]:\//u.test(normalized)) return undefined;
+export function canonicalRipgrepRelativePath(raw: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  const normalized = (platform === "win32" ? raw.replace(/\\/gu, "/") : raw).replace(/^(?:\.\/)+/u, "");
+  if (normalized === "" || normalized.startsWith("/") || (platform === "win32" && /^[A-Za-z]:\//u.test(normalized))) return undefined;
   const parts = normalized.split("/");
   if (parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\0"))) return undefined;
   return normalized;

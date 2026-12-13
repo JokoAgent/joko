@@ -362,7 +362,8 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     signal?: AbortSignal
   ): Promise<readonly WorkspaceEntryRecord[]> {
     const start = remoteWorkspacePath(registration, directory, true);
-    const parent = canonicalRelative(directory, true);
+    const pathStyle = registrationPathStyle(registration);
+    const parent = canonicalRelative(directory, true, pathStyle);
     const showIgnored = options?.listingPolicy === "document_tree_show_ignored";
     const documentTree = showIgnored || options?.listingPolicy === "document_tree";
     // The Files tree uses built-in presentation rules, not VCS ignores. Restored
@@ -415,6 +416,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     }
     const limit = Math.min(Math.max(maximumBytes, 1), 32 * 1024 * 1024);
     const mediaType = inferRemoteMediaType(relativePath);
+    const pathStyle = registrationPathStyle(registration);
     if (!isTextMediaType(mediaType) && before.size > limit) {
       const after = await files.stat(path, signal);
       signal?.throwIfAborted();
@@ -423,14 +425,14 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       }
       assertCurrent();
       return {
-        entry: remoteEntry(canonicalRelative(relativePath), after),
+        entry: remoteEntry(canonicalRelative(relativePath, false, pathStyle), after),
         observedRevision: remoteRevision(after),
         mediaType,
         truncated: false
       };
     }
     const { bytes, after } = await this.#readFileBytes(registration, files, path, before, limit, true, assertCurrent, signal);
-    const entry = remoteEntry(canonicalRelative(relativePath), after, contentRevision(bytes));
+    const entry = remoteEntry(canonicalRelative(relativePath, false, pathStyle), after, contentRevision(bytes));
     if (isTextMediaType(mediaType)) {
       if (bytes.includes(0)) throw new WorkspaceFilePreviewError("Remote file is not valid text.", "unsupported");
       let text: string;
@@ -687,7 +689,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     }
     const revision = contentRevision(content);
     return {
-      entry: remoteEntry(canonicalRelative(input.path), after, revision),
+      entry: remoteEntry(canonicalRelative(input.path, false, registrationPathStyle(registration)), after, revision),
       mediaType: inferRemoteMediaType(input.path),
       previousRevision: beforeRevision,
       revision
@@ -707,7 +709,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     await assertRemoteMutationPath(registration, files, path, false);
     if (input.kind === "directory") await files.mkdir(path, { recursive: false, mode: 0o755 });
     else await files.write({ path, content: new Uint8Array(), mode: 0o644, createOnly: true });
-    return { entry: remoteEntry(canonicalRelative(input.path), await files.stat(path)) };
+    return { entry: remoteEntry(canonicalRelative(input.path, false, registrationPathStyle(registration)), await files.stat(path)) };
   }
 
   async #moveEntry(
@@ -726,7 +728,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     await assertRemoteMutationPath(registration, files, source, true);
     assertRemoteRevision(await files.stat(source), input.expectedRevision);
     await files.rename(source, destination);
-    return { entry: remoteEntry(canonicalRelative(input.destinationPath), await files.stat(destination)) };
+    return { entry: remoteEntry(canonicalRelative(input.destinationPath, false, registrationPathStyle(registration)), await files.stat(destination)) };
   }
 
   async #deleteEntry(
@@ -764,7 +766,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       await copyRemoteTree(registration, files, source, destination, budget);
       const current = await files.stat(source);
       if (remoteRevision(current) !== remoteRevision(before)) throw new WorkspaceEntryMutationError("Remote source changed while it was copied.", "stale");
-      return { entry: remoteEntry(canonicalRelative(input.destinationPath), await files.stat(destination)) };
+      return { entry: remoteEntry(canonicalRelative(input.destinationPath, false, registrationPathStyle(registration)), await files.stat(destination)) };
     } catch (error) {
       if (!budget.effectStarted) throw error;
       throw new WorkspaceEntryMutationError("Remote copy did not finish. Inspect its destination before retrying.", "effect_failed", { stateMayHaveChanged: true, cause: error });
@@ -846,13 +848,14 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const records = result.stdout.split("\0").filter(Boolean);
     const branchLine = records.shift() ?? "";
     const changes: GitState["changes"][number][] = [];
+    const pathStyle = registrationPathStyle(registration);
     for (let index = 0; index < records.length; index++) {
-      const record = records[index]!, change = parseGitStatus(record);
+      const record = records[index]!, change = parseGitStatus(record, pathStyle);
       if (change === undefined) continue;
       if (record[0] === "R" || record[0] === "C" || record[1] === "R" || record[1] === "C") {
         const originalPath = records[++index];
         if (originalPath === undefined) throw new WorkspaceGitReviewError("Remote Git rename status is incomplete.", "stale");
-        changes.push({ ...change, originalPath: canonicalRelative(originalPath) });
+        changes.push({ ...change, originalPath: canonicalRelative(originalPath, false, pathStyle) });
       } else changes.push(change);
     }
     const branchMatch = /^## (.+?)(?:\.\.\.|$)/u.exec(branchLine)?.[1];
@@ -899,7 +902,8 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
   ): Promise<WorkspaceGitDiff> {
     const processes = transports.processes;
     const revision = await repositoryRevision(registration, transports);
-    const pathArgs = ["--", ...paths.map(literalGitPathspec)];
+    const pathStyle = registrationPathStyle(registration);
+    const pathArgs = ["--", ...paths.map(path => literalGitPathspec(path, pathStyle))];
     const whitespace = options.ignoreWhitespace === true ? ["--ignore-all-space"] : [];
     const tracked = (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--find-renames", ...whitespace, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
     const workingTree = tracked + await this.#readUntrackedDiff(registration, transports, paths, options.ignoreWhitespace === true);
@@ -957,7 +961,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         throw new WorkspaceGitReviewError("Remote Review commit or first parent is invalid.", "unsupported");
       }
       const patchOptions = ["--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : [])];
-      const pathArgs = ["--", ...(input.paths ?? []).map(literalGitPathspec)];
+      const pathArgs = ["--", ...(input.paths ?? []).map(path => literalGitPathspec(path, registrationPathStyle(registration)))];
       const args = base === undefined
         ? ["diff-tree", "--root", "--no-commit-id", "-r", "-p", ...patchOptions, commit, ...pathArgs]
         : ["diff", ...patchOptions, base, commit, ...pathArgs];
@@ -967,7 +971,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     }
     const mergeBase = (await runRemote(processes, "git", ["merge-base", "HEAD", source], registration.root, 20_000, 1024 * 1024)).stdout.trim();
     const head = (await runRemote(processes, "git", ["rev-parse", "HEAD"], registration.root, 20_000, 1024 * 1024)).stdout.trim();
-    const comparison = (await runRemote(processes, "git", ["diff", "--no-ext-diff", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), mergeBase, head, "--", ...(input.paths ?? []).map(literalGitPathspec)], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+    const comparison = (await runRemote(processes, "git", ["diff", "--no-ext-diff", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), mergeBase, head, "--", ...(input.paths ?? []).map(path => literalGitPathspec(path, registrationPathStyle(registration)))], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
     return { ...current, index: "", workingTree: "", comparison, baseRevision: mergeBase, headRevision: head, mergeBaseRevision: mergeBase, source: "branch", sourceRevision: source };
   }
 
@@ -977,12 +981,13 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     paths: readonly string[],
     ignoreWhitespace: boolean
   ): Promise<string> {
-    const listed = await runRemote(transports.processes, "git", ["ls-files", "--others", "--exclude-standard", "-z", "--", ...paths.map(literalGitPathspec)],
+    const pathStyle = registrationPathStyle(registration);
+    const listed = await runRemote(transports.processes, "git", ["ls-files", "--others", "--exclude-standard", "-z", "--", ...paths.map(path => literalGitPathspec(path, pathStyle))],
       registration.root, 20_000, MAXIMUM_PROCESS_OUTPUT);
     const patches: string[] = [];
     let bytes = 0;
     for (const entry of listed.stdout.split("\0").filter(Boolean)) {
-      const relativePath = canonicalRelative(entry), absolute = remoteWorkspacePath(registration, relativePath, false);
+      const relativePath = canonicalRelative(entry, false, pathStyle), absolute = remoteWorkspacePath(registration, relativePath, false);
       const info = await transports.files.stat(absolute);
       let patch: string;
       if (info.kind !== "file" || info.size > WORKSPACE_TEXT_FILE_MAXIMUM_BYTES) {
@@ -1009,7 +1014,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
   ): Promise<{ text: string; truncated: boolean; repositoryRevision: string }> {
     const current = await repositoryRevision(registration, transports);
     if (current !== input.expectedRepositoryRevision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
-    const path = canonicalRelative(input.path);
+    const path = canonicalRelative(input.path, false, registrationPathStyle(registration));
     let bytes: Buffer;
     if (input.source === "workingTree") {
       const absolute = remoteWorkspacePath(registration, path, false);
@@ -1055,7 +1060,8 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     transports: RemoteTransports,
     input: RemoteGitImageInput
   ): Promise<WorkspaceGitImagePreview> {
-    const path = canonicalRelative(input.path), oldPath = input.oldPath ? canonicalRelative(input.oldPath) : path;
+    const pathStyle = registrationPathStyle(registration);
+    const path = canonicalRelative(input.path, false, pathStyle), oldPath = input.oldPath ? canonicalRelative(input.oldPath, false, pathStyle) : path;
     if (!reviewImageMimeType(path) && !reviewImageMimeType(oldPath)) throw new WorkspaceGitReviewError("Only approved raster image formats can be previewed.", "unsupported");
     const before = await this.#gitReviewDiff(registration, transports, input);
     if (before.repositoryRevision !== input.expectedRepositoryRevision || before.mergeBaseRevision !== input.expectedMergeBaseRevision) {
@@ -1121,10 +1127,11 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     }
     const current = await repositoryRevision(registration, transports);
     if (current !== input.expectedRepositoryRevision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
-    const path = canonicalRelative(input.path);
-    const paths = [...new Set([input.oldPath, path].filter((value): value is string => value !== undefined && value !== "").map(value => canonicalRelative(value)))];
+    const pathStyle = registrationPathStyle(registration);
+    const path = canonicalRelative(input.path, false, pathStyle);
+    const paths = [...new Set([input.oldPath, path].filter((value): value is string => value !== undefined && value !== "").map(value => canonicalRelative(value, false, pathStyle)))];
     let raw = (await runRemote(processes, "git", ["diff", "--binary", "--no-color", "--find-renames", ...(input.source === "staged" ? ["--cached"] : []),
-      ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), "--", ...paths.map(literalGitPathspec)], registration.root, 20_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+      ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), "--", ...paths.map(value => literalGitPathspec(value, pathStyle))], registration.root, 20_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
     if (raw === "" && input.target === "file") {
       await this.#applyUntrackedFileMutation(registration, transports, input, path, current);
     } else {
@@ -1424,19 +1431,19 @@ function validateRemoteGitRevision(value: string, label: string): string {
   return trimmed;
 }
 
-function canonicalRelative(value: string, allowEmpty = false): string {
+function canonicalRelative(value: string, allowEmpty = false, pathStyle: "posix" | "win32" = "posix"): string {
   const normalized = value.replace(/^(?:\.\/)+/u, "");
   if (allowEmpty && (normalized === "" || normalized === ".")) return "";
   if (
-    normalized === "" || normalized === "." || normalized.startsWith("/") || normalized.includes("\\") ||
+    normalized === "" || normalized === "." || normalized.startsWith("/") || (pathStyle === "win32" && normalized.includes("\\")) ||
     /[\0-\x1f\x7f]/u.test(normalized) ||
     normalized.split("/").some((part) => part === "" || part === "." || part === ".." || part.toLowerCase() === ".git")
   ) throw new Error("Remote workspace path is invalid.");
   return normalized;
 }
 
-function literalGitPathspec(value: string): string {
-  const relativePath = canonicalRelative(value);
+function literalGitPathspec(value: string, pathStyle: "posix" | "win32" = "posix"): string {
+  const relativePath = canonicalRelative(value, false, pathStyle);
   if (relativePath === "") throw new WorkspaceGitReviewError("Remote Git file paths must be non-empty.", "invalid");
   return `:(top,literal)${relativePath}`;
 }
@@ -1467,8 +1474,9 @@ async function requireRemoteGitRoot(registration: WorkspaceRegistration, transpo
 
 function remoteWorkspacePath(registration: WorkspaceRegistration, relativePath: string, allowRoot: boolean): string {
   const root = registration.root;
+  const pathStyle = registrationPathStyle(registration);
   const paths = pathApi(registration);
-  const relative = canonicalRelative(relativePath, allowRoot);
+  const relative = canonicalRelative(relativePath, allowRoot, pathStyle);
   if (!allowRoot && relative === "") throw new WorkspaceEntryMutationError("The remote workspace root cannot be mutated as an entry.", "unsafe");
   const value = relative === "" ? root : paths.join(root, ...relative.split("/"));
   const fromRoot = paths.relative(root, value);
@@ -1478,9 +1486,13 @@ function remoteWorkspacePath(registration: WorkspaceRegistration, relativePath: 
   return value;
 }
 
-function pathApi(registration: WorkspaceRegistration): PlatformPath {
+function registrationPathStyle(registration: WorkspaceRegistration): "posix" | "win32" {
   const root = registration.remote?.binding.workspaceRoot ?? registration.root;
-  return /^[A-Za-z]:[\\/]/u.test(root) || root.startsWith("\\\\") ? win32 : posix;
+  return /^[A-Za-z]:[\\/]/u.test(root) || root.startsWith("\\\\") ? "win32" : "posix";
+}
+
+function pathApi(registration: WorkspaceRegistration): PlatformPath {
+  return registrationPathStyle(registration) === "win32" ? win32 : posix;
 }
 
 function safeEntryName(value: string): boolean {
@@ -1697,7 +1709,7 @@ function parseRipgrepJson(output: string, pathStyle: "posix" | "win32"): Workspa
     try { record = JSON.parse(line); } catch { throw new WorkspaceSearchError("Remote search returned malformed output.", "search_failed"); }
     if (record?.type !== "match") continue;
     const rawPath = String(record.data?.path?.text ?? "");
-    const path = canonicalRelative(pathStyle === "win32" ? rawPath.replaceAll("\\", "/") : rawPath);
+    const path = canonicalRelative(pathStyle === "win32" ? rawPath.replaceAll("\\", "/") : rawPath, false, pathStyle);
     const lineNumber = Number(record.data?.line_number), absoluteOffset = Number(record.data?.absolute_offset);
     const text = String(record.data?.lines?.text ?? "").replace(/\r?\n$/u, "");
     if (!Number.isSafeInteger(lineNumber) || lineNumber < 1 || !Number.isSafeInteger(absoluteOffset) || absoluteOffset < 0) {
@@ -1725,14 +1737,14 @@ function parseRipgrepJson(output: string, pathStyle: "posix" | "win32"): Workspa
     || left.startByte - right.startByte || left.endByte - right.endByte);
 }
 
-function parseGitStatus(value: string): GitState["changes"][number] | undefined {
+function parseGitStatus(value: string, pathStyle: "posix" | "win32" = "posix"): GitState["changes"][number] | undefined {
   if (value.length < 4) return undefined;
   const index = value[0] ?? " ";
   const worktree = value[1] ?? " ";
   const path = value.slice(3);
   if (path === "" || path.includes("\0")) return undefined;
   const unmerged = isUnmergedGitStatus(value.slice(0, 2));
-  return { path: canonicalRelative(path), index: unmerged ? "U" : index, worktree: unmerged ? "U" : worktree };
+  return { path: canonicalRelative(path, false, pathStyle), index: unmerged ? "U" : index, worktree: unmerged ? "U" : worktree };
 }
 
 async function repositoryRevision(registration: WorkspaceRegistration, transports: RemoteTransports): Promise<string> {
@@ -1745,7 +1757,8 @@ async function repositoryRevision(registration: WorkspaceRegistration, transport
   ]);
   const signal = AbortSignal.timeout(30_000);
   const identity = createHash("sha256");
-  const paths = untracked.stdout.split("\0").filter(Boolean).map(path => canonicalRelative(path));
+  const pathStyle = registrationPathStyle(registration);
+  const paths = untracked.stdout.split("\0").filter(Boolean).map(path => canonicalRelative(path, false, pathStyle));
   const batchSize = 8;
   for (let offset = 0; offset < paths.length; offset += batchSize) {
     signal.throwIfAborted(); assertCurrent();

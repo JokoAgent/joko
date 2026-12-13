@@ -17,6 +17,7 @@ import {
   rewriteWorkspacePathPrefix,
   saveWorkspaceExpandedPaths,
   workspacePathAncestors,
+  workspacePathStyleForRoot,
   type WorkspaceDirectoryView,
   type WorkspaceFilesStorage
 } from "./workspace-tree-state.js";
@@ -61,6 +62,22 @@ describe("workspace path boundary", () => {
 
   it("rejects unsafe values in file indexes instead of partially trusting them", () => {
     expect(() => normalizeWorkspaceFileIndex(["src/a.ts", "/tmp/server-only.txt"])).toThrow();
+  });
+
+  it("preserves literal backslashes on POSIX workspaces while rejecting them on Windows", () => {
+    expect(workspacePathStyleForRoot("/tmp/repo")).toBe("posix");
+    expect(workspacePathStyleForRoot("C:\\repo")).toBe("win32");
+    expect(canonicalWorkspaceRelativePath("\\qa-backslash/file.ts", false, "posix")).toBe("\\qa-backslash/file.ts");
+    expect(normalizeWorkspaceDirectoryEntries("", [{
+      path: "\\qa-backslash",
+      name: "\\qa-backslash",
+      kind: "file"
+    }], "posix")).toEqual([{
+      path: "\\qa-backslash",
+      name: "\\qa-backslash",
+      kind: "file"
+    }]);
+    expect(() => canonicalWorkspaceRelativePath("\\qa-backslash", false, "win32")).toThrow(/canonical relative path/u);
   });
 });
 

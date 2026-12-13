@@ -1163,7 +1163,7 @@ function useWorkspaceDirectoryTree(input: {
         replaceDirectories((current) => new Map([...current].filter(([path]) => path !== removed && !path.startsWith(`${removed}/`))));
       }
     }
-    const parents = new Set(paths.map(workspacePathParent));
+    const parents = new Set(paths.map((path) => workspacePathParent(path)));
     queueEventRefresh([...parents]
       .filter((parent) => parent === "" || directoriesRef.current.has(parent) || expandedRef.current.has(parent)));
   }, [queueEventRefresh, replaceDirectories]);

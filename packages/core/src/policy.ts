@@ -349,7 +349,9 @@ function normalizedWorkspaceRelativePath(candidate: string, workspaceRoot: strin
   const paths = style === "posix" ? posix : style === "win32" ? win32 : { resolve, normalize, isAbsolute, relative };
   const absoluteRoot = paths.resolve(workspaceRoot);
   const absoluteCandidate = paths.isAbsolute(candidate) ? paths.resolve(paths.normalize(candidate)) : paths.resolve(absoluteRoot, paths.normalize(candidate));
-  return paths.relative(absoluteRoot, absoluteCandidate).split("\\").join("/");
+  const rel = paths.relative(absoluteRoot, absoluteCandidate);
+  const isWindows = style === "win32" || (style === undefined && process.platform === "win32");
+  return isWindows ? rel.split("\\").join("/") : rel;
 }
 
 export function isWithin(candidate: string, root: string, style?: "posix" | "win32"): boolean {

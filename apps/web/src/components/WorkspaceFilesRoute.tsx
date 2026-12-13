@@ -62,7 +62,8 @@ import {
 import type { WorkspaceFilesEntryView } from "./workspace-tree-state.js";
 import {
   canonicalWorkspaceRelativePath,
-  normalizeWorkspaceDirectoryEntries
+  normalizeWorkspaceDirectoryEntries,
+  workspacePathStyleForRoot
 } from "./workspace-tree-state.js";
 import { WorkspaceSessionTabsBar, type WorkspaceSessionCreateOption } from "./WorkspaceSessionTabsBar.js";
 import { Button, IconButton, Modal, Spinner, StatusDot, cx } from "./ui.js";
@@ -232,7 +233,8 @@ export function WorkspaceFilesRoute({
       chatReturnFocusRef.current = active;
     }
   }, []);
-  const selectedPathResult = useMemo(() => safeWorkspacePath(route.file), [route.file]);
+  const workspacePathStyle = workspacePathStyleForRoot(workspace.serverPath);
+  const selectedPathResult = useMemo(() => safeWorkspacePath(route.file, workspacePathStyle), [route.file, workspacePathStyle]);
   const selectedPath = selectedPathResult.path;
   const profile = controller.state.activeProfile;
   const previewOwnerKey = JSON.stringify([profile?.serverId, profile?.id,
@@ -412,7 +414,7 @@ export function WorkspaceFilesRoute({
   }, [previewOwnerKey, previewRefreshSequence, route.file, selectedPath, selectedPathResult.error, t, workspace.id, workspace.revision]);
 
   const navigateFile = useCallback((path: string | undefined, options?: { readonly search?: string; readonly line?: number }): void => {
-    const canonical = path === undefined ? undefined : safeWorkspacePath(path).path;
+    const canonical = path === undefined ? undefined : safeWorkspacePath(path, workspacePathStyle).path;
     if (path !== undefined && canonical === undefined) {
       onError(t("workspace.invalidPath"));
       return;
@@ -427,7 +429,7 @@ export function WorkspaceFilesRoute({
       ...(options?.search === undefined ? {} : { search: options.search }),
       ...(options?.line === undefined ? {} : { line: options.line })
     }, { replace: true });
-  }, [onError, session.id, t, workspace.id]);
+  }, [onError, session.id, t, workspace.id, workspacePathStyle]);
   const navigateFileRef = useRef(navigateFile);
   navigateFileRef.current = navigateFile;
 
@@ -500,7 +502,7 @@ export function WorkspaceFilesRoute({
     path: string,
     options?: { readonly search?: string; readonly line?: number }
   ): Promise<boolean> => {
-    const canonical = safeWorkspacePath(path).path;
+    const canonical = safeWorkspacePath(path, workspacePathStyle).path;
     if (canonical === undefined) {
       onError(t("workspace.invalidPath"));
       return false;
@@ -514,7 +516,7 @@ export function WorkspaceFilesRoute({
     }
     navigateFile(canonical, options);
     return true;
-  }, [navigateFile, onError, selectedPath, session.id, t, workspace.id]);
+  }, [navigateFile, onError, selectedPath, session.id, t, workspace.id, workspacePathStyle]);
 
   const navigateAwayFromFiles = useCallback(async (next: AppRoute): Promise<boolean> => {
     const allowed = await requestWorkspaceDocumentLeave({
@@ -529,15 +531,17 @@ export function WorkspaceFilesRoute({
 
   const loadDirectory = useCallback(async ({ workspaceId, parentPath }: { readonly workspaceId: string; readonly parentPath: string }): Promise<readonly WorkspaceFilesEntryView[]> => {
     if (workspaceId !== workspace.id) throw new Error("The workspace changed while files were loading.");
-    const parent = canonicalWorkspaceRelativePath(parentPath, true);
+    const pathStyle = workspacePathStyleForRoot(workspace.serverPath);
+    const parent = canonicalWorkspaceRelativePath(parentPath, true, pathStyle);
     return normalizeWorkspaceDirectoryEntries(
       parent,
       (await controllerRef.current.listWorkspaceEntries(workspaceId, parent, {
         policy: showIgnored ? "documentTreeShowIgnored" : "documentTree",
         includeHidden: true
-      })).map(mapWorkspaceEntry)
+      })).map(mapWorkspaceEntry),
+      pathStyle
     );
-  }, [previewOwnerKey, showIgnored, workspace.id]);
+  }, [previewOwnerKey, showIgnored, workspace.id, workspace.serverPath]);
 
   const loadFileIndex = useCallback(async (
     { workspaceId }: { readonly workspaceId: string },
@@ -1173,10 +1177,13 @@ function mapWorkspaceEntry(entry: WorkspaceEntryView): WorkspaceFilesEntryView {
   };
 }
 
-function safeWorkspacePath(value: string | undefined): { readonly path?: string; readonly error?: true } {
+function safeWorkspacePath(
+  value: string | undefined,
+  pathStyle: "posix" | "win32" = "win32"
+): { readonly path?: string; readonly error?: true } {
   if (value === undefined || value === "") return {};
   try {
-    return { path: canonicalWorkspaceRelativePath(value) };
+    return { path: canonicalWorkspaceRelativePath(value, false, pathStyle) };
   } catch {
     return { error: true };
   }

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { textFileExtensions, textFileNames } from "@joko/contracts";
 
 import {
+  canonicalRipgrepRelativePath,
   workspaceFileIndexArguments,
   workspaceTextSearchArguments,
   runWorkspaceFileIndex,
@@ -245,5 +246,10 @@ describe("WorkspaceService search/index projection", () => {
       submatches: [{ startByte: 3, endByte: 7 }]
     } });
     expect(events.at(-1)).toMatchObject({ kind: "end", truncated: false, totalResults: 1 });
+  });
+
+  it("preserves literal backslashes in POSIX ripgrep paths while normalizing Windows paths", () => {
+    expect(canonicalRipgrepRelativePath("./\\qa-backslash/notes.md", "linux")).toBe("\\qa-backslash/notes.md");
+    expect(canonicalRipgrepRelativePath(".\\src\\notes.md", "win32")).toBe("src/notes.md");
   });
 });

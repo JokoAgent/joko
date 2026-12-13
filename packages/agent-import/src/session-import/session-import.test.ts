@@ -7,8 +7,10 @@ import {
   IMPORT_SOURCE_IDS,
   SOURCE_ADAPTERS,
   buildSessionHandoffContext,
+  collapseWorktreeDirForGrouping,
   collectParsedSessionMessages,
   defaultClassifyEnv,
+  displayPath,
   mergeScannedSessions,
   readLines,
   readZstdFrames,
@@ -296,5 +298,11 @@ describe('session-import 21-harness catalog, safety limits, and deduplication', 
     expect(handoff).toContain('[Session handoff · internal context]');
     expect(handoff).toContain('Refactor token refresh retry logic');
     expect(handoff).toContain('Updated exponential backoff with jitter.');
+  });
+
+  it('preserves literal backslashes in POSIX working directories during grouping and display', () => {
+    expect(collapseWorktreeDirForGrouping('/home/user/\\qa-backslash')).toBe('/home/user/\\qa-backslash');
+    expect(displayPath('/home/user/\\qa-backslash', '/home/user')).toBe('~/\\qa-backslash');
+    expect(collapseWorktreeDirForGrouping('C:\\work\\repo\\.worktrees\\feat')).toBe('C:/work/repo');
   });
 });

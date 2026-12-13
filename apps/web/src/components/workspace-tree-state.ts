@@ -92,16 +92,27 @@ interface PersistedExpandedBag {
   readonly workspaces: readonly PersistedExpandedWorkspace[];
 }
 
-export function canonicalWorkspaceRelativePath(value: string, allowRoot = false): string {
+export type WorkspacePathStyle = "posix" | "win32";
+
+export function workspacePathStyleForRoot(root: string | undefined): WorkspacePathStyle {
+  if (root === undefined || root === "") return "win32";
+  return /^[A-Za-z]:[\\/]/u.test(root) || root.startsWith("\\\\") ? "win32" : "posix";
+}
+
+export function canonicalWorkspaceRelativePath(
+  value: string,
+  allowRoot = false,
+  pathStyle: WorkspacePathStyle = "win32"
+): string {
   if (typeof value !== "string" || value === "") {
     if (allowRoot && value === "") return "";
     throw new TypeError("Workspace path must be a non-empty canonical relative path.");
   }
+  const isWin32 = pathStyle === "win32";
   if (
     utf8Length(value) > MAXIMUM_PATH_BYTES
     || value.startsWith("/")
-    || /^[a-z]:/iu.test(value)
-    || value.includes("\\")
+    || (isWin32 && (/^[a-z]:/iu.test(value) || value.includes("\\")))
     || /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value)
   ) {
     throw new TypeError("Workspace path must be a canonical relative path.");
@@ -111,42 +122,40 @@ export function canonicalWorkspaceRelativePath(value: string, allowRoot = false)
     part === ""
     || part === "."
     || part === ".."
-    || part.endsWith(".")
-    || part.endsWith(" ")
-    || /[:*?"<>|]/u.test(part)
+    || (isWin32 && (part.endsWith(".") || part.endsWith(" ") || /[:*?"<>|]/u.test(part)))
   ))) {
     throw new TypeError("Workspace path must be a canonical relative path.");
   }
   return value;
 }
 
-export function canonicalWorkspaceBasename(value: string): string {
-  const name = canonicalWorkspaceRelativePath(value);
+export function canonicalWorkspaceBasename(value: string, pathStyle: WorkspacePathStyle = "win32"): string {
+  const name = canonicalWorkspaceRelativePath(value, false, pathStyle);
   if (name.includes("/") || utf8Length(name) > MAXIMUM_BASENAME_BYTES) {
     throw new TypeError("Workspace entry name must be one canonical path segment.");
   }
   return name;
 }
 
-export function workspacePathParent(path: string): string {
-  const canonical = canonicalWorkspaceRelativePath(path);
+export function workspacePathParent(path: string, pathStyle: WorkspacePathStyle = "win32"): string {
+  const canonical = canonicalWorkspaceRelativePath(path, false, pathStyle);
   const slash = canonical.lastIndexOf("/");
   return slash < 0 ? "" : canonical.slice(0, slash);
 }
 
-export function workspacePathBasename(path: string): string {
-  const canonical = canonicalWorkspaceRelativePath(path);
+export function workspacePathBasename(path: string, pathStyle: WorkspacePathStyle = "win32"): string {
+  const canonical = canonicalWorkspaceRelativePath(path, false, pathStyle);
   return canonical.slice(canonical.lastIndexOf("/") + 1);
 }
 
-export function joinWorkspacePath(parentPath: string, name: string): string {
-  const parent = canonicalWorkspaceRelativePath(parentPath, true);
-  const basename = canonicalWorkspaceBasename(name);
+export function joinWorkspacePath(parentPath: string, name: string, pathStyle: WorkspacePathStyle = "win32"): string {
+  const parent = canonicalWorkspaceRelativePath(parentPath, true, pathStyle);
+  const basename = canonicalWorkspaceBasename(name, pathStyle);
   return parent === "" ? basename : `${parent}/${basename}`;
 }
 
-export function workspacePathAncestors(path: string): readonly string[] {
-  const canonical = canonicalWorkspaceRelativePath(path);
+export function workspacePathAncestors(path: string, pathStyle: WorkspacePathStyle = "win32"): readonly string[] {
+  const canonical = canonicalWorkspaceRelativePath(path, false, pathStyle);
   const parts = canonical.split("/");
   const ancestors: string[] = [];
   for (let index = 1; index < parts.length; index += 1) {
@@ -157,16 +166,17 @@ export function workspacePathAncestors(path: string): readonly string[] {
 
 export function normalizeWorkspaceDirectoryEntries(
   parentPath: string,
-  values: readonly WorkspaceFilesEntryView[]
+  values: readonly WorkspaceFilesEntryView[],
+  pathStyle: WorkspacePathStyle = "win32"
 ): readonly WorkspaceFilesEntryView[] {
-  const parent = canonicalWorkspaceRelativePath(parentPath, true);
+  const parent = canonicalWorkspaceRelativePath(parentPath, true, pathStyle);
   if (!Array.isArray(values)) throw new TypeError("Workspace directory response must be an array.");
   const seen = new Set<string>();
   const entries = values.map((value) => {
     if (typeof value !== "object" || value === null) throw new TypeError("Workspace directory entry is invalid.");
-    const path = canonicalWorkspaceRelativePath(value.path);
-    const name = canonicalWorkspaceBasename(value.name);
-    if (workspacePathParent(path) !== parent || workspacePathBasename(path) !== name) {
+    const path = canonicalWorkspaceRelativePath(value.path, false, pathStyle);
+    const name = canonicalWorkspaceBasename(value.name, pathStyle);
+    if (workspacePathParent(path, pathStyle) !== parent || workspacePathBasename(path, pathStyle) !== name) {
       throw new TypeError("Workspace directory entry is outside its requested parent.");
     }
     if (value.kind !== "file" && value.kind !== "directory") throw new TypeError("Workspace directory entry kind is invalid.");

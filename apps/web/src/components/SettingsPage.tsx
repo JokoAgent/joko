@@ -2453,22 +2453,25 @@ function nativeImportProjectKey(projectDirectory: string): string {
   return nativeImportNormalizedPath(projectDirectory);
 }
 
+function isWindowsPathLike(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\") || path.startsWith("//");
+}
+
 function nativeImportNormalizedPath(path: string): string {
-  const slashes = path.replaceAll("\\", "/");
+  const isWin = isWindowsPathLike(path);
+  const slashes = isWin ? path.replaceAll("\\", "/") : path;
   let end = slashes.length;
   while (end > 0 && slashes.charCodeAt(end - 1) === 47) end -= 1;
   const normalized = slashes.slice(0, end);
-  const comparable = /^[a-z]:\//iu.test(normalized) || normalized.startsWith("//")
-    ? normalized.toLocaleLowerCase("en-US")
-    : normalized;
-  return comparable;
+  return isWin ? normalized.toLocaleLowerCase("en-US") : normalized;
 }
 
 function nativeImportWorkspaceName(workspaceRoot: string): string {
+  const isWin = isWindowsPathLike(workspaceRoot);
   let end = workspaceRoot.length;
-  while (end > 0 && (workspaceRoot.charCodeAt(end - 1) === 47 || workspaceRoot.charCodeAt(end - 1) === 92)) end -= 1;
+  while (end > 0 && (workspaceRoot.charCodeAt(end - 1) === 47 || (isWin && workspaceRoot.charCodeAt(end - 1) === 92))) end -= 1;
   const normalized = workspaceRoot.slice(0, end);
-  return normalized.split(/[\\/]/u).at(-1) || workspaceRoot;
+  return (isWin ? normalized.split(/[\\/]/u) : normalized.split("/")).at(-1) || workspaceRoot;
 }
 
 function ImportSummaryCell({ label, hint, value }: { readonly label: string; readonly hint: string; readonly value: number }): JSX.Element {
