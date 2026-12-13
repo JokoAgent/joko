@@ -5252,7 +5252,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
             capabilities: [
               ...(draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []),
               ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : []),
-              ...(draft.scriptReadGithub ? [ScheduleScriptCapability.GITHUB_READ] : [])
+              ...(draft.scriptReadGithub ? [ScheduleScriptCapability.GITHUB_READ] : []),
+              ...(draft.sessionMode === "bound" && draft.scriptReadFeishu ? [ScheduleScriptCapability.FEISHU_READ] : [])
             ]
           }
         } : {}),

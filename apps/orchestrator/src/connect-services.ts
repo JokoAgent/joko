@@ -27778,6 +27778,9 @@ function assertPublicScheduleExecutionCompatibility(
   if (binding.mode === "persistent") {
     throw invalidArgument("Script Schedules require fresh or bound Session mode.");
   }
+  if (binding.mode !== "bound" && extension.scriptConfig?.capabilities.includes("feishu.read")) {
+    throw invalidArgument("Feishu history requires a bound task.");
+  }
   if (extension.silentWhenIdle) {
     throw invalidArgument("Script Schedules cannot use silent_when_idle.");
   }

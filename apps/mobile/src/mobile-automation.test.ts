@@ -209,11 +209,11 @@ describe("mobile Automation projection", () => {
         script: {
           command: "node task.mjs",
           timeout: { seconds: 30n, nanos: 0 },
-          capabilities: [ScheduleScriptCapability.SESSIONS_DISPATCH, ScheduleScriptCapability.USAGE_READ, ScheduleScriptCapability.GITHUB_READ]
+          capabilities: [ScheduleScriptCapability.SESSIONS_DISPATCH, ScheduleScriptCapability.USAGE_READ, ScheduleScriptCapability.GITHUB_READ, ScheduleScriptCapability.FEISHU_READ]
         }
       })
     }));
-    expect(script.script).toEqual({ command: "node task.mjs", timeoutMs: 30_000, dispatchSessions: true, readUsage: true, readGithub: true });
+    expect(script.script).toEqual({ command: "node task.mjs", timeoutMs: 30_000, dispatchSessions: true, readUsage: true, readGithub: true, readFeishu: true });
     expect(() => projectMobileAutomationSchedule(schedule("permission", {
       execution: create(ScheduleExecutionSnapshotSchema, {
         executionMode: ScheduleExecutionMode.AGENT,

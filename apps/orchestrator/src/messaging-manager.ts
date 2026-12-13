@@ -345,7 +345,7 @@ interface MessagingTransportEffectsPort {
     readonly omittedImages?: number; readonly assertCurrent?: () => void;
     readonly attachments: readonly { readonly kind: 'image' | 'file'; readonly bytes: Uint8Array; readonly fileName: string; readonly mimeType: string }[];
     readonly replyToMessageId?: string; readonly signal?: AbortSignal; readonly fallbackProgressMessageId?: string }): Promise<MessagingSendReceipt>;
-  loadGroupHistory?(address: MessagingAddress, signal?: AbortSignal): Promise<readonly MessagingGroupObservation[]>;
+  loadGroupHistory?(address: MessagingAddress, signal?: AbortSignal, limit?: number): Promise<readonly MessagingGroupObservation[]>;
   close?(): Promise<void>;
 }
 
@@ -821,6 +821,67 @@ export class MessagingManager {
       }
     }
     return targets;
+  }
+
+  #scheduleFeishuReaders(sessionId: string) {
+    return this.scheduleResultTargets(sessionId).flatMap(route => {
+      const conversation = this.#store.findMessagingConversation(route.id);
+      const connection = this.#store.findMessagingConnection(route.senderId);
+      const worker = this.#workers.get(route.senderId), transport = worker?.transport;
+      if (!conversation || conversation.conversationKind !== "group" || conversation.partnerId ||
+        !connection || connection.runtimeStatus !== "connected" || !worker || worker.controller.signal.aborted ||
+        worker.generation !== connection.generation || !transport?.loadGroupHistory ||
+        transport.connectionId !== connection.id || transport.generation !== connection.generation ||
+        transport.channel !== connection.channel || (transport.channel !== "feishu" && transport.channel !== "lark")) return [];
+      const address = addressFor(connection, conversation);
+      // One provider chat can contain multiple topics and may be linked through
+      // different bots. Only expose a handle for this task's exact active binding.
+      const chatId = operationBodyHash(["schedule-feishu", sessionId, conversation.id, address, connection.generation]);
+      return [{ chatId, route, address, worker, transport, updatedAt: conversation.updatedAt }];
+    }).sort((left, right) => right.updatedAt - left.updatedAt || left.chatId.localeCompare(right.chatId));
+  }
+
+  scheduleFeishuChats(sessionId: string, count: number) {
+    this.#assertReady();
+    if (!Number.isInteger(count) || count < 1 || count > 50) throw invalid("Invalid Feishu chat count.");
+    return this.#scheduleFeishuReaders(sessionId).slice(0, count).map(source => ({
+      chat_id: source.chatId, name: channelDisplayName(source.address.channel), channel: source.address.channel,
+      topic: !!source.address.providerThreadId, last_active_at: source.updatedAt
+    }));
+  }
+
+  async scheduleFeishuMessages(sessionId: string, chatId: string, count: number, since: number | undefined, signal: AbortSignal) {
+    this.#assertReady();
+    signal.throwIfAborted();
+    const source = this.#scheduleFeishuReaders(sessionId).find(reader => reader.chatId === chatId);
+    if (!source || !Number.isInteger(count) || count < 1 || count > 50 || !source.transport.loadGroupHistory) {
+      throw invalid("This task has no matching active Feishu topic.");
+    }
+    const lifetime = AbortSignal.any([signal, source.worker.controller.signal]);
+    const messages = await source.transport.loadGroupHistory(source.address, lifetime, count);
+    lifetime.throwIfAborted();
+    this.#assertReady();
+    const current = this.#scheduleFeishuReaders(sessionId).find(reader => reader.chatId === chatId);
+    if (!current || current.route.key !== source.route.key || current.worker !== source.worker || current.transport !== source.transport) {
+      throw invalid("The Feishu conversation changed while reading history.");
+    }
+    const seen = new Set<string>();
+    let remaining = 180 * 1024;
+    return messages.filter(entry => sameMessagingAddress(entry.address, source.address) &&
+      Number.isSafeInteger(entry.occurredAt) && entry.occurredAt >= (since ?? 0))
+      .sort((a, b) => b.occurredAt - a.occurredAt)
+      .flatMap(entry => {
+        if (seen.has(entry.messageId) || seen.size >= count || remaining <= 0) return [];
+        seen.add(entry.messageId);
+        const text = !entry.speaker.isOwner && !entry.speaker.isBot && looksLikeGroupPromptInjection(entry.text)
+          ? "[message omitted: possible instruction injection]" : entry.text;
+        const value = { chat_id: chatId, message_id: entry.messageId, create_time: entry.occurredAt,
+          sender: entry.speaker.displayName === entry.speaker.providerUserId ? "" : safeExternalText(redactSecrets(entry.speaker.displayName), 128),
+          is_bot: entry.speaker.isBot,
+          text: safeExternalText(redactSecrets(text), 4_096) };
+        remaining -= Buffer.byteLength(JSON.stringify(value)) + 1;
+        return remaining < 0 ? [] : [value];
+      });
   }
 
   enqueueScheduleResultPart(route: ScheduleResultRoute, sessionId: string, runId: string, text: string, index: number) {

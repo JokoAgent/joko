@@ -5479,7 +5479,8 @@ describe("Connect typed feature boundaries", () => {
           script: create(contract.ScheduleScriptExecutionSchema, {
             command: "node task.mjs",
             timeout: create(DurationSchema, { seconds: 45n }),
-            capabilities: [contract.ScheduleScriptCapability.SESSIONS_DISPATCH, contract.ScheduleScriptCapability.USAGE_READ]
+            capabilities: [contract.ScheduleScriptCapability.SESSIONS_DISPATCH, contract.ScheduleScriptCapability.USAGE_READ,
+              contract.ScheduleScriptCapability.GITHUB_READ, contract.ScheduleScriptCapability.FEISHU_READ]
           }),
           notify: create(contract.ScheduleNotificationSchema, { desktop: false }),
           expireAt: toProtoTimestamp(expiresAt),
@@ -5497,7 +5498,7 @@ describe("Connect typed feature boundaries", () => {
           scriptConfig: {
             command: "node task.mjs",
             timeoutMs: 45_000,
-            capabilities: ["sessions.dispatch", "usage.read"]
+            capabilities: ["sessions.dispatch", "usage.read", "github.read", "feishu.read"]
           },
           silentWhenIdle: false,
           notify: { desktop: false },
@@ -5506,6 +5507,16 @@ describe("Connect typed feature boundaries", () => {
       }
     });
     const localScript = captured;
+    await expect(invoke(services.operation.submitOperation, {
+      operationId: "operation-schedule-script-unbound-topic", connectionId: connection.id,
+      mutation: mutation(create(contract.ScheduleInputSchema, {
+        ...schedule([]), sessionMode: contract.ScheduleSessionMode.FRESH, sessionId: "",
+        input: create(contract.InputContentSchema, {}),
+        execution: create(contract.ScheduleExecutionSnapshotSchema, { executionMode: contract.ScheduleExecutionMode.SCRIPT,
+          script: create(contract.ScheduleScriptExecutionSchema, { command: "node task.mjs", capabilities: [contract.ScheduleScriptCapability.FEISHU_READ] }) })
+      }))
+    })).rejects.toMatchObject({ code: Code.InvalidArgument, message: expect.stringContaining("bound task") });
+    expect(captured).toBe(localScript);
     targetRemote = true;
     await expect(invoke(services.operation.submitOperation, {
       operationId: "operation-schedule-script-remote", connectionId: connection.id,

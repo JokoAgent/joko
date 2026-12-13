@@ -184,10 +184,10 @@ export class FeishuTransport {
     return result;
   }
 
-  async loadGroupHistory(address: MessagingAddress, signal?: AbortSignal): Promise<readonly MessagingGroupObservation[]> {
+  async loadGroupHistory(address: MessagingAddress, signal?: AbortSignal, limit = 250): Promise<readonly MessagingGroupObservation[]> {
     this.#assertAddress(address);
     if (address.conversationKind === "direct") return [];
-    const messages = await this.#api.listHistory(address, 250, signal);
+    const messages = await this.#api.listHistory(address, limit, signal);
     return messages.flatMap((message) => {
       const observation = feishuHistoryObservation({
         service: this.channel,

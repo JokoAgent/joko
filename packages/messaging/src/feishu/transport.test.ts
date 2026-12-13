@@ -132,6 +132,10 @@ describe("FeishuTransport", () => {
         address: expect.objectContaining({ providerThreadId: "omt_topic" })
       })
     ]);
+    expect(api.listHistory).toHaveBeenLastCalledWith(topicAddress, 250, undefined);
+    const lifetime = new AbortController();
+    await transport.loadGroupHistory(topicAddress, lifetime.signal, 12);
+    expect(api.listHistory).toHaveBeenLastCalledWith(topicAddress, 12, lifetime.signal);
     await expect(transport.sendInteractionCard({
       address: topicAddress,
       text: "Allow this operation?",

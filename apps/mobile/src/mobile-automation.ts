@@ -101,6 +101,7 @@ export interface MobileAutomationSchedule {
     readonly dispatchSessions: boolean;
     readonly readUsage?: boolean;
     readonly readGithub?: boolean;
+    readonly readFeishu?: boolean;
   };
   readonly model?: {
     readonly providerId: string;
@@ -523,7 +524,8 @@ function scheduleExecution(
         : { timeoutMs: requiredDuration(execution.script.timeout, "Automation script timeout") }),
       dispatchSessions: capabilities.includes(ScheduleScriptCapability.SESSIONS_DISPATCH),
       ...(capabilities.includes(ScheduleScriptCapability.USAGE_READ) ? { readUsage: true } : {}),
-      ...(capabilities.includes(ScheduleScriptCapability.GITHUB_READ) ? { readGithub: true } : {})
+      ...(capabilities.includes(ScheduleScriptCapability.GITHUB_READ) ? { readGithub: true } : {}),
+      ...(capabilities.includes(ScheduleScriptCapability.FEISHU_READ) ? { readFeishu: true } : {})
     };
   } else if (execution.script !== undefined) {
     throw new Error("The Joko node returned script settings on an agent Automation.");

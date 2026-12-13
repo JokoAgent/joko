@@ -1449,6 +1449,9 @@ function assertExecutionCompatibility(
   if (binding.mode === "persistent") {
     throw new SchedulerToolError("INVALID_PARAMS", "Script schedules require fresh or bound task mode.");
   }
+  if (binding.mode !== "bound" && extension.scriptConfig?.capabilities.includes("feishu.read")) {
+    throw new SchedulerToolError("INVALID_PARAMS", "Feishu history requires a bound task.");
+  }
   if (extension.silentWhenIdle) {
     throw new SchedulerToolError("INVALID_PARAMS", "Script schedules cannot use silentWhenIdle.");
   }

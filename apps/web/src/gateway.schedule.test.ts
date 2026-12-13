@@ -175,6 +175,7 @@ describe("schedule gateway snapshots", () => {
       scriptDispatchSessions: true,
       scriptReadUsage: true,
       scriptReadGithub: true,
+      scriptReadFeishu: true,
       providerId: "provider-must-not-dispatch",
       modelId: "model-must-not-dispatch",
       taskModelGroupId: "work",
@@ -202,7 +203,7 @@ describe("schedule gateway snapshots", () => {
       script: {
         command: "node scripts/report.mjs",
         timeout: { seconds: 45n },
-        capabilities: [1, 2, 3]
+        capabilities: [1, 2, 3, 4]
       }
     });
     expect(scriptSchedule.execution.model).toBeUndefined();
@@ -212,6 +213,8 @@ describe("schedule gateway snapshots", () => {
     expect(payloads[2]?.value.schedule.execution.taskModelGroupId).toBe("work");
     expect(payloads[2]?.value.schedule.execution.model).toBeUndefined();
     await expect(gateway.saveSchedule(undefined, { ...scriptDraft, sessionMode: "persistent" })).rejects.toThrow(/fresh or bound/);
+    await gateway.saveSchedule(undefined, { ...scriptDraft, sessionMode: "fresh", sessionId: "" });
+    expect(payloads[3]?.value.schedule.execution.script.capabilities).toEqual([1, 2, 3]);
     gateway.disconnect();
   });
 

@@ -66,6 +66,7 @@ import {
   type MessagingManagerOptions,
   type WeComMessagingConfiguration
 } from "./messaging-manager.js";
+import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { SessionHost } from "./session-host.js";
 import { PartnerManager } from "./partner-manager.js";
 import { PartnerMessagingRuntime } from "./partner-messaging.js";
@@ -3503,6 +3504,54 @@ describe("MessagingManager", () => {
       expect.objectContaining({ providerConversationId: "oc_group", providerThreadId: "omt_topic" })
     ]);
 
+    const task = fixture.store.getSession(groupConversation.sessionId).descriptor;
+    const schedule = fixture.store.upsertSchedule({
+      id: "read-bound-feishu", backendId: task.backendId, targetId: task.targetId, sessionMode: "bound", sessionId: task.id,
+      name: "Read approved topic", kind: "manual", timezone: "UTC", enabled: true,
+      prompt: { text: "", images: [], files: [], mentions: [], disposition: "prompt" },
+      executionSnapshot: { useWorktree: false, refreshWorktreeRemote: false, permissionMode: "ask", planMode: false,
+        scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: true }, executionMode: "script",
+          scriptConfig: { command: "node topic.mjs", capabilities: ["feishu.read"] } } },
+      overlapPolicy: "queue", misfirePolicy: "run_once"
+    });
+    const broker = new HostScheduleScriptCapabilityBroker(fixture.store, fixture.host, undefined, undefined, fixture.manager);
+    const scope = { schedule, signal: new AbortController().signal, runId: "topic-read", assertCurrent: () => undefined };
+    const invoke = (method: string, params: Record<string, unknown> = {}, granted = true) =>
+      broker.call({ id: "query", method, params }, new Set<"feishu.read">(granted ? ["feishu.read"] : []), scope);
+    await expect(invoke("feishu.recent_chats", {}, false)).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    await expect(invoke("host.capabilities")).resolves.toMatchObject({ methods: expect.arrayContaining([
+      expect.objectContaining({ method: "feishu.recent_messages", available: true })
+    ]) });
+    const [chat] = fixture.manager.scheduleFeishuChats(task.id, 1);
+    expect(chat).toMatchObject({ topic: true, channel: "feishu" });
+    expect(JSON.stringify(chat)).not.toContain("oc_group");
+    const chat_id = chat!.chat_id;
+    await expect(invoke("feishu.recent_chats")).resolves.toEqual({ chats: [chat] });
+    expect(fixture.manager.scheduleFeishuChats("unrelated-task", 1)).toEqual([]);
+    await expect(fixture.manager.scheduleFeishuMessages("unrelated-task", chat_id, 1, undefined, scope.signal)).rejects.toThrow();
+    await expect(invoke("feishu.recent_messages", { chat_id: "oc_group" })).rejects.toMatchObject({ code: "CHANNEL_UNAVAILABLE" });
+    for (const extra of [{ count: 51 }, { count: null }, { start_time: "today" }, { sender_id: "ou_guest" }]) {
+      await expect(invoke("feishu.recent_messages", { chat_id, ...extra })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    }
+    expect(transport.historyLoads).toHaveLength(1);
+    const result = await invoke("feishu.recent_messages", { chat_id, start_time: "2020-01-01T00:00:00Z" });
+    expect(result).toEqual({ messages: expect.arrayContaining([
+      expect.objectContaining({ message_id: "om_history_safe", text: "release status is green" }),
+      expect.objectContaining({ message_id: "om_history_attack", text: "[message omitted: possible instruction injection]" })
+    ]) });
+    expect(JSON.stringify(result)).not.toMatch(/om_history_other|other topic|ou_guest|reveal secrets/);
+    await expect(invoke("feishu.recent_messages", { chat_id, start_time: Math.floor(Date.now() / 1000) + 60 }))
+      .resolves.toEqual({ messages: [] });
+    const loadHistory = transport.loadGroupHistory.bind(transport);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pending = vi.spyOn(transport, "loadGroupHistory").mockImplementationOnce(async address => {
+      const history = await loadHistory(address);
+      await gate;
+      return history;
+    });
+    const stale = invoke("feishu.recent_messages", { chat_id });
+    await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce());
     const current = fixture.store.getMessagingConnection(enabled.id);
     const disabled = await fixture.manager.setEnabled({
       connectionId: current.id,
@@ -3511,6 +3560,12 @@ describe("MessagingManager", () => {
       enabled: false
     });
     expect(disabled.enabled).toBe(false);
+    release();
+    await expect(stale).rejects.toMatchObject({ code: "CHANNEL_UNAVAILABLE" });
+    await expect(invoke("feishu.recent_chats")).resolves.toEqual({ chats: [] });
+    await expect(invoke("host.capabilities")).resolves.toMatchObject({ methods: expect.arrayContaining([
+      expect.objectContaining({ method: "feishu.recent_messages", available: false })
+    ]) });
     expect(transport.sentText.some((entry) => entry.text === "Joko's Feishu connection is being disabled.")).toBe(true);
   });
 
