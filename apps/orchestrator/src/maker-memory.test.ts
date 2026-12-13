@@ -144,6 +144,8 @@ describe("MakerMemoryController", () => {
     expect(index.prompt).not.toContain(local.id);
     expect(memory.runtimePrompt(target.id)).not.toContain(personal.id);
     expect(memory.runtimePrompt(target.id)).not.toContain(local.id);
+    expect(memory.runtimePrompt(target.id)).not.toContain(local.description);
+    expect(memory.runtimePrompt(target.id)).not.toContain(local.body);
     memory.personal.write({ ...fields, mode: "update", description: "Changed marker" });
     expect(() => index.assertCurrent()).toThrow("changed");
     await memory.update({ backendId: target.backendId, backendEnabled: false });

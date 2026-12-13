@@ -194,7 +194,9 @@ it("dispatches the durable product queue through a native Source Adapter and res
     await registry.provision([{ instanceId: sourceId, adapterKind: "hosted", displayName: descriptor.displayName, create: () => adapter! }]);
     sourceHost = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true });
     await sourceHost.initialize();
-    await sourceHost.registerTarget({ id: "original-target", backendId: sourceId, displayName: "Original workspace", workspaceRoot: workspace, managed: true, trusted: true });
+    // The Source owns a registered local project. The paired executor's managed
+    // shadow must never supply the project index for this session.
+    await sourceHost.registerTarget({ id: "original-target", backendId: sourceId, displayName: "Original workspace", workspaceRoot: workspace, managed: false, trusted: true });
     return { store, host: sourceHost, adapter, artifacts, router, memory };
   };
   try {
@@ -217,6 +219,8 @@ it("dispatches the durable product queue through a native Source Adapter and res
     }
     let source = await startSource();
     source.memory.write("original-target", { kind: "project", name: "source-seed", title: "Source seed", description: "SOURCE_MEMORY_INDEX_FROM_ORIGINAL", body: "Source seed body" });
+    expect(source.memory.runtimePrompt("original-target")).toContain("SOURCE_MEMORY_INDEX_FROM_ORIGINAL");
+    expect(source.memory.runtimePrompt("original-target")).not.toContain("Source seed body");
     const connection = source.store.createConnection({ id: "owner-connection", name: "Original device", authKeyDigest: "digest" });
     await source.host.extraDirectories.add({ workspaceId: "original-target", serverPath: additional, access: "read_only" });
     sessionId = (await source.host.createSession({ operationId: "source-create", connection, targetId: "original-target", title: "Original task",
