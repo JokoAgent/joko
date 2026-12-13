@@ -2,7 +2,10 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, PartnerTaskOutputReadiness, PartnerTaskOutputSchema, type PartnerAutonomyApi, type PartnerHomeApi, type PartnerTaskOutput } from "@joko/contracts";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, PartnerGlancePhase, PartnerGlanceRowSchema,
+  PartnerTaskOutputReadiness, PartnerTaskOutputSchema, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
+  type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobilePartnerGlanceSheet } from "./MobilePartnerGlanceSheet";
 
@@ -24,17 +27,106 @@ vi.mock("react-native-safe-area-context", async () => { const React = await impo
 let root: Root | undefined;
 beforeEach(() => { native.state = "active"; native.alert.mockReset(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; native.listeners.clear(); native.dismiss = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
-async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = []) {
-  const api: PartnerAutonomyApi = { ownerKey: "original-owner", glance: vi.fn(async () => create(GetPartnerGlanceResponseSchema,
-    { rows: [{ sessionId: "task-1", title: "Original review", online: true }] })), outputs: vi.fn(async () => [...initialOutputs]) };
+async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = [],
+  page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", online: true }] }), snapshot?: Snapshot) {
+  const api: PartnerAutonomyApi = { ownerKey: "original-owner", glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  const render = async (visible = true) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={api} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible}
+  const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
     colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00", brandBackground: "#ffe" }} locale="en"
     onClose={close} onOpenTask={openTask} onHomeSettings={homeSettings} />); }); };
   await render(); return { api, close, openTask, render, homeSettings };
 }
 function button(label: string): HTMLButtonElement { const value = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(item => item.textContent === label || item.getAttribute("aria-label") === label); expect(value).toBeDefined(); return value!; }
+function observed(sessionId: string, phase: PartnerGlancePhase, online = true) {
+  return create(PartnerGlanceRowSchema, { sessionId, generation: 7n, targetId: "original", title: "Observed " + sessionId,
+    online, phase, phaseSince: timestampFromMs(1) });
+}
+function section(title: string) {
+  const heading = Array.from(document.querySelectorAll('[role="header"]')).find(el => el.textContent === title);
+  expect(heading).toBeDefined();
+  return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
+}
 describe("native Partner glance", () => {
+  it("shows all current tasks and folds snoozed and archived observations separately without fetching more", async () => {
+    const six = (prefix: string, phase: PartnerGlancePhase) => Array.from({ length: 6 }, (_, index) =>
+      observed(prefix + index, phase, prefix !== "past" || index !== 0));
+    const page = create(GetPartnerGlanceResponseSchema, { rows: [
+      ...six("past", PartnerGlancePhase.RUNNING), ...six("later", PartnerGlancePhase.WAITING_PERMISSION),
+      ...six("live", PartnerGlancePhase.RUNNING), ...six("ask", PartnerGlancePhase.WAITING_ANSWER)
+    ] });
+    const now = Date.now();
+    const snapshot = create(SnapshotSchema, { sessions: page.rows.map(row => ({
+      sessionId: row.sessionId, targetId: row.targetId, nativeBinding: { runtimeGeneration: row.generation },
+      displayName: "Not the receipt title", inboxSnoozeAllowed: false, archived: row.sessionId.startsWith("past"),
+      snooze: row.sessionId.startsWith("later") ? { setAt: timestampFromMs(now),
+        until: timestampFromMs(now + (6 - Number(row.sessionId.at(-1))) * 60_000) } : undefined
+    })) });
+    const f = await fixture(undefined, [], page, snapshot);
+    expect(section("Inbox")).toEqual(page.rows.slice(18).map(row => row.title));
+    expect(section("Working")).toEqual(page.rows.slice(12, 18).map(row => row.title));
+    expect(section("Snoozed")).toEqual(["Observed later5", "Observed later4", "Observed later3", "Observed later2", "Observed later1", "Show more"]);
+    expect(section("Archived")).not.toContain("Observed past5");
+    expect(document.body.textContent).not.toContain("Not the receipt title");
+    expect(button("Observed past0").disabled).toBe(true);
+    await act(async () => button("Observed past0").click());
+    expect(f.close).not.toHaveBeenCalled();
+    await act(async () => button("Archived · Show more").click());
+    expect(section("Archived")).toContain("Observed past5");
+    expect(section("Snoozed")).not.toContain("Observed later0");
+    await act(async () => button("Snoozed · Show more").click());
+    await act(async () => button("Archived · Show less").click());
+    expect(section("Snoozed")).toContain("Observed later0");
+    expect(section("Archived")).not.toContain("Observed past5");
+    expect(f.api.glance).toHaveBeenCalledOnce();
+    expect(f.api.outputs).toHaveBeenCalledOnce();
+    await act(async () => button("Observed live5").click());
+    expect(f.openTask).not.toHaveBeenCalled();
+    await f.render(false);
+    await act(async () => native.dismiss?.());
+    expect(f.openTask).toHaveBeenCalledExactlyOnceWith("live5");
+  });
+
+  it("never borrows status from an unknown, retargeted, replaced or ambiguous task, or from the previous owner", async () => {
+    const page = create(GetPartnerGlanceResponseSchema, { rows: ["unknown", "moved", "old", "duplicate", "current"]
+      .map(id => observed(id, PartnerGlancePhase.RUNNING)) });
+    const snapshot = create(SnapshotSchema, { sessions: ["moved", "old", "duplicate", "duplicate", "current", "not-observed"]
+      .map(sessionId => ({ sessionId, targetId: sessionId === "moved" ? "other" : "original", displayName: "Snapshot only",
+        nativeBinding: { runtimeGeneration: sessionId === "old" ? 8n : 7n }, archived: true })) });
+    const f = await fixture(undefined, [], page, snapshot);
+    expect(section("Recent tasks")).toEqual(page.rows.slice(0, 4).map(row => row.title));
+    expect(section("Archived")).toEqual(["Observed current"]);
+    expect(document.body.textContent).not.toContain("Snapshot only");
+    await act(async () => button("Observed current").click());
+    let release!: () => void;
+    const next: PartnerAutonomyApi = { ownerKey: "replacement-owner", outputs: async () => [], glance: async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return create(GetPartnerGlanceResponseSchema, { rows: [observed("replacement", PartnerGlancePhase.RUNNING)] });
+    } };
+    await f.render(true, next);
+    expect(document.body.textContent).not.toContain("Observed");
+    await act(async () => release());
+    expect(section("Recent tasks")).toEqual(["Observed replacement"]);
+    await f.render(false, next);
+    await act(async () => native.dismiss?.());
+    expect(f.openTask).not.toHaveBeenCalled();
+  });
+
+  it("moves an expired snooze back to its observed phase without changing the receipt or refreshing", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const page = create(GetPartnerGlanceResponseSchema, { rows: [observed("later", PartnerGlancePhase.ERRORED)] });
+      const snapshot = create(SnapshotSchema, { sessions: [{ sessionId: "later", targetId: "original", nativeBinding: { runtimeGeneration: 7n },
+        inboxSnoozeAllowed: false, snooze: { setAt: timestampFromMs(now), until: timestampFromMs(now + 1_000) } }] });
+      const f = await fixture(undefined, [], page, snapshot);
+      expect(section("Snoozed")).toEqual(["Observed later"]);
+      await act(async () => { vi.advanceTimersByTime(1_000); });
+      expect(section("Inbox")).toEqual(["Observed later"]);
+      expect(document.body.textContent).not.toContain("Snoozed");
+      expect(f.api.glance).toHaveBeenCalledOnce();
+      expect(f.api.outputs).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
   it("shows the actual home computer and opens the original switch sheet only after native dismissal", async () => {
     const homeApi = { ownerKey: "original-owner", list: vi.fn(async () => create(ListPartnerHomeTargetsResponseSchema, {
       home: { deviceId: "desktop", deviceName: "Actual desktop", available: true }, targets: [{ deviceName: "Another computer", available: true }] })) } as unknown as PartnerHomeApi;
