@@ -7,7 +7,7 @@ import * as contract from "@joko/contracts";
 import { PartnerNetworkStore, PartnerNetworkStoreError, networkHash, networkHumanId, networkIdentity, networkText,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
-import { readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
+import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
 
 export interface PartnerNetworkAuthority { readonly signal: AbortSignal; readonly deviceId: string; assertCurrent(): void; }
 export const networkInteger = (value: bigint): number => { const result = Number(value); if (!Number.isSafeInteger(result) || result < 0) throw new PartnerNetworkStoreError("invalid"); return result; };
@@ -62,7 +62,11 @@ export class PartnerNetworkHost {
   #origin(): string { return contract.taskShareOrigin(typeof this.options.origin === "string" ? this.options.origin : this.options.origin()); }
   #room(room: NetworkRoom, selfId: string, joinId = ""): contract.PartnerNetworkRoom {
     const result = networkRoom({ ...room, hostOrigin: this.#origin() }, selfId, joinId);
-    if (room.members.some(actor => actor.id === selfId && actor.state === "joined")) result.unread = this.storage.hasUnread(room.id, selfId);
+    if (room.members.some(actor => actor.id === selfId && actor.state === "joined" && actor.kind === "human")) {
+      result.unread = this.storage.hasUnread(room.id, selfId);
+      if (room.state === "active") result.pendingFailures = pendingNetworkFailures(this.storage, room.id, selfId);
+      if (result.pendingFailures.length) result.unread = true;
+    }
     return result;
   }
   get storage(): PartnerNetworkStore { return this.options.storage; }
@@ -157,6 +161,14 @@ export class PartnerNetworkHost {
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })) }));
   }
   manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean): contract.PartnerNetworkRoom {
+    if (request.action === "mark-failures-read") {
+      if (request.actorId || request.throughSequence || request.value || request.following !== undefined
+        || request.threadRootId || request.partner) throw new PartnerNetworkStoreError("invalid");
+      const room = this.storage.markFailuresRead(request.roomId, actorId, request.operationId,
+        request.seenFailures.map(networkFailureReadKey), () => pendingNetworkFailures(this.storage, request.roomId, actorId).map(networkFailureReadKey));
+      return this.#room(room, actorId);
+    }
+    if (request.seenFailures.length) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "share-thread") return this.#room(this.storage.shareThread({ roomId: request.roomId, ownerId: actorId, operationId: request.operationId, sourceId: request.value }), actorId);
     let partner: { id: string; name: string; description: string } | undefined;
     if (request.action === "add-partner") {

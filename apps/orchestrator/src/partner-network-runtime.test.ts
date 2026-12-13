@@ -316,6 +316,41 @@ describe("Built-in conversation authority and execution", () => {
     expect(json(response)).not.toContain("PRIVATE_PROMPT"); expect(json(f.store.listSettings("service", "partner-network-completions"))).not.toContain("PRIVATE_PROMPT");
     expect((await f.owner.readPartnerNetworkFailures({ roomId: f.room.id, sourceMessageIds: [source.id] })).executions[0]?.id).toBe(response.executions[0]?.id);
   });
+  it("keeps failure alerts separate from message reads and fences their actor, source and lease across replay", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    f.store.setSetting("service", "partner-network.v1:host", `room:${f.room.id}`, { ...f.host.storage.get(f.room.id), singleSpeaker: false });
+    const source = f.host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId: f.room.id, operationId: "alert-source", text: "Review this", mentions: [actor.id] }), actor.ownerId);
+    const job = f.host.claim(create(contract.ClaimPartnerNetworkRequestSchema, { roomId: f.room.id, actorId: actor.id }), actor.ownerId).execution!;
+    const guest = { roomId: f.room.id, joinId: f.joined.joinId };
+    const readGuest = async () => (await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority())).room!;
+    await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...guest, action: "mark-read",
+      operationId: "before-failure", throughSequence: source.sequence }), authority());
+    expect((await readGuest()).pendingFailures).toEqual([]);
+    f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId: f.room.id, executionId: job.id, lease: job.lease,
+      action: "fail", failureCode: "NETWORK_ERROR" }), actor.ownerId);
+    const failed = await readGuest();
+    expect(failed.pendingFailures).toMatchObject([{ executionId: job.id, lease: job.lease, sourceMessageId: source.id, threadRootId: "" }]);
+    expect(failed.unread).toBe(true);
+    const dismiss = (operationId: string, patch: Partial<contract.PartnerNetworkFailurePointer> = {}) =>
+      f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...guest, action: "mark-failures-read", operationId,
+        seenFailures: [{ ...failed.pendingFailures[0]!, ...patch }] }), authority());
+    expect((await dismiss("wrong-lease", { lease: job.lease + 1n })).pendingFailures).toHaveLength(1);
+    expect((await dismiss("wrong-source", { sourceMessageId: "unrelated" })).pendingFailures).toHaveLength(1);
+    expect((await dismiss("seen")).pendingFailures).toEqual([]);
+    const replay = await dismiss("seen");
+    expect(replay.readSequence).toBe(source.sequence);
+    expect(replay.unread).toBe(false);
+    expect((await readGuest()).pendingFailures).toEqual([]);
+    expect((await f.owner.listPartnerNetwork({})).rooms.find(room => room.id === f.room.id)?.pendingFailures).toHaveLength(1);
+    const reopened = new PartnerNetworkHome(f.foreignOptions);
+    await reopened.initialize();
+    try { expect((await reopened.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority())).room?.pendingFailures).toEqual([]); }
+    finally { await reopened.close(); }
+    const inline = await f.foreign.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema,
+      { ...guest, sourceMessageIds: [source.id] }), authority());
+    expect(inline.executions.map(row => row.id)).toEqual([job.id]);
+  });
   it("reads loaded old-page and Thread failures through the authoritative RPC and clears replaced rounds, tombstones and revoked readers", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!, sources: contract.PartnerNetworkMessage[] = [];
     f.store.setSetting("service", "partner-network.v1:host", `room:${f.room.id}`, { ...f.host.storage.get(f.room.id), singleSpeaker: false });

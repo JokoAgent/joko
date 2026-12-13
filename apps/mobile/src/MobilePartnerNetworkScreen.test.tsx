@@ -6,7 +6,9 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
-const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn() }));
+type Viewable = (input: { viewableItems: { item: contract.PartnerNetworkMessage; isViewable: boolean }[] }) => void;
+const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
+  scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
 vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text, answerStateKey, messageId }: { text: string; answerStateKey?: string; messageId?: string }) =>
@@ -34,7 +36,9 @@ vi.mock("react-native", async () => {
           selection: { start: event.currentTarget.selectionStart!, end: event.currentTarget.selectionEnd! } } }),
         onInput: (event: { currentTarget: { value: string } }) => onChangeText(event.currentTarget.value) }),
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => visible ? createElement("div", { role: "dialog" }, children) : null,
-    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent }: { data?: readonly unknown[]; renderItem(value: { item: unknown; index: number }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode }, ref) => { React.useImperativeHandle(ref, () => ({ scrollToEnd() {} }));
+    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent, onViewableItemsChanged }: { data?: readonly unknown[]; renderItem(value: { item: unknown; index: number }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode; onViewableItemsChanged?: Viewable }, ref) => {
+      native.viewable = onViewableItemsChanged;
+      React.useImperativeHandle(ref, () => ({ scrollToEnd() {}, scrollToIndex: native.scrollToIndex }));
       return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
 });
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
@@ -450,6 +454,27 @@ it("keeps an unsent group draft while leaving the group view and reuses a matchi
   const f = fixture(); f.send.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable)); await mount(f, { ...f.api, ownerKey: "draft-owner:1" }); await click("Shared room"); await fill("Keep this draft"); await click("Back to group"); await click("Shared room");
   expect((document.querySelector('[aria-label="Message"]') as HTMLInputElement).value).toBe("Keep this draft"); await click("Send"); const original = f.send.mock.calls[0]![0];
   await click("Back to group"); await click("Shared room"); await click("Send"); expect(f.send.mock.calls[1]![0]).toEqual(original);
+});
+it("keeps offscreen failure alerts until their projected message is viewable in the foreground", async () => {
+  const f = fixture();
+  const source = create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check", authorId: "owner", sequence: 1n });
+  f.rows.push(source);
+  const pointer = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "failed", lease: 1n, sourceMessageId: source.id });
+  f.room.pendingFailures.push(pointer);
+  const manage = vi.fn(async (_input: Partial<contract.ManagePartnerNetworkRequest>) => create(contract.ManagePartnerNetworkResponseSchema,
+    { room: { ...f.room, pendingFailures: [], revision: 2n } }));
+  const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
+    { executions: [{ id: "failed", actorId: "partner", sourceMessageId: source.id, status: "failed", lease: 1n, failureCode: "NETWORK_ERROR" }] });
+  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures } as MobilePartnerNetworkApi);
+  await click("Shared room"); await act(async () => pause());
+  const seen = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
+  await click("View 1 companion failure");
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
+  expect(seen()).toEqual([]);
+  await act(async () => { native.viewable!({ viewableItems: [{ item: source, isViewable: true }] }); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  expect(seen()).toMatchObject([{ seenFailures: [pointer] }]);
+  expect(document.body.textContent).not.toContain("View 1 companion failure");
 });
 it("projects localized failures next to old loaded sources using complete bounded queries", async () => {
   const f = fixture(), query = vi.fn(async (request: Partial<contract.ReadPartnerNetworkFailuresRequest>) => create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: request.sourceMessageIds?.includes("source-0") ? [{ id: "failure", sourceMessageId: "source-0", actorId: "partner", status: "failed", failureCode: "AUTH_REQUIRED", lease: 1n }] : [] }));

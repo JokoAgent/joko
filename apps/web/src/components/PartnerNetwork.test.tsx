@@ -530,6 +530,32 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(sent); expect(uploadCount).toBe(1); expect(materialize).toHaveBeenCalledOnce();
     expect(resumed.element.querySelector("textarea")!.value).toBe("Keep this newer draft");
   });
+  it("waits for the failure notice to be visible after locating it before marking only its lease", async () => {
+    const f = setup();
+    const pointer = create(wire.PartnerNetworkFailurePointerSchema, { executionId: "failed-job", lease: 2n, sourceMessageId: "source" });
+    const failed = create(wire.PartnerNetworkRoomSchema, { ...room, pendingFailures: [pointer], unread: true });
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "source", authorId: "human", text: "Review", sequence: 1n }));
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: failed, messages: f.rows } }));
+    f.api.readPartnerNetworkFailures.mockImplementation(async () => create(wire.ReadPartnerNetworkFailuresResponseSchema,
+      { executions: [{ id: "failed-job", actorId: "partner", sourceMessageId: "source", lease: 2n, status: "failed", failureCode: "NETWORK_ERROR" }] }));
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { await settle(); });
+    const sent = () => f.api.managePartnerNetwork.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
+    const list = view.element.querySelector<HTMLElement>(".partner-group-timeline")!;
+    const notice = view.element.querySelector<HTMLElement>("[data-network-execution-failure]")!;
+    let top = 500;
+    vi.spyOn(list, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 300, 240));
+    vi.spyOn(notice, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, top, 200, 30));
+    notice.scrollIntoView = vi.fn();
+    await act(async () => { [...view.element.querySelectorAll("button")].find(button => button.textContent?.includes("View 1 companion failure"))!.click(); });
+    expect(notice.scrollIntoView).toHaveBeenCalledOnce();
+    expect(sent()).toEqual([]);
+    await act(async () => { top = 90; list.dispatchEvent(new Event("scroll")); await new Promise(resolve => setTimeout(resolve, 290)); });
+    expect(sent()).toMatchObject([{ seenFailures: [pointer] }]);
+    expect(view.element.textContent).not.toContain("View 1 companion failure");
+    expect(view.element.querySelector("[data-network-execution-failure]")).not.toBeNull();
+  });
   it("reads failures for every loaded old source and removes notices when authority clears them", async () => {
     const f = setup(); for (let index = 0; index < 215; index++) f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: `source-${index}`, text: `Message ${index}`, authorId: "human", sequence: BigInt(index + 1), createdAtMs: 1n }));
     f.api.readPartnerNetworkFailures.mockImplementation(async request => create(wire.ReadPartnerNetworkFailuresResponseSchema, { executions: request.sourceMessageIds?.includes("source-0") ? [{ id: "old-source-failure", sourceMessageId: "source-0", actorId: "partner", lease: 1n, status: "failed", failureCode: "RATE_LIMITED" }] : [] }));

@@ -1,6 +1,24 @@
-import { isPartnerNetworkFailureCode } from "@joko/contracts";
-import { networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
+import { create } from "@bufbuild/protobuf";
+import { isPartnerNetworkFailureCode, PartnerNetworkFailurePointerSchema, type PartnerNetworkFailurePointer } from "@joko/contracts";
+import { networkHash, networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
 import { partnerNetworkRuntimeFailureCode } from "./partner-network-failure.js";
+
+export function networkFailureReadKey(row: PartnerNetworkFailurePointer): string {
+  return networkHash([row.executionId, row.lease.toString(), row.sourceMessageId, row.threadRootId]);
+}
+
+export function pendingNetworkFailures(storage: PartnerNetworkStore, roomId: string, actorId: string) {
+  const reader = storage.failureReader(roomId, actorId);
+  const latest = storage.executions(roomId).filter(job => (job.failedAt ?? 0) > reader.baseline
+    && (job.status === "failed" || job.status === "unknown"))
+    .sort((a, b) => a.failedAt! - b.failedAt! || a.id.localeCompare(b.id)).slice(-50);
+  if (!latest.length) return [];
+  const current = new Set(readCurrentPartnerNetworkFailures(storage, roomId, actorId, latest.map(job => job.sourceMessageId)).map(job => job.id));
+  return latest.filter(job => current.has(job.id)).map(job => create(PartnerNetworkFailurePointerSchema, {
+    executionId: job.id, lease: BigInt(job.lease), sourceMessageId: job.sourceMessageId,
+    threadRootId: storage.message(roomId, job.sourceMessageId).threadRootId
+  })).filter(row => !reader.dismissed.includes(networkFailureReadKey(row)));
+}
 
 /** A bounded source selection, independent of the latest message/execution page.
  * Every pointer is read from the room authority at query time. */

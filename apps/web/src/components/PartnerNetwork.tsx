@@ -26,7 +26,7 @@ import { WorkspaceImageLightbox } from "./WorkspaceImageLightbox.js";
 import { NetworkPlanCard, NetworkPlanFollowUp, NetworkProjectSetting } from "./PartnerNetworkPlan.js";
 import { NetworkOwnerControls } from "./PartnerNetworkOwnerControls.js";
 import { readNetworkDraft, writeNetworkDraft, type NetworkComposerDraft } from "../partner-network-drafts.js";
-import { usePartnerNetworkFailures } from "../use-partner-network-failures.js";
+import { usePartnerNetworkFailures, useVisiblePartnerFailures } from "../use-partner-network-failures.js";
 import "./partner-network.css";
 import "./partner-groups.css";
 
@@ -184,7 +184,10 @@ export function PartnerNetworkPage({ controller, route, t, onOpenNavigation }: {
 interface NetworkConversationProps { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; controller: AppController; m: Copy; t: Translator; onOpenNavigation(): void; }
 function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
   const [thread, setThread] = useState(""), [focusId, setFocusId] = useState<string>(), [width, setWidth] = useState(50), layout = useRef<HTMLDivElement>(null), drag = useRef<{ start: number; width: number } | undefined>(undefined);
-  const open = (id: string, messageId?: string) => { setThread(id); setFocusId(messageId); };
+  const [focusFailure, setFocusFailure] = useState<wire.PartnerNetworkFailurePointer>();
+  const open = (id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer) => {
+    setThread(id); setFocusId(messageId); setFocusFailure(failure);
+  };
   useEffect(() => {
     const move = (event: PointerEvent) => { if (drag.current && layout.current) setWidth(Math.max(25, Math.min(75, drag.current.width + (drag.current.start - event.clientX) / layout.current.clientWidth * 100))); };
     const end = () => { drag.current = undefined; };
@@ -196,11 +199,14 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
     {thread && <><div className="partner-network-thread-resize" role="separator" aria-label={props.m.resizeThread} aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(width)} tabIndex={0}
       onPointerDown={event => { event.preventDefault(); drag.current = { start: event.clientX, width }; }} onDoubleClick={() => setWidth(50)}
       onKeyDown={event => { if (["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) { event.preventDefault(); setWidth(value => event.key === "Home" ? 50 : Math.max(25, Math.min(75, value + (event.key === "ArrowLeft" ? 5 : -5)))); } }} />
-      <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} setThread={open} /></div></>}
+      <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} focusFailure={focusFailure} setThread={open} /></div></>}
   </div>;
 }
 interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "queued" | "sending" | "failed" }
-function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, setThread }: NetworkConversationProps & { thread: string; openThread: string; focusId?: string; setThread(id: string, messageId?: string): void }) {
+function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusFailure, setThread }: NetworkConversationProps & {
+  thread: string; openThread: string; focusId?: string; focusFailure?: wire.PartnerNetworkFailurePointer;
+  setThread(id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer): void;
+}) {
   const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
   const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [settings, setSettings] = useState(false);
   const [draft, setDraft] = useState(initialDraft.text), [mentions, setMentions] = useState<string[]>([...initialDraft.mentions]), [quote, setQuote] = useState(initialDraft.quoteId), [attachments, setAttachments] = useState<wire.PartnerNetworkAttachment[]>([...initialDraft.attachments]), [pending, setPending] = useState<Pending[]>([]), [partners, setPartners] = useState<PartnerProfileView[]>([]);
@@ -293,7 +299,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined), lastRead = useRef(0n);
   const [dismissedThreads, setDismissedThreads] = useState(0n), [threadList, setThreadList] = useState(false);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
-  const following = useRef(!focusId), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
+  const following = useRef(!focusId && !focusFailure), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
   const loadedBefore = useRef<bigint[]>([]);
   const read = async (older = false, signal = lifetime.current.signal) => {
     const flight = { signal };
@@ -546,6 +552,41 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const interestingThreads = snapshot?.threads.filter(value => value.rootId !== openThread && value.unreadCount > 0n && (value.mentioned || value.following)) ?? [];
+  const alerts = !shareMode && !pollingStopped ? (room?.pendingFailures ?? []).filter(row =>
+    thread ? row.threadRootId === thread : !openThread || row.threadRootId !== openThread) : [];
+  const failureLabel = wire.partnerFailureLabel(alerts.length, controller.state.effectiveLocale);
+  const markingFailures = useRef(false);
+  const markFailures = async (seenFailures: wire.PartnerNetworkFailurePointer[]) => {
+    if (!room || !seenFailures.length || markingFailures.current) return;
+    const signal = lifetime.current.signal;
+    markingFailures.current = true;
+    try {
+      const result = await api.managePartnerNetwork({ ...target, operationId: randomUuid(), action: "mark-failures-read", seenFailures }, { signal });
+      if (signal.aborted || result.room?.id !== room.id || result.room.selfId !== room.selfId || result.room.joinId !== room.joinId) return;
+      setSnapshot(previous => previous?.room && previous.room.revision <= result.room!.revision
+        ? create(wire.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
+    } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
+    finally { markingFailures.current = false; }
+  };
+  useVisiblePartnerFailures(list, settings || threadList || failures.error ? [] : wire.projectedPartnerFailures(alerts, thread, failures.bySource), items => void markFailures(items));
+  const [locate, setLocate] = useState<wire.PartnerNetworkFailurePointer | undefined>(focusFailure);
+  const jumpFailure = (row: wire.PartnerNetworkFailurePointer) => {
+    if (row.threadRootId !== thread) { setThread(row.threadRootId, undefined, row); return; }
+    following.current = false; setLocate(row);
+  };
+  useEffect(() => {
+    if (!locate || !snapshot) return;
+    if (!alerts.some(row => row.executionId === locate.executionId && row.lease === locate.lease)) { setLocate(undefined); return; }
+    const notice = [...list.current?.querySelectorAll<HTMLElement>("[data-network-execution-failure]") ?? []]
+      .find(node => node.dataset.networkExecutionFailure === locate.executionId && node.dataset.failureLease === String(locate.lease));
+    if (notice) {
+      notice.scrollIntoView?.({ block: "center", behavior: "auto" }); setLocate(undefined); return;
+    }
+    if (messages.some(row => row.id === locate.sourceMessageId)) return;
+    const before = messages.find(row => row.threadRootId === thread)?.sequence;
+    if (!snapshot.hasMore || !before || loadedBefore.current.includes(before)) { setLocate(undefined); setError(m.sourceUnavailable); return; }
+    if (!activeRead.current) void read(true);
+  }, [locate, snapshot, messages, failures.bySource]);
   const newestUnread = interestingThreads.reduce((latest, value) => value.latestUnreadSequence > latest ? value.latestUnreadSequence : latest, 0n);
   const unreadStart = thread && openedRead.current !== undefined ? messages.findIndex(message => message.threadRootId === thread && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
   const firstReply = messages.findIndex(message => message.threadRootId === thread), showUnreadDivider = unreadStart > firstReply;
@@ -558,6 +599,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   </header>
     {error && <p className="partner-group-error" role="alert">{error}<Button onClick={() => { void read(); }}>{m.refresh}</Button></p>}
     {failures.error && !error && <p role="status">{m.unavailable}</p>}
+    {alerts.length > 0 && <div className="partner-network-failures" data-rendered-share-exclude="">
+      <Button tone="ghost" onClick={() => jumpFailure(alerts[0]!)}>{failureLabel.locate}</Button>
+      <Button tone="ghost" onClick={() => void markFailures(alerts)}>{failureLabel.dismiss}</Button>
+    </div>}
     {room?.state !== "active" && room && <p className="partner-group-error">{room.state === "archived" ? m.archived : m.dissolved}</p>}
     {!snapshot && !error && <Spinner />}
     <div className={`partner-group-timeline${shareMode ? " is-share-selecting" : ""}`} ref={list} data-timeline-session-id={timelineId} onScroll={() => { if (list.current) following.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight <= 48; markVisible(); }}><div className="partner-group-timeline-content">
@@ -624,7 +669,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   </section>;
 }
 function NetworkFailureNotice({ jobs, room, locale }: { jobs?: readonly wire.PartnerNetworkExecution[]; room?: wire.PartnerNetworkRoom; locale: string }) {
-  return <>{jobs?.map(job => <p data-rendered-share-exclude="" data-network-execution-failure={job.id} role="status" className="partner-group-error" key={`${job.id}:${job.lease}`}>
+  return <>{jobs?.map(job => <p data-rendered-share-exclude="" data-network-execution-failure={job.id} data-failure-lease={String(job.lease)} role="status" className="partner-group-error" key={`${job.id}:${job.lease}`}>
     {room?.members.find(actor => actor.id === job.actorId)?.name}: {wire.partnerNetworkFailureMessage(job.failureCode, locale)}</p>)}</>;
 }
 function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, download }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; attachment: wire.PartnerNetworkAttachment; owner: string; previewAllowed: boolean; m: Copy; t: Translator; download(): void }) {

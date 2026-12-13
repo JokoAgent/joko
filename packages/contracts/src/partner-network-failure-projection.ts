@@ -1,4 +1,14 @@
-import type { PartnerNetworkExecution } from "./gen/joko/v1/partner_network_pb.js";
+import type { PartnerNetworkExecution, PartnerNetworkFailurePointer } from "./gen/joko/v1/partner_network_pb.js";
+
+export function partnerFailureLabel(count: number, locale: string) {
+  return locale === "zh-CN" ? { locate: `查看 ${count} 条伙伴执行失败提醒`, dismiss: "全部标为已读" }
+    : { locate: `View ${count} companion failure${count === 1 ? "" : "s"}`, dismiss: "Mark all as read" };
+}
+export function projectedPartnerFailures(pending: readonly PartnerNetworkFailurePointer[], thread: string,
+  bySource: ReadonlyMap<string, readonly PartnerNetworkExecution[]>) {
+  return pending.filter(row => row.threadRootId === thread && bySource.get(row.sourceMessageId)?.some(job =>
+    job.id === row.executionId && job.lease === row.lease && job.sourceMessageId === row.sourceMessageId));
+}
 
 export function networkFailureSourceBatches(messages: readonly { readonly id: string; readonly deleted?: boolean }[]): readonly string[][] {
   const ids = [...new Set(messages.filter(message => !message.deleted).map(message => message.id).filter(Boolean))];

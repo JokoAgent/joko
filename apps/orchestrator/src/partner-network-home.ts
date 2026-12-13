@@ -253,6 +253,12 @@ export class PartnerNetworkHome {
     contract.taskShareOrigin(room.hostOrigin);
     if (room.id !== row.roomId || room.hostServerId !== row.serverId || room.revision < 1n
       || room.selfId && room.selfId !== row.memberId || !["active", "archived", "dissolved"].includes(room.state)) throw invalid();
+    if (room.pendingFailures.length > 50 || new Set(room.pendingFailures.map(row => row.executionId)).size !== room.pendingFailures.length
+      || room.pendingFailures.length && (room.selfId !== row.memberId || room.availability !== "available" || room.state !== "active")) throw invalid();
+    for (const failure of room.pendingFailures) {
+      networkIdentity(failure.executionId); networkIdentity(failure.sourceMessageId);
+      if (failure.threadRootId) networkIdentity(failure.threadRootId);
+    }
   }
   #single<T>(key: string, task: () => Promise<T>): Promise<T> { const old = this.#flights.get(key); if (old) return old as Promise<T>;
     const pending = task().finally(() => this.#flights.delete(key)); this.#flights.set(key, pending); return pending; }
