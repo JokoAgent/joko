@@ -476,6 +476,8 @@ interface ActiveWorker {
   registeredTelegramSpeakers?: Set<string>;
   telegramGroupMedia?: Map<string, TelegramGroupMedia>;
   telegramHistorySelections?: Map<string, TelegramHistorySelection>;
+  /** Ephemeral proof of a real owner input. It cannot be recovered from prompt text. */
+  scheduleOwners?: Map<string, string>;
 }
 
 interface TelegramHistorySelection {
@@ -821,6 +823,20 @@ export class MessagingManager {
       }
     }
     return targets;
+  }
+
+  scheduleResultOwner(sessionId: string, operationId: string,
+    input: { readonly runId: string; readonly id: string; readonly attemptId: string }): ScheduleResultRoute | undefined {
+    const request = this.#store.findMessagingInboundRequestByRunId(input.runId);
+    if (!request?.conversationId || request.status !== "queued" || request.protectedContent || request.operationId !== operationId
+      || request.attemptId !== input.attemptId || request.queueItemId !== input.id
+      || operationId !== `messaging-input-${request.id}`) return undefined;
+    const worker = this.#workers.get(request.connectionId);
+    if (!worker || worker.controller.signal.aborted || worker.generation !== request.channelGeneration) return undefined;
+    const key = worker.scheduleOwners?.get(request.id);
+    if (!key) return undefined;
+    return this.scheduleResultTargets(sessionId, request.conversationId).find(route =>
+      route.key === key && route.senderId === request.connectionId);
   }
 
   #scheduleFeishuReaders(sessionId: string) {
@@ -1788,7 +1804,11 @@ export class MessagingManager {
       this.#settlePartnerTaskReturn(input.sessionId, input.runId, input.outcome);
       return;
     }
-    if (request.runId === input.runId) this.#workers.get(request.connectionId)?.telegramHistorySelections?.delete(request.id);
+    if (request.runId === input.runId) {
+      const worker = this.#workers.get(request.connectionId);
+      worker?.telegramHistorySelections?.delete(request.id);
+      worker?.scheduleOwners?.delete(request.id);
+    }
     this.#stopWeChatPresence(request.id);
     this.#stopSlackPresence(request.id);
     this.#stopFeishuProgress(request.id);
@@ -3602,6 +3622,16 @@ export class MessagingManager {
     }
     if (execution.replayed) quote?.release();
     if (execution.value.queueItemId === "") throw new Error("Messaging Queue admission failed.");
+    if (!execution.replayed && (connection.channel === "feishu" || connection.channel === "lark")
+      && !origin && !activeConversation.partnerId && !event.protectedContent && !event.ambient && !event.speaker.isBot
+      && event.speaker.isOwner && event.speaker.providerUserId === connection.ownerProviderUserId) {
+      const worker = this.#workers.get(connection.id);
+      const route = this.scheduleResultTargets(activeConversation.sessionId, activeConversation.id)[0];
+      if (worker && worker.transport === transport && !worker.controller.signal.aborted && worker.generation === connection.generation
+        && route?.senderId === connection.id) {
+        (worker.scheduleOwners ??= new Map()).set(request.id, route.key);
+      }
+    }
     this.#registerTelegramGroupSpeaker(connection, event);
     if (connection.channel === "slack") {
       const queued = this.#store.getMessagingInboundRequest(request.id);

@@ -84,6 +84,8 @@ export class PartnerGroupManager {
   readonly #flights = new Set<Promise<unknown>>();
   readonly #interrupted = new Set<string>();
   readonly #blocked = new Set<string>();
+  readonly #scheduleOwners = new Map<string, { readonly lane: PartnerGroupSession; readonly route: ScheduleResultRoute;
+    readonly current: () => boolean }>();
   #started = false;
   #closed = false;
   constructor(readonly options: {
@@ -154,6 +156,19 @@ export class PartnerGroupManager {
       }
     }
     return routes;
+  }
+
+  scheduleResultOwner(sessionId: string, operationId: string): ScheduleResultRoute | undefined {
+    const turn = this.#scheduleOwners.get(operationId);
+    if (!turn || turn.lane.sessionId !== sessionId || !turn.current()) return undefined;
+    turn.lane.assertCurrent();
+    return this.scheduleResultTargets(turn.route.id).find(route => route.key === turn.route.key);
+  }
+
+  scheduleResultLane(sessionId: string, route: ScheduleResultRoute): string | undefined {
+    const lane = this.options.storage.lanes(route.id).find(item => item.sessionId === sessionId && item.planId === null
+      && item.groupId === route.id && item.partnerId === route.senderId && item.phase === "ready");
+    return lane && operationBodyHash([lane.operationId, lane.profileVersion, lane.createdAt]);
   }
 
   scheduleResultReceipt(route: ScheduleResultRoute, runId: string, fingerprint: string): string | undefined {
@@ -400,8 +415,17 @@ export class PartnerGroupManager {
             ...(message.attachments.length ? { attachments: message.attachments.map(attachment => attachment.name) } : {}) };
         }), omitted: delta.omitted, earlierAttachments: delta.attachments.filter(attachment => !shownIds.has(attachment.id)).map(attachment => attachment.name),
         attachmentsLeftOut: delta.leftOut, previousTurnInterrupted: this.#interrupted.delete(lane.sessionId) });
-      return await this.#execute(lane, `${round.id}:${member.partnerId}:${this.#id()}`, prompt, delta.attachments, round.abort.signal,
-        this.options.turnTimeoutMs ?? 5 * 60_000, () => this.options.storage.advanceDelivered(group.id, member.partnerId, delta.deliveredThrough));
+      const clientId = `${round.id}:${member.partnerId}:${this.#id()}`;
+      const route = delta.recent.some(message => message.authorKind === "user")
+        ? this.scheduleResultTargets(group.id).find(item => item.senderId === member.partnerId) : undefined;
+      const operationId = `group-input:${clientId}`;
+      if (route) this.#scheduleOwners.set(operationId, { lane, route, current: () => live() && !round.abort.signal.aborted });
+      try {
+        return await this.#execute(lane, clientId, prompt, delta.attachments, round.abort.signal,
+          this.options.turnTimeoutMs ?? 5 * 60_000, () => this.options.storage.advanceDelivered(group.id, member.partnerId, delta.deliveredThrough));
+      } finally {
+        this.#scheduleOwners.delete(operationId);
+      }
     } catch { return round.abort.signal.aborted ? { kind: "cancelled" } : { kind: "failed", notice: "member-unavailable" }; }
   }
   async #execute(lane: PartnerGroupSession, clientId: string, prompt: string, attachments: readonly PartnerGroupAttachment[], parentSignal: AbortSignal,

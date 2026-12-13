@@ -68,6 +68,9 @@ import {
 } from "./messaging-manager.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
+import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
+import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
+import { SchedulerToolBridgeProvider } from "./scheduler-tool-provider.js";
 import { SessionHost } from "./session-host.js";
 import { PartnerManager } from "./partner-manager.js";
 import { PartnerMessagingRuntime } from "./partner-messaging.js";
@@ -3444,6 +3447,59 @@ describe("MessagingManager", () => {
     }));
     expect(lost.polls).toBe(1);
     expect(current.ownerProviderUserId).toBe("ding-owner");
+  });
+
+  it.each([true, false])("authenticates the live Feishu Schedule creator and fences the next input (owner = %s)", async isOwner => {
+    const batch = feishuInitialBatch();
+    const message = feishuMessage({ messageId: "om_group", conversationId: "oc_group", conversationKind: "group",
+      threadId: "omt_topic", text: "Owner request: schedule a report" });
+    const transport = new FakeFeishuTransport({ ...batch, events: [{ ...message, speaker: {
+      ...message.speaker, providerUserId: isOwner ? "ou_owner" : "ou_guest", isOwner
+    } }] });
+    const adapter = new SlowFakeAdapter();
+    const fixture = await createFixture(undefined, () => adapter, undefined, undefined, () => transport);
+    const { store, manager } = fixture;
+    manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = manager.createFeishuConnection({ channel: "feishu", configuration: feishuConfiguration() });
+    await replaceCredential(fixture, created, "feishu", true);
+    await vi.waitFor(() => {
+      const request = store.listMessagingInboundRequests()[0];
+      expect(request?.status).toBe("queued");
+      expect(store.getQueueItem(request!.queueItemId!).state).toBe("backend_accepted");
+    }, { timeout: 5000 });
+    const request = store.listMessagingInboundRequests()[0]!;
+    const queue = store.getQueueItem(request.queueItemId!);
+    const task = store.getSession(queue.sessionId).descriptor;
+    const delivery = new ScheduleResultDelivery(store, () => undefined, manager, id => id === "desktop"
+      ? { id, deviceId: "device", name: "Desktop", authKeyDigest: "fixture-digest", state: "active", pairedAt: 1, revision: 1n } : undefined);
+    const provider = new SchedulerToolBridgeProvider({ store, coordinator: () => ({ resultDelivery: delivery,
+      runNowWithResult: async () => { throw new Error("Must not run when created."); } }),
+      runNotifications: new ScheduleRunNotificationController(store), hookScripts: new ScheduleHookScriptInstaller() });
+    expect(provider.toolsForSession(task.id).find(tool => tool.name === "schedule_create")?.requiresNativeRoot).toBe(true);
+    const context = { sessionId: task.id, targetId: task.targetId, generation: task.binding.generation,
+      inputQueueItem: { id: queue.id, runId: queue.runId, attemptId: queue.attemptId! },
+      assertCurrent: vi.fn(), assertNativeRoot: vi.fn(), nativeRootQueueInput: { queueItemId: queue.id, assertCurrent: vi.fn() } };
+    const createReport = async (label: string, scope: typeof context) => {
+      const result = await provider.callTool("schedule_create", { name: label, kind: "manual", prompt: "report",
+        bindToCurrentSession: true }, undefined, scope);
+      expect(result.isError).toBe(false);
+      return result.structuredContent?.["data"] as { id: string; resultDelivery?: string };
+    };
+    const foreign = await createReport("Different input", { ...context,
+      nativeRootQueueInput: { ...context.nativeRootQueueInput, queueItemId: "other-input" } });
+    expect(foreign.resultDelivery).toBeUndefined();
+    const report = await createReport("Current input", context);
+    expect(report.resultDelivery).toBe(isOwner ? "channel" : undefined);
+    const selection = () => delivery.options("desktop", task.targetId, task.id, report.id);
+    expect(selection().selected?.channelKey).toBe(isOwner ? selection().channels[0]!.key : "");
+    await adapter.finish();
+    await vi.waitFor(() => expect(store.getMessagingInboundRequest(request.id).status).not.toBe("queued"));
+    expect((await createReport("Ended input", context)).resultDelivery).toBeUndefined();
+    if (isOwner) {
+      expect(delivery.capture(store.getSchedule(report.id), "next-run")).toBeTypeOf("function");
+      delivery.configure("desktop", store.getSchedule(report.id), { channelKey: "", groupKey: "" });
+      expect(delivery.capture(store.getSchedule(report.id), "later-run")).toBeUndefined();
+    }
   });
 
   async function connectedFeishuTopic() {

@@ -5,6 +5,7 @@ import {
   type ScheduleDeliveryKind, type ScheduleDeliveryState, type ScheduleRecord, type ScheduleRunRecord
 } from "@joko/store";
 import type { MessagingManager } from "./messaging-manager.js";
+import type { BridgeToolCallContext } from "./mcp-router.js";
 import type { PartnerGroupManager } from "./partner-group-manager.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isProjectScheduleTargetTrusted } from "./project-automation-config.js";
@@ -25,6 +26,8 @@ export interface ScheduleResultRoute {
 
 interface Selection { readonly groupKey: string; readonly channelKey: string }
 interface Grant {
+  /** For in-conversation consent, ownerId identifies the original task. */
+  readonly fromTurn?: true;
   readonly ownerId: string;
   readonly ownerStamp: string;
   readonly scope: string;
@@ -46,8 +49,8 @@ interface Job {
   readonly textHash?: string;
   readonly part?: { readonly id: string; readonly count: number; readonly index: number; readonly hash: string };
 }
-type Groups = Pick<PartnerGroupManager, "scheduleResultTargets" | "scheduleResultReceipt" | "postScheduleResult">;
-type Channels = Pick<MessagingManager, "scheduleResultTargets" | "enqueueScheduleResultPart" | "wakeDeliveries">;
+type Groups = Pick<PartnerGroupManager, "scheduleResultTargets" | "scheduleResultReceipt" | "postScheduleResult" | "scheduleResultOwner" | "scheduleResultLane">;
+type Channels = Pick<MessagingManager, "scheduleResultTargets" | "enqueueScheduleResultPart" | "wakeDeliveries" | "scheduleResultOwner">;
 
 function jobKey(kind: ScheduleDeliveryKind, runId: string) { return `${kind}:${runId}`; }
 function field(kind: ScheduleDeliveryKind) { return kind === "group" ? "groupKey" : "channelKey"; }
@@ -98,6 +101,14 @@ export class ScheduleResultDelivery {
     return this.store.findSetting<Grant>("service", scheduleId, scheduleDeliveryGrantKey(kind));
   }
 
+  #turnStamp(kind: ScheduleDeliveryKind, sessionId: string, route: ScheduleResultRoute) {
+    const binding = this.#binding(sessionId);
+    if (!binding) return undefined;
+    const authority = kind === "group" ? this.groups()?.scheduleResultLane(sessionId, route)
+      : this.channels?.scheduleResultTargets(sessionId, route.id).find(item => item.key === route.key && item.senderId === route.senderId)?.key;
+    return authority && operationBodyHash(["schedule-turn", kind, sessionId, binding, route.key, authority]);
+  }
+
   #routes(kind: ScheduleDeliveryKind, targetId: string, boundSessionId: string, id?: string): ScheduleResultRoute[] {
     if (kind === "group") return this.groups()?.scheduleResultTargets(id) ?? [];
     const channels = this.channels;
@@ -125,11 +136,15 @@ export class ScheduleResultDelivery {
     const targets = (kind: ScheduleDeliveryKind) => scope === undefined ? [] : this.#routes(kind, targetId, boundSessionId).map(route => ({
       key: scopedChoice(route, scope, owner), destination: route.destination, sender: route.sender
     }));
+    const selected = (kind: ScheduleDeliveryKind) => {
+      const grant = scheduleId ? this.#grant(scheduleId, kind)?.value : undefined;
+      return grant?.fromTurn ? scopedChoice(grant.route, grant.scope, owner) : grant?.choice ?? "";
+    };
     return {
       groups: targets("group"), channels: targets("channel"),
       selected: {
-        groupKey: scheduleId ? this.#grant(scheduleId, "group")?.value.choice ?? "" : "",
-        channelKey: scheduleId ? this.#grant(scheduleId, "channel")?.value.choice ?? "" : ""
+        groupKey: selected("group"),
+        channelKey: selected("channel")
       }
     };
   }
@@ -162,13 +177,53 @@ export class ScheduleResultDelivery {
     });
   }
 
+  /** Only called in the creating transaction. Never infer the requester from a
+   * prompt, a previous turn, the task's title, or a tool-supplied recipient. */
+  authorizeCreation(schedule: ScheduleRecord, context: BridgeToolCallContext): ScheduleDeliveryKind | undefined {
+    const input = context.inputQueueItem, sessionId = context.sessionId;
+    if (!input || !context.assertCurrent || !context.assertNativeRoot || context.targetId !== schedule.targetId
+      || context.nativeRootQueueInput && context.nativeRootQueueInput.queueItemId !== input.id
+      || schedule.sessionId !== undefined && schedule.sessionId !== sessionId || isPartnerRoutineSchedule(schedule)
+      || scheduleExtensionSnapshot(schedule.executionSnapshot).executionMode !== "agent") return undefined;
+    context.assertCurrent();
+    context.assertNativeRoot();
+    context.nativeRootQueueInput?.assertCurrent();
+    const queue = this.store.findQueueItemByRunId(sessionId, input.runId), run = this.store.findRun(input.runId)?.descriptor;
+    if (queue?.id !== input.id || queue.attemptId !== input.attemptId || !["dispatching", "backend_accepted"].includes(queue.state)
+      || run?.source !== "system" || run.sessionId !== sessionId || run.activeAttemptId !== input.attemptId) return undefined;
+    const attempt = this.store.getAttempt(input.attemptId).descriptor, caller = this.store.getSession(sessionId).descriptor;
+    if (caller.targetId !== schedule.targetId || caller.backendId !== schedule.backendId || caller.binding.generation !== context.generation
+      || attempt.runId !== run.id || attempt.endedAt !== undefined || attempt.generation !== caller.binding.generation
+      || attempt.backendInstanceGeneration !== this.store.getBackend(caller.backendId).descriptor.instanceGeneration) return undefined;
+    const operation = this.store.findOperation(queue.operationId);
+    if (operation?.kind !== "service_send_input" || operation.connectionId || operation.status !== "completed") return undefined;
+    const kind = operation.id.startsWith("group-input:") ? "group" : operation.id.startsWith("messaging-input-") ? "channel" : undefined;
+    if (!kind || this.#grant(schedule.id, kind)) return undefined;
+    const source = kind === "group" ? this.groups()?.scheduleResultOwner(sessionId, operation.id)
+      : this.channels?.scheduleResultOwner(sessionId, operation.id, input);
+    if (!source) return undefined;
+    const bound = schedule.sessionMode === "bound" ? sessionId : "";
+    const scope = this.#scope(schedule.targetId, bound);
+    const route = this.#routes(kind, schedule.targetId, bound, source.id).find(item =>
+      item.key === source.key && item.senderId === source.senderId);
+    if (!route || !scope) return undefined;
+    const ownerStamp = this.#turnStamp(kind, sessionId, route);
+    if (!ownerStamp) return undefined;
+    const grant: Grant = { fromTurn: true, ownerId: sessionId, ownerStamp, scope, route,
+      choice: scopedChoice(route, scope, ownerStamp), definition: scheduleDeliveryDefinition(schedule),
+      ...(bound ? { pinnedBinding: this.#binding(sessionId)! } : {}) };
+    this.store.setSetting("service", schedule.id, scheduleDeliveryGrantKey(kind), grant);
+    return kind;
+  }
+
   #current(scheduleId: string, kind: ScheduleDeliveryKind, revision: string, allowConsumed: boolean): boolean {
     try {
       const saved = this.#grant(scheduleId, kind), schedule = this.store.findSchedule(scheduleId);
       if (!saved || saved.revision.toString() !== revision || !schedule || this.store.findPendingScheduleDeletionCleanupForSchedule(scheduleId)
         || !schedule.enabled && !(allowConsumed && schedule.kind === "one_shot" && schedule.nextRunAt === undefined)) return false;
       const grant = saved.value, bound = schedule.sessionMode === "bound" ? schedule.sessionId ?? "" : "";
-      if (this.#ownerStamp(grant.ownerId) !== grant.ownerStamp || grant.definition !== scheduleDeliveryDefinition(schedule)
+      const ownerStamp = grant.fromTurn ? this.#turnStamp(kind, grant.ownerId, grant.route) : this.#ownerStamp(grant.ownerId);
+      if (!ownerStamp || ownerStamp !== grant.ownerStamp || grant.definition !== scheduleDeliveryDefinition(schedule)
         || this.#scope(schedule.targetId, bound) !== grant.scope
         || grant.pinnedBinding !== undefined && (!schedule.sessionId || this.#binding(schedule.sessionId) !== grant.pinnedBinding)
         || !isProjectScheduleTargetTrusted(this.store, schedule.executionSnapshot, schedule.targetId)) return false;

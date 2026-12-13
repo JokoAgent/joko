@@ -44,6 +44,35 @@ async function fixture(withPlan = false) {
 }
 
 describe("Partner group execution owner", () => {
+  it("only identifies the active group speaker as a Schedule delivery owner for that exact input", async () => {
+    const f = await fixture();
+    const writer = f.members[0]!;
+    const lane = f.storage.claimLane({ groupId: f.group.id, partnerId: writer.id, profileVersion: writer.profileVersion,
+      planId: null, operationId: "writer-lane" });
+    const ready = f.storage.updateLane(lane, { phase: "ready", sessionId: writer.id, profileVersion: writer.profileVersion });
+    let active = "";
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    f.runtime.execute = async input => {
+      input.onAccepted();
+      active = `group-input:${input.clientId}`;
+      await gate;
+      return { status: "completed", text: "NO_REPLY" };
+    };
+    await f.send("@Writer prepare a schedule", "owner-schedule-turn");
+    await vi.waitFor(() => expect(active).not.toBe(""));
+    try {
+      const route = f.manager.scheduleResultOwner(writer.id, active)!;
+      expect(route).toMatchObject({ id: f.group.id, senderId: writer.id });
+      expect(f.manager.scheduleResultOwner(f.members[1]!.id, active)).toBeUndefined();
+      expect(f.manager.scheduleResultOwner(writer.id, active + "-stale")).toBeUndefined();
+      expect(f.manager.scheduleResultLane(writer.id, route)).toBeTruthy();
+      f.storage.updateLane(ready, { phase: "archived", sessionId: null, profileVersion: writer.profileVersion });
+      expect(f.manager.scheduleResultLane(writer.id, route)).toBeUndefined();
+    } finally { release(); }
+    await vi.waitFor(() => expect(f.manager.scheduleResultOwner(writer.id, active)).toBeUndefined());
+  });
+
   it("delivers the admitted run once across a lost group receipt and fences grants, senders and silent results", async () => {
     const f = await fixture();
     const store = new OperationalStore(":memory:");

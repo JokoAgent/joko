@@ -65,6 +65,7 @@ export const SCHEDULER_TOOL_NAMES = [
 ] as const;
 
 export interface SchedulerToolCoordinator {
+  readonly resultDelivery?: Pick<import("./schedule-result-delivery.js").ScheduleResultDelivery, "authorizeCreation"> | undefined;
   canFollowPullRequestInTask?(sessionId: string): boolean;
   readonly retryPendingScheduleDeletion?: (operationId: string) => void;
   readonly pluginEvents?: Pick<SchedulePluginEventQueue, "listSources" | "validateSources">;
@@ -356,6 +357,18 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     } catch {
       return false;
     }
+  }
+
+  toolsForSession(sessionId: string): readonly McpToolDescriptor[] {
+    const conversation = this.#store.listMessagingConversations({ sessionId, statuses: ["active"] }).some(row => {
+      const channel = this.#store.findMessagingConnection(row.connectionId)?.channel;
+      return !row.partnerId && (channel === "feishu" || channel === "lark");
+    });
+    if (!conversation && !this.#dedicatedSessions?.()?.groupSession(sessionId)) return this.tools;
+    return this.tools.map(tool => tool.name === "schedule_create" ? {
+      ...tool, requiresNativeRoot: true as const,
+      description: tool.description + " An authenticated owner turn can deliver successful agent results back to this conversation. Check the resultDelivery receipt."
+    } : tool);
   }
 
   async callTool(
@@ -680,9 +693,13 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       const account = boundOneShotScheduleProvider(draft) === undefined ? undefined : await this.#captureScheduleSubscription?.(draft, signal);
       signal?.throwIfAborted(); context.assertCurrent?.(); this.#requireCaller(context); account?.assertCurrent();
       this.#validatePullRequest(draft, extension);
-      return this.#savedSchedule(this.#store.upsertSchedule(account === undefined ? draft : {
-        ...draft, executionSnapshot: { ...executionSnapshot, nativeSubscriptionAccountKey: account.accountKey }
-      }));
+      return this.#store.transaction(store => {
+        const saved = store.upsertSchedule(account === undefined ? draft : {
+          ...draft, executionSnapshot: { ...executionSnapshot, nativeSubscriptionAccountKey: account.accountKey }
+        });
+        const resultDelivery = this.#coordinator()?.resultDelivery?.authorizeCreation(saved, context);
+        return { ...this.#savedSchedule(saved), ...(resultDelivery ? { resultDelivery } : {}) };
+      });
     }
     if (extension.followPullRequest) {
       throw new SchedulerToolError("INVALID_ARGS", "Bind an ordinary task to follow a pull request.");
