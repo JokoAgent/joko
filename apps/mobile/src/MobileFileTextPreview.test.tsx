@@ -211,9 +211,9 @@ describe("native file reading", () => {
       expect(reader.source.html).toContain('\\"dark-mode\\":\\"auto\\"');
       const decision = vi.fn();
       const navigate = createOnShouldStartLoadWithRequest(decision, reader.originWhitelist, reader.onShouldStartLoadWithRequest);
-      navigate({ nativeEvent: { url: "about:blank", lockIdentifier: 1 } });
+      navigate({ nativeEvent: { url: "about:blank", lockIdentifier: 1 } } as Parameters<typeof navigate>[0]);
       expect(decision).toHaveBeenLastCalledWith(true, "about:blank", 1);
-      navigate({ nativeEvent: { url: "https://example.test/leak", lockIdentifier: 2 } });
+      navigate({ nativeEvent: { url: "https://example.test/leak", lockIdentifier: 2 } } as Parameters<typeof navigate>[0]);
       expect(decision).toHaveBeenLastCalledWith(false, "https://example.test/leak", 2);
 
       // Source toggle keeps exact raw XML.

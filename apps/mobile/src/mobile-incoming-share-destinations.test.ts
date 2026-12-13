@@ -44,10 +44,10 @@ describe("mobile incoming-share task destinations", () => {
   it("orders tasks pinned-first then by recent activity and excludes partner canonical tasks when requested", () => {
     const owner = {
       sessions: [
-        { sessionId: "older", targetId: "active", backendId: "text", pinned: false, updatedAt: { seconds: 100n, nanos: 0 } },
-        { sessionId: "partner-canon", targetId: "active", backendId: "text", pinned: true, updatedAt: { seconds: 500n, nanos: 0 } },
-        { sessionId: "pinned-task", targetId: "active", backendId: "text", pinned: true, updatedAt: { seconds: 50n, nanos: 0 } },
-        { sessionId: "newer", targetId: "active", backendId: "text", pinned: false, updatedAt: { seconds: 300n, nanos: 0 } }
+        { sessionId: "older", targetId: "active", backendId: "text", pinned: false, lastActivityAt: { seconds: 100n, nanos: 0 } },
+        { sessionId: "partner-canon", targetId: "active", backendId: "text", pinned: true, lastActivityAt: { seconds: 500n, nanos: 0 } },
+        { sessionId: "pinned-task", targetId: "active", backendId: "text", pinned: true, lastActivityAt: { seconds: 50n, nanos: 0 } },
+        { sessionId: "newer", targetId: "active", backendId: "text", pinned: false, lastActivityAt: { seconds: 300n, nanos: 0 } }
       ],
       targets: [{ targetId: "active", backendId: "text", state: TargetState.ACTIVE }],
       backends: [{ backendId: "text", capabilities: { capabilities: [{ name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED }] } }]
@@ -101,7 +101,7 @@ describe("mobile incoming-share task destinations", () => {
             { partnerId: "ready-1", displayName: "Ada", lifecycle: "active", initializationState: "ready", canonicalSessionId: "sess-a", updatedAt: 500 },
             { partnerId: "paused-1", displayName: "Paused Bot", lifecycle: "paused", initializationState: "ready", canonicalSessionId: "sess-a", updatedAt: 400 },
             { partnerId: "init-1", displayName: "New Bot", lifecycle: "active", initializationState: "pending", updatedAt: 300 },
-            { partnerId: "deleted-1", displayName: "Gone", lifecycle: "deleted", initializationState: "ready", updatedAt: 200 }
+            { partnerId: "archived-1", displayName: "Gone", lifecycle: "archived", initializationState: "ready", updatedAt: 200 }
           ]
         }
       }

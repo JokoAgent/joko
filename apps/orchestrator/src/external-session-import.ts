@@ -908,14 +908,14 @@ export class ExternalSessionImportManager {
         ? { opaqueRef: source.sourceSessionId, nativeSessionId: source.sourceSessionId, generation: 1 }
         : { opaqueRef: `import:${sessionId}`, generation: 1 };
 
-      const title = repairImportedSessionTitle(candidate.title, adapter.label, messages);
+      const title = repairImportedSessionTitle(candidate.title, messages, adapter.label);
       const handoffText = buildSessionHandoffContext(messages, {
         sourceLabel: adapter.label,
         title,
         cwd: normalizedCwd
       });
 
-      const firstModel = route.backend.descriptor.models.find(m => m.available);
+      const firstModel = route.backend.descriptor.models.find(m => m.defaultVisible !== false) ?? route.backend.descriptor.models[0];
       const createdAt = source.createdAt > 0 ? source.createdAt : now;
       const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
 

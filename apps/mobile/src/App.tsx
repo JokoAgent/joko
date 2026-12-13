@@ -2677,11 +2677,11 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   );
   const incomingPartnerShards = useSyncExternalStore(
     (listener) => partnerRoster.subscribe(listener),
-    () => partnerRoster.shards
+    () => partnerRoster.snapshot
   );
   const incomingGroupShards = useSyncExternalStore(
     (listener) => partnerGroupRoster.subscribe(listener),
-    () => partnerGroupRoster.shards
+    () => partnerGroupRoster.snapshot
   );
   const initialIdentity = state.activeProfileId ? { profileId: state.activeProfileId } : undefined;
   const initialDraft = initialIdentity ? mobileNewTaskDrafts.readSync(initialIdentity) : null;
@@ -3863,7 +3863,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           draftRef.current = next;
           setDraft(next);
         }
-      } else if (mountedRef.current && profileIdRef.current === ownerProfileId) {
+      } else if (destination.kind === "existing_task" && mountedRef.current && profileIdRef.current === ownerProfileId) {
         setIncomingExistingDraft(mobileComposerDrafts.readSync({ profileId: ownerProfileId,
           sessionId: destination.sessionId }) ?? emptyMobileComposerDraft());
       }
@@ -9707,7 +9707,7 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
         onOpen={(source) => {
           if (source.kind === "artifact") {
             if (mobileImageGalleryMediaType(source.artifact.blob?.mediaType ?? "")
-              && !isDrawioFilePath(source.artifact.blob?.fileName ?? source.artifact.label)) openGallery(source);
+              && !isDrawioFilePath(source.artifact.blob?.fileName || source.artifact.title)) openGallery(source);
             else openPreview(source);
           } else if (source.kind === "workspace-entry") {
             if (source.entry.kind === FileKind.DIRECTORY) run(() => client.previewWorkspaceEntry(source.entry));
@@ -10012,7 +10012,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
           </View>
           : preview.kind === "text" ? <MobileFileTextPreview key={preview.revisionKey + "/" + preview.focusLine + "/" + preview.focusColumn}
             preview={preview} locale={locale} colors={colors} client={client} onViewChange={onTextViewChange}
-            themePreference={mobileThemePreferences.snapshot.preference}
+            themePreference={mobileThemePreferences?.snapshot?.preference ?? "system"}
             workspaceHtmlNavigation={workspaceHtmlNavigation} actions={{ ...textActions, busy: blocked || !textActions.available }} />
           : <View style={styles.previewMessage}>
             <Text accessibilityRole="alert" style={[styles.label, { color: preview.kind === "error" ? colors.negative : colors.ink }]}>

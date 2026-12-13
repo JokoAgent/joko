@@ -85,7 +85,7 @@ export function mobileIncomingShareTaskDestinations(
 }
 
 function sessionTimestampMs(session: Session): number {
-  const stamp = session.updatedAt ?? session.createdAt;
+  const stamp = session.lastActivityAt ?? session.createdAt;
   if (!stamp) return 0;
   return Number(stamp.seconds ?? 0n) * 1000 + Math.floor((stamp.nanos ?? 0) / 1_000_000);
 }
@@ -126,7 +126,7 @@ export function mobileIncomingSharePartnerDestinations(
   );
   if (shard.status === "online" && shard.catalog) {
     return [...shard.catalog.partners]
-      .filter((partner) => partner.lifecycle !== "deleted")
+      .filter((partner) => partner.lifecycle !== "archived")
       .map((partner): MobileIncomingSharePartnerDestination => {
         if (partner.lifecycle === "paused") {
           return {
@@ -172,7 +172,7 @@ export function mobileIncomingSharePartnerDestinations(
       );
   }
   return shard.display
-    .filter((partner) => partner.lifecycle !== "deleted")
+    .filter((partner) => partner.lifecycle !== "archived")
     .map((partner): MobileIncomingSharePartnerDestination => ({
       partnerId: partner.partnerId,
       displayName: partner.displayName,

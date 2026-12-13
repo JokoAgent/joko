@@ -8677,7 +8677,7 @@ export class MobileClient {
       } else if (blob.byteSize > BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES)) {
         preview = { ...base, kind: "unsupported",
           reason: `This ${mediaType} file is ${blob.byteSize.toString(10)} bytes and exceeds the mobile preview limit.` };
-      } else if (mediaType.startsWith("image/") && !isDrawioFilePath(blob.fileName || current.label)) {
+      } else if (mediaType.startsWith("image/") && !isDrawioFilePath(blob.fileName || current.title)) {
         const download = await this.network.downloadBlob(context.credential, blob, controller.signal);
         const decoded = mobileImageGalleryMediaType(mediaType) ? inspectMobileImageGalleryBytes(download.bytes, mediaType) : undefined;
         preview = { ...base, kind: "image", dataUri: decoded ? mobileImageGalleryPreviewUri(download.bytes, decoded) : bytesToDataUri(download.bytes, download.mediaType),
@@ -9400,7 +9400,7 @@ export class MobileClient {
           || observedArtifactCounts.get(observed.artifactId) !== 1) return [];
         const current = currentById.get(observed.artifactId);
         if (!current || !sameFilesComposerArtifact(current, observed) || current.sessionId !== context.authority.sessionId
-          || isDrawioFilePath(current.blob?.fileName ?? current.label)) return [];
+          || isDrawioFilePath(current.blob?.fileName || current.title)) return [];
         const page = mobileImageGalleryPage({
           pageId: `artifact:${current.sessionId}:${current.artifactId}:${current.blob?.blobId ?? ""}`,
           title: artifactTitle(current),

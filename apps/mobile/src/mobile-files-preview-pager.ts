@@ -25,7 +25,7 @@ export function mobileWorkspacePreviewPages(entries: readonly WorkspaceEntry[], 
 }
 export function mobileGeneratedPreviewPages(artifacts: readonly Artifact[], sort: MobileFilesSortMode, selectedId: string): readonly MobileFilesPreviewPage[] {
   const files = sortMobileGeneratedArtifacts(artifacts, sort).filter((artifact) => !mobileImageGalleryMediaType(artifact.blob?.mediaType ?? "")
-    || isDrawioFilePath(artifact.blob?.fileName ?? artifact.label));
+    || isDrawioFilePath(artifact.blob?.fileName || artifact.title));
   const selected = artifacts.find((artifact) => artifact.artifactId === selectedId);
   if (!selected) throw new Error("The selected Generated file is no longer in its canonical catalog.");
   return (files.some((artifact) => artifact.artifactId === selectedId) ? files : [selected]).map((artifact) => ({

@@ -116,7 +116,7 @@ function makeCandidate(overrides: Partial<{
   cwd: string;
   dialogue: boolean;
   missingDir: boolean;
-  unsupportedVersion: boolean;
+  unsupportedVersion: string;
   sizeBytes: bigint;
 }>): ExternalSessionImportCandidate {
   const key = overrides.key ?? "claude:sess-1";
@@ -135,7 +135,7 @@ function makeCandidate(overrides: Partial<{
     groupPath: overrides.cwd ?? "/work/alpha",
     dialogue: overrides.dialogue ?? false,
     missingDir: overrides.missingDir ?? false,
-    unsupportedVersion: overrides.unsupportedVersion ?? false,
+    unsupportedVersion: overrides.unsupportedVersion ?? "",
     archived: false
   });
 }
