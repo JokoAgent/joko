@@ -103,6 +103,27 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
       }
     };
     await expectSegments();
+    const thoughtRun = queueRunIdFrom(await submit(clients.operation, connectionId,
+      sendInputMutation(sessionId, initial.version!.generation, "ACP thought receipt")));
+    await waitFor(() => clients.run.getRun({ runId: thoughtRun }), result => result.run?.state === RunState.SUCCEEDED, "the ACP thinking phases");
+    const thoughtEvents = (await clients.session.listSessionTimeline({ sessionId, limit: 100 })).events.filter(event => event.identity?.runId === thoughtRun);
+    const sources = [...new Set(thoughtEvents.flatMap(event => event.payload?.kind.case === "thinkingDelta"
+      ? [event.payload.kind.value.messageId + ":thinking:" + event.payload.kind.value.contentIndex] : []))];
+    expect(sources).toHaveLength(2);
+    const finished = thoughtEvents.flatMap(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT
+      ? [event.payload.kind.value.messageId] : []);
+    expect(finished).toHaveLength(2);
+    const expectThinkingOnce = async () => {
+      for (const [index, text] of ["Checking.", "Ready."].entries()) {
+        await timeline.locator(`[data-timeline-item-ids~="${finished[index]}"]`).getByText(text, { exact: true }).waitFor();
+        expect(await timeline.getByText(text, { exact: true }).count()).toBe(1);
+      }
+      // The work groups may be folded; count their actual child identities, not open details.
+      const children = await timeline.locator("[data-timeline-item-ids]").evaluateAll(rows => rows.flatMap(row =>
+        (row.getAttribute("data-timeline-item-ids") ?? "").split(" ").filter(id => id.includes(":thinking:"))));
+      expect(children).toEqual(sources);
+    };
+    await expectThinkingOnce();
     await observer.page.getByRole("button", { name: "Task account", exact: true }).click();
     const task = observer.page.getByRole("dialog", { name: "Task account" });
     await task.getByText("Independent identity", { exact: true }).waitFor();
@@ -132,6 +153,7 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
     }
     await expectOneReply();
     await expectSegments();
+    await expectThinkingOnce();
     await taskAccount.click();
     await task.getByText(/Signed out/).waitFor();
     expect(await task.getByText("Independent identity", { exact: true }).count()).toBe(1);

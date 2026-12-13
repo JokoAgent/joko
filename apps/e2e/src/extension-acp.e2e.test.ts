@@ -4,7 +4,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
   BackendHealth, ExtensionPackageAction, MessageRole, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
-  UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock
+  UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock, thinkingStreamOwner
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { waitFor } from "./fixture.js";
@@ -234,6 +234,30 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       ]);
       for (const event of output) expect(event.identity).toMatchObject({ attemptId: inputOwner.attemptId, operationId: inputOwner.operationId });
       expect(events.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
+      const thinking = await send("ACP thought receipt");
+      expect((await terminalRun(thinking)).run?.state).toBe(RunState.SUCCEEDED);
+      const thoughtEvents = (await timeline()).filter(event => event.identity?.runId === thinking);
+      const deltas = thoughtEvents.flatMap(event => event.payload?.kind.case === "thinkingDelta" && !event.payload.kind.value.final
+        ? [{ id: event.payload.kind.value.messageId, owner: thinkingStreamOwner(event), delta: event.payload.kind.value.delta }] : []);
+      expect(deltas.map(item => item.delta)).toEqual(["Initial ", "phase.", "Second phase."]);
+      expect(deltas[0]!.owner).toBeTruthy();
+      expect(deltas[0]!.id).toBe(deltas[1]!.id);
+      expect(deltas[2]!.id).not.toBe(deltas[0]!.id);
+      const finals = thoughtEvents.flatMap(event => event.payload?.kind.case === "thinkingDelta" && event.payload.kind.value.final
+        ? [event.payload.kind.value] : []);
+      expect(finals).toMatchObject([
+        { messageId: deltas[0]!.id, finalText: "Initial phase.", durationMs: expect.any(BigInt) },
+        { messageId: deltas[2]!.id, finalText: "Second phase.", durationMs: expect.any(BigInt) }
+      ]);
+      const messages = thoughtEvents.flatMap(event => event.payload?.kind.case === "messageCompleted"
+        && event.payload.kind.value.role === MessageRole.ASSISTANT
+        ? [{ owner: thinkingStreamOwner(event), blocks: event.payload.kind.value.blocks.map(block => block.content) }] : []);
+      expect(messages).toMatchObject(finals.map((phase, index) => ({ owner: deltas[0]!.owner, blocks: [
+        { case: "thinking", value: { streamBlockId: phase.messageId, text: phase.finalText, durationMs: phase.durationMs } },
+        { case: "text", value: index === 0 ? "Checking. " : "Ready." }
+      ] })));
+      expect(thoughtEvents.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
+      expect(deltas.every(item => item.owner === deltas[0]!.owner)).toBe(true);
       for (const input of ["invalid-result", "rpc-error"]) {
         const { run } = await terminalRun(await send(input));
         expect(run?.state).toBe(RunState.FAILED);
@@ -294,6 +318,10 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     });
     await waitFor(backgroundMessage, events => events.length === 1, "the assistant's between-turn message closed on the original task");
     expect((await backgroundMessage())[0]?.identity?.runId).toBe("");
+    const backgroundThoughts = (await backgroundMessage()).flatMap(event => event.payload?.kind.case === "messageCompleted"
+      ? event.payload.kind.value.blocks.flatMap(block => block.content.case === "thinking" ? [block.content.value] : []) : []);
+    expect(backgroundThoughts).toMatchObject([{ text: "Report ready" }]);
+    expect(backgroundThoughts[0]!.streamBlockId).toBeUndefined();
     const next = await send("deliver-tool-result");
     await waitFor(() => clients.run.getRun({ runId: next }), result => result.run?.state === RunState.SUCCEEDED, "the second ACP prompt");
     const prompts = await timeline();
@@ -550,6 +578,14 @@ input.on("line", line => {
     if (prompt === "rpc-error") return send({ id, error: { code: -32603, message: "Fixture rejected the prompt." } });
     if (prompt === "fixture-account-limit") return send({ id, error: { code: -32603, message: "private-native-text",
       data: { _meta: { joko: { kind: "usage-limit", resetsAt: Date.now() + 120000 } }, token: "never-public" } } });
+    if (prompt === "ACP thought receipt") {
+      const think = text => update({ sessionUpdate: "agent_thought_chunk", messageId: "engine-id", content: { type: "text", text } });
+      think("Initial ");
+      think("phase.");
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checking. " } });
+      think("Second phase.");
+      return complete(id, "Ready.");
+    }
     if (prompt === "segmented ACP response") {
       const text = (messageId, text) => update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
       text("segment-a", "ACP progress");

@@ -260,16 +260,59 @@ it("marks only an admitted ACP prompt's own text segments for completion replace
     expect(ids.every(isAssistantStreamBlock)).toBe(true);
     expect(ids[0]).toBe(ids[1]);
     expect(ids[2]).not.toBe(ids[0]);
-    expect(events.flatMap(event => event.type === "thinking_delta" ? [isAssistantStreamBlock(event.blockId)] : [])).toEqual([false]);
-    expect(events.filter(event => event.type === "message_complete")).toMatchObject([{ blocks: [
-      { kind: "text", text: "First answer" }, { kind: "thinking", text: "Thinking" }, { kind: "text", text: "Second" }
-    ] }]);
+    expect(events.flatMap(event => event.type === "thinking_delta" ? [isAssistantStreamBlock(event.blockId)] : [])).toEqual([false, false]);
+    expect(events.map(event => event.type)).toEqual([
+      "text_delta", "text_delta", "message_complete", "thinking_delta", "thinking_delta", "text_delta", "message_complete", "done"
+    ]);
+    expect(events.filter(event => event.type === "message_complete")).toMatchObject([
+      { blocks: [{ kind: "text", text: "First answer" }] },
+      { blocks: [{ kind: "thinking", text: "Thinking" }, { kind: "text", text: "Second" }] }
+    ]);
     f.emit.mockClear();
     await f.send();
     f.receive(chunk("No attempt"));
     f.finish("end_turn");
     await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
     expect(f.emit.mock.calls.flatMap(([event]) => event.type === "text_delta" ? [isAssistantStreamBlock(event.blockId)] : [])).toEqual([false]);
+  } finally { await f.adapter.dispose(); }
+});
+
+it("adopts each ACP thinking phase only from the same foreground prompt's locally issued deltas", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const thought = (text: string, sessionId = "native") => f.receive({ method: "session/update", params: { sessionId,
+    update: { sessionUpdate: "agent_thought_chunk", messageId: "engine-id", content: { type: "text", text } } } });
+  try {
+    await f.start();
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" });
+    thought("First ");
+    thought("ignored", "foreign");
+    thought("phase");
+    f.receive({ method: "session/update", params: { sessionId: "native",
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Report" } } } });
+    thought("Next phase");
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const ids = events.flatMap(event => event.type === "thinking_delta" && !event.final ? [event.blockId] : []);
+    expect(ids).toHaveLength(3);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(ids).not.toContain("engine-id");
+    const finals = events.filter(event => event.type === "thinking_delta" && event.final);
+    expect(finals).toMatchObject([{ blockId: ids[0], delta: "", finalText: "First phase", durationMs: expect.any(Number) }]);
+    expect(events.filter(event => event.type === "message_complete")).toMatchObject([
+      { blocks: [{ kind: "thinking", text: "First phase", streamBlockId: ids[0], durationMs: expect.any(Number) }, { kind: "text", text: "Report" }] },
+      { blocks: [{ kind: "thinking", text: "Next phase", streamBlockId: ids[2], durationMs: expect.any(Number) }], stopReason: "end_turn" }
+    ]);
+    f.emit.mockClear();
+    await f.send();
+    thought("No attempt");
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const completion = f.emit.mock.calls.map(([event]) => event).find(event => event.type === "message_complete");
+    expect(completion?.blocks).toEqual([{ kind: "thinking", text: "No attempt", redacted: false }]);
+    expect(f.emitBackground).not.toHaveBeenCalled();
   } finally { await f.adapter.dispose(); }
 });
 

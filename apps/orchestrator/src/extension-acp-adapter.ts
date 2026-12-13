@@ -96,6 +96,7 @@ interface AcpTurn extends AcpReply {
   cancelled: boolean;
   responseReceived?: boolean;
   textMessageId?: string;
+  thinkingStartedAt?: number;
   plan?: { readonly callId: string; readonly input: string };
 }
 
@@ -852,14 +853,19 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       if (reply.totalCharacters + text.length > MAXIMUM_REPLY_CHARS) throw acpError("ACP_REPLY_OVERSIZED", "The task engine reply exceeded the supported size.");
       reply.totalCharacters += text.length;
       const blockKind = kind === "agent_message_chunk" ? "text" : "thinking";
-      const ownedText = blockKind === "text" && turn !== undefined && turn === promptOwner && !turn.context.signal.aborted
-        && turn.context.runtimePolicy === undefined && turn.context.inputQueueItemId && turn.context.inputAttemptId;
-      if (turn && ownedText) {
+      const ownedPrompt = turn !== undefined && turn === promptOwner && !turn.context.signal.aborted
+        && turn.context.runtimePolicy === undefined && !!turn.context.inputQueueItemId && !!turn.context.inputAttemptId;
+      const ownedText = blockKind === "text" && ownedPrompt;
+      if (turn && ownedPrompt) {
         // An optional native ID is a segment boundary, not a durable identity.
         // Omitted IDs continue the current text; only two known IDs can differ.
-        const messageId = safeIdentifier(update["messageId"]);
-        if (messageId !== undefined && turn.textMessageId !== undefined && messageId !== turn.textMessageId) {
-          await this.flushTurnSegment(turn);
+        const messageId = ownedText ? safeIdentifier(update["messageId"]) : undefined;
+        const endText = ownedText ? messageId !== undefined && turn.textMessageId !== undefined && messageId !== turn.textMessageId
+          : turn.blocks.at(-1)?.kind === "text";
+        const endThought = ownedText ? this.closeThinking(turn) : undefined;
+        if (endText || endThought) {
+          if (endThought) await turn.context.emit(endThought);
+          else await this.flushTurnSegment(turn);
           if (session.turn !== turn || turn.cancelled || turn.context.signal.aborted || session.closing !== undefined
             || this.sessions.get(session.id) !== session) return;
           try { session.owner.assertCurrent(); } catch { return; }
@@ -867,14 +873,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         if (messageId !== undefined) turn.textMessageId = messageId;
       } else if (turn) turn.textMessageId = undefined;
       const previous = reply.blocks.at(-1);
+      const index = previous?.kind === blockKind ? reply.blocks.length - 1 : reply.blocks.length;
+      // Text is replaced by attempt; thinking is adopted by its exact local
+      // source block. Never adopt a phase that started outside this prompt.
+      const blockId = ownedText ? `assistant-${reply.blockId}-1-${index}` : `${reply.blockId}-${index + 1}`;
+      const ownedThought = ownedPrompt && blockKind === "thinking" && (previous?.kind !== "thinking" || previous.streamBlockId === blockId);
+      if (turn && ownedThought && previous?.kind !== "thinking") turn.thinkingStartedAt = Date.now();
       const nextText = previous?.kind === blockKind ? previous.text + text : text;
       const block = blockKind === "text" ? { kind: "text" as const, text: nextText }
-        : { kind: "thinking" as const, text: nextText, redacted: false };
+        : { kind: "thinking" as const, text: nextText, redacted: false, ...(ownedThought ? { streamBlockId: blockId } : {}) };
       if (previous?.kind === blockKind) reply.blocks[reply.blocks.length - 1] = block;
       else reply.blocks.push(block);
-      // Only text observed on the admitted prompt is replaced by its same-attempt completion.
-      // The namespace is local, never an engine-supplied message ID.
-      const blockId = ownedText ? `assistant-${reply.blockId}-1-${reply.blocks.length - 1}` : `${reply.blockId}-${reply.blocks.length}`;
       const event = { type: blockKind === "text" ? "text_delta" as const : "thinking_delta" as const,
         blockId, delta: text, nativeHistory: {} };
       if (turn) await turn.context.emit(event);
@@ -896,6 +905,16 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       session.peakContextTokens = 0;
       session.watermarkWindow = 0;
     }
+  }
+
+  private closeThinking(turn: AcpTurn): Extract<EventPayload, { type: "thinking_delta" }> | undefined {
+    const block = turn.blocks.at(-1);
+    if (block?.kind !== "thinking" || !block.streamBlockId || turn.thinkingStartedAt === undefined) return;
+    const durationMs = Math.max(0, Date.now() - turn.thinkingStartedAt);
+    turn.thinkingStartedAt = undefined;
+    turn.blocks[turn.blocks.length - 1] = { ...block, durationMs };
+    return { type: "thinking_delta", blockId: block.streamBlockId, delta: "", final: true,
+      finalText: block.text, durationMs, nativeHistory: {} };
   }
 
   private async flushTurnSegment(turn: AcpTurn): Promise<void> {
@@ -1084,6 +1103,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     errorCode = "ACP_PROMPT_INTERRUPTED"
   ): Promise<void> {
     if (!this.clearTurn(session, turn)) return;
+    // A trailing phase settles in the message itself, including on replay.
+    this.closeThinking(turn);
     // Unlike an ordinary ACP tool, a plan never carries over as a background operation.
     if (turn.plan) await turn.context.emit({
       type: "tool_result", callId: turn.plan.callId, name: "update_plan", output: "", nativeHistory: {},
