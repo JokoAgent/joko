@@ -113,7 +113,8 @@ export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: 
   const rawOpen = { nativeSessionId: "paired-engine-original", start: "create", sessionId: "separate-task", targetId: "separate-project",
     generation: 1, ...provider, modelId: "alpha", permissionMode: "ask", fastMode: false,
     workspace: { platform: process.platform, shell: "bash", isGitRepository: false } };
-  for (const [runId, attempt] of [["group-member", { groupMember: true }], ["group-switch", { groupSwitch: "a".repeat(64) }],
+  for (const [runId, attempt] of [["disabled-group-member", { groupMember: true, modelId: "beta" }], ["group-switch", { groupSwitch: "a".repeat(64) }],
+    ["unconsumed-member-switch", { groupMember: true, groupSwitch: "b".repeat(64) }],
     ["disabled-model", { modelId: "beta" }]] as const) {
     await expect(settings.openHostedAgent({ format: 1, openJson: Buffer.from(JSON.stringify({ ...rawOpen, ...attempt, runId })) }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
@@ -225,7 +226,17 @@ export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: 
     expect(prompts[2]?.prompt).toContain("Project proof first");
     expect(prompts[2]?.prompt).toContain("continue in the original task");
     expect(await readAccount({ nativeSessionId: moved.nativeSessionId! })).toEqual({ number: 3, disabled: false, blocked: false, available: false });
+    const member = { ...rawOpen, runId: "owner-group-member", groupMember: true };
+    const opened = await settings.openHostedAgent({ format: 1, openJson: Buffer.from(JSON.stringify(member)) });
+    expect(opened.runId).toBe(member.runId);
+    try {
+      await settings.callHostedAgent({ format: 1, runId: opened.runId, callId: "owner-group-member-state",
+        commandJson: Buffer.from(JSON.stringify({ kind: "state" })) });
+      expect((await audit()).at(-1)).toMatchObject({ method: "session/new", account: backup.accountId, localProjectFile: false });
+    } finally { await settings.closeHostedAgent({ format: 1, runId: opened.runId }); }
     await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "provider", value: { ...provider, enabled: false } } });
+    await expect(settings.openHostedAgent({ format: 1, openJson: Buffer.from(JSON.stringify({ ...member, runId: "revoked-member" })) }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
     await waitFor(async () => (await owner.clients.backend.listBackends({})).backends.find(item => item.backendId === remoteBackend.backendId),
       value => value?.health === contract.BackendHealth.UNAVAILABLE, "the source lost its revoked engine offer");
     expect((await audit()).filter(row => row.method === "session/prompt")).toHaveLength(3);

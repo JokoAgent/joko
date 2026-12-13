@@ -31,7 +31,7 @@ export interface HostedAgentBackendFactory {
   readonly capabilities?: () => CapabilityManifest;
   readonly version?: () => string;
   readonly isolatedGuests?: () => boolean;
-  /** Plugin engines host ordinary paired tasks and explicitly isolated direct shares. */
+  /** Includes owner-selected group members and explicitly isolated direct shares. */
   readonly ordinaryTasksOnly?: true;
   readonly hostToolsOnly?: () => boolean;
   readonly describe?: () => Pick<BackendDescriptor, "adapterKind" | "providers">;
@@ -394,10 +394,12 @@ export class HostedAgentRuntime {
     if (principal.localApplication) return this.#authorizeLocalApplication(principal, input);
     const assertComputer = this.settings.captureComputer(), factory = this.#factories.get(input.backendId);
     if (!factory) throw new HostedAgentHostError("UNAVAILABLE");
+    // The group owner consumes switch offers before dispatching to a member.
+    // A raw switch token has no authority at the native plugin engine.
     if (factory.ordinaryTasksOnly && (
-      principal.providerGrant?.reshare
+      input.groupSwitch !== undefined || principal.providerGrant?.reshare
       || (principal.trust === "guest" && (
-        input.groupMember || input.groupSwitch || principal.providerGrant?.groupMember
+        input.groupMember || principal.providerGrant?.groupMember
         || !principal.providerGrant?.recipient || factory.isolatedGuests?.() !== true
       ))
     )) throw new HostedAgentHostError("ACCESS_DENIED");
