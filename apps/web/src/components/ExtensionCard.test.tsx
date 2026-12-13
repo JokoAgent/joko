@@ -283,10 +283,21 @@ it.each([
     }));
   await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={controller(api)}><ExtensionCard card={card()} t={t} /></ExtensionCardTimelineProvider>));
   expect(f.element.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
-  expect(f.element.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.disabled).toBe(true);
+  expect(f.element.querySelector('input[aria-label="Subject"]')).toBeNull();
+  expect(f.element.querySelector(".extension-card-form__static")?.textContent).toBe("Draft");
+  expect(api.dispatch).not.toHaveBeenCalled();
   expect(f.element.querySelector(".extension-card__pending-notice")?.textContent).toBe("Still working...");
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(f.element.querySelector("article")?.getAttribute("aria-busy")).toBe("false");
-  expect(f.element.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.disabled).toBe(false);
+  expect(f.element.querySelector(".extension-card-form__static")).toBeNull();
+  const subject = f.element.querySelector<HTMLInputElement>('input[aria-label="Subject"]')!;
+  expect(subject.disabled).toBe(false);
+  expect(subject.value).toBe("Draft");
   expect(f.element.querySelector(".extension-card__pending-notice")?.textContent).toBe(notice);
+  await act(async () => edit(subject, "After release"));
+  expect(api.dispatch).toHaveBeenCalledOnce();
+  expect(api.dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ formValues: [{ name: "subject", value: "After release" }], change: true }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  );
 });
