@@ -6686,11 +6686,13 @@ export type ExtensionCardApi = Pick<import("@connectrpc/connect").Client<typeof 
   }>;
 };
 
+export type MessageEditTargetView = NativeNavigationTargetView | { readonly kind: "history" };
+
 export interface MessageEditRequest {
   readonly operationId: string;
   readonly sourceMessageId: string;
   readonly sourceEventId: string;
-  readonly target: NativeNavigationTargetView;
+  readonly target: MessageEditTargetView;
 }
 
 export interface PendingMessageEdit extends MessageEditRequest {

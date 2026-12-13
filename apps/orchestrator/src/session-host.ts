@@ -1229,7 +1229,7 @@ export class SessionHost {
   readonly #backgroundTasks = new Map<string, Map<string, TrackedBackgroundTask>>();
   readonly #runSilenceWatchdogs = new Map<string, RunSilenceWatchdog>();
   readonly #runSilenceRecoveries = new Map<string, Promise<boolean>>();
-  readonly #messageDeletionLocks = new Set<string>();
+  readonly #messageDeletionLocks = new Map<string, string>();
   readonly #sessionResetLocks = new Set<string>();
   readonly #reviewRuntimeFlights = new Map<string, ReviewRuntimeFlight>();
   readonly #scheduledWorktreeCreations = new Set<string>();
@@ -4544,7 +4544,7 @@ export class SessionHost {
     }
     this.assertBackendAdmissionOpen(store.getSession(input.sessionId).descriptor.backendId);
     this.assertSessionNotPendingScheduleDeletion(input.sessionId, input.operationId);
-    this.assertMessageDeletionAdmission(input.sessionId);
+    this.assertMessageDeletionAdmission(input.sessionId, input.operationId);
     this.validateTurnOverrides(input.sessionId, input.overrides);
     const now = Date.now();
     const runId = stableId("run", input.operationId);
@@ -4762,7 +4762,7 @@ export class SessionHost {
       }
     }
     this.assertSessionNotPendingScheduleDeletion(input.sessionId);
-    this.assertMessageDeletionAdmission(input.sessionId);
+    this.assertMessageDeletionAdmission(input.sessionId, input.operationId);
     this.validateTurnOverrides(input.sessionId, input.overrides);
     const now = Date.now();
     const runId = stableId("run", input.operationId);
@@ -5259,7 +5259,7 @@ export class SessionHost {
       this.#store.getSession(input.sessionId).descriptor.backendId
     );
     try {
-      this.#messageDeletionLocks.add(input.sessionId);
+      this.#messageDeletionLocks.set(input.sessionId, input.operationId);
     } finally {
       messageDeletionAdmission();
     }
@@ -5841,14 +5841,26 @@ export class SessionHost {
     const latest = this.#store.findVisibleSessionMessageOrigin({ sessionId: session.id, role: "user", includeRetainedContext: false });
     const event = latest?.eventId === edit.eventId ? this.#store.findEvent(edit.eventId) : undefined;
     const backend = this.#store.getBackend(session.backendId).descriptor;
+    const stored = this.#store.getSession(session.id);
+    const nativeEditable = backend.capabilities.get("session.rewind")?.supported === true
+      && event?.payload.type === "message_complete"
+      && event.payload.nativeHistory?.identity?.rewindBefore?.kind === "native_entry";
+    const historyEditable = backend.capabilities.get("session.rewind")?.supported !== true
+      && this.historyRewindAllowed(stored)
+      && event?.payload.type === "message_complete"
+      && taskShareEventAuthor(this.#store, event) === undefined
+      && event.payload.taskMessageOrigin === undefined
+      && event.payload.automationOrigin === undefined
+      && event.payload.collaborationReportOrigin === undefined
+      && event.payload.partnerPackageOpening === undefined
+      && (event.payload.inputDelivery === undefined || event.payload.inputDelivery === "prompt");
     if (run.state !== "running" || run.activeAttemptId !== edit.attemptId || run.source !== "user"
       || run.parentRunId !== undefined || queue.state !== "backend_accepted" || queue.disposition !== "prompt"
       || session.deletedAt !== undefined || session.hidden || session.derivationOrigin?.sideChat === true || session.automationOrigin !== undefined
       || this.isReviewReadOnlySession(session.id) || !this.isOwnerRunInput(queue)
-      || backend.capabilities.get("turn.abort")?.supported !== true || backend.capabilities.get("session.rewind")?.supported !== true
+      || backend.capabilities.get("turn.abort")?.supported !== true || (!nativeEditable && !historyEditable)
       || latest?.messageId !== edit.messageId || event === undefined || event.runId !== run.id || event.attemptId !== edit.attemptId
-      || event.generation !== session.binding.generation || event.payload.type !== "message_complete"
-      || event.payload.nativeHistory?.identity?.rewindBefore?.kind !== "native_entry") {
+      || event.generation !== session.binding.generation) {
       throw new StoreError("The original running message can no longer be stopped for editing.");
     }
     const pending = this.#store.listQueueItems({ sessionId: session.id,
@@ -11413,7 +11425,7 @@ export class SessionHost {
     catch { return false; }
   }
 
-  private assertHistoryRewindOwner(stored: StoredSession): void {
+  private assertHistoryRewindOwner(stored: StoredSession, lifecycleOperationId?: string): void {
     this.#assertOpen();
     const { id, targetId, backendId, binding, worktree } = stored.descriptor;
     const backend = this.#store.getBackend(backendId).descriptor;
@@ -11432,26 +11444,33 @@ export class SessionHost {
       || new TaskShareStore(this.#store).list().some(share => share.sessionId === id && share.status === "active")) {
       throw new StoreError("Dialogue rewind requires an ordinary, unshared task on its trusted local runtime.");
     }
-    this.assertSessionNotPendingScheduleDeletion(id);
+    this.assertSessionNotPendingScheduleDeletion(id, lifecycleOperationId);
     this.assertBackendAdmissionOpen(backendId);
     this.assertSessionProviderAuthenticationAvailable(stored);
-    const adapter = this.assertMessageDeletionSupported(id);
+    const adapter = this.assertMessageDeletionSupported(id, lifecycleOperationId);
     this.assertCurrentAdapterGeneration(backendId, adapter, backend.instanceGeneration);
   }
 
-  /** Dialogue only. No native tree target, file restore or resend is inferred from this anchor. */
+  /** Dialogue only. No native tree target or file restore is inferred from this anchor. */
   async rewindMessageHistory(input: {
     readonly operationId: string;
     readonly connection: ConnectionRecord;
     readonly source: HistoryForkSource;
     readonly body: unknown;
     readonly precondition: (store: OperationalStore) => void;
-  }) {
+    readonly editedInput?: Pick<QueuedInput, "prompt" | "overrides"> & { readonly inputTraceparent?: string };
+  }): Promise<OperationExecution<
+    { readonly accepted: true; readonly resultCase: "acknowledgement"; readonly prefixDigest: string;
+      readonly generation: number; readonly bindingFingerprint: string }
+    | { readonly accepted: true; readonly resultCase: "queueItem"; readonly entityId: string; readonly inputTraceparent?: string }
+  >> {
     const { sessionId } = input.source;
+    const editedInput = input.editedInput;
+    const lifecycleOperationId = editedInput === undefined ? undefined : input.operationId;
     this.#assertOpen();
     this.assertMessageDeletionAdmission(sessionId);
     const release = this.beginBackendAdmissionEffect(this.#store.getSession(sessionId).descriptor.backendId);
-    this.#messageDeletionLocks.add(sessionId);
+    this.#messageDeletionLocks.set(sessionId, input.operationId);
     let prepared: ReturnType<typeof messageRewindPlan> | undefined;
     let replacement: NativeSessionBinding | undefined;
     let restoreRuntimeHandoff = false;
@@ -11460,7 +11479,7 @@ export class SessionHost {
       store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
       input.precondition(store);
       const currentSession = store.getSession(sessionId);
-      this.assertHistoryRewindOwner(currentSession);
+      this.assertHistoryRewindOwner(currentSession, lifecycleOperationId);
       const session = currentSession.descriptor;
       if (session.binding.generation !== input.source.generation) throw new StoreError("Dialogue rewind requires the current Session generation.");
       this.assertMessageDeletionIdle(sessionId, store);
@@ -11468,6 +11487,13 @@ export class SessionHost {
       if (this.#sessionRuntimeMutationMustDefer(sessionId) || this.getSessionRuntimeControl(sessionId).pending
         || handoff?.pending || handoff?.injection?.queueItemId !== undefined || store.findPendingContextRebuild(sessionId)) {
         throw new StoreError("A runtime transition or unresolved input prevents dialogue rewind.");
+      }
+      if (editedInput !== undefined) {
+        if (store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })?.messageId !== input.source.messageId) {
+          throw new StoreError("A newer user message prevents editing this message.");
+        }
+        this.validatePromptAdmission(sessionId, editedInput.prompt);
+        this.validateTurnOverrides(sessionId, editedInput.overrides);
       }
       const current = messageRewindPlan(store, session, input.source);
       if (prepared !== undefined && (prepared.fence !== current.fence || !sameEventIds(prepared.deletedEventIds, current.deletedEventIds))) {
@@ -11477,13 +11503,16 @@ export class SessionHost {
     };
     try {
       return await this.mutate({
-        operationId: input.operationId, connection: input.connection, kind: "navigateSessionBranch", body: input.body,
+        operationId: input.operationId, connection: input.connection,
+        kind: editedInput === undefined ? "navigateSessionBranch" : "sendInput",
+        body: input.body,
+        ...(editedInput === undefined ? {} : { sessionLifecycleFenceId: sessionId }),
         precondition: assertCurrent,
         effect: async () => {
-          const adapter = this.assertMessageDeletionSupported(sessionId);
+          const adapter = this.assertMessageDeletionSupported(sessionId, lifecycleOperationId);
           const backendGeneration = this.requireAdapterGeneration(this.#store.getSession(sessionId).descriptor.backendId, adapter);
           this.#clearSessionRuntimeRecovery(sessionId);
-          await this.prepareMessageDeletion(sessionId, adapter, () => assertCurrent(this.#store));
+          await this.prepareMessageDeletion(sessionId, adapter, () => assertCurrent(this.#store), lifecycleOperationId);
           await this.refreshServiceRuntimePrompt(sessionId, () => assertCurrent(this.#store));
           assertCurrent(this.#store);
           const stored = this.#store.getSession(sessionId);
@@ -11523,6 +11552,11 @@ export class SessionHost {
             sessionId, claimToken: claim.claimToken, binding: replacement, operationId: input.operationId,
             handoff: prepared.rebuild.handoff, restoreRuntimeHandoff, traceId: `message-rewind:${input.operationId}:binding`
           });
+          if (editedInput !== undefined) {
+            const queued = this.commitQueuedInput(store, { operationId: input.operationId, sessionId, ...editedInput });
+            return { accepted: true, resultCase: "queueItem", entityId: queued.queueItemId,
+              ...(editedInput.inputTraceparent === undefined ? {} : { inputTraceparent: editedInput.inputTraceparent }) } as const;
+          }
           return { accepted: true, resultCase: "acknowledgement", prefixDigest: prepared.prefixDigest,
             generation: adopted.descriptor.binding.generation, bindingFingerprint: nativeBindingFingerprint(replacement.opaqueRef) } as const;
         },
@@ -12414,7 +12448,7 @@ export class SessionHost {
     }
   }
 
-  private assertMessageDeletionAdmission(sessionId: string): void {
+  private assertMessageDeletionAdmission(sessionId: string, ownerOperationId?: string): void {
     if (this.#sessionResetLocks.has(sessionId)) {
       throw sessionResetError(
         "SESSION_RESET_IN_PROGRESS",
@@ -12422,7 +12456,8 @@ export class SessionHost {
         "Wait for clear to finish; the prompt has not been queued."
       );
     }
-    if (!this.#messageDeletionLocks.has(sessionId)) return;
+    const owner = this.#messageDeletionLocks.get(sessionId);
+    if (owner === undefined || (ownerOperationId !== undefined && owner === ownerOperationId)) return;
     throw messageDeletionError(
       "SESSION_MESSAGE_DELETE_IN_PROGRESS",
       "This task is currently deleting a message.",
@@ -12458,11 +12493,11 @@ export class SessionHost {
     throw new StoreError("Destructive task cleanup requires a durable lifecycle owner.");
   }
 
-  private assertMessageDeletionSupported(sessionId: string): BackendAdapter {
+  private assertMessageDeletionSupported(sessionId: string, lifecycleOperationId?: string): BackendAdapter {
     const stored = this.#store.getSession(sessionId);
     const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
     const adapter = this.requireAdapter(stored.descriptor.backendId);
-    if (adapter.rebuildContext === undefined) this.assertSessionNotPendingScheduleDeletion(sessionId);
+    if (adapter.rebuildContext === undefined) this.assertSessionNotPendingScheduleDeletion(sessionId, lifecycleOperationId);
     if (
       !this.isReviewReadOnlySession(sessionId) && !(stored.descriptor.derivationOrigin?.sideChat && stored.descriptor.worktree === undefined) &&
       supportsNativeStartNavigation(backend.capabilities.get("session.message_delete"), this.targetForSession(stored)) &&
@@ -12510,7 +12545,12 @@ export class SessionHost {
     );
   }
 
-  private async prepareMessageDeletion(sessionId: string, adapter: BackendAdapter, assertCurrent: () => void): Promise<void> {
+  private async prepareMessageDeletion(
+    sessionId: string,
+    adapter: BackendAdapter,
+    assertCurrent: () => void,
+    lifecycleOperationId?: string
+  ): Promise<void> {
     assertCurrent();
     this.assertMessageDeletionIdle(sessionId, this.#store);
     const active = this.#active.get(sessionId);
@@ -12522,7 +12562,10 @@ export class SessionHost {
       );
       assertNativeDeletionIdle(before);
       assertCurrent();
-      await this.synchronizeNativeHistory(sessionId, { messageDeletion: true });
+      await this.synchronizeNativeHistory(sessionId, {
+        messageDeletion: true,
+        ...(lifecycleOperationId === undefined ? {} : { lifecycleOperationId })
+      });
       await Promise.all([
         this.#runtimeCommandTails.get(sessionId) ?? Promise.resolve(),
         this.#nativeStateTails.get(sessionId) ?? Promise.resolve(),

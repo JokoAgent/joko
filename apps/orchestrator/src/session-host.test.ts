@@ -1540,6 +1540,65 @@ describe("SessionHost", () => {
     expect(store.listEvents({ sessionId }).some(event => event.payload.type === "message_deleted")).toBe(false);
   });
 
+  it("atomically rebuilds context and queues an edited latest user message across generations without duplicating replay", async () => {
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability =>
+      capability.key !== "session.rewind") });
+    const { host, store, connection } = await createFixture(adapter);
+    const { sessionId } = (await host.createSession({ operationId: "edit-history-create", connection, targetId: "target-one",
+      title: "Cross-gen edit", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const binding = store.getSession(sessionId).descriptor.binding;
+    const now = Date.now();
+    appendSessionEvent(store, sessionId, "first-user", now, { type: "message_complete", role: "user",
+      blocks: [{ kind: "text", text: "Keep this first turn" }] });
+    appendSessionEvent(store, sessionId, "first-assistant", now + 1, { type: "message_complete", role: "assistant",
+      blocks: [{ kind: "text", text: "First reply kept" }] });
+    appendSessionEvent(store, sessionId, "second-user", now + 2, { type: "message_complete", role: "user",
+      blocks: [{ kind: "text", text: "Original second prompt" }] });
+    appendSessionEvent(store, sessionId, "second-assistant", now + 3, { type: "message_complete", role: "assistant",
+      blocks: [{ kind: "text", text: "Second reply to retire" }] });
+
+    const rebuild = vi.spyOn(adapter, "rebuildContext").mockImplementation(async input => {
+      expect(input.messages.map(row => row.blocks[0]?.kind === "text" ? row.blocks[0].text : "")).toEqual([
+        "Keep this first turn", "First reply kept"
+      ]);
+      return { opaqueRef: "fake://rebuilt-for-edit", nativeSessionId: "rebuilt-for-edit", generation: binding.generation + 1 };
+    });
+    const editedPrompt = { text: "Edited second prompt", disposition: "prompt" as const, images: [], files: [], mentions: [] };
+    // Rejects editing an earlier non-latest user message.
+    await expect(host.rewindMessageHistory({
+      operationId: "edit-not-latest", connection,
+      source: { sessionId, generation: binding.generation, eventId: "first-user", messageId: "first-user" },
+      body: { edit: "not-latest" }, precondition: () => undefined,
+      editedInput: { prompt: editedPrompt }
+    })).rejects.toThrow("A newer user message prevents editing this message.");
+    expect(rebuild).not.toHaveBeenCalled();
+
+    const editSource = { sessionId, generation: binding.generation, eventId: "second-user", messageId: "second-user" };
+    const first = await host.rewindMessageHistory({
+      operationId: "edit-latest-op", connection, source: editSource, body: { edit: "latest" },
+      precondition: () => undefined, editedInput: { prompt: editedPrompt }
+    });
+    expect(first.replayed).toBe(false);
+    expect(first.value).toMatchObject({ accepted: true, resultCase: "queueItem" });
+    const replayed = await host.rewindMessageHistory({
+      operationId: "edit-latest-op", connection, source: editSource, body: { edit: "latest" },
+      precondition: () => undefined, editedInput: { prompt: editedPrompt }
+    });
+    expect(replayed.replayed).toBe(true);
+    expect(replayed.value).toEqual(first.value);
+    expect(rebuild).toHaveBeenCalledOnce();
+    const updated = store.getSession(sessionId).descriptor;
+    expect(updated.binding.generation).toBe(binding.generation + 1);
+    expect(updated.binding.opaqueRef).toBe("fake://rebuilt-for-edit");
+    const visible = store.listEvents({ sessionId }).filter(event => event.payload.type === "message_complete");
+    expect(visible.map(event => event.id)).toEqual(["first-user", "first-assistant"]);
+    const queued = store.listQueueItems({ sessionId, states: ["accepted"] });
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({ operationId: "edit-latest-op", body: expect.objectContaining({ text: "Edited second prompt" }) });
+    expect(store.getOperation("edit-latest-op")).toMatchObject({ kind: "sendInput", status: "completed" });
+    expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+  });
+
   it("reserves the assembled prompt before consuming a runtime handoff", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto"] } : capability) };

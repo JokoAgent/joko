@@ -542,7 +542,8 @@ function currentPendingMessageEdit(value: unknown): PersistedMessageEdit | undef
   if (item === null || typeof item !== "object"
     || ![item.operationId, item.sourceMessageId, item.sourceEventId].every(id => validConnectionIdentity(id, 512))
     || typeof item.expectedGeneration !== "bigint" || item.expectedGeneration < 1n || item.expectedGeneration > BigInt(Number.MAX_SAFE_INTEGER)
-    || (item.target?.kind !== "session_start" && (item.target?.kind !== "native_entry" || !validConnectionIdentity(item.target.entryId, 512)))
+    || (item.target?.kind !== "session_start" && item.target?.kind !== "history"
+      && (item.target?.kind !== "native_entry" || !validConnectionIdentity(item.target.entryId, 512)))
     || item.draft?.deliveryMode !== "prompt" || typeof item.draft.text !== "string" || !Array.isArray(item.draft.attachments)) {
     throw new Error("The saved edited message is invalid.");
   }

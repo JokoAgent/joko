@@ -2759,11 +2759,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         ...(draft.extraDirectoryIds === undefined
           ? {}
           : { overrides: { extraDirectoryIds: [...new Set(draft.extraDirectoryIds)] } }),
-        ...(edit === undefined ? {} : { messageEdit: {
-          sourceMessageId: edit.sourceMessageId, sourceEventId: edit.sourceEventId,
-          rewindBefore: { kind: edit.target.kind === "session_start" ? { case: "sessionStart", value: {} }
-            : { case: "nativeEntryId", value: edit.target.entryId } }
-        } })
+        ...(edit === undefined ? {} : { messageEdit: edit.target.kind === "history"
+          ? { sourceMessageId: edit.sourceMessageId, sourceEventId: edit.sourceEventId, rebuildFromHistory: true }
+          : {
+            sourceMessageId: edit.sourceMessageId, sourceEventId: edit.sourceEventId,
+            rewindBefore: { kind: edit.target.kind === "session_start" ? { case: "sessionStart", value: {} }
+              : { case: "nativeEntryId", value: edit.target.entryId } }
+          } })
       }
     };
     const preconditions: MutationPrecondition[] = [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration }];
@@ -2839,7 +2841,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const boundary = submitted?.rewindBefore?.kind;
     if (operation.operationId !== edit.operationId || operation.connectionId !== this.#profile?.id || payload?.case !== "sendInput"
       || payload.value.sessionId !== sessionId || submitted === undefined || submitted.sourceMessageId !== edit.sourceMessageId || submitted.sourceEventId !== edit.sourceEventId
-      || (edit.target.kind === "session_start" ? boundary?.case !== "sessionStart" : boundary?.case !== "nativeEntryId" || boundary.value !== edit.target.entryId)
+      || (edit.target.kind === "history"
+        ? submitted.rebuildFromHistory !== true || submitted.rewindBefore !== undefined
+        : submitted.rebuildFromHistory === true || (edit.target.kind === "session_start"
+          ? boundary?.case !== "sessionStart" : boundary?.case !== "nativeEntryId" || boundary.value !== edit.target.entryId))
       || !operation.mutation?.preconditions.some(condition => condition.entity?.kind === EntityKind.SESSION
         && condition.entity.id === sessionId && condition.expectedGeneration === expectedGeneration)) return false;
     if (operation.state === OperationState.SUCCEEDED) {

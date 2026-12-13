@@ -9,6 +9,8 @@ describe("message rewind boundaries", () => {
     expect(historyRewindSourceGeneration(prompt, 3n, true)).toBe(2n);
     expect(messageDialogueRewindTarget(prompt, false, 3n)).toBeUndefined();
     expect(canEditVisibleUserMessage(prompt, false, 3n)).toBe(false);
+    expect(canEditVisibleUserMessage(prompt, false, 3n, true)).toBe(true);
+    expect(canEditVisibleUserMessage({ ...prompt, text: "   " }, false, 3n, true)).toBe(false);
     expect(historyRewindSourceGeneration(prompt, 2n, false)).toBe(2n);
     expect(historyRewindSourceGeneration({ ...prompt, nativeRewindBefore: undefined }, 2n, true)).toBeUndefined();
     expect(messageDialogueRewindTarget(prompt, false, 2n)).toEqual(prompt.nativeRewindBefore);

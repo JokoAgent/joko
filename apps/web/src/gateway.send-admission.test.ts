@@ -218,6 +218,50 @@ describe("input preparation and admission", () => {
     } finally { gateway.disconnect(); }
   });
 
+  it("submits and confirms cross-generation history-rebuild edits without a native rewind target", async () => {
+    const submissions: SubmitOperationRequest[] = [];
+    const transport = {
+      unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: HeadersInit, input: any) => {
+        if (method.localName === "getSnapshot") return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(GetSnapshotResponseSchema, { snapshot: create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 1n } }) }) };
+        if (method.localName === "listManagedModelRuntimes") return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(ListManagedModelRuntimesResponseSchema) };
+        if (method.localName === "submitOperation") {
+          submissions.push(input as SubmitOperationRequest);
+          throw new ConnectError("connection closed", Code.Unavailable);
+        }
+        if (method.localName === "getOperation") {
+          return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(GetOperationResponseSchema, {
+            operation: create(OperationSchema, {
+              operationId: input.operationId, connectionId: "connection", state: OperationState.SUCCEEDED,
+              mutation: submissions[0]?.mutation,
+              result: { payload: { case: "queueItem", value: { queueItemId: "q-history", sessionId: "task", sourceId: input.operationId } } }
+            })
+          }) };
+        }
+        throw new Error(`Unexpected RPC ${method.localName}`);
+      }),
+      stream: vi.fn(async (method: any) => ({ stream: true, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: idleStream() }))
+    } as unknown as Transport;
+    const gateway = createOrchestratorGateway({ id: "connection", deviceId: "device", serverId: "server", name: "Browser",
+      origin: "http://127.0.0.1:4318" }, "secret", {}, () => transport);
+    const edit = { operationId: "history-edit-op", sourceMessageId: "original-message", sourceEventId: "original-event",
+      target: { kind: "history" } } as const;
+    try {
+      await gateway.connect();
+      await gateway.send("task", { text: "Revised", attachments: [], mentions: [], deliveryMode: "prompt" },
+        { expectedGeneration: 7n, messageEdit: { ...edit, assertCurrent: () => undefined } });
+      expect(submissions).toHaveLength(1);
+      expect(submissions[0]?.mutation).toMatchObject({
+        payload: { case: "sendInput", value: { sessionId: "task", messageEdit: {
+          sourceMessageId: edit.sourceMessageId, sourceEventId: edit.sourceEventId, rebuildFromHistory: true
+        } } }
+      });
+      expect(submissions[0]?.mutation?.payload.case === "sendInput"
+        ? submissions[0].mutation.payload.value.messageEdit?.rewindBefore : "bad").toBeUndefined();
+      await expect(gateway.confirmMessageEdit("task", 7n, edit)).resolves.toBe(true);
+      await expect(gateway.confirmMessageEdit("task", 7n, { ...edit, target: { kind: "session_start" } })).resolves.toBe(false);
+    } finally { gateway.disconnect(); }
+  });
+
   it("recognizes local input before admission returns, through uncertain retry and exact-scope history reloads", async () => {
     const profile: ConnectionProfile = { id: "unread-origin", deviceId: "device", serverId: "origin-server",
       name: "Browser", origin: "http://127.0.0.1:4319" };

@@ -31,10 +31,15 @@ export function lastVisibleUserMessage(items: readonly TimelineItemView[]): Time
   return undefined;
 }
 
-export function canEditVisibleUserMessage(item: TimelineItemView | undefined, allowStart = false, generation?: bigint): item is TimelineItemView {
+export function canEditVisibleUserMessage(
+  item: TimelineItemView | undefined,
+  allowStart = false,
+  generation?: bigint,
+  allowHistoryRebuild = false
+): item is TimelineItemView {
   return item?.kind === "user"
     && !isInternalContinuationTimelineItem(item)
-    && messageDialogueRewindTarget(item, allowStart, generation) !== undefined
+    && (messageDialogueRewindTarget(item, allowStart, generation) !== undefined || allowHistoryRebuild)
     && (item.text?.trim().length ?? 0) > 0;
 }
 

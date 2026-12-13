@@ -1732,7 +1732,11 @@ describe("Connect typed feature boundaries", () => {
 
   it("routes dialogue rewind only from an exact, generation-fenced user anchor and replays its original receipt", async () => {
     let receipt: OperationRecord<unknown> | undefined;
-    const store = { findOperation: (id: string) => receipt?.id === id ? receipt : undefined };
+    const store = {
+      findOperation: (id: string) => receipt?.id === id ? receipt : undefined,
+      findSession: () => undefined,
+      findSetting: () => undefined
+    };
     const navigateTree = vi.fn(completedNavigation);
     const rewindMessageHistory = vi.fn(async ({ operationId, body }: { operationId: string; body: unknown }) => {
       const value = { accepted: true, resultCase: "acknowledgement" };
@@ -1769,6 +1773,87 @@ describe("Connect typed feature boundaries", () => {
     }));
     expect(navigateTree).not.toHaveBeenCalled();
     expect(Object.hasOwn(create(contract.NavigateSessionBranchMutationSchema), "rebuildFromHistory")).toBe(false);
+  });
+
+  it("routes cross-generation edited input through history rebuild under one sendInput receipt", async () => {
+    let receipt: OperationRecord<unknown> | undefined;
+    const store = {
+      findOperation: (id: string) => receipt?.id === id ? receipt : undefined,
+      findSession: () => undefined,
+      findSetting: () => undefined
+    };
+    const navigateTree = vi.fn(completedNavigation);
+    const drainQueuedInput = vi.fn();
+    const rewindMessageHistory = vi.fn(async ({ operationId, body }: { operationId: string; body: unknown }) => {
+      const value = { accepted: true, resultCase: "queueItem" as const, entityId: `queue-${operationId}` };
+      receipt = completedRecord(operationId, "sendInput", body, value);
+      return { replayed: false, value, operation: receipt };
+    });
+    const services = createConnectServices(stubApplication({
+      store,
+      sessionHost: immediateHost(store, { navigateTree, rewindMessageHistory, drainQueuedInput })
+    }));
+    const sendEdit = (
+      operationId: string,
+      options: {
+        readonly generation?: bigint;
+        readonly connectionId?: string;
+        readonly deliveryMode?: contract.QueueDeliveryMode;
+        readonly rewindBefore?: contract.NativeNavigationTarget;
+        readonly extraPrecondition?: boolean;
+        readonly text?: string;
+        readonly sourceEventId?: string;
+      } = {}
+    ) => {
+      const generation = options.generation ?? 5n;
+      const preconditions = [
+        ...(generation === 0n ? [] : [{ entity: { kind: contract.EntityKind.SESSION, id: "history" }, expectedGeneration: generation }]),
+        ...(options.extraPrecondition ? [{ entity: { kind: contract.EntityKind.RUN, id: "run-1" } }] : [])
+      ];
+      const request = create(contract.SubmitOperationRequestSchema, {
+        operationId,
+        connectionId: options.connectionId ?? connection.id,
+        mutation: {
+          preconditions,
+          payload: {
+            case: "sendInput",
+            value: {
+              sessionId: "history",
+              deliveryMode: options.deliveryMode ?? contract.QueueDeliveryMode.PROMPT,
+              input: { parts: [{ content: { case: "text", value: options.text ?? "Revised prompt" } }] },
+              messageEdit: {
+                sourceMessageId: "old-user",
+                sourceEventId: options.sourceEventId ?? "old-event",
+                rebuildFromHistory: true,
+                ...(options.rewindBefore === undefined ? {} : { rewindBefore: options.rewindBefore })
+              }
+            }
+          }
+        }
+      });
+      return invoke(services.operation.submitOperation, fromBinary(contract.SubmitOperationRequestSchema,
+        toBinary(contract.SubmitOperationRequestSchema, request)));
+    };
+    await expect(sendEdit("no-gen", { generation: 0n })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(sendEdit("foreign", { connectionId: "guest" })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(sendEdit("steer", { deliveryMode: contract.QueueDeliveryMode.STEER })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(sendEdit("extra-pre", { extraPrecondition: true })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(sendEdit("native-and-history", {
+      rewindBefore: create(contract.NativeNavigationTargetSchema, { kind: { case: "sessionStart", value: {} } })
+    })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(rewindMessageHistory).not.toHaveBeenCalled();
+
+    await sendEdit("history-edit-op");
+    await sendEdit("history-edit-op");
+    await expect(sendEdit("history-edit-op", { sourceEventId: "other-event" })).rejects.toThrow();
+    expect(rewindMessageHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      operationId: "history-edit-op",
+      source: { sessionId: "history", generation: 5, messageId: "old-user", eventId: "old-event" },
+      editedInput: expect.objectContaining({ prompt: expect.objectContaining({ text: "Revised prompt" }) })
+    }));
+    expect(drainQueuedInput).toHaveBeenCalledExactlyOnceWith("history");
+    expect(navigateTree).not.toHaveBeenCalled();
+    expect(Object.hasOwn(create(contract.SendInputMutation_MessageEditSchema), "rebuildFromHistory")).toBe(false);
   });
 
   it("requires an explicit start target and its source generation before admitting native navigation", async () => {

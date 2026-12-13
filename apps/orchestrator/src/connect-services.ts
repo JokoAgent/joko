@@ -20420,6 +20420,16 @@ async function dispatchMutation(
         }
         const messageId = strictDerivationIdentity(edit.sourceMessageId, "send_input.message_edit.source_message_id");
         const eventId = strictDerivationIdentity(edit.sourceEventId, "send_input.message_edit.source_event_id");
+        if (edit.rebuildFromHistory) {
+          if (edit.rewindBefore !== undefined || mutation.preconditions.length !== 1) {
+            throw invalidArgument("Editing a message via history rebuild requires the exact source message and current generation only.");
+          }
+          return finish(await host.rewindMessageHistory({
+            connection, operationId, body: mutation, precondition: store => validatePreconditions(store, mutation),
+            source: { sessionId: payload.value.sessionId, generation: Number(generation), messageId, eventId },
+            editedInput: { prompt, ...(overrides === undefined ? {} : { overrides }), inputTraceparent }
+          }));
+        }
         let target: import("@joko/core").NativeNavigationTarget;
         try { target = fromProtoNativeNavigationTarget(edit.rewindBefore); }
         catch { throw invalidArgument("send_input.message_edit.rewind_before is invalid"); }

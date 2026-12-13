@@ -140,7 +140,7 @@ describe("SessionPane dialogue rewind draft recovery", () => {
       serverPath: "/workspace", trusted: true, dirty: true, entries: [] };
     const container = mountPane(controller, sourceSession, sourceBackend, sourceMessage, { workspace });
     await act(async () => undefined);
-    expect(container.querySelector('[data-testid="editable-message"]')?.textContent).toBe("");
+    expect(container.querySelector('[data-testid="editable-message"]')?.textContent).toBe(sourceMessage.id);
     await clickButton(container, "Preview rewind");
     expect(document.body.textContent).toContain("timeline.historyRewindBoundary");
     expect(document.body.textContent).not.toContain("timeline.rewindFilesTitle");
@@ -170,6 +170,7 @@ describe("SessionPane dialogue rewind draft recovery", () => {
     expect(navigateSessionBranch).toHaveBeenCalledTimes(2);
     expect(restarted.finish).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("timeline.historyRewindPending");
+    expect(reopened.querySelector('[data-testid="editable-message"]')?.textContent).toBe("");
     await clickButton(reopened, "Preview rewind");
     expect(document.querySelector("[data-message-rewind-preview]")).toBeNull();
     await clickButton(document, "timeline.checkRewind");
@@ -558,6 +559,47 @@ describe("SessionPane edited-message submission", () => {
     expect(controller.messageEditDrafts.stage).toHaveBeenCalledExactlyOnceWith(id,
       expect.objectContaining({ operationId: admission.messageEdit?.operationId }), 1);
     expect(controller.messageEditDrafts.finish).toHaveBeenCalledExactlyOnceWith(id, admission.messageEdit?.operationId, false);
+  });
+
+  it("allows cross-generation edit and resend via history rebuild while keeping incomplete current native boundaries blocked", async () => {
+    const task = { ...session(), historyRewindAllowed: true, generation: 7n };
+    const sourceBackend = { ...backend(), rewindCapabilityKnown: true };
+    const priorMessage: TimelineItemView = {
+      ...message(), messageId: "user-prior", sourceSessionGeneration: 2n, nativeRewindBefore: undefined, nativeParentEntryId: undefined
+    };
+    const send = vi.fn(async () => undefined);
+    const controller = controllerFor(task, sourceBackend, priorMessage, {
+      readDraft: async () => durableDraft(), saveDraft: vi.fn(async () => undefined),
+      navigateSessionBranch: vi.fn(async () => undefined), send
+    });
+    bindRewindStore(controller);
+    const container = mountPane(controller, task, sourceBackend, priorMessage);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(required(container.querySelector('[data-testid="editable-message"]')).textContent).toBe(priorMessage.id);
+    await clickButton(container, "timeline.editSend");
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      task.id,
+      expect.objectContaining({ text: priorMessage.text }),
+      expect.objectContaining({
+        expectedGeneration: 7n,
+        messageEdit: expect.objectContaining({
+          sourceMessageId: "user-prior", sourceEventId: priorMessage.sourceEventId, target: { kind: "history" }
+        })
+      })
+    );
+
+    // An incomplete boundary on the current native-rewind generation must NOT fall back to history rebuild.
+    const brokenCurrent: TimelineItemView = {
+      ...message(), messageId: "user-broken", sourceSessionGeneration: 7n, nativeRewindBefore: undefined, nativeParentEntryId: undefined
+    };
+    const brokenController = controllerFor(task, sourceBackend, brokenCurrent, {
+      readDraft: async () => durableDraft(), saveDraft: vi.fn(async () => undefined),
+      navigateSessionBranch: vi.fn(async () => undefined), send: vi.fn(async () => undefined)
+    });
+    bindRewindStore(brokenController);
+    const brokenContainer = mountPane(brokenController, task, sourceBackend, brokenCurrent);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(required(brokenContainer.querySelector('[data-testid="editable-message"]')).textContent).toBe("");
   });
 });
 

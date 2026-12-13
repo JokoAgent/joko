@@ -243,6 +243,13 @@ describe("durable composer draft surfaces", () => {
       for (const [server, profile, id] of [["other", "profile", task], ["server", "other", task], ["server", "profile", task + "sibling"]] as const) {
         expect((await restarted.readDraft(server, profile, id))?.text).toBe("Other task");
       }
+      const historyEdit = { operationId: "history-edit", sourceMessageId: "message", sourceEventId: "event", expectedGeneration: 7n, target: { kind: "history" as const }, draft: draft("History edit") };
+      expect(await restarted.stagePendingMessageEdit("other", "profile", task, "application", historyEdit, 1)).toBe(true);
+      expect(await restarted.readPendingMessageEdit("other", "profile", task, "application")).toMatchObject({
+        operationId: "history-edit", target: { kind: "history" }, expectedGeneration: 7n
+      });
+      await restarted.finishPendingMessageEdit("other", "profile", task, "application", "history-edit", false);
+      expect(await restarted.readPendingMessageEdit("other", "profile", task, "application")).toBeUndefined();
       expect(database.keys()).toHaveLength(4);
     } finally { vi.unstubAllGlobals(); }
   });

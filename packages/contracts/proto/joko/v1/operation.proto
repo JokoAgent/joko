@@ -1008,6 +1008,11 @@ message SendInputMutation {
     string source_message_id = 1;
     string source_event_id = 2;
     NativeNavigationTarget rewind_before = 3;
+    // Dialogue only: rebuild a fresh native context from the visible prefix before
+    // the original latest user message and admit the replacement prompt in one
+    // atomic Operation. Requires exact SESSION expected_generation and no rewind_before.
+    // Presence keeps existing native MessageEdit Operation body hashes unchanged.
+    optional bool rebuild_from_history = 4;
   }
 }
 // Consent belongs only to this original send; it is revalidated before handoff.
