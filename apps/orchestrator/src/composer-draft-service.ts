@@ -1,44 +1,83 @@
 import { createHash } from "node:crypto";
 import { create, fromBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
-import { ComposerDraftService, LocalOnlyDraft, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes, pairedDraftFileCount, type GetComposerDraftRequest, type PairedComposerDraft } from "@joko/contracts";
+import {
+  ComposerDraftChangeEventSchema,
+  ComposerDraftService,
+  ComposerDraftSummarySchema,
+  ListComposerDraftsResponseSchema,
+  LocalOnlyDraft,
+  PairedComposerDraftSchema,
+  composerDraftFileDigest,
+  pairedDraftBytes,
+  pairedDraftFileCount,
+  type ComposerDraftSummary,
+  type GetComposerDraftRequest,
+  type ListComposerDraftsResponse,
+  type PairedComposerDraft
+} from "@joko/contracts";
+import type { ComposerDraftSummaryRecord } from "@joko/store";
 import type { OrchestratorApplication } from "./application.js";
 
-export function composerDraftService({ connections, store, sessionHost, serverId }: Pick<OrchestratorApplication,
-  "connections" | "store" | "serverId"> & { sessionHost: Pick<OrchestratorApplication["sessionHost"], "canSyncComposerDraft"> }): ServiceImpl<typeof ComposerDraftService> {
+const DRAFT_SUBSCRIPTION_SWEEP_MS = 60_000;
+
+export function composerDraftService(
+  { connections, store, sessionHost, serverId }: Pick<OrchestratorApplication, "connections" | "store" | "serverId">
+    & { sessionHost: Pick<OrchestratorApplication["sessionHost"], "canSyncComposerDraft"> },
+  shutdownSignal?: AbortSignal
+): ServiceImpl<typeof ComposerDraftService> {
   const fileDigests = new Map<string, string[]>();
   const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-  const authorize = (context: HandlerContext, { sessionId, generation, newComposer }: Pick<GetComposerDraftRequest, "sessionId" | "generation" | "newComposer">) => {
-    context.signal.throwIfAborted();
-    const actor = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
-    const device = store.getDevice(actor.deviceId);
+  const assertActiveEditor = (deviceId: string) => {
+    const device = store.getDevice(deviceId);
     if (device.state !== "active" || !["web", "desktop", "mobile"].includes(device.kind)) {
       throw new ConnectError("An active paired editor is required.", Code.PermissionDenied);
     }
+    return device;
+  };
+  const authenticateEditor = (context: HandlerContext) => {
+    context.signal.throwIfAborted();
+    const actor = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+    assertActiveEditor(actor.deviceId);
+    return actor.deviceId;
+  };
+  const authorize = (context: HandlerContext, { sessionId, generation, newComposer }: Pick<GetComposerDraftRequest, "sessionId" | "generation" | "newComposer">) => {
+    const deviceId = authenticateEditor(context);
     if (newComposer) {
       if (sessionId || generation !== undefined) throw new ConnectError("Ambiguous composer scope.", Code.InvalidArgument);
       if (!serverId || newComposer.serverId !== serverId) throw new ConnectError("The original paired node is required.", Code.PermissionDenied);
-      return { deviceId: actor.deviceId, owner: { newComposerServerId: serverId } };
+      return { deviceId, owner: { newComposerServerId: serverId } };
     }
     const session = store.findSession(sessionId);
     if (!session || !sessionHost.canSyncComposerDraft(session)) throw new ConnectError("Draft unavailable.", Code.PermissionDenied);
     if (generation !== BigInt(session.descriptor.binding.generation)) throw new ConnectError("Task generation changed.", Code.FailedPrecondition);
-    return { deviceId: actor.deviceId, owner: sessionId };
+    return { deviceId, owner: sessionId };
   };
   const references = (owner: string | { newComposerServerId: string }, draft: PairedComposerDraft) => {
     const checkedSources = new Set<string>();
+    const assertSourceSession = (sourceSessionId: string) => {
+      if (typeof owner === "string" && sourceSessionId === owner) return;
+      if (checkedSources.has(sourceSessionId)) return;
+      const source = store.findSession(sourceSessionId);
+      if (!source || !sessionHost.canSyncComposerDraft(source)) {
+        throw new ConnectError("Draft unavailable.", Code.PermissionDenied);
+      }
+      checkedSources.add(sourceSessionId);
+    };
     for (const { value } of draft.spans) {
+      if (value.case === "fileQuote") {
+        assertSourceSession(value.value.sourceSessionId);
+        continue;
+      }
       if (value.case !== "reference") continue;
       const ref = value.value;
-      if (typeof owner !== "string") {
-        if (ref.excerpt === undefined) throw new ConnectError("A copied selection is required.", Code.InvalidArgument);
-        if (!checkedSources.has(ref.sourceSessionId)) {
-          const source = store.findSession(ref.sourceSessionId);
-          if (!source || !sessionHost.canSyncComposerDraft(source)) throw new ConnectError("Draft unavailable.", Code.PermissionDenied);
-          checkedSources.add(ref.sourceSessionId);
-        }
+      if (ref.excerpt === undefined) {
+        if (typeof owner !== "string") throw new ConnectError("A copied selection is required.", Code.InvalidArgument);
+        if (ref.sourceSessionId !== owner) throw new ConnectError("A whole-message reference must belong to this task.", Code.InvalidArgument);
+      } else {
+        assertSourceSession(ref.sourceSessionId);
       }
-      const origin = (typeof owner !== "string" || ref.sourceSessionId === owner) && store.findVisibleSessionMessageOrigin({
+      const origin = store.findVisibleSessionMessageOrigin({
         sessionId: ref.sourceSessionId, eventId: ref.eventId,
         ...(ref.role === "user" || ref.role === "assistant" ? { role: ref.role } : {})
       });
@@ -47,24 +86,49 @@ export function composerDraftService({ connections, store, sessionHost, serverId
       }
     }
   };
+  const toSummary = (record: ComposerDraftSummaryRecord, generation: bigint): ComposerDraftSummary =>
+    create(ComposerDraftSummarySchema, {
+      sessionId: record.sessionId ?? "",
+      generation,
+      revision: record.revision,
+      digest: record.hasDraft ? record.digest : "",
+      writerDeviceId: record.writerDeviceId,
+      updatedAtMs: BigInt(record.updatedAt),
+      hasDraft: record.hasDraft
+    });
+  const listAuthorizedSummaries = (includeNewComposer: boolean): ListComposerDraftsResponse => {
+    const { drafts, newComposer } = store.listComposerDraftSummaries(includeNewComposer && serverId ? serverId : undefined);
+    const authorized: ComposerDraftSummary[] = [];
+    for (const row of drafts) {
+      if (!row.sessionId || !row.hasDraft) continue;
+      const session = store.findSession(row.sessionId);
+      if (!session || session.descriptor.archived || session.descriptor.deletedAt !== undefined
+        || !sessionHost.canSyncComposerDraft(session)) continue;
+      authorized.push(toSummary(row, BigInt(session.descriptor.binding.generation)));
+    }
+    return create(ListComposerDraftsResponseSchema, {
+      drafts: authorized,
+      ...(newComposer !== undefined ? { newComposer: toSummary(newComposer, 0n) } : {})
+    });
+  };
   return {
     getComposerDraft(request, context) {
       const { owner } = authorize(context, request);
-      const { body, ...head } = store.readComposerDraft(owner, request.includeDraft);
+      const { body, revision, writerDeviceId, digest: headDigest } = store.readComposerDraft(owner, request.includeDraft);
       const draft = body && fromBinary(PairedComposerDraftSchema, body);
       if (draft) references(owner, draft);
-      let hashes = fileDigests.get(head.digest);
-      if (request.includeFileDigests && head.digest && !hashes) {
+      let hashes = fileDigests.get(headDigest);
+      if (request.includeFileDigests && headDigest && !hashes) {
         const bytes = draft ? undefined : store.readComposerDraft(owner, true).body;
         const saved = draft ?? (bytes && fromBinary(PairedComposerDraftSchema, bytes));
         if (saved) {
           hashes = saved.files.map(file => composerDraftFileDigest(file, digest));
           // Cache metadata only. Editor polling does not repeatedly load or hash attachments.
           if (fileDigests.size >= 200) fileDigests.delete(fileDigests.keys().next().value!);
-          fileDigests.set(head.digest, hashes);
+          fileDigests.set(headDigest, hashes);
         }
       }
-      return { state: { ...head, draft, fileDigests: request.includeFileDigests ? hashes : undefined } };
+      return { state: { revision, digest: headDigest, writerDeviceId, draft, fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
       const { owner, deviceId } = authorize(context, request);
@@ -102,6 +166,126 @@ export function composerDraftService({ connections, store, sessionHost, serverId
       const state = store.writeComposerDraft(owner, request.expectedRevision, deviceId, body);
       if (!state) throw new ConnectError("Draft revision changed.", Code.Aborted);
       return { state: { revision: state.revision, digest: state.digest, writerDeviceId: state.writerDeviceId } };
+    },
+    listComposerDrafts(request, context) {
+      authenticateEditor(context);
+      return listAuthorizedSummaries(request.includeNewComposer);
+    },
+    async *subscribeComposerDrafts(request, context) {
+      const deviceId = authenticateEditor(context);
+      const pending: ComposerDraftSummaryRecord[] = [];
+      let wake: (() => void) | undefined;
+      const notify = () => { const resolve = wake; wake = undefined; resolve?.(); };
+      const unsubscribe = store.subscribeComposerDraftChanges((change) => {
+        pending.push(change);
+        notify();
+      });
+      const unsubscribeRevoked = typeof connections.onDeviceRevoked === "function"
+        ? connections.onDeviceRevoked(deviceId, notify)
+        : () => {};
+      const onAbort = () => notify();
+      context.signal.addEventListener("abort", onAbort, { once: true });
+      shutdownSignal?.addEventListener("abort", onAbort, { once: true });
+      const visibleSessions = new Set<string>();
+      const visibleNew = { revision: 0n, hasDraft: false };
+      try {
+        const snapshot = listAuthorizedSummaries(request.includeNewComposer);
+        for (const item of snapshot.drafts) {
+          if (item.hasDraft && item.sessionId) visibleSessions.add(item.sessionId);
+        }
+        if (snapshot.newComposer) {
+          visibleNew.revision = snapshot.newComposer.revision;
+          visibleNew.hasDraft = snapshot.newComposer.hasDraft;
+        }
+        yield create(ComposerDraftChangeEventSchema, { event: { case: "snapshot", value: snapshot } });
+        while (!context.signal.aborted && !shutdownSignal?.aborted) {
+          if (pending.length === 0) {
+            await new Promise<void>((resolve) => {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const done = () => {
+                if (timer !== undefined) clearTimeout(timer);
+                resolve();
+              };
+              wake = done;
+              timer = setTimeout(() => {
+                if (wake === done) wake = undefined;
+                done();
+              }, DRAFT_SUBSCRIPTION_SWEEP_MS);
+            });
+            if (context.signal.aborted || shutdownSignal?.aborted) break;
+            assertActiveEditor(deviceId);
+            if (pending.length === 0) {
+              // Periodic sweep triggers 30-day TTL expiration and detects permission changes.
+              const latest = listAuthorizedSummaries(request.includeNewComposer);
+              const currentVisible = new Set(latest.drafts.map(item => item.sessionId));
+              for (const sessionId of [...visibleSessions]) {
+                if (currentVisible.has(sessionId)) continue;
+                visibleSessions.delete(sessionId);
+                const session = store.findSession(sessionId);
+                const head = store.readComposerDraft(sessionId, false);
+                yield create(ComposerDraftChangeEventSchema, {
+                  event: {
+                    case: "updated",
+                    value: create(ComposerDraftSummarySchema, {
+                      sessionId,
+                      generation: BigInt(session?.descriptor.binding.generation ?? 0),
+                      revision: head.revision,
+                      digest: "",
+                      writerDeviceId: head.writerDeviceId,
+                      updatedAtMs: BigInt(head.updatedAt),
+                      hasDraft: false
+                    })
+                  }
+                });
+              }
+              continue;
+            }
+          }
+          assertActiveEditor(deviceId);
+          while (pending.length > 0 && !context.signal.aborted && !shutdownSignal?.aborted) {
+            const change = pending.shift()!;
+            if (change.newComposerServerId !== undefined) {
+              if (!request.includeNewComposer || !serverId || change.newComposerServerId !== serverId) continue;
+              visibleNew.revision = change.revision;
+              visibleNew.hasDraft = change.hasDraft;
+              yield create(ComposerDraftChangeEventSchema, {
+                event: { case: "newComposerUpdated", value: toSummary(change, 0n) }
+              });
+              continue;
+            }
+            if (!change.sessionId) continue;
+            const session = store.findSession(change.sessionId);
+            const authorized = Boolean(session && !session.descriptor.archived && session.descriptor.deletedAt === undefined
+              && sessionHost.canSyncComposerDraft(session));
+            if (authorized && change.hasDraft) {
+              visibleSessions.add(change.sessionId);
+              yield create(ComposerDraftChangeEventSchema, {
+                event: { case: "updated", value: toSummary(change, BigInt(session!.descriptor.binding.generation)) }
+              });
+            } else if (visibleSessions.delete(change.sessionId)) {
+              yield create(ComposerDraftChangeEventSchema, {
+                event: {
+                  case: "updated",
+                  value: create(ComposerDraftSummarySchema, {
+                    sessionId: change.sessionId,
+                    generation: BigInt(session?.descriptor.binding.generation ?? 0),
+                    revision: change.revision,
+                    digest: "",
+                    writerDeviceId: change.writerDeviceId,
+                    updatedAtMs: BigInt(change.updatedAt),
+                    hasDraft: false
+                  })
+                }
+              });
+            }
+          }
+        }
+      } finally {
+        unsubscribe();
+        unsubscribeRevoked();
+        context.signal.removeEventListener("abort", onAbort);
+        shutdownSignal?.removeEventListener("abort", onAbort);
+      }
     }
   };
 }

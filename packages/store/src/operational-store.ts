@@ -350,6 +350,18 @@ type Row = Record<string, unknown>;
 
 type ComposerDraftOwner = string | { newComposerServerId: string };
 
+export interface ComposerDraftSummaryRecord {
+  readonly sessionId?: string;
+  readonly newComposerServerId?: string;
+  readonly revision: bigint;
+  readonly writerDeviceId: string;
+  readonly digest: string;
+  readonly updatedAt: number;
+  readonly hasDraft: boolean;
+}
+
+const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 function composerDraftRow(owner: ComposerDraftOwner) {
   return typeof owner === "string"
     ? { table: "composer_drafts", column: "session_id", id: owner }
@@ -887,6 +899,7 @@ export class OperationalStore {
   private readonly assistantTextForSearch: OperationalStoreOptions["assistantTextForSearch"];
   private readonly subscribers = new Set<EventSubscriber>();
   private readonly operationSubscribers = new Set<(operationId: string) => void>();
+  private readonly composerDraftSubscribers = new Set<(change: ComposerDraftSummaryRecord) => void>();
   private readonly corruptionSubscribers = new Set<() => void>();
   private readonly pendingPublications: PersistedEvent[] = [];
   private readonly transactionFrames: TransactionFrame[] = [];
@@ -1047,6 +1060,7 @@ export class OperationalStore {
     this.closed = true;
     this.subscribers.clear();
     this.operationSubscribers.clear();
+    this.composerDraftSubscribers.clear();
     if (!this.databaseCorrupted) this.corruptionSubscribers.clear();
     try { this.database.close(); } finally { this.releaseWriterLease(); }
   }
@@ -4161,21 +4175,119 @@ export class OperationalStore {
     });
   }
 
+  subscribeComposerDraftChanges(subscriber: (change: ComposerDraftSummaryRecord) => void): () => void {
+    this.assertOpen();
+    this.composerDraftSubscribers.add(subscriber);
+    return () => this.composerDraftSubscribers.delete(subscriber);
+  }
+
+  private notifyComposerDraftChange(change: ComposerDraftSummaryRecord): void {
+    this.afterCommit(() => {
+      for (const subscriber of [...this.composerDraftSubscribers]) {
+        try { subscriber(change); } catch { /* Observers cannot interrupt committed draft mutations. */ }
+      }
+    });
+  }
+
   readComposerDraft(owner: ComposerDraftOwner, includeBody = false) {
     this.assertOpen();
     const { table, column, id } = composerDraftRow(owner);
     const row = this.database.prepare(`SELECT revision, writer_device_id, digest, updated_at, ${includeBody ? "body" : "NULL"} AS body
       FROM ${table} WHERE ${column} = ?`).get(id);
-    if (row?.["digest"] && Number(row["updated_at"]) <= this.now() - 30 * 24 * 60 * 60 * 1000) {
-      this.write(() => this.database.prepare(`UPDATE ${table} SET revision = revision + 1, body = NULL, digest = '', writer_device_id = '' WHERE ${column} = ?`).run(id));
-      return { revision: BigInt(Number(row["revision"])) + 1n, writerDeviceId: "", digest: "", body: undefined };
+    if (row?.["digest"] && Number(row["updated_at"]) <= this.now() - COMPOSER_DRAFT_TTL_MS) {
+      const now = this.now();
+      const nextRevision = BigInt(Number(row["revision"])) + 1n;
+      this.write(() => {
+        this.database.prepare(`UPDATE ${table} SET revision = revision + 1, body = NULL, digest = '', writer_device_id = '', updated_at = ? WHERE ${column} = ?`).run(now, id);
+        this.notifyComposerDraftChange({
+          ...(typeof owner === "string" ? { sessionId: owner } : { newComposerServerId: owner.newComposerServerId }),
+          revision: nextRevision,
+          writerDeviceId: "",
+          digest: "",
+          updatedAt: now,
+          hasDraft: false
+        });
+      });
+      return { revision: nextRevision, writerDeviceId: "", digest: "", updatedAt: now, body: undefined };
     }
     return {
       revision: BigInt(Number(row?.["revision"] ?? 0)),
       writerDeviceId: String(row?.["writer_device_id"] ?? ""),
       digest: String(row?.["digest"] ?? ""),
+      updatedAt: Number(row?.["updated_at"] ?? 0),
       body: row?.["body"] instanceof Uint8Array ? row["body"] : undefined
     };
+  }
+
+  listComposerDraftSummaries(includeNewComposerServerId?: string): {
+    readonly drafts: readonly ComposerDraftSummaryRecord[];
+    readonly newComposer?: ComposerDraftSummaryRecord;
+  } {
+    this.assertOpen();
+    const now = this.now();
+    const cutoff = now - COMPOSER_DRAFT_TTL_MS;
+    const expiredSessions = this.database.prepare(
+      "SELECT session_id, revision FROM composer_drafts WHERE body IS NOT NULL AND updated_at <= ?"
+    ).all(cutoff) as Row[];
+    const expiredNew = includeNewComposerServerId === undefined ? undefined
+      : this.database.prepare(
+        "SELECT server_id, revision FROM new_composer_drafts WHERE server_id = ? AND body IS NOT NULL AND updated_at <= ?"
+      ).get(includeNewComposerServerId, cutoff) as Row | undefined;
+    if (expiredSessions.length > 0 || expiredNew !== undefined) {
+      this.write(() => {
+        if (expiredSessions.length > 0) {
+          this.database.prepare(
+            "UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '', writer_device_id = '', updated_at = ? WHERE body IS NOT NULL AND updated_at <= ?"
+          ).run(now, cutoff);
+          for (const row of expiredSessions) {
+            this.notifyComposerDraftChange({
+              sessionId: String(row["session_id"]),
+              revision: BigInt(Number(row["revision"])) + 1n,
+              writerDeviceId: "",
+              digest: "",
+              updatedAt: now,
+              hasDraft: false
+            });
+          }
+        }
+        if (expiredNew !== undefined && includeNewComposerServerId !== undefined) {
+          this.database.prepare(
+            "UPDATE new_composer_drafts SET revision = revision + 1, body = NULL, digest = '', writer_device_id = '', updated_at = ? WHERE server_id = ? AND body IS NOT NULL AND updated_at <= ?"
+          ).run(now, includeNewComposerServerId, cutoff);
+          this.notifyComposerDraftChange({
+            newComposerServerId: includeNewComposerServerId,
+            revision: BigInt(Number(expiredNew["revision"])) + 1n,
+            writerDeviceId: "",
+            digest: "",
+            updatedAt: now,
+            hasDraft: false
+          });
+        }
+      });
+    }
+    const drafts = (this.database.prepare(
+      "SELECT session_id, revision, writer_device_id, digest, updated_at FROM composer_drafts WHERE body IS NOT NULL ORDER BY updated_at DESC, session_id"
+    ).all() as Row[]).map((row): ComposerDraftSummaryRecord => ({
+      sessionId: String(row["session_id"]),
+      revision: BigInt(Number(row["revision"])),
+      writerDeviceId: String(row["writer_device_id"] ?? ""),
+      digest: String(row["digest"] ?? ""),
+      updatedAt: Number(row["updated_at"] ?? 0),
+      hasDraft: true
+    }));
+    const newRow = includeNewComposerServerId === undefined ? undefined
+      : this.database.prepare(
+        "SELECT revision, writer_device_id, digest, updated_at, body IS NOT NULL AS has_draft FROM new_composer_drafts WHERE server_id = ?"
+      ).get(includeNewComposerServerId) as Row | undefined;
+    const newComposer = includeNewComposerServerId === undefined ? undefined : {
+      newComposerServerId: includeNewComposerServerId,
+      revision: BigInt(Number(newRow?.["revision"] ?? 0)),
+      writerDeviceId: String(newRow?.["writer_device_id"] ?? ""),
+      digest: String(newRow?.["digest"] ?? ""),
+      updatedAt: Number(newRow?.["updated_at"] ?? 0),
+      hasDraft: Boolean(newRow?.["has_draft"])
+    };
+    return { drafts, ...(newComposer === undefined ? {} : { newComposer }) };
   }
 
   writeComposerDraft(owner: ComposerDraftOwner, expected: bigint, deviceId: string, body?: Uint8Array) {
@@ -4183,15 +4295,42 @@ export class OperationalStore {
       const { table, column, id } = composerDraftRow(owner);
       const current = this.readComposerDraft(owner);
       if (current.revision !== expected) return undefined;
+      const now = this.now();
       const digest = body === undefined ? "" : createHash("sha256").update(body).digest("hex");
       this.database.prepare(`INSERT INTO ${table}(${column}, revision, updated_at, writer_device_id, digest, body)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(${column}) DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at,
         writer_device_id = excluded.writer_device_id, digest = excluded.digest, body = excluded.body`)
-        .run(id, expected + 1n, this.now(), deviceId, digest, body ?? null);
-      if (body && typeof owner === "string") this.database.prepare(`UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '', writer_device_id = ''
-        WHERE session_id IN (SELECT session_id FROM composer_drafts WHERE body IS NOT NULL AND session_id <> ?
-          ORDER BY updated_at DESC, session_id LIMIT -1 OFFSET 199)`).run(id);
-      return this.readComposerDraft(owner);
+        .run(id, expected + 1n, now, deviceId, digest, body ?? null);
+      const evicted: Row[] = body && typeof owner === "string"
+        ? this.database.prepare(`SELECT session_id, revision FROM composer_drafts
+            WHERE session_id IN (SELECT session_id FROM composer_drafts WHERE body IS NOT NULL AND session_id <> ?
+              ORDER BY updated_at DESC, session_id LIMIT -1 OFFSET 199)`).all(id) as Row[]
+        : [];
+      if (evicted.length > 0) {
+        this.database.prepare(`UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '', writer_device_id = '', updated_at = ?
+          WHERE session_id IN (SELECT session_id FROM composer_drafts WHERE body IS NOT NULL AND session_id <> ?
+            ORDER BY updated_at DESC, session_id LIMIT -1 OFFSET 199)`).run(now, id);
+        for (const row of evicted) {
+          this.notifyComposerDraftChange({
+            sessionId: String(row["session_id"]),
+            revision: BigInt(Number(row["revision"])) + 1n,
+            writerDeviceId: "",
+            digest: "",
+            updatedAt: now,
+            hasDraft: false
+          });
+        }
+      }
+      const next = this.readComposerDraft(owner);
+      this.notifyComposerDraftChange({
+        ...(typeof owner === "string" ? { sessionId: owner } : { newComposerServerId: owner.newComposerServerId }),
+        revision: next.revision,
+        writerDeviceId: next.writerDeviceId,
+        digest: next.digest,
+        updatedAt: next.updatedAt,
+        hasDraft: next.digest !== ""
+      });
+      return next;
     });
   }
 
@@ -9407,6 +9546,22 @@ export class OperationalStore {
         patch.title !== undefined || patch.pinned !== undefined || patch.archived !== undefined ||
         patch.deletedAt !== undefined || patch.hidden !== undefined
       ) this.appendSessionProjectionEvent(updated, `session-update:${id}:${updated.revision.toString(10)}`);
+      if (patch.deletedAt !== undefined || patch.archived !== undefined || patch.hidden !== undefined
+        || binding.generation !== descriptor.binding.generation) {
+        const draftRow = this.database.prepare(
+          "SELECT revision, writer_device_id, digest, updated_at, body IS NOT NULL AS has_draft FROM composer_drafts WHERE session_id = ?"
+        ).get(id) as Row | undefined;
+        if (draftRow !== undefined) {
+          this.notifyComposerDraftChange({
+            sessionId: id,
+            revision: BigInt(Number(draftRow["revision"])),
+            writerDeviceId: String(draftRow["writer_device_id"] ?? ""),
+            digest: String(draftRow["digest"] ?? ""),
+            updatedAt: Number(draftRow["updated_at"] ?? 0),
+            hasDraft: Boolean(draftRow["has_draft"])
+          });
+        }
+      }
       return updated;
     });
   }

@@ -338,6 +338,7 @@ export interface SidebarProps {
   readonly renderTaskPalette?: (scope: PaletteTaskScope) => ReactNode;
   readonly groupNavigation?: ReactNode;
   readonly snapshot: AppSnapshot;
+  readonly pairedDraftSessionIds?: ReadonlySet<string>;
   readonly activeSessionId?: string;
   readonly route: AppRoute;
   readonly locale: string;
@@ -2027,6 +2028,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       sessionInfoFields={sidebarLayout.sessionInfoFields}
       projectNameFor={projectNameFor}
       environmentNameFor={environmentNameFor}
+      pairedDraftSessionIds={props.pairedDraftSessionIds}
       sessionProfileId={props.machineControl?.activeProfile.id}
       onOpenSchedule={openScheduleAndClose}
       onRunSchedule={props.onRunSchedule}
@@ -2385,6 +2387,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               sessionInfoFields={sidebarLayout.sessionInfoFields}
               projectNameFor={projectNameFor}
               environmentNameFor={environmentNameFor}
+              pairedDraftSessionIds={props.pairedDraftSessionIds}
               sessionProfileId={props.machineControl?.activeProfile.id}
               {...callbacks}
             />}
@@ -2637,6 +2640,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             sessionInfoFields={sidebarLayout.sessionInfoFields}
             projectNameFor={projectNameFor}
             environmentNameFor={environmentNameFor}
+            pairedDraftSessionIds={props.pairedDraftSessionIds}
             sessionProfileId={props.machineControl?.activeProfile.id}
             {...callbacks}
           />
@@ -2706,6 +2710,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           sessionInfoFields={sidebarLayout.sessionInfoFields}
           projectNameFor={projectNameFor}
           environmentNameFor={environmentNameFor}
+          pairedDraftSessionIds={props.pairedDraftSessionIds}
           sessionProfileId={props.machineControl?.activeProfile.id}
           {...callbacks}
           onSelect={(session) => callbacks.onSelect(session)}
@@ -4394,6 +4399,7 @@ interface SessionPriorityProps {
 interface SessionDisplayProps {
   readonly sessionInfoFields: readonly SidebarSessionInfoField[];
   readonly sessionProfileId?: string;
+  readonly pairedDraftSessionIds?: ReadonlySet<string>;
   readonly projectNameFor: (session: SessionView) => string;
   readonly environmentNameFor: (session: SessionView) => string;
 }
@@ -6045,10 +6051,11 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   );
 }
 
-function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
+function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
   const draftPreview = useProvisionalTaskPreview(sessionProfileId, session.id, session.provisionalDraftId);
   const archiveBlocker = peerWorktreeArchiveBlocker(session, !session.archived);
   if (session.provisionalDraftId) session = { ...session, name: draftPreview || t("session.unsent") };
+  const hasPairedDraft = !active && !session.provisionalDraftId && !session.archived && pairedDraftSessionIds?.has(session.id) === true;
   const indicator = sidebarSessionIndicatorState(session, priorityContext);
   const stateLabel = session.provisionalDraftId ? t("session.unsent") : indicator === undefined
     ? sessionStateLabel(session.state, t)
@@ -6292,7 +6299,7 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
         draggable={!session.archived}
         aria-current={active ? "page" : undefined}
         aria-describedby={hover["aria-describedby"]}
-        aria-label={`${session.name} · ${stateLabel} · ${formatRelativeTime(session.updatedAt, locale)}${codeHostTooltip === "" ? "" : `\n${codeHostTooltip}`}`}
+        aria-label={`${session.name} · ${stateLabel} · ${formatRelativeTime(session.updatedAt, locale)}${hasPairedDraft ? ` · ${t("session.draftBadge")}` : ""}${codeHostTooltip === "" ? "" : `\n${codeHostTooltip}`}`}
         onPointerEnter={hover.onPointerEnter}
         onPointerLeave={hover.onPointerLeave}
         onPointerDown={hover.onPointerDown}
@@ -6350,7 +6357,7 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
         }}
       >
         <MessageSquare className="session-row__agent" aria-hidden="true" />
-        <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}><HighlightedText value={session.name} ranges={match?.nameRanges ?? []} /></SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /><PairedWorkerOriginMark origin={session.pairedWorkerOrigin} compact t={t} /></span>{sidebarTaskPinned(session) && session.summary !== undefined && <span className="session-row__summary">{session.summary}</span>}<small>{targetName !== undefined && <><HighlightedText value={targetName} ranges={match?.targetRanges ?? []} /> · </>}{stateLabel}</small></span>
+        <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}><HighlightedText value={session.name} ranges={match?.nameRanges ?? []} /></SidebarTitleMarquee>{hasPairedDraft && <span className="session-row__draft-badge" data-testid="session-draft-badge">{t("session.draftBadge")}</span>}<TaskTagDots tags={session.taskTags} t={t} /><PairedWorkerOriginMark origin={session.pairedWorkerOrigin} compact t={t} /></span>{sidebarTaskPinned(session) && session.summary !== undefined && <span className="session-row__summary">{session.summary}</span>}<small>{targetName !== undefined && <><HighlightedText value={targetName} ranges={match?.targetRanges ?? []} /> · </>}{stateLabel}</small></span>
         {sidebarTaskPinned(session) && <Pin className="session-row__pin" aria-label={t("session.pin")} />}
         <span className="session-row__right-slot">{indicator === undefined
           ? infoPieces.map((piece) => <span className={cx("session-row__metadata", `session-row__metadata--${piece.field}`)} key={piece.field}>{piece.field === "pr"

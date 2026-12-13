@@ -10,7 +10,7 @@ export function editImageAttachment(attachments: readonly AttachmentDraft[], sou
   const annotationStrokes = normalizeImageAnnotationStrokes(strokes);
   if (annotationStrokes === null) throw new Error("The image annotations are invalid.");
   if (sameImageAnnotationStrokes(current.annotationStrokes, annotationStrokes)) return attachments;
-  const { annotationStrokes: _previous, ...original } = current;
+  const { annotationStrokes: _previous, renderedAnnotation: _rendered, ...original } = current;
   return attachments.map(item => item === current ? { ...original, ...(annotationStrokes === undefined ? {} : { annotationStrokes }) } : item);
 }
 

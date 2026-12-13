@@ -118,6 +118,7 @@ const newTaskFlush = vi.spyOn(newTaskDrafts, "flush");
 const createNewTask = vi.fn<MobileClient["create"]>(async () => ({ created: false, sent: false, definitive: true }));
 const openNewComposerDraft = vi.fn<MobileClient["openNewComposerDraft"]>();
 const openPairedDraft = vi.fn<MobileClient["openPairedDraft"]>();
+const watchPairedDraftPresence = vi.fn<MobileClient["watchPairedDraftPresence"]>();
 const removePairedFile = vi.fn(async () => {});
 const newTaskNativeSessionBrowser = vi.fn<MobileClient["newTaskNativeSessionBrowser"]>();
 const projectNewTaskWorker = vi.fn<MobileClient["newTaskCollaborationDraft"]>();
@@ -195,6 +196,8 @@ const client = new Proxy({
   newTaskCollaborationDraft: projectNewTaskWorker,
   newComposerOwnerKey: () => openNewComposerDraft.getMockImplementation() && "node/form",
   openNewComposerDraft, openPairedDraft,
+  pairedDraftPresenceOwnerKey: () => watchPairedDraftPresence.getMockImplementation() && state.status === "connected" ? `presence/${state.activeProfileId}` : undefined,
+  watchPairedDraftPresence,
   newTaskNativeSessionBrowser,
   newTaskModels: () => empty,
   taskModelGroupTransport,
@@ -2390,5 +2393,19 @@ describe("actual Task Home navigation composition", () => {
     await press(message("common.new")); await closeTaskDrawer();
     expect(onNew).not.toHaveBeenCalled(); expect(select).toHaveBeenCalledOnce();
     expect(host.textContent).toContain("Draft storage failed");
+  });
+
+  it("shows and clears paired draft badges on unopened tasks in Home", async () => {
+    let publish!: (next: { readonly sessionIds: ReadonlySet<string>; readonly hasNewComposerDraft: boolean }) => void;
+    watchPairedDraftPresence.mockImplementation((onChange) => {
+      publish = onChange;
+      onChange({ sessionIds: new Set(["current", "other"]), hasNewComposerDraft: false });
+      return () => {};
+    });
+    onTestFinished(() => { watchPairedDraftPresence.mockReset(); });
+    await act(async () => root.render(createElement(App)));
+    expect(host.querySelector('[data-testid="session-draft-badge-other"]')?.textContent).toBe("Draft");
+    await act(async () => publish({ sessionIds: new Set(), hasNewComposerDraft: false }));
+    expect(host.querySelector('[data-testid="session-draft-badge-other"]')).toBeNull();
   });
 });

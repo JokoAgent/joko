@@ -12,18 +12,44 @@ message ComposerDraftReference {
   string role = 6;
 }
 
+message ComposerDraftFileQuote {
+  string source_session_id = 1;
+  string source_path = 2;
+  string excerpt = 3;
+  optional uint32 start_line = 4;
+  optional uint32 end_line = 5;
+}
+
 message ComposerDraftSpan {
   oneof value {
     string text = 1;
     ComposerDraftReference reference = 2;
     string pasted_text = 3;
+    ComposerDraftFileQuote file_quote = 4;
   }
+}
+
+message ComposerDraftAnnotationPoint {
+  double x = 1;
+  double y = 2;
+}
+
+message ComposerDraftAnnotationStroke {
+  repeated ComposerDraftAnnotationPoint points = 1;
+}
+
+message ComposerDraftImageAnnotation {
+  string source_name = 1;
+  string source_media_type = 2;
+  bytes source_data = 3;
+  repeated ComposerDraftAnnotationStroke strokes = 4;
 }
 
 message ComposerDraftFile {
   string name = 1;
   string media_type = 2;
   bytes data = 3;
+  ComposerDraftImageAnnotation annotation = 4;
 }
 
 message PairedComposerDraft {
@@ -81,7 +107,40 @@ message WriteComposerDraftRequest {
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 
+message ComposerDraftSummary {
+  string session_id = 1;
+  uint64 generation = 2;
+  uint64 revision = 3;
+  string digest = 4;
+  string writer_device_id = 5;
+  int64 updated_at_ms = 6;
+  bool has_draft = 7;
+}
+
+message ListComposerDraftsRequest {
+  bool include_new_composer = 1;
+}
+
+message ListComposerDraftsResponse {
+  repeated ComposerDraftSummary drafts = 1;
+  ComposerDraftSummary new_composer = 2;
+}
+
+message SubscribeComposerDraftsRequest {
+  bool include_new_composer = 1;
+}
+
+message ComposerDraftChangeEvent {
+  oneof event {
+    ListComposerDraftsResponse snapshot = 1;
+    ComposerDraftSummary updated = 2;
+    ComposerDraftSummary new_composer_updated = 3;
+  }
+}
+
 service ComposerDraftService {
   rpc GetComposerDraft(GetComposerDraftRequest) returns (GetComposerDraftResponse);
   rpc WriteComposerDraft(WriteComposerDraftRequest) returns (WriteComposerDraftResponse);
+  rpc ListComposerDrafts(ListComposerDraftsRequest) returns (ListComposerDraftsResponse);
+  rpc SubscribeComposerDrafts(SubscribeComposerDraftsRequest) returns (stream ComposerDraftChangeEvent);
 }

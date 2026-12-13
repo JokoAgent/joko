@@ -98,7 +98,7 @@ import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
-import { newComposerDraftPort, pairedDraftPort, type PairedDraftPort } from "@joko/connection-transport";
+import { newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
@@ -1171,6 +1171,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort;
   pairedDraft?(id: string, generation: bigint, signal: AbortSignal): PairedDraftPort | undefined;
   newComposerDraft?(profile: ConnectionProfile, signal: AbortSignal): PairedDraftPort | undefined;
+  watchPairedDraftPresence?(onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): (() => void) | undefined;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
   readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean, receiving?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
   readSetupGlobalSkills?(signal: AbortSignal): Promise<readonly SkillDescriptorView[] | undefined>;
@@ -1660,6 +1661,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (this.#taskSharing || !this.#profile || extensionSettingsProfileKey(this.#profile) !== extensionSettingsProfileKey(profile)) return;
     const scope = this.captureActionScope(signal);
     return newComposerDraftPort(scope.transport, profile.serverId, scope.signal);
+  }
+
+  watchPairedDraftPresence(onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): (() => void) | undefined {
+    if (this.#taskSharing) return undefined;
+    const scope = this.captureActionScope(signal);
+    return watchPairedDraftPresence(scope.transport, { onChange, signal: scope.signal });
   }
 
   taskActivity(): import('@joko/connection-transport').TaskActivityPort {

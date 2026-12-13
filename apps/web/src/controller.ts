@@ -312,6 +312,7 @@ export interface ControllerState {
   readonly automaticConnectionAvailable: boolean;
   readonly snapshot: AppSnapshot;
   readonly extensionBackgroundTask?: ExtensionBackgroundTaskRead;
+  readonly pairedDraftSessionIds?: ReadonlySet<string>;
   readonly taskSource?: TaskSource;
   readonly sessionAccess?: SessionAccess;
   readonly route: AppRoute;
@@ -4412,6 +4413,31 @@ export function useAppController(): AppController {
     return () => { lifetime.abort(); clearTimeout(timer); draftStore.pairedDraftChanges?.removeEventListener("pending", wake);
       window.removeEventListener("focus", wake); window.removeEventListener("online", wake); };
   }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, state.route, draftStore, artifactGateway, linkGatewayGeneration, taskGateway]);
+  useEffect(() => {
+    const profile = state.activeProfile;
+    const query = new URLSearchParams(window.location.search);
+    if (!profile || !artifactGateway?.watchPairedDraftPresence
+      || state.connectionState !== "connected" || state.sessionAccess || state.taskSource?.kind === "joined"
+      || query.has("sessionWindow") || query.has("partnerWindow") || partnerApplicationWindowIdentity(window.location)) {
+      setState(previous => previous.pairedDraftSessionIds === undefined ? previous : { ...previous, pairedDraftSessionIds: undefined });
+      return;
+    }
+    const lifetime = new AbortController();
+    let stop: (() => void) | undefined;
+    try {
+      stop = artifactGateway.watchPairedDraftPresence((presence) => {
+        if (lifetime.signal.aborted || gatewayRef.current !== artifactGateway
+          || gatewayGenerationRef.current !== linkGatewayGeneration) return;
+        setState(previous => ({ ...previous, pairedDraftSessionIds: presence.sessionIds }));
+      }, lifetime.signal);
+    } catch {
+      setState(previous => previous.pairedDraftSessionIds === undefined ? previous : { ...previous, pairedDraftSessionIds: undefined });
+    }
+    return () => {
+      lifetime.abort();
+      stop?.();
+    };
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, linkGatewayGeneration]);
   const readDraft = useCallback<AppController["readDraft"]>(async (sessionId) => {
     if (draftServerId === undefined || draftProfileId === undefined) return Promise.reject(new Error("Connect to Joko before reading a task draft."));
     return withDraftSurface(sessionId, surface => requireLocal(draftStore).readDraft(draftServerId, draftProfileId, sessionId, surface), "current-task");

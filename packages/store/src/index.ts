@@ -11,7 +11,7 @@ export * from "./worker-workspace-binding.js";
 export type { PartnerLearningTurnRecord } from "./partner-learning-shape.js";
 export * from "./partner-workbench-store.js";
 export * from "./voice-dictionary-peer-store.js";
-export { EXTENSION_USAGE_SETTINGS_PREFIX, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, SCHEDULE_PLUGIN_EVENT_SCOPE, type ExtensionUsageSubject } from "./operational-store.js";
+export { EXTENSION_USAGE_SETTINGS_PREFIX, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, SCHEDULE_PLUGIN_EVENT_SCOPE, type ComposerDraftSummaryRecord, type ExtensionUsageSubject } from "./operational-store.js";
 export {
   CONTACT_ALIAS_LIMIT,
   CONTACT_GROUP_LIMIT,

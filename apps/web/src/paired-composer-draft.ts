@@ -1,16 +1,42 @@
 import { create } from "@bufbuild/protobuf";
 import type { JSONContent } from "@tiptap/core";
-import { appendPairedDraftText, ComposerDraftFileSchema, ComposerDraftSpanSchema, LocalOnlyDraft,
-  PairedComposerDraftSchema, pairedDraftFileBytes, pairedDraftFileCount, taskMessageReferenceHref, type PairedComposerDraft } from "@joko/contracts";
+import {
+  appendPairedDraftText,
+  ComposerDraftFileSchema,
+  ComposerDraftImageAnnotationSchema,
+  ComposerDraftSpanSchema,
+  isAnnotatablePairedDraftImageMediaType,
+  isValidPairedDraftFileQuotePath,
+  LocalOnlyDraft,
+  PairedComposerDraftSchema,
+  pairedDraftAnnotationMaxPoints,
+  pairedDraftAnnotationMaxStrokes,
+  pairedDraftFileBytes,
+  pairedDraftFileCount,
+  taskMessageReferenceHref,
+  type PairedComposerDraft
+} from "@joko/contracts";
 import { composerDocumentPlainText, composerDocumentQuotes, normalizeComposerDocument, plainTextToComposerDocument, serializeComposerDocument } from "./composer-quote-document.js";
-import type { ComposerDraft, DeliveryMode } from "./model.js";
+import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
+import { materializeImageAttachment } from "./image-attachment.js";
+import type { AttachmentDraft, ComposerDraft, DeliveryMode } from "./model.js";
 import type { ComposerAttachmentPolicy } from "./components/composer-behavior.js";
 import { randomUuid } from "./web-crypto.js";
 
-export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal) {
+export interface EncodeWebDraftOptions {
+  readonly materializeImage?: (attachment: AttachmentDraft, signal: AbortSignal) => Promise<File>;
+}
+
+function strokePointCount(strokes: readonly ImageAnnotationStroke[]): number {
+  let count = 0;
+  for (const stroke of strokes) count += stroke.points.length;
+  return count;
+}
+
+export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal, options?: EncodeWebDraftOptions) {
   if (source.replyQuote || source.todoQuote || source.builtinSkillIntent || source.extraDirectoryIds !== undefined
     || source.browserComments?.length || source.mentions.length || source.inlineMentionRanges?.length
-    || source.attachments.length > pairedDraftFileCount || source.attachments.reduce((n, a) => n + a.file.size, 0) > pairedDraftFileBytes) throw new LocalOnlyDraft();
+    || source.attachments.length > pairedDraftFileCount) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
   const blocks = (source.editorDocument ?? plainTextToComposerDocument(source.text)).content ?? [];
   for (const [i, block] of blocks.entries()) {
@@ -33,6 +59,16 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal)
         body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "reference", value: {
           sourceSessionId: a.sessionId, messageId: a.messageId, eventId: a.sourceEventId, label: a.role, role: a.role, excerpt: a.text
         } } }));
+      } else if (node.type === "composerQuote" && a?.kind === "file"
+        && typeof a.sessionId === "string" && typeof a.sourcePath === "string" && typeof a.text === "string") {
+        if (!isValidPairedDraftFileQuotePath(a.sourcePath)) throw new LocalOnlyDraft();
+        body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "fileQuote", value: {
+          sourceSessionId: a.sessionId,
+          sourcePath: a.sourcePath,
+          excerpt: a.text,
+          ...(typeof a.startLine === "number" ? { startLine: a.startLine } : {}),
+          ...(typeof a.endLine === "number" ? { endLine: a.endLine } : {})
+        } } }));
       } else if (node.type === "composerRouteReference" && a?.kind === "session" && a.sourceMessageId && a.sourceEventId) {
         const ref = { sourceSessionId: a.reference, messageId: a.sourceMessageId, eventId: a.sourceEventId, label: a.display };
         if (a.serialized !== taskMessageReferenceHref(ref) || a.href !== a.serialized) throw new LocalOnlyDraft();
@@ -40,18 +76,66 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal)
       } else throw new LocalOnlyDraft();
     }
   }
+  let totalBytes = 0;
   for (const item of source.attachments) {
     signal.throwIfAborted();
-    if (item.annotationStrokes?.length) throw new LocalOnlyDraft();
     const mediaType = item.file.type || "application/octet-stream";
     if ((item.kind === "image") !== mediaType.startsWith("image/")) throw new LocalOnlyDraft();
-    body.files.push(create(ComposerDraftFileSchema, { name: item.file.name, mediaType, data: new Uint8Array(await item.file.arrayBuffer()) }));
+    const strokes = normalizeImageAnnotationStrokes(item.annotationStrokes);
+    if (strokes === null) throw new LocalOnlyDraft();
+    if (strokes !== undefined) {
+      if (item.kind !== "image" || !isAnnotatablePairedDraftImageMediaType(mediaType)
+        || strokes.length > pairedDraftAnnotationMaxStrokes || strokePointCount(strokes) > pairedDraftAnnotationMaxPoints) {
+        throw new LocalOnlyDraft();
+      }
+      const sourceBytes = new Uint8Array(await item.file.arrayBuffer());
+      signal.throwIfAborted();
+      let renderedName: string;
+      let renderedMediaType: "image/png" | "image/jpeg";
+      let renderedBytes: Uint8Array;
+      const cached = item.renderedAnnotation;
+      if (cached && cached.data.length > 0 && (cached.mediaType === "image/png" || cached.mediaType === "image/jpeg")
+        && sameImageAnnotationStrokes(cached.strokes, strokes)) {
+        renderedName = cached.name;
+        renderedMediaType = cached.mediaType;
+        renderedBytes = Uint8Array.from(cached.data);
+      } else {
+        let materialized: File;
+        try {
+          materialized = await (options?.materializeImage ?? materializeImageAttachment)(item, signal);
+        } catch {
+          throw new LocalOnlyDraft();
+        }
+        signal.throwIfAborted();
+        if (materialized.type !== "image/png" && materialized.type !== "image/jpeg") throw new LocalOnlyDraft();
+        renderedName = materialized.name;
+        renderedMediaType = materialized.type;
+        renderedBytes = new Uint8Array(await materialized.arrayBuffer());
+      }
+      totalBytes += renderedBytes.byteLength + sourceBytes.byteLength;
+      if (totalBytes > pairedDraftFileBytes) throw new LocalOnlyDraft();
+      body.files.push(create(ComposerDraftFileSchema, {
+        name: renderedName,
+        mediaType: renderedMediaType,
+        data: renderedBytes,
+        annotation: create(ComposerDraftImageAnnotationSchema, {
+          sourceName: item.file.name,
+          sourceMediaType: mediaType,
+          sourceData: sourceBytes,
+          strokes: strokes.map(stroke => ({ points: stroke.points.map(point => ({ x: point.x, y: point.y })) }))
+        })
+      }));
+    } else {
+      totalBytes += item.file.size;
+      if (totalBytes > pairedDraftFileBytes) throw new LocalOnlyDraft();
+      body.files.push(create(ComposerDraftFileSchema, { name: item.file.name, mediaType, data: new Uint8Array(await item.file.arrayBuffer()) }));
+    }
   }
   return body.spans.length || body.files.length ? body : undefined;
 }
 
-export async function encodeNewComposerDraft(source: ComposerDraft, signal: AbortSignal) {
-  const body = await encodeWebDraft(source, signal);
+export async function encodeNewComposerDraft(source: ComposerDraft, signal: AbortSignal, options?: EncodeWebDraftOptions) {
+  const body = await encodeWebDraft(source, signal, options);
   if (body?.spans.some(span => span.value.case === "reference" && span.value.value.excerpt === undefined)) throw new LocalOnlyDraft();
   // Quote IDs are local editor handles. Reuse them only for this lossless round-trip check.
   const original = normalizeComposerDocument(source.editorDocument, source.text);
@@ -79,6 +163,20 @@ function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () 
         sourceMessageId: ref.messageId, sourceEventId: ref.eventId
       } } : { type: "composerQuote", attrs: { id: quoteId(), kind: "message", text: ref.excerpt,
         sessionId: ref.sourceSessionId, messageId: ref.messageId, sourceEventId: ref.eventId, role: ref.role } });
+    } else if (value.case === "fileQuote") {
+      const fq = value.value;
+      inline.push({
+        type: "composerQuote",
+        attrs: {
+          id: quoteId(),
+          kind: "file",
+          text: fq.excerpt,
+          sessionId: fq.sourceSessionId,
+          sourcePath: fq.sourcePath,
+          ...(fq.startLine === undefined ? {} : { startLine: fq.startLine }),
+          ...(fq.endLine === undefined ? {} : { endLine: fq.endLine })
+        }
+      });
     } else throw new LocalOnlyDraft();
   }
   return normalizeComposerDocument({ type: "doc", content: [...blocks, { type: "paragraph", content: inline }] });
@@ -88,7 +186,34 @@ export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMo
   const editorDocument = decodeDraftDocument(body, randomUuid);
   const files = body?.files ?? [];
   if (policy.maximumItems !== undefined && files.length > policy.maximumItems) throw new LocalOnlyDraft();
-  const attachments = files.map(item => {
+  const attachments: AttachmentDraft[] = files.map(item => {
+    if (item.annotation !== undefined) {
+      const ann = item.annotation;
+      if (!policy.images
+        || (item.mediaType !== "image/png" && item.mediaType !== "image/jpeg")
+        || !isAnnotatablePairedDraftImageMediaType(ann.sourceMediaType)
+        || policy.maximumBytes !== undefined && (item.data.length > policy.maximumBytes || ann.sourceData.length > policy.maximumBytes)) {
+        throw new LocalOnlyDraft();
+      }
+      const strokes = normalizeImageAnnotationStrokes(ann.strokes.map(stroke => ({
+        points: stroke.points.map(point => ({ x: point.x, y: point.y }))
+      })));
+      if (!strokes || strokes.length > pairedDraftAnnotationMaxStrokes || strokePointCount(strokes) > pairedDraftAnnotationMaxPoints) {
+        throw new LocalOnlyDraft();
+      }
+      return {
+        kind: "image",
+        id: randomUuid(),
+        file: new File([Uint8Array.from(ann.sourceData)], ann.sourceName, { type: ann.sourceMediaType }),
+        annotationStrokes: strokes,
+        renderedAnnotation: {
+          name: item.name,
+          mediaType: item.mediaType,
+          data: Uint8Array.from(item.data),
+          strokes
+        }
+      };
+    }
     const kind = item.mediaType.startsWith("image/") ? "image" as const : "file" as const;
     if (!(kind === "image" ? policy.images : policy.files) || policy.maximumBytes !== undefined && item.data.length > policy.maximumBytes) throw new LocalOnlyDraft();
     return { kind, id: randomUuid(), file: new File([Uint8Array.from(item.data)], item.name, { type: item.mediaType }) };

@@ -1,9 +1,10 @@
 import { create } from "@bufbuild/protobuf";
-import { LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
+import { createHash } from "node:crypto";
+import { ComposerDraftFileSchema, ComposerDraftImageAnnotationSchema, LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { decodeMobileDraft, encodeMobileDraft, finishMobileDraftInstall, waitForMobileDraftInstall } from "./paired-composer-draft";
-import { MobileAttachmentFiles } from "./mobile-attachment-files";
-import { emptyMobileComposerDraft } from "./mobile-composer-document";
+import { MobileAttachmentFiles, type MobileAttachmentFileDriver } from "./mobile-attachment-files";
+import { emptyMobileComposerDraft, mobileComposerInput } from "./mobile-composer-document";
 
 it("keeps a failed save unacknowledged and never releases the previous draft's bytes", async () => {
   const files = new MobileAttachmentFiles(), owner = { profileId: "profile", sessionId: "s" };
@@ -47,7 +48,13 @@ it("restores original quote and paste atoms and never resolves a Blob ID from a 
   const { draft } = await decodeMobileDraft(wire, "profile", files, undefined, () => `atom-${++id}`, signal);
   expect(await encodeMobileDraft(draft, "profile", files, signal)).toEqual(wire);
   expect(pairedDraftBytes(undefined, wire)).toEqual(pairedDraftBytes("s", wire));
-  expect(() => pairedDraftBytes("different-task", wire)).toThrow(LocalOnlyDraft);
+  // Cross-task copied selections remain transferable; whole-message chips stay same-task only.
+  expect(pairedDraftBytes("different-task", wire)).toEqual(pairedDraftBytes("s", wire));
+  const wholeMessage = create(PairedComposerDraftSchema, { spans: [
+    { value: { case: "reference", value: { sourceSessionId: "s", messageId: "m", eventId: "e", label: "Message" } } }
+  ] });
+  expect(() => pairedDraftBytes("different-task", wholeMessage)).toThrow(LocalOnlyDraft);
+  expect(() => pairedDraftBytes(undefined, wholeMessage)).toThrow(LocalOnlyDraft);
   const only = create(PairedComposerDraftSchema, { spans: [wire.spans[1]!] });
   const copy = await decodeMobileDraft(only, "profile", files, undefined, () => "one", signal);
   expect(copy.draft.atoms).toMatchObject([{ kind: "quote", text: "quoted", sourceSessionId: "s", sourceMessageId: "m", sourceEventId: "e" }]);
@@ -57,4 +64,71 @@ it("restores original quote and paste atoms and never resolves a Blob ID from a 
     kind: "file", fileName: "a.txt", mediaType: "text/plain", byteSize: 1, sha256Hex: "1".repeat(64), capturedAtUnixMs: 1 }]
   }, "profile", files, signal)).rejects.toThrow();
   expect(read).toHaveBeenCalledWith("profile", "a", 1, "1".repeat(64), signal);
+});
+
+it("round-trips file snippet quotes with line ranges and annotated image attachments on mobile and cleans up on error", async () => {
+  const stored = new Map<string, Uint8Array>();
+  const driver: MobileAttachmentFileDriver = {
+    pick: async () => ({ canceled: true, files: [] }),
+    stage: async () => { throw new Error("unused"); },
+    stageBytes: async (profileId, attachmentId, bytes) => {
+      const copy = Uint8Array.from(bytes);
+      stored.set(`${profileId}:${attachmentId}`, copy);
+      return { uri: `file:///${attachmentId}`, byteSize: copy.byteLength, bytes: copy };
+    },
+    read: async (profileId, attachmentId) => {
+      const copy = stored.get(`${profileId}:${attachmentId}`);
+      if (!copy) throw new Error("missing");
+      return { uri: `file:///${attachmentId}`, byteSize: copy.byteLength, bytes: Uint8Array.from(copy) };
+    },
+    remove: async (profileId, attachmentId) => { stored.delete(`${profileId}:${attachmentId}`); },
+    clearProfile: async () => { stored.clear(); }
+  };
+  const files = new MobileAttachmentFiles(driver, async bytes => createHash("sha256").update(bytes).digest("hex"), () => 12345);
+  const policy = { images: true, files: true, maximumItems: 20, maximumBytes: 10 * 1024 * 1024, imageMediaTypes: [], fileMediaTypes: [] };
+  const signal = new AbortController().signal;
+  const wire = create(PairedComposerDraftSchema, {
+    spans: [
+      { value: { case: "text", value: "Check\n\n" } },
+      { value: { case: "fileQuote", value: { sourceSessionId: "task-1", sourcePath: "src/main.ts", excerpt: "return ok;", startLine: 12, endLine: 15 } } }
+    ],
+    files: [create(ComposerDraftFileSchema, {
+      name: "annotated.png",
+      mediaType: "image/png",
+      data: Uint8Array.of(137, 80, 78, 71, 1),
+      annotation: create(ComposerDraftImageAnnotationSchema, {
+        sourceName: "raw.jpg",
+        sourceMediaType: "image/jpeg",
+        sourceData: Uint8Array.of(255, 216, 255, 2),
+        strokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.9, y: 0.8 }] }]
+      })
+    })]
+  });
+  let seq = 0;
+  const { draft, discard } = await decodeMobileDraft(wire, "profile-1", files, policy, () => `id-${++seq}`, signal);
+  expect(draft.atoms).toMatchObject([{
+    kind: "file-quote", sourceSessionId: "task-1", sourcePath: "src/main.ts", text: "return ok;", startLine: 12, endLine: 15
+  }]);
+  expect(draft.attachments).toHaveLength(1);
+  expect(draft.attachments[0]!.annotation?.source.fileName).toBe("raw.jpg");
+  expect(draft.attachments[0]!.annotation?.strokes).toEqual([{ points: [{ x: 0.1, y: 0.2 }, { x: 0.9, y: 0.8 }] }]);
+  expect(stored.size).toBe(2);
+  const serializedPart = mobileComposerInput({ ...draft, attachments: [] }).parts[0]?.content;
+  expect(serializedPart?.case === "text" ? serializedPart.value : "").toContain("— source: src/main.ts:12-15");
+  expect(await encodeMobileDraft(draft, "profile-1", files, signal)).toEqual(wire);
+  await discard();
+  expect(stored.size).toBe(0);
+
+  // Invalid annotation cleans up staged visible bytes without leaking storage.
+  const badWire = create(PairedComposerDraftSchema, {
+    files: [create(ComposerDraftFileSchema, {
+      name: "annotated.png", mediaType: "image/png", data: Uint8Array.of(1, 2),
+      annotation: create(ComposerDraftImageAnnotationSchema, {
+        sourceName: "anim.gif", sourceMediaType: "image/gif", sourceData: Uint8Array.of(71, 73, 70),
+        strokes: [{ points: [{ x: 0.5, y: 0.5 }] }]
+      })
+    })]
+  });
+  await expect(decodeMobileDraft(badWire, "profile-1", files, policy, () => `bad-${++seq}`, signal)).rejects.toThrow(LocalOnlyDraft);
+  expect(stored.size).toBe(0);
 });

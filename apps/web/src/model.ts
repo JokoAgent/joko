@@ -5652,6 +5652,13 @@ export interface AttachmentDraft {
   readonly kind: "image" | "file";
   readonly previewUrl?: string;
   readonly annotationStrokes?: readonly import("./image-annotations.js").ImageAnnotationStroke[];
+  /** Optional rendered bytes matching `annotationStrokes` for lossless paired-draft round-trips. */
+  readonly renderedAnnotation?: {
+    readonly name: string;
+    readonly mediaType: "image/png" | "image/jpeg";
+    readonly data: Uint8Array;
+    readonly strokes: readonly import("./image-annotations.js").ImageAnnotationStroke[];
+  };
 }
 
 export const BROWSER_COMMENT_DESIGN_PROPERTIES = [

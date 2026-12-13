@@ -3,7 +3,7 @@ import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@jo
 import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { createProviderAccountResetApi } from "@joko/connection-transport";
 import { streamTaskActivity } from "@joko/connection-transport";
-import { newComposerDraftPort, pairedDraftPort, type PairedDraftPort } from "@joko/connection-transport";
+import { newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import type { MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice, MobileTaskModelGroupMedia } from "./mobile-task-model-groups";
 import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/contracts";
@@ -519,6 +519,7 @@ export interface MobileNetwork {
   streamOwner(credential: PairedCredential, after: EventCursor, signal: AbortSignal, onReady?: () => void): AsyncIterable<Event>;
   pairedDraft?(credential: PairedCredential, sessionId: string, generation: bigint, signal: AbortSignal): PairedDraftPort;
   newComposerDraft?(credential: PairedCredential, signal: AbortSignal): PairedDraftPort;
+  watchPairedDraftPresence?(credential: PairedCredential, onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): () => void;
   streamTaskActivity?(credential: PairedCredential, viewedSessionIds: readonly string[], signal: AbortSignal): AsyncIterable<import('@joko/contracts').TaskActivityState>;
   listWorkspaceDirectory(credential: PairedCredential, workspaceId: string, parentPath: string, signal?: AbortSignal): Promise<WorkspaceDirectorySnapshot>;
   listWorkspaceChangeSets(credential: PairedCredential, workspaceId: string, sessionId: string, signal?: AbortSignal): Promise<readonly WorkspaceChangeSet[]>;
@@ -3565,6 +3566,9 @@ export const mobileNetwork: MobileNetwork = {
   },
   newComposerDraft(credential, signal) {
     return newComposerDraftPort(credentialTransport(credential), credential.serverId, signal);
+  },
+  watchPairedDraftPresence(credential, onChange, signal) {
+    return watchPairedDraftPresence(credentialTransport(credential), { onChange, signal });
   },
   streamTaskActivity(credential, viewedSessionIds, signal) {
     return streamTaskActivity(credentialTransport(credential), viewedSessionIds, signal);

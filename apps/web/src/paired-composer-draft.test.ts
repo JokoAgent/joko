@@ -1,7 +1,8 @@
 import { create } from "@bufbuild/protobuf";
-import { ComposerDraftFileSchema, LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
+import { ComposerDraftFileSchema, ComposerDraftImageAnnotationSchema, LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes, pairedDraftFileBytes } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { composerDocumentQuotes } from "./composer-quote-document.js";
+import { editImageAttachment } from "./image-attachment.js";
 import { decodeWebDraft, encodeNewComposerDraft, encodeWebDraft } from "./paired-composer-draft.js";
 
 it("preserves copied selections in an empty new form with separate local IDs and bounded sources", async () => {
@@ -33,4 +34,66 @@ it("preserves literal whitespace and explicit reference identity and leaves devi
   await expect(encodeWebDraft({ ...restored, extraDirectoryIds: [] }, new AbortController().signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
   wire.files.push(create(ComposerDraftFileSchema, { name: "a", mediaType: "text/plain", data: Uint8Array.of(1) }));
   expect(() => decodeWebDraft(wire, "prompt", { images: false, files: false })).toThrow(LocalOnlyDraft);
+});
+
+it("preserves file snippet quotes and annotated image attachments across encode/decode and invalidates stale render cache on edit", async () => {
+  const strokes = [{ points: [{ x: 0.1, y: 0.25 }, { x: 0.75, y: 0.8 }] }] as const;
+  const wire = create(PairedComposerDraftSchema, {
+    spans: [
+      { value: { case: "text", value: "Review " } },
+      { value: { case: "fileQuote", value: { sourceSessionId: "source-task", sourcePath: "src/index.ts", excerpt: "export const n = 1;", startLine: 4, endLine: 6 } } }
+    ],
+    files: [create(ComposerDraftFileSchema, {
+      name: "shot.png",
+      mediaType: "image/png",
+      data: Uint8Array.of(137, 80, 78, 71),
+      annotation: create(ComposerDraftImageAnnotationSchema, {
+        sourceName: "shot.jpg",
+        sourceMediaType: "image/jpeg",
+        sourceData: Uint8Array.of(255, 216, 255),
+        strokes: [{ points: [{ x: 0.1, y: 0.25 }, { x: 0.75, y: 0.8 }] }]
+      })
+    })]
+  });
+  expect(() => pairedDraftBytes("target-task", wire)).not.toThrow();
+  expect(() => pairedDraftBytes(undefined, wire)).not.toThrow();
+
+  const decoded = decodeWebDraft(wire, "prompt", { images: true, files: true });
+  expect(composerDocumentQuotes(decoded.editorDocument)).toMatchObject([{
+    kind: "file", sessionId: "source-task", sourcePath: "src/index.ts", text: "export const n = 1;", startLine: 4, endLine: 6
+  }]);
+  expect(decoded.attachments).toHaveLength(1);
+  expect(decoded.attachments[0]!.file.name).toBe("shot.jpg");
+  expect(decoded.attachments[0]!.file.type).toBe("image/jpeg");
+  expect(decoded.attachments[0]!.annotationStrokes).toEqual(strokes);
+  expect(decoded.attachments[0]!.renderedAnnotation?.name).toBe("shot.png");
+
+  // Lossless bit-for-bit round-trip without re-burning when strokes are unchanged.
+  const signal = new AbortController().signal;
+  expect(await encodeWebDraft(decoded, signal)).toEqual(wire);
+  expect(await encodeNewComposerDraft(decoded, signal)).toEqual(wire);
+
+  // Editing strokes invalidates cached rendered bytes and invokes materializeImage on next encode.
+  const editedStrokes = [{ points: [{ x: 0.2, y: 0.3 }] }] as const;
+  const editedAttachments = editImageAttachment(decoded.attachments, decoded.attachments[0]!, editedStrokes);
+  expect(editedAttachments[0]!.renderedAnnotation).toBeUndefined();
+  const reburned = new File([Uint8Array.of(1, 2, 3, 4)], "shot.png", { type: "image/png" });
+  const encodedEdited = await encodeWebDraft({ ...decoded, attachments: editedAttachments }, signal, {
+    materializeImage: async () => reburned
+  });
+  expect(encodedEdited?.files[0]?.data).toEqual(Uint8Array.of(1, 2, 3, 4));
+  expect(encodedEdited?.files[0]?.annotation?.strokes).toMatchObject([{ points: [{ x: 0.2, y: 0.3 }] }]);
+
+  // Combined rendered + source bytes exceeding 20 MiB fail closed as LocalOnlyDraft.
+  const huge = new Uint8Array(Math.floor(pairedDraftFileBytes / 2) + 1024);
+  const oversized = create(PairedComposerDraftSchema, {
+    files: [create(ComposerDraftFileSchema, {
+      name: "big.png", mediaType: "image/png", data: huge,
+      annotation: create(ComposerDraftImageAnnotationSchema, {
+        sourceName: "big.jpg", sourceMediaType: "image/jpeg", sourceData: huge,
+        strokes: [{ points: [{ x: 0.5, y: 0.5 }] }]
+      })
+    })]
+  });
+  expect(() => pairedDraftBytes("target-task", oversized)).toThrow(LocalOnlyDraft);
 });

@@ -1310,7 +1310,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
     { readMaxBytes: 128 * 1024, writeMaxBytes: 8 * 1024 * 1024 });
   router.service(contract.ServerAccessService, withConnectErrors(createServerAccessConnectService(application)), { readMaxBytes: 65536 });
   const services = createConnectServices(application, projectionShutdownSignal);
-  router.service(contract.ComposerDraftService, withConnectErrors(composerDraftService(application)),
+  router.service(contract.ComposerDraftService, withConnectErrors(composerDraftService(application, projectionShutdownSignal)),
     { readMaxBytes: contract.pairedDraftWireBytes + 8192, writeMaxBytes: contract.pairedDraftWireBytes + 8192 });
   if (application.hostedAgents) router.service(contract.HostedAgentService, createHostedAgentConnectService(application.hostedAgents.connectOptions()),
     { readMaxBytes: HOSTED_AGENT_WIRE_ENVELOPE_BYTES, writeMaxBytes: HOSTED_AGENT_WIRE_ENVELOPE_BYTES });

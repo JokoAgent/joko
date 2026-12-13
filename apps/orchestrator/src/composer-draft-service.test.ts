@@ -113,3 +113,144 @@ it("shares only the original task's draft between live paired editors and fences
     await expect(client.getComposerDraft(form, auth(b.authKey))).rejects.toThrow();
   } finally { store.close(); }
 });
+
+it("validates cross-session selections, file quotes, annotated images, and streams authorized draft presence", async () => {
+  let now = 1_000_000;
+  const store = new OperationalStore(":memory:", { now: () => now });
+  try {
+    store.upsertBackend({ id: "pi", displayName: "Pi", version: "fixture", health: "healthy", adapterKind: "fixture",
+      instanceGeneration: 0, installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
+      models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "work", backendId: "pi", displayName: "Work", workspaceRoot: "/work", managed: false, trusted: true });
+    for (const id of ["task-a", "task-b", "task-private"]) {
+      store.createSession({ id, backendId: "pi", targetId: "work", title: id, binding: { opaqueRef: `${id}-native`, generation: 1 },
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: now, updatedAt: now });
+    }
+    store.appendEvent({ id: "ev-a", backendId: "pi", targetId: "work", sessionId: "task-a", generation: 1,
+      traceId: "trace-a", emittedAt: now, payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Hello from A" }] } });
+    const connections = new ConnectionManager(store);
+    const pair = (kind: "mobile" | "web") => {
+      const device = { kind, defaultName: kind }, issue = connections.issuePairing(kind, device);
+      return connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: kind });
+    };
+    const web = pair("web"), mobile = pair("mobile");
+    const allowedIds = new Set(["task-a", "task-b"]);
+    const client = createClient(ComposerDraftService, createRouterTransport(router =>
+      router.service(ComposerDraftService, composerDraftService({
+        store, connections, serverId: "node-1",
+        sessionHost: { canSyncComposerDraft: session => allowedIds.has(session.descriptor.id) }
+      }))));
+    const auth = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
+
+    // Cross-session copied selection + file snippet quote + annotated image attachment in task-b referencing task-a.
+    const richDraft = create(PairedComposerDraftSchema, {
+      spans: [
+        { value: { case: "reference", value: { sourceSessionId: "task-a", messageId: "ev-a", eventId: "ev-a", label: "assistant", role: "assistant", excerpt: "Hello from A" } } },
+        { value: { case: "fileQuote", value: { sourceSessionId: "task-a", sourcePath: "src/app.ts", excerpt: "const x = 1;", startLine: 10, endLine: 12 } } }
+      ],
+      files: [{
+        name: "photo.png",
+        mediaType: "image/png",
+        data: Uint8Array.of(137, 80, 78, 71),
+        annotation: {
+          sourceName: "photo.jpg",
+          sourceMediaType: "image/jpeg",
+          sourceData: Uint8Array.of(255, 216, 255),
+          strokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }] }]
+        }
+      }]
+    });
+    const saveB = await client.writeComposerDraft({
+      sessionId: "task-b", generation: 1n, expectedRevision: 0n,
+      change: { case: "save", value: richDraft }
+    }, auth(web.authKey));
+    expect(saveB.state?.revision).toBe(1n);
+    expect((await client.getComposerDraft({ sessionId: "task-b", generation: 1n, includeDraft: true }, auth(mobile.authKey))).state?.draft).toEqual(richDraft);
+
+    // Whole-message chip from another task remains strictly rejected.
+    const crossWhole = create(PairedComposerDraftSchema, {
+      spans: [{ value: { case: "reference", value: { sourceSessionId: "task-a", messageId: "ev-a", eventId: "ev-a", label: "Message" } } }]
+    });
+    await expect(client.writeComposerDraft({
+      sessionId: "task-b", generation: 1n, expectedRevision: 1n, change: { case: "save", value: crossWhole }
+    }, auth(web.authKey))).rejects.toMatchObject({ code: Code.InvalidArgument });
+
+    // Invalid file quote path traversal and unauthorized source sessions are rejected.
+    const badPath = create(PairedComposerDraftSchema, {
+      spans: [{ value: { case: "fileQuote", value: { sourceSessionId: "task-a", sourcePath: "../secret.env", excerpt: "KEY=1" } } }]
+    });
+    await expect(client.writeComposerDraft({
+      sessionId: "task-b", generation: 1n, expectedRevision: 1n, change: { case: "save", value: badPath }
+    }, auth(web.authKey))).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const unauthorizedFileQuote = create(PairedComposerDraftSchema, {
+      spans: [{ value: { case: "fileQuote", value: { sourceSessionId: "task-private", sourcePath: "src/app.ts", excerpt: "secret" } } }]
+    });
+    await expect(client.writeComposerDraft({
+      sessionId: "task-b", generation: 1n, expectedRevision: 1n, change: { case: "save", value: unauthorizedFileQuote }
+    }, auth(web.authKey))).rejects.toMatchObject({ code: Code.PermissionDenied });
+
+    // Revoking authorization on task-a blocks reading task-b's draft containing task-a's quote/selection.
+    allowedIds.delete("task-a");
+    await expect(client.getComposerDraft({ sessionId: "task-b", generation: 1n, includeDraft: true }, auth(mobile.authKey)))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    allowedIds.add("task-a");
+
+    // ListComposerDrafts lists only authorized active drafts and excludes unauthorized/archived/expired drafts.
+    store.writeComposerDraft("task-private", 0n, web.connection.deviceId, pairedDraftBytes("task-private", create(PairedComposerDraftSchema, {
+      spans: [{ value: { case: "text", value: "private" } }]
+    })));
+    const listed = await client.listComposerDrafts({ includeNewComposer: true }, auth(mobile.authKey));
+    expect(listed.drafts.map(d => ({ sessionId: d.sessionId, hasDraft: d.hasDraft, revision: d.revision }))).toEqual([
+      { sessionId: "task-b", hasDraft: true, revision: 1n }
+    ]);
+    expect(listed.newComposer?.hasDraft).toBe(false);
+
+    // SubscribeComposerDrafts streams snapshot, live save, clear, and terminates immediately on device revocation.
+    const abort = new AbortController();
+    const events: Array<{ case: string | undefined; sessionId?: string; hasDraft?: boolean }> = [];
+    const stream = client.subscribeComposerDrafts({ includeNewComposer: true }, { ...auth(mobile.authKey), signal: abort.signal });
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(first.done).toBe(false);
+    expect(first.value.event.case).toBe("snapshot");
+    if (first.value.event.case === "snapshot") {
+      expect(first.value.event.value.drafts.map(d => d.sessionId)).toEqual(["task-b"]);
+    }
+
+    const nextSave = iterator.next();
+    await client.writeComposerDraft({
+      sessionId: "task-a", generation: 1n, expectedRevision: 0n,
+      change: { case: "save", value: create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "from web" } }] }) }
+    }, auth(web.authKey));
+    const saveEvent = await nextSave;
+    expect(saveEvent.value?.event).toMatchObject({ case: "updated", value: { sessionId: "task-a", hasDraft: true, revision: 1n } });
+
+    const nextClear = iterator.next();
+    await client.writeComposerDraft({
+      sessionId: "task-a", generation: 1n, expectedRevision: 1n, change: { case: "clear", value: true }
+    }, auth(web.authKey));
+    const clearEvent = await nextClear;
+    expect(clearEvent.value?.event).toMatchObject({ case: "updated", value: { sessionId: "task-a", hasDraft: false, revision: 2n } });
+
+    const nextNew = iterator.next();
+    await client.writeComposerDraft({
+      newComposer: { serverId: "node-1" }, expectedRevision: 0n,
+      change: { case: "save", value: create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "new form" } }] }) }
+    }, auth(web.authKey));
+    const newEvent = await nextNew;
+    expect(newEvent.value?.event).toMatchObject({ case: "newComposerUpdated", value: { hasDraft: true, revision: 1n } });
+
+    // Revoking mobile terminates the subscription immediately with PermissionDenied.
+    const afterRevoke = iterator.next();
+    connections.revokeDevice(mobile.connection.deviceId);
+    await expect(afterRevoke).rejects.toMatchObject({ code: Code.PermissionDenied });
+    abort.abort();
+
+    // 30-day TTL expiration clears stale drafts on list.
+    now += 31 * 24 * 60 * 60 * 1000;
+    const afterExpiry = await client.listComposerDrafts({ includeNewComposer: true }, auth(web.authKey));
+    expect(afterExpiry.drafts).toEqual([]);
+    expect(afterExpiry.newComposer?.hasDraft).toBe(false);
+    expect(events).toEqual([]);
+  } finally { store.close(); }
+});

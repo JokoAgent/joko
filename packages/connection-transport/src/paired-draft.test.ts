@@ -1,9 +1,9 @@
 import { create } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
-import { Code, ConnectError } from "@connectrpc/connect";
-import { ComposerDraftStateSchema, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes } from "@joko/contracts";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
+import { ComposerDraftChangeEventSchema, ComposerDraftService, ComposerDraftStateSchema, ComposerDraftSummarySchema, ListComposerDraftsResponseSchema, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { followPairedDraft, pairedDraftDirection, prepareNewComposerClear, shouldRecordDraftCheckpoint } from "./paired-draft.js";
+import { followPairedDraft, listPairedDraftSummaries, pairedDraftDirection, prepareNewComposerClear, shouldRecordDraftCheckpoint, watchPairedDraftPresence, type PairedDraftPresenceState } from "./paired-draft.js";
 
 describe("paired composer reconciliation", () => {
   const base = { revision: "4", digest: "old" };
@@ -103,4 +103,58 @@ it("discards a reply after switching editors", async () => {
     expect(install).not.toHaveBeenCalled();
     expect(encode).not.toHaveBeenCalled();
   } finally { stop(); vi.useRealTimers(); }
+});
+
+it("lists and watches paired draft presence across snapshot, live updates, clears, and revocation", async () => {
+  let push!: (event: ReturnType<typeof create<typeof ComposerDraftChangeEventSchema>> | Error) => void;
+  const transport = createRouterTransport(router => router.service(ComposerDraftService, {
+    getComposerDraft: () => ({ state: create(ComposerDraftStateSchema) }),
+    writeComposerDraft: () => ({ state: create(ComposerDraftStateSchema) }),
+    listComposerDrafts: () => create(ListComposerDraftsResponseSchema, {
+      drafts: [create(ComposerDraftSummarySchema, { sessionId: "s-1", revision: 2n, hasDraft: true, digest: "a".repeat(64) })],
+      newComposer: create(ComposerDraftSummarySchema, { revision: 1n, hasDraft: true, digest: "b".repeat(64) })
+    }),
+    async *subscribeComposerDrafts() {
+      yield create(ComposerDraftChangeEventSchema, {
+        event: {
+          case: "snapshot",
+          value: create(ListComposerDraftsResponseSchema, {
+            drafts: [create(ComposerDraftSummarySchema, { sessionId: "s-1", revision: 2n, hasDraft: true })]
+          })
+        }
+      });
+      while (true) {
+        const next = await new Promise<ReturnType<typeof create<typeof ComposerDraftChangeEventSchema>> | Error>(resolve => { push = resolve; });
+        if (next instanceof Error) throw next;
+        yield next;
+      }
+    }
+  }));
+
+  const listed = await listPairedDraftSummaries(transport, true, new AbortController().signal);
+  expect(listed.drafts.map(d => d.sessionId)).toEqual(["s-1"]);
+  expect(listed.newComposer?.hasDraft).toBe(true);
+
+  const states: Array<{ sessions: string[]; hasNew: boolean }> = [];
+  const stop = watchPairedDraftPresence(transport, {
+    includeNewComposer: true,
+    onChange: (state: PairedDraftPresenceState) => states.push({ sessions: [...state.sessionIds].sort(), hasNew: state.hasNewComposerDraft })
+  });
+  try {
+    await vi.waitFor(() => expect(states).toEqual([{ sessions: ["s-1"], hasNew: false }]));
+    push(create(ComposerDraftChangeEventSchema, {
+      event: { case: "updated", value: create(ComposerDraftSummarySchema, { sessionId: "s-2", revision: 1n, hasDraft: true }) }
+    }));
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: ["s-1", "s-2"], hasNew: false }));
+    push(create(ComposerDraftChangeEventSchema, {
+      event: { case: "updated", value: create(ComposerDraftSummarySchema, { sessionId: "s-1", revision: 3n, hasDraft: false }) }
+    }));
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: ["s-2"], hasNew: false }));
+    push(create(ComposerDraftChangeEventSchema, {
+      event: { case: "newComposerUpdated", value: create(ComposerDraftSummarySchema, { revision: 2n, hasDraft: true }) }
+    }));
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: ["s-2"], hasNew: true }));
+    push(new ConnectError("revoked", Code.PermissionDenied));
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: [], hasNew: false }));
+  } finally { stop(); }
 });

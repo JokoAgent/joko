@@ -112,6 +112,8 @@ export interface MobileComposerFileQuoteAtom {
   readonly atomId: string;
   readonly sourceSessionId: string;
   readonly sourcePath: string;
+  readonly startLine?: number;
+  readonly endLine?: number;
   readonly text: string;
   readonly start: number;
   readonly end: number;
@@ -1379,15 +1381,29 @@ function normalizeQuoteAtom(
 function normalizeFileQuoteAtom(atom: MobileComposerFileQuoteAtom): Omit<MobileComposerFileQuoteAtom, "atomId" | "start" | "end"> {
   const text = normalizedSelectionQuoteText(atom.text);
   const sourcePath = normalizeFileQuoteSourcePath(atom.sourcePath);
+  const startLine = atom.startLine;
+  const endLine = atom.endLine;
+  const validLines = (startLine === undefined
+    ? endLine === undefined
+    : Number.isSafeInteger(startLine) && startLine >= 1 && startLine <= maximumLineNumber
+      && (endLine === undefined || Number.isSafeInteger(endLine) && endLine >= startLine && endLine <= maximumLineNumber));
   // The excerpt budget excludes its one-character truncation marker.
   if (text === undefined || text !== atom.text
+    || !validLines
     || (text.length > mobileSelectionQuoteMaximumCharacters
       && (text.length !== mobileSelectionQuoteMaximumCharacters + 1 || !text.endsWith("…")))
     || /[\uD800-\uDFFF]/u.test(text)
     || Object.hasOwn(atom, "sourceMessageId") || Object.hasOwn(atom, "sourceEventId") || Object.hasOwn(atom, "sourceRole")) {
     throw new Error("The local Joko file quote is invalid.");
   }
-  return { kind: "file-quote", text, sourcePath, sourceSessionId: normalizeExactIdentity(atom.sourceSessionId, "quote source task", 1_024) };
+  return {
+    kind: "file-quote",
+    text,
+    sourcePath,
+    sourceSessionId: normalizeExactIdentity(atom.sourceSessionId, "quote source task", 1_024),
+    ...(startLine === undefined ? {} : { startLine }),
+    ...(endLine === undefined ? {} : { endLine })
+  };
 }
 
 function normalizeFileQuoteSourcePath(value: string): string {
@@ -1508,7 +1524,7 @@ function serializeMobileComposerText(draft: MobileComposerDraft): MobileSerializ
     text += draft.text.slice(cursor, atom.start);
     const atomStart = text.length;
     if (isMobileComposerQuoteAtom(atom)) {
-      text += mobileSelectionQuoteText(atom.text, atom.kind === "file-quote" ? atom.sourcePath : undefined);
+      text += mobileSelectionQuoteText(atom.text, atom.kind === "file-quote" ? formatFileQuoteSource(atom) : undefined);
     } else if (atom.kind === "pasted-text") {
       const start = text.length;
       text += atom.text;
@@ -1628,6 +1644,12 @@ function mobileComposerInputParts(
   return parts;
 }
 
+function formatFileQuoteSource(atom: Pick<MobileComposerFileQuoteAtom, "sourcePath" | "startLine" | "endLine">): string {
+  if (atom.startLine === undefined) return atom.sourcePath;
+  if (atom.endLine === undefined || atom.endLine === atom.startLine) return `${atom.sourcePath}:${atom.startLine}`;
+  return `${atom.sourcePath}:${atom.startLine}-${atom.endLine}`;
+}
+
 function mobileSelectionQuoteText(text: string, sourcePath?: string): string {
   return [
     mobileSelectionQuoteMarkerLine,
@@ -1642,7 +1664,7 @@ function projectComposerOffset(offset: number, atoms: readonly MobileComposerAto
     if (offset <= atom.start) break;
     if (offset < atom.end) throw new Error("A Joko reference offset cannot be inside a composer atom.");
     const serializedLength = isMobileComposerQuoteAtom(atom)
-      ? mobileSelectionQuoteText(atom.text, atom.kind === "file-quote" ? atom.sourcePath : undefined).length
+      ? mobileSelectionQuoteText(atom.text, atom.kind === "file-quote" ? formatFileQuoteSource(atom) : undefined).length
       : atom.kind === "pasted-text" ? atom.text.length : atom.serialized.length;
     projected += serializedLength - (atom.end - atom.start);
   }
@@ -1850,7 +1872,8 @@ function sameComposerAtomAuthority(left: MobileComposerAtom, right: MobileCompos
   if (left.kind !== right.kind) return false;
   if (left.kind === "pasted-text") return right.kind === "pasted-text" && left.text === right.text;
   if (left.kind === "file-quote") return right.kind === "file-quote" && left.text === right.text
-    && left.sourceSessionId === right.sourceSessionId && left.sourcePath === right.sourcePath;
+    && left.sourceSessionId === right.sourceSessionId && left.sourcePath === right.sourcePath
+    && left.startLine === right.startLine && left.endLine === right.endLine;
   if (left.kind === "quote") {
     return right.kind === "quote" && left.text === right.text
       && left.sourceSessionId === right.sourceSessionId

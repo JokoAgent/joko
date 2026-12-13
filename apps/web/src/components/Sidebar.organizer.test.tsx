@@ -44,6 +44,30 @@ describe("Sidebar organizer display controls", () => {
     expect(mark()?.getAttribute("aria-label")).toBe("Collaboration ended · Desk $&");
   });
 
+  it("shows a paired draft badge only on unopened active tasks and clears it when opened or cleared", async () => {
+    const taskA = { ...session(), id: "task-a", name: "Task A" };
+    const taskB = { ...session(), id: "task-b", name: "Task B" };
+    const snapshot = {
+      ...emptySnapshot(),
+      revision: 1n,
+      targets: [{ id: "target", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n, workspaceName: "Project", trusted: true, pinned: false, archived: false }],
+      sessions: [taskA, taskB]
+    };
+    const sidebar = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot,
+      activeSessionId: "task-a",
+      pairedDraftSessionIds: new Set(["task-a", "task-b"]),
+      t: (key, values) => translate("en", key, values)
+    });
+    const badgeIn = (id: string) => sidebar.container.querySelector(`[data-session-id="${id}"] [data-testid="session-draft-badge"]`);
+    expect(badgeIn("task-a")).toBeNull();
+    expect(badgeIn("task-b")?.textContent).toBe("Draft");
+    expect(sidebar.container.querySelector(`[data-session-id="task-b"]`)?.getAttribute("aria-label")).toContain("Draft");
+    await sidebar.rerenderActiveSessionId("task-b");
+    expect(badgeIn("task-b")).toBeNull();
+    expect(badgeIn("task-a")?.textContent).toBe("Draft");
+  });
+
   it("does not promote Side Chat children into an ordinary task list or search result", () => {
     const parent = { id: "parent", archived: false } as SessionView;
     const child = { ...parent, id: "aside", pinned: true, derivationOrigin: { kind: "fork" as const, sideChat: true as const,
@@ -2164,6 +2188,7 @@ describe("Sidebar organizer display controls", () => {
 interface SidebarRenderOptions {
   readonly t?: Translator;
   readonly snapshot?: SidebarProps["snapshot"];
+  readonly pairedDraftSessionIds?: SidebarProps["pairedDraftSessionIds"];
   readonly activeSessionId?: string;
   readonly mode?: SidebarProps["mode"];
   readonly sidebarOwnerLayouts?: SidebarProps["sidebarOwnerLayouts"];
@@ -2261,6 +2286,7 @@ async function renderSidebar(
     currentActiveSessionId = nextActiveSessionId;
     await act(async () => root.render(<Sidebar
       snapshot={snapshot}
+      pairedDraftSessionIds={options.pairedDraftSessionIds}
       activeSessionId={nextActiveSessionId}
       route={{ kind: "session" }}
       locale="en"

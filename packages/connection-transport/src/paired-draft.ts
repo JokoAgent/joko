@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
 import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, composerDraftFileDigest, pairedDraftBytes,
-  type ComposerDraftPatch, type ComposerDraftState, type PairedComposerDraft } from "@joko/contracts";
+  type ComposerDraftPatch, type ComposerDraftState, type ComposerDraftSummary, type PairedComposerDraft } from "@joko/contracts";
 
 export interface DraftCheckpoint {
   revision: string;
@@ -111,6 +111,107 @@ export function prepareNewComposerClear(
     if (ack.revision === head.revision + 1n && ack.digest === "") {
       await binding.checkpoint({ revision: ack.revision.toString(), digest: "" });
     }
+  };
+}
+
+export interface PairedDraftPresenceState {
+  readonly sessionIds: ReadonlySet<string>;
+  readonly hasNewComposerDraft: boolean;
+}
+
+export async function listPairedDraftSummaries(
+  transport: Transport,
+  includeNewComposer: boolean,
+  signal: AbortSignal
+): Promise<{ readonly drafts: readonly ComposerDraftSummary[]; readonly newComposer?: ComposerDraftSummary }> {
+  const client = createClient(ComposerDraftService, transport);
+  const response = await client.listComposerDrafts({ includeNewComposer }, { signal });
+  signal.throwIfAborted();
+  return {
+    drafts: response.drafts,
+    ...(response.newComposer !== undefined ? { newComposer: response.newComposer } : {})
+  };
+}
+
+export function watchPairedDraftPresence(
+  transport: Transport,
+  options: {
+    readonly includeNewComposer?: boolean;
+    readonly onChange: (state: PairedDraftPresenceState) => void;
+    readonly signal?: AbortSignal;
+  }
+): () => void {
+  const lifetime = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
+  const client = createClient(ComposerDraftService, transport);
+  const includeNewComposer = options.includeNewComposer === true;
+  let sessionIds = new Set<string>();
+  let hasNewComposerDraft = false;
+  let emitted = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const publish = (nextSessions: Set<string>, nextNew: boolean) => {
+    const unchanged = emitted
+      && nextNew === hasNewComposerDraft
+      && nextSessions.size === sessionIds.size
+      && [...nextSessions].every(id => sessionIds.has(id));
+    if (unchanged) return;
+    sessionIds = nextSessions;
+    hasNewComposerDraft = nextNew;
+    emitted = true;
+    options.onChange({ sessionIds: new Set(sessionIds), hasNewComposerDraft });
+  };
+
+  void (async () => {
+    let delay = 1_000;
+    while (!signal.aborted) {
+      try {
+        for await (const message of client.subscribeComposerDrafts({ includeNewComposer }, { signal })) {
+          if (signal.aborted) return;
+          delay = 1_000;
+          const event = message.event;
+          if (event.case === "snapshot") {
+            const next = new Set<string>();
+            for (const item of event.value.drafts) {
+              if (item.hasDraft && item.sessionId) next.add(item.sessionId);
+            }
+            publish(next, event.value.newComposer?.hasDraft === true);
+          } else if (event.case === "updated") {
+            const item = event.value;
+            if (!item.sessionId) continue;
+            const next = new Set(sessionIds);
+            if (item.hasDraft) next.add(item.sessionId);
+            else next.delete(item.sessionId);
+            publish(next, hasNewComposerDraft);
+          } else if (event.case === "newComposerUpdated") {
+            publish(new Set(sessionIds), event.value.hasDraft === true);
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        const code = ConnectError.from(error).code;
+        if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
+          publish(new Set<string>(), false);
+          return;
+        }
+      }
+      if (signal.aborted) return;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        signal.addEventListener("abort", done, { once: true });
+        timer = setTimeout(done, delay);
+      });
+      delay = Math.min(delay * 2, 15_000);
+    }
+  })();
+
+  return () => {
+    lifetime.abort();
+    if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
   };
 }
 

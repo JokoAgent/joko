@@ -16058,6 +16058,28 @@ export class MobileClient {
     return this.network.pairedDraft?.(credential, id, task.nativeBinding.runtimeGeneration, AbortSignal.any([signal, owner.signal]));
   }
 
+  pairedDraftPresenceOwnerKey(): string | undefined {
+    const credential = this.#credential;
+    if (!credential || !this.#abort || this.#abort.signal.aborted || !this.#current(this.#epoch)
+      || this.#state.status !== "connected" || !this.#foreground || this.#joinedTask || !this.#state.owner
+      || !this.network.watchPairedDraftPresence) return undefined;
+    return JSON.stringify([credential.profileId, credential.connectionId, credential.serverId, credential.origin,
+      credential.endpointPublicKey, this.#epoch, this.#state.owner.generation.toString()]);
+  }
+
+  watchPairedDraftPresence(
+    onChange: (state: import("@joko/connection-transport").PairedDraftPresenceState) => void,
+    signal: AbortSignal
+  ): (() => void) | undefined {
+    const ownerKey = this.pairedDraftPresenceOwnerKey(), credential = this.#credential, owner = this.#abort;
+    if (!ownerKey || !credential || !owner || !this.network.watchPairedDraftPresence) return undefined;
+    const combined = AbortSignal.any([signal, owner.signal]);
+    return this.network.watchPairedDraftPresence(credential, (next) => {
+      if (combined.aborted || this.pairedDraftPresenceOwnerKey() !== ownerKey || this.#credential !== credential) return;
+      onChange(next);
+    }, combined);
+  }
+
   taskHeaderSourceKey(): string | undefined {
     if (this.#joinedTask) return this.#taskAuthorityKey();
     if (!this.#taskAuthorityKey()) return undefined;

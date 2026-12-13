@@ -3130,6 +3130,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         appShortcutOverrides={shortcutOverrides}
         groupNavigation={<><TaskSharingNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerNetworkNavigation controller={controller} onClose={closeNavigation} /></>}
         snapshot={sidebarSnapshot}
+        pairedDraftSessionIds={state.pairedDraftSessionIds}
         activeSessionId={creatingNewSession ? undefined : activeSession?.id}
         route={state.route}
         locale={state.effectiveLocale}

@@ -1585,6 +1585,22 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const clearScope = taskInboxShown && foreground && state.status === "connected" && state.owner && !state.error
     && state.offlineSnapshotAt === undefined && !hasMobileHomeDisplayFilters(display) ? JSON.stringify([homeScopeKey, state.owner.generation.toString()]) : undefined;
   const [clearedInbox, setClearedInbox] = useState<MobileInboxClear>();
+  const pairedDraftPresenceKey = foreground ? client.pairedDraftPresenceOwnerKey?.() : undefined;
+  const [pairedDraftSessionIds, setPairedDraftSessionIds] = useState<ReadonlySet<string> | undefined>();
+  useEffect(() => {
+    if (!pairedDraftPresenceKey || !client.watchPairedDraftPresence) {
+      setPairedDraftSessionIds(undefined);
+      return;
+    }
+    const lifetime = new AbortController();
+    const stop = client.watchPairedDraftPresence((presence) => {
+      if (!lifetime.signal.aborted) setPairedDraftSessionIds(presence.sessionIds);
+    }, lifetime.signal);
+    return () => {
+      lifetime.abort();
+      stop?.();
+    };
+  }, [client, pairedDraftPresenceKey]);
   const inboxClear = useMemo(() => clearScope ? new MobileInboxClear(setClearedInbox) : undefined, [clearScope]);
   const pendingInboxIds = useMemo(() => sections.find(section => section.kind === "taskInbox" && section.key === "inbox")?.items.map(item => item.session.sessionId) ?? [], [sections]);
   useLayoutEffect(() => { inboxClear?.observe(pendingInboxIds); }, [inboxClear, pendingInboxIds]);
@@ -2021,6 +2037,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         const workerSource = origin && (origin.released ? collab.sourceEnded : collab.sourceFrom)
           .replace("{device}", () => origin.source?.deviceName || collab.sourceUnknown);
         const snooze = taskSnoozeDeadline(mobileTaskSnooze(item.session));
+        const hasPairedDraft = item.session.sessionId !== currentSessionId && !item.session.archived
+          && pairedDraftSessionIds?.has(item.session.sessionId) === true;
         const keepActive = item.session.pinned || section.kind === "taskInbox" && mobileTaskFollowsActiveAutomation(state.owner, item.session);
         return <SwipeableSessionRow session={item.session} registry={swipeRegistry} colors={colors} locale={locale}
           onTogglePin={togglePin} onArchive={toggleArchive} onShowOptions={openOptions}
@@ -2032,7 +2050,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
               accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.openTask", {
               name: item.session.displayName || mobileMessage(locale, "home.untitled")
             })}
-              accessibilityHint={[attention !== undefined && mobileMessage(locale, "home.taskUnread"), workerSource].filter(Boolean).join(" · ") || undefined}
+              accessibilityHint={[attention !== undefined && mobileMessage(locale, "home.taskUnread"), hasPairedDraft && mobileMessage(locale, "home.draftBadge"), workerSource].filter(Boolean).join(" · ") || undefined}
               accessibilityState={{ selected: item.session.sessionId === currentSessionId }}
               onPress={() => {
                 if (swipeRegistry.closeOpenRow()) return;
@@ -2045,6 +2063,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
                 {attention !== undefined && <View accessible={false} style={[styles.taskUnreadDot, { backgroundColor: colors.accent }]} />}
                 <Text style={[styles.label, styles.homeTaskTitle, { color: colors.ink }]} numberOfLines={1}>{item.session.displayName
                   || mobileMessage(locale, "home.untitledTask")}</Text>
+                {hasPairedDraft && <Text testID={`session-draft-badge-${item.session.sessionId}`} style={[styles.badge, { color: colors.accent, backgroundColor: colors.brandBackground }]}>{mobileMessage(locale, "home.draftBadge")}</Text>}
                 <MobileTaskTagDots tags={item.session.taskTags} locale={locale} dark={colors.dark} />
                 {workerSource && <Text style={[styles.badge, { color: colors.muted }]} numberOfLines={1}>{workerSource}</Text>}
                 {item.session.pinned && <Text style={[styles.badge, { color: colors.ink, backgroundColor: colors.brandBackground }]}>{mobileMessage(locale, "common.pinned")}</Text>}

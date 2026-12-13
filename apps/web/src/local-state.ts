@@ -94,6 +94,13 @@ const MAXIMUM_BROWSER_COMMENT_MARKER_NUMBER = 0xffff_ffff;
 
 let databaseOpenInFlight: Promise<IDBDatabase> | undefined;
 
+interface PersistedRenderedAnnotation {
+  readonly name: string;
+  readonly mediaType: "image/png" | "image/jpeg";
+  readonly data: Uint8Array;
+  readonly strokes: readonly ImageAnnotationStroke[];
+}
+
 interface PersistedAttachment {
   readonly id: string;
   readonly kind: AttachmentDraft["kind"];
@@ -102,6 +109,7 @@ interface PersistedAttachment {
   readonly lastModified: number;
   readonly bytes: Blob;
   readonly annotationStrokes?: readonly ImageAnnotationStroke[];
+  readonly renderedAnnotation?: PersistedRenderedAnnotation;
 }
 
 interface PersistedBrowserCommentDraftItem extends Omit<BrowserCommentDraftItem, "screenshot"> {
@@ -2708,7 +2716,21 @@ function normalizeLiveAttachments(value: unknown): readonly AttachmentDraft[] {
     if (!validAttachmentId(record["id"]) || (record["kind"] !== "image" && record["kind"] !== "file") || !(record["file"] instanceof File)) continue;
     const annotationStrokes = normalizeImageAnnotationStrokes(record["annotationStrokes"]);
     if (annotationStrokes === null || record["kind"] !== "image" && annotationStrokes !== undefined) continue;
-    attachments.push({ id: record["id"], kind: record["kind"], file: record["file"], ...(annotationStrokes === undefined ? {} : { annotationStrokes }) });
+    const rawRendered = record["renderedAnnotation"] as Partial<NonNullable<AttachmentDraft["renderedAnnotation"]>> | undefined;
+    const renderedStrokes = rawRendered === undefined ? undefined : normalizeImageAnnotationStrokes(rawRendered.strokes);
+    const renderedAnnotation = annotationStrokes !== undefined && rawRendered && typeof rawRendered.name === "string"
+      && (rawRendered.mediaType === "image/png" || rawRendered.mediaType === "image/jpeg")
+      && rawRendered.data instanceof Uint8Array && rawRendered.data.length > 0
+      && renderedStrokes && sameImageAnnotationStrokes(renderedStrokes, annotationStrokes)
+      ? { name: rawRendered.name, mediaType: rawRendered.mediaType, data: Uint8Array.from(rawRendered.data), strokes: renderedStrokes }
+      : undefined;
+    attachments.push({
+      id: record["id"],
+      kind: record["kind"],
+      file: record["file"],
+      ...(annotationStrokes === undefined ? {} : { annotationStrokes }),
+      ...(renderedAnnotation === undefined ? {} : { renderedAnnotation })
+    });
   }
   return attachments;
 }
@@ -2786,11 +2808,26 @@ function restorePersistedAttachments(value: unknown): readonly AttachmentDraft[]
       : 0;
     const annotationStrokes = normalizeImageAnnotationStrokes(record["annotationStrokes"]);
     if (annotationStrokes === null || record["kind"] !== "image" && annotationStrokes !== undefined) continue;
+    const rawRendered = record["renderedAnnotation"] as Partial<PersistedRenderedAnnotation> | undefined;
+    const renderedStrokes = rawRendered === undefined ? undefined : normalizeImageAnnotationStrokes(rawRendered.strokes);
+    let renderedAnnotation: AttachmentDraft["renderedAnnotation"];
+    if (annotationStrokes !== undefined && rawRendered && typeof rawRendered.name === "string"
+      && (rawRendered.mediaType === "image/png" || rawRendered.mediaType === "image/jpeg")
+      && rawRendered.data instanceof Uint8Array && rawRendered.data.byteLength > 0
+      && renderedStrokes && sameImageAnnotationStrokes(renderedStrokes, annotationStrokes)) {
+      renderedAnnotation = {
+        name: safeAttachmentName(rawRendered.name),
+        mediaType: rawRendered.mediaType,
+        data: Uint8Array.from(rawRendered.data),
+        strokes: renderedStrokes
+      };
+    }
     attachments.push({
       id: record["id"],
       kind: record["kind"],
       file: new File([record["bytes"]], name, { type: mediaType, lastModified }),
-      ...(annotationStrokes === undefined ? {} : { annotationStrokes })
+      ...(annotationStrokes === undefined ? {} : { annotationStrokes }),
+      ...(renderedAnnotation === undefined ? {} : { renderedAnnotation })
     });
   }
   return attachments;
@@ -2956,7 +2993,16 @@ function persistAttachment(attachment: AttachmentDraft): PersistedAttachment {
     mediaType: safeMediaType(attachment.file.type),
     lastModified: Number.isSafeInteger(attachment.file.lastModified) && attachment.file.lastModified >= 0 ? attachment.file.lastModified : 0,
     bytes: attachment.file,
-    ...(attachment.annotationStrokes === undefined ? {} : { annotationStrokes: attachment.annotationStrokes })
+    ...(attachment.annotationStrokes === undefined ? {} : { annotationStrokes: attachment.annotationStrokes }),
+    ...(attachment.renderedAnnotation === undefined || attachment.annotationStrokes === undefined
+      || !sameImageAnnotationStrokes(attachment.renderedAnnotation.strokes, attachment.annotationStrokes) ? {} : {
+        renderedAnnotation: {
+          name: safeAttachmentName(attachment.renderedAnnotation.name),
+          mediaType: attachment.renderedAnnotation.mediaType,
+          data: Uint8Array.from(attachment.renderedAnnotation.data),
+          strokes: attachment.renderedAnnotation.strokes
+        }
+      })
   };
 }
 

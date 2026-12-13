@@ -5,6 +5,37 @@ import { isTaskMessageReferenceAnchor } from "./message-reference.js";
 export const pairedDraftFileCount = 20;
 export const pairedDraftFileBytes = 20 * 1024 * 1024;
 export const pairedDraftWireBytes = pairedDraftFileBytes + 1024 * 1024;
+export const pairedDraftAnnotationMaxStrokes = 256;
+export const pairedDraftAnnotationMaxPoints = 8_192;
+
+const fileNameControlRe = /[\\/:\u0000-\u001f\u007f]/u;
+const mediaTypeRe = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/u;
+const fileQuoteSourcePathInvalidRe = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+const loneSurrogateRe = /[\uD800-\uDFFF]/u;
+
+export function isValidPairedDraftFileQuotePath(value: string): boolean {
+  if (!value || value.length > 2048 || value.startsWith("/") || value.includes("\\")
+    || /^[A-Za-z]:/u.test(value) || fileQuoteSourcePathInvalidRe.test(value) || loneSurrogateRe.test(value)) {
+    return false;
+  }
+  const segments = value.split("/");
+  return !segments.some(segment => segment.trim() === "" || segment === "." || segment === "..");
+}
+
+export function isAnnotatablePairedDraftImageMediaType(mediaType: string): boolean {
+  return mediaTypeRe.test(mediaType) && mediaType.length <= 127
+    && mediaType.startsWith("image/") && mediaType !== "image/gif" && mediaType !== "image/svg+xml";
+}
+
+function isValidDraftFileName(name: string): boolean {
+  return Boolean(name.trim()) && name === name.trim() && name !== "." && name !== ".."
+    && name.length <= 255 && !fileNameControlRe.test(name) && !loneSurrogateRe.test(name);
+}
+
+function isValidDraftSessionId(value: string): boolean {
+  return value.length > 0 && value.length <= 1024 && value === value.trim()
+    && !/[\s\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value);
+}
 
 export function appendPairedDraftText(body: PairedComposerDraft, text: string): void {
   if (!text) return;
@@ -31,23 +62,51 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
   for (const { value } of body.spans) {
     if (value.case === "reference") {
       const ref = value.value;
-      // Only a copied selection can stand alone before the receiving task exists.
+      // Whole-message chips stay strictly within the owning task; copied selections may come from any authorized task on this node.
       if (++references > 32 || !isTaskMessageReferenceAnchor(ref)
-        || (sessionId === undefined ? ref.excerpt === undefined || ref.label !== ref.role : ref.sourceSessionId !== sessionId)
-        || !ref.label.trim() || ref.label.length > 256 || /[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(ref.label)
-        || (ref.excerpt === undefined ? ref.role !== "" : (!ref.excerpt.trim() || ref.excerpt.length > 4000 || /[\uD800-\uDFFF]/u.test(ref.excerpt)
-          || ref.role !== "assistant" && ref.role !== "user"))) throw invalid();
+        || (ref.excerpt === undefined
+          ? (sessionId === undefined || ref.sourceSessionId !== sessionId || ref.role !== "")
+          : (ref.label !== ref.role || !ref.excerpt.trim() || ref.excerpt.length > 4000
+            || loneSurrogateRe.test(ref.excerpt) || ref.role !== "assistant" && ref.role !== "user"))
+        || !ref.label.trim() || ref.label.length > 256 || /[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(ref.label)) throw invalid();
       chars += (ref.excerpt ?? ref.label).length;
-    } else if ((value.case === "text" || value.case === "pastedText") && value.value.length && !/[\uD800-\uDFFF]/u.test(value.value)) {
+    } else if (value.case === "fileQuote") {
+      const fq = value.value;
+      if (++references > 32 || !isValidDraftSessionId(fq.sourceSessionId)
+        || !isValidPairedDraftFileQuotePath(fq.sourcePath)
+        || !fq.excerpt.trim() || fq.excerpt.length > 4000 || loneSurrogateRe.test(fq.excerpt)) throw invalid();
+      if (fq.endLine !== undefined && fq.startLine === undefined) throw invalid();
+      if (fq.startLine !== undefined && (!Number.isSafeInteger(fq.startLine) || fq.startLine < 1)) throw invalid();
+      if (fq.endLine !== undefined && (!Number.isSafeInteger(fq.endLine) || fq.endLine < (fq.startLine ?? 1))) throw invalid();
+      chars += fq.excerpt.length;
+    } else if ((value.case === "text" || value.case === "pastedText") && value.value.length && !loneSurrogateRe.test(value.value)) {
       chars += value.value.length;
     } else throw invalid();
   }
   if (chars > 256 * 1024) throw invalid();
   for (const file of body.files) {
     bytes += file.data.byteLength;
-    if (!file.data.length || bytes > pairedDraftFileBytes || !file.name.trim() || file.name !== file.name.trim()
-      || file.name === "." || file.name === ".." || file.name.length > 255 || /[\\/:\u0000-\u001f\u007f]/u.test(file.name)
-      || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/u.test(file.mediaType) || file.mediaType.length > 127) throw invalid();
+    if (!file.data.length || bytes > pairedDraftFileBytes || !isValidDraftFileName(file.name)
+      || !mediaTypeRe.test(file.mediaType) || file.mediaType.length > 127) throw invalid();
+    if (file.annotation !== undefined) {
+      const ann = file.annotation;
+      bytes += ann.sourceData.byteLength;
+      if (bytes > pairedDraftFileBytes || !ann.sourceData.length
+        || (file.mediaType !== "image/png" && file.mediaType !== "image/jpeg")
+        || !isValidDraftFileName(ann.sourceName)
+        || !isAnnotatablePairedDraftImageMediaType(ann.sourceMediaType)
+        || ann.strokes.length < 1 || ann.strokes.length > pairedDraftAnnotationMaxStrokes) throw invalid();
+      let pointCount = 0;
+      for (const stroke of ann.strokes) {
+        if (stroke.points.length < 1) throw invalid();
+        pointCount += stroke.points.length;
+        if (pointCount > pairedDraftAnnotationMaxPoints) throw invalid();
+        for (const point of stroke.points) {
+          if (!Number.isFinite(point.x) || !Number.isFinite(point.y)
+            || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) throw invalid();
+        }
+      }
+    }
   }
   const wire = toBinary(PairedComposerDraftSchema, body, { writeUnknownFields: false });
   if (wire.length > pairedDraftWireBytes) throw invalid();

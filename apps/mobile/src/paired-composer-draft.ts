@@ -1,10 +1,26 @@
 import { create } from "@bufbuild/protobuf";
-import { appendPairedDraftText, checkPairedDraftRoundTrip, ComposerDraftFileSchema, ComposerDraftSpanSchema, LocalOnlyDraft,
-  PairedComposerDraftSchema, pairedDraftFileBytes, pairedDraftFileCount, taskMessageReferenceHref, type PairedComposerDraft } from "@joko/contracts";
+import {
+  appendPairedDraftText,
+  checkPairedDraftRoundTrip,
+  ComposerDraftFileSchema,
+  ComposerDraftImageAnnotationSchema,
+  ComposerDraftSpanSchema,
+  isAnnotatablePairedDraftImageMediaType,
+  isValidPairedDraftFileQuotePath,
+  LocalOnlyDraft,
+  PairedComposerDraftSchema,
+  pairedDraftAnnotationMaxPoints,
+  pairedDraftAnnotationMaxStrokes,
+  pairedDraftFileBytes,
+  pairedDraftFileCount,
+  taskMessageReferenceHref,
+  type PairedComposerDraft
+} from "@joko/contracts";
 import { emptyMobileComposerDraft, mobileComposerAtomToken, normalizeMobileComposerDraft, type MobileComposerAtom,
   type MobileComposerDraft } from "./mobile-composer-document";
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
-import type { MobileAttachmentPolicy, MobileComposerAttachment } from "./mobile-attachments";
+import { normalizeMobileComposerAttachment, type MobileAttachmentPolicy, type MobileComposerAttachment } from "./mobile-attachments";
+import { canAnnotateMobileImage, normalizeMobileAnnotationStrokes } from "./mobile-image-annotation";
 import { parseMobileIncomingSharePartIdentity } from "./mobile-incoming-share-order";
 import type { MobileNewTaskDraft } from "./new-task-draft-store";
 
@@ -40,8 +56,9 @@ export async function finishMobileDraftInstall(owner: DraftOwner, persisted: Pro
 }
 
 export async function encodeMobileDraft(source: MobileComposerDraft, profileId: string, files: MobileAttachmentFiles, signal: AbortSignal) {
+  const totalBytes = source.attachments.reduce((n, a) => n + a.byteSize + (a.annotation?.source.byteSize ?? 0), 0);
   if (source.replyQuote || source.todoQuote || source.mentions.length || source.slashCommands.length || source.attachments.length > pairedDraftFileCount
-    || source.attachments.reduce((n, a) => n + a.byteSize, 0) > pairedDraftFileBytes) throw new LocalOnlyDraft();
+    || totalBytes > pairedDraftFileBytes) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
   let cursor = 0;
   for (const a of source.atoms) {
@@ -52,7 +69,16 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
       sourceSessionId: a.sourceSessionId, messageId: a.sourceMessageId, eventId: a.sourceEventId,
       label: a.sourceRole, role: a.sourceRole, excerpt: a.text
     } } }));
-    else if (a.kind === "route-reference" && a.routeKind === "session" && a.referenceMessage && a.messageId && a.eventId) {
+    else if (a.kind === "file-quote") {
+      if (!isValidPairedDraftFileQuotePath(a.sourcePath)) throw new LocalOnlyDraft();
+      body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "fileQuote", value: {
+        sourceSessionId: a.sourceSessionId,
+        sourcePath: a.sourcePath,
+        excerpt: a.text,
+        ...(a.startLine === undefined ? {} : { startLine: a.startLine }),
+        ...(a.endLine === undefined ? {} : { endLine: a.endLine })
+      } } }));
+    } else if (a.kind === "route-reference" && a.routeKind === "session" && a.referenceMessage && a.messageId && a.eventId) {
       body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "reference", value: {
         sourceSessionId: a.sessionId, messageId: a.messageId, eventId: a.eventId, label: a.displayText
       } } }));
@@ -61,11 +87,43 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
   }
   appendPairedDraftText(body, source.text.slice(cursor));
   for (const a of source.attachments) {
-    if (a.annotation || parseMobileIncomingSharePartIdentity(a.attachmentId)) throw new LocalOnlyDraft();
+    if (parseMobileIncomingSharePartIdentity(a.attachmentId)) throw new LocalOnlyDraft();
     // An uploaded Blob ID alone never authorizes a download.
     const owned = await files.readOwnedBytes(profileId, a.attachmentId, a.byteSize, a.sha256Hex, signal)
       .catch(() => { throw new LocalOnlyDraft(); });
-    body.files.push(create(ComposerDraftFileSchema, { name: a.fileName, mediaType: a.mediaType, data: owned.bytes }));
+    if (a.annotation) {
+      if (a.kind !== "image" || (a.mediaType !== "image/png" && a.mediaType !== "image/jpeg")
+        || !isAnnotatablePairedDraftImageMediaType(a.annotation.source.mediaType)) {
+        throw new LocalOnlyDraft();
+      }
+      let strokes: ReturnType<typeof normalizeMobileAnnotationStrokes>;
+      try { strokes = normalizeMobileAnnotationStrokes(a.annotation.strokes); }
+      catch { throw new LocalOnlyDraft(); }
+      const pointCount = strokes.reduce((sum, stroke) => sum + stroke.points.length, 0);
+      if (strokes.length < 1 || strokes.length > pairedDraftAnnotationMaxStrokes || pointCount > pairedDraftAnnotationMaxPoints) {
+        throw new LocalOnlyDraft();
+      }
+      const sourceOwned = await files.readOwnedBytes(
+        profileId,
+        a.annotation.source.storageId,
+        a.annotation.source.byteSize,
+        a.annotation.source.sha256Hex,
+        signal
+      ).catch(() => { throw new LocalOnlyDraft(); });
+      body.files.push(create(ComposerDraftFileSchema, {
+        name: a.fileName,
+        mediaType: a.mediaType,
+        data: owned.bytes,
+        annotation: create(ComposerDraftImageAnnotationSchema, {
+          sourceName: a.annotation.source.fileName,
+          sourceMediaType: a.annotation.source.mediaType,
+          sourceData: sourceOwned.bytes,
+          strokes: strokes.map(stroke => ({ points: stroke.points.map(point => ({ x: point.x, y: point.y })) }))
+        })
+      }));
+    } else {
+      body.files.push(create(ComposerDraftFileSchema, { name: a.fileName, mediaType: a.mediaType, data: owned.bytes }));
+    }
   }
   return body.spans.length || body.files.length ? body : undefined;
 }
@@ -73,13 +131,25 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
 export async function decodeMobileDraft(body: PairedComposerDraft | undefined, profileId: string, files: MobileAttachmentFiles,
   policy: MobileAttachmentPolicy | undefined, newId: () => string, signal: AbortSignal) {
   const atoms: MobileComposerAtom[] = [], attachments: MobileComposerAttachment[] = [];
+  const extraOwnedIds: string[] = [];
   let text = "";
   for (const { value } of body?.spans ?? []) {
     if (value.case === "text") { text += value.value; continue; }
     const position = { atomId: newId(), start: text.length, end: text.length };
     let atom: MobileComposerAtom;
     if (value.case === "pastedText") atom = { ...position, kind: "pasted-text", text: value.value };
-    else if (value.case === "reference") {
+    else if (value.case === "fileQuote") {
+      const fq = value.value;
+      atom = {
+        ...position,
+        kind: "file-quote",
+        sourceSessionId: fq.sourceSessionId,
+        sourcePath: fq.sourcePath,
+        text: fq.excerpt,
+        ...(fq.startLine === undefined ? {} : { startLine: fq.startLine }),
+        ...(fq.endLine === undefined ? {} : { endLine: fq.endLine })
+      };
+    } else if (value.case === "reference") {
       const ref = value.value, href = taskMessageReferenceHref(ref);
       if (ref.excerpt === undefined) atom = { ...position, kind: "route-reference", routeKind: "session", href,
         serialized: href, displayText: ref.label, sessionId: ref.sourceSessionId, messageId: ref.messageId, eventId: ref.eventId, referenceMessage: true };
@@ -90,14 +160,71 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
     text += mobileComposerAtomToken(atom);
     atoms.push({ ...atom, end: text.length });
   }
-  const discard = () => Promise.all(attachments.map(a => files.remove(profileId, a)));
+  const discard = async () => {
+    await Promise.all([
+      ...attachments.map(a => files.remove(profileId, a).catch(() => undefined)),
+      ...extraOwnedIds.map(id => files.removeOwnedBytes(profileId, id).catch(() => undefined))
+    ]);
+  };
   try {
     for (const f of body?.files ?? []) {
       if (!policy) throw new LocalOnlyDraft();
       const sha256Hex = await files.digestOwnedBytes(f.data, signal);
-      attachments.push(await files.stageVerifiedBytes(profileId, attachments, policy, {
+      const staged = await files.stageVerifiedBytes(profileId, attachments, policy, {
         bytes: f.data, byteSize: f.data.length, fileName: f.name, mediaType: f.mediaType, sha256Hex
-      }, newId, signal));
+      }, newId, signal);
+      if (f.annotation !== undefined) {
+        const ann = f.annotation;
+        if (staged.kind !== "image" || (staged.mediaType !== "image/png" && staged.mediaType !== "image/jpeg")
+          || !canAnnotateMobileImage(ann.sourceMediaType)
+          || !isAnnotatablePairedDraftImageMediaType(ann.sourceMediaType)
+          || ann.sourceData.length > policy.maximumBytes) {
+          extraOwnedIds.push(staged.attachmentId);
+          throw new LocalOnlyDraft();
+        }
+        let strokes: ReturnType<typeof normalizeMobileAnnotationStrokes>;
+        try {
+          strokes = normalizeMobileAnnotationStrokes(ann.strokes.map(stroke => ({
+            points: stroke.points.map(point => ({ x: point.x, y: point.y }))
+          })));
+        } catch {
+          extraOwnedIds.push(staged.attachmentId);
+          throw new LocalOnlyDraft();
+        }
+        const sourceStorageId = newId();
+        const sourceSha256Hex = await files.digestOwnedBytes(ann.sourceData, signal);
+        try {
+          await files.stageOwnedBytes(profileId, sourceStorageId, ann.sourceData, sourceSha256Hex, signal);
+        } catch {
+          extraOwnedIds.push(staged.attachmentId);
+          throw new LocalOnlyDraft();
+        }
+        extraOwnedIds.push(sourceStorageId);
+        let annotated: MobileComposerAttachment;
+        try {
+          annotated = normalizeMobileComposerAttachment({
+            ...staged,
+            annotation: {
+              source: {
+                storageId: sourceStorageId,
+                fileName: ann.sourceName,
+                mediaType: ann.sourceMediaType,
+                byteSize: ann.sourceData.length,
+                sha256Hex: sourceSha256Hex,
+                capturedAtUnixMs: staged.capturedAtUnixMs
+              },
+              strokes
+            }
+          });
+        } catch {
+          extraOwnedIds.push(staged.attachmentId);
+          throw new LocalOnlyDraft();
+        }
+        extraOwnedIds.pop();
+        attachments.push(annotated);
+      } else {
+        attachments.push(staged);
+      }
     }
     let draft: MobileComposerDraft;
     try { draft = normalizeMobileComposerDraft({ ...emptyMobileComposerDraft(), text, atoms, attachments }); }
