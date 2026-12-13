@@ -185,6 +185,31 @@ describe("application shortcut settings", () => {
     }), {}, "darwin")).toEqual({ kind: "reject", issue: { kind: "menu-inexpressible" } });
   });
 
+  it("reports Away Guard registration conflicts and clears them after a macOS rebind or disable", async () => {
+    const configureShortcut = vi.fn(async (_key: string | null) => true).mockResolvedValueOnce(false);
+    vi.stubGlobal("jokoDesktop", { platform: "darwin", capabilities: [], awayGuard: { configureShortcut } });
+    try {
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      roots.push(root);
+      const render = (overrides: AppShortcutOverrides, platform: "darwin" | "win32" = "darwin") => act(async () =>
+        root.render(<AppShortcutsSettings controller={{} as AppController} overrides={overrides}
+          platform={platform} t={(name, params) => translate("en", name, params)} />));
+      const row = () => container.querySelector('[data-shortcut-id="away-guard"]');
+      const error = translate("en", "settings.shortcuts.errors.globalRegistrationFailed");
+      await render({});
+      expect(configureShortcut).toHaveBeenLastCalledWith("Ctrl+Shift+L");
+      expect(row()?.textContent).toContain(error);
+      await render({ "away-guard": { code: "KeyJ", ctrl: true, shift: true, alt: false, meta: false } });
+      expect(configureShortcut).toHaveBeenLastCalledWith("Ctrl+Shift+J");
+      expect(row()?.textContent).not.toContain(error);
+      await render({ "away-guard": null });
+      expect(configureShortcut).toHaveBeenLastCalledWith(null);
+      await render({}, "win32");
+      expect(row()).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("keeps native shortcut suspension active across unrelated controller refreshes", async () => {
     const configure = vi.fn(async () => undefined);
     vi.stubGlobal("jokoDesktop", { applicationMenu: { configure } });

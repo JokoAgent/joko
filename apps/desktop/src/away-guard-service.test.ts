@@ -1,10 +1,15 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { powerMonitor, screen } from "electron";
+import { AWAY_GUARD_PREVIEW_DELAY_MS } from "./away-guard.js";
 import type { DesktopAwayGuardOverlayOptions } from "./away-guard-overlay.js";
 import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
 
 const state = vi.hoisted(() => ({
   overlay: undefined as DesktopAwayGuardOverlayOptions | undefined,
+  register: vi.fn<(accelerator: string, handler: () => void) => boolean>(),
+  unregister: vi.fn<(accelerator: string) => void>(),
+  permission: vi.fn<() => Promise<"granted" | "missing">>(),
+  notify: vi.fn(async () => ({})),
   lock: vi.fn<() => Promise<void>>(),
   verify: vi.fn<(reason: string, signal: AbortSignal) => Promise<string>>(),
   lower: vi.fn(), stop: vi.fn(), rearm: vi.fn<() => Promise<void>>(), extend: vi.fn<() => Promise<void>>()
@@ -13,7 +18,8 @@ const state = vi.hoisted(() => ({
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
   return { powerMonitor: new EventEmitter(), screen: new EventEmitter(), BrowserWindow: { getFocusedWindow: () => null },
-    app: {}, dialog: {}, globalShortcut: {}, powerSaveBlocker: {} };
+    app: {}, dialog: { showMessageBox: state.notify },
+    globalShortcut: { register: state.register, unregister: state.unregister }, powerSaveBlocker: {} };
 });
 vi.mock("node:child_process", () => ({
   execFile: (_path: string, _args: string[], _options: object, done: (error: Error) => void) => done(new Error("No initial lock snapshot"))
@@ -24,7 +30,8 @@ vi.mock("./away-guard.js", async importOriginal => ({
 vi.mock("./desktop-setup-files.js", () => ({ readDesktopSettingsJson: async () => undefined, writeDesktopSettingsJson: vi.fn() }));
 vi.mock("./remote-desktop-privacy-input.js", () => ({ watchDesktopAwayGuardInput: vi.fn() }));
 vi.mock("./remote-desktop-input.js", () => ({
-  readDesktopRemoteDesktopInputPermission: async () => "granted", requestDesktopRemoteDesktopInputPermission: vi.fn(),
+  readDesktopRemoteDesktopInputPermission: state.permission.mockResolvedValue("granted"),
+  requestDesktopRemoteDesktopInputPermission: vi.fn(async () => undefined),
   resolveDesktopRemoteDesktopInputBinary: vi.fn(), lockDesktopRemoteDesktopScreen: state.lock,
   verifyDesktopRemoteDesktopOwner: state.verify
 }));
@@ -48,6 +55,73 @@ afterEach(() => {
   service?.dispose();
   service = undefined;
   vi.resetAllMocks();
+  state.permission.mockResolvedValue("granted");
+  vi.useRealTimers();
+});
+
+it("retires shortcuts on conflict, rebind, disable and lock without cancelling a separate menu request", async () => {
+  vi.useFakeTimers();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  const original = "Ctrl+Shift+L", other = "Ctrl+Shift+J";
+  state.register.mockReturnValue(true);
+  expect(guard.configureShortcut(original)).toBe(true);
+  expect(guard.configureShortcut(original)).toBe(true);
+  expect(state.register).toHaveBeenCalledOnce();
+  const old = state.register.mock.calls[0]![1];
+  let grant!: () => void;
+  state.permission.mockImplementationOnce(() => new Promise(resolve => { grant = () => resolve("granted"); }));
+  old();
+  state.register.mockReturnValueOnce(false);
+  expect(guard.configureShortcut(other)).toBe(false);
+  expect(state.unregister).toHaveBeenCalledExactlyOnceWith(original);
+  expect(guard.configureShortcut(original)).toBe(true);
+  grant();
+  old();
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(guard.isCoverUp()).toBe(false);
+  const current = state.register.mock.calls[2]![1];
+  current();
+  await vi.advanceTimersByTimeAsync(1);
+  powerMonitor.emit("lock-screen");
+  powerMonitor.emit("unlock-screen");
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(guard.isCoverUp()).toBe(false);
+  current();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(guard.configureShortcut(null)).toBe(true);
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(guard.isCoverUp()).toBe(false);
+  const menu = guard.menuItem().submenu;
+  if (!Array.isArray(menu)) throw new Error("Missing Away Guard commands.");
+  (menu[0]!.click as () => void)();
+  expect(guard.configureShortcut(other)).toBe(true);
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(guard.isCoverUp()).toBe(true);
+  guard.dispose();
+  expect(state.unregister).toHaveBeenLastCalledWith(other);
+  expect(guard.configureShortcut(original)).toBe(false);
+});
+
+it("requires permission and activates the current global shortcut only after its delay", async () => {
+  vi.useFakeTimers();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  state.register.mockReturnValue(true);
+  expect(guard.configureShortcut("Ctrl+Shift+L")).toBe(true);
+  const trigger = state.register.mock.calls[0]![1];
+  state.permission.mockResolvedValue("missing");
+  trigger();
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(state.notify).toHaveBeenCalledOnce();
+  expect(guard.isCoverUp()).toBe(false);
+  state.permission.mockResolvedValue("granted");
+  trigger();
+  trigger();
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS - 1);
+  expect(guard.isCoverUp()).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(guard.isCoverUp()).toBe(true);
 });
 
 async function cover() {

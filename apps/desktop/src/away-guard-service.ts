@@ -116,9 +116,9 @@ export async function createDesktopAwayGuardService(
   let monitor: AwayGuardInputMonitor | null = null;
   let restoreWindow: BrowserWindow | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
-  let shortcutTimer: ReturnType<typeof setTimeout> | null = null;
-  let registeredShortcut: string | null = null;
-  let shortcutStarting = false;
+  let registeredShortcut: { accelerator: string } | undefined;
+  type ManualCover = { shortcut: boolean; controller: AbortController; timer?: ReturnType<typeof setTimeout> };
+  let manualCover: ManualCover | undefined;
   let writeTail = Promise.resolve();
 
   const zh = (): boolean => options.locale().toLowerCase().startsWith("zh");
@@ -405,11 +405,14 @@ export async function createDesktopAwayGuardService(
     return state;
   };
 
-  const preparePermission = async () => {
+  const preparePermission = async (signal?: AbortSignal) => {
     const status = await readDesktopRemoteDesktopInputPermission();
+    signal?.throwIfAborted();
     if (status !== "missing") return status;
-    await requestDesktopRemoteDesktopInputPermission(() => !stopped, AbortSignal.timeout(6_000))
+    const timeout = AbortSignal.timeout(6_000);
+    await requestDesktopRemoteDesktopInputPermission(() => !stopped && !signal?.aborted, signal ? AbortSignal.any([signal, timeout]) : timeout)
       .catch(() => undefined);
+    signal?.throwIfAborted();
     return readDesktopRemoteDesktopInputPermission();
   };
 
@@ -424,7 +427,15 @@ export async function createDesktopAwayGuardService(
     return writeTail;
   };
 
+  const cancelManualCover = (): void => {
+    const request = manualCover;
+    manualCover = undefined;
+    request?.controller.abort();
+    if (request?.timer) clearTimeout(request.timer);
+  };
+
   const onLockScreen = (): void => {
+    cancelManualCover();
     screenLocked = true;
     lockScreenUp = true;
     releaseHeld();
@@ -483,27 +494,39 @@ export async function createDesktopAwayGuardService(
     await controller.activate();
   };
 
-  const scheduleManualCover = async (): Promise<void> => {
-    if (!supported || !controller || stopped || shortcutTimer || controller.masked || screenLocked) return;
-    await preparePermission();
-    const permission = await readDesktopRemoteDesktopInputPermission();
-    if (permission !== "granted" && permission !== "notRequired") {
-      notifyFailure("permission");
-      return;
+  const scheduleManualCover = async (shortcut = false): Promise<void> => {
+    if (!supported || !controller || stopped || manualCover || controller.masked || screenLocked) return;
+    const request: ManualCover = { shortcut, controller: new AbortController() };
+    manualCover = request;
+    try {
+      await preparePermission(request.controller.signal);
+      if (manualCover !== request) return;
+      const permission = await readDesktopRemoteDesktopInputPermission();
+      if (manualCover !== request || stopped || screenLocked || controller.masked) return;
+      if (permission !== "granted" && permission !== "notRequired") {
+        notifyFailure("permission");
+        return;
+      }
+      request.timer = setTimeout(() => {
+        if (manualCover !== request) return;
+        manualCover = undefined;
+        if (stopped || screenLocked || controller.masked) return;
+        void controller.activate().catch(error => notifyFailure(awayGuardFailure(error)));
+      }, AWAY_GUARD_PREVIEW_DELAY_MS);
+      request.timer.unref?.();
+    } catch (error) {
+      if (manualCover === request) notifyFailure(awayGuardFailure(error));
+    } finally {
+      if (manualCover === request && !request.timer) manualCover = undefined;
     }
-    shortcutTimer = setTimeout(() => {
-      shortcutTimer = null;
-      void controller.activate().catch((error) => {
-        notifyFailure(awayGuardFailure(error));
-      });
-    }, AWAY_GUARD_PREVIEW_DELAY_MS);
-    shortcutTimer.unref?.();
   };
 
   const unregisterShortcut = (): void => {
-    if (registeredShortcut !== null) {
-      try { globalShortcut.unregister(registeredShortcut); } catch { /* ignore */ }
-      registeredShortcut = null;
+    if (manualCover?.shortcut) cancelManualCover();
+    if (registeredShortcut) {
+      const { accelerator } = registeredShortcut;
+      registeredShortcut = undefined;
+      try { globalShortcut.unregister(accelerator); } catch { /* ignore */ }
     }
   };
 
@@ -512,19 +535,16 @@ export async function createDesktopAwayGuardService(
       unregisterShortcut();
       return accelerator === null;
     }
-    if (accelerator !== null && accelerator === registeredShortcut) return true;
+    if (accelerator !== null && accelerator === registeredShortcut?.accelerator) return true;
     unregisterShortcut();
     if (accelerator === null) return true;
     try {
+      const registration = { accelerator };
       const ok = globalShortcut.register(accelerator, () => {
-        if (shortcutStarting) return;
-        shortcutStarting = true;
-        void scheduleManualCover()
-          .catch(() => undefined)
-          .finally(() => { shortcutStarting = false; });
+        if (registration === registeredShortcut) void scheduleManualCover(true);
       });
       if (ok) {
-        registeredShortcut = accelerator;
+        registeredShortcut = registration;
         return true;
       }
     } catch {
@@ -607,8 +627,8 @@ export async function createDesktopAwayGuardService(
     verification?.abort();
     verification = undefined;
     heldUntilLocked = false;
+    cancelManualCover();
     unregisterShortcut();
-    if (shortcutTimer) { clearTimeout(shortcutTimer); shortcutTimer = null; }
     if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
     if (tickTimer) { clearInterval(tickTimer); tickTimer = undefined; }
     powerMonitor.removeListener("lock-screen", onLockScreen);
