@@ -372,6 +372,7 @@ describe("CollaborationGoalManager", () => {
     const runningItem = b.store.getQueueItem(sent.worker!.lastQueueItemId);
     await vi.waitFor(() => expect(b.store.getQueueItem(runningItem.id).state).toBe("backend_accepted"));
 
+    expect(sent.worker!.lastInterrupt).toBeUndefined();
     const activeStop = await owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, {
       goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "stop-active-turn",
       command: { case: "update", value: { workerId: worker.workerId, expectedRevision: sent.worker!.revision, action: { case: "stop", value: true } } }
@@ -397,7 +398,7 @@ describe("CollaborationGoalManager", () => {
     })).rejects.toThrow("Release or archive the paired Workers");
     expect(a.store.getCollaborationGoal(goal.id).status).toBe("active");
 
-    // Owning controller device retires paired Worker in stop -> archive order and ends Goal
+    const retirement = vi.spyOn(owner, "manage");
     const ended = await a.manager.setGoalStatus({
       operationId: "owner-end-goal",
       goalId: goal.id,
@@ -407,6 +408,11 @@ describe("CollaborationGoalManager", () => {
       retirePairedWorkers: (options, check) => owner.retireGoalWorkers(controller, options, check)
     });
     expect(ended.goal.status).toBe("stopped");
+    expect(retirement.mock.calls.map(([actor, request]) => [actor.id, request.goalId,
+      request.command.case === "update" && request.command.value.workerId,
+      request.command.case === "update" && request.command.value.action.case])).toEqual([
+      [controller.id, goal.id, worker.workerId, "stop"], [controller.id, goal.id, worker.workerId, "archive"]
+    ]);
     expect(activePairedWorkerCount(a.store, goal.id)).toBe(0);
     expect(incomingPairedWorker(b.store, worker.sessionId)?.state).toBe("archived");
     expect(b.host.isSessionActive(worker.sessionId)).toBe(false);

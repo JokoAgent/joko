@@ -145,6 +145,7 @@ export function mobilePairedOutcome(result: GetPairedWorkerOperationResponse, op
   if (result.state === PairedWorkerOperationState.PENDING) return "pending";
   if (result.state === PairedWorkerOperationState.REJECTED && record.action === "open") return "rejected";
   if (result.state !== PairedWorkerOperationState.APPLIED || (record.action === "send" || record.action === "interrupt") && !id(result.queueItemId)
+    || record.action === "stop" && result.queueItemId !== ""
     || (record.action === "interrupt" || record.action === "stop") && (result.interruptReceipt?.operationId !== operationId
       || (record.action === "interrupt" ? result.interruptReceipt.queueItemId !== result.queueItemId : result.interruptReceipt.queueItemId !== "")
       || ![CollaborationInterruptStopOutcome.STOPPED, CollaborationInterruptStopOutcome.NOT_RUNNING, CollaborationInterruptStopOutcome.REQUESTED,

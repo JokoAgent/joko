@@ -1113,7 +1113,13 @@ it("executes Workers through Desktop Main and the original Lead's native device 
     expect(newWorker.state).toBe("ready");
     expect(newWorker).toMatchObject({ openedProfile: { workingDirectory: reviewDirectory, effort: "low", permissionMode: "PERMISSION_MODE_ASK" } });
     expect(fixture.application.store.getSession(newWorker.sessionId).descriptor).toMatchObject({ effort: "low", permissionMode: "ask" });
-    const replaced = await nativeLead(owner, "manage_paired_worker", { worker_id: newWorker.workerId, expected_revision: newWorker.revision.value,
+    const stopped = await nativeLead(owner, "manage_paired_worker", { worker_id: newWorker.workerId, expected_revision: newWorker.revision.value, action: "stop" });
+    expect(stopped.interrupt_receipt).toMatchObject({ stopOutcome: "COLLABORATION_INTERRUPT_STOP_OUTCOME_NOT_RUNNING" });
+    expect(stopped.interrupt_receipt).not.toHaveProperty("queueItemId");
+    expect(fixture.application.store.listQueueItems({ sessionId: newWorker.sessionId })).toHaveLength(0);
+    const idle = stopped.worker as typeof newWorker;
+    expect(idle).toMatchObject({ workerId: newWorker.workerId, sessionId: newWorker.sessionId, state: "ready" });
+    const replaced = await nativeLead(owner, "manage_paired_worker", { worker_id: newWorker.workerId, expected_revision: idle.revision.value,
       action: "interrupt", message: "Review this replacement assignment." });
     const standby = replaced.worker as typeof newWorker & { lastQueueItemId: string };
     expect(replaced.interrupt_receipt).toMatchObject({ queueItemId: standby.lastQueueItemId, stopOutcome: "COLLABORATION_INTERRUPT_STOP_OUTCOME_NOT_RUNNING" });

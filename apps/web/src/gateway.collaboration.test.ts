@@ -18,6 +18,38 @@ import { createOrchestratorGateway } from "./gateway.js";
 describe("Collaboration gateway", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("keeps a stop-only receipt after refreshing the original paired Worker and rejects a replacement queue id", async () => {
+    const requests: Array<{ method: string; input: any }> = [];
+    const receipt = { operationId: "stop-only", queueItemId: "", stopOutcome: CollaborationInterruptStopOutcome.STOPPED };
+    const paired = { workerId: "remote-worker", sessionId: "remote-session", revision: { value: 4n }, deviceId: "peer",
+      state: "ready", executionDeviceReachable: true, executionTurnRunning: true, lastQueueItemId: "prior" };
+    let stopped = false;
+    const gateway = connectedGateway(collaborationTransport(method => {
+      if (method === "managePairedWorker") {
+        stopped = true;
+        return { worker: paired, interruptReceipt: receipt };
+      }
+      if (method === "getCollaborationGoal") return { tree: { ...activeTree(), pairedWorkers: [stopped
+        ? { ...paired, lastInterrupt: receipt, executionTurnRunning: false, revision: { value: 5n } } : paired] } };
+      return collaborationResponse(method);
+    }, requests));
+    await gateway.connect();
+    try {
+      const signal = new AbortController().signal;
+      const { goal, pairedWorkers } = await gateway.getCollaborationGoal("goal-one", "lead-session", signal);
+      const stop = () => gateway.managePairedWorker!(goal, receipt.operationId, { kind: "stop", worker: pairedWorkers![0]! }, signal);
+      await expect(stop()).resolves.toMatchObject({ interruptOutcome: "stopped", pairedWorkers: [{
+        id: "remote-worker", revision: 5n, lastQueueItemId: "prior", executionTurnRunning: false,
+        lastInterrupt: { operationId: "stop-only", queueItemId: "", stopOutcome: "stopped" }
+      }] });
+      expect(requests.find(row => row.method === "managePairedWorker")?.input.command).toMatchObject({
+        case: "update", value: { workerId: "remote-worker", expectedRevision: { value: 4n }, action: { case: "stop", value: true } }
+      });
+      receipt.queueItemId = "unexpected";
+      await expect(stop()).rejects.toThrow("not confirmed the stop");
+    } finally { gateway.disconnect(); }
+  });
+
   it("accepts the model selected by the requested Worker group and verifies its receipt", async () => {
     let group = "review";
     const requests: Array<{ method: string; input: any }> = [];

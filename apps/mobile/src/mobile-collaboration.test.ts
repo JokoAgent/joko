@@ -24,6 +24,21 @@ describe("mobile collaboration contract and local recovery", () => {
     const goal = create(CollaborationGoalTreeSchema, { goal: { goalId: "goal", leadSessionId: "lead" } }).goal!;
     expect(mobilePairedActions({ ...worker, executionDeviceReachable: undefined })).toEqual([]);
     expect(mobilePairedActions({ ...worker, executionDeviceReachable: false })).not.toContain("interrupt");
+    expect(mobilePairedActions(worker)).not.toContain("stop");
+    const running = { ...worker, executionTurnRunning: true };
+    const stop = pairedWorkerUpdate(goal, running, { kind: "stop" }, "stop-operation");
+    expect(stop.command).toMatchObject({ case: "update", value: {
+      workerId: "paired", expectedRevision: { value: 8n }, action: { case: "stop", value: true }
+    } });
+    const stopping = mobilePairedOperation(stop, { deviceId: "phone", profileId: "saved", connectionId: "conn",
+      serverId: "lead-node", origin: "https://lead.local" });
+    expect(validPairedOperation(stopping)).toBe(true);
+    const receipt = create(GetPairedWorkerOperationResponseSchema, { operationId: "stop-operation", workerId: "paired",
+      state: PairedWorkerOperationState.APPLIED, interruptReceipt: { operationId: "stop-operation",
+        stopOutcome: CollaborationInterruptStopOutcome.STOPPED } });
+    expect(mobilePairedOutcome(receipt, "stop-operation", stopping)).toBe("applied");
+    expect(() => mobilePairedOutcome({ ...receipt, queueItemId: "replacement" }, "stop-operation", stopping)).toThrow("did not confirm");
+    expect(() => mobilePairedOutcome({ ...receipt, interruptReceipt: undefined }, "stop-operation", stopping)).toThrow("did not confirm");
     const state = { ...worker, state: "sending" };
     expect(mobilePairedActions(state)).toContain("retry");
     for (const action of [{ kind: "send", message: " original " }, { kind: "interrupt", message: " replacement " }, { kind: "release" }, { kind: "archive" }, { kind: "retry" }] as const) {

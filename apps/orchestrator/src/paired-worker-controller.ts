@@ -711,6 +711,7 @@ export class PairedWorkerController {
     const expectsStopOutcome = command.kind === "interrupt" || command.kind === "stop";
     if (ack.workerId !== workerId || ack.operationId !== command.operationId || worker.sessionId && ack.sessionId !== worker.sessionId
       || expectsStopOutcome !== (ack.stopOutcome !== undefined)
+      || command.kind === "stop" && ack.queueItemId !== undefined
       || !rejectedOpening && (ack.state !== (command.kind === "release" ? "released" : command.kind === "archive" ? "archived" : "ready")
         || (command.kind === "send" || command.kind === "interrupt" || command.kind === "open" && command.initialTask) && !ack.queueItemId)) throw new StoreError("The executing Worker returned a different receipt.");
     const openedProfile = await this.#openingProfile(authority, command, ack, combined);
@@ -719,14 +720,14 @@ export class PairedWorkerController {
       check();
       const current = this.store.getSetting<OutgoingPairedWorker>("service", roster, workerId);
       if (current.revision !== row.revision) throw new StoreError("The pending Worker command changed during delivery.");
-      const { pending: _pending, ...confirmed } = current.value;
+      const { pending: _pending, lastInterrupt, ...confirmed } = current.value;
       const interrupt: InterruptReceipt | undefined = ack.stopOutcome && (ack.queueItemId || command.kind === "stop")
         ? { operationId: command.operationId, queueItemId: ack.queueItemId ?? "", stopOutcome: ack.stopOutcome } : undefined;
       const saved = this.store.getSetting<CommandReceipt>("service", receipts, command.operationId).value;
       this.store.setSetting("service", receipts, command.operationId, { ...saved, outcome: rejectedOpening ? "rejected" : "applied",
         ...(ack.queueItemId && { queueItemId: ack.queueItemId }), ...(interrupt && { interrupt }) });
       this.store.setSetting("service", roster, workerId, { ...confirmed, state: ack.state, sessionId: ack.sessionId,
-        ...(interrupt && { lastInterrupt: interrupt }),
+        ...(interrupt ? { lastInterrupt: interrupt } : !ack.queueItemId && lastInterrupt ? { lastInterrupt } : {}),
         ...(openedProfile ? { openedProfile } : {}),
         ...(rejectedOpening ? { openingRejected: true } : {}),
         ...(ack.queueItemId ? { lastQueueItemId: ack.queueItemId } : {}) });

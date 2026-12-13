@@ -11224,7 +11224,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (action.kind === "interrupt" && (result.interruptReceipt?.operationId !== operationId || !result.interruptReceipt.queueItemId)) {
       throw new GatewayError("The executing Worker has not confirmed the replacement assignment yet.");
     }
-    if (action.kind === "stop" && result.interruptReceipt?.operationId !== operationId) {
+    if (action.kind === "stop" && (result.interruptReceipt?.operationId !== operationId
+      || result.interruptReceipt.queueItemId !== "" || result.interruptReceipt.stopOutcome === ProtoCollaborationInterruptStopOutcome.ALREADY_QUEUED)) {
       throw new GatewayError("The executing Worker has not confirmed the stop request yet.");
     }
     const response = await client.getCollaborationGoal({ goalId: goal.id, viewerSessionId: goal.leadSessionId }, { signal: scope.signal });
@@ -24964,7 +24965,7 @@ function mapCollaborationGoalTree(value: ProtoCollaborationGoalTree | undefined)
     return { id: worker.workerId, deviceId: worker.deviceId, deviceName: worker.deviceName, label: worker.label, role: worker.role,
       ...(worker.executionDeviceReachable !== undefined && { executionDeviceReachable: worker.executionDeviceReachable }),
       ...(worker.executionDeviceReachable === true && worker.executionTurnRunning !== undefined && { executionTurnRunning: worker.executionTurnRunning }),
-      ...(worker.lastInterrupt?.operationId && worker.lastInterrupt.queueItemId && { lastInterrupt: { operationId: worker.lastInterrupt.operationId,
+      ...(worker.lastInterrupt?.operationId && { lastInterrupt: { operationId: worker.lastInterrupt.operationId,
         queueItemId: worker.lastInterrupt.queueItemId, stopOutcome: collaborationInterruptStopOutcome(worker.lastInterrupt.stopOutcome) } }),
       ...(worker.openingRejected && { openingRejected: true }),
       ...(worker.openedProfile?.workingDirectory && { workingDirectory: worker.openedProfile.workingDirectory }),

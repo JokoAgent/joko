@@ -64,6 +64,28 @@ describe("CollaborationGoalPanel", () => {
     expect(host.textContent).toContain("unavailable");
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
+  it("retries the same stop on the paired Worker without consuming the next assignment draft", async () => {
+    const worker = { id: "worker", deviceId: "peer", deviceName: "Computer", label: "Reviewer", role: "review", sessionId: "remote",
+      revision: 3n, state: "ready" as const, lastQueueItemId: "original", executionDeviceReachable: true, executionTurnRunning: true };
+    const current = tree({ pairedWorkers: [worker] });
+    const idle = tree({ pairedWorkers: [{ ...worker, executionTurnRunning: false, revision: 4n }] });
+    const manage = vi.fn<NonNullable<AppController["managePairedWorker"]>>()
+      .mockRejectedValueOnce(new ConnectError("Receipt lost", Code.Unavailable))
+      .mockResolvedValueOnce({ ...idle, interruptOutcome: "stopped" });
+    await render(panel(controller({ getCollaborationGoal: vi.fn(async () => current), managePairedWorker: manage })));
+    const row = required(host.querySelector<HTMLElement>('section[aria-label="Reviewer"]'));
+    const field = required(row.querySelector("textarea"));
+    await act(async () => changeValue(field, "Send separately"));
+    const stop = async () => act(async () => { button("collaboration.stopTurn", row).click(); await settle(); });
+    await stop();
+    await stop();
+    expect(manage).toHaveBeenCalledTimes(2);
+    expect(manage.mock.calls[1]!.slice(0, 3)).toEqual(manage.mock.calls[0]!.slice(0, 3));
+    expect(manage.mock.calls[1]![2]).toEqual({ kind: "stop", worker });
+    expect(host.textContent).toContain("collaboration.stopOutcome.stopped");
+    expect(row.textContent).not.toContain("collaboration.stopTurn");
+    expect(field.value).toBe("Send separately");
+  });
   it("replays the same interrupt and revision after a lost receipt and releases a definitively stale request", async () => {
     vi.useFakeTimers();
     const worker = { id: "worker", deviceId: "peer", deviceName: "Computer", label: "Reviewer", role: "review", sessionId: "remote",
