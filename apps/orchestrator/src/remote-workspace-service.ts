@@ -377,7 +377,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       if (await files.realpath(absolute, signal) !== absolute || (await files.stat(absolute, signal)).kind !== "directory") throw new WorkspaceScanError("Remote listing requires a canonical directory.", "scan_failed");
       const entries = [...await files.list(absolute, signal)].sort((left, right) => compareRemoteEntries(left, right, documentTree));
       for (const entry of entries) {
-        if (!safeEntryName(entry.name) || entry.kind === "symbolic_link" || entry.kind === "other") continue;
+        if (!safeEntryName(entry.name, pathStyle) || entry.kind === "symbolic_link" || entry.kind === "other") continue;
         if (entry.name === ".git") continue;
         if (documentTree && documentTreeEntryExcluded(entry.name, entry.kind === "directory", showIgnored)) continue;
         const relativePath = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
@@ -1649,8 +1649,9 @@ function pathApi(registration: WorkspaceRegistration): PlatformPath {
   return registrationPathStyle(registration) === "win32" ? win32 : posix;
 }
 
-function safeEntryName(value: string): boolean {
-  return value !== "" && value !== "." && value !== ".." && !/[\/\0-\x1f\x7f]/u.test(value);
+function safeEntryName(value: string, pathStyle: "posix" | "win32"): boolean {
+  return value !== "" && value !== "." && value !== ".." && !/[\/\0-\x1f\x7f]/u.test(value)
+    && (pathStyle !== "win32" || !value.includes("\\"));
 }
 
 function remoteRevision(info: RemoteFileStat): string {
@@ -1740,7 +1741,7 @@ async function copyRemoteTree(
   budget.effectStarted = true;
   await files.mkdir(destination, { recursive: false, mode: info.mode & 0o777 });
   for (const entry of await files.list(source)) {
-    if (!safeEntryName(entry.name)) throw new WorkspaceEntryMutationError("Remote entry name is unsafe.", "unsafe");
+    if (!safeEntryName(entry.name, registrationPathStyle(registration))) throw new WorkspaceEntryMutationError("Remote entry name is unsafe.", "unsafe");
     await copyRemoteTree(registration, files, paths.join(source, entry.name), paths.join(destination, entry.name), budget);
   }
 }

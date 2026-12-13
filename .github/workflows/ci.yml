@@ -901,7 +901,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: apps/orchestrator
         shell: bash
-        run: pnpm exec vitest run src/remote-workspace-regressions.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
+        run: pnpm exec vitest run --reporter=verbose src/remote-workspace-regressions.test.ts src/device-peer-capability-ports.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
       - name: Check native command retirement and plan requester ownership
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os != 'Windows' }}
         shell: bash

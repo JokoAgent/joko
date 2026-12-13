@@ -13,6 +13,20 @@ afterEach(() => {
 });
 
 describe("Device peer capability ports", () => {
+  it("uses the peer directory style to distinguish a literal backslash from a path separator", async () => {
+    const fixture = setup();
+    const name = "\\qa-backslash";
+    const harness = createInProcessDevicePeerHarness({ targetDeviceId: fixture.target.deviceId, capabilities: ["files", "process"],
+      agent: { handle: async () => ({ outcome: "completed", value: { case: "fileList", value: {
+        entries: [{ name, kind: DevicePeerFileKind.FILE }]
+      } } }) } });
+    fixture.owner.registerRoute(fixture.target, harness.transport);
+    const authority = fixture.owner.capture(fixture.controller, fixture.owner.list(fixture.controller)[0]!);
+    const files = createDevicePeerCapabilityPorts({ owner: fixture.owner, authority }).files!;
+    await expect(files.list("/work")).resolves.toEqual([{ name, kind: "file" }]);
+    await expect(files.list("C:\\work")).rejects.toThrow("unsafe file name");
+  });
+
   it("requires the current host-attested version on every file stat result", async () => {
     const fixture = setup();
     let version = "a".repeat(64);

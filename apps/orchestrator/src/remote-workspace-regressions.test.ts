@@ -81,6 +81,50 @@ function gitArguments(request: RemoteProcessStartRequest): readonly string[] {
   return request.args.slice(command);
 }
 
+it("filters Windows separators before looking up remote directory entries", async () => {
+  const root = "C:\\work";
+  const binding = { kind: "device_peer", controllerDeviceId: "controller", targetDeviceId: "peer", workspaceRoot: root } as const;
+  const stat = vi.fn(async (path: string) => ({ kind: path === root ? "directory" : "file", size: 0, mode: 0o644, modifiedAt: 1 }));
+  const files = { stat, realpath: async (path: string) => path, list: async () => [
+    { name: "..\\outside", kind: "file" }, { name: "child\\nested", kind: "file" }, { name: "safe.txt", kind: "file" }
+  ] };
+  const capture = async () => ({ kind: binding.kind, binding, executionIdentity: "peer", authorityIdentity: "route",
+    pathStyle: "win32", files, processes: {}, assertCurrent: () => undefined, assertFilesCurrent: () => undefined });
+  const remote = new RemoteWorkspaceService({ workspace: capture, files: capture } as unknown as RemoteExecutionRouter);
+  const workspaces = new WorkspaceService({ remoteDelegate: remote });
+  try {
+    await workspaces.register({ id: "workspace", root, displayName: "Remote", trusted: true, remote: { binding, targetId: "target" } });
+    expect(await workspaces.list("workspace")).toMatchObject([{ path: "safe.txt" }]);
+    expect(stat.mock.calls.map(([path]) => path)).toEqual([root, root + "\\safe.txt"]);
+  } finally { await workspaces.close(); }
+});
+
+it.skipIf(process.platform === "win32")("keeps literal POSIX backslashes through remote listing, preview, search and scoped Git Review", { timeout: 30_000 }, async () => {
+  const f = await fixture();
+  try {
+    const name = "\\qa-backslash", path = name + "/note.txt";
+    await mkdir(join(f.root, name));
+    await mkdir(join(f.root, "qa-backslash"));
+    await writeFile(join(f.root, path), "needle in literal name\n");
+    await writeFile(join(f.root, "qa-backslash", "note.txt"), "sibling content\n");
+    const entries = await f.workspaces.list("workspace", "", { recursive: true });
+    expect(entries).toContainEqual(expect.objectContaining({ name, path: name, kind: "directory" }));
+    const entry = entries.find(item => item.path === path);
+    expect(entry).toMatchObject({ name: "note.txt", kind: "file" });
+    expect(await f.workspaces.preview("workspace", path)).toMatchObject({ entry, text: "needle in literal name\n" });
+    const result = await f.workspaces.searchPage("workspace", "needle", { includeEntryRevisions: true });
+    expect(result.matches).toMatchObject([{ path, entryRevision: entry }]);
+    await f.git("add", "-A");
+    await f.git("commit", "-m", "root");
+    const { comparison } = await f.workspaces.gitReviewDiff("workspace", {
+      source: "commit", sourceRevision: await f.git("rev-parse", "HEAD"), paths: [path]
+    });
+    expect(comparison).toContain("+needle in literal name");
+    expect(comparison).not.toContain("sibling content");
+    expect(parseWorkspaceDiff("workspace", comparison).files).toMatchObject([{ relativePath: path }]);
+  } finally { await f.close(); }
+});
+
 it.skipIf(process.platform === "win32")("rejects every configured SSH push URL before publishing to any destination", { timeout: 30_000 }, async () => {
   const f = await fixture({ ssh: true, beforeProcess: async request => {
     if (gitArguments(request)[0] === "push") throw new Error("Unexpected SSH push.");
