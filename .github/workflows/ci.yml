@@ -277,6 +277,8 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/mcp-router.test.ts -t 'loads private Partner resources|intersects Worker toolsets'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-source-resource-catalog.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/composer-draft-service.test.ts src/connect-services.test.ts src/maker-memory.test.ts src/connect-services.memory.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/paired-composer-draft.test.ts src/paired-draft-outbox.test.ts src/components/NewSessionPage.native-recovery.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/paired-composer-draft.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.maker-memory.test.ts src/application.test.ts -t 'withholds the private index|startup and current same-task snapshots|omits ordinary Maker Memory'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-host.test.ts -t 'confirms only the original paired native run|previously denied open|inference receipts|carries native admission rejection|keeps an uncertain startup'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-source-native.test.ts -t 'tries another authorized group computer'

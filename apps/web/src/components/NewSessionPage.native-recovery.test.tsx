@@ -10,7 +10,7 @@ import { extensionSettingsProfileKey } from "../extension-settings-operation.js"
 
 import type { AppController } from "../controller.js";
 import type { JSONContent } from "@tiptap/core";
-import { composerDocumentPlainText, emptyComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
+import { composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
 import { remapComposerInlineMentionReplacement } from "../composer-mention-ranges.js";
 import type { VoiceMediaSessionUpdate } from "../voice-input-media.js";
 import {
@@ -124,7 +124,11 @@ describe("new-task native draft recovery", () => {
     const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
     const api = controller({ discover: async () => [], draft: freshWorktreeDraft(false), saveDraft: save,
       profile: connectionProfile("paired", "node") });
-    const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "From phone" } }] });
+    const body = create(PairedComposerDraftSchema, { spans: [
+      { value: { case: "text", value: "From phone" } },
+      { value: { case: "reference", value: { sourceSessionId: "source", eventId: "event", messageId: "original",
+        role: "assistant", label: "assistant", excerpt: "仅选中的片段" } } }
+    ] });
     const digest = sha256HexSync(pairedDraftBytes(undefined, body));
     const write = vi.fn();
     api.openNewComposerDraft = async () => ({
@@ -140,6 +144,9 @@ describe("new-task native draft recovery", () => {
     await act(async () => { choose.click(); await vi.advanceTimersByTimeAsync(1); });
     expect(composerDocumentPlainText(latestEditorProps!.document!)).toBe("From phone");
     expect(save.mock.lastCall![0]).toMatchObject({ text: "From phone", selection: before.selection, worktree: before.worktree });
+    expect(composerDocumentQuotes(save.mock.lastCall![0].editorDocument)).toMatchObject([
+      { kind: "message", sessionId: "source", messageId: "original", sourceEventId: "event", role: "assistant", text: "仅选中的片段" }
+    ]);
     expect(submit).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   });

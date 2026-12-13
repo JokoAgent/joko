@@ -25,12 +25,21 @@ export function composerDraftService({ connections, store, sessionHost, serverId
     if (generation !== BigInt(session.descriptor.binding.generation)) throw new ConnectError("Task generation changed.", Code.FailedPrecondition);
     return { deviceId: actor.deviceId, owner: sessionId };
   };
-  const references = (id: string, draft: PairedComposerDraft) => {
+  const references = (owner: string | { newComposerServerId: string }, draft: PairedComposerDraft) => {
+    const checkedSources = new Set<string>();
     for (const { value } of draft.spans) {
       if (value.case !== "reference") continue;
       const ref = value.value;
-      const origin = ref.sourceSessionId === id && store.findVisibleSessionMessageOrigin({
-        sessionId: id, eventId: ref.eventId,
+      if (typeof owner !== "string") {
+        if (ref.excerpt === undefined) throw new ConnectError("A copied selection is required.", Code.InvalidArgument);
+        if (!checkedSources.has(ref.sourceSessionId)) {
+          const source = store.findSession(ref.sourceSessionId);
+          if (!source || !sessionHost.canSyncComposerDraft(source)) throw new ConnectError("Draft unavailable.", Code.PermissionDenied);
+          checkedSources.add(ref.sourceSessionId);
+        }
+      }
+      const origin = (typeof owner !== "string" || ref.sourceSessionId === owner) && store.findVisibleSessionMessageOrigin({
+        sessionId: ref.sourceSessionId, eventId: ref.eventId,
         ...(ref.role === "user" || ref.role === "assistant" ? { role: ref.role } : {})
       });
       if (!origin || origin.messageId !== ref.messageId || origin.eventId !== ref.eventId) {
@@ -43,7 +52,7 @@ export function composerDraftService({ connections, store, sessionHost, serverId
       const { owner } = authorize(context, request);
       const { body, ...head } = store.readComposerDraft(owner, request.includeDraft);
       const draft = body && fromBinary(PairedComposerDraftSchema, body);
-      if (draft && typeof owner === "string") references(owner, draft);
+      if (draft) references(owner, draft);
       let hashes = fileDigests.get(head.digest);
       if (request.includeFileDigests && head.digest && !hashes) {
         const bytes = draft ? undefined : store.readComposerDraft(owner, true).body;
@@ -86,7 +95,7 @@ export function composerDraftService({ connections, store, sessionHost, serverId
         if (request.change.case === "patch" && digest(body) !== request.change.value.expectedDigest) {
           throw new ConnectError("Draft attachment content changed.", Code.FailedPrecondition);
         }
-        if (typeof owner === "string") references(owner, draft);
+        references(owner, draft);
       } else if (request.change.case !== "clear" || !request.change.value) {
         throw new ConnectError("Missing draft change.", Code.InvalidArgument);
       }

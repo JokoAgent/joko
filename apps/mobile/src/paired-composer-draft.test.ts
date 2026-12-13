@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { PairedComposerDraftSchema } from "@joko/contracts";
+import { LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { decodeMobileDraft, encodeMobileDraft, finishMobileDraftInstall, waitForMobileDraftInstall } from "./paired-composer-draft";
 import { MobileAttachmentFiles } from "./mobile-attachment-files";
@@ -46,6 +46,12 @@ it("restores original quote and paste atoms and never resolves a Blob ID from a 
   let id = 0;
   const { draft } = await decodeMobileDraft(wire, "profile", files, undefined, () => `atom-${++id}`, signal);
   expect(await encodeMobileDraft(draft, "profile", files, signal)).toEqual(wire);
+  expect(pairedDraftBytes(undefined, wire)).toEqual(pairedDraftBytes("s", wire));
+  expect(() => pairedDraftBytes("different-task", wire)).toThrow(LocalOnlyDraft);
+  const only = create(PairedComposerDraftSchema, { spans: [wire.spans[1]!] });
+  const copy = await decodeMobileDraft(only, "profile", files, undefined, () => "one", signal);
+  expect(copy.draft.atoms).toMatchObject([{ kind: "quote", text: "quoted", sourceSessionId: "s", sourceMessageId: "m", sourceEventId: "e" }]);
+  expect(await encodeMobileDraft(copy.draft, "profile", files, signal)).toEqual(only);
   const read = vi.spyOn(files, "readOwnedBytes").mockRejectedValue(new Error("No local bytes"));
   await expect(encodeMobileDraft({ ...draft, attachments: [{ state: "uploaded", attachmentId: "a", blobId: "unrelated",
     kind: "file", fileName: "a.txt", mediaType: "text/plain", byteSize: 1, sha256Hex: "1".repeat(64), capturedAtUnixMs: 1 }]

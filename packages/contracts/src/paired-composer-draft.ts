@@ -31,9 +31,11 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
   for (const { value } of body.spans) {
     if (value.case === "reference") {
       const ref = value.value;
-      if (!sessionId || ++references > 32 || !isTaskMessageReferenceAnchor(ref) || ref.sourceSessionId !== sessionId
-        || !ref.label.trim() || ref.label.length > 256 || /[\u0000-\u001f\u007f]/u.test(ref.label)
-        || (ref.excerpt === undefined ? ref.role !== "" : (!ref.excerpt.trim() || ref.excerpt.length > 4000
+      // Only a copied selection can stand alone before the receiving task exists.
+      if (++references > 32 || !isTaskMessageReferenceAnchor(ref)
+        || (sessionId === undefined ? ref.excerpt === undefined || ref.label !== ref.role : ref.sourceSessionId !== sessionId)
+        || !ref.label.trim() || ref.label.length > 256 || /[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(ref.label)
+        || (ref.excerpt === undefined ? ref.role !== "" : (!ref.excerpt.trim() || ref.excerpt.length > 4000 || /[\uD800-\uDFFF]/u.test(ref.excerpt)
           || ref.role !== "assistant" && ref.role !== "user"))) throw invalid();
       chars += (ref.excerpt ?? ref.label).length;
     } else if ((value.case === "text" || value.case === "pastedText") && value.value.length && !/[\uD800-\uDFFF]/u.test(value.value)) {

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import { LocalState } from "./local-state.js";
 import { emptySnapshot, type AppSnapshot, type NewSessionLocalDraft } from "./model.js";
-import { plainTextToComposerDocument } from "./composer-quote-document.js";
+import { appendQuoteToComposerDocument, plainTextToComposerDocument } from "./composer-quote-document.js";
 import { flushPairedDraftOutbox, newDraftOriginCurrent } from "./paired-draft-outbox.js";
 import type { PairedDraftPort } from "@joko/connection-transport";
 import { sha256HexSync } from "./web-crypto.js";
@@ -34,12 +34,17 @@ it("replays only an edited new form after reopening storage and reconciles a los
   await first.saveNewSessionDraft(scope, form("legacy"));
   await first.saveNewSessionDraft(scope, { ...form("legacy"), planMode: true }, origin);
   expect(await first.pendingNewComposerDraft(profile)).toBeUndefined();
-  await first.saveNewSessionDraft(scope, form("typed offline"), origin);
+  const offline = form("typed offline");
+  await first.saveNewSessionDraft(scope, { ...offline, editorDocument: appendQuoteToComposerDocument(offline.editorDocument, {
+    id: "local-only", kind: "message", text: "selected", role: "user", sessionId: "source", messageId: "original", sourceEventId: "event"
+  }) }, origin);
   const local = await LocalState.open();
   let head = receipt(0n, "");
   const write = vi.fn(async (revision: bigint, body?: PairedComposerDraft) => {
-    expect(body?.spans).toHaveLength(1);
+    expect(body?.spans).toHaveLength(2);
     expect(body?.spans[0]?.value.value).toBe("typed offline");
+    expect(body?.spans[1]?.value).toMatchObject({ case: "reference", value: { sourceSessionId: "source", messageId: "original",
+      eventId: "event", excerpt: "selected", role: "user" } });
     head = receipt(revision + 1n, sha256HexSync(pairedDraftBytes(undefined, body!)));
     throw new Error("receipt lost");
   });

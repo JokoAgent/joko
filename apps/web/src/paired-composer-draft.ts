@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import type { JSONContent } from "@tiptap/core";
 import { appendPairedDraftText, ComposerDraftFileSchema, ComposerDraftSpanSchema, LocalOnlyDraft,
   PairedComposerDraftSchema, pairedDraftFileBytes, pairedDraftFileCount, taskMessageReferenceHref, type PairedComposerDraft } from "@joko/contracts";
-import { composerDocumentPlainText, normalizeComposerDocument, plainTextToComposerDocument, serializeComposerDocument } from "./composer-quote-document.js";
+import { composerDocumentPlainText, composerDocumentQuotes, normalizeComposerDocument, plainTextToComposerDocument, serializeComposerDocument } from "./composer-quote-document.js";
 import type { ComposerDraft, DeliveryMode } from "./model.js";
 import type { ComposerAttachmentPolicy } from "./components/composer-behavior.js";
 import { randomUuid } from "./web-crypto.js";
@@ -52,15 +52,17 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal)
 
 export async function encodeNewComposerDraft(source: ComposerDraft, signal: AbortSignal) {
   const body = await encodeWebDraft(source, signal);
-  if (body?.spans.some(span => span.value.case === "reference")) throw new LocalOnlyDraft();
-  const spans = body && create(PairedComposerDraftSchema, { spans: body.spans });
-  const restored = decodeWebDraft(spans, "prompt", { images: false, files: false });
-  if (source.text !== restored.text || JSON.stringify(normalizeComposerDocument(source.editorDocument, source.text))
-    !== JSON.stringify(restored.editorDocument)) throw new LocalOnlyDraft();
+  if (body?.spans.some(span => span.value.case === "reference" && span.value.value.excerpt === undefined)) throw new LocalOnlyDraft();
+  // Quote IDs are local editor handles. Reuse them only for this lossless round-trip check.
+  const original = normalizeComposerDocument(source.editorDocument, source.text);
+  const quotes = composerDocumentQuotes(original);
+  let index = 0;
+  const restored = decodeDraftDocument(body, () => quotes[index++]?.id ?? randomUuid());
+  if (source.text !== composerDocumentPlainText(restored) || JSON.stringify(original) !== JSON.stringify(restored)) throw new LocalOnlyDraft();
   return body;
 }
 
-export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMode: DeliveryMode, policy: ComposerAttachmentPolicy): ComposerDraft {
+function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () => string): JSONContent {
   const blocks: JSONContent[] = [], inline: JSONContent[] = [];
   for (const { value } of body?.spans ?? []) {
     if (value.case === "text") {
@@ -75,11 +77,15 @@ export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMo
       inline.push(ref.excerpt === undefined ? { type: "composerRouteReference", attrs: {
         kind: "session", display: ref.label, serialized: href, href, reference: ref.sourceSessionId,
         sourceMessageId: ref.messageId, sourceEventId: ref.eventId
-      } } : { type: "composerQuote", attrs: { id: randomUuid(), kind: "message", text: ref.excerpt,
+      } } : { type: "composerQuote", attrs: { id: quoteId(), kind: "message", text: ref.excerpt,
         sessionId: ref.sourceSessionId, messageId: ref.messageId, sourceEventId: ref.eventId, role: ref.role } });
     } else throw new LocalOnlyDraft();
   }
-  const editorDocument = normalizeComposerDocument({ type: "doc", content: [...blocks, { type: "paragraph", content: inline }] });
+  return normalizeComposerDocument({ type: "doc", content: [...blocks, { type: "paragraph", content: inline }] });
+}
+
+export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMode: DeliveryMode, policy: ComposerAttachmentPolicy): ComposerDraft {
+  const editorDocument = decodeDraftDocument(body, randomUuid);
   const files = body?.files ?? [];
   if (policy.maximumItems !== undefined && files.length > policy.maximumItems) throw new LocalOnlyDraft();
   const attachments = files.map(item => {

@@ -23,8 +23,9 @@ it("shares only the original task's draft between live paired editors and fences
       return connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: kind });
     };
     const a = pair("web"), b = pair("mobile");
+    let allowed = true;
     const client = createClient(ComposerDraftService, createRouterTransport(router =>
-      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "task", sessionHost: { canSyncComposerDraft: () => true } }))));
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "task", sessionHost: { canSyncComposerDraft: () => allowed } }))));
     const auth = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
     const task = { sessionId: "task", generation: 1n };
     const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: " unsent\n" } }],
@@ -85,6 +86,28 @@ it("shares only the original task's draft between live paired editors and fences
     await expect(client.writeComposerDraft({ ...form, expectedRevision: 2n, change: save.change }, auth(b.authKey)))
       .rejects.toMatchObject({ code: Code.Aborted });
     expect((await client.getComposerDraft({ ...task, includeDraft: true }, auth(a.authKey))).state?.draft).toEqual(updated);
+    store.appendEvent({ id: "original", backendId: "pi", targetId: "work", sessionId: "task", generation: 1,
+      traceId: "trace", emittedAt: 100, payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "A copied selection." }] } });
+    const selection = { sourceSessionId: "task", messageId: "original", eventId: "original", label: "assistant", role: "assistant", excerpt: "copied" };
+    const quote = (ref = selection) => create(PairedComposerDraftSchema, { spans: [{ value: { case: "reference", value: ref } }] });
+    const saveQuote = (ref = selection) => client.writeComposerDraft({
+      ...form, expectedRevision: 3n, change: { case: "save", value: quote(ref) }
+    }, auth(a.authKey));
+    await expect(saveQuote({ ...selection, sourceSessionId: "unknown" })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    for (const change of [{ role: "user", label: "user" }, { messageId: "unrelated" }, { eventId: "unrelated" }]) {
+      await expect(saveQuote({ ...selection, ...change })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    }
+    expect((await saveQuote()).state?.revision).toBe(4n);
+    const readQuote = () => client.getComposerDraft({ ...form, includeDraft: true }, auth(b.authKey));
+    expect((await readQuote()).state?.draft).toEqual(quote());
+    allowed = false;
+    await expect(readQuote()).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.writeComposerDraft({ ...form, expectedRevision: 4n, change: { case: "save", value: quote() } },
+      auth(b.authKey))).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await client.writeComposerDraft({ ...form, expectedRevision: 4n, change: { case: "clear", value: true } },
+      auth(a.authKey))).state?.revision).toBe(5n);
+    allowed = true;
+    expect((await readQuote()).state?.draft).toBeUndefined();
     connections.revokeDevice(b.connection.deviceId);
     await expect(client.getComposerDraft(task, auth(b.authKey))).rejects.toThrow();
     await expect(client.getComposerDraft(form, auth(b.authKey))).rejects.toThrow();
