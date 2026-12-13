@@ -9,7 +9,7 @@ import { capabilityNames, RunState } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree } from "@joko/core";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
+import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
@@ -21,7 +21,7 @@ const evidenceSteps = {
   "install-apk": { action: "installation", assertions: ["fresh-application-data", "installed-apk-sha256"] },
   "prepare-fixture": { action: "fixture-setup", assertions: ["local-orchestrator-ready", "fixture-task-created", "port-reverse-ready"] },
   "pair-application": { action: "pairing", assertions: ["application-started", "trusted-endpoint-public-key-entered", "pairing-request-issued"] },
-  "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled"] },
+  "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled", "adb-window-and-activity-focus"] },
   "task-actions-menu": { action: "menu", assertions: ["complete-task-actions", "actions-within-viewport"] },
   "send-native-input": { action: "text-entry", assertions: ["one-completed-run", "exact-fixture-dispatch", "one-active-mobile-connection", "persisted-timeline", "owner-generation-consistent"] },
   "tap-conversation-share-row": { action: "gesture", assertions: ["select-from-message-menu", "body-tap-deselects", "body-tap-reselects", "cancel-restores-task"] },
@@ -359,6 +359,7 @@ async function runNativeScenario(): Promise<void> {
   const headerControls = headerLabels.map((label) => headerNodes.find((node) => node.contentDescription === label)!);
   assertTaskHeaderBounds(title, headerControls, screenWidth);
   await waitNode((node) => node.contentDescription === "Attach" && node.enabled && node.clickable, "file attachment on the existing task");
+  await verifyAndroidToolFocus();
   await completeStep();
   await beginStep("task-actions-menu");
   await tap("Task actions");
@@ -669,6 +670,34 @@ async function runNativeScenario(): Promise<void> {
     finally { site.closeAllConnections(); await new Promise<void>((resolve) => site.close(() => resolve())); }
   }
   await completeStep();
+}
+
+async function verifyAndroidToolFocus(): Promise<void> {
+  if (!ownedAvd || !adbExecutable || !serial) throw new Error("Android focus verification requires the owned emulator.");
+  const runner = new BoundedAndroidCommandRunner();
+  const focusQueries = ["window windows", "activity activities"];
+  const observed: string[] = [];
+  let useActivityFallback = false;
+  const adapter = new AdbCliAdapter({ executablePath: adbExecutable, runner: {
+    async run(request) {
+      const args = request.arguments ?? [];
+      expect(args.slice(0, 2)).toEqual(["-s", serial]);
+      const key = args.slice(2, 4).join(" ") === "shell dumpsys" ? args.slice(4).join(" ") : "";
+      if (focusQueries.includes(key)) observed.push(key);
+      const result = await runner.run(request);
+      return useActivityFallback && key === "window windows" ? { ...result, stdout: "mCurrentFocus=null" } : result;
+    }
+  } });
+  const signal = AbortSignal.timeout(30_000);
+  const focused = await adapter.snapshot(serial, signal);
+  const expected = { packageName, activity: expect.stringMatching(/\.MainActivity$/u) };
+  expect(focused.currentApp).toMatchObject(expected);
+  expect(observed).toEqual(["window windows"]);
+  useActivityFallback = true;
+  observed.length = 0;
+  const fallback = await adapter.snapshot(serial, signal);
+  expect(fallback.currentApp).toMatchObject(expected);
+  expect(observed).toEqual(focusQueries);
 }
 
 async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot): Promise<void> {
