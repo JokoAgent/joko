@@ -200,6 +200,44 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
 
+it.each([
+  { name: "separate thoughts", fields: { thoughtTokens: 7, totalTokens: 127 }, input: 70 },
+  { name: "reasoning alias", fields: { reasoningTokens: 7, totalTokens: 127 }, input: 70 },
+  { name: "explicit zero wins over the alias", fields: { thoughtTokens: 0, reasoningTokens: 7, totalTokens: 127 }, input: 100 },
+  { name: "adjacent total", fields: { thoughtTokens: 7, totalTokens: 128 }, input: 100 },
+  { name: "unknown total", fields: { thoughtTokens: 7 }, input: 100 },
+  { name: "non-numeric thought count", fields: { thoughtTokens: "7", totalTokens: 127 }, input: 100 },
+  { name: "ordinary inclusive total", fields: { thoughtTokens: 7, totalTokens: 120 }, input: 70 },
+  { name: "no cache", fields: { cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 7, totalTokens: 127 }, input: 100 },
+  { name: "negative uncached input", fields: { cachedReadTokens: 101, thoughtTokens: 7, totalTokens: 127 }, input: undefined }
+])("accounts for overlapping ACP prompt cache exactly once: $name", async ({ fields, input }) => {
+  const f = acpLifecycleFixture(undefined, "local");
+  try {
+    await f.start();
+    await f.send();
+    const usage = { inputTokens: 100, outputTokens: 20, cachedReadTokens: 25, cachedWriteTokens: 5, ...fields };
+    const text = (sessionId: string) => ({ method: "session/update", params: { sessionId,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } } } });
+    f.receivePromptChunk(text("native"), { result: { stopReason: "end_turn", usage } }, text("foreign"));
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const receipts = events.filter(event => event.type === "usage");
+    const complete = events.find(event => event.type === "message_complete");
+    expect(complete).toMatchObject({ role: "assistant", stopReason: "end_turn" });
+    if (input === undefined) {
+      expect(receipts).toEqual([]);
+      expect(complete?.usage).toBeUndefined();
+      return;
+    }
+    expect(receipts).toEqual([{ type: "usage", usage: {
+      inputTokens: input, outputTokens: 20, cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens,
+      totalTokens: input + usage.cachedReadTokens + usage.cachedWriteTokens + 20, cost: 0,
+      nativeAccounting: { sourceId: expect.stringMatching(/^acp-prompt:/u), tokensComplete: true, costComplete: false, costEstimated: false }
+    } }]);
+    expect(complete?.usage).toEqual(receipts[0]!.usage);
+  } finally { await f.adapter.dispose(); }
+});
+
 it("replaces one bound ACP plan per prompt without admitting foreign, malformed, duplicate or late snapshots", async () => {
   const f = acpLifecycleFixture();
   const update = (body: object, sessionId = "native") => f.receive({ method: "session/update", params: { sessionId, update: body } });

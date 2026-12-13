@@ -1102,8 +1102,13 @@ function promptUsage(value: unknown, attemptId: string, context?: UsageSnapshot)
   const cacheReadTokens = count(usage["cachedReadTokens"]) ? usage["cachedReadTokens"] : 0;
   const cacheWriteTokens = count(usage["cachedWriteTokens"]) ? usage["cachedWriteTokens"] : 0;
   const cached = cacheReadTokens + cacheWriteTokens;
-  // Some engines include cached tokens in input. Their reported total distinguishes the two formats.
-  const inputTokens = cached > 0 && usage["totalTokens"] === input + outputTokens ? input - cached : input;
+  // Some engines include cache in input but report thoughts separately in the total.
+  // Use that count only to identify overlapping input, never to inflate output.
+  const thoughts = count(usage["thoughtTokens"]) ? usage["thoughtTokens"] : count(usage["reasoningTokens"]) ? usage["reasoningTokens"] : 0;
+  const reported = usage["totalTokens"];
+  const includesCache = cached > 0 && count(reported) && (reported === input + outputTokens
+    || thoughts > 0 && reported === input + outputTokens + thoughts);
+  const inputTokens = includesCache ? input - cached : input;
   const totalTokens = inputTokens + cached + outputTokens;
   if (inputTokens < 0 || !count(totalTokens)) return undefined;
   return {
