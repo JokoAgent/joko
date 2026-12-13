@@ -30,6 +30,7 @@ import {
 } from "electron";
 import windowStateKeeper from "electron-window-state";
 import { MainInspectorGeometry } from "./main-inspector-geometry.js";
+import { CredentialDecryptCache } from "./credential-decrypt-cache.js";
 import { toggleApplicationWindowFullscreen } from "./window-fullscreen.js";
 import { broadcastDesktopUpdateSettings } from "./update-settings-broadcast.js";
 import { promoteExternalWindowActivation } from "./external-window-activation.js";
@@ -1085,6 +1086,7 @@ let desktopUpdateStartupPhase: DesktopUpdateStartupPhase | undefined;
 let desktopUpdateStartupCheck: Promise<void> | undefined;
 const desktopQuitBlockedListeners = new Set<() => void>();
 const volatileCredentials = new Map<string, string>();
+const credentialDecryptCache = new CredentialDecryptCache();
 const MAXIMUM_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_ATTACHMENT_BATCH_BYTES = 256 * 1024 * 1024;
 const MAXIMUM_ATTACHMENT_FILES = 32;
@@ -10626,15 +10628,11 @@ function registerIpc(): void {
     if (!secureStorageAvailable()) {
       if (profileId === 'device-authorization-request-v1' || profileId === 'device-transport-request-v1' || profileId.startsWith('entries_')) throw new Error('Device approval and backup entrances require persistent protected credential storage.');
       volatileCredentials.set(profileId, secret);
+      credentialDecryptCache.evictRecord(profileId);
       return;
     }
     volatileCredentials.delete(profileId);
-    const encrypted = safeStorage.encryptString(secret);
-    try {
-      await atomicWritePrivateFile(credentialPath(profileId), encrypted);
-    } finally {
-      encrypted.fill(0);
-    }
+    await storeEncryptedCredential(profileId, secret);
   });
   ipcMain.handle(DESKTOP_CHANNELS.credentialDelete, async (event, profileId: string) => {
     assertTrustedIpcSender(event);
@@ -11220,14 +11218,26 @@ async function readCredential(profileId: string): Promise<string | undefined> {
   const volatile = volatileCredentials.get(profileId);
   if (volatile !== undefined) return volatile;
   if (!secureStorageAvailable()) return undefined;
-  const encrypted = await readPrivateFile(credentialPath(profileId));
-  if (encrypted === undefined) return undefined;
-  const ciphertext = Buffer.from(encrypted);
-  encrypted.fill(0);
+  return credentialDecryptCache.readRecord(
+    profileId,
+    credentialPath(profileId),
+    readPrivateFile,
+    ciphertext => safeStorage.decryptString(ciphertext)
+  );
+}
+
+async function storeEncryptedCredential(profileId: string, secret: string): Promise<void> {
+  const encrypted = safeStorage.encryptString(secret);
   try {
-    return safeStorage.decryptString(ciphertext);
+    await credentialDecryptCache.writeRecord(
+      profileId,
+      credentialPath(profileId),
+      encrypted,
+      readPrivateFile,
+      atomicWritePrivateFile
+    );
   } finally {
-    ciphertext.fill(0);
+    encrypted.fill(0);
   }
 }
 
@@ -11236,20 +11246,22 @@ async function storeCredential(profileId: string, secret: string): Promise<void>
   validateCredentialSecret(secret);
   if (!secureStorageAvailable()) {
     volatileCredentials.set(profileId, secret);
+    credentialDecryptCache.evictRecord(profileId);
     return;
   }
-  const encrypted = safeStorage.encryptString(secret);
-  try {
-    await atomicWritePrivateFile(credentialPath(profileId), encrypted);
-  } finally {
-    encrypted.fill(0);
-  }
+  volatileCredentials.delete(profileId);
+  await storeEncryptedCredential(profileId, secret);
 }
 
 async function deleteCredential(profileId: string): Promise<void> {
   validateProfileId(profileId);
   volatileCredentials.delete(profileId);
-  await deletePrivateFile(credentialPath(profileId));
+  await credentialDecryptCache.deleteRecord(
+    profileId,
+    credentialPath(profileId),
+    readPrivateFile,
+    deletePrivateFile
+  );
 }
 
 async function readManagedOrchestratorConnection(path: string): Promise<DesktopManagedOrchestratorConnection | undefined> {

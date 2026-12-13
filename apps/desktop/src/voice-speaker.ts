@@ -10,6 +10,7 @@ import { buildSpeakerEnrollment, DEFAULT_SPEAKER_GATE_STRICTNESS, isSpeakerGateS
   SPEAKER_GATE_STRICTNESS_THRESHOLDS, SpeakerGate } from "@joko/voice-speaker";
 import { DesktopSpeakerEngine } from "./voice-speaker-engine.js";
 import { DesktopSpeakerModels } from "./voice-speaker-models.js";
+import { CredentialDecryptCache } from "./credential-decrypt-cache.js";
 
 const supportedTargets = new Set(["darwin-arm64", "darwin-x64", "win32-x64", "linux-arm64", "linux-x64"]);
 const maximumClipBytes = SPEAKER_GATE_SAMPLE_RATE * SPEAKER_ENROLLMENT_MAX_CLIP_SEC * 2;
@@ -179,7 +180,12 @@ class DesktopSpeakerFilter {
       signal.throwIfAborted();
       if (!await this.options.hasProfile(profileId)) throw new Error("The paired voice filter profile is unavailable.");
       signal.throwIfAborted();
-      await rm(this.#profilePath(profileId), { force: true });
+      await this.#decryptCache.deleteRecord(
+        profileId,
+        this.#profilePath(profileId),
+        filePath => this.#readCiphertextBytes(filePath),
+        filePath => rm(filePath, { force: true }),
+      );
       return this.status(profileId);
     });
   }
@@ -267,6 +273,8 @@ class DesktopSpeakerFilter {
     this.#engine.release(run.session);
   }
 
+  readonly #decryptCache = new CredentialDecryptCache();
+
   async #prepare(): Promise<void> {
     const models = await this.#models.paths();
     if (!models) throw new Error("Download the verified voice models first.");
@@ -284,14 +292,25 @@ class DesktopSpeakerFilter {
     return join(this.options.directory(), "voiceprints-v1", createHash("sha256").update(profileId).digest("hex"));
   }
 
-  async #read(profileId: string): Promise<Profile | undefined> {
-    const ciphertext = await readFile(this.#profilePath(profileId)).catch((error: NodeJS.ErrnoException) => {
+  async #readCiphertextBytes(filePath: string): Promise<Uint8Array | undefined> {
+    const ciphertext = await readFile(filePath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
     if (!ciphertext) return undefined;
     if (ciphertext.length > 16_384) throw new Error("Invalid stored voiceprint.");
-    const profile = JSON.parse(this.options.decrypt(ciphertext)) as Partial<Profile>;
+    return ciphertext;
+  }
+
+  async #read(profileId: string): Promise<Profile | undefined> {
+    const decrypted = await this.#decryptCache.readRecord(
+      profileId,
+      this.#profilePath(profileId),
+      filePath => this.#readCiphertextBytes(filePath),
+      ciphertext => this.options.decrypt(ciphertext),
+    );
+    if (decrypted === undefined) return undefined;
+    const profile = JSON.parse(decrypted) as Partial<Profile>;
     if (profile.version !== 1 || profile.model !== SPEAKER_EMBEDDING_SHA256 || typeof profile.embedding !== "string"
       || profile.embedding.length !== 1024 || typeof profile.enabled !== "boolean"
       || profile.strength !== undefined && !isSpeakerGateStrictness(profile.strength)) throw new Error("Invalid stored voiceprint.");
@@ -302,14 +321,27 @@ class DesktopSpeakerFilter {
     signal.throwIfAborted();
     const directory = join(this.options.directory(), "voiceprints-v1");
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    const temporary = join(directory, randomUUID());
+    const encrypted = this.options.encrypt(JSON.stringify(profile));
     try {
-      await writeFile(temporary, this.options.encrypt(JSON.stringify(profile)), { flag: "wx", mode: 0o600 });
-      signal.throwIfAborted();
-      if (!await this.options.hasProfile(profileId)) throw new Error("The paired voice filter profile is unavailable.");
-      signal.throwIfAborted();
-      await rename(temporary, this.#profilePath(profileId));
-    } finally { await rm(temporary, { force: true }); }
+      await this.#decryptCache.writeRecord(
+        profileId,
+        this.#profilePath(profileId),
+        encrypted,
+        filePath => this.#readCiphertextBytes(filePath),
+        async (targetPath, bytes) => {
+          const temporary = join(directory, randomUUID());
+          try {
+            await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
+            signal.throwIfAborted();
+            if (!await this.options.hasProfile(profileId)) throw new Error("The paired voice filter profile is unavailable.");
+            signal.throwIfAborted();
+            await rename(temporary, targetPath);
+          } finally { await rm(temporary, { force: true }); }
+        },
+      );
+    } finally {
+      encrypted.fill(0);
+    }
   }
 }
 
