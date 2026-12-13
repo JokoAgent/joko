@@ -156,7 +156,7 @@ export class ExtensionCardRuntime {
     for (const instance of this.#instances.values()) {
       if (!instance.page || instance.page.isClosed()) continue;
       try { this.#assert(instance); } catch { continue; }
-      this.#postHostEvent(instance.page, "host-context-changed");
+      this.#postHostEvent(instance.page, "host-context-changed", { ok: true, context: { locale: this.#contextLocale() } });
     }
   }
 
@@ -385,7 +385,7 @@ export class ExtensionCardRuntime {
   }
   #localRequest(instance: Instance, path: string, method: string, body: string): unknown {
     this.#assert(instance);
-    if (path === "/app-context" && method === "GET") return { context: { locale: this.#contextLocale() } };
+    if (path === "/app-context" && method === "GET") return { ok: true, context: { locale: this.#contextLocale() } };
     if (path !== "/kv" || !["GET", "PUT"].includes(method)) throw new Error("Extension local request denied.");
     const id = instance.authority.surface.extensionId;
     const parse = (raw: string) => parseExtensionRoutingData(raw, texts => texts.some(text => this.options.redact(text) !== text));
@@ -984,11 +984,16 @@ export class ExtensionCardRuntime {
     assertCaller(); this.#assert(instance);
     this.#postHostEvent(instance.page, "settings-changed");
   }
-  #postHostEvent(page: Page, type: "settings-changed" | "host-context-changed"): void {
-    void page.evaluate(type => {
-      const runtime = (window as unknown as { __jokoRuntime: { event(event: { type: string }): void } }).__jokoRuntime;
-      runtime.event({ type });
-    }, type).catch(() => undefined);
+  #postHostEvent(
+    page: Page,
+    type: "settings-changed" | "host-context-changed",
+    payload?: Readonly<Record<string, unknown>>
+  ): void {
+    const event = payload === undefined ? { type } : { type, ...payload };
+    void page.evaluate(nextEvent => {
+      const runtime = (window as unknown as { __jokoRuntime: { event(event: Record<string, unknown>): void } }).__jokoRuntime;
+      runtime.event(nextEvent);
+    }, event).catch(() => undefined);
   }
   async #close(instance: Instance): Promise<void> {
     this.#files.retire(instance.authority.key);

@@ -153,7 +153,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
         joko.tools.register('edit_form', async message => ({ ok: true, result: await joko.form({ callId: message.callId, title: 'Choose a label',
           fields: [{ key: 'name', type: 'text', label: 'Name', maxLength: 3 }] }) }));
         joko.tools.register('inspect', async message => ({ ok: true, result: { writes, sends, saved, taskOutcomes, textOutcomes, mailReads, settingsNotices, modelActions,
-          localeNotices, context: (await (await fetch('/app-context')).json()).context,
+          localeNotices, appContextResponse: await (await fetch('/app-context')).json(), context: (await (await fetch('/app-context')).json()).context,
           ...(message.arguments.taskViews ? { taskViewActions, peek: await joko.taskView({ peek: true }), malformed: await joko.taskView([]),
             unsolicitedFocus: await joko.taskView({ sessionId: 'other-task', focus: true }) } : {}),
           ...(message.arguments.preference ? { preference: await joko.send({ type: 'host-preference', capability: message.arguments.preference }) } : {}) } }));
@@ -468,13 +468,18 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
       .toEqual([{ event: { type: "settings-changed" }, data: updated }]));
     expect((await alternateProvider.callTool("inspect", {}, undefined, context)).structuredContent?.settingsNotices).toEqual([]);
 
+    expect((await provider.callTool("inspect", {}, undefined, context)).structuredContent?.appContextResponse).toEqual({ ok: true, context: { locale: "en" } });
     expect((await provider.callTool("inspect", {}, undefined, context)).structuredContent?.context).toEqual({ locale: "en" });
     runtime.setDesktopHostLocale("zh-CN", 2n);
     runtime.setDesktopHostLocale("en", 1n);
     await vi.waitFor(async () => {
       const read = (await provider.callTool("inspect", {}, undefined, context)).structuredContent;
+      expect(read?.appContextResponse).toEqual({ ok: true, context: { locale: "zh-CN" } });
       expect(read?.context).toEqual({ locale: "zh-CN" });
-      expect(read?.localeNotices).toEqual([{ event: { type: "host-context-changed" }, data: { context: { locale: "zh-CN" } } }]);
+      expect(read?.localeNotices).toEqual([{
+        event: { type: "host-context-changed", ok: true, context: { locale: "zh-CN" } },
+        data: { ok: true, context: { locale: "zh-CN" } }
+      }]);
     });
     const preference = async (capability: string) => (await provider.callTool("inspect", { preference: capability }, undefined, context)).structuredContent?.preference;
     await expect(preference("image.generate")).resolves.toEqual({ ok: true, capability: "image.generate", modelId: "image-model", providerId: "image-provider" });
