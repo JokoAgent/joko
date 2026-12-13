@@ -1130,12 +1130,14 @@ taskIt("records external SIGTERM against the original standalone turn and replac
       .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("original standalone profile lock") });
     expect(requests).toHaveLength(1);
     await expect(stat(join(root, "unlocked"))).rejects.toMatchObject({ code: "ENOENT" });
-    await writeFile(join(root, "different-cap.json"), JSON.stringify({ schemaVersion: 1, provider: providerProfile,
+    await mkdir(join(root, "different-throughput"));
+    const changedProfile = "different-throughput/profile.json";
+    await writeFile(join(root, changedProfile), JSON.stringify({ schemaVersion: 1, provider: providerProfile,
       throughputCap: { ...throughputCap, outputTokensPerSecond: 60 } }));
-    const changedCap = JSON.parse((await invoke("profile", "freeze", "--profile", "different-cap.json")).stdout);
+    const changedCap = JSON.parse((await invoke("profile", "freeze", "--profile", changedProfile)).stdout);
     expect(changedCap.profileDigest).not.toBe(frozen.profileDigest);
     const changedCapRunner = [...runner];
-    changedCapRunner[2] = "different-cap.json";
+    changedCapRunner[2] = changedProfile;
     await expect(invoke(...changedCapRunner, ...external, "--retry-from", previous, "--output-dir", "different-cap"))
       .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("original frozen cell") });
     expect(requests).toHaveLength(1);
