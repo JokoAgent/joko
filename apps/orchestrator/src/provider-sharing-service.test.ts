@@ -18,6 +18,7 @@ import { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
 import { createHostedAgentConnectService } from "./hosted-agent-connect-service.js";
 import { ProviderSharingHost, PROVIDER_SHARING_SOURCE_DEVICE_HEADER, PROVIDER_SHARING_RECIPIENT_HEADER } from "./provider-sharing-host.js";
 import { ProviderSharingHome, type ProviderSharingRemote, type ProviderSharingRemoteOptions } from "./provider-sharing-home.js";
+import { PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareClock } from "./provider-sharing-continuity.js";
 import { createProviderSharingConnectService, createProviderSharingGuestConnectService } from "./provider-sharing-connect-service.js";
 import { providerSharingReshareKey } from "./provider-sharing-ports.js";
 import type { HostedAgentOpen } from "./hosted-agent-host.js";
@@ -28,7 +29,8 @@ import { createHostedAgentSourceController } from "./hosted-agent-source-control
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex"), signal = () => new AbortController().signal;
 async function fixture(options: { readonly backendId?: string; readonly origin?: string | (() => string); readonly createNative?: (creation: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
-  readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]> } = {}) {
+  readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
+  readonly clock?: ProviderShareClock } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-provider-sharing-service-"))), database = new OperationalStore(":memory:"), connections = new ConnectionManager(database);
   database.createConnection({ id: "owner", name: "Owner", authKeyDigest: hash("private-owner-key") });
   let sharing!: ProviderSharingHost, captured: AdapterContext | undefined, created = 0, disposed = 0, cleanupUnknown = false;
@@ -80,7 +82,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     return { verify: async expected => { if (expected && expected !== "issuer-home") throw new ConnectError("Different Home", Code.PermissionDenied); return "issuer-home"; },
       guest: createClient(contract.ProviderSharingGuestService, transport), native: createClient(contract.HostedAgentService, transport) };
   };
-  let home = new ProviderSharingHome({ directory: homeDirectory, serverId: "recipient-home", vault, connect }); await home.initialize();
+  let home = new ProviderSharingHome({ directory: homeDirectory, serverId: "recipient-home", vault, connect, ...(options.clock ? { clock: options.clock } : {}) }); await home.initialize();
   const authority = { deviceId: "recipient-device", signal: signal(), assertCurrent: () => {} };
   const issue = () => sharing.issue(create(contract.CreateProviderShareLinkRequestSchema, { operationId: crypto.randomUUID(), backendId, providerId: "provider", providerName: "My Provider", owner: { name: "Issuer" } }));
   const apply = async (link: string, operationId: string = crypto.randomUUID()) => home.apply(create(contract.ApplyProviderShareRequestSchema, { operationId, link, person: { name: "Recipient" } }), authority);
@@ -91,7 +93,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     home: () => home, secret: () => seenSecret, submits: () => submits, created: () => created, disposed: () => disposed, captured: () => captured,
     loseSubmit: () => { loseSubmit = true; }, unknownCleanup: (value: boolean) => { cleanupUnknown = value; }, beforeCreate: (value: (() => Promise<void>) | undefined) => { beforeCreate = value; },
     afterRead: (value: (() => Promise<void>) | undefined) => { afterRead = value; },
-    restart: async () => { await home.close(); home = new ProviderSharingHome({ directory: homeDirectory, serverId: "recipient-home", vault, connect }); await home.initialize(); },
+    restart: async () => { await home.close(); home = new ProviderSharingHome({ directory: homeDirectory, serverId: "recipient-home", vault, connect, ...(options.clock ? { clock: options.clock } : {}) }); await home.initialize(); },
     close: async () => { await home.close(); sharing.close(); await native.close(); database.close(); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe fixture cleanup."); await rm(root, { recursive: true, force: true }); } };
 }
 
@@ -360,4 +362,86 @@ it("runs the published native SDK through an approved received Provider and read
     await expect(adapter.send({ text: "Must stay revoked", images: [], files: [], mentions: [], disposition: "prompt" }, { ...context, binding, operationId: "after-leave" })).rejects.toBeDefined();
     expect(requests).toBe(2);
   } finally { await adapter?.dispose(); await poller?.close(); await f.close(); modelServer.closeAllConnections(); await new Promise<void>(closed => modelServer.close(() => closed())); }
+});
+
+it("keeps an online-confirmed share usable during transient failures within bounded grace, enforces zero grace on cold start or auth denial, and recovers after mid-flight expiry", async () => {
+  let wall = 10_000_000;
+  let mono = 100_000;
+  const f = await fixture({ clock: { wall: () => wall, mono: () => mono } });
+  try {
+    const intent = await f.apply(f.issue().link);
+    const received = await f.approve(intent.request!.requestId);
+    expect(received.state).toBe("active");
+
+    // 1. Slow transient failure at t + 60s must retain "active" within the 120s grace window
+    f.afterRead(async () => {
+      wall += 60_000;
+      mono += 60_000;
+      throw new ConnectError("Temporary network blip", Code.Unavailable);
+    });
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("active");
+    expect(() => f.home().assertReceived(received)).not.toThrow();
+
+    // 2. Another transient failure at t + 119_999ms still stays within bounded grace
+    f.afterRead(async () => {
+      wall += 59_999;
+      mono += 59_999;
+      throw new TypeError("fetch failed");
+    });
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("active");
+
+    // 3. Crossing 120s transitions to unavailable even on transient error, and backward wall clock cannot revive it
+    f.afterRead(async () => {
+      wall += 1;
+      mono += 1;
+      throw new ConnectError("Still offline", Code.Unavailable);
+    });
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("unavailable");
+    expect(() => f.home().assertReceived(received)).toThrow();
+    wall -= 90_000;
+    expect(f.home().listReceived()[0]!.state).toBe("unavailable");
+    expect(() => f.home().assertReceived(received)).toThrow();
+
+    // 4. Online recovery re-confirms active state, and mid-flight grace expiry still recovers when fresh RPC succeeds
+    f.afterRead(undefined);
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("active");
+
+    wall += PROVIDER_SHARE_AUTHORITY_GRACE_MS - 5_000;
+    mono += PROVIDER_SHARE_AUTHORITY_GRACE_MS - 5_000;
+    f.afterRead(async () => {
+      // Advance past previous confirmation window while this fresh RPC is in flight
+      wall += 10_000;
+      mono += 10_000;
+      // Trigger synchronous expiry check mid-flight
+      expect(f.home().listReceived()[0]!.state).toBe("unavailable");
+    });
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("active");
+
+    // 5. Cold start after restart grants ZERO grace before the first online confirmation
+    await f.restart();
+    expect(f.home().listReceived()[0]!.state).toBe("unavailable");
+    f.afterRead(async () => {
+      throw new ConnectError("Offline at cold start", Code.Unavailable);
+    });
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("unavailable");
+
+    // 6. Auth denial grants ZERO grace even right after online confirmation
+    f.afterRead(undefined);
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("active");
+    f.afterRead(async () => {
+      throw new ConnectError("Revoked", Code.PermissionDenied);
+    });
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("removed");
+  } finally {
+    f.afterRead(undefined);
+    await f.close();
+  }
 });
