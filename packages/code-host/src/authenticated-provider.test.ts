@@ -45,7 +45,10 @@ describe("authenticated code-host Provider", () => {
         if (url.pathname !== "/graphql") return jsonResponse({
           state: "open", draft: false, merged: false, merged_at: null, title: "PR", head: { ref: "topic", sha }, base: { ref: "stable/v1" }
         });
-        const vars = JSON.parse(String(init?.body)).variables;
+        const { query, variables: vars } = JSON.parse(String(init?.body));
+        if (vars.after === undefined) {
+          expect(query.match(/pageInfo \{ hasNextPage endCursor \}/gu)).toHaveLength(5);
+        }
         if (vars.after === "comments-1") return graph({ comments: { nodes: [{ id: "c2", body: "Second" }], pageInfo: finished } });
         if (vars.thread === "t1" && vars.after === "replies-1") return graph({}, {
           id: "t1", comments: { nodes: [{ id: "r2", body: "Another reply", email: "never return" }], pageInfo: finished }
@@ -141,6 +144,7 @@ describe("authenticated code-host Provider", () => {
         expect(request.variables).toEqual({ owner: "acme", repo: "private-repository", number: 42 });
         expect(request.query).toContain("reviewThreads(first: 100)");
         expect(request.query).toContain("pageInfo { hasNextPage }");
+        expect(request.query).not.toContain("endCursor");
         return jsonResponse({
           data: {
             repository: {

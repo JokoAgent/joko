@@ -37,7 +37,7 @@ const PULL_REQUEST_CHECK_FIELDS = (script: boolean) => `
             totalCount
             checkRunCountsByState { state count }
             statusContextCountsByState { state count }
-            pageInfo { hasNextPage ${script ? "endCursor" : ""} }
+            pageInfo { hasNextPage${script ? " endCursor" : ""} }
             nodes {
               __typename
               ... on CheckRun {
@@ -55,7 +55,7 @@ const PULL_REQUEST_REVIEW_QUERY = (follow: boolean, script = false) => `query($o
     pullRequest(number: $number) {
       reviewThreads(first: 100) {
         nodes { isResolved ${script ? "id isOutdated path line comments(first: 1) { nodes { id databaseId body createdAt updatedAt author { login } } totalCount pageInfo { hasNextPage endCursor } }" : ""} }
-        pageInfo { hasNextPage ${script ? "endCursor" : ""} }
+        pageInfo { hasNextPage${script ? " endCursor" : ""} }
       }
       ${PULL_REQUEST_CHECK_FIELDS(script)}
       ${script ? `
