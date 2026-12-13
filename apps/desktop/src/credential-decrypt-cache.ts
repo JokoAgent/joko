@@ -46,6 +46,7 @@ export class CredentialDecryptCache {
   readonly #readCache = new Map<string, CachedRecord>();
   readonly #decryptCache = new Map<string, string>();
   readonly #keyCiphertexts = new Map<string, string>();
+  readonly #reads = new Map<string, { count: number }>();
 
   constructor(maxEntries: number = MAX_CREDENTIAL_DECRYPT_CACHE_ENTRIES) {
     this.#maxEntries = Math.max(1, Math.floor(maxEntries));
@@ -82,21 +83,37 @@ export class CredentialDecryptCache {
     readBytes: (path: string) => Promise<Uint8Array | undefined>,
     decrypt: (bytes: Buffer) => string,
   ): Promise<string | undefined> {
-    const encrypted = await readBytes(filePath);
-    if (encrypted === undefined) {
-      this.evictRecord(recordKey);
-      return undefined;
+    // Sharing a read generation lets unrelated profiles proceed independently.
+    // An eviction retires all earlier reads, even if the same bytes return.
+    const reads = this.#reads.get(recordKey) ?? { count: 0 };
+    this.#reads.set(recordKey, reads);
+    reads.count++;
+    let encrypted: Uint8Array | undefined;
+    try {
+      const before = await readFileRevision(filePath);
+      if (this.#reads.get(recordKey) !== reads) return undefined;
+      encrypted = await readBytes(filePath);
+      const fileRevision = await readFileRevision(filePath);
+      if (this.#reads.get(recordKey) !== reads) return undefined;
+      if (encrypted === undefined || fileRevision === null || before !== fileRevision) {
+        this.evictRecord(recordKey);
+        return undefined;
+      }
+      return this.#decryptRecord(recordKey, fileRevision, encrypted, decrypt);
+    } finally {
+      encrypted?.fill(0);
+      if (--reads.count === 0 && this.#reads.get(recordKey) === reads) this.#reads.delete(recordKey);
     }
+  }
+
+  #decryptRecord(recordKey: string, fileRevision: string, encrypted: Uint8Array, decrypt: (bytes: Buffer) => string): string {
     const copy = Buffer.from(encrypted);
-    encrypted.fill(0);
     try {
       const ciphertextDigest = digestCiphertext(copy);
-      const fileRevision = await readFileRevision(filePath);
       const cached = this.#readCache.get(recordKey);
       if (
         cached !== undefined
         && cached.ciphertextDigest === ciphertextDigest
-        && fileRevision !== null
         && cached.revision === fileRevision
       ) {
         setBoundedLru(this.#readCache, recordKey, cached, this.#maxEntries);
@@ -114,16 +131,7 @@ export class CredentialDecryptCache {
       } else {
         plaintext = decrypt(copy);
       }
-      if (fileRevision !== null) {
-        setBoundedLru(
-          this.#readCache,
-          recordKey,
-          { revision: fileRevision, ciphertextDigest, plaintext },
-          this.#maxEntries,
-        );
-      } else {
-        this.#readCache.delete(recordKey);
-      }
+      setBoundedLru(this.#readCache, recordKey, { revision: fileRevision, ciphertextDigest, plaintext }, this.#maxEntries);
       setBoundedLru(this.#keyCiphertexts, recordKey, ciphertextDigest, this.#maxEntries);
       setBoundedLru(this.#decryptCache, ciphertextDigest, plaintext, this.#maxEntries);
       return plaintext;
@@ -165,6 +173,7 @@ export class CredentialDecryptCache {
   }
 
   clear(): void {
+    this.#reads.clear();
     this.#readCache.clear();
     this.#decryptCache.clear();
     this.#keyCiphertexts.clear();
@@ -189,6 +198,7 @@ export class CredentialDecryptCache {
   }
 
   #evictByDigests(recordKey: string, previousDiskDigest?: string): void {
+    this.#reads.delete(recordKey);
     const cached = this.#readCache.get(recordKey);
     if (cached !== undefined) {
       this.#readCache.delete(recordKey);
