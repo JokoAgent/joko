@@ -25,7 +25,7 @@ const DOCUMENT_FILES_PROFILE = {
   ...PI_LIKE_PROFILE,
   id: "fake-document-desktop",
   displayName: "Document Desktop Fake",
-  capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "workspace.files", supported: true }]
+  capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true }]
 } satisfies FakeAdapterProfile;
 
 interface OwnedDesktopProcess {
@@ -477,6 +477,30 @@ tr:nth-child(even) td { background: #fafafa; }
     await page.screenshot({ path: capturePath });
     process.stdout.write(`JOKO_VISUAL_DESKTOP=${capturePath}\n`);
   }
+  const svgPath = join(fixture.workspaceDirectory, "documents", "charts", "bars.svg");
+  const originalSvg = await readFile(svgPath);
+  const editedSvg = originalSvg.toString("utf8").replace('width="560"', 'width="612"');
+  await page.evaluate(hash => { window.location.hash = hash; }, officeHash("charts/bars.svg"));
+  const fileDocument = page.locator(".workspace-files-route__document");
+  const svg = fileDocument.getByRole("img", { name: "bars.svg", exact: true });
+  const renderedWidth = () => svg.evaluate(async element => {
+    const image = element as HTMLImageElement;
+    await image.decode();
+    return image.naturalWidth;
+  });
+  expect(await renderedWidth()).toBe(560);
+  await fileDocument.getByRole("button", { name: "Show source", exact: true }).click();
+  const editor = fileDocument.locator(".workspace-file-editor-pane .cm-content");
+  await editor.fill(editedSvg);
+  await fileDocument.locator('[data-dirty="true"]').waitFor();
+  await fileDocument.getByRole("button", { name: "Show preview", exact: true }).click();
+  expect(await renderedWidth()).toBe(612);
+  await expectExactNativeSave(page, desktopIdentity.pid, profileDirectory, originalSvg, "bars.svg");
+  await fileDocument.getByRole("button", { name: "Show source", exact: true }).click();
+  await editor.press("Control+s");
+  await fileDocument.locator('[data-dirty="false"]').waitFor();
+  expect((await readFile(svgPath, "utf8"))).toBe(editedSvg);
+  await expectExactNativeSave(page, desktopIdentity.pid, profileDirectory, Buffer.from(editedSvg), "bars.svg");
   expect(pageErrors).toEqual([]);
   console.info("Packaged documents: native save stages.", await readNativeSaveStages());
   bridge.revoke();
