@@ -10,6 +10,7 @@ import type { AppShortcutId, AppShortcutOverrideValue, AppShortcutOverrides } fr
 import { AppShortcutsSettings, appShortcutRecordingDecision } from "./AppShortcutsSettings.js";
 import { ShortcutHelpDialog } from "./ShortcutHelpDialog.js";
 import { currentAppShortcutPlatform } from "../app-shortcuts.js";
+import { readVoiceInputPreferences, writeVoiceInputPreferences } from "../voice-input-preferences.js";
 
 const roots: Root[] = [];
 
@@ -208,6 +209,35 @@ describe("application shortcut settings", () => {
       await render({}, "win32");
       expect(row()).toBeNull();
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("yields the Away Guard default to voice and releases only the recording lease on unmount", async () => {
+    const configure = vi.fn(async () => undefined);
+    const configureShortcut = vi.fn(async (_key: string | null) => true);
+    const original = readVoiceInputPreferences().shortcut;
+    const shortcut = { code: "KeyL", ctrl: true, shift: true, alt: false, meta: false, fn: false };
+    vi.stubGlobal("jokoDesktop", { platform: "darwin", capabilities: [], applicationMenu: { configure }, awayGuard: { configureShortcut } });
+    try {
+      writeVoiceInputPreferences({ shortcut });
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      roots.push(root);
+      await act(async () => root.render(<AppShortcutsSettings controller={{} as AppController} overrides={{}}
+        platform="darwin" t={(name, params) => translate("en", name, params)} />));
+      expect(configureShortcut).toHaveBeenCalledExactlyOnceWith(null);
+      expect(appShortcutRecordingDecision("away-guard", key({ code: "KeyL", key: "l", shiftKey: true }), {}, "darwin", shortcut))
+        .toEqual({ kind: "reject", issue: { kind: "voice-conflict" } });
+      await act(async () => { writeVoiceInputPreferences({ shortcut: "disabled" }); });
+      expect(configureShortcut).toHaveBeenLastCalledWith("Ctrl+Shift+L");
+      await act(async () => required(container.querySelector<HTMLButtonElement>('[aria-label="Edit shortcut for Find in page"]')).click());
+      expect(configure).toHaveBeenCalledExactlyOnceWith({ shortcutRecording: true });
+      await act(async () => root.render(null));
+      expect(configure).toHaveBeenLastCalledWith({ shortcutRecording: false });
+      expect(configureShortcut.mock.calls).toEqual([[null], ["Ctrl+Shift+L"]]);
+    } finally {
+      await act(async () => { writeVoiceInputPreferences({ shortcut: original }); });
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps native shortcut suspension active across unrelated controller refreshes", async () => {

@@ -103,6 +103,32 @@ it("retires shortcuts on conflict, rebind, disable and lock without cancelling a
   expect(guard.configureShortcut(original)).toBe(false);
 });
 
+it("suspends the physical binding while recording and restores only the latest selection", async () => {
+  vi.useFakeTimers();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  state.register.mockReturnValue(true);
+  expect(guard.configureShortcut("Ctrl+Shift+L")).toBe(true);
+  const old = state.register.mock.calls[0]![1];
+  old();
+  await vi.advanceTimersByTimeAsync(1);
+  guard.setShortcutRecording(true);
+  guard.setShortcutRecording(true);
+  expect(state.unregister).toHaveBeenCalledExactlyOnceWith("Ctrl+Shift+L");
+  expect(guard.configureShortcut("Ctrl+Shift+J")).toBe(true);
+  expect(state.register).toHaveBeenCalledOnce();
+  guard.setShortcutRecording(false);
+  expect(state.register).toHaveBeenCalledTimes(2);
+  expect(state.register).toHaveBeenLastCalledWith("Ctrl+Shift+J", expect.any(Function));
+  old();
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(guard.isCoverUp()).toBe(false);
+  guard.setShortcutRecording(true);
+  expect(guard.configureShortcut(null)).toBe(true);
+  guard.setShortcutRecording(false);
+  expect(state.register).toHaveBeenCalledTimes(2);
+});
+
 it("requires permission and activates the current global shortcut only after its delay", async () => {
   vi.useFakeTimers();
   const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",

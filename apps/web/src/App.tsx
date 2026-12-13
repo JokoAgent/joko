@@ -67,6 +67,7 @@ import { requestWorkspaceDocumentLeave } from "./workspace-document-lifecycle.js
 import { useNewSessionSubmission, type NewSessionAcceptanceOwner } from "./use-new-session-submission.js";
 import type { FirstInputAcceptance, RegionCaptureTaskAttachment } from "./new-session-flow.js";
 import { comboToElectronAccelerator, currentAppShortcutPlatform, effectiveAppShortcutCombos, type AppShortcutId, type AppShortcutOverrides } from "./app-shortcuts.js";
+import { useAwayGuardShortcut } from "./use-away-guard-shortcut.js";
 import {
   createDesktopApplicationMenuCommandQueue,
   desktopApplicationMenuAccelerators,
@@ -1952,7 +1953,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (!capture || !state.ready || auxiliaryApplicationWindow) return;
     void capture.configure(connectionOwner ?? null, regionCaptureAccelerator).catch(() => undefined);
   }, [state.ready, auxiliaryApplicationWindow, connectionOwner, regionCaptureAccelerator]);
-  const awayGuardCombo = effectiveAppShortcutCombos("away-guard", shortcutOverrides, regionCapturePlatform)[0];
+  const awayGuardCombo = useAwayGuardShortcut(shortcutOverrides, regionCapturePlatform)[0];
   const awayGuardAccelerator = awayGuardCombo === undefined ? null : comboToElectronAccelerator(awayGuardCombo, regionCapturePlatform);
   useEffect(() => {
     const awayGuard = window.jokoDesktop?.awayGuard;

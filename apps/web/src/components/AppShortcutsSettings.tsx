@@ -28,6 +28,7 @@ import type { AppController } from "../controller.js";
 import { isExtensionApplicationWindow } from "../extension-window-navigation.js";
 import { partnerApplicationWindowIdentity } from "../partner-window-navigation.js";
 import { isSessionApplicationWindow } from "../session-window-navigation.js";
+import { useAwayGuardShortcut } from "../use-away-guard-shortcut.js";
 import { readVoiceInputPreferences, type VoiceInputShortcutPreference } from "../voice-input-preferences.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, SegmentedControl } from "./ui.js";
@@ -130,15 +131,12 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
     if (!hasAnyOverride && confirmingResetAll) setConfirmingResetAll(false);
   }, [confirmingResetAll, hasAnyOverride]);
 
-  const awayGuardCombo = effectiveAppShortcutCombos("away-guard", overrides, platform)[0];
+  const awayGuardCombos = useAwayGuardShortcut(overrides, platform);
+  const awayGuardCombo = awayGuardCombos[0];
   const awayGuardAccelerator = awayGuardCombo === undefined ? null : comboToElectronAccelerator(awayGuardCombo, platform);
   useEffect(() => {
-    if (!awayGuard) return;
+    if (!awayGuard || recordingId !== null) return;
     let cancelled = false;
-    if (recordingId !== null) {
-      void awayGuard.configureShortcut(null).catch(() => undefined);
-      return () => { cancelled = true; };
-    }
     void awayGuard.configureShortcut(awayGuardAccelerator).then((ok) => {
       if (!cancelled) setAwayGuardRegistrationFailed(awayGuardAccelerator !== null && !ok);
     }).catch(() => {
@@ -257,7 +255,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
 
   const matchesDefinitionFilter = (definition: AppShortcutDefinition): boolean => {
     const customized = Object.prototype.hasOwnProperty.call(overrides, definition.id);
-    const combos = effectiveAppShortcutCombos(definition.id, overrides, platform);
+    const combos = definition.id === "away-guard" ? awayGuardCombos : effectiveAppShortcutCombos(definition.id, overrides, platform);
     if (filterMode === "customized" && !customized) return false;
     if (filterMode === "unset" && combos.length > 0) return false;
     if (normalizedQuery.length === 0) return true;
@@ -425,7 +423,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
         {filteredDefinitions.map((definition) => {
           const isRecording = recordingId === definition.id;
           const customized = Object.prototype.hasOwnProperty.call(overrides, definition.id);
-          const combos = effectiveAppShortcutCombos(definition.id, overrides, platform);
+          const combos = definition.id === "away-guard" ? awayGuardCombos : effectiveAppShortcutCombos(definition.id, overrides, platform);
           const rowError = error?.id === definition.id
             ? error.message
             : definition.id === "away-guard" && awayGuardRegistrationFailed
@@ -545,14 +543,14 @@ export function appShortcutRecordingDecision(
   | { readonly kind: "commit"; readonly combo: AppShortcutCombo } {
   const combo = createAppShortcutComboFromEvent(event);
   if (combo === null) return { kind: "wait" };
-  if (effectiveAppShortcutCombos(id, overrides, platform).some((candidate) => appShortcutCombosEqual(candidate, combo))) {
-    return { kind: "unchanged" };
-  }
   if (voiceShortcut !== undefined
     && voiceShortcut !== "disabled"
     && !voiceShortcut.fn
     && appShortcutCombosEqual(voiceShortcut, combo)) {
     return { kind: "reject", issue: { kind: "voice-conflict" } };
+  }
+  if (effectiveAppShortcutCombos(id, overrides, platform).some((candidate) => appShortcutCombosEqual(candidate, combo))) {
+    return { kind: "unchanged" };
   }
   const issue = validateAppShortcutCombo(id, combo, overrides, platform);
   return issue === null ? { kind: "commit", combo } : { kind: "reject", issue };

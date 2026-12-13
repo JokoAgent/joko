@@ -65,6 +65,7 @@ export interface DesktopAwayGuardService {
   readonly isEnabled: () => boolean;
   readonly isCoverUp: () => boolean;
   readonly configureShortcut: (accelerator: string | null) => boolean;
+  readonly setShortcutRecording: (recording: boolean) => void;
   readonly menuItem: () => MenuItemConstructorOptions;
   readonly dispose: () => void;
 }
@@ -117,6 +118,8 @@ export async function createDesktopAwayGuardService(
   let restoreWindow: BrowserWindow | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let registeredShortcut: { accelerator: string } | undefined;
+  let selectedShortcut: string | null = null;
+  let shortcutRecording = false;
   type ManualCover = { shortcut: boolean; controller: AbortController; timer?: ReturnType<typeof setTimeout> };
   let manualCover: ManualCover | undefined;
   let writeTail = Promise.resolve();
@@ -530,7 +533,8 @@ export async function createDesktopAwayGuardService(
     }
   };
 
-  const configureShortcut = (accelerator: string | null): boolean => {
+  const syncShortcut = (): boolean => {
+    const accelerator = shortcutRecording ? null : selectedShortcut;
     if (!supported || stopped) {
       unregisterShortcut();
       return accelerator === null;
@@ -652,7 +656,15 @@ export async function createDesktopAwayGuardService(
     },
     isEnabled: () => supported && settings.enabled,
     isCoverUp: () => !stopped && (heldUntilLocked || controller?.inputShielded === true),
-    configureShortcut,
+    configureShortcut: accelerator => {
+      selectedShortcut = accelerator;
+      return syncShortcut();
+    },
+    setShortcutRecording: recording => {
+      if (recording === shortcutRecording) return;
+      shortcutRecording = recording;
+      syncShortcut();
+    },
     menuItem,
     dispose
   };

@@ -5,6 +5,7 @@ import {
   isAppShortcutAvailableOnPlatform, matchesAppShortcutSearch, type AppShortcutOverrides
 } from "../app-shortcuts.js";
 import { useAppShortcut } from "../use-app-shortcut.js";
+import { useAwayGuardShortcut } from "../use-away-guard-shortcut.js";
 import { ShortcutComboKeycaps, shortcutAvailableInWindow } from "./AppShortcutsSettings.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, modalOwnsKeyboardEvent } from "./ui.js";
@@ -28,6 +29,7 @@ export function ShortcutHelpDialog({ overrides, t, onCustomize }: {
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const platform = currentAppShortcutPlatform();
+  const awayGuardCombos = useAwayGuardShortcut(overrides, platform);
   useAppShortcut("shortcut-cheatsheet", overrides, event => {
     if (open) {
       const dialog = input.current?.closest<HTMLElement>('[aria-modal="true"]');
@@ -55,7 +57,7 @@ export function ShortcutHelpDialog({ overrides, t, onCustomize }: {
     const combos = range
       ? [effectiveAppShortcutCombos("switch-session-1", overrides, platform)[0]!,
          effectiveAppShortcutCombos("switch-session-9", overrides, platform)[0]!]
-      : effectiveAppShortcutCombos(id, overrides, platform);
+      : id === "away-guard" ? awayGuardCombos : effectiveAppShortcutCombos(id, overrides, platform);
     if (searching ? !matchesAppShortcutSearch({ label, description: t(definition.descriptionKey) + " " + id, combos, platform, query })
       : combos.length === 0) return [];
     return [{ id, scope, label, combos, range }];

@@ -856,9 +856,9 @@ const globalVoiceNativeShortcut = new NativeVoiceShortcutListener({
 const globalVoiceShortcutCaptureSubscriptions = new NativeVoiceShortcutCaptureSubscriptions<WebContents>(
   globalVoiceNativeShortcut,
   {
-    beforeStart: () => globalVoiceShortcutBinding.suspend(GLOBAL_VOICE_NATIVE_CAPTURE_SUSPENSION),
+    beforeStart: () => suspendShortcutsForRecording(GLOBAL_VOICE_NATIVE_CAPTURE_SUSPENSION),
     afterStop: () => {
-      void restoreGlobalVoiceShortcutAfterSuspension(GLOBAL_VOICE_NATIVE_CAPTURE_SUSPENSION);
+      void restoreShortcutsAfterRecording(GLOBAL_VOICE_NATIVE_CAPTURE_SUSPENSION);
       void globalVoiceShortcutRecovery.request();
     }
   }
@@ -1279,7 +1279,7 @@ if (!app.requestSingleInstanceLock()) {
     nativeArtifactSourceRevealer?.dispose();
     nativeWorkspaceFileSource?.dispose();
     globalVoiceShortcutRecovery.dispose();
-    unregisterGlobalVoiceShortcut();
+    unregisterVoiceAndAwayGuardShortcuts();
     unregisterRegionCaptureShortcut();
     desktopRegionCapture?.dispose();
     stopGlobalVoiceShortcutCapture();
@@ -1498,7 +1498,7 @@ function createWindow(): void {
     if (mainWindow === window) {
       retireMainWindowDocument(window, contents);
       clearNativeTaskStatusProjection();
-      unregisterGlobalVoiceShortcut();
+      unregisterVoiceAndAwayGuardShortcuts();
       stopGlobalVoiceShortcutCapture(contents);
       resetGlobalVoicePresentation();
       destroyInspectorWindow();
@@ -1602,7 +1602,7 @@ function createWindow(): void {
     }
   });
   window.webContents.on("did-start-loading", () => {
-    unregisterGlobalVoiceShortcut();
+    unregisterVoiceAndAwayGuardShortcuts();
     stopGlobalVoiceShortcutCapture(window.webContents);
     resetGlobalVoicePresentation();
     resetMainApplicationMenuState(window.webContents);
@@ -1622,7 +1622,7 @@ function createWindow(): void {
     for (const entry of [...inspectorWindows.values()]) entry.lifecycle.ownerRetired(window);
     recordPackagedSmokeNativeCleanup("main_render_process_gone_inspector_retirement_completed");
     recordPackagedSmokeNativeCleanup("main_render_process_gone_voice_shortcut_unregister_started");
-    unregisterGlobalVoiceShortcut();
+    unregisterVoiceAndAwayGuardShortcuts();
     recordPackagedSmokeNativeCleanup("main_render_process_gone_voice_shortcut_unregister_completed");
     recordPackagedSmokeNativeCleanup("main_render_process_gone_voice_capture_stop_started");
     stopGlobalVoiceShortcutCapture(window.webContents);
@@ -5193,7 +5193,8 @@ function globalVoiceShortcutsEqual(
     && left.fn === right.fn;
 }
 
-function unregisterGlobalVoiceShortcut(): void {
+function unregisterVoiceAndAwayGuardShortcuts(): void {
+  desktopAwayGuard?.configureShortcut(null);
   globalVoiceShortcutBinding.clear();
 }
 
@@ -5395,7 +5396,12 @@ function stopGlobalVoiceShortcutCapture(contents?: WebContents): void {
   globalVoiceShortcutCaptureSubscriptions.stop(contents);
 }
 
-async function restoreGlobalVoiceShortcutAfterSuspension(owner: string): Promise<void> {
+function suspendShortcutsForRecording(owner: string): Promise<void> {
+  desktopAwayGuard?.setShortcutRecording(true);
+  return globalVoiceShortcutBinding.suspend(owner);
+}
+
+async function restoreShortcutsAfterRecording(owner: string): Promise<void> {
   try {
     const result = await globalVoiceShortcutBinding.resume(owner);
     if (result === "failed") recordGlobalVoiceShortcutRecoveryFailure();
@@ -5404,6 +5410,10 @@ async function restoreGlobalVoiceShortcutAfterSuspension(owner: string): Promise
     }
   } catch {
     recordGlobalVoiceShortcutRecoveryFailure();
+  } finally {
+    // Voice gets the first chance to bind a newly recorded key. Another
+    // window or native capture may still own the recording suspension.
+    desktopAwayGuard?.setShortcutRecording(globalVoiceShortcutRecordingActive());
   }
 }
 
@@ -7479,14 +7489,14 @@ function resetMainApplicationMenuState(contents: WebContents): void {
     // Binding.clear() runs before this reset. Re-establish the process-wide
     // suspension when another renderer still owns a recording lease so the
     // next preference sync cannot physically register and swallow that key.
-    void globalVoiceShortcutBinding.suspend(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
+    void suspendShortcutsForRecording(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
   } else if (transition.wasActive) {
-    void restoreGlobalVoiceShortcutAfterSuspension(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
+    void restoreShortcutsAfterRecording(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
   }
   if (globalVoiceShortcutCaptureSubscriptions.recording()) {
     // The main renderer lifecycle clear also drops suspension ownership. A
     // surviving task-window capture must retain its independent native lease.
-    void globalVoiceShortcutBinding.suspend(GLOBAL_VOICE_NATIVE_CAPTURE_SUSPENSION);
+    void suspendShortcutsForRecording(GLOBAL_VOICE_NATIVE_CAPTURE_SUSPENSION);
   }
 }
 
@@ -7497,7 +7507,7 @@ function releaseApplicationMenuShortcutRecording(ownerId: number): void {
   if (result.menuChanged) installDesktopApplicationMenu();
   configureRegionCaptureShortcut();
   if (!transition.active) {
-    void restoreGlobalVoiceShortcutAfterSuspension(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
+    void restoreShortcutsAfterRecording(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
     void globalVoiceShortcutRecovery.request();
   }
 }
@@ -9332,9 +9342,9 @@ function registerIpc(): void {
     if (recordingTransition !== undefined) configureRegionCaptureShortcut();
     for (const command of result.commands) dispatchApplicationMenuCommand(command);
     if (recordingTransition !== undefined && !recordingTransition.wasActive && recordingTransition.active) {
-      await globalVoiceShortcutBinding.suspend(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
+      await suspendShortcutsForRecording(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
     } else if (recordingTransition !== undefined && recordingTransition.wasActive && !recordingTransition.active) {
-      await restoreGlobalVoiceShortcutAfterSuspension(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
+      await restoreShortcutsAfterRecording(GLOBAL_VOICE_APPLICATION_SHORTCUT_RECORDING_SUSPENSION);
       void globalVoiceShortcutRecovery.request();
     }
   });
