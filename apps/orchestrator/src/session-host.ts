@@ -6636,26 +6636,23 @@ export class SessionHost {
     if (this.#store.listRuns({ sessionId, limit: 1 }).length > 0) return false;
     if (this.#store.listQueueItems({ sessionId, limit: 1 }).length > 0) return false;
     if (this.#store.listArtifacts({ sessionId, limit: 1 }).length > 0) return false;
-    const events = this.#store.listEvents({ sessionId, limit: 200 });
-    return !events.some((event) => {
-      if (event.payload.type === "message_complete") {
-        // Host-authored package welcome opening cards alone do not count as user conversation history.
-        const isHostWelcomeOpening =
-          event.payload.role === "assistant"
-          && event.id.startsWith("import-message-")
-          && event.traceId.startsWith("import-message:")
-          && event.payload.partnerPackageOpening !== undefined;
-        return !isHostWelcomeOpening;
+    let afterCursor = 0n;
+    const limit = 200;
+    for (;;) {
+      const events = this.#store.listEvents({ sessionId, afterCursor, order: "asc", limit });
+      for (const event of events) {
+        const { payload } = event;
+        if (payload.type === "message_complete") {
+          // Only a package opening committed by appendImportMessage is disposable.
+          if (payload.role !== "assistant" || payload.partnerPackageOpening === undefined
+            || !event.id.startsWith("import-message-")
+            || event.traceId !== "import-message:" + event.id.slice("import-message-".length)) return false;
+        } else if (payload.type === "tool_start" || payload.type === "tool_update" || payload.type === "tool_result"
+          || payload.type === "artifact" || payload.type === "background_task" || payload.type === "subagent_run") return false;
       }
-      return (
-        event.payload.type === "tool_start"
-        || event.payload.type === "tool_update"
-        || event.payload.type === "tool_result"
-        || event.payload.type === "artifact"
-        || event.payload.type === "background_task"
-        || event.payload.type === "subagent_run"
-      );
-    });
+      if (events.length < limit) return true;
+      afterCursor = events.at(-1)!.globalCursor;
+    }
   }
 
   /**

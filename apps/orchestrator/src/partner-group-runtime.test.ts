@@ -453,7 +453,9 @@ describe("Hidden Partner group native execution", () => {
     expect(f.store.getSession(f.members[0]!.canonicalSessionId!).descriptor.archived).toBe(false);
     const deleted = await f.partners.deletePartner({ requestId: "group-member-deletion", partnerId: member.id, expectedRevision: active.revision, confirmName: active.displayName });
     expect(deleted.phase).toBe("completed"); expect(f.groups.get(f.group.id).memberIds).toContain(member.id);
+    expect(f.store.getSession(lane.sessionId).descriptor.deletedAt).toBeDefined();
     expect(f.store.getSession(f.members[1]!.canonicalSessionId!).descriptor.archived).toBe(false);
+    expect(f.store.getSession(f.members[1]!.canonicalSessionId!).descriptor.deletedAt).toBeUndefined();
   });
   it("holds and cancels a recovered accepted group input before the next explicit turn", async () => {
     const f = await fixture(), lane = await f.ensure();

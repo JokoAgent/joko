@@ -1207,6 +1207,23 @@ it("keeps a failed Partner activation visible and retries it on the same canonic
   expect(onReady.mock.calls).toEqual([[failed.id], [failed.id]]);
 });
 
+it("keeps imported history beyond a full page of package opening cards on Partner deletion", async () => {
+  const f = await createFixture();
+  const partner = await f.manager.createPartner(createInput(f.partnerStore, "Imported history"));
+  const sessionId = partner.canonicalSessionId!;
+  for (let index = 0; index < 201; index++) {
+    f.sessionHost.appendImportMessage(sessionId, "welcome-" + index, "Hello", () => undefined,
+      { greeting: "Hello", starterOptions: ["Start"] });
+  }
+  f.sessionHost.appendImportMessage(sessionId, "import-saved", "Imported work", () => undefined);
+  expect(f.operationalStore.listRuns({ sessionId })).toHaveLength(0);
+  await f.manager.deletePartner({ requestId: "delete-imported-history", partnerId: partner.id,
+    expectedRevision: partner.revision, confirmName: partner.displayName });
+  const session = f.operationalStore.getSession(sessionId).descriptor;
+  expect(session.archived).toBe(true);
+  expect(session.deletedAt).toBeUndefined();
+});
+
 it("soft-deletes welcome-only canonical sessions and hidden channel/group lanes on Partner deletion while archiving real user history", async () => {
   const f = await createFixture();
   const welcomeOnly = await f.manager.createPartner(createInput(f.partnerStore, "Welcome Only"));

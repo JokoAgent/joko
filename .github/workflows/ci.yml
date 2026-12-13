@@ -292,7 +292,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileCollaborationMessageCard.test.tsx -t 'dispatch shortcuts'
           pnpm --filter @joko/contracts exec node --test test/partner-group-view.test.mjs
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-partner-group-roster.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts -t 'authenticates the generated group HTTP service'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/partner-manager.test.ts -t 'authenticates the generated group HTTP service|primes the private owner|soft-deletes welcome-only|keeps imported history beyond'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.task-activity.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts -t "shows a Lead's running Worker"
