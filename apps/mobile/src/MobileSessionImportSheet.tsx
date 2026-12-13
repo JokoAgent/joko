@@ -68,6 +68,7 @@ function copyFor(locale: string) {
       emptyTitle: "未发现可导入的历史任务",
       emptyBody: "支持从以下 21 款外部编码工具复制历史到 Joko（绝不改动原记录）：",
       noMatch: "没有匹配的任务。",
+      fullBatch: "每批最多可导入 400 个任务。取消选择一项后可换选其他任务。",
       selected: (count: number, size: string) => `已选 ${count} 项 · ${size}`,
       confirmBody: (count: number, size: string) => `将批量导入 ${count} 个任务（约 ${size}），请再次点击确认。`,
       importCount: (count: number) => `导入 (${count})`,
@@ -104,6 +105,7 @@ function copyFor(locale: string) {
     emptyTitle: "No importable tasks found",
     emptyBody: "Joko can import read-only copies from 21 external coding agents without modifying source files:",
     noMatch: "No tasks match the current filter.",
+    fullBatch: "You can import up to 400 tasks at once. Deselect a task to choose another.",
     selected: (count: number, size: string) => `${count} selected · ${size}`,
     confirmBody: (count: number, size: string) => `Import ${count} tasks (~${size}) in one batch? Tap again to confirm.`,
     importCount: (count: number) => `Import (${count})`,
@@ -233,7 +235,7 @@ export function MobileSessionImportSheet({
     setSelected(prev => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
-      else next.add(key);
+      else if (next.size < MAX_KEYS) next.add(key);
       return next;
     });
   };
@@ -247,7 +249,7 @@ export function MobileSessionImportSheet({
     setBusy(true);
     setError(false);
     try {
-      const nextJob = await api.client.start(picked.map(c => c.key).slice(0, MAX_KEYS));
+      const nextJob = await api.client.start(picked.map(c => c.key));
       if (!alive.current) return;
       setJob(nextJob);
       setSelected(new Set());
@@ -380,7 +382,7 @@ export function MobileSessionImportSheet({
                 <View style={[styles.box, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                   {items.map((c, idx) => {
                     const checked = selected.has(c.key);
-                    const disabled = Boolean(c.unsupportedVersion);
+                    const disabled = Boolean(c.unsupportedVersion) || (!checked && picked.length >= MAX_KEYS);
                     return (
                       <Pressable
                         key={c.key}
@@ -430,6 +432,7 @@ export function MobileSessionImportSheet({
             </Pressable>
           ) : (
             <>
+              {picked.length >= MAX_KEYS && <Text style={[styles.caption, { color: colors.muted }]}>{copy.fullBatch}</Text>}
               {(confirming || picked.length > 0) && (
                 <Text style={[styles.caption, { color: confirming ? colors.accent : colors.muted }]}>
                   {confirming ? copy.confirmBody(picked.length, formatSize(pickedBytes)) : copy.selected(picked.length, formatSize(pickedBytes))}

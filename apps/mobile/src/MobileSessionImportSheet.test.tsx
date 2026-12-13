@@ -285,6 +285,64 @@ describe("MobileSessionImportSheet", () => {
     expect(onBack).toHaveBeenCalled();
   });
 
+  it("keeps selections across two filtered projects and opens only the ready result of the mixed-source batch", async () => {
+    const candidates = [
+      makeCandidate({ key: "claude:first", title: "Alpha issue" }),
+      makeCandidate({ key: "codex:second", source: "codex", sourceLabel: "Codex", title: "Beta issue",
+        cwd: "/work/beta", groupKey: "/work/beta", groupName: "beta", missingDir: true })
+    ];
+    const client = makeClient({
+      scan: vi.fn(async () => create(ScanExternalSessionsResponseSchema, { candidates })),
+      start: vi.fn(async () => create(ExternalSessionImportJobSchema, {
+        requestId: "mixed", status: "done", items: [
+          create(ExternalSessionImportItemSchema, { key: "claude:first", title: "Alpha issue", status: "ready",
+            sessionId: "first-id", mode: "handoff", harnessLabel: "Pi" }),
+          create(ExternalSessionImportItemSchema, { key: "codex:second", title: "Beta issue", status: "action",
+            sessionId: "second-id", issue: "missing-dir" })
+        ]
+      }))
+    });
+    const { host, onOpenSession } = await renderSheet({ client });
+    const click = async (id: string) => act(async () => {
+      (host.querySelector('[data-testid="mobile-session-import-' + id + '"]') as HTMLButtonElement).click();
+    });
+    await click("row-claude:first");
+    const search = host.querySelector('[data-testid="mobile-session-import-search"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "Beta");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="mobile-session-import-row-claude:first"]')).toBeNull();
+    await click("row-codex:second");
+    await click("start");
+    expect(client.start).toHaveBeenCalledExactlyOnceWith(["claude:first", "codex:second"]);
+    expect(host.textContent).toContain("Handoff · Pi");
+    expect(host.textContent).toContain("Original folder is missing");
+    await click("result-codex:second");
+    expect(onOpenSession).not.toHaveBeenCalled();
+    await click("result-claude:first");
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith("first-id");
+  });
+
+  it("confirms exactly the visible 400-task limit without silently discarding an extra selection", async () => {
+    const candidates = Array.from({ length: 401 }, (_, i) => makeCandidate({ key: "claude:" + i, title: "Task " + i }));
+    const client = makeClient({ scan: vi.fn(async () => create(ScanExternalSessionsResponseSchema, { candidates })) });
+    const { host } = await renderSheet({ client });
+    const rows = host.querySelectorAll<HTMLButtonElement>('[data-testid^="mobile-session-import-row-"]');
+    expect(rows.length).toBe(401);
+    await act(async () => { rows.forEach(row => row.click()); });
+    expect(host.textContent).toContain("up to 400 tasks");
+    expect(rows[400]!.disabled).toBe(true);
+    await act(async () => { rows[0]!.click(); });
+    expect(rows[400]!.disabled).toBe(false);
+    await act(async () => { rows[400]!.click(); });
+    const submit = host.querySelector('[data-testid="mobile-session-import-start"]') as HTMLButtonElement;
+    await act(async () => { submit.click(); });
+    expect(client.start).not.toHaveBeenCalled();
+    await act(async () => { submit.click(); });
+    expect(client.start).toHaveBeenCalledExactlyOnceWith(candidates.slice(1).map(c => c.key));
+  });
+
   it("requires second-tap confirmation for large batches (>50 tasks) and supports cancelling running jobs", async () => {
     const candidates = Array.from({ length: 51 }, (_, index) =>
       makeCandidate({
