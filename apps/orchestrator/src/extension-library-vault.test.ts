@@ -381,4 +381,25 @@ describe("ExtensionLibraryVault", () => {
     })).rejects.toMatchObject({ code: "CONFLICT" });
     expect(replacedAttempts).toBe(1);
   });
+
+  it("reloads latest metadata revision under cross-process lock when two vault instances update orphaned state", async () => {
+    const temporaryPath = await mkdtemp(join(tmpdir(), "joko-library-vault-xproc-"));
+    cleanups.push(() => rm(temporaryPath, { recursive: true, force: true }));
+    const root = join(temporaryPath, "lib");
+    const vaultA = new ExtensionLibraryVault({ root, extensionId: EXTENSION_ID });
+    const vaultB = new ExtensionLibraryVault({ root, extensionId: EXTENSION_ID });
+    await vaultA.open({ create: true });
+    await vaultB.open({ create: false });
+
+    await vaultB.markOrphaned("Plugin B");
+    // vaultA still had cached revision 1 with orphaned === undefined; clearOrphaned must reload revision 2 and increment to 3.
+    await vaultA.clearOrphaned();
+
+    const stored = JSON.parse(await readFile(join(root, ".joko-library", "metadata.json"), "utf8")) as {
+      revision: string;
+      orphaned?: unknown;
+    };
+    expect(stored.revision).toBe("3");
+    expect(stored.orphaned).toBeUndefined();
+  });
 });

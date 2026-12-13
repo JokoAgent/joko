@@ -1166,7 +1166,9 @@ export async function createOrchestratorApplication(
     privateResourceTarget
   });
   await piResources.initialize();
-  const skillMutations = new SkillMutationCoordinator();
+  const skillMutations = new SkillMutationCoordinator({
+    lockDirectory: join(config.dataDirectory, "skill-mutation-locks")
+  });
   const collaboration = new CollaborationManager({ store });
   collaboration.initialize();
   const skillMarket = new SkillMarketManager({

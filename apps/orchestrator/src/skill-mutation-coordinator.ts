@@ -1,4 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+import {
+  acquireCrossProcessFileLocksSync,
+  type SyncCrossProcessLockOptions
+} from "./cross-process-file-lock.js";
 
 export interface SkillMutationLease {
   readonly id: string;
@@ -7,19 +13,47 @@ export interface SkillMutationLease {
   readonly release: () => void;
 }
 
+export interface SkillMutationCoordinatorOptions extends SyncCrossProcessLockOptions {
+  /** Optional directory for sorted cross-process `.lock` files keyed by skill mutation ownership key. */
+  readonly lockDirectory?: string;
+}
+
 /**
- * Process-local fail-fast ownership shared by every Skill content writer.
+ * Fail-fast ownership shared by every Skill content writer, backed by sorted
+ * cross-process `.lock` files when `lockDirectory` is configured.
  * Resource/Target revisions and durable filesystem journals remain the final
- * authority; this coordinator prevents two valid preparations from racing the
- * same install slot before either one reaches that boundary.
+ * authority; this coordinator prevents two valid preparations (in-process or
+ * across processes) from racing the same install slot before either reaches
+ * that boundary.
  */
 export class SkillMutationCoordinator {
   readonly #holders = new Map<string, { readonly id: string; readonly token: symbol }>();
+  readonly #lockDirectory: string | undefined;
+  readonly #lockOptions: SyncCrossProcessLockOptions;
+
+  constructor(options: SkillMutationCoordinatorOptions = {}) {
+    this.#lockDirectory = options.lockDirectory;
+    this.#lockOptions = {
+      ...(options.staleMs === undefined ? {} : { staleMs: options.staleMs }),
+      ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.isPidAlive === undefined ? {} : { isPidAlive: options.isPidAlive })
+    };
+  }
 
   acquire(keys: readonly string[]): SkillMutationLease | undefined {
     const normalized = skillMutationKeys(keys);
     if (normalized.length === 0) throw new Error("Skill mutation requires at least one ownership key.");
     if (normalized.some((key) => this.#holders.has(key))) return undefined;
+
+    let fileLocks: { readonly release: () => void } | undefined;
+    if (this.#lockDirectory !== undefined) {
+      const lockPaths = normalized.map((key) =>
+        join(this.#lockDirectory!, `${createHash("sha256").update(key, "utf8").digest("hex")}.lock`)
+      );
+      fileLocks = acquireCrossProcessFileLocksSync(lockPaths, this.#lockOptions);
+      if (fileLocks === undefined) return undefined;
+    }
 
     const id = `skill_mutation_${randomUUID().replaceAll("-", "")}`;
     const token = Symbol(id);
@@ -39,6 +73,7 @@ export class SkillMutationCoordinator {
         for (const key of normalized) {
           if (this.#holders.get(key)?.token === token) this.#holders.delete(key);
         }
+        fileLocks?.release();
       }
     });
   }

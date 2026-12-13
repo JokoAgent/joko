@@ -1127,6 +1127,50 @@ describe("ExtensionLibraryManager", () => {
     await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "kept.txt" }))
       .resolves.toMatchObject({ bytes: Buffer.from("kept") });
   });
+
+  it("serializes two independent managers sharing one root via cross-process lock and reloads disk state before mutating", async () => {
+    const { temporaryPath, manager: managerA } = await fixture();
+    const ownerRoot = join(temporaryPath, "owner");
+    const managerB = new ExtensionLibraryManager({
+      rootDirectory: ownerRoot,
+      freeBytes: async () => 64 * 1024 * 1024 * 1024
+    });
+    await managerB.initialize();
+    cleanups.push(() => managerB.close().catch(() => undefined));
+
+    const authorityB = {
+      ...authority,
+      extensionId: `extension_${"b".repeat(32)}`,
+      name: "Second Plugin"
+    };
+
+    const [sessionA, sessionB] = await Promise.all([
+      managerA.openSession({
+        surfaceId: `extension_surface_${"a".repeat(32)}`,
+        surfaceExpiresAt: 8_640_000_000_000_000,
+        authority,
+        connectionId: "proc-a",
+        assertAuthorityCurrent: currentAuthority()
+      }),
+      managerB.openSession({
+        surfaceId: `extension_surface_${"b".repeat(32)}`,
+        surfaceExpiresAt: 8_640_000_000_000_000,
+        authority: authorityB,
+        connectionId: "proc-b",
+        assertAuthorityCurrent: currentAuthority()
+      })
+    ]);
+    await managerA.write(sessionA.sessionId, "proc-a", { path: "a.txt", bytes: Buffer.from("from-a") });
+    await managerB.write(sessionB.sessionId, "proc-b", { path: "b.txt", bytes: Buffer.from("from-b") });
+
+    const persisted = JSON.parse(await readFile(join(ownerRoot, "library-state.json"), "utf8")) as {
+      bindings: Array<{ extensionId: string }>;
+    };
+    expect(persisted.bindings.map((entry) => entry.extensionId).sort()).toEqual([
+      authority.extensionId,
+      authorityB.extensionId
+    ].sort());
+  });
 });
 
 function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {

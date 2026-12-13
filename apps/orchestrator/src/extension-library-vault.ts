@@ -16,6 +16,7 @@ import {
   type FileHandle
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { withCrossProcessFileLock } from "./cross-process-file-lock.js";
 
 export interface ExtensionLibraryLimits {
   readonly maximumReadBytes: number;
@@ -246,33 +247,52 @@ export class ExtensionLibraryVault {
     await this.#assertRootIdentity();
     const hostRoot = this.#hostRoot();
     const metadataPath = join(hostRoot, METADATA_FILE);
-    const metadataKind = await pathKind(metadataPath);
-    if (metadataKind === "missing") {
+    const initialKind = await pathKind(metadataPath);
+    if (initialKind === "missing" && !options.create) {
       const tree = await scanTree(this.#root, this.#limits.maximumFiles);
       if (tree.files > 0 || tree.entries.some((entry) => entry.kind === "directory")) {
         return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is missing from a non-empty root.");
       }
-      if (!options.create) return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is missing.");
-      await mkdir(hostRoot, { recursive: true });
-      this.#metadata = {
-        format: 1,
-        extensionId: this.#extensionId,
-        createdAt: this.#now(),
-        revision: "1"
-      };
-      await atomicJson(metadataPath, this.#metadata, undefined, {
-        anchorPaths: [this.#root, hostRoot],
-        delaysMs: this.#transientRetryDelaysMs
-      });
-    } else if (metadataKind !== "file") {
-      return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is not a regular file.");
-    } else {
-      try {
-        this.#metadata = validateMetadata(JSON.parse((await readBoundedRegularFile(metadataPath)).toString("utf8")), this.#extensionId);
-      } catch (error) {
-        return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is corrupt.", error);
-      }
+      return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is missing.");
     }
+    const metadataFailure = await withCrossProcessFileLock(
+      this.#metadataLockPath(),
+      { label: "extension-library-metadata-open", waitMs: 5_000, now: this.#now },
+      async (status): Promise<ExtensionLibraryStatus | undefined> => {
+        if (!status.held) {
+          return this.#markUnavailable("io", "Extension Library metadata is locked by another process.");
+        }
+        const metadataKind = await pathKind(metadataPath);
+        if (metadataKind === "missing") {
+          const tree = await scanTree(this.#root, this.#limits.maximumFiles);
+          if (tree.files > 0 || tree.entries.some((entry) => entry.kind === "directory")) {
+            return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is missing from a non-empty root.");
+          }
+          if (!options.create) return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is missing.");
+          await mkdir(hostRoot, { recursive: true });
+          this.#metadata = {
+            format: 1,
+            extensionId: this.#extensionId,
+            createdAt: this.#now(),
+            revision: "1"
+          };
+          await atomicJson(metadataPath, this.#metadata, undefined, {
+            anchorPaths: [this.#root, hostRoot],
+            delaysMs: this.#transientRetryDelaysMs
+          });
+        } else if (metadataKind !== "file") {
+          return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is not a regular file.");
+        } else {
+          try {
+            this.#metadata = validateMetadata(JSON.parse((await readBoundedRegularFile(metadataPath)).toString("utf8")), this.#extensionId);
+          } catch (error) {
+            return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is corrupt.", error);
+          }
+        }
+        return undefined;
+      }
+    );
+    if (metadataFailure !== undefined) return metadataFailure;
     let storedUsage: StoredLibraryUsage | undefined;
     try {
       storedUsage = validateUsage(JSON.parse((await readBoundedRegularFile(join(hostRoot, USAGE_FILE))).toString("utf8")));
@@ -328,19 +348,35 @@ export class ExtensionLibraryVault {
 
   async markOrphaned(name: string): Promise<void> {
     await this.#requireOpen();
-    if (this.#metadata === undefined || this.#metadata.orphaned !== undefined) return;
-    await this.#replaceMetadata({
-      ...this.#metadata,
-      revision: incrementRevision(this.#metadata.revision),
-      orphaned: { at: this.#now(), name: boundedLabel(name) }
-    });
+    await withCrossProcessFileLock(
+      this.#metadataLockPath(),
+      { label: "extension-library-metadata-orphan", waitMs: 5_000, now: this.#now },
+      async (status) => {
+        if (!status.held) throw new ExtensionLibraryError("CONFLICT", "Extension Library metadata is locked by another process.");
+        await this.#reloadMetadataUnderLock();
+        if (this.#metadata === undefined || this.#metadata.orphaned !== undefined) return;
+        await this.#replaceMetadata({
+          ...this.#metadata,
+          revision: incrementRevision(this.#metadata.revision),
+          orphaned: { at: this.#now(), name: boundedLabel(name) }
+        });
+      }
+    );
   }
 
   async clearOrphaned(): Promise<void> {
     await this.#requireOpen();
-    if (this.#metadata === undefined || this.#metadata.orphaned === undefined) return;
-    const { orphaned: _orphaned, ...base } = this.#metadata;
-    await this.#replaceMetadata({ ...base, revision: incrementRevision(base.revision) });
+    await withCrossProcessFileLock(
+      this.#metadataLockPath(),
+      { label: "extension-library-metadata-clear-orphan", waitMs: 5_000, now: this.#now },
+      async (status) => {
+        if (!status.held) throw new ExtensionLibraryError("CONFLICT", "Extension Library metadata is locked by another process.");
+        await this.#reloadMetadataUnderLock();
+        if (this.#metadata === undefined || this.#metadata.orphaned === undefined) return;
+        const { orphaned: _orphaned, ...base } = this.#metadata;
+        await this.#replaceMetadata({ ...base, revision: incrementRevision(base.revision) });
+      }
+    );
   }
 
   async repairMetadata(): Promise<ExtensionLibraryStatus> {
@@ -352,54 +388,61 @@ export class ExtensionLibraryVault {
     const previousPath = join(hostRoot, METADATA_PREVIOUS_FILE);
     const metadataPath = join(hostRoot, METADATA_FILE);
     await mkdir(hostRoot, { recursive: true });
-    const host = await lstat(hostRoot, { bigint: true });
-    const assertMetadataDirectory = async () => {
-      await this.#assertRootIdentity();
-      const current = await lstat(hostRoot, { bigint: true });
-      if (!current.isDirectory() || !sameFilesystemObject(host, current) || resolve(await realpath(hostRoot)) !== hostRoot) {
-        throw new ExtensionLibraryError("CONFLICT", "The Library metadata directory changed during repair.");
+    await withCrossProcessFileLock(
+      this.#metadataLockPath(),
+      { label: "extension-library-metadata-repair", waitMs: 5_000, now: this.#now },
+      async (status) => {
+        if (!status.held) throw new ExtensionLibraryError("CONFLICT", "Extension Library metadata is locked by another process.");
+        const host = await lstat(hostRoot, { bigint: true });
+        const assertMetadataDirectory = async () => {
+          await this.#assertRootIdentity();
+          const current = await lstat(hostRoot, { bigint: true });
+          if (!current.isDirectory() || !sameFilesystemObject(host, current) || resolve(await realpath(hostRoot)) !== hostRoot) {
+            throw new ExtensionLibraryError("CONFLICT", "The Library metadata directory changed during repair.");
+          }
+        };
+        await assertMetadataDirectory();
+        let metadata: StoredLibraryMetadata;
+        try {
+          metadata = validateMetadata(JSON.parse((await readBoundedRegularFile(previousPath)).toString("utf8")), this.#extensionId);
+        } catch {
+          await scanTree(this.#root, this.#limits.maximumFiles);
+          metadata = {
+            format: 1,
+            extensionId: this.#extensionId,
+            createdAt: this.#now(),
+            revision: "1"
+          };
+        }
+        const damaged = await lstat(metadataPath, { bigint: true }).catch(error => {
+          if (isMissing(error)) return undefined;
+          throw error;
+        });
+        if (damaged) {
+          const suffix = damaged.isFile() ? ".json" : "";
+          const preserved = join(hostRoot, `metadata.corrupt.${this.#now()}.${randomUUID()}${suffix}`);
+          await assertMetadataDirectory();
+          await withWin32TransientRetry(() => rename(metadataPath, preserved), {
+            assertCurrent: assertMetadataDirectory,
+            sourcePath: metadataPath,
+            anchorPaths: [this.#root, hostRoot],
+            delaysMs: this.#transientRetryDelaysMs
+          });
+          const after = await lstat(preserved, { bigint: true });
+          if (!sameFilesystemObject(damaged, after)) {
+            throw new ExtensionLibraryError("CONFLICT", "Damaged Library metadata changed while it was preserved.");
+          }
+          await syncDirectory(hostRoot);
+        }
+        await assertMetadataDirectory();
+        await atomicJson(metadataPath, metadata, undefined, {
+          assertCurrent: assertMetadataDirectory,
+          anchorPaths: [this.#root, hostRoot],
+          delaysMs: this.#transientRetryDelaysMs
+        });
+        this.#metadata = metadata;
       }
-    };
-    await assertMetadataDirectory();
-    let metadata: StoredLibraryMetadata;
-    try {
-      metadata = validateMetadata(JSON.parse((await readBoundedRegularFile(previousPath)).toString("utf8")), this.#extensionId);
-    } catch {
-      await scanTree(this.#root, this.#limits.maximumFiles);
-      metadata = {
-        format: 1,
-        extensionId: this.#extensionId,
-        createdAt: this.#now(),
-        revision: "1"
-      };
-    }
-    const damaged = await lstat(metadataPath, { bigint: true }).catch(error => {
-      if (isMissing(error)) return undefined;
-      throw error;
-    });
-    if (damaged) {
-      const suffix = damaged.isFile() ? ".json" : "";
-      const preserved = join(hostRoot, `metadata.corrupt.${this.#now()}.${randomUUID()}${suffix}`);
-      await assertMetadataDirectory();
-      await withWin32TransientRetry(() => rename(metadataPath, preserved), {
-        assertCurrent: assertMetadataDirectory,
-        sourcePath: metadataPath,
-        anchorPaths: [this.#root, hostRoot],
-        delaysMs: this.#transientRetryDelaysMs
-      });
-      const after = await lstat(preserved, { bigint: true });
-      if (!sameFilesystemObject(damaged, after)) {
-        throw new ExtensionLibraryError("CONFLICT", "Damaged Library metadata changed while it was preserved.");
-      }
-      await syncDirectory(hostRoot);
-    }
-    await assertMetadataDirectory();
-    await atomicJson(metadataPath, metadata, undefined, {
-      assertCurrent: assertMetadataDirectory,
-      anchorPaths: [this.#root, hostRoot],
-      delaysMs: this.#transientRetryDelaysMs
-    });
-    this.#metadata = metadata;
+    );
     this.#opened = false;
     this.#state = "unavailable";
     this.#reason = "io";
@@ -1076,6 +1119,24 @@ export class ExtensionLibraryVault {
 
   #hostRoot(): string {
     return join(this.#root, HOST_DIRECTORY);
+  }
+
+  #metadataLockPath(): string {
+    return join(this.#hostRoot(), `${METADATA_FILE}.lock`);
+  }
+
+  async #reloadMetadataUnderLock(): Promise<void> {
+    const metadataPath = join(this.#hostRoot(), METADATA_FILE);
+    try {
+      const disk = validateMetadata(
+        JSON.parse((await readBoundedRegularFile(metadataPath)).toString("utf8")),
+        this.#extensionId
+      );
+      this.#metadata = disk;
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
   }
 
   #assertOwnedTemporaryPath(temporaryPath: string, suffix: ".sqlite-backup" | ".stream"): string {

@@ -16,6 +16,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
+import { withCrossProcessFileLock } from "./cross-process-file-lock.js";
 import type { ExtensionLibraryDescriptor } from "./extension-surface-manifest.js";
 import {
   ExtensionLibrarySqlService,
@@ -379,28 +380,38 @@ export class ExtensionLibraryManager {
       mkdir(this.#dataDirectory, { recursive: true, mode: 0o700 }),
       mkdir(this.#trashDirectory, { recursive: true, mode: 0o700 })
     ]);
-    try {
-      this.#state = validateState(JSON.parse((await readManagerRecord(this.#controlPath())).toString("utf8")));
-    } catch (error) {
-      if (missing(error) && await this.#isFreshRoot()) {
-        this.#state = emptyState();
-        await this.#persistState();
-      } else {
-        this.#stateUnavailable = true;
+    await withCrossProcessFileLock(
+      this.#controlLockPath(),
+      { label: "extension-library-init", waitMs: 5_000, now: this.#now },
+      async (status) => {
+        if (!status.held) {
+          this.#stateUnavailable = true;
+          return;
+        }
+        try {
+          this.#state = validateState(JSON.parse((await readManagerRecord(this.#controlPath())).toString("utf8")));
+        } catch (error) {
+          if (missing(error) && await this.#isFreshRoot()) {
+            this.#state = emptyState();
+            await this.#persistState();
+          } else {
+            this.#stateUnavailable = true;
+          }
+        }
+        if (!this.#stateUnavailable) {
+          try {
+            this.#assertStateTopology();
+            await this.#recoverTrashManifests();
+            await this.#recoverMigrations();
+            await this.#recoverRollbacks();
+            await this.#recoverGracePurges();
+            await this.#recoverDefaultBindings();
+          } catch {
+            this.#stateUnavailable = true;
+          }
+        }
       }
-    }
-    if (!this.#stateUnavailable) {
-      try {
-        this.#assertStateTopology();
-        await this.#recoverTrashManifests();
-        await this.#recoverMigrations();
-        await this.#recoverRollbacks();
-        await this.#recoverGracePurges();
-        await this.#recoverDefaultBindings();
-      } catch {
-        this.#stateUnavailable = true;
-      }
-    }
+    );
     this.#expirationTimer = setInterval(() => { void this.#expire(); }, Math.min(this.#sessionTtlMilliseconds, 30_000));
     this.#expirationTimer.unref?.();
     this.#initialized = true;
@@ -1851,6 +1862,33 @@ export class ExtensionLibraryManager {
     return join(this.#rootDirectory, CONTROL_FILE);
   }
 
+  #controlLockPath(): string {
+    return `${this.#controlPath()}.lock`;
+  }
+
+  async #reloadStateUnderLock(): Promise<void> {
+    if (this.#stateUnavailable) return;
+    let raw: Buffer;
+    try {
+      raw = await readManagerRecord(this.#controlPath());
+    } catch (error) {
+      if (missing(error)) return;
+      this.#stateUnavailable = true;
+      throw new ExtensionLibraryError("CORRUPT", "Extension Library control state is corrupt.");
+    }
+    try {
+      const diskState = validateState(JSON.parse(raw.toString("utf8")));
+      if (diskState.revision !== this.#state.revision || JSON.stringify(diskState) !== JSON.stringify(this.#state)) {
+        this.#state = diskState;
+        this.#assertStateTopology();
+      }
+    } catch (error) {
+      this.#stateUnavailable = true;
+      if (error instanceof ExtensionLibraryError) throw error;
+      throw new ExtensionLibraryError("CORRUPT", "Extension Library control state is corrupt.");
+    }
+  }
+
   #previousControlPath(): string {
     return join(this.#rootDirectory, PREVIOUS_CONTROL_FILE);
   }
@@ -2494,7 +2532,19 @@ export class ExtensionLibraryManager {
   }
 
   #mutate<T>(action: () => Promise<T>): Promise<T> {
-    const next = this.#tail.catch(() => undefined).then(action);
+    const next = this.#tail.catch(() => undefined).then(() =>
+      withCrossProcessFileLock(
+        this.#controlLockPath(),
+        { label: "extension-library-state", waitMs: 5_000, now: this.#now },
+        async (status) => {
+          if (!status.held) {
+            throw new ExtensionLibraryError("CONFLICT", "Extension Library state is currently locked by another process.");
+          }
+          await this.#reloadStateUnderLock();
+          return action();
+        }
+      )
+    );
     this.#tail = next.then(() => undefined, () => undefined);
     return next;
   }
