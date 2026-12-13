@@ -343,6 +343,50 @@ describe("MobileSessionImportSheet", () => {
     expect(client.start).toHaveBeenCalledExactlyOnceWith(candidates.slice(1).map(c => c.key));
   });
 
+  it("invalidates confirmation on rescan and starts only the current supported selection once", async () => {
+    const large = makeCandidate({ key: "claude:large", sizeBytes: 1_073_741_825n });
+    const other = makeCandidate({ key: "claude:changed" });
+    let finish!: () => void;
+    const scanned = new Promise<void>(resolve => { finish = resolve; });
+    const client = makeClient({
+      scan: vi.fn<ExternalSessionImportClient["scan"]>(async request => {
+        if (request?.force) await scanned;
+        return create(ScanExternalSessionsResponseSchema, { candidates: [
+          large, request?.force ? makeCandidate({ key: other.key, unsupportedVersion: "newer" }) : other
+        ] });
+      })
+    });
+    const { host, onBack } = await renderSheet({ client });
+    const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="mobile-session-import-${id}"]`)!;
+    await act(async () => { button("row-claude:large").click(); button("row-claude:changed").click(); });
+    await act(async () => { button("start").click(); });
+    expect(button("start").textContent).toContain("Confirm import (2)");
+    await act(async () => root?.render(createElement(MobileSessionImportSheet, {
+      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client: { ...client } },
+      colors, locale: "en", online: true, onBack
+    })));
+    expect(client.scan).toHaveBeenCalledOnce();
+    await act(async () => { button("rescan").click(); button("start").click(); });
+    expect(button("start").disabled).toBe(true);
+    expect(client.start).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    expect(button("row-claude:changed").disabled).toBe(true);
+    await act(async () => { button("start").click(); });
+    expect(button("start").textContent).toContain("Confirm import (1)");
+    expect(client.start).not.toHaveBeenCalled();
+    await act(async () => { button("start").click(); button("start").click(); });
+    expect(client.start).toHaveBeenCalledExactlyOnceWith([large.key]);
+    await act(async () => { button("rescan").click(); });
+    expect(host.querySelector('[data-testid="mobile-session-import-job"]')).toBeNull();
+    expect(button("start").disabled).toBe(true);
+    await act(async () => { button("row-claude:large").click(); });
+    vi.mocked(client.scan).mockRejectedValueOnce(new Error("Scan unavailable"));
+    await act(async () => { button("rescan").click(); });
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="mobile-session-import-start"]')).toBeNull();
+    expect(client.start).toHaveBeenCalledOnce();
+  });
+
   it("requires second-tap confirmation for large batches (>50 tasks) and supports cancelling running jobs", async () => {
     const candidates = Array.from({ length: 51 }, (_, index) =>
       makeCandidate({

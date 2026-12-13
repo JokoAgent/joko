@@ -153,29 +153,51 @@ export function MobileSessionImportSheet({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+  const scanning = useRef<AbortController | null>(null);
+  const starting = useRef(false);
+  // Settings keys this sheet by connection and generation, but creates new
+  // client wrappers on refresh. Keep the current scan and watch for that owner.
+  const handles = useRef({ client: api.client, onRefresh });
+  handles.current = { client: api.client, onRefresh };
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
+    return () => { alive.current = false; scanning.current?.abort(); };
   }, []);
 
   const load = useCallback(async (force: boolean) => {
+    if (starting.current) return;
+    scanning.current?.abort();
+    const abort = new AbortController();
+    scanning.current = abort;
+    const { client } = handles.current;
+    setConfirming(false);
     setError(false);
     setLoading(true);
     try {
-      const latest = await api.client.getJob(undefined).catch(() => undefined);
-      if (alive.current && latest?.status === "running") setJob(latest);
-      const next = await api.client.scan({ force });
-      if (!alive.current) return;
+      const latest = await client.getJob(undefined, abort.signal).catch(() => undefined);
+      if (abort.signal.aborted) return;
+      if (latest?.status === "running") {
+        setJob(latest);
+        return;
+      }
+      const next = await client.scan({ force }, abort.signal);
+      if (abort.signal.aborted) return;
+      setJob(undefined);
       setScan(next);
-      const keys = new Set(next.candidates.map(c => c.key));
+      const keys = new Set(next.candidates.filter(c => !c.unsupportedVersion).map(c => c.key));
       setSelected(prev => new Set([...prev].filter(k => keys.has(k))));
     } catch {
-      if (alive.current) setError(true);
+      if (!abort.signal.aborted) {
+        setScan(undefined);
+        setSelected(new Set());
+        setError(true);
+      }
     } finally {
-      if (alive.current) setLoading(false);
+      if (scanning.current === abort) scanning.current = null;
+      if (!abort.signal.aborted) setLoading(false);
     }
-  }, [api]);
+  }, []);
 
   useEffect(() => {
     void load(false);
@@ -184,27 +206,28 @@ export function MobileSessionImportSheet({
   useEffect(() => {
     if (!job || job.status !== "running") return;
     const abort = new AbortController();
+    const { client } = handles.current;
     void (async () => {
       try {
-        for await (const update of api.client.watch(job.requestId, abort.signal)) {
+        for await (const update of client.watch(job.requestId, abort.signal)) {
           if (!alive.current || abort.signal.aborted) return;
           setJob(update);
           if (update.status !== "running") {
-            void onRefresh?.();
+            void handles.current.onRefresh?.();
             return;
           }
         }
       } catch {
         if (!alive.current || abort.signal.aborted) return;
-        const latest = await api.client.getJob(job.requestId, abort.signal).catch(() => undefined);
-        if (alive.current && latest) {
+        const latest = await client.getJob(job.requestId, abort.signal).catch(() => undefined);
+        if (alive.current && !abort.signal.aborted && latest) {
           setJob(latest);
-          if (latest.status !== "running") void onRefresh?.();
+          if (latest.status !== "running") void handles.current.onRefresh?.();
         }
       }
     })();
     return () => abort.abort();
-  }, [api, job?.requestId, job?.status, onRefresh]);
+  }, [job?.requestId, job?.status]);
 
   const visibleItems = useMemo(() => {
     const kw = query.trim().toLowerCase();
@@ -241,11 +264,12 @@ export function MobileSessionImportSheet({
   };
 
   const start = async () => {
-    if (busy || !online || picked.length === 0) return;
+    if (starting.current || scanning.current || loading || busy || !online || picked.length === 0) return;
     if (!confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) {
       setConfirming(true);
       return;
     }
+    starting.current = true;
     setBusy(true);
     setError(false);
     try {
@@ -254,10 +278,11 @@ export function MobileSessionImportSheet({
       setJob(nextJob);
       setSelected(new Set());
       setConfirming(false);
-      if (nextJob.status !== "running") void onRefresh?.();
+      if (nextJob.status !== "running") void handles.current.onRefresh?.();
     } catch {
       if (alive.current) setError(true);
     } finally {
+      starting.current = false;
       if (alive.current) setBusy(false);
     }
   };
@@ -269,6 +294,8 @@ export function MobileSessionImportSheet({
   };
 
   const running = job?.status === "running";
+  const canScan = online && !loading && !running && !busy;
+  const canStart = online && !loading && !busy && picked.length > 0;
   const countStatus = (s: string) => job?.items.filter(i => i.status === s).length ?? 0;
   const completedCount = job ? job.items.length - countStatus("queued") - countStatus("running") : 0;
   const accentText = mobileAccentInk;
@@ -280,8 +307,8 @@ export function MobileSessionImportSheet({
           <Text style={[styles.buttonText, { color: colors.ink }]}>{copy.back}</Text>
         </Pressable>
         <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{copy.title}</Text>
-        <Pressable accessibilityRole="button" disabled={!online || loading || running} onPress={() => void load(true)}
-          style={[styles.button, { borderColor: colors.border, opacity: (!online || loading || running) ? 0.5 : 1 }]}>
+        <Pressable testID="mobile-session-import-rescan" accessibilityRole="button" disabled={!canScan} onPress={() => void load(true)}
+          style={[styles.button, { borderColor: colors.border, opacity: canScan ? 1 : 0.5 }]}>
           <Text style={[styles.buttonText, { color: colors.ink }]}>{copy.rescan}</Text>
         </Pressable>
       </View>
@@ -382,7 +409,7 @@ export function MobileSessionImportSheet({
                 <View style={[styles.box, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                   {items.map((c, idx) => {
                     const checked = selected.has(c.key);
-                    const disabled = Boolean(c.unsupportedVersion) || (!checked && picked.length >= MAX_KEYS);
+                    const disabled = busy || loading || Boolean(c.unsupportedVersion) || (!checked && picked.length >= MAX_KEYS);
                     return (
                       <Pressable
                         key={c.key}
@@ -441,12 +468,12 @@ export function MobileSessionImportSheet({
               <Pressable
                 testID="mobile-session-import-start"
                 accessibilityRole="button"
-                disabled={!online || busy || picked.length === 0}
+                disabled={!canStart}
                 onPress={() => void start()}
                 style={[styles.primaryButton, {
                   backgroundColor: colors.accent,
                   borderColor: colors.accent,
-                  opacity: (!online || busy || picked.length === 0) ? 0.5 : 1
+                  opacity: canStart ? 1 : 0.5
                 }]}
               >
                 <Text style={[styles.primaryButtonText, { color: accentText }]}>
