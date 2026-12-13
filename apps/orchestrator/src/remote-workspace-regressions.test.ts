@@ -11,6 +11,7 @@ import type { RemoteProcessHandle, RemoteProcessStartRequest, RemoteProcessTrans
 import { expect, it, vi } from "vitest";
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
 import { RemoteWorkspaceService } from "./remote-workspace-service.js";
+import { parseWorkspaceDiff } from "./connect-services.js";
 import { WorkspaceService } from "./workspace-service.js";
 
 const execFileAsync = promisify(execFile);
@@ -633,4 +634,121 @@ it("streams remote content and empty-directory changes and releases its watcher 
     }
     const pending = watcher.next(); abort.abort(); expect((await pending).done).toBe(true);
   } finally { abort.abort(); await watcher.return(undefined); await f.close(); }
+});
+
+it.each(["ssh", "device_peer"] as const)("resolves remote %s branch default/named refs and named commit refs to immutable SHAs", { timeout: 30_000 }, async kind => {
+  const f = await fixture({ ssh: kind === "ssh" });
+  try {
+    await writeFile(join(f.root, "base.txt"), "base\n");
+    await f.git("add", "-A");
+    await f.git("commit", "-m", "base");
+    const baseSha = await f.git("rev-parse", "HEAD");
+    await f.git("checkout", "-b", "feature/review");
+    await writeFile(join(f.root, "feature.txt"), "feature line\n");
+    await f.git("add", "-A");
+    await f.git("commit", "-m", "feature work");
+    const featureSha = await f.git("rev-parse", "HEAD");
+
+    // Default branch base resolution (omitted sourceRevision) resolves main -> immutable SHA.
+    const defaultBranch = await f.workspaces.gitReviewDiff("workspace", { source: "branch" });
+    expect(defaultBranch).toMatchObject({
+      source: "branch",
+      sourceRevision: baseSha,
+      baseRevision: baseSha,
+      headRevision: featureSha,
+      mergeBaseRevision: baseSha,
+      resolvedBaseRef: "main"
+    });
+    expect(defaultBranch.comparison).toContain("+feature line");
+
+    // Named branch ref resolution resolves main -> immutable SHA and echoes requestedBaseRef.
+    const namedBranch = await f.workspaces.gitReviewDiff("workspace", { source: "branch", sourceRevision: "main" });
+    expect(namedBranch).toMatchObject({
+      source: "branch",
+      sourceRevision: baseSha,
+      requestedBaseRef: "main",
+      resolvedBaseRef: "main"
+    });
+
+    // Missing named branch falls back to default base with requested_base_missing warning.
+    const missingBranch = await f.workspaces.gitReviewDiff("workspace", { source: "branch", sourceRevision: "does-not-exist" });
+    expect(missingBranch).toMatchObject({
+      source: "branch",
+      sourceRevision: baseSha,
+      requestedBaseRef: "does-not-exist",
+      resolvedBaseRef: "main",
+      branchBaseWarning: { kind: "requested_base_missing", requestedBaseRef: "does-not-exist", resolvedBaseRef: "main" }
+    });
+
+    // Named commit ref resolves to immutable SHA and rejects fenced/untrusted symbolic calls.
+    const namedCommit = await f.workspaces.gitReviewDiff("workspace", { source: "commit", sourceRevision: "feature/review" });
+    expect(namedCommit).toMatchObject({
+      source: "commit",
+      sourceRevision: featureSha,
+      headRevision: featureSha,
+      baseRevision: baseSha
+    });
+    expect(namedCommit.comparison).toContain("+feature line");
+
+    await f.workspaces.register({ ...f.registration, id: "untrusted", trusted: false });
+    await expect(f.workspaces.gitReviewDiff("untrusted", { source: "branch" })).rejects.toMatchObject({ kind: "invalid" });
+    await expect(f.workspaces.gitReviewDiff("untrusted", { source: "commit", sourceRevision: "feature/review" })).rejects.toMatchObject({ kind: "invalid" });
+    await expect(f.workspaces.gitReviewDiff("workspace", {
+      source: "branch",
+      sourceRevision: "main",
+      expectedRepositoryRevision: namedBranch.repositoryRevision
+    })).rejects.toMatchObject({ kind: "invalid" });
+    await expect(f.workspaces.readGitReviewFile("workspace", {
+      source: "branch",
+      sourceRevision: namedBranch.sourceRevision!,
+      expectedRepositoryRevision: namedBranch.repositoryRevision,
+      expectedMergeBaseRevision: namedBranch.mergeBaseRevision,
+      path: "feature.txt"
+    })).resolves.toMatchObject({ text: "feature line\n" });
+  } finally { await f.close(); }
+});
+
+it("caps oversized single files and multi-file diffs while preserving headers and setting truncated", () => {
+  const lockfileLines = Array.from({ length: 40 }, (_, i) => `+lock-line-${i}`).join("\n");
+  const raw = [
+    "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml",
+    "--- a/pnpm-lock.yaml",
+    "+++ b/pnpm-lock.yaml",
+    "@@ -0,0 +1,40 @@",
+    lockfileLines,
+    "diff --git a/src/app.ts b/src/app.ts",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,1 +1,2 @@",
+    " const a = 1;",
+    "+const b = 2;",
+    "diff --git a/src/extra.ts b/src/extra.ts",
+    "--- a/src/extra.ts",
+    "+++ b/src/extra.ts",
+    "@@ -1,1 +1,2 @@",
+    " const c = 3;",
+    "+const d = 4;"
+  ].join("\n");
+
+  // Oversized single lockfile omits its hunks without starving smaller sibling files.
+  const singleCapped = parseWorkspaceDiff("ws-1", raw, undefined, { maxSingleFileLines: 10, maxTotalLines: 100 });
+  expect(singleCapped.truncated).toBe(true);
+  expect(singleCapped.files.map(file => ({ path: file.relativePath, hunks: file.hunks.length }))).toEqual([
+    { path: "pnpm-lock.yaml", hunks: 0 },
+    { path: "src/app.ts", hunks: 1 },
+    { path: "src/extra.ts", hunks: 1 }
+  ]);
+
+  // Multi-file maxFiles cap preserves remaining headers with truncated=true.
+  const countCapped = parseWorkspaceDiff("ws-1", raw, undefined, { maxFiles: 2 });
+  expect(countCapped.truncated).toBe(true);
+  expect(countCapped.files.map(file => ({ path: file.relativePath, hunks: file.hunks.length }))).toEqual([
+    { path: "pnpm-lock.yaml", hunks: 1 },
+    { path: "src/app.ts", hunks: 1 },
+    { path: "src/extra.ts", hunks: 0 }
+  ]);
+
+  // alreadyTruncated propagates even when parsed chunk is small.
+  const inherited = parseWorkspaceDiff("ws-1", "diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n+x\n", undefined, { alreadyTruncated: true });
+  expect(inherited.truncated).toBe(true);
 });

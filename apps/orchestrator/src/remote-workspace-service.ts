@@ -36,6 +36,7 @@ import {
   documentTreeEntryExcluded,
   fileHash,
   gitRemoteUrlContainsCredentials,
+  isSafeGitRevision,
   isUnmergedGitStatus,
   readConfiguredGitUpstream,
   readDefaultGitPushTarget,
@@ -906,8 +907,14 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const pathArgs = ["--", ...paths.map(path => literalGitPathspec(path, pathStyle))];
     const whitespace = options.ignoreWhitespace === true ? ["--ignore-all-space"] : [];
     const tracked = (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--find-renames", ...whitespace, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
-    const workingTree = tracked + await this.#readUntrackedDiff(registration, transports, paths, options.ignoreWhitespace === true);
-    if (Buffer.byteLength(workingTree) > MAXIMUM_PROCESS_OUTPUT) throw new WorkspaceGitReviewError("Remote Review exceeds its safe size limit.", "unsupported");
+    const untracked = await this.#readUntrackedDiff(registration, transports, paths, options.ignoreWhitespace === true);
+    let truncated = untracked.truncated;
+    let workingTree = tracked;
+    if (Buffer.byteLength(tracked) + Buffer.byteLength(untracked.patch) <= MAXIMUM_PROCESS_OUTPUT) {
+      workingTree = tracked + untracked.patch;
+    } else {
+      truncated = true;
+    }
     const index = (await runRemote(processes, "git", ["diff", "--cached", "--no-ext-diff", "--find-renames", ...whitespace, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
     const base = typeof options.baseRevision === "string" && options.baseRevision !== "" ? validateRemoteGitRevision(options.baseRevision, "base") : undefined;
     const head = typeof options.headRevision === "string" && options.headRevision !== "" ? validateRemoteGitRevision(options.headRevision, "head") : undefined;
@@ -920,6 +927,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       index,
       workingTree,
       comparison,
+      ...(truncated ? { truncated: true } : {}),
       repositoryRevision: revision,
       ...(base === undefined ? {} : { baseRevision: base }),
       ...(headRevision === undefined ? {} : { headRevision })
@@ -932,12 +940,19 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     input: WorkspaceGitReviewDiffInput,
     entry: "review" | "preview" = "preview"
   ): Promise<WorkspaceGitDiff> {
-    // Only the initial comparison may choose HEAD. File and image reads must
-    // supply the immutable sourceRevision from that comparison.
-    const pinHead = input.source === "commit" && input.sourceRevision === "HEAD";
-    if (pinHead && (entry !== "review" || registration.trusted !== true
-      || input.expectedRepositoryRevision !== undefined || input.expectedMergeBaseRevision !== undefined)) {
-      throw new WorkspaceGitReviewError("Remote Review requires an immutable source revision.", "invalid");
+    const requested = input.sourceRevision?.trim() ?? "";
+    const initialTrustedReview = entry === "review" && registration.trusted === true
+      && input.expectedRepositoryRevision === undefined && input.expectedMergeBaseRevision === undefined;
+    const isImmutable = requested !== "" && immutableRevision(requested);
+    const pinHead = input.source === "commit" && requested === "HEAD";
+    const pinCommitRef = input.source === "commit" && !isImmutable && !pinHead && requested !== "" && isSafeGitRevision(requested, false);
+    const resolveBranchRef = input.source === "branch" && !isImmutable && (requested === "" || isSafeGitRevision(requested, false));
+    if ((input.source === "commit" || input.source === "branch") && !isImmutable) {
+      // Only the initial trusted review may resolve symbolic refs or the default branch base.
+      // Follow-up fenced reads, previews, and untrusted workspaces must supply the immutable OID.
+      if (!initialTrustedReview || (!pinHead && !pinCommitRef && !resolveBranchRef)) {
+        throw new WorkspaceGitReviewError("Remote Review requires an immutable source revision.", "invalid");
+      }
     }
     const processes = transports.processes;
     const diff = await this.#gitDiff(registration, transports, input.paths, { ignoreWhitespace: input.ignoreWhitespace });
@@ -950,29 +965,159 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const current = pushTarget === undefined ? diff : { ...diff, pushTarget };
     if (input.source === "unstaged") return { ...current, index: "", comparison: "" };
     if (input.source === "staged") return { ...current, workingTree: "", comparison: "" };
-    const source = pinHead ? diff.headRevision : input.sourceRevision;
-    if (source === undefined || !immutableRevision(source)) throw new WorkspaceGitReviewError("Remote Review source is invalid.", "invalid");
+    const pathStyle = registrationPathStyle(registration);
+    const pathArgs = ["--", ...(input.paths ?? []).map(path => literalGitPathspec(path, pathStyle))];
     if (input.source === "commit") {
+      let source: string | undefined;
+      if (isImmutable) source = requested;
+      else if (pinHead) source = diff.headRevision;
+      else if (pinCommitRef) {
+        source = await gitOptional(processes, registration.root, ["rev-parse", "--verify", "--end-of-options", `${requested}^{commit}`]);
+      }
+      if (source === undefined || !immutableRevision(source)) {
+        throw new WorkspaceGitReviewError("Remote Review source is invalid.", "invalid");
+      }
       if (pinHead) await assertPinnedReviewHead(registration, transports, source);
       const parents = (await runRemote(processes, "git", ["rev-list", "--parents", "-n", "1", source], registration.root, 20_000, 1024 * 1024)).stdout.trim().split(/\s+/u);
       const [commit, base] = parents;
       if (commit === undefined || !immutableRevision(commit) || (base !== undefined && !immutableRevision(base))
-        || (pinHead && (commit !== source || (base !== undefined && base.length !== source.length)))) {
+        || ((pinHead || pinCommitRef) && (commit !== source || (base !== undefined && base.length !== source.length)))) {
         throw new WorkspaceGitReviewError("Remote Review commit or first parent is invalid.", "unsupported");
       }
       const patchOptions = ["--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : [])];
-      const pathArgs = ["--", ...(input.paths ?? []).map(path => literalGitPathspec(path, registrationPathStyle(registration)))];
       const args = base === undefined
         ? ["diff-tree", "--root", "--no-commit-id", "-r", "-p", ...patchOptions, commit, ...pathArgs]
         : ["diff", ...patchOptions, base, commit, ...pathArgs];
       const comparison = (await runRemote(processes, "git", args, registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
       if (pinHead) await assertPinnedReviewHead(registration, transports, source);
+      else if (pinCommitRef) {
+        const after = await gitOptional(processes, registration.root, ["rev-parse", "--verify", "--end-of-options", `${requested}^{commit}`]);
+        if (after !== source) throw new WorkspaceGitReviewError("Remote Review source changed during Review.", "stale");
+      }
       return { ...current, index: "", workingTree: "", comparison, headRevision: source, ...(base === undefined ? {} : { baseRevision: base }), source: "commit", sourceRevision: source };
     }
-    const mergeBase = (await runRemote(processes, "git", ["merge-base", "HEAD", source], registration.root, 20_000, 1024 * 1024)).stdout.trim();
-    const head = (await runRemote(processes, "git", ["rev-parse", "HEAD"], registration.root, 20_000, 1024 * 1024)).stdout.trim();
-    const comparison = (await runRemote(processes, "git", ["diff", "--no-ext-diff", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), mergeBase, head, "--", ...(input.paths ?? []).map(path => literalGitPathspec(path, registrationPathStyle(registration)))], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
-    return { ...current, index: "", workingTree: "", comparison, baseRevision: mergeBase, headRevision: head, mergeBaseRevision: mergeBase, source: "branch", sourceRevision: source };
+    let baseOid: string;
+    let resolvedBaseRef: string | undefined;
+    let branchBaseWarning: WorkspaceGitDiff["branchBaseWarning"];
+    if (isImmutable) {
+      baseOid = requested;
+    } else {
+      const resolved = await this.#resolveRemoteBranchBase(registration, transports, requested);
+      baseOid = resolved.oid;
+      resolvedBaseRef = resolved.ref;
+      branchBaseWarning = resolved.warning;
+    }
+    const head = (await runRemote(processes, "git", ["rev-parse", "--verify", "HEAD^{commit}"], registration.root, 20_000, 1024 * 1024)).stdout.trim();
+    if (!immutableRevision(head)) throw new WorkspaceGitReviewError("Remote HEAD is not a full commit ID.", "unsupported");
+    const mergeBase = (await runRemote(processes, "git", ["merge-base", head, baseOid], registration.root, 20_000, 1024 * 1024)).stdout.trim();
+    const comparison = (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), mergeBase, head, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+    if (!isImmutable) {
+      const afterHead = await gitOptional(processes, registration.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+      if (afterHead !== head) throw new WorkspaceGitReviewError("Remote HEAD changed during Review.", "stale");
+    }
+    return {
+      ...current,
+      index: "",
+      workingTree: "",
+      comparison,
+      baseRevision: baseOid,
+      headRevision: head,
+      mergeBaseRevision: mergeBase,
+      source: "branch",
+      sourceRevision: baseOid,
+      ...(requested !== "" && !isImmutable ? { requestedBaseRef: requested } : {}),
+      ...(resolvedBaseRef === undefined ? {} : { resolvedBaseRef }),
+      ...(branchBaseWarning === undefined ? {} : { branchBaseWarning })
+    };
+  }
+
+  async #resolveRemoteBranchBase(
+    registration: WorkspaceRegistration,
+    transports: RemoteTransports,
+    requested: string
+  ): Promise<{
+    readonly ref: string;
+    readonly oid: string;
+    readonly warning?: { readonly kind: "requested_base_missing"; readonly requestedBaseRef: string; readonly resolvedBaseRef: string };
+  }> {
+    const processes = transports.processes;
+    const cwd = registration.root;
+    const [currentResult, upstreamResult, remoteDefaultResult, configuredDefaultResult, refsResult] = await Promise.all([
+      runRemote(processes, "git", ["symbolic-ref", "--quiet", "--short", "HEAD"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["config", "--get", "init.defaultBranch"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["for-each-ref", "--format=%(refname)%1f%(refname:short)%1f%(objectname)%00", "refs/heads", "refs/remotes"], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT)
+    ]);
+    transports.assertCurrent();
+    const normalizeRef = (raw: string): string | undefined => {
+      const value = raw.trim().replace(/^refs\/(?:heads|remotes)\//u, "");
+      return value !== "" && isSafeGitRevision(value, false) ? value : undefined;
+    };
+    const currentBranch = currentResult.exitCode === 0 ? currentResult.stdout.trim() : "";
+    const configuredDefault = configuredDefaultResult.exitCode === 0 ? normalizeRef(configuredDefaultResult.stdout) : undefined;
+    const customDefault = configuredDefault === "main" || configuredDefault === "master" ? undefined : configuredDefault;
+    const remoteDefaultFullRef = remoteDefaultResult.exitCode === 0 ? remoteDefaultResult.stdout.trim() : "";
+    const remoteDefaultRef = normalizeRef(remoteDefaultFullRef);
+    const upstreamRef = upstreamResult.exitCode === 0 ? normalizeRef(upstreamResult.stdout) : undefined;
+    type Candidate = { readonly ref: string; readonly oid: string; readonly kind: "remote-default" | "upstream" | "local" | "remote" };
+    const byRef = new Map<string, Candidate>();
+    const add = (candidate: Candidate) => {
+      if (candidate.ref === "" || !isSafeGitRevision(candidate.ref, false) || byRef.has(candidate.ref)) return;
+      byRef.set(candidate.ref, candidate);
+    };
+    if (remoteDefaultRef !== undefined && remoteDefaultFullRef !== "") {
+      const oid = await gitOptional(processes, cwd, ["rev-parse", "--verify", "--end-of-options", `${remoteDefaultFullRef}^{commit}`]);
+      if (oid !== undefined && immutableRevision(oid)) add({ ref: remoteDefaultRef, oid, kind: "remote-default" });
+    }
+    for (const record of refsResult.stdout.split("\0").map(item => item.trim()).filter(Boolean)) {
+      const [fullRef = "", fallbackRef = "", oid = ""] = record.split("\x1f");
+      const local = fullRef.startsWith("refs/heads/");
+      const remote = fullRef.startsWith("refs/remotes/");
+      if ((!local && !remote) || fullRef.endsWith("/HEAD") || !immutableRevision(oid)) continue;
+      const ref = local ? fullRef.slice("refs/heads/".length) : remote ? fullRef.slice("refs/remotes/".length) : fallbackRef;
+      if (local && ref === currentBranch) continue;
+      add({ ref, oid, kind: local ? "local" : "remote" });
+    }
+    const defaultRefs = new Set([remoteDefaultRef, "origin/main", "origin/master", customDefault ? `origin/${customDefault}` : undefined, "main", "master", customDefault].filter((v): v is string => v !== undefined));
+    if (upstreamRef !== undefined && !defaultRefs.has(upstreamRef)) {
+      const existing = byRef.get(upstreamRef);
+      if (existing !== undefined) byRef.set(upstreamRef, { ...existing, kind: "upstream" });
+    }
+    const priority = (candidate: Candidate): number => {
+      if (candidate.kind === "remote-default") return 0;
+      if (candidate.ref === "origin/main") return 1;
+      if (candidate.ref === "origin/master") return 2;
+      if (customDefault !== undefined && candidate.ref === `origin/${customDefault}`) return 3;
+      if (candidate.ref === "main") return 4;
+      if (candidate.ref === "master") return 5;
+      if (customDefault !== undefined && candidate.ref === customDefault) return 6;
+      if (candidate.kind === "upstream") return 7;
+      if (candidate.kind === "local") return 8;
+      return 9;
+    };
+    const sorted = [...byRef.values()].sort((left, right) => priority(left) - priority(right) || left.ref.localeCompare(right.ref));
+    const pickDefault = () => {
+      const candidate = sorted.find(item => item.kind !== "upstream");
+      if (candidate !== undefined) return candidate;
+      throw new WorkspaceGitReviewError("No safe default branch base is configured. Select an explicit base ref.", "unsupported");
+    };
+    if (requested === "") return pickDefault();
+    const matched = sorted.find(candidate => candidate.ref === requested);
+    if (matched !== undefined) return matched;
+    const directOid = await gitOptional(processes, cwd, ["rev-parse", "--verify", "--end-of-options", `${requested}^{commit}`]);
+    if (directOid !== undefined && immutableRevision(directOid)) {
+      return { ref: requested, oid: directOid };
+    }
+    const fallback = pickDefault();
+    return {
+      ...fallback,
+      warning: {
+        kind: "requested_base_missing",
+        requestedBaseRef: requested,
+        resolvedBaseRef: fallback.ref
+      }
+    };
   }
 
   async #readUntrackedDiff(
@@ -980,31 +1125,40 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     transports: RemoteTransports,
     paths: readonly string[],
     ignoreWhitespace: boolean
-  ): Promise<string> {
+  ): Promise<{ readonly patch: string; readonly truncated: boolean }> {
     const pathStyle = registrationPathStyle(registration);
     const listed = await runRemote(transports.processes, "git", ["ls-files", "--others", "--exclude-standard", "-z", "--", ...paths.map(path => literalGitPathspec(path, pathStyle))],
       registration.root, 20_000, MAXIMUM_PROCESS_OUTPUT);
     const patches: string[] = [];
     let bytes = 0;
+    let truncated = false;
     for (const entry of listed.stdout.split("\0").filter(Boolean)) {
       const relativePath = canonicalRelative(entry, false, pathStyle), absolute = remoteWorkspacePath(registration, relativePath, false);
       const info = await transports.files.stat(absolute);
       let patch: string;
-      if (info.kind !== "file" || info.size > WORKSPACE_TEXT_FILE_MAXIMUM_BYTES) {
-        // Keep bounded, non-renderable entries visible without reading links or
-        // buffering a large new file into the Review response.
-        const oldPath = JSON.stringify(`a/${relativePath}`), newPath = JSON.stringify(`b/${relativePath}`);
-        patch = `diff --git ${oldPath} ${newPath}\nnew file mode ${info.kind === "symbolic_link" ? "120000" : "100644"}\nBinary files /dev/null and ${newPath} differ\n`;
+      const oldPath = JSON.stringify(`a/${relativePath}`), newPath = JSON.stringify(`b/${relativePath}`);
+      const placeholder = `diff --git ${oldPath} ${newPath}\nnew file mode ${info.kind === "symbolic_link" ? "120000" : "100644"}\nBinary files /dev/null and ${newPath} differ\n`;
+      if (truncated || info.kind !== "file" || info.size > WORKSPACE_TEXT_FILE_MAXIMUM_BYTES) {
+        patch = placeholder;
       } else {
         await assertRemoteMutationPath(registration, transports.files, absolute, true);
         patch = (await runRemote(transports.processes, "git", ["diff", "--no-index", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
           ...(ignoreWhitespace ? ["--ignore-all-space"] : []), "--", "/dev/null", relativePath], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT, undefined, new Set([0, 1]))).stdout;
       }
-      bytes += Buffer.byteLength(patch);
-      if (bytes > MAXIMUM_PROCESS_OUTPUT) throw new WorkspaceGitReviewError("Remote Review exceeds its safe size limit.", "unsupported");
+      const nextBytes = Buffer.byteLength(patch);
+      if (bytes + nextBytes > MAXIMUM_PROCESS_OUTPUT) {
+        truncated = true;
+        const placeholderBytes = Buffer.byteLength(placeholder);
+        if (bytes + placeholderBytes <= MAXIMUM_PROCESS_OUTPUT) {
+          bytes += placeholderBytes;
+          patches.push(placeholder);
+        }
+        continue;
+      }
+      bytes += nextBytes;
       patches.push(patch.endsWith("\n") ? patch : `${patch}\n`);
     }
-    return patches.join("");
+    return { patch: patches.join(""), truncated };
   }
 
   async #readGitDiffFile(
@@ -1136,7 +1290,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       await this.#applyUntrackedFileMutation(registration, transports, input, path, current);
     } else {
       if (raw === "" && input.source === "unstaged") {
-        raw = await this.#readUntrackedDiff(registration, transports, [path], input.ignoreWhitespace === true);
+        raw = (await this.#readUntrackedDiff(registration, transports, [path], input.ignoreWhitespace === true)).patch;
       }
       const filePatch = selectDiffFilePatch(raw);
       const reverse = input.action !== "stage";

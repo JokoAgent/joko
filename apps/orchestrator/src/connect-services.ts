@@ -4349,7 +4349,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
           const raw = reviewSource === "staged"
             ? layers.index
             : reviewSource === "unstaged" ? layers.workingTree : layers.comparison;
-          const parsed = parseWorkspaceDiff(request.workspaceId, raw, request.source);
+          const parsed = parseWorkspaceDiff(request.workspaceId, raw, request.source, {
+            alreadyTruncated: layers.truncated === true
+          });
           return {
             diff: create(contract.WorkspaceDiffSchema, {
               workspaceId: request.workspaceId,
@@ -10296,20 +10298,80 @@ function workspaceEntryMutationConnectError(error: WorkspaceEntryMutationError):
   return new ConnectError(error.message, code);
 }
 
-function parseWorkspaceDiff(
+const WORKSPACE_DIFF_MAX_FILES = 128;
+const WORKSPACE_DIFF_HARD_MAX_FILES = 5_000;
+const WORKSPACE_DIFF_MAX_TOTAL_LINES = 9_000;
+const WORKSPACE_DIFF_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+const WORKSPACE_DIFF_MAX_SINGLE_FILE_LINES = 15_000;
+const WORKSPACE_DIFF_MAX_SINGLE_FILE_BYTES = 3 * 1024 * 1024;
+const WORKSPACE_DIFF_MAX_SINGLE_LINE_BYTES = 1024 * 1024;
+
+export interface ParseWorkspaceDiffOptions {
+  readonly alreadyTruncated?: boolean;
+  readonly maxFiles?: number;
+  readonly hardMaxFiles?: number;
+  readonly maxTotalLines?: number;
+  readonly maxTotalBytes?: number;
+  readonly maxSingleFileLines?: number;
+  readonly maxSingleFileBytes?: number;
+  readonly maxSingleLineBytes?: number;
+}
+
+export function parseWorkspaceDiff(
   workspaceId: string,
   raw: string,
-  source = contract.GitDiffSource.UNSPECIFIED
+  source = contract.GitDiffSource.UNSPECIFIED,
+  options: ParseWorkspaceDiffOptions = {}
 ): contract.WorkspaceDiff {
+  const maxFiles = options.maxFiles ?? WORKSPACE_DIFF_MAX_FILES;
+  const hardMaxFiles = options.hardMaxFiles ?? WORKSPACE_DIFF_HARD_MAX_FILES;
+  const maxTotalLines = options.maxTotalLines ?? WORKSPACE_DIFF_MAX_TOTAL_LINES;
+  const maxTotalBytes = options.maxTotalBytes ?? WORKSPACE_DIFF_MAX_TOTAL_BYTES;
+  const maxSingleFileLines = options.maxSingleFileLines ?? WORKSPACE_DIFF_MAX_SINGLE_FILE_LINES;
+  const maxSingleFileBytes = options.maxSingleFileBytes ?? WORKSPACE_DIFF_MAX_SINGLE_FILE_BYTES;
+  const maxSingleLineBytes = options.maxSingleLineBytes ?? WORKSPACE_DIFF_MAX_SINGLE_LINE_BYTES;
+
   const files: contract.FileDiff[] = [];
+  let truncated = options.alreadyTruncated === true;
+  let totalLines = 0;
+  let totalBytes = 0;
   let current: contract.FileDiff | undefined;
   let currentHunk: contract.DiffHunk | undefined;
+  let currentFileLines = 0;
+  let currentFileBytes = 0;
+  let currentFileCapped = false;
   const position = { old: 0, next: 0 };
+
+  const finalizeCurrent = () => {
+    if (current === undefined) return;
+    if (!currentFileCapped) {
+      totalLines += currentFileLines;
+      totalBytes += currentFileBytes;
+    }
+    files.push(current);
+    current = undefined;
+    currentHunk = undefined;
+    currentFileLines = 0;
+    currentFileBytes = 0;
+    currentFileCapped = false;
+  };
+
+  const capCurrentFile = () => {
+    if (current !== undefined) current.hunks = [];
+    currentHunk = undefined;
+    currentFileCapped = true;
+    truncated = true;
+  };
+
   const lines = raw.split(/\r?\n/u);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     if (line.startsWith("diff --git ")) {
-      if (current !== undefined) files.push(current);
+      finalizeCurrent();
+      if (files.length >= hardMaxFiles) {
+        truncated = true;
+        break;
+      }
       const paths = readGitPatchPaths(lines, index);
       current = create(contract.FileDiffSchema, {
         relativePath: paths?.path ?? "",
@@ -10320,17 +10382,23 @@ function parseWorkspaceDiff(
         source
       });
       currentHunk = undefined;
+      currentFileLines = 0;
+      currentFileBytes = 0;
+      currentFileCapped = files.length >= maxFiles || totalLines >= maxTotalLines || totalBytes >= maxTotalBytes;
+      if (currentFileCapped) truncated = true;
       continue;
     }
     if (line.startsWith("diff --")) {
       const path = readGitConflictPatchPath(line);
       if (path !== undefined) {
-        if (current !== undefined) files.push(current);
+        finalizeCurrent();
+        if (files.length >= hardMaxFiles) {
+          truncated = true;
+          break;
+        }
         files.push(create(contract.FileDiffSchema, {
           relativePath: path, oldRelativePath: path, status: contract.GitFileStatus.CONFLICTED, binary: false, hunks: [], source
         }));
-        current = undefined;
-        currentHunk = undefined;
         continue;
       }
     }
@@ -10340,6 +10408,7 @@ function parseWorkspaceDiff(
     else if (line.startsWith("rename from ")) current.status = contract.GitFileStatus.RENAMED;
     else if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) current.binary = true;
     else if (line.startsWith("@@")) {
+      if (currentFileCapped) continue;
       const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\s?(.*)$/u.exec(line);
       if (match === null) continue;
       position.old = Number(match[1]);
@@ -10352,13 +10421,26 @@ function parseWorkspaceDiff(
         heading: match[5] ?? "",
         lines: []
       });
-      if (currentHunk !== undefined) current.hunks.push(currentHunk);
-    } else if (currentHunk !== undefined && (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") || line === "\\ No newline at end of file")) {
+      current.hunks.push(currentHunk);
+    } else if (!currentFileCapped && currentHunk !== undefined && (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") || line === "\\ No newline at end of file")) {
+      const lineBytes = Buffer.byteLength(line, "utf8");
+      if (
+        lineBytes > maxSingleLineBytes
+        || currentFileLines + 1 > maxSingleFileLines
+        || currentFileBytes + lineBytes > maxSingleFileBytes
+        || totalLines + currentFileLines + 1 > maxTotalLines
+        || totalBytes + currentFileBytes + lineBytes > maxTotalBytes
+      ) {
+        capCurrentFile();
+        continue;
+      }
+      currentFileLines += 1;
+      currentFileBytes += lineBytes;
       appendWorkspaceDiffLine(currentHunk, line, position);
     }
   }
-  if (current !== undefined) files.push(current);
-  return create(contract.WorkspaceDiffSchema, { workspaceId, files, truncated: false });
+  finalizeCurrent();
+  return create(contract.WorkspaceDiffSchema, { workspaceId, files, truncated });
 }
 
 function appendWorkspaceDiffLine(hunk: contract.DiffHunk, line: string, position: { old: number; next: number }): void {

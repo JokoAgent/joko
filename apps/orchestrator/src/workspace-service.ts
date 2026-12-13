@@ -373,6 +373,7 @@ export interface WorkspaceGitDiff {
   readonly index: string;
   readonly workingTree: string;
   readonly comparison: string;
+  readonly truncated?: boolean;
   readonly repositoryRevision: string;
   readonly baseRevision?: string;
   readonly headRevision?: string;
