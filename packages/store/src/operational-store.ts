@@ -3839,6 +3839,8 @@ export class OperationalStore {
       readonly piTreeForkEntryId?: string;
       readonly nativeCatalogAdoptionOperationId?: string;
       readonly automationOccurrenceRouting?: { readonly backendId: string; readonly targetId: string };
+      /** Blobs staged while reading the transcript that creates this task. */
+      readonly importedHistoryArtifacts?: readonly BlobRef[];
     } = {}
   ): StoredSession {
     return this.write(() => {
@@ -4033,6 +4035,9 @@ export class OperationalStore {
           targetId: target.descriptor.id, targetBackendId: target.descriptor.backendId, runtimeBackendId: descriptor.backendId });
       }
       this.recordNativeBindingAdoption(descriptor.id, descriptor.backendId, descriptor.binding, descriptor.createdAt);
+      for (const blob of options.importedHistoryArtifacts ?? []) {
+        this.adoptSessionArtifactRecord({ blob, sessionId: descriptor.id }, true);
+      }
       if (derivation !== undefined) {
         const externallyManaged = derivation.externalLifecycle;
         const adoptedAt = this.now();
@@ -20248,11 +20253,15 @@ export class OperationalStore {
     readonly runId?: string;
     readonly audioMetadata?: AudioArtifactMetadata;
   }): ArtifactRecord {
+    return this.adoptSessionArtifactRecord(input);
+  }
+
+  private adoptSessionArtifactRecord(input: Parameters<OperationalStore["adoptSessionArtifact"]>[0], importingHistory = false): ArtifactRecord {
     this.requireActiveRevision();
     const current = this.getArtifact(input.blob.id);
     if (operationBodyHash(current.blob) !== operationBodyHash(input.blob)) throw new StoreError("Artifact adoption identity does not match.");
     const session = this.getSession(input.sessionId).descriptor;
-    if (session.archived || session.deletedAt !== undefined || this.findPendingSessionLifecycleCleanup(session.id) !== undefined) {
+    if (session.archived && !importingHistory || session.deletedAt !== undefined || this.findPendingSessionLifecycleCleanup(session.id) !== undefined) {
       throw new StoreError("Artifact Session is unavailable.");
     }
     if (input.runId !== undefined && this.getRun(input.runId).descriptor.sessionId !== session.id) throw new StoreError("Artifact Run belongs to another Session.");

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,8 +8,11 @@ import { ExternalSessionImportService } from "@joko/contracts";
 import { OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { ArtifactStore } from "./artifact-store.js";
+import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { ExternalSessionImportManager, createExternalSessionImportService } from "./external-session-import.js";
+import { WorkspaceService } from "./workspace-service.js";
 
 const tempDirs: string[] = [];
 
@@ -153,6 +156,87 @@ function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?
 }
 
 describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it.each(["active", "archived", "cancelled"] as const)("keeps imported image bytes and ownership consistent for %s history", async outcome => {
+    const archived = outcome === "archived";
+    const root = await realpath(await makeTempDir());
+    const project = join(root, "repo"), outside = join(root, "outside");
+    await Promise.all([mkdir(project), mkdir(outside)]);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    await Promise.all([writeFile(join(project, "diagram.png"), png), writeFile(join(outside, "outside.png"), png),
+      symlink(outside, join(project, "linked"), "junction")]);
+    const store = new OperationalStore(":memory:");
+    const workspaces = new WorkspaceService();
+    registerLocalBackends(store);
+    store.upsertTarget({ id: "known-project", backendId: "claude-code", workspaceRoot: project,
+      displayName: "Trusted import project", managed: false, trusted: true });
+    const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store),
+      ingestRoots: [root], maximumBlobBytes: png.length + 1 });
+    await artifacts.initialize();
+    const [claude] = syntheticAdapters(project, join(root, "missing"));
+    let markImageStaged!: () => void, releaseParser!: () => void;
+    const imageStaged = new Promise<void>(resolve => { markImageStaged = resolve; });
+    const parserGate = new Promise<void>(resolve => { releaseParser = resolve; });
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: join(root, "data"), homeDir: root,
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] },
+      images: { artifacts, readWorkspaceFile: (...args) => workspaces.readToolWorkspaceFile(...args) }, adapters: [{
+        ...claude!, async scan(context) {
+          const result = await claude!.scan(context);
+          return { ...result, sessions: result.sessions.map(session => ({ ...session, archived })) };
+        },
+        async *parse() {
+          yield { key: "image-only", role: "user", content: "", createdAt: 1_000,
+            images: [
+              { mimeType: "image/png", base64Data: png.toString("base64") },
+              { mimeType: "image/png", filePath: join(project, "diagram.png") },
+              { mimeType: "image/png", filePath: join(outside, "outside.png") },
+              { mimeType: "image/png", filePath: join(project, "linked", "outside.png") },
+              { mimeType: "image/jpeg", base64Data: png.toString("base64") },
+              { mimeType: "image/png", base64Data: Buffer.concat([png, Buffer.alloc(2)]).toString("base64") }
+            ] };
+          if (outcome === "cancelled") { markImageStaged(); await parserGate; }
+          yield { key: "text", role: "assistant", content: "The diagram is ready.", createdAt: 1_500 };
+        }
+      }] });
+    try {
+      const request = await manager.start(["claude:cl-1"]);
+      if (outcome === "cancelled") {
+        await imageStaged;
+        expect(manager.cancel(request.requestId).cancelled).toBe(true);
+        releaseParser();
+        expect((await manager.waitForJob(request.requestId))!.items[0]).toMatchObject({ status: "cancelled", sessionId: null });
+        expect(store.listSessions({ includeArchived: true })).toEqual([]);
+        const staged = store.listArtifacts();
+        expect(staged).toHaveLength(2);
+        for (const artifact of staged) {
+          expect(artifact.sessionId).toBeUndefined();
+          expect(artifact.metadata).toMatchObject({ expiresAt: 0 });
+        }
+        return;
+      }
+      const imported = (await manager.waitForJob(request.requestId))!.items[0]!;
+      expect(imported).toMatchObject({ status: "ready", messagesWritten: 2 });
+      const sessionId = imported.sessionId!;
+      expect(store.getSession(sessionId).descriptor).toMatchObject({ archived, targetId: "known-project" });
+      const message = store.listEvents({ sessionId }).find(event => event.payload.type === "message_complete" && event.payload.role === "user");
+      if (message?.payload.type !== "message_complete") throw new Error("The imported image-only message is missing.");
+      const images = message.payload.blocks.filter(block => block.kind === "image");
+      expect(message.payload.blocks).toEqual(images);
+      expect(images.map(image => ({ kind: image.kind, name: image.blob.fileName }))).toEqual([
+        { kind: "image", name: "imported-image-1-1.png" }, { kind: "image", name: "diagram.png" }
+      ]);
+      expect(store.listArtifacts().map(artifact => artifact.blob.id).sort()).toEqual(images.map(image => image.blob.id).sort());
+      for (const { blob } of images) {
+        expect(store.getVisibleSessionArtifact(sessionId, blob.id)).toMatchObject({ sessionId, blob, metadata: {} });
+        expect((await artifacts.readBlob(blob)).data).toEqual(png);
+      }
+    } finally {
+      releaseParser();
+      manager.close();
+      await workspaces.close();
+      store.close();
+    }
+  });
+
   it.each(["scan", "start"] as const)("rechecks the original paired editor after discovery before returning or starting a batch (%s)", async phase => {
     const root = await makeTempDir();
     const store = new OperationalStore(":memory:");

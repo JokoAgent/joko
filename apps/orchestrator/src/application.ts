@@ -1351,6 +1351,7 @@ export async function createOrchestratorApplication(
   const externalSessionImport = new ExternalSessionImportManager({
     store,
     dataDirectory: config.dataDirectory,
+    images: { artifacts, readWorkspaceFile: (...args) => workspaces.readToolWorkspaceFile(...args) },
     ...(dependencies.agentImportSources ? { homeDir: dependencies.agentImportSources.home, env: dependencies.agentImportSources.environment } : {}),
     jokoPaths: {
       dataDirectories: [config.dataDirectory],

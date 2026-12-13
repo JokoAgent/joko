@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
@@ -24,6 +24,7 @@ import {
   type ImportTargetHarness,
   type JokoPaths,
   type NativeHarness,
+  type NormalizedImage,
   type NormalizedMessage,
   type SourceAdapter,
   type SourceSession
@@ -44,7 +45,8 @@ import {
   WatchExternalSessionImportResponseSchema,
   type ExternalSessionImportJob
 } from "@joko/contracts";
-import type { EventPayload, MessageBlock, NativeSessionBinding } from "@joko/core";
+import type { BlobRef, EventPayload, MessageBlock, NativeSessionBinding } from "@joko/core";
+import { isWithin } from "@joko/core/policy";
 import {
   OperationalStore,
   SESSION_RUNTIME_HANDOFF_SCOPE,
@@ -54,13 +56,26 @@ import {
 } from "@joko/store";
 
 import { ConnectionAuthenticationError, type ConnectionManager } from "./connection-manager.js";
+import type { ArtifactStore } from "./artifact-store.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
+import { sniffMediaMime } from "./extension-cards/media-sniff.js";
+import type { WorkspaceService } from "./workspace-service.js";
 
 const IMPORT_RECORDS_OWNER = "external-session-import-records";
 const IMPORT_JOBS_OWNER = "external-session-import-jobs";
 const IMPORT_CONCURRENCY = 2;
 const IMPORT_MAX_KEYS = 500;
 const IMPORT_JOB_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const IMPORT_IMAGE_LIMIT = 25 * 1024 * 1024;
+const IMPORT_IMAGE_EXPIRY_MS = 60 * 60_000;
+const IMPORT_IMAGE_EXTENSIONS = new Map([
+  ["image/png", "png"], ["image/jpeg", "jpg"], ["image/gif", "gif"], ["image/webp", "webp"]
+]);
+
+interface StagedImportImage {
+  readonly blob: BlobRef;
+  readonly assertProjectCurrent?: () => void;
+}
 
 interface StoredImportRecord {
   readonly key: string;
@@ -99,6 +114,10 @@ export interface ExternalSessionImportManagerOptions {
   readonly adapters?: readonly SourceAdapter[];
   readonly now?: () => number;
   readonly isBackendEnabled?: (backendId: string) => boolean;
+  readonly images?: {
+    readonly artifacts: Pick<ArtifactStore, "maximumBlobBytes" | "ingestBytes">;
+    readonly readWorkspaceFile: WorkspaceService["readToolWorkspaceFile"];
+  };
 }
 
 export interface ExternalSessionScanFilter {
@@ -177,13 +196,14 @@ function stringifyMessageContent(content: unknown, maxBytes: number): string {
 function normalizedMessageToEventPayload(
   message: NormalizedMessage,
   index: number,
-  maxToolResultBytes: number
+  maxToolResultBytes: number,
+  images: readonly StagedImportImage[]
 ): EventPayload | undefined {
   if (message.role === "user" || message.role === "assistant") {
     const text = stringifyMessageContent(message.content, 256 * 1024).trim();
-    if (!text) return undefined;
-    const blocks: MessageBlock[] = [{ kind: "text", text }];
-    return { type: "message_complete", role: message.role, blocks };
+    const blocks: MessageBlock[] = text ? [{ kind: "text", text }] : [];
+    for (const { blob } of images) blocks.push({ kind: "image", blob });
+    return blocks.length ? { type: "message_complete", role: message.role, blocks } : undefined;
   }
   if (message.role === "thinking") {
     const text = stringifyMessageContent(message.content, 64 * 1024).trim();
@@ -231,6 +251,7 @@ export class ExternalSessionImportManager {
   readonly #adapters?: readonly SourceAdapter[];
   readonly #now: () => number;
   readonly #isBackendEnabled: (backendId: string) => boolean;
+  readonly #images?: ExternalSessionImportManagerOptions["images"];
   readonly #jobs = new Map<string, ActiveJob>();
   readonly #reservedKeys = new Set<string>();
   readonly #listeners = new Map<string, Set<(view: ImportJobView) => void>>();
@@ -248,6 +269,7 @@ export class ExternalSessionImportManager {
     this.#adapters = options.adapters;
     this.#now = options.now ?? Date.now;
     this.#isBackendEnabled = options.isBackendEnabled ?? (() => true);
+    this.#images = options.images;
   }
 
   close(): void {
@@ -790,7 +812,7 @@ export class ExternalSessionImportManager {
       const meta = t.metadata as Record<string, unknown> | undefined;
       const active = (meta?.["state"] === undefined || meta?.["state"] === "active") && meta?.["deletedAt"] === undefined;
       return active && t.descriptor.backendId === backendId && t.descriptor.remoteWorkspace === undefined
-        && t.descriptor.trusted && t.descriptor.workspaceRoot === workspaceRoot;
+        && t.descriptor.trusted && normalizeWorkingDirForStorage(t.descriptor.workspaceRoot) === workspaceRoot;
     });
     if (existing) return existing;
     const now = this.#now();
@@ -804,6 +826,47 @@ export class ExternalSessionImportManager {
       managed: dialogue,
       trusted: true
     }, dialogue ? { kind: "dialogue" } : {}, now);
+  }
+
+  async #stageImportImage(image: NormalizedImage, target: StoredTarget | undefined, index: string, signal: AbortSignal): Promise<StagedImportImage | undefined> {
+    const images = this.#images;
+    if (!images) return undefined;
+    signal.throwIfAborted();
+    const declaredMime = image.mimeType.trim().toLowerCase();
+    const mimeType = declaredMime === "image/jpg" ? "image/jpeg" : declaredMime;
+    const extension = IMPORT_IMAGE_EXTENSIONS.get(mimeType);
+    if (!extension) return undefined;
+    const maximumBytes = Math.min(IMPORT_IMAGE_LIMIT, images.artifacts.maximumBlobBytes);
+    let bytes: Uint8Array;
+    let fileName = `imported-image-${index}.${extension}`;
+    let assertProjectCurrent: (() => void) | undefined;
+    const assertCurrent = () => { signal.throwIfAborted(); assertProjectCurrent?.(); };
+    if (image.base64Data) {
+      const base64 = image.base64Data.replace(/\s/gu, "");
+      if (base64.length > 4 * Math.ceil(maximumBytes / 3)) return undefined;
+      const decoded = Buffer.from(base64, "base64");
+      if (decoded.toString("base64").replace(/=+$/u, "") !== base64.replace(/={1,2}$/u, "")) return undefined;
+      bytes = decoded;
+    } else {
+      const path = image.filePath, root = target?.descriptor.workspaceRoot;
+      if (!path || !isAbsolute(path) || !root || !target || !isWithin(path, root)) return undefined;
+      const childPath = relative(root, path);
+      if (childPath === "") return undefined;
+      assertProjectCurrent = () => {
+        if (this.#store.findTarget(target.descriptor.id)?.revision !== target.revision) throw new Error("The imported image project changed.");
+      };
+      try {
+        bytes = await images.readWorkspaceFile({ id: target.descriptor.id, root }, childPath.split(sep).join("/"), maximumBytes, { signal, assertCurrent });
+      } catch {
+        signal.throwIfAborted();
+        return undefined;
+      }
+      fileName = basename(path);
+    }
+    if (bytes.byteLength < 1 || bytes.byteLength > maximumBytes || sniffMediaMime(bytes) !== mimeType) return undefined;
+    const artifact = await images.artifacts.ingestBytes(bytes, { fileName, mimeType, distinctRecord: true,
+      expiresAt: Date.now() + IMPORT_IMAGE_EXPIRY_MS, assertCurrent });
+    return { blob: this.#store.getArtifact(artifact.id).blob, ...(assertProjectCurrent && { assertProjectCurrent }) };
   }
 
   async #importOne(
@@ -867,8 +930,22 @@ export class ExternalSessionImportManager {
     const sessionId = existingRow && existingRow.descriptor.deletedAt !== undefined
       ? `${baseSessionId}-${now.toString(36)}`
       : baseSessionId;
+    const stagedImages: StagedImportImage[] = [];
+    let committedImages = false;
 
     try {
+      const normalizedCwd = normalizeWorkingDirForStorage(source.cwd);
+      const dialogue = candidate.dialogue || source.dialogue === true || normalizedCwd === null;
+      const currentSourceRoot = () => !dialogue && normalizedCwd && directoryExists(normalizedCwd)
+        ? normalizeWorkingDirForStorage(realpathSync(normalizedCwd)) ?? normalizedCwd : undefined;
+      // Only a project already trusted through the ordinary Target flow may supply file-backed images.
+      const imageRoot = this.#images ? currentSourceRoot() : undefined;
+      const imageTarget = imageRoot === undefined ? undefined : this.#store.listTargets().find(target => {
+        const meta = target.metadata as Record<string, unknown> | undefined;
+        return target.descriptor.backendId === route.backend.descriptor.id && target.descriptor.remoteWorkspace === undefined
+          && target.descriptor.trusted && normalizeWorkingDirForStorage(target.descriptor.workspaceRoot) === imageRoot
+          && (meta?.["state"] === undefined || meta["state"] === "active") && meta?.["deletedAt"] === undefined;
+      });
       const messages: NormalizedMessage[] = [];
       const payloads: Array<{ readonly payload: EventPayload; readonly emittedAt: number }> = [];
       for await (const msg of adapter.parse(source, {
@@ -877,8 +954,16 @@ export class ExternalSessionImportManager {
         maxToolResultBytes: MAX_TOOL_RESULT_DISPLAY_BYTES
       })) {
         if (signal.aborted || this.#disposed) throw new Error("cancelled");
-        messages.push(msg);
-        const payload = normalizedMessageToEventPayload(msg, payloads.length, MAX_TOOL_RESULT_DISPLAY_BYTES);
+        const { images, ...message } = msg;
+        messages.push(message);
+        const attachments: StagedImportImage[] = [];
+        if (msg.role === "user" && this.#images) {
+          for (const [imageIndex, image] of (images ?? []).entries()) {
+            const staged = await this.#stageImportImage(image, imageTarget, `${messages.length}-${imageIndex + 1}`, signal);
+            if (staged) { stagedImages.push(staged); attachments.push(staged); }
+          }
+        }
+        const payload = normalizedMessageToEventPayload(message, payloads.length, MAX_TOOL_RESULT_DISPLAY_BYTES, attachments);
         if (payload) {
           payloads.push({ payload, emittedAt: Number.isFinite(msg.createdAt) && msg.createdAt > 0 ? msg.createdAt : now });
           item.messagesWritten = payloads.length;
@@ -898,13 +983,12 @@ export class ExternalSessionImportManager {
       item.step = "verify";
       this.#emit(job.view);
 
-      const normalizedCwd = normalizeWorkingDirForStorage(source.cwd);
-      const dialogue = candidate.dialogue || source.dialogue === true || normalizedCwd === null;
-      const missingDir = !dialogue && normalizedCwd !== null && !directoryExists(normalizedCwd);
+      const sourceRoot = currentSourceRoot();
+      const missingDir = !dialogue && sourceRoot === undefined;
 
       let targetWorkspaceRoot: string;
-      if (!dialogue && !missingDir && normalizedCwd !== null) {
-        targetWorkspaceRoot = normalizeWorkingDirForStorage(realpathSync(normalizedCwd)) ?? normalizedCwd;
+      if (sourceRoot !== undefined) {
+        targetWorkspaceRoot = sourceRoot;
       } else {
         targetWorkspaceRoot = join(this.#dataDirectory, "imported-dialogue", route.backend.descriptor.id);
         mkdirSync(targetWorkspaceRoot, { recursive: true });
@@ -930,11 +1014,16 @@ export class ExternalSessionImportManager {
       const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
 
       let committed: StoredImportRecord | undefined;
-      this.#store.transaction((store) => {
+      committedImages = this.#store.transaction((store) => {
+        signal.throwIfAborted();
         const raced = this.#liveImportedMap().get(item.key);
         if (raced) {
           committed = raced;
-          return;
+          return false;
+        }
+        for (const image of stagedImages) {
+          if (image.assertProjectCurrent && sourceRoot !== imageRoot) throw new Error("The imported image project changed.");
+          image.assertProjectCurrent?.();
         }
         store.createSession({
           id: sessionId,
@@ -951,7 +1040,7 @@ export class ExternalSessionImportManager {
           ...(firstModel ? { providerId: firstModel.providerId, modelId: firstModel.modelId } : {}),
           createdAt,
           updatedAt
-        });
+        }, { importedHistoryArtifacts: stagedImages.map(image => image.blob) });
         for (const [index, entry] of payloads.entries()) {
           store.appendEventIfAbsent({
             id: `imp-${sessionId}-${index}`,
@@ -1000,6 +1089,7 @@ export class ExternalSessionImportManager {
         };
         store.setSetting("service", IMPORT_RECORDS_OWNER, item.key, record, now);
         committed = record;
+        return true;
       });
 
       const finalRecord = committed!;
@@ -1018,6 +1108,7 @@ export class ExternalSessionImportManager {
       item.sessionId = null;
       item.issue = cancelled ? null : /ENOSPC/u.test(message) ? "disk-full" : "read-failed";
     } finally {
+      if (!committedImages && stagedImages.length > 0) this.#store.releaseArtifactStaging(stagedImages.map(image => image.blob.id));
       this.#persistJob({ keys: job.keys, view: job.view });
       this.#emit(job.view);
     }
