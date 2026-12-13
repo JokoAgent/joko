@@ -92,6 +92,22 @@ describe("work ledger in Session handoff", () => {
 describe("native Session handoff budget", () => {
   const options = { ...handoffOptions, mode: "full" as const, targetContextWindow: 1_000_000 };
 
+  it("admits the exact 250K ASCII and 100KB ACP limits and clips the next scalar at dispatch", () => {
+    const turn = { sessionId: options.sessionId, targetContextWindow: options.targetContextWindow, input: "Continue." };
+    const ascii = "x".repeat(249_996) + "tail";
+    expect(fitSessionHandoffForInput(ascii, turn)).toBe(ascii);
+    const clipped = fitSessionHandoffForInput("z" + ascii, turn);
+    expect(clipped.length).toBeLessThanOrEqual(250_000);
+    expect(clipped).toContain("tail");
+    const acp = { ...turn, maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES };
+    const unicode = "😀".repeat((100_000 - 4) / 4) + "tail";
+    expect(fitSessionHandoffForInput(unicode, acp)).toBe(unicode);
+    const bounded = fitSessionHandoffForInput("甲" + unicode, acp);
+    expect(Buffer.byteLength(bounded, "utf8")).toBeLessThanOrEqual(100_000);
+    expect(bounded).toContain("tail");
+    expect(bounded).not.toContain("\uFFFD");
+  });
+
   it("replays entire history within the target budget and reduces it for a cross-Backend token cap", () => {
     const text = "begin " + "old conversation ".repeat(5_500) + " original ending";
     const messages = [
