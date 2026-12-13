@@ -5,7 +5,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import { capabilityNames, RunState } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { capabilityNames, decodeModelSpeed, OperationMutationSchema, OperationState, RunState } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree } from "@joko/core";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -39,7 +40,9 @@ const evidenceSteps = {
   "restore-canonical-file": { action: "lifecycle", assertions: ["restored-file-contents", "restored-line-focus", "no-duplicate-dispatch", "one-persisted-run", "one-mobile-connection", "no-application-crash", "run-succeeded"] },
   "system-back-from-files": { action: "navigation", assertions: ["opened-task-files-root", "system-back-restores-same-task"] },
   "browse-workspace-html": { action: "resource-navigation", assertions: ["canonical-html-link", "child-document-fragment", "back-and-forward", "document-reload"] },
-  "open-isolated-html-website": { action: "native-address", assertions: ["native-address-entry", "website-request-received", "website-rendered", "no-node-credentials", "return-to-file-history"] }
+  "open-isolated-html-website": { action: "native-address", assertions: ["native-address-entry", "website-request-received", "website-rendered", "no-node-credentials", "return-to-file-history"] },
+  "choose-task-model-favorite": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "explicit-model-receipt", "no-extra-run"] },
+  "inspect-new-task-model-favorites": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "no-new-session"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -50,7 +53,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "connection-add" | "connection-error" | "connection-identity-error" | "actions-scrolled" | "share-selection" | "share-selection-error"
   | "native-user-quote-menu" | "native-assistant-quote-menu"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
-  | "html-guide-chapter" | "html-guide-back" | "html-guide-forward"
+  | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error";
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -241,8 +244,9 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
 
   await beginStep("prepare-fixture");
-  const profile = { ...PI_LIKE_PROFILE, capabilities: [
-    ...PI_LIKE_PROFILE.capabilities,
+  const profile = { ...PI_LIKE_PROFILE, models: PI_LIKE_PROFILE.models.map(model => model.providerId === "test" ? { ...model, supportsFastMode: true } : model), capabilities: [
+    ...PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "model.fast_mode" ? { key: capability.key, supported: true as const } : capability),
+    { key: capabilityNames.modelList, supported: true as const },
     { key: capabilityNames.inputFile, supported: true as const },
     { key: capabilityNames.workspaceFiles, supported: true as const }
   ] };
@@ -261,6 +265,16 @@ async function runNativeScenario(): Promise<void> {
   const manager = await current.pair("Android fixture manager");
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
     createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: taskName })));
+  const favoriteModel = { providerId: "test", modelId: "text" };
+  for (const [favoriteId, effortId, fastMode] of [["native-off", "off", false], ["native-medium-fast", "medium", true]] as const) {
+    const revision = (await manager.clients.settings.getSettings({})).settings?.modelFavorites?.revision?.value ?? 0n;
+    const saved = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      payload: { case: "updateModelFavorites", value: { expectedRevision: { value: revision }, change: {
+        case: "add", value: { favoriteId, backendId: profile.id, selection: { model: favoriteModel, effortId, fastMode } }
+      } } }
+    }));
+    expect(saved.state, saved.error?.message).toBe(OperationState.SUCCEEDED);
+  }
   const { mobileNetwork } = await vi.importActual<{ mobileNetwork: {
     listWorkspaceDirectory(credential: { origin: string; authKey: string }, workspaceId: string, parent: string): Promise<{ entries: readonly unknown[] }>;
     listWorkspaceFileIndex(credential: { origin: string; authKey: string }, workspaceId: string): Promise<{ paths: readonly string[] }>;
@@ -670,6 +684,50 @@ async function runNativeScenario(): Promise<void> {
     finally { site.closeAllConnections(); await new Promise<void>((resolve) => site.close(() => resolve())); }
   }
   await completeStep();
+
+  await beginStep("choose-task-model-favorite");
+  await tap("Back to Files");
+  await tap("Back to Task");
+  await tap("Task actions");
+  await tap("Controls", true);
+  const beforeModel = (await manager.clients.session.getSession({ sessionId })).session?.model;
+  const favorite = await inspectAndroidModelFavorites("task-model-favorites");
+  await interaction("tap", () => tapNode(favorite));
+  expect((await manager.clients.session.getSession({ sessionId })).session?.model).toEqual(beforeModel);
+  await tap("Apply model settings", true);
+  const applied = await waitFor(async () => (await manager.clients.session.getSession({ sessionId })).session?.model,
+    model => model?.model?.providerId === favoriteModel.providerId && model.model.modelId === favoriteModel.modelId
+      && model.effortId === "medium" && decodeModelSpeed(model) === true, "exact favorite model settings on the original task", 20_000);
+  expect(applied).toMatchObject({ model: favoriteModel, effortId: "medium" });
+  expect(current.application.store.listRuns({ sessionId })).toHaveLength(1);
+  await waitFor(nodes, items => !items.some(node => node.contentDescription === "Close task controls")
+    && items.some(node => node.contentDescription === "Back to Tasks"), "original task after model confirmation", 15_000);
+  await completeStep();
+
+  await beginStep("inspect-new-task-model-favorites");
+  await tap("Back to Tasks");
+  const openNew = await waitNode(node => node.clickable && node.enabled && (node.contentDescription === "New task"
+    || node.contentDescription === "New" || node.text === "New"), "native New task action");
+  await interaction("tap", () => tapNode(openNew));
+  await tap("Model", true);
+  await inspectAndroidModelFavorites("new-task-model-favorites");
+  const tasks = await manager.clients.session.listSessions({ targetId: current.targetId(profile.id) });
+  expect(tasks.sessions.map(task => task.sessionId)).toEqual([sessionId]);
+  await completeStep();
+}
+
+async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-task-model-favorites"): Promise<AndroidUiNode> {
+  const filter = await waitNode(node => node.enabled && node.clickable && /^Show models: .*\btest\b/iu.test(node.contentDescription ?? ""),
+    "Test provider in the native model source filters");
+  await interaction("tap", () => tapNode(filter));
+  await waitNode(node => node.contentDescription === filter.contentDescription && node.selected === true, "selected native provider filter");
+  const saved = (node: AndroidUiNode) => node.enabled && node.clickable && /Test Text.*Saved favorite/u.test(node.contentDescription ?? "");
+  await waitNode(node => saved(node) && /Effort Off/iu.test(node.contentDescription ?? ""), "native favorite with reasoning off");
+  const visible = await waitFor(nodes, items => items.some(node => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? "")),
+    "native favorite with medium effort and fast mode", 15_000);
+  expect(visible.some(node => /Test Multimodal/u.test(node.contentDescription ?? ""))).toBe(false);
+  await screenshot(name);
+  return visible.find(node => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? ""))!;
 }
 
 async function verifyAndroidToolFocus(): Promise<void> {
