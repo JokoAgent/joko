@@ -422,6 +422,44 @@ describe("McpRouter", () => {
     expect(recorded).toHaveBeenCalledOnce();
     bridge.revoke(); await router.dispose(); store.close();
   });
+  it("confirms a Partner memory read only through the original proof and a complete inline result", async () => {
+    const recorded = vi.fn();
+    const { router, store } = await fixture({ capturePartnerLearningSave: () => ({ recordSaved: recorded }) });
+    const memory = new MakerMemoryController({ store });
+    onTestFinished(() => memory.dispose());
+    const provider = new MakerMemoryBridgeProvider(memory);
+    router.registerBridgeToolProvider(provider);
+    router.setNativeToolAdmission(async () => ({ assertCurrent: () => undefined }));
+    const source: PartnerLearningTurnSource = { occurrenceId: "read-occurrence", sessionId: "session-1", targetId: "target-1",
+      backendId: "pi", backendInstanceGeneration: 0, bindingGeneration: 1, bindingFingerprint: "read-binding",
+      sourceRunId: "read-run", sourceAttemptId: "read-attempt", sourceQueueItemId: "read-queue", nativeOccurrence: "read-original" };
+    const entry = memory.write(source.targetId, { kind: "project", name: "example", title: "Preference",
+      description: "Private summary", body: "Private contents" });
+    const bridge = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp", expectedPiGeneration: 1,
+      sessionId: source.sessionId, targetId: source.targetId });
+    const request = (requestId: string) => {
+      const tool = { requestId, serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_read" };
+      return { ...tool, sessionId: source.sessionId, targetId: source.targetId, generation: 1,
+        authorization: "Bearer " + bridge.mcpBridge.token, arguments: { entry_id: entry.id },
+        partnerLearningProof: router.registerPartnerLearningToolAuthority({ ...tool, source, assertCurrent: () => undefined }) };
+    };
+    try {
+      const original = provider.callTool.bind(provider);
+      vi.spyOn(provider, "callTool").mockImplementationOnce(async (...args) => {
+        const result = await original(...args);
+        return { ...result, structuredContent: { entry: { id: entry.id, title: entry.title } } };
+      });
+      expect(await router.executeBridgeCall(request("missing-body"))).toMatchObject({ isError: false });
+      const pending = request("confirmed-read");
+      expect(await router.executeBridgeCall({ ...pending, requestId: "other-turn" })).toMatchObject({ isError: true });
+      expect(recorded).not.toHaveBeenCalled();
+      expect(await router.executeBridgeCall(pending)).toMatchObject({ isError: false,
+        details: { mcpStructuredContent: { entry: { id: entry.id, body: entry.body } } } });
+      expect(recorded).toHaveBeenCalledExactlyOnceWith(store, { kind: "memory", action: "read", entryId: entry.id, title: entry.title });
+      expect(await router.executeBridgeCall(pending)).toMatchObject({ isError: true });
+      expect(recorded).toHaveBeenCalledOnce();
+    } finally { bridge.revoke(); }
+  });
   it("freezes Partner connection selections, preserves essential tools and leaves ordinary scopes unchanged", async () => {
     let selected = { mcpIds: new Set(["selected"]), toolsetIds: new Set(["optional-policy"]) };
     const { root, store, router } = await fixture({ targetReferences: targetId => targetId === "target-1" ? selected : undefined });

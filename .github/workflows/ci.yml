@@ -590,6 +590,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/global-memory-tidy.test.ts src/partner-learning.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/global-memory-tidy.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'confirms a Partner memory read|binds private original-turn proof'
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-learning-presentation.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.partner-learning.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.partner-learning.test.ts
