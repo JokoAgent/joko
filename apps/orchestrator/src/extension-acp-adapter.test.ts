@@ -350,6 +350,87 @@ it("closes only distinct known ACP message IDs before the one prompt settlement"
   } finally { await f.adapter.dispose(); }
 });
 
+it("closes admitted text and thinking only at effective foreground tool and plan updates", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const update = (body: object) => f.receive({ method: "session/update", params: { sessionId: "native", update: body } });
+  const text = (value: string, sessionUpdate = "agent_message_chunk") =>
+    update({ sessionUpdate, messageId: "same", content: { type: "text", text: value } });
+  const plan = (content: string) => update({ sessionUpdate: "plan", entries: [{ content }] });
+  const tool = (status: string, toolCallId = "file") => update({ sessionUpdate: "tool_call_update", toolCallId, status });
+  try {
+    await f.start();
+    await f.send();
+    tool("in_progress", "prior");
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    f.emit.mockClear();
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" });
+    text("Before ");
+    tool("completed", "prior");
+    plan(" ");
+    tool("completed", "invalid id ");
+    text("plan.");
+    plan("Inspect");
+    text("Considering ", "agent_thought_chunk");
+    plan("Inspect");
+    text("details.", "agent_thought_chunk");
+    tool("in_progress");
+    text("Reading ");
+    tool("in_progress");
+    text("file.");
+    tool("completed");
+    text("After ");
+    tool("completed");
+    text("tool.");
+    plan("Write");
+    text("Done.");
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const activity = events.filter(event => event.type !== "text_delta" && (event.type !== "thinking_delta" || event.final));
+    const callId = events.flatMap(event => event.type === "tool_start" && event.name === "update_plan" ? [event.callId] : [])[0];
+    expect(callId).toBeTruthy();
+    const thought = events.find(event => event.type === "thinking_delta");
+    expect(activity).toMatchObject([
+      { type: "message_complete", blocks: [{ text: "Before plan." }] },
+      { type: "tool_start", name: "update_plan", callId },
+      { type: "thinking_delta", final: true, finalText: "Considering details.", durationMs: expect.any(Number) },
+      { type: "message_complete", blocks: [{ kind: "thinking", streamBlockId: thought?.blockId, durationMs: expect.any(Number) }] },
+      { type: "tool_start", callId: "file" },
+      { type: "message_complete", blocks: [{ text: "Reading file." }] },
+      { type: "tool_result", callId: "file" },
+      { type: "message_complete", blocks: [{ text: "After tool." }] },
+      { type: "tool_update", name: "update_plan", callId },
+      { type: "tool_result", name: "update_plan", callId },
+      { type: "message_complete", blocks: [{ text: "Done." }], stopReason: "end_turn" },
+      { type: "done", outcome: "completed" }
+    ]);
+    expect(f.emitBackground.mock.calls.map(call => call[2])).toMatchObject([{ type: "tool_result", callId: "prior" }]);
+  } finally { await f.adapter.dispose(); }
+});
+
+it.each(["plan", "tool_call"])("does not publish a %s after cancellation during an ACP segment flush", async kind => {
+  const f = acpLifecycleFixture(undefined, "local"), gate = holdProjection();
+  const update = (body: object) => f.receive({ method: "session/update", params: { sessionId: "native", update: body } });
+  try {
+    await f.start();
+    const context = { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" };
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] }, context);
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First" } });
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledOnce());
+    f.emit.mockImplementationOnce(() => gate.pending);
+    update({ sessionUpdate: kind, entries: [{ content: "Inspect" }], toolCallId: "late" });
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "message_complete" })));
+    await f.adapter.abort(context);
+    f.finish("cancelled");
+    gate.release();
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "aborted" }));
+    expect(f.emit.mock.calls.map(([event]) => event.type)).toEqual(["text_delta", "message_complete", "done"]);
+    expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { gate.release(); await f.adapter.dispose(); }
+});
+
 it("does not publish another ACP message after cancellation during a segment flush", async () => {
   const f = acpLifecycleFixture(undefined, "local"), gate = holdProjection();
   const chunk = (text: string) => f.receive({ method: "session/update", params: { sessionId: "native",

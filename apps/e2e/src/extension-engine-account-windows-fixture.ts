@@ -124,6 +124,32 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
       expect(children).toEqual(sources);
     };
     await expectThinkingOnce();
+    const planRun = queueRunIdFrom(await submit(clients.operation, connectionId,
+      sendInputMutation(sessionId, initial.version!.generation, "ACP plan and tool boundaries")));
+    const plan = timeline.locator("[data-inline-plan-card]");
+    const expectOnePlan = async () => {
+      await plan.locator(".inline-plan__count").filter({ hasText: /^1\/2$/u }).waitFor();
+      expect(await plan.count()).toBe(1);
+      expect(await plan.locator(".inline-plan__step.is-completed").allTextContents()).toEqual(["Inspect"]);
+      expect(await plan.locator(".inline-plan__step.is-inProgress").allTextContents()).toEqual(["Write"]);
+    };
+    await expectOnePlan();
+    const activePlan = await plan.getAttribute("data-inline-plan-key");
+    expect(activePlan).toBeTruthy();
+    await writeFile(join(fixture.workspaceDirectory, "finish-acp-plan"), "continue", "utf8");
+    await waitFor(() => clients.run.getRun({ runId: planRun }), result => result.run?.state === RunState.SUCCEEDED, "the ACP plan receipt");
+    const planEvents = (await clients.session.listSessionTimeline({ sessionId, limit: 100 })).events.filter(event => event.identity?.runId === planRun);
+    const source = planEvents.flatMap(event => event.payload?.kind.case === "thinkingDelta" && event.payload.kind.value.final
+      ? [event.payload.kind.value.messageId + ":thinking:" + event.payload.kind.value.contentIndex] : []);
+    expect(source).toHaveLength(1);
+    sources.push(...source);
+    const expectSettledPlan = async () => {
+      await timeline.getByText("Finished.", { exact: true }).waitFor();
+      await expectOnePlan();
+      expect(await plan.getAttribute("data-inline-plan-key")).toBe(activePlan);
+      expect(await timeline.getByText("Late replacement", { exact: true }).count()).toBe(0);
+    };
+    await expectSettledPlan();
     await observer.page.getByRole("button", { name: "Task account", exact: true }).click();
     const task = observer.page.getByRole("dialog", { name: "Task account" });
     await task.getByText("Independent identity", { exact: true }).waitFor();
@@ -153,6 +179,7 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
     }
     await expectOneReply();
     await expectSegments();
+    await expectSettledPlan();
     await expectThinkingOnce();
     await taskAccount.click();
     await task.getByText(/Signed out/).waitFor();

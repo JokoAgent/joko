@@ -784,21 +784,24 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       return;
     }
     const kind = update["sessionUpdate"];
+    const turn = session.turn;
+    const foreground = turn && turn === promptOwner && !turn.cancelled && !turn.context.signal.aborted
+      && turn.context.runtimePolicy === undefined && turn.context.inputQueueItemId && turn.context.inputAttemptId ? turn : undefined;
     if (kind === "tool_call" || kind === "tool_call_update") {
       if (this.sessions.get(session.id) === session) {
         await this.flushBackgroundReply(session);
-        await this.updateTool(session, update);
+        await this.updateTool(session, update, foreground);
         this.armOpenToolTimer(session);
       }
       return;
     }
-    const turn = session.turn;
     if (turn?.cancelled || this.sessions.get(session.id) !== session) return;
     if (kind === "plan" || kind === "plan_update") {
       if (!turn || turn !== promptOwner || turn.context.signal.aborted) return;
       const input = acpPlanInput(update);
       const previous = turn.plan;
       if (input === undefined || previous?.input === input) return;
+      if (foreground && foreground.blocks.length && !await this.flushTurnSegment(session, foreground)) return;
       const callId = previous?.callId ?? session.planPrefix + turn.blockId;
       turn.plan = { callId, input };
       const snapshot = { callId, name: "update_plan", input, nativeHistory: {} };
@@ -853,8 +856,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       if (reply.totalCharacters + text.length > MAXIMUM_REPLY_CHARS) throw acpError("ACP_REPLY_OVERSIZED", "The task engine reply exceeded the supported size.");
       reply.totalCharacters += text.length;
       const blockKind = kind === "agent_message_chunk" ? "text" : "thinking";
-      const ownedPrompt = turn !== undefined && turn === promptOwner && !turn.context.signal.aborted
-        && turn.context.runtimePolicy === undefined && !!turn.context.inputQueueItemId && !!turn.context.inputAttemptId;
+      const ownedPrompt = foreground !== undefined;
       const ownedText = blockKind === "text" && ownedPrompt;
       if (turn && ownedPrompt) {
         // An optional native ID is a segment boundary, not a durable identity.
@@ -865,7 +867,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const endThought = ownedText ? this.closeThinking(turn) : undefined;
         if (endText || endThought) {
           if (endThought) await turn.context.emit(endThought);
-          else await this.flushTurnSegment(turn);
+          else if (!await this.flushTurnSegment(session, turn)) return;
           if (session.turn !== turn || turn.cancelled || turn.context.signal.aborted || session.closing !== undefined
             || this.sessions.get(session.id) !== session) return;
           try { session.owner.assertCurrent(); } catch { return; }
@@ -917,12 +919,24 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       finalText: block.text, durationMs, nativeHistory: {} };
   }
 
-  private async flushTurnSegment(turn: AcpTurn): Promise<void> {
-    if (turn.blocks.length === 0) return;
+  private async flushTurnSegment(session: AcpLiveSession, turn: AcpTurn): Promise<boolean> {
+    const current = () => {
+      if (session.turn !== turn || turn.cancelled || turn.context.signal.aborted || session.closing !== undefined
+        || this.sessions.get(session.id) !== session) return false;
+      try { session.owner.assertCurrent(); return true; } catch { return false; }
+    };
+    if (!current()) return false;
+    if (turn.blocks.length === 0) return true;
+    const final = this.closeThinking(turn);
+    if (final) {
+      await turn.context.emit(final);
+      if (!current()) return false;
+    }
     const blocks = turn.blocks.splice(0);
     turn.blockId = randomUUID();
     turn.textMessageId = undefined;
     await turn.context.emit({ type: "message_complete", role: "assistant", blocks, nativeHistory: {} });
+    return current();
   }
 
   private async trackAgentContext(session: AcpLiveSession, turn: AcpTurn | undefined, used: number, compacted: boolean): Promise<void> {
@@ -941,7 +955,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (latest === null && before > 0 && session.closing === undefined && this.sessions.get(session.id) === session) {
       const tokensBefore = reading === 0 || dropped ? before : undefined;
       const tokensAfter = dropped ? reading : undefined;
-      if (turn) await this.flushTurnSegment(turn);
+      if (turn) {
+        if (!await this.flushTurnSegment(session, turn)) return;
+      }
       else await this.flushBackgroundReply(session);
       const boundary: Extract<EventPayload, { type: "compaction" }> = {
         type: "compaction",
@@ -970,7 +986,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     await this.options.emitBackground(session.id, session.binding, { type: "message_complete", role: "assistant", blocks: reply.blocks, nativeHistory: {} });
   }
 
-  private async updateTool(session: AcpLiveSession, update: Readonly<Record<string, unknown>>): Promise<void> {
+  private async updateTool(session: AcpLiveSession, update: Readonly<Record<string, unknown>>, foreground?: AcpTurn): Promise<void> {
     const id = safeIdentifier(update["toolCallId"]);
     // Only this binding's private namespace is reserved; ordinary ACP tools can use "plan:" IDs.
     if (id === undefined || id.startsWith(session.planPrefix) || session.closedTools.has(id)) return;
@@ -978,6 +994,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (tool === undefined) {
       const turn = session.turn;
       if (turn?.cancelled) return;
+      if (foreground && foreground === turn && foreground.blocks.length && !await this.flushTurnSegment(session, foreground)) return;
       const name = redactSecrets(safeIdentifier(update["title"]) ?? "Task engine tool");
       tool = { name, turn, attemptId: turn?.context.inputAttemptId, input: displayAcpValue(update["rawInput"] ?? undefined),
         work: acpToolWorkDetails(update, {}), content: "", rawOutput: "" };
@@ -998,7 +1015,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     tool.work = work;
     const status = update["status"], output = tool.content || tool.rawOutput;
     const settled = status === "completed" || status === "failed";
-    if (replacesInput || replacesWork || (!settled && output !== previous)) await this.emitTool(session, tool, {
+    const changed = replacesInput || replacesWork || (!settled && output !== previous);
+    // A previous prompt's background tool, duplicate progress or a rejected ID cannot split the current answer.
+    if ((changed || settled) && foreground && tool.turn === foreground && foreground.blocks.length) {
+      if (!await this.flushTurnSegment(session, foreground) || session.tools.get(id) !== tool) return;
+    }
+    if (changed) await this.emitTool(session, tool, {
       type: "tool_update", callId: id, name: tool.name,
       ...(replacesInput ? { input } : {}),
       ...(replacesInput || replacesWork ? { work } : {}), output, outputMode: "replace"

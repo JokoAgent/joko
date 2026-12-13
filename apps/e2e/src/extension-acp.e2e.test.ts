@@ -258,6 +258,37 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       ] })));
       expect(thoughtEvents.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
       expect(deltas.every(item => item.owner === deltas[0]!.owner)).toBe(true);
+      const planned = await send("ACP plan and tool boundaries");
+      const planInput = JSON.stringify({ plan: [{ step: "Inspect", status: "completed" }, { step: "Write", status: "in_progress" }] });
+      const planTools = async () => (await clients.tool.listToolCalls({ sessionId, runId: planned })).toolCalls
+        .filter(call => call.toolId === "update_plan");
+      const scope = { kind: { case: "session" as const, value: { sessionId, recentTimelineItems: 200 } } };
+      const live = await waitFor(async () => (await clients.event.getSnapshot({ scope })).snapshot?.timeline.find(event =>
+        event.identity?.runId === planned && event.payload?.kind.case === "toolCallUpdated"
+        && event.payload.kind.value.toolCall?.toolId === "update_plan"), Boolean, "the running ACP plan replacement");
+      expect(live?.payload?.kind).toMatchObject({ case: "toolCallUpdated", value: { toolCall: {
+        state: ToolCallState.RUNNING, arguments: [{ value: { case: "text", value: planInput } }]
+      } } });
+      const [plan] = await planTools();
+      expect(plan?.state).toBe(ToolCallState.RUNNING);
+      await writeFile(join(fixture.workspaceDirectory, "finish-acp-plan"), "continue", "utf8");
+      expect((await terminalRun(planned)).run?.state).toBe(RunState.SUCCEEDED);
+      expect(await planTools()).toMatchObject([{ toolCallId: plan!.toolCallId, state: ToolCallState.SUCCEEDED,
+        arguments: [{ value: { case: "text", value: planInput } }] }]);
+      const stored = (await timeline()).filter(event => event.identity?.runId === planned);
+      const inOrder = stored.flatMap(event => {
+        const kind = event.payload?.kind;
+        if (kind?.case === "messageCompleted" && kind.value.role === MessageRole.ASSISTANT) {
+          return kind.value.blocks.map(block => block.content.case === "text" ? block.content.value : block.content.case);
+        }
+        if (kind?.case === "toolCallStarted" || kind?.case === "toolCallUpdated" || kind?.case === "toolCallCompleted") {
+          return [kind.case + "/" + (kind.value.toolCall?.toolCallId === plan!.toolCallId ? "plan" : kind.value.toolCall?.toolCallId)];
+        }
+        return [];
+      });
+      expect(inOrder).toEqual(["Inspecting.", "toolCallStarted/plan", "thinking", "toolCallStarted/inspect",
+        "toolCallCompleted/inspect", "Writing.", "toolCallUpdated/plan", "toolCallCompleted/plan", "Finished."]);
+      expect(stored.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
       for (const input of ["invalid-result", "rpc-error"]) {
         const { run } = await terminalRun(await send(input));
         expect(run?.state).toBe(RunState.FAILED);
@@ -578,6 +609,23 @@ input.on("line", line => {
     if (prompt === "rpc-error") return send({ id, error: { code: -32603, message: "Fixture rejected the prompt." } });
     if (prompt === "fixture-account-limit") return send({ id, error: { code: -32603, message: "private-native-text",
       data: { _meta: { joko: { kind: "usage-limit", resetsAt: Date.now() + 120000 } }, token: "never-public" } } });
+    if (prompt === "ACP plan and tool boundaries") {
+      const text = text => update({ sessionUpdate: "agent_message_chunk", messageId: "same", content: { type: "text", text } });
+      text("Inspecting.");
+      update({ sessionUpdate: "plan", entries: [{ content: "Inspect", status: "in_progress" }] });
+      update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Check the sources." } });
+      update({ sessionUpdate: "tool_call", toolCallId: "inspect", title: "Inspect", status: "in_progress" });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "inspect", status: "completed", rawOutput: "Read" });
+      text("Writing.");
+      update({ sessionUpdate: "plan_update", plan: { entries: [{ title: "Inspect", status: "completed" }, { step: "Write", status: "in_progress" }] } });
+      const pending = setInterval(() => {
+        if (!existsSync(join(cwd, "finish-acp-plan"))) return;
+        clearInterval(pending);
+        complete(id, "Finished.");
+        update({ sessionUpdate: "plan", entries: [{ content: "Late replacement" }] });
+      }, 25);
+      return;
+    }
     if (prompt === "ACP thought receipt") {
       const think = text => update({ sessionUpdate: "agent_thought_chunk", messageId: "engine-id", content: { type: "text", text } });
       think("Initial ");
