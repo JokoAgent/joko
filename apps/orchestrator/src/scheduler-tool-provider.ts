@@ -324,7 +324,7 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
   ),
   { ...tool(
     "interactive_card",
-    "Create or update Feishu or Lark status cards in the current scheduled run's approved conversation. Use only for requested cards or progress. Use a distinct operationId for each change across all cards and the returned cardId with revision plus one for edits. For streaming, create with streaming=true and send the full text for each stream or close. Never retry an uncertain delivery.",
+    "Create or update Feishu or Lark cards in the current scheduled run's approved conversation. Use only for requested cards or progress. Use a distinct operationId for each change across all cards and the returned cardId with revision plus one for edits. Only the connected owner may submit a button or form to the original conversation. Reference a form by name on a button. Never request secrets. For streaming, create with streaming=true and send the full text for each stream or close. Add controls only after closing the stream. Never retry an uncertain delivery.",
     objectSchema({
       op: { type: "string", enum: ["create", "update", "stream", "close"] },
       operationId: { type: "string", minLength: 1, maxLength: 128 },
@@ -332,7 +332,7 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
       revision: { type: "integer", minimum: 2 },
       streaming: { type: "boolean" },
       expiresAt: { type: "integer", minimum: 1, description: "Expiry as Unix milliseconds, at most fourteen days from creation." },
-      card: objectSchema({ title: { type: "string", maxLength: 256 }, markdown: { type: "string", maxLength: 16_000 } }),
+      card: taskCardSchema(),
       text: { type: "string", maxLength: 16_000 }
     }, ["op", "operationId"]),
     true
@@ -1818,6 +1818,26 @@ function tool(
     inputSchema,
     requiresPermission
   };
+}
+
+function taskCardSchema() {
+  const label = { type: "string", minLength: 1, maxLength: 256 };
+  const name = { type: "string", pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" };
+  const field = objectSchema({
+    name, label, required: { type: "boolean" },
+    type: { type: "string", enum: ["input", "select", "multiSelect", "person", "people", "date", "time", "datetime", "checkbox"] },
+    options: { type: "array", minItems: 1, maxItems: 50, items: objectSchema({ value: label, label }, ["value", "label"]) }
+  }, ["name", "type", "label"]);
+  return objectSchema({
+    title: label, markdown: { type: "string", maxLength: 16_000 },
+    links: { type: "array", maxItems: 20, items: objectSchema({ label, url: { type: "string", maxLength: 2048 } }, ["label", "url"]) },
+    forms: { type: "array", maxItems: 12, items: objectSchema({
+      name, fields: { type: "array", minItems: 1, maxItems: 30, items: field }
+    }, ["name", "fields"]) },
+    actions: { type: "array", maxItems: 30, items: objectSchema({
+      name, label, mode: { type: "string", enum: ["once", "repeat"] }, form: name
+    }, ["name", "label", "mode"]) }
+  });
 }
 
 function objectSchema(

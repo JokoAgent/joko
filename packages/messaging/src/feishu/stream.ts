@@ -2,6 +2,7 @@ import * as Lark from "@larksuiteoapi/node-sdk";
 
 import { MessagingTransportError } from "../types.js";
 import { requiredFeishuIdentifier } from "./codec.js";
+import { readTaskSubmission } from "./task-card.js";
 import type {
   FeishuCallbackUpdate,
   FeishuCardActionEnvelope,
@@ -171,6 +172,11 @@ export class FeishuStreamClient {
   }
 
   #handleCardAction(value: unknown): unknown {
+    const submission = readTaskSubmission(value);
+    if (submission) {
+      this.#push({ callbackId: "task-card:" + submission.id, kind: "task_card", submission });
+      return { toast: { type: "info", content: "Response received / 已收到回复" } };
+    }
     const action = parseCardAction(value, this.#service, this.#connectionId, this.#now());
     if (action !== null) this.#push({ callbackId: action.callbackId, kind: "card_action", action });
     return action === null ? {} : { toast: { type: "success", content: "Response received" } };

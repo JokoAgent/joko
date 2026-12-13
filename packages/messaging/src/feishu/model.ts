@@ -1,4 +1,5 @@
 import type { MessagingReplyContext } from "../types.js";
+import type { FeishuTaskSubmission } from "./task-card.js";
 
 export type FeishuService = "feishu" | "lark";
 
@@ -42,6 +43,7 @@ export interface FeishuCardActionEnvelope {
 }
 
 export type FeishuCallbackUpdate =
+  | { readonly callbackId: string; readonly kind: "task_card"; readonly submission: FeishuTaskSubmission }
   | {
       readonly callbackId: string;
       readonly kind: "message";

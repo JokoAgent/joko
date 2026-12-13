@@ -8,6 +8,7 @@ import type {
 import { feishuAddress, feishuAttachmentCoordinate } from "./codec.js";
 import { parseFeishuContent } from "./content.js";
 import type { FeishuCallbackUpdate, FeishuHistoryMessage, FeishuService } from "./model.js";
+import type { FeishuTaskSubmission } from "./task-card.js";
 
 export interface FeishuNormalizationOptions {
   readonly service: FeishuService;
@@ -22,6 +23,7 @@ export interface FeishuNormalizationOptions {
 }
 
 export interface FeishuNormalizationResult {
+  readonly taskSubmissions?: readonly FeishuTaskSubmission[];
   readonly events: readonly MessagingInboundEvent[];
   readonly ignored: readonly MessagingIgnoredInbound[];
   readonly groupObservations: readonly MessagingGroupObservation[];
@@ -38,6 +40,7 @@ export function normalizeFeishuUpdates(
   const events: MessagingInboundEvent[] = [];
   const ignored: MessagingIgnoredInbound[] = [];
   const observations: MessagingGroupObservation[] = [];
+  const taskSubmissions: FeishuTaskSubmission[] = [];
   const seen = new Set<string>();
   let effectiveOwner = options.ownerUserId;
   let ownerClaim: string | null = null;
@@ -48,6 +51,12 @@ export function normalizeFeishuUpdates(
       continue;
     }
     seen.add(update.callbackId);
+    if (update.kind === "task_card") {
+      // Callbacks cannot claim ownership, even in a batch with a first DM.
+      if (options.ownerUserId && options.ownerUserId === update.submission.actor) taskSubmissions.push(update.submission);
+      else ignored.push(ignoredUpdate(update.callbackId, "unauthorized"));
+      continue;
+    }
     if (update.kind === "card_action") {
       const action = update.action;
       if (effectiveOwner === null || action.operatorOpenId !== effectiveOwner) {
@@ -208,6 +217,7 @@ export function normalizeFeishuUpdates(
 
   return {
     events,
+    ...(taskSubmissions.length ? { taskSubmissions } : {}),
     ignored,
     groupObservations: observations,
     interactionReplyCandidates: [],

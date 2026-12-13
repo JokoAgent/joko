@@ -5,5 +5,6 @@ export * from "./content.js";
 export * from "./model.js";
 export * from "./normalize.js";
 export * from "./stream.js";
+export * from "./task-card.js";
 export * from "./text.js";
 export * from "./transport.js";

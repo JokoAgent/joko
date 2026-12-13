@@ -1,5 +1,5 @@
 import { redactSecrets } from "@joko/core";
-import type { FeishuTaskCardChange } from "@joko/messaging";
+import { isFeishuTaskControls, type FeishuTaskCardChange, type FeishuTaskControls } from "@joko/messaging";
 import { operationBodyHash } from "@joko/store";
 
 export class ScheduleCardError extends Error {
@@ -12,6 +12,7 @@ export interface ScheduleCardRecord {
   readonly streaming: boolean;
   readonly entityId?: string;
   readonly messageId?: string;
+  readonly chatId?: string;
   readonly expiresAt: number;
   readonly terminal: boolean;
   /** Only request digests and receipts, never the card text or caller's keys. */
@@ -20,6 +21,7 @@ export interface ScheduleCardRecord {
 }
 
 export interface ScheduleCardInput {
+  readonly controls?: FeishuTaskControls;
   readonly op: FeishuTaskCardChange["op"];
   readonly operationId: string;
   readonly cardId?: string;
@@ -31,7 +33,7 @@ export interface ScheduleCardInput {
 }
 
 function invalid(): never {
-  throw new ScheduleCardError("INVALID_ARGS", "Use a title and Markdown for a task card, or the full text of the current stream.");
+  throw new ScheduleCardError("INVALID_ARGS", "Check card fields, button and form names, HTTPS links and streaming state. Close a stream before adding controls.");
 }
 
 function safeText(value: unknown, limit: number): string {
@@ -55,17 +57,22 @@ export function parseScheduleCard(args: Readonly<Record<string, unknown>>): Sche
     return { ...base, op, text: safeText(text, 16_000), streaming: op === "stream" };
   }
   if (text !== undefined || card === null || typeof card !== "object" || Array.isArray(card)
-    || Object.keys(card).some(key => key !== "title" && key !== "markdown")) invalid();
+    || Object.keys(card).some(key => !["title", "markdown", "actions", "forms", "links"].includes(key))) invalid();
   const body = card as Record<string, unknown>;
+  const { actions = [], forms = [], links = [] } = body;
+  const controls = { actions, forms, links };
+  if (!isFeishuTaskControls(controls)) invalid();
+  const interactive = !!(controls.actions.length || controls.forms.length || controls.links.length);
+  if (interactive && (streaming || !safeText(JSON.stringify(controls), 32_768))) invalid();
   const title = body["title"] === undefined ? undefined : safeText(body["title"], 256);
   const markdown = safeText(body["markdown"] ?? "", 16_000);
-  if (!markdown.trim() && !title?.trim() && !streaming) invalid();
-  return { ...base, op, text: markdown, streaming: streaming === true, ...(title ? { title } : {}),
+  if (!markdown.trim() && !title?.trim() && !streaming && !interactive) invalid();
+  return { ...base, op, text: markdown, streaming: streaming === true, ...(title ? { title } : {}), ...(interactive ? { controls } : {}),
     ...(typeof expiresAt === "number" ? { expiresAt } : {}) };
 }
 
 export function prepareScheduleCard(runId: string, cards: readonly ScheduleCardRecord[], input: ScheduleCardInput,
-  now: number, terminal: boolean) {
+  now: number, terminal: boolean, used: readonly string[] = []) {
   // Caller operation IDs are unique across the run, including across cards.
   // The host closes each card independently after the turn ends.
   const key = operationBodyHash(terminal ? [runId, true, input.cardId, input.operationId] : [runId, false, input.operationId]);
@@ -95,8 +102,9 @@ export function prepareScheduleCard(runId: string, cards: readonly ScheduleCardR
   const before = saved ?? { id: operationBodyHash([runId, key]).slice(7, 55), revision: 0, streaming: false,
     expiresAt, terminal: false, operations: [] };
   const change: FeishuTaskCardChange = { op: input.op, text: input.text, revision, streaming: input.streaming,
+    ...(input.controls ? { controls: { cardId: before.id, value: input.controls, used } } : {}),
     ...(input.title ? { title: input.title } : {}), ...(saved?.entityId ? { entityId: saved.entityId } : {}), operationId: key.slice(7, 39) };
-  const record = (state: ScheduleCardRecord["operations"][number]["state"], result?: { readonly entityId: string; readonly messageId?: string }): ScheduleCardRecord => ({
+  const record = (state: ScheduleCardRecord["operations"][number]["state"], result?: { readonly entityId: string; readonly messageId?: string; readonly chatId?: string }): ScheduleCardRecord => ({
     ...before, terminal, ...(result ? { ...result, revision, streaming: input.streaming } : {}),
     operations: [...before.operations, { key, digest, revision, state }]
   });

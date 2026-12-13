@@ -1,10 +1,34 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { FeishuStreamClient } from "./stream.js";
+import { normalizeFeishuUpdates } from "./normalize.js";
 
 const NOW = Date.UTC(2026, 8, 22, 12, 0, 0);
 
 describe("FeishuStreamClient", () => {
+  it("keeps app form callbacks separate from approvals and requires a previously bound owner", async () => {
+    let handlers: Readonly<Record<string, (value: unknown) => unknown>> = {};
+    const client = new FeishuStreamClient({ appId: "cli_app", appSecret: "private-app-secret", service: "lark",
+      connectionId: "one", createDispatcher(value) { handlers = value; return value; },
+      createClient: callbacks => ({ start: async () => { callbacks.onReady(); }, close: vi.fn() }) });
+    await client.connect();
+    const cardId = "a".repeat(48);
+    const raw = { operator: { open_id: "ou_owner" }, token: "never-expose-this-token",
+      context: { open_message_id: "om_1", open_chat_id: "oc_1" },
+      action: { name: "joko_form_" + cardId + "_1_0", form_value: { joko_field_0_0: "/reset" } } };
+    handlers["card.action.trigger"]!(raw);
+    handlers["card.action.trigger_v1"]!(raw);
+    const poll = await client.poll({ cursor: null, timeoutSeconds: 0 });
+    expect(JSON.stringify(poll)).not.toContain(raw.token);
+    const normalize = (ownerUserId: string | null) => normalizeFeishuUpdates(poll.updates, {
+      service: "lark", connectionId: "one", appId: "cli_app", botOpenId: "ou_bot", ownerUserId, groupActivation: {} });
+    expect(normalize(null).taskSubmissions).toBeUndefined();
+    expect(normalize("ou_other").taskSubmissions).toBeUndefined();
+    expect(normalize("ou_owner")).toMatchObject({ events: [], ownerClaimProviderUserId: null,
+      taskSubmissions: [{ cardId, revision: 1, form: true, button: 0, fields: { joko_field_0_0: "/reset" } }] });
+    await client.close();
+  });
+
   it("drains accepted Lark messages and card actions before reporting a terminal connection error", async () => {
     let handlers: Readonly<Record<string, (value: unknown) => unknown>> = {};
     let failConnection!: (error: Error) => void;

@@ -19,6 +19,7 @@ import {
   type FeishuNormalizationResult,
   type FeishuPollResult,
   type FeishuTaskCardChange,
+  type FeishuTaskSubmission,
   type FeishuTransportOptions,
   type DiscordGatewayUpdate,
   type DiscordNormalizationResult,
@@ -3537,8 +3538,8 @@ describe("MessagingManager", () => {
     return { fixture, transport, adapter, enabled };
   }
 
-  it.each(["failed", "uncertain", "revoked", "multiple", "mixed"] as const)("fences a scheduled Feishu task card across recovery and a %s terminal update", async outcome => {
-    const { fixture, transport } = await connectedFeishuTopic();
+  async function runningCardSchedule() {
+    const { fixture, transport, adapter } = await connectedFeishuTopic();
     const { store, manager } = fixture;
     const conversation = store.listMessagingConversations({ targetId: "target-one", statuses: ["active"] })
       .find(row => row.providerThreadId === "omt_topic")!;
@@ -3561,6 +3562,56 @@ describe("MessagingManager", () => {
       store.recordScheduleRun(schedule.id, runId, "running");
       capture(sessionId);
     });
+    return { fixture, transport, adapter, sessionId, service, schedule, runId };
+  }
+
+  it("admits a scheduled Feishu task card form exactly once in the original topic after settlement and restart", async () => {
+    const { fixture, transport, adapter, service, schedule, sessionId, runId } = await runningCardSchedule();
+    const { store, manager } = fixture;
+    let delivery = service();
+    const card = { title: "Status", actions: [
+      { name: "decide", label: "Answer", mode: "once", form: "review" },
+      { name: "refresh", label: "Refresh", mode: "repeat" }
+    ], forms: [{ name: "review", fields: [{ type: "select", name: "choice", label: "Private label", required: true,
+      options: [{ label: "Later", value: "later" }] }] }] };
+    const send = (args: Record<string, unknown>) => delivery.taskCard(sessionId, runId, parseScheduleCard(args), new AbortController().signal, () => {});
+    expect(() => send({ op: "create", operationId: "form", streaming: true, card })).toThrow();
+    const { cardId } = await send({ op: "create", operationId: "form", card });
+    await send({ op: "update", operationId: "edit", cardId, revision: 2, card });
+    store.updateRunState({ runId, state: "completed", endedAt: Date.now(), traceId: runId });
+    delivery.drain();
+    delivery = service();
+    manager.setScheduleCardHandler((id, event) => delivery.taskSubmission(id, event));
+    const event = { id: "1".repeat(64), cardId, messageId: "om_card_1", chatId: "oc_group", actor: "ou_owner", revision: 2,
+      form: true, button: 0, fields: { joko_field_0_0: "later" } };
+    const receive = (input: FeishuTaskSubmission) => delivery.taskSubmission(transport.connectionId, input);
+    for (const change of [{ actor: "guest" }, { messageId: "other" }, { chatId: "other" }, { revision: 1 }, { fields: {} },
+      { form: false }, { button: 1 }, { fields: { joko_field_0_0: "other" } }, { fields: { unexpected: "later" } }]) {
+      expect(receive({ ...event, ...change })).toBeUndefined();
+    }
+    expect(delivery.taskSubmission("wrong-connection", event)).toBeUndefined();
+    expect(() => store.transaction(() => { receive(event)!.admitted(); throw new Error("rollback"); })).toThrow("rollback");
+    transport.submitCards([event, event, { ...event, id: "2".repeat(64) }]);
+    await vi.waitFor(() => expect(store.getMessagingConnection(transport.connectionId).cursor).toBe("feishu-card-batch"));
+    await vi.waitFor(() => expect(adapter.inputs).toHaveLength(2));
+    expect(adapter.inputs[1]?.text).toContain('"choice":"later"');
+    expect(adapter.inputs[1]?.text).toContain('"action":"decide"');
+    expect(store.listMessagingInboundRequests()).toHaveLength(2);
+    expect(store.listMessagingInboundRequests().every(row => row.conversationId === store.listMessagingConversations({ sessionId })[0]?.id)).toBe(true);
+    delivery = service();
+    expect(receive({ ...event, id: "3".repeat(64) })).toBeUndefined();
+    const other = { ...event, id: "4".repeat(64), button: 1, form: false, fields: {} };
+    expect(receive(other)?.text).toContain("refresh");
+    expect(JSON.stringify(store.listSettings("service", "schedule.result-delivery.cards.v1").map(row => row.value))).not.toContain("Private label");
+    delivery.configure("desktop", schedule, { groupKey: "", channelKey: "" });
+    expect(receive(other)).toBeUndefined();
+    delivery.drain();
+    expect(store.listSettings("service", "schedule.result-delivery.cards.v1")).toHaveLength(0);
+  });
+
+  it.each(["failed", "uncertain", "revoked", "multiple", "mixed"] as const)("fences a scheduled Feishu task card across recovery and a %s terminal update", async outcome => {
+    const { fixture: { store }, transport, sessionId, service, schedule, runId } = await runningCardSchedule();
+    let delivery = service();
     const current = vi.fn(), signal = new AbortController().signal;
     const send = (args: Record<string, unknown>, task = sessionId) => delivery.taskCard(task, runId, parseScheduleCard(args), signal, current);
     const start = { op: "create", operationId: "start", card: { title: "Report", markdown: "Private progress" }, streaming: true };
@@ -5130,6 +5181,12 @@ class BlockingWeComReplyTransport extends FakeWeComTransport {
 }
 
 class FakeFeishuTransport {
+  #release!: (value: FeishuPollResult) => void;
+  readonly #cardBatch = new Promise<FeishuPollResult>(resolve => { this.#release = resolve; });
+  submitCards(submissions: FeishuTaskSubmission[]) {
+    this.#release({ updates: submissions.map(submission => ({ kind: "task_card", callbackId: "task-card:" + submission.id, submission })),
+      nextCursor: "feishu-card-batch" });
+  }
   readonly taskCards: FeishuTaskCardChange[] = [];
   cardUnknown = false;
   async applyTaskCard(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal, assertCurrent: () => void) {
@@ -5189,10 +5246,13 @@ class FakeFeishuTransport {
       this.#delivered = true;
       return { updates: [], nextCursor: "feishu-cursor-1" };
     }
+    if (input.cursor === "feishu-cursor-1") return Promise.race([this.#cardBatch, waitForAbort(input.signal)]);
     return waitForAbort(input.signal);
   }
 
   normalize(_updates: readonly FeishuCallbackUpdate[]): FeishuNormalizationResult {
+    if (_updates.length) return { events: [], ignored: [], groupObservations: [], interactionReplyCandidates: [],
+      ownerClaimProviderUserId: null, taskSubmissions: _updates.flatMap(row => row.kind === "task_card" ? [row.submission] : []) };
     if (this.batch.ownerClaimProviderUserId !== null) this.#ownerUserId = this.batch.ownerClaimProviderUserId;
     const bindAddress = (address: MessagingAddress): MessagingAddress => ({
       ...address,

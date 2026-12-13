@@ -71,7 +71,7 @@ import {
   type WeChatRawMessage,
   type WeChatTransportOptions
 } from "@joko/messaging";
-import { scheduleResultDedupePrefix, type ScheduleResultRoute } from "./schedule-result-delivery.js";
+import { scheduleResultDedupePrefix, type ScheduleResultDelivery, type ScheduleResultRoute } from "./schedule-result-delivery.js";
 import {
   IMessageTransport, iMessageAddress, iMessageOutboundGuid, parseIMessageConfiguration, splitIMessageText,
   type IMessageBatch, type IMessageConfiguration, type IMessageEcho, type IMessageTransportOptions
@@ -632,6 +632,7 @@ export class MessagingManager {
   #closeFlight?: Promise<void>;
   #partnerRuntime: PartnerMessagingRuntime | undefined;
   #scheduleResultCurrent: ((delivery: MessagingDeliveryRecord) => boolean) | undefined;
+  #taskSubmission?: ScheduleResultDelivery["taskSubmission"];
   #unsubscribeProgress: (() => void) | undefined;
   readonly #feishuProgress = new Map<string, { readonly connectionId: string; readonly generation: number; readonly controller: AbortController;
     readonly blocks: Map<string, string>; flushed: string; timer?: ReturnType<typeof setTimeout>; inFlight: boolean }>();
@@ -774,6 +775,8 @@ export class MessagingManager {
 
   setPartnerRuntime(runtime: PartnerMessagingRuntime): void { this.#partnerRuntime = runtime; }
   setScheduleResultGuard(current: (delivery: MessagingDeliveryRecord) => boolean): void { this.#scheduleResultCurrent = current; }
+
+  setScheduleCardHandler(handler: ScheduleResultDelivery["taskSubmission"]): void { this.#taskSubmission = handler; }
 
   scheduleResultTargets(sessionId: string, conversationId?: string): ScheduleResultRoute[] {
     if (!sessionId) return [];
@@ -2402,6 +2405,27 @@ export class MessagingManager {
         updatedAt: this.#now()
       });
     }
+    if ("taskSubmissions" in batch && (activeConnection.channel === "feishu" || activeConnection.channel === "lark")) {
+      for (const submission of batch.taskSubmissions ?? []) {
+        signal.throwIfAborted();
+        const providerRequestId = "task-card:" + submission.id;
+        const existing = this.#store.findMessagingInboundRequestByProviderId({
+          connectionId: activeConnection.id, channelGeneration: activeConnection.generation, providerRequestId
+        });
+        if (submission.actor !== activeConnection.ownerProviderUserId || existing && existing.status !== "preparing") continue;
+        const card = this.#taskSubmission?.(activeConnection.id, submission);
+        if (!card) continue;
+        const conversation = this.#store.getMessagingConversation(card.conversationId);
+        if (!conversation.sessionId || conversation.connectionId !== activeConnection.id || conversation.status !== "active"
+          || conversation.channelGeneration !== activeConnection.generation) continue;
+        await this.#admitMessage(activeConnection, transport, {
+          kind: "message", messageId: submission.messageId, providerRequestIds: [providerRequestId],
+          address: addressFor(activeConnection, conversation), text: card.text, occurredAt: this.#now(),
+          speaker: { providerUserId: submission.actor, displayName: submission.actor, username: null, isBot: false, isOwner: true },
+          ambient: false, protectedContent: false, attachments: [], unsupported: [], replyContext: null
+        }, signal, undefined, undefined, card);
+      }
+    }
     const isRecordedReply = (event: MessagingInboundMessage): boolean => activeConnection.channel === "imessage"
       && this.#store.hasMessagingInteractionRequest(activeConnection.id, activeConnection.generation, event.providerRequestIds[0]!);
     const recordedReplies = new Set(batch.events.flatMap(event => event.kind === "message" && isRecordedReply(event)
@@ -3417,9 +3441,11 @@ export class MessagingManager {
     event: MessagingInboundMessage,
     signal: AbortSignal,
     contextToken?: string,
-    acknowledge?: () => Promise<void>
+    acknowledge?: () => Promise<void>,
+    card?: ReturnType<ScheduleResultDelivery["taskSubmission"]>
   ): Promise<void> {
-    const conversation = this.#ensureConversation(connection, event.address, event.occurredAt);
+    const conversation = card ? this.#store.getMessagingConversation(card.conversationId)
+      : this.#ensureConversation(connection, event.address, event.occurredAt);
     if (connection.channel === "imessage") {
       const previous = this.#store.findMessagingInboundRequestByProviderId({
         connectionId: connection.id, channelGeneration: connection.generation, providerRequestId: event.providerRequestIds[0]!
@@ -3432,7 +3458,7 @@ export class MessagingManager {
       conversationId: conversation.id,
       providerRequestIds: event.providerRequestIds,
       providerMessageId: event.messageId,
-      bodyHash: operationBodyHash(event),
+      bodyHash: operationBodyHash(card ? { ...event, occurredAt: 0 } : event),
       protectedContent: event.protectedContent,
       occurredAt: event.occurredAt,
       receivedAt: this.#now()
@@ -3453,7 +3479,7 @@ export class MessagingManager {
     // exact reply stream as soon as the inbound request is durably deduplicated;
     // attachment adoption and Session admission must not consume its deadline.
     try {
-      await transport.beginReply?.({
+      if (!card) await transport.beginReply?.({
         address: event.address,
         messageId: event.messageId,
         signal
@@ -3465,14 +3491,14 @@ export class MessagingManager {
     signal.throwIfAborted();
     this.#requireWorkerConnection(connection.id, connection.generation);
 
-    let activeConversation = await this.#activateConversation(conversation, event);
+    let activeConversation = card ? conversation : await this.#activateConversation(conversation, event);
     if (connection.channel === "wechat") {
       if (contextToken === undefined) throw invalid("WeChat inbound reply context is missing.");
       const plainText = event.text.trim() !== "" && event.attachments.length === 0 && event.unsupported.length === 0 && !event.protectedContent;
       this.#putWeChatConversationContext(connection, activeConversation, { sourceRequestId: request.id }, contextToken, plainText);
     }
 
-    if (activeConversation.conversationKind !== "direct" && transport.loadGroupHistory !== undefined) {
+    if (!card && activeConversation.conversationKind !== "direct" && transport.loadGroupHistory !== undefined) {
       try {
         const history = await transport.loadGroupHistory(event.address, signal);
         this.#requireWorkerConnection(connection.id, connection.generation);
@@ -3554,6 +3580,7 @@ export class MessagingManager {
       messageIds: [], selections: undefined
     };
     const onAdmitted: NonNullable<EnqueueServiceInput["onAdmitted"]> = (store, admitted) => {
+      card?.admitted();
       let admittedRequest = store.getMessagingInboundRequest(request.id);
       for (const { index, artifactId } of quote?.staged ?? []) {
         admittedRequest = store.attachMessagingRequestArtifact({
@@ -3645,7 +3672,7 @@ export class MessagingManager {
     }
     if (execution.replayed) quote?.release();
     if (execution.value.queueItemId === "") throw new Error("Messaging Queue admission failed.");
-    if (!execution.replayed && (connection.channel === "feishu" || connection.channel === "lark")
+    if (!card && !execution.replayed && (connection.channel === "feishu" || connection.channel === "lark")
       && !origin && !activeConversation.partnerId && !event.protectedContent && !event.ambient && !event.speaker.isBot
       && event.speaker.isOwner && event.speaker.providerUserId === connection.ownerProviderUserId) {
       const worker = this.#workers.get(connection.id);

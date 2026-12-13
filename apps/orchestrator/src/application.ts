@@ -3112,6 +3112,7 @@ export async function createOrchestratorApplication(
     return connections.isLocalDesktopHostConnection(connection) ? connection : undefined;
   });
   messaging.setScheduleResultGuard(delivery => resultDelivery.canSend(delivery));
+  messaging.setScheduleCardHandler((connectionId, input) => resultDelivery.taskSubmission(connectionId, input));
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
     resultDelivery,
     scriptUsage: providerGroups.scriptUsage,

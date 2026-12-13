@@ -12,6 +12,7 @@ import {
   type MessagingReplyContext
 } from "../types.js";
 import { parseFeishuContent } from "./content.js";
+import { taskCardElements, type FeishuTaskControls } from "./task-card.js";
 import { feishuPathSegment, requiredFeishuIdentifier } from "./codec.js";
 import type { FeishuHistoryMessage, FeishuService } from "./model.js";
 import { buildFeishuMarkdownCard, FEISHU_CARD_REQUEST_MAXIMUM_BYTES } from './cards.js';
@@ -42,6 +43,7 @@ export interface FeishuOutboundAttachment {
 }
 
 export interface FeishuTaskCardChange {
+  readonly controls?: { readonly cardId: string; readonly value: FeishuTaskControls; readonly used: readonly string[] };
   readonly operationId: string;
   readonly revision: number;
   readonly entityId?: string;
@@ -53,7 +55,7 @@ export interface FeishuTaskCardChange {
 
 export interface FeishuApiPort {
   applyTaskCard?(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal,
-    assertCurrent: () => void): Promise<{ readonly entityId: string; readonly messageId?: string }>;
+    assertCurrent: () => void): Promise<{ readonly entityId: string; readonly messageId?: string; readonly chatId?: string }>;
   probe(signal?: AbortSignal): Promise<FeishuProbeResult>;
   downloadAttachment(input: {
     readonly messageId: string;
@@ -354,7 +356,10 @@ export class FeishuApi implements FeishuApiPort {
     const card = { type: "card_json", data: JSON.stringify({
       schema: "2.0", config: { update_multi: true, streaming_mode: change.streaming },
       ...(change.title ? { header: { title: { tag: "plain_text", content: change.title } } } : {}),
-      body: { elements: [{ tag: "markdown", element_id: "progress", content: text }] }
+      body: { elements: [
+        ...(text || change.streaming || !change.controls ? [{ tag: "markdown", element_id: "progress", content: text }] : []),
+        ...(change.controls ? taskCardElements(change.controls.value, change.controls.cardId, revision, change.controls.used) : [])
+      ] }
     }) };
     await this.#verifyMembership(address, signal, assertCurrent);
     if (op === "create") {
@@ -363,9 +368,20 @@ export class FeishuApi implements FeishuApiPort {
         throw unconfirmedDelivery("Missing task card identity.");
       }
       const entityId = entity["card_id"];
+      let chatId: string | undefined;
       const messageId = await this.#sendMessage(address, "interactive", JSON.stringify({ type: "card", data: { card_id: entityId } }),
-        undefined, signal, assertCurrent, undefined, uuid);
-      return { entityId, messageId };
+        undefined, signal, assertCurrent, undefined, uuid, id => { chatId = id; });
+      if (address.conversationKind === "direct" && !chatId) {
+        try {
+          assertCurrent();
+          const response = await this.#client.im.v1.message.get({ path: { message_id: feishuPathSegment(messageId, "message") } });
+          assertBusinessSuccess(response, "task card lookup");
+          const sent = response.data?.items?.[0];
+          if (sent?.message_id === messageId && !sent.deleted) chatId = sent.chat_id;
+        } catch { /* The send has already happened. Never resubmit it. */ }
+        if (!chatId) throw unconfirmedDelivery("Missing the private task card conversation receipt.");
+      }
+      return { entityId, messageId, ...(address.conversationKind === "direct" && chatId ? { chatId } : {}) };
     }
     const entityId = change.entityId!;
     if (!/^[a-zA-Z0-9_-]{1,256}$/.test(entityId)) throw providerRejected("Invalid task card identity.");
@@ -391,7 +407,8 @@ export class FeishuApi implements FeishuApiPort {
     signal: AbortSignal | undefined,
     assertCurrent?: () => void,
     assertReplyCurrent?: () => void,
-    uuid?: string
+    uuid?: string,
+    observeChat?: (chatId: string) => void
   ): Promise<string> {
     if (signal?.aborted) throw cancelledFeishu(false);
     if (assertCurrent && address.conversationKind === "group") await this.#verifyMembership(address, signal, assertCurrent);
@@ -418,6 +435,7 @@ export class FeishuApi implements FeishuApiPort {
         throw unconfirmedDelivery("Feishu topic delivery landed in a different topic.");
       }
       const returnedChatId = response.data?.chat_id?.trim();
+      if (returnedChatId) observeChat?.(returnedChatId);
       if (address.conversationKind === "group" && returnedChatId && returnedChatId !== address.providerConversationId) {
         throw unconfirmedDelivery("Feishu delivery landed in a different conversation.");
       }

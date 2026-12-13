@@ -1,5 +1,5 @@
 import { isPartnerGroupNoReplyText, redactSecrets } from "@joko/core";
-import { MessagingTransportError } from "@joko/messaging";
+import { MessagingTransportError, taskSubmissionAnswers, type FeishuTaskControls, type FeishuTaskSubmission } from "@joko/messaging";
 import {
   AuthorizationError, isTargetDeleted, operationBodyHash, scheduleDeliveryDefinition, scheduleDeliveryGrantKey,
   scheduleDeliveryKinds, StoreError, type ConnectionRecord, type MessagingDeliveryRecord, type OperationalStore,
@@ -15,6 +15,31 @@ import { prepareScheduleCard, ScheduleCardError, type ScheduleCardInput, type Sc
 
 export const scheduleResultDedupePrefix = "schedule-result:";
 const pendingScope = "schedule.result-delivery.pending.v1";
+const callbackScope = "schedule.result-delivery.cards.v1";
+
+interface CardBinding {
+  readonly scheduleId: string;
+  readonly grantRevision: string;
+  readonly revision: number;
+  readonly messageId: string;
+  readonly chatId: string;
+  readonly expiresAt: number;
+  readonly controls: FeishuTaskControls;
+  readonly used: readonly string[];
+  readonly submissions: number;
+  readonly pending: boolean;
+}
+
+// Keep validation rules only. Card content, link targets, labels and form
+// responses do not belong in the routing index.
+function callbackRules(controls: FeishuTaskControls): FeishuTaskControls {
+  return {
+    links: [], actions: controls.actions.map(action => ({ ...action, label: "" })),
+    forms: controls.forms.map(form => ({ name: form.name, fields: form.fields.map(field => ({
+      ...field, label: "", ...(field.options ? { options: field.options.map(option => ({ value: option.value, label: "" })) } : {})
+    })) }))
+  };
+}
 
 export interface ScheduleResultRoute {
   readonly id: string;
@@ -74,6 +99,7 @@ function taskCards(job: Job): readonly ScheduleCardRecord[] {
  * in its admission transaction. Recovery never infers consent from old runs. */
 export class ScheduleResultDelivery {
   readonly #cardCalls = new Set<string>();
+  #pruneAt = 0;
   constructor(
     private readonly store: OperationalStore,
     private readonly groups: () => Groups | undefined,
@@ -306,7 +332,37 @@ export class ScheduleResultDelivery {
     return this.#applyCard(job, input, signal, assertCurrent, false);
   }
 
-  #saveCard(job: Job, card: ScheduleCardRecord, expected = taskCards(job)) {
+  taskSubmission(connectionId: string, input: FeishuTaskSubmission) {
+    const saved = this.store.findSetting<CardBinding>("service", callbackScope, input.cardId);
+    if (!saved) return;
+    const binding = saved.value;
+    if (binding.pending || input.revision !== binding.revision || input.messageId !== binding.messageId
+      || input.chatId !== binding.chatId || binding.expiresAt <= this.now() || binding.submissions >= 2048) return;
+    const grant = this.#grant(binding.scheduleId, "channel");
+    const connection = this.store.findMessagingConnection(connectionId);
+    if (!grant || grant.value.route.senderId !== connectionId || connection?.runtimeStatus !== "connected"
+      || connection.ownerProviderUserId !== input.actor || !this.#current(binding.scheduleId, "channel", binding.grantRevision, true)) return;
+    const answer = taskSubmissionAnswers(binding.controls, input);
+    if (!answer || answer.once && binding.used.includes(answer.action)) return;
+    const text = JSON.stringify({ type: "feishu.card.submit", cardId: input.cardId, revision: input.revision,
+      submissionId: input.id, action: answer.action, fields: answer.fields });
+    if (redactSecrets(text) !== text) return;
+    return {
+      conversationId: grant.value.route.id, text,
+      // Consuming a one-use action and binding the inbound request must be
+      // atomic with Queue admission. A rollback leaves the button available.
+      admitted: () => {
+        if (this.store.findSetting("service", callbackScope, input.cardId)?.revision !== saved.revision
+          || binding.expiresAt <= this.now() || !this.#current(binding.scheduleId, "channel", binding.grantRevision, true)) {
+          throw new AuthorizationError("The scheduled card changed before admission.");
+        }
+        this.store.setSetting<CardBinding>("service", callbackScope, input.cardId, { ...binding,
+          submissions: binding.submissions + 1, used: answer.once ? [...binding.used, answer.action] : binding.used });
+      }
+    };
+  }
+
+  #saveCard(job: Job, card: ScheduleCardRecord, expected = taskCards(job), controls?: FeishuTaskControls) {
     return this.store.transaction(store => {
       const current = store.findSetting<Job>("service", pendingScope, jobKey("channel", job.runId))?.value;
       if (!current || current.grantRevision !== job.grantRevision || current.sessionBinding !== job.sessionBinding ||
@@ -316,6 +372,23 @@ export class ScheduleResultDelivery {
       const cards = [...expected.filter(item => item.id !== card.id), card];
       const { card: _legacy, ...rest } = current;
       this.#save({ ...rest, cards });
+      const previous = store.findSetting<CardBinding>("service", callbackScope, card.id)?.value;
+      const outcome = card.operations.at(-1)?.state;
+      if (card.terminal) {
+        if (previous) store.deleteSetting("service", callbackScope, card.id);
+      } else if (outcome === "sent" && (previous || controls?.actions.length)) {
+        const conversation = store.getMessagingConversation(job.route.id);
+        const chatId = conversation.conversationKind === "group" ? conversation.providerConversationId : card.chatId;
+        if (chatId && card.messageId) {
+          store.setSetting<CardBinding>("service", callbackScope, card.id, {
+            scheduleId: job.scheduleId, grantRevision: job.grantRevision, revision: card.revision, expiresAt: card.expiresAt,
+            messageId: card.messageId, chatId, controls: callbackRules(controls ?? { actions: [], forms: [], links: [] }),
+            used: previous?.used ?? [], submissions: previous?.submissions ?? 0, pending: false
+          });
+        }
+      } else if (previous) {
+        store.setSetting<CardBinding>("service", callbackScope, card.id, { ...previous, pending: outcome === "unknown" });
+      }
       const states = cards.map(item => item.operations.at(-1)?.state);
       const state = states.includes("unknown") ? "unknown" : states.every(value => value === "sent") ? "sent"
         : states.includes("sent") ? "partial" : states.includes("failed") ? "failed" : "blocked";
@@ -328,7 +401,8 @@ export class ScheduleResultDelivery {
   async #applyCard(job: Job, input: ScheduleCardInput, signal: AbortSignal, assertCurrent: () => void, terminal: boolean) {
     if (this.#cardCalls.has(job.runId)) throw new ScheduleCardError("CARD_OPERATION_PENDING", "A task card operation is already in progress.");
     if (!this.channels) throw new ScheduleCardError("CARD_SCOPE_UNAVAILABLE", "Messaging is unavailable.");
-    const request = prepareScheduleCard(job.runId, taskCards(job), input, this.now(), terminal);
+    const binding = input.cardId && this.store.findSetting<CardBinding>("service", callbackScope, input.cardId);
+    const request = prepareScheduleCard(job.runId, taskCards(job), input, this.now(), terminal, binding ? binding.value.used : []);
     if (request.replay) return request.replay;
     const pending = request.record("unknown");
     const lifetime = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
@@ -353,7 +427,7 @@ export class ScheduleResultDelivery {
       const response = await this.channels.applyScheduleCard(job.route, job.route.recipientSessionId ?? job.sessionId,
         request.change, lifetime, current);
       const card = request.record("sent", response);
-      this.#saveCard(job, card, expected);
+      this.#saveCard(job, card, expected, input.controls);
       return { cardId: card.id, revision: card.revision };
     } catch (error) {
       if (error instanceof MessagingTransportError && error.options.effect === "none" || error instanceof ScheduleCardError) {
@@ -408,6 +482,15 @@ export class ScheduleResultDelivery {
   }
 
   drain(): void {
+    if (this.now() >= this.#pruneAt) {
+      this.#pruneAt = this.now() + 60_000;
+      for (const { key, value } of this.store.listSettings("service", callbackScope)) {
+        const card = value as CardBinding;
+        if (card.expiresAt <= this.now() || this.#grant(card.scheduleId, "channel")?.revision.toString() !== card.grantRevision) {
+          this.store.deleteSetting("service", callbackScope, key);
+        }
+      }
+    }
     for (const { key } of this.store.listSettings("service", pendingScope)) {
       const job = this.store.getSetting<Job>("service", pendingScope, key).value;
       if (job.retryAt !== undefined && job.retryAt > this.now()) continue;

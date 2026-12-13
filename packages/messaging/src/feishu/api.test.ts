@@ -27,6 +27,24 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it("binds a direct Lark task card to the returned private chat and verifies a missing chat by the exact outgoing message", async () => {
+    const request = vi.fn().mockResolvedValue({ code: 0, data: { card_id: "card_direct" } });
+    const create = vi.fn().mockResolvedValue({ code: 0, data: { message_id: "om_direct" } });
+    const get = vi.fn().mockResolvedValueOnce({ code: 0, data: { items: [{ message_id: "om_direct", chat_id: "oc_private" }] } })
+      .mockResolvedValueOnce({ code: 0, data: { items: [{ message_id: "om_other", chat_id: "oc_private" }] } });
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "lark",
+      client: { request, im: { v1: { message: { create, get } } } } as unknown as Lark.Client });
+    const start = (id: string) => api.applyTaskCard({ ...topicAddress, channel: "lark", providerThreadId: null,
+      conversationKind: "direct", providerConversationId: "ou_owner" }, { op: "create", revision: 1, operationId: id.repeat(32),
+      streaming: false, text: "", controls: { cardId: "a".repeat(48), used: [], value: { forms: [], links: [],
+        actions: [{ name: "refresh", label: "Refresh", mode: "repeat" }] } } }, new AbortController().signal, () => {});
+    await expect(start("a")).resolves.toEqual({ entityId: "card_direct", messageId: "om_direct", chatId: "oc_private" });
+    expect(request.mock.calls[0]![0].data.data).toContain("joko:task");
+    expect(create).toHaveBeenCalledWith({ params: { receive_id_type: "open_id" }, data: expect.objectContaining({ receive_id: "ou_owner" }) });
+    await expect(start("b")).rejects.toMatchObject({ options: { effect: "unknown" } });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("creates a CardKit entity at the approved topic anchor and updates only that entity with monotonic sequences", async () => {
     const request = vi.fn().mockResolvedValueOnce({ code: 0, data: { card_id: "card_approved" } }).mockResolvedValue({ code: 0 });
     const isInChat = vi.fn().mockResolvedValue({ code: 0, data: { is_in_chat: true } });
