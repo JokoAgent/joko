@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import type { BrowserWindow, Rectangle } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import { MainInspectorGeometry } from "../src/main-inspector-geometry.js";
+import { sessionWindowDropBounds } from "../src/session-window-drop.js";
+import { conversationWindowInitialBounds } from "../src/session-window-geometry.js";
 
 function fixture() {
   const normal = { x: 80, y: 50, width: 1_100, height: 700 };
@@ -27,6 +29,71 @@ function fixture() {
 }
 
 describe("main window right Inspector width", () => {
+  it("opens and drops a task window with standalone width even during a synchronous Inspector resize", () => {
+    const { window, geometry, normal } = fixture();
+    const source = window as unknown as BrowserWindow;
+    const owners = new WeakMap([[source, geometry]]);
+    const open = () => conversationWindowInitialBounds(source, "session", owners, normal);
+    const onResize = vi.fn(() => {
+      expect(geometry.persistenceView.getBounds()).toEqual(normal);
+      expect(open()).toEqual({ x: 110, y: 80, width: 1100, height: 700 });
+    });
+    window.once("resize", onResize);
+    window.setBounds.mockImplementationOnce(next => {
+      window.bounds = { ...next };
+      window.emit("resize");
+    });
+    geometry.setWidth(400);
+    expect(onResize).toHaveBeenCalledOnce();
+    expect(window.bounds.width).toBe(1600);
+    window.bounds = { x: 120, y: 70, width: 1660, height: 810 };
+    expect(open()).toEqual({ x: 150, y: 100, width: 1100, height: 810 });
+    expect(sessionWindowDropBounds({
+      point: { x: -5, y: 890 }, workArea: { x: -1440, y: 0, width: 1440, height: 900 }, windowSize: open()
+    })).toEqual({ x: -1100, y: 90, width: 1100, height: 810 });
+    expect(conversationWindowInitialBounds(source, "partner", owners, normal))
+      .toEqual({ x: 150, y: 100, width: 1660, height: 810 });
+    expect(window.setBounds).toHaveBeenCalledOnce();
+    expect(window.bounds.width).toBe(1660);
+  });
+
+  it.each(["maximized", "minimized", "fullscreen", "simple"])("uses only the %s initiating window's restore bounds", mode => {
+    const { window, geometry } = fixture();
+    const source = window as unknown as BrowserWindow;
+    const owners = new WeakMap([[source, geometry]]);
+    const defaults = { width: 1100, height: 760 };
+    geometry.setWidth(400);
+    window.mode = mode;
+    window.bounds = { x: 0, y: 0, width: 1920, height: 1080 };
+    window.getNormalBounds = () => ({ x: 90, y: 65, width: 1600, height: 760 });
+    expect(conversationWindowInitialBounds(source, "session", owners, defaults))
+      .toEqual({ x: 120, y: 95, width: 1100, height: 760 });
+
+    const peer = fixture().window;
+    peer.mode = mode;
+    peer.bounds = { ...window.bounds };
+    const openPeer = () => conversationWindowInitialBounds(peer as unknown as BrowserWindow, "session", owners, defaults);
+    peer.getNormalBounds = () => ({ x: -1300, y: 50, width: 1040, height: 680 });
+    expect(openPeer()).toEqual({ x: -1270, y: 80, width: 1040, height: 680 });
+    peer.getNormalBounds = () => ({ ...peer.bounds, width: 0 });
+    expect(openPeer()).toEqual(defaults);
+    peer.destroyed = true;
+    peer.getNormalBounds = () => { throw new Error("Retired source"); };
+    expect(openPeer()).toEqual(defaults);
+  });
+
+  it("honors a collapse requested during synchronous expansion without leaking temporary width", () => {
+    const { window, geometry, normal } = fixture();
+    window.setBounds.mockImplementationOnce(next => {
+      window.bounds = { ...next };
+      geometry.setWidth(0);
+    });
+    geometry.setWidth(400);
+    expect(window.bounds).toEqual(normal);
+    expect(geometry.standaloneBounds()).toEqual(normal);
+    expect(window.setBounds).toHaveBeenCalledTimes(2);
+  });
+
   it("uses zoom once, preserves normal width for the window-state keeper and remembers a manual expanded resize", () => {
     const { window, geometry, normal } = fixture();
     const moved = vi.fn();

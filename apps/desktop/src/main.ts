@@ -150,7 +150,7 @@ import {
   SessionWindowRegistry,
   sessionWindowOwnerMayRequest
 } from "./session-window-owner.js";
-import { sessionWindowInitialBounds } from "./session-window-geometry.js";
+import { conversationWindowInitialBounds } from "./session-window-geometry.js";
 import {
   sessionDragPreviewDataUrl,
   SessionDragPreviewCoordinator,
@@ -5896,7 +5896,7 @@ async function openConversationApplicationWindow(
   const frameOptions = process.platform === "darwin"
     ? { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 12, y: 16 } }
     : { frame: false };
-  const initialBounds = sessionWindowInitialBounds(source.isDestroyed() ? undefined : source.getBounds(), SESSION_WINDOW_DEFAULT_GEOMETRY);
+  const initialBounds = conversationWindowInitialBounds(source, identity.kind, inspectorGeometry, SESSION_WINDOW_DEFAULT_GEOMETRY);
   const dropWorkArea = dropPoint === undefined ? undefined : screen.getDisplayNearestPoint(dropPoint).workArea;
   const dropBounds = dropPoint === undefined || dropWorkArea === undefined ? undefined : sessionWindowDropBounds({
     point: dropPoint,

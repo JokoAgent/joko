@@ -11,9 +11,22 @@ function contains(area: Rectangle, bounds: Rectangle): boolean {
     && bounds.y + bounds.height <= area.y + area.height;
 }
 
+function nonNormal(win: BrowserWindow): boolean {
+  return win.isMaximized() || win.isMinimized() || win.isFullScreen() || win.isSimpleFullScreen?.() === true;
+}
+
+/** Never seed a new task with a maximized, minimized or full-screen desktop frame. */
+export function ordinaryWindowBounds(win: BrowserWindow): Rectangle | undefined {
+  if (!nonNormal(win)) return win.getBounds();
+  const normal = win.getNormalBounds();
+  if (normal && [normal.x, normal.y, normal.width, normal.height].every(Number.isFinite)
+    && normal.width > 0 && normal.height > 0) return normal;
+}
+
 /** One main window, two widths. Position and height follow the user's latest move/resize. */
 export class MainInspectorGeometry {
   private expanded: Expansion | undefined;
+  private expandingFrom: Rectangle | undefined;
   private lastWidth: number | undefined;
   private requested = 0;
   readonly persistenceView: BrowserWindow;
@@ -23,7 +36,7 @@ export class MainInspectorGeometry {
     // Only its view of getBounds differs; never patch Electron's actual BrowserWindow.
     this.persistenceView = new Proxy(window, {
       get: (target, key) => {
-        if (key === "getBounds") return () => this.normalBounds();
+        if (key === "getBounds") return () => this.standaloneBounds() ?? target.getBounds();
         const member: unknown = Reflect.get(target, key, target);
         return typeof member === "function" ? member.bind(target) : member;
       }
@@ -48,19 +61,14 @@ export class MainInspectorGeometry {
     this.reconcile();
   }
 
-  private nonNormal(): boolean {
-    const win = this.window;
-    return win.isMaximized() || win.isMinimized() || win.isFullScreen() || win.isSimpleFullScreen?.() === true;
-  }
-
   private reconcile(): void {
     const win = this.window;
-    if (win.isDestroyed() || this.nonNormal()) return;
+    if (win.isDestroyed() || nonNormal(win) || this.expandingFrom) return;
     if (this.requested === 0) {
       const current = this.expanded;
       if (!current) return;
       const live = win.getBounds();
-      const target = this.normalBounds();
+      const target = this.standaloneBounds() ?? current.normal;
       if (live.width !== current.applied.width || (this.lastWidth === undefined && live.width > current.normal.width)) {
         this.lastWidth = live.width;
       }
@@ -76,15 +84,23 @@ export class MainInspectorGeometry {
     const zoom = win.webContents.getZoomFactor();
     const desired = this.lastWidth ?? normal.width + Math.ceil(this.requested * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1));
     const width = Math.min(desired, area.x + area.width - normal.x);
-    if (width > normal.width) win.setBounds({ ...normal, width });
+    if (width > normal.width) {
+      // Electron can synchronously publish resize while setBounds is still running.
+      this.expandingFrom = normal;
+      try { win.setBounds({ ...normal, width }); }
+      finally { this.expandingFrom = undefined; }
+    }
+    if (win.isDestroyed()) return;
     this.expanded = { normal, applied: win.getBounds(), contained: contains(area, normal) };
+    if (this.requested === 0) this.reconcile();
   }
 
-  private normalBounds(): Rectangle {
+  standaloneBounds(): Rectangle | undefined {
+    if (this.expandingFrom) return { ...this.expandingFrom };
     const win = this.window;
-    const live = this.nonNormal() ? win.getNormalBounds() : win.getBounds();
     const expanded = this.expanded;
-    if (!expanded) return live;
+    const live = ordinaryWindowBounds(win) ?? expanded?.applied;
+    if (!expanded || !live) return live;
     const target = {
       x: expanded.normal.x + live.x - expanded.applied.x,
       y: expanded.normal.y + live.y - expanded.applied.y,
