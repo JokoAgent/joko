@@ -1,0 +1,32 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { translate } from "../i18n.js";
+import type { ScheduleRunHistoryView } from "../model.js";
+import { ScheduleRunHistoryCard } from "./ScheduleRunHistoryCard.js";
+
+function render(patch: Partial<ScheduleRunHistoryView>, locale: "en" | "zh-CN" = "en") {
+  const run: ScheduleRunHistoryView = { id: "2", runId: "gate", state: "skipped", sessionId: "",
+    scheduledAt: 1, triggeredAt: 1, zeroCost: true, costAttribution: "zero", ...patch };
+  return renderToStaticMarkup(<ScheduleRunHistoryCard run={run} locale={locale} t={(key, values) => translate(locale, key, values)}
+    sessionAvailable onMarkRead={() => {}} onOpenTask={() => {}} onRestart={() => {}} onDelete={() => {}} />);
+}
+
+it("offers the timer workaround only for a GitHub hook skip and preserves ordinary output", () => {
+  const skipped = { pullRequestSkipReason: "PR_HOOK_STATUS_ONLY" as const, resultText: "legacy hint" };
+  const github = render({ ...skipped, pullRequestUrl: "https://github.com/jokoagent/joko/pull/42" }, "zh-CN");
+  expect(github).toContain("任意状态变化");
+  expect(github).not.toContain("legacy hint");
+  const gitlab = render({ ...skipped, pullRequestUrl: "https://git.example/group/repo/-/merge_requests/42" });
+  expect(gitlab).toContain("matching changes");
+  expect(gitlab).not.toContain("Any status change");
+  expect(render({ resultText: "[PR_HOOK_STATUS_ONLY] user output" })).toContain("[PR_HOOK_STATUS_ONLY] user output");
+});
+
+it("opens the original task and shows a localized plugin diagnosis for a blocked gate", () => {
+  const html = render({ state: "failed", preRunSourceSessionId: "original-task", error: "fallback",
+    preRun: { decision: "block", status: "failed", durationMs: 1, stdoutTruncated: false, stderrTruncated: false,
+      timedOut: false, aborted: false, checkDiagnosis: "plugin-removed", checkPluginName: "@local/checks" } });
+  expect(html).toContain("plugin @local/checks was uninstalled");
+  expect(html).toContain("Open task");
+  expect(html).not.toContain("fallback");
+});

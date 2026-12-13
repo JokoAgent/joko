@@ -55,6 +55,7 @@ import {
   mobileAutomationRecurrenceKindLabel,
   mobileAutomationRecurrenceLabel,
   mobileAutomationRunStateLabel,
+  mobileAutomationRunResult,
   mobileAutomationScheduleSourceLabel,
   mobileAutomationScheduleStateLabel,
   mobileAutomationSessionModeLabel,
@@ -913,7 +914,7 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
       .catch((error) => setLocalError(errorText(error)));
   };
   const stateLabel = mobileAutomationRunStateLabel(locale, run.state);
-  const result = run.pullRequestSkipReason ? mobileMessage(locale, `automation.skip.${run.pullRequestSkipReason}`) : run.resultText;
+  const result = mobileAutomationRunResult(locale, run);
   const error = run.preRun?.checkDiagnosis
     ? mobileMessage(locale, `automation.check.${run.preRun.checkDiagnosis}`, { plugin: run.preRun.checkPluginName ?? "" }) : run.error;
   return <View accessibilityLabel={mobileMessage(locale, "automation.run.accessibility", { state: stateLabel })}

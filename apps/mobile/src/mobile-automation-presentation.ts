@@ -151,6 +151,14 @@ export function mobileAutomationDirectoryAccessLabel(
     : mobileMessage(locale, "automation.directory.readWrite");
 }
 
+export function mobileAutomationRunResult(locale: MobileSupportedLocale,
+  run: Pick<MobileAutomationRun, "pullRequestSkipReason" | "pullRequestUrl" | "resultText">): string | undefined {
+  if (run.pullRequestSkipReason === "PR_HOOK_STATUS_ONLY" && run.pullRequestUrl?.startsWith("https://github.com/")) {
+    return mobileMessage(locale, "automation.skip.githubHook");
+  }
+  return run.pullRequestSkipReason ? mobileMessage(locale, `automation.skip.${run.pullRequestSkipReason}`) : run.resultText;
+}
+
 export function mobileAutomationRunStateLabel(
   locale: MobileSupportedLocale,
   state: MobileAutomationRunState

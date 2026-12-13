@@ -207,6 +207,7 @@ const rows = [
   ["automation.preRun.decision.skip", "skip", "跳过", "略過", "スキップ", "건너뛰기"],
   ["automation.preRun.decision.block", "block", "阻止", "阻止", "ブロック", "차단"],
   ["automation.check.healthy", "The pre-check reported success.", "预检报告成功。", "預檢回報成功。", "事前チェックは正常です。", "사전 확인에 성공했습니다."],
+  ["automation.skip.githubHook", "Only the merge status was checked. Choose any status change to run the pre-check on every scheduled round.", "本轮仅检查合并状态。如需每轮定时触发都执行预检，请选择任意状态变化。", "這次僅檢查合併狀態。如需每次執行預檢，請選擇任意狀態變更。", "マージ状態のみ確認しました。毎回チェックするには、すべての状態変化を選択してください。", "병합 상태만 확인했습니다. 매번 사전 확인하려면 모든 상태 변경을 선택하세요."],
   ["automation.check.plugin-disabled", "This check uses the disabled plugin {plugin}. Review it in Plugins before retrying.", "预检引用的插件 {plugin} 已停用。请先在插件管理中核对，再重试。", "預檢引用的外掛 {plugin} 已停用，請先檢查外掛設定。", "事前チェックのプラグイン {plugin} は無効です。設定を確認してください。", "사전 확인에 사용하는 {plugin} 플러그인이 비활성화되었습니다. 설정을 확인하세요."],
   ["automation.check.plugin-removed", "The plugin {plugin} was uninstalled. Update the check or reinstall the plugin before retrying.", "预检引用的插件 {plugin} 已卸载。请更新预检命令或重新安装插件后再试。", "外掛 {plugin} 已移除。請更新預檢指令或重新安裝外掛。", "{plugin} は削除されました。事前チェックの更新または再インストールが必要です。", "{plugin} 플러그인이 제거되었습니다. 사전 확인을 수정하거나 플러그인을 다시 설치하세요."],
   ["automation.check.auth", "Check your code host sign-in and repository access.", "请检查代码托管平台的登录状态和仓库访问权限。", "請檢查程式碼託管平台登入狀態和儲存庫權限。", "コードホストへのログインとリポジトリ権限を確認してください。", "코드 호스트 로그인과 저장소 권한을 확인하세요."],

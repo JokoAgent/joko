@@ -13,6 +13,7 @@ import {
   mobileAutomationPreRunStatusLabel,
   mobileAutomationRecurrenceLabel,
   mobileAutomationRunStateLabel,
+  mobileAutomationRunResult,
   mobileAutomationScheduleStateLabel,
   mobileAutomationSessionModeLabel,
   mobileAutomationTemplatePresentation,
@@ -68,6 +69,15 @@ const run: MobileAutomationRun = {
 };
 
 describe("mobile Automation presentation", () => {
+  it("explains selective GitHub checks without suggesting an unsupported GitLab timer", () => {
+    const skipped = { pullRequestSkipReason: "PR_HOOK_STATUS_ONLY" as const, resultText: "fallback" };
+    expect(mobileAutomationRunResult("zh-CN", { ...skipped, pullRequestUrl: "https://github.com/jokoagent/joko/pull/42" }))
+      .toContain("任意状态变化");
+    expect(mobileAutomationRunResult("en", { ...skipped, pullRequestUrl: "https://git.example/group/repo/-/merge_requests/42" }))
+      .toContain("matching changes");
+    expect(mobileAutomationRunResult("en", { resultText: "ordinary output" })).toBe("ordinary output");
+  });
+
   it("localizes closed enums without changing raw schedule identities", () => {
     expect(mobileAutomationScheduleStateLabel("zh-CN", "disabled")).toBe("已暂停");
     expect(mobileAutomationRunStateLabel("ja", "interrupted")).toBe("中断");
