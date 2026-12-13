@@ -1073,10 +1073,13 @@ taskIt("records external SIGTERM against the original standalone turn and replac
       return { kind: "text", text: "Controlled answer" };
     });
     const port = (provider.address() as AddressInfo).port;
-    await writeFile(join(root, "profile.json"), JSON.stringify({ providerId: "external-fixture", displayName: "Standalone",
-      runtimes: [{ backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${port}/v1`,
+    const throughputCap = { outputTokensPerSecond: 45, enforcement: "external-proxy" } as const;
+    const providerProfile = { providerId: "external-fixture", displayName: "Standalone", runtimes: [
+      { backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${port}/v1`,
         apiKeyEnvironment: "JOKO_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024",
-          inputCostMicrosPerMillion: "10000000", outputCostMicrosPerMillion: "20000000" }] }] }));
+          inputCostMicrosPerMillion: "10000000", outputCostMicrosPerMillion: "20000000" }] }
+    ] };
+    await writeFile(join(root, "profile.json"), JSON.stringify({ schemaVersion: 1, provider: providerProfile, throughputCap }));
     await writeFile(join(root, "turns.json"), JSON.stringify(["Hold the first turn", "Must remain unsent"]));
     const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
     const loader = staged ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry];
@@ -1106,7 +1109,7 @@ taskIt("records external SIGTERM against the original standalone turn and replac
       throw new Error(`The interrupted CLI did not persist its result. ${(result as { stderr?: string }).stderr?.trim() || error.message}`);
     });
     const receipt = JSON.parse(original);
-    expect(receipt).toMatchObject({ cellId, status: "interrupted", profileLockDigest: frozen.profileLockDigest,
+    expect(receipt).toMatchObject({ cellId, status: "interrupted", profileDigest: frozen.profileDigest, profileLockDigest: frozen.profileLockDigest, throughputCap,
       timeoutOwner: "external", timeoutMs: null, turnStallMs: null, terminationSignal: "SIGTERM",
       retryCount: 0, resultClass: "ERRORED_INFRA", agentPackage: "@earendil-works/pi-coding-agent",
       turns: [{ runId: expect.any(String), state: "interrupted" }] });
@@ -1127,9 +1130,19 @@ taskIt("records external SIGTERM against the original standalone turn and replac
       .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("original standalone profile lock") });
     expect(requests).toHaveLength(1);
     await expect(stat(join(root, "unlocked"))).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(join(root, "different-cap.json"), JSON.stringify({ schemaVersion: 1, provider: providerProfile,
+      throughputCap: { ...throughputCap, outputTokensPerSecond: 60 } }));
+    const changedCap = JSON.parse((await invoke("profile", "freeze", "--profile", "different-cap.json")).stdout);
+    expect(changedCap.profileDigest).not.toBe(frozen.profileDigest);
+    const changedCapRunner = [...runner];
+    changedCapRunner[2] = "different-cap.json";
+    await expect(invoke(...changedCapRunner, ...external, "--retry-from", previous, "--output-dir", "different-cap"))
+      .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("original frozen cell") });
+    expect(requests).toHaveLength(1);
+    await expect(stat(join(root, "different-cap"))).rejects.toMatchObject({ code: "ENOENT" });
     const replacement = JSON.parse((await invoke(...runner, ...external, "--retry-from", previous, "--output-dir", "replacement")).stdout);
     expect(replacement).toMatchObject({ cellId, status: "completed", retryCount: 1, timeoutOwner: "external", timeoutMs: null, turnStallMs: null, replacesTrialAttemptId: receipt.trialAttemptId,
-      trialInputDigest: receipt.trialInputDigest, agentVersion: receipt.agentVersion, profileLockDigest: frozen.profileLockDigest,
+      trialInputDigest: receipt.trialInputDigest, agentVersion: receipt.agentVersion, profileLockDigest: frozen.profileLockDigest, throughputCap,
       turns: [{ state: "completed", text: "Controlled answer" }, { state: "completed", text: "Controlled answer" }] });
     expect(replacement.sessionId).not.toBe(receipt.sessionId);
     expect(replacement.turns[0].runId).not.toBe(receipt.turns[0].runId);
