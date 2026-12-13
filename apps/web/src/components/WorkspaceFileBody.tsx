@@ -499,18 +499,19 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     setDocumentSearchState(EMPTY_DOCUMENT_SEARCH_STATE);
   }, [editorMounted]);
 
-  const openDocumentSearch = useCallback((query = documentSearchState.query, focusInput = true, targetLine?: number): void => {
+  const openDocumentSearch = useCallback((): void => {
     if (svg) setSvgSource(true);
     if (delimitedSeparator !== null) {
       setCsvViewMode("raw");
     }
+    // Typing and project jumps already select the editor match. Refocusing
+    // Find must not run a new search and scroll back to the first occurrence.
     setDocumentSearchOpen(true);
-    setDocumentSearchState(readDocumentSearchState(query, targetLine));
-    if (focusInput) window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
       searchInputRef.current?.focus({ preventScroll: true });
       searchInputRef.current?.select();
     });
-  }, [delimitedSeparator, documentSearchState.query, readDocumentSearchState, svg]);
+  }, [delimitedSeparator, svg]);
 
   useImperativeHandle(forwardedRef, () => ({
     isDirty: () => editorRef.current?.isDirty() ?? false,

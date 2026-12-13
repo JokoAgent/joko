@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { currentAppShortcutPlatform } from "../app-shortcuts.js";
 import type { AppController } from "../controller.js";
 import { deferred } from "../deferred.test-support.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
@@ -30,6 +31,77 @@ afterEach(() => {
 });
 
 describe("WorkspaceFilesRoute leave gate", () => {
+  it.each(["CSV source", "project jump"])("refocuses Files Find without rewinding the active editor match: %s", async source => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const path = source === "CSV source" ? "report.csv" : "notes.txt";
+    const view = { ...workspace(), id: `find-${path}` };
+    const readWorkspaceFile = vi.fn<AppController["readWorkspaceFile"]>(async () => ({
+      path, name: path, kind: "text", text: "first,needle\nsecond,needle\nthird,needle", revision: "r1", truncated: false
+    }));
+    const connected = Object.assign(controller(), { readWorkspaceFile,
+      listWorkspaceEntries: async () => [{ path, name: path, kind: "file" as const, revision: "r1" }]
+    });
+    const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+    const input = () => host.querySelector<HTMLInputElement>("[data-doc-search-bar] input")!;
+    const count = () => host.querySelector(".workspace-document-search-bar__count")?.textContent;
+    const activeLine = () => host.querySelector(".cm-doc-search-active")?.closest(".cm-line")?.textContent;
+    const key = async (value: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, ...options });
+      await act(async () => { (document.activeElement ?? document).dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+    };
+    const find = async () => {
+      const mac = currentAppShortcutPlatform() === "darwin";
+      await key("f", { code: "KeyF", metaKey: mac, ctrlKey: !mac });
+      await act(async () => { await new Promise(resolve => window.requestAnimationFrame(resolve)); });
+      expect(document.activeElement).toBe(input());
+    };
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    try {
+      const jump = source === "project jump" ? { search: "needle", line: 2 } : undefined;
+      await act(async () => root.render(routeView(connected, backend(), view, path, jump)));
+      expect(input()).toBeNull();
+      if (jump) {
+        expect(activeLine()).toContain("second");
+        expect(connected.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "files", sessionId: "leave-task", file: path }, { replace: true });
+        await find();
+      } else {
+        expect(host.querySelector(".workspace-file-body__text-stage")?.hasAttribute("hidden")).toBe(true);
+        await find();
+        expect(host.querySelector(".workspace-file-body__text-stage")?.hasAttribute("hidden")).toBe(false);
+        await type("needle");
+        expect(count()).toBe("1/3");
+        await key("Enter");
+      }
+      expect(count()).toBe("2/3");
+      expect(activeLine()).toContain("second");
+      input().setSelectionRange(2, 2);
+      input().blur();
+      await find();
+      expect([input().selectionStart, input().selectionEnd]).toEqual([0, "needle".length]);
+      expect(count()).toBe("2/3");
+      expect(activeLine()).toContain("second");
+      await key("Enter", { shiftKey: true });
+      expect(count()).toBe("1/3");
+      expect(activeLine()).toContain("first");
+      await type("third");
+      expect(count()).toBe("1/1");
+      expect(activeLine()).toContain("third");
+      await key("Escape");
+      expect(input()).toBeNull();
+      await find();
+      expect(input().value).toBe("");
+      expect(host.querySelector(".cm-doc-search-active")).toBeNull();
+      expect(readWorkspaceFile).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("keeps legacy Files expansions separate from the show-ignored view across toggles and collapse all", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const preference = "joko:workspace-files:show-ignored-directories:v1";
@@ -443,8 +515,8 @@ describe("WorkspaceFilesRoute leave gate", () => {
   });
 });
 
-function routeView(controller: AppController, backendView = backend(), selectedWorkspace = workspace(), file?: string) {
-  return <WorkspaceFilesRoute controller={controller} route={{ kind: "files", sessionId: "leave-task", ...(file === undefined ? {} : { file }) }}
+function routeView(controller: AppController, backendView = backend(), selectedWorkspace = workspace(), file?: string, jump?: { search: string; line: number }) {
+  return <WorkspaceFilesRoute controller={controller} route={{ kind: "files", sessionId: "leave-task", ...(file === undefined ? {} : { file }), ...jump }}
     session={session()} target={target()} backend={backendView} workspace={selectedWorkspace} sessions={[session()]}
     chatPane={null} t={(key) => key} onError={vi.fn()} onArchiveSession={vi.fn()}
     navigation={{
