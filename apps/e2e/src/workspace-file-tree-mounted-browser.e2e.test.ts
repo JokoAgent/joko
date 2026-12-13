@@ -315,7 +315,14 @@ async function verifyWorkspaceSvg(ssh?: { workspaceDirectory: string; privateKey
       const file = { workspaceId: target.workspaceId, relativePath: name, requireBlob: true, maximumBytes: 1024n };
       const retiredPage = await retired.clients.workspace.listWorkspaceEntries({ ...reveal, page: { pageSize: 2 } });
       expect(retiredPage.page?.nextPageToken).toBeTruthy();
-      await expect(retired.clients.workspace.readWorkspaceFile(file)).resolves.toMatchObject({ preview: { entry: { relativePath: name } } });
+      const { preview } = await retired.clients.workspace.readWorkspaceFile(file);
+      expect(preview).toMatchObject({ truncated: false, entry: { relativePath: name, revision: { byteSize: BigInt(original.length) } } });
+      const revision = preview?.entry?.revision;
+      expect(revision?.opaqueRevision).toMatch(/^sha256:[0-9a-f]{64}:/u);
+      await expect(retired.clients.workspace.readWorkspaceFile({ ...file, expectedRevision: revision }))
+        .resolves.toMatchObject({ preview: { entry: { revision } } });
+      await expect(retired.clients.workspace.readWorkspaceFile({ ...file,
+        expectedRevision: { opaqueRevision: `sha256:${"0".repeat(64)}:${original.length}` } })).rejects.toMatchObject({ code: Code.Aborted });
       fixture.application.connections.revoke(retired.connectionId);
       await expect(retired.clients.workspace.listWorkspaceEntries({ ...reveal,
         page: { pageSize: 2, pageToken: retiredPage.page!.nextPageToken } })).rejects.toMatchObject({ code: Code.Unauthenticated });

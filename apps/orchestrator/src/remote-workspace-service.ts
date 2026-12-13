@@ -433,15 +433,18 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       };
     }
     const { bytes, after } = await this.#readFileBytes(registration, files, path, before, limit, true, assertCurrent, signal);
-    const entry = remoteEntry(canonicalRelative(relativePath, false, pathStyle), after, contentRevision(bytes));
+    const observedRevision = remoteRevision(after);
+    const truncated = after.size > bytes.byteLength;
+    const entry = remoteEntry(canonicalRelative(relativePath, false, pathStyle), after,
+      truncated ? observedRevision : contentRevision(bytes));
     if (isTextMediaType(mediaType)) {
       if (bytes.includes(0)) throw new WorkspaceFilePreviewError("Remote file is not valid text.", "unsupported");
       let text: string;
-      try { text = decodeWorkspaceTextPreview(bytes, before.size > bytes.byteLength); }
+      try { text = decodeWorkspaceTextPreview(bytes, truncated); }
       catch { throw new WorkspaceFilePreviewError("Remote file is not valid UTF-8 text.", "unsupported"); }
-      return { entry, observedRevision: remoteRevision(after), mediaType, text, truncated: before.size > bytes.byteLength };
+      return { entry, observedRevision, mediaType, text, truncated };
     }
-    return { entry, observedRevision: remoteRevision(after), mediaType, bytes, truncated: before.size > bytes.byteLength };
+    return { entry, observedRevision, mediaType, bytes, truncated };
   }
 
   async #materialize(

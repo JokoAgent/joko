@@ -4114,9 +4114,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
           request.workspaceId, request.relativePath, request.requireBlob ? 1 : start + maximum, undefined, owner
         );
         owner.assertCurrent();
-        if (request.expectedRevision !== undefined && request.expectedRevision.opaqueRevision !== ""
-          && request.expectedRevision.opaqueRevision !== preview.entry.revision
-          && request.expectedRevision.opaqueRevision !== preview.observedRevision) {
+        const expectedRevision = request.expectedRevision?.opaqueRevision;
+        // A metadata-only preview can fence the observed file, but cannot verify the caller's full digest.
+        const materializedRevision = request.requireBlob && expectedRevision?.startsWith("sha256:") ? expectedRevision : undefined;
+        if (expectedRevision && materializedRevision === undefined && expectedRevision !== preview.entry.revision
+          && expectedRevision !== preview.observedRevision) {
           throw new ConnectError("Workspace file revision changed.", Code.Aborted);
         }
         let materialized: ArtifactRecord | undefined;
@@ -4128,7 +4130,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           materialized = await dependencies.workspaceService.materializeFile(
             request.workspaceId,
             request.relativePath,
-            preview.entry.revision,
+            materializedRevision ?? preview.entry.revision,
             (handle, options) => dependencies.artifactStore.ingestFileHandle(handle, {
               ...options,
               fileName: basename(preview.entry.path),

@@ -122,6 +122,8 @@ describe("RemoteWorkspaceService", () => {
 
     const prefix = await workspaces.preview("workspace-a", "README.md", 5);
     expect(prefix).toMatchObject({ text: "hello", truncated: true, mediaType: "text/markdown" });
+    expect(prefix.entry.revision).toBe(prefix.observedRevision);
+    expect(prefix.entry.revision).not.toMatch(/^sha256:/u);
     await files.write({ path: "/workspace/unicode.zig", content: Buffer.from("a漢"), mode: 0o644 });
     expect(await workspaces.preview("workspace-a", "unicode.zig", 2)).toMatchObject({ text: "a", truncated: true });
     await files.write({ path: "/workspace/invalid.zig", content: Buffer.from([0xff, 0x78, 0x78]), mode: 0o644 });
