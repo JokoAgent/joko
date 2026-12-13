@@ -4,12 +4,6 @@ import Foundation
 import OSLog
 import Speech
 
-struct HoldToTalkTranscript: Equatable, Sendable {
-  var settled = ""
-  var pending = ""
-  var text: String { settled + pending }
-}
-
 enum HoldToTalkFailure: Error, Equatable, Sendable {
   case microphoneDenied
   case microphoneUnavailable
@@ -468,7 +462,6 @@ enum HoldToTalkPhase: Equatable, Sendable {
 @available(iOS 26.0, *)
 @MainActor @Observable
 final class HoldToTalkDictation {
-  static let finishWait: Duration = .milliseconds(1_500)
   static let pendingChunks = 100
 
   private(set) var phase: HoldToTalkPhase = .idle
@@ -497,11 +490,11 @@ final class HoldToTalkDictation {
     if phase != .idle { phase = .finishing }
     stopped = true
     source.stop()
-    _ = await Self.wait(for: work, upTo: Self.finishWait)
+    let result = await HoldToTalkFinalization.finish(work) { self.transcript }
     if case .failed = phase { return "" }
     phase = .idle
     level = 0
-    return transcript.text
+    return result.text
   }
 
   func cancel() {
@@ -544,6 +537,7 @@ final class HoldToTalkDictation {
       }
       defer { pump.cancel() }
       for try await update in HoldToTalkRecognizer.transcribe(engineAudio, locale: locale) {
+        try Task.checkCancellation()
         switch update {
         case .preparing: if phase == .preparing || phase == .listening { phase = .preparing }
         case .listening: if phase == .preparing { phase = .listening }
@@ -555,6 +549,7 @@ final class HoldToTalkDictation {
     } catch is CancellationError {
       return
     } catch {
+      guard !Task.isCancelled else { return }
       source.stop()
       phase = .failed((error as? HoldToTalkFailure) ?? .recognition)
     }
@@ -578,35 +573,4 @@ final class HoldToTalkDictation {
     }
   }
   #endif
-
-  private static func wait(for task: Task<Void, Never>, upTo limit: Duration) async -> Bool {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-      let first = HoldToTalkFirstResult(continuation)
-      let timer = Task {
-        guard (try? await Task.sleep(for: limit)) != nil, first.resolve(false) else { return }
-        task.cancel()
-      }
-      Task {
-        await task.value
-        if first.resolve(true) { timer.cancel() }
-      }
-    }
-  }
-}
-
-private final class HoldToTalkFirstResult: @unchecked Sendable {
-  private let lock = NSLock()
-  private var continuation: CheckedContinuation<Bool, Never>?
-
-  init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
-
-  func resolve(_ value: Bool) -> Bool {
-    let pending = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
-      defer { continuation = nil }
-      return continuation
-    }
-    guard let pending else { return false }
-    pending.resume(returning: value)
-    return true
-  }
 }

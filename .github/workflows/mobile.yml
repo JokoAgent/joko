@@ -528,6 +528,13 @@ jobs:
             apps/mobile/scripts/fixtures/partner-audio-session.swift -o "$RUNNER_TEMP/partner-audio-session"
           "$RUNNER_TEMP/partner-audio-session"
 
+      - name: Verify the hold-to-talk transcript at completion and at the recognition deadline
+        run: |
+          xcrun --sdk macosx swiftc -parse-as-library \
+            apps/mobile/modules/joko-hold-to-talk/ios/HoldToTalkFinalization.swift \
+            apps/mobile/scripts/fixtures/hold-to-talk-finalization.swift -o "$RUNNER_TEMP/hold-to-talk-finalization"
+          "$RUNNER_TEMP/hold-to-talk-finalization"
+
       - name: Check paired Keychain metadata in standard and CarPlay builds
         run: |
           xcrun --sdk macosx swiftc -parse-as-library \
