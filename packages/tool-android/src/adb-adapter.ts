@@ -595,7 +595,10 @@ function parseScreenState(sizeOutput: string, densityOutput: string): AndroidScr
 }
 
 function parseFocusedAndroidComponent(output: string): AndroidCurrentAppState {
-  const match = /(?:mCurrentFocus|mFocusedApp|topResumedActivity|ResumedActivity).*?\s([A-Za-z0-9._$]+)\/([A-Za-z0-9._$/]+)/iu.exec(output);
+  const match = /\bmCurrentFocus=[^\r\n]*?\s([A-Za-z0-9._$]+)\/([A-Za-z0-9._$/]+)\}/u.exec(output)
+    ?? /\bmFocusedApp=[^\r\n]*?\s([A-Za-z0-9._$]+)\/([A-Za-z0-9._$/]+)(?=[\s}]|$)/u.exec(output)
+    ?? /\btopResumedActivity=[^\r\n]*?\s([A-Za-z0-9._$]+)\/([A-Za-z0-9._$/]+)(?=[\s}]|$)/u.exec(output)
+    ?? /\b(?:m)?ResumedActivity\s*[:=][^\r\n]*?\s([A-Za-z0-9._$]+)\/([A-Za-z0-9._$/]+)(?=[\s}]|$)/u.exec(output);
   return match === null
     ? { packageName: null, activity: null }
     : { packageName: match[1] ?? null, activity: match[2] ?? null };

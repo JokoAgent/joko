@@ -232,7 +232,7 @@ const TOOL_DESCRIPTORS: readonly AndroidToolDescriptor[] = Object.freeze([
     "Tap by element_index from the latest device snapshot or by absolute screen coordinates.",
     objectSchema({
       device_serial: stringSchema(1, 255),
-      element_index: integerSchema(0),
+      element_index: integerSchema(1, 1_000_000),
       x: integerSchema(0),
       y: integerSchema(0)
     }),
@@ -640,7 +640,7 @@ function tapTarget(value: Readonly<Record<string, unknown>>): Pick<AndroidTapInp
   const hasIndex = value["element_index"] !== undefined;
   const hasX = value["x"] !== undefined;
   const hasY = value["y"] !== undefined;
-  if (hasIndex && !hasX && !hasY) return { elementIndex: requiredInteger(value, "element_index", 0) };
+  if (hasIndex && !hasX && !hasY) return { elementIndex: requiredInteger(value, "element_index", 1) };
   if (!hasIndex && hasX && hasY) {
     return { point: { x: requiredInteger(value, "x", 0), y: requiredInteger(value, "y", 0) } };
   }

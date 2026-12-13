@@ -156,18 +156,29 @@ describe("AndroidToolProvider", () => {
     });
   });
 
-  it("accepts zero in the public node-index schema and reports it as INVALID_NODE", async () => {
-    const provider = providerWith();
+  it("advertises one-based node indices and rejects zero before resolving the device", async () => {
+    const listDevices = vi.fn(async () => [READY_DEVICE]);
+    const provider = providerWith({ listDevices });
     const tap = provider.listTools().find(({ name }) => name === "tap");
     expect(tap?.inputSchema).toMatchObject({
-      properties: { element_index: { type: "integer", minimum: 0 } }
+      properties: {
+        element_index: { type: "integer", minimum: 1, maximum: 1_000_000 },
+        x: { type: "integer", minimum: 0 },
+        y: { type: "integer", minimum: 0 }
+      }
     });
 
     const result = await provider.callTool("session-a", "tap", { element_index: 0 });
     expect(textPayload(result)).toMatchObject({
       ok: false,
-      errorCode: "INVALID_NODE",
-      data: { message: expect.any(String) }
+      errorCode: "ANDROID_DRIVER_ERROR",
+      data: { message: "Android element_index argument is invalid." }
+    });
+    expect(listDevices).not.toHaveBeenCalled();
+    await provider.callTool("session-a", "get_device_state", {});
+    expect(textPayload(await provider.callTool("session-a", "tap", { element_index: 1 }))).toEqual({
+      ok: true,
+      data: { device_serial: READY_DEVICE.serial, x: 60, y: 120 }
     });
   });
 

@@ -778,7 +778,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/computer-tool-bridge.test.ts src/document-tool-provider.test.ts src/lsp-tool-bridge.test.ts src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/__tests__/session
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts
-          pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts src/adb-adapter.test.ts
+          pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts src/adb-adapter.test.ts src/provider.test.ts
       - name: Check operation replay, worker retirement and workspace initialization
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

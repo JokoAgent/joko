@@ -240,12 +240,15 @@ describe("AdbCliAdapter", () => {
     });
   });
 
-  it("falls back to dumpsys activity activities when window focus is missing", async () => {
+  it.each([
+    "topResumedActivity=ActivityRecord{abc u0 com.example.chat/.MainActivity t12}",
+    "mResumedActivity: ActivityRecord{abc u0 com.example.chat/.MainActivity t12}"
+  ])("falls back to dumpsys activity activities when window focus is missing (%s)", async (activityFocus) => {
     const fallbackRunner = queuedRunner([
       result("Physical size: 100x200"),
       result("Physical density: 320"),
       result("mCurrentFocus=null"),
-      result("topResumedActivity=ActivityRecord{abc u0 com.example.chat/.MainActivity t12}"),
+      result(activityFocus),
       result("", "", 0, pngBuffer(100, 200)),
       result('<?xml version="1.0"?><hierarchy></hierarchy>')
     ]);
@@ -258,11 +261,13 @@ describe("AdbCliAdapter", () => {
       }
     });
     expect(argumentsFor(fallbackRunner)).toContainEqual(["-s", "serial1", "shell", "dumpsys", "activity", "activities"]);
+  });
 
+  it("prefers current window focus over the focused app and skips the activity query", async () => {
     const directRunner = queuedRunner([
       result("Physical size: 100x200"),
       result("Physical density: 320"),
-      result("mCurrentFocus=Window{abc u0 com.example.direct/.HomeActivity}"),
+      result("mFocusedApp=ActivityRecord{def u0 com.example.background/.OtherActivity t20}\nmCurrentFocus=Window{abc u0 com.example.direct/.HomeActivity}"),
       result("", "", 0, pngBuffer(100, 200)),
       result('<?xml version="1.0"?><hierarchy></hierarchy>')
     ]);
