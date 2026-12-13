@@ -20,7 +20,9 @@ function seedNode(store: OperationalStore, prefix: string, sessions: readonly { 
     installationState: "installed",
     authenticationState: "authenticated",
     capabilities: new Map(),
-    models: []
+    models: [],
+    tools: [],
+    diagnostics: []
   });
   store.upsertTarget({
     id: `${prefix}-target`,

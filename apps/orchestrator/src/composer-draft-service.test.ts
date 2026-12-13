@@ -212,9 +212,11 @@ it("validates cross-session selections, file quotes, annotated images, and strea
     const iterator = stream[Symbol.asyncIterator]();
     const first = await iterator.next();
     expect(first.done).toBe(false);
-    expect(first.value.event.case).toBe("snapshot");
-    if (first.value.event.case === "snapshot") {
-      expect(first.value.event.value.drafts.map(d => d.sessionId)).toEqual(["task-b"]);
+    if (!first.done) {
+      expect(first.value.event.case).toBe("snapshot");
+      if (first.value.event.case === "snapshot") {
+        expect(first.value.event.value.drafts.map(d => d.sessionId)).toEqual(["task-b"]);
+      }
     }
 
     const nextSave = iterator.next();

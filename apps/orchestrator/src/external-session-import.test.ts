@@ -36,7 +36,18 @@ function registerLocalBackends(store: OperationalStore) {
     installationState: "installed",
     authenticationState: "not_required",
     capabilities: new Map(),
-    models: [{ providerId: "anthropic", modelId: "claude-sonnet", displayName: "Claude Sonnet", available: true }],
+    models: [{
+      providerId: "anthropic",
+      modelId: "claude-sonnet",
+      displayName: "Claude Sonnet",
+      api: "anthropic-messages",
+      contextWindow: 200_000,
+      maxOutputTokens: 8192,
+      supportsImages: true,
+      defaultVisible: true,
+      thinkingLevels: [],
+      cost: {}
+    }],
     tools: [],
     diagnostics: []
   });
@@ -50,7 +61,18 @@ function registerLocalBackends(store: OperationalStore) {
     installationState: "installed",
     authenticationState: "authenticated",
     capabilities: new Map(),
-    models: [{ providerId: "anthropic", modelId: "claude-sonnet", displayName: "Claude Sonnet", available: true }],
+    models: [{
+      providerId: "anthropic",
+      modelId: "claude-sonnet",
+      displayName: "Claude Sonnet",
+      api: "anthropic-messages",
+      contextWindow: 200_000,
+      maxOutputTokens: 8192,
+      supportsImages: true,
+      defaultVisible: true,
+      thinkingLevels: [],
+      cost: {}
+    }],
     tools: [],
     diagnostics: []
   });
