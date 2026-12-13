@@ -185,6 +185,19 @@ export class AdbCliAdapter implements AndroidAdbAdapter {
       ["shell", "dumpsys", "window", "windows"],
       signal
     );
+    let currentApp = parseFocusedAndroidComponent(appResult.stdout);
+    if (currentApp.packageName === null) {
+      try {
+        const activityResult = await this.#runDevice(
+          safeSerial,
+          ["shell", "dumpsys", "activity", "activities"],
+          signal
+        );
+        currentApp = parseFocusedAndroidComponent(activityResult.stdout);
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+      }
+    }
     const screenshotResult = await this.#runDevice(
       safeSerial,
       ["exec-out", "screencap", "-p"],
@@ -224,7 +237,7 @@ export class AdbCliAdapter implements AndroidAdbAdapter {
     return {
       deviceSerial: safeSerial,
       screen: coordinateScreen,
-      currentApp: parseFocusedAndroidComponent(appResult.stdout),
+      currentApp,
       screenshot: {
         mimeType: "image/png",
         dataBase64: screenshot.toString("base64"),

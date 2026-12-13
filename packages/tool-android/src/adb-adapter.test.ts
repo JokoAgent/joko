@@ -228,6 +228,7 @@ describe("AdbCliAdapter", () => {
       result("Physical size: 100x200"),
       result("Physical density: 320"),
       result(""),
+      result(""),
       result("", "", 0, pngBuffer(100, 200)),
       result("", "password=do-not-return", 1)
     ]);
@@ -237,6 +238,43 @@ describe("AdbCliAdapter", () => {
       nodes: [],
       uiDumpError: "password=[REDACTED]"
     });
+  });
+
+  it("falls back to dumpsys activity activities when window focus is missing", async () => {
+    const fallbackRunner = queuedRunner([
+      result("Physical size: 100x200"),
+      result("Physical density: 320"),
+      result("mCurrentFocus=null"),
+      result("topResumedActivity=ActivityRecord{abc u0 com.example.chat/.MainActivity t12}"),
+      result("", "", 0, pngBuffer(100, 200)),
+      result('<?xml version="1.0"?><hierarchy></hierarchy>')
+    ]);
+    const fallbackAdapter = new AdbCliAdapter({ executablePath: "adb", runner: fallbackRunner });
+
+    await expect(fallbackAdapter.snapshot("serial1")).resolves.toMatchObject({
+      currentApp: {
+        packageName: "com.example.chat",
+        activity: ".MainActivity"
+      }
+    });
+    expect(argumentsFor(fallbackRunner)).toContainEqual(["-s", "serial1", "shell", "dumpsys", "activity", "activities"]);
+
+    const directRunner = queuedRunner([
+      result("Physical size: 100x200"),
+      result("Physical density: 320"),
+      result("mCurrentFocus=Window{abc u0 com.example.direct/.HomeActivity}"),
+      result("", "", 0, pngBuffer(100, 200)),
+      result('<?xml version="1.0"?><hierarchy></hierarchy>')
+    ]);
+    const directAdapter = new AdbCliAdapter({ executablePath: "adb", runner: directRunner });
+
+    await expect(directAdapter.snapshot("serial1")).resolves.toMatchObject({
+      currentApp: {
+        packageName: "com.example.direct",
+        activity: ".HomeActivity"
+      }
+    });
+    expect(argumentsFor(directRunner)).not.toContainEqual(["-s", "serial1", "shell", "dumpsys", "activity", "activities"]);
   });
 
   it("installs only real APK files under approved roots and does not return their path", async () => {
