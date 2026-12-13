@@ -964,7 +964,7 @@ jobs:
       - name: Check Mobile authority and connection lifecycle
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/mobile exec vitest run device-authorization network mobile-client mobile-computer-usage connection-storage mobile-connection-protocol MobileSharedConnectionScreen MobilePartnerGlanceSheet MobileSettingsScreen mobile-theme-preference mobile-native-intent App.home-navigation App.runtime-resource-command MobileMarkdownMessage MobileFileTextPreview MobileFilesPreviewPager mobile-markdown-rich-runtime MobileAutomationsScreen mobile-automation-authoring MobileRuntimeControlsSheet.test.tsx 2>&1 | tee "$RUNNER_TEMP/device-authorization/mobile.log"
+        run: pnpm --filter @joko/mobile exec vitest run device-authorization network mobile-client mobile-computer-usage connection-storage mobile-connection-protocol MobileSharedConnectionScreen MobilePartnerGlanceSheet MobilePendingSendBubble MobileSettingsScreen mobile-theme-preference mobile-native-intent App.home-navigation App.runtime-resource-command MobileMarkdownMessage MobileFileTextPreview MobileFilesPreviewPager mobile-markdown-rich-runtime MobileAutomationsScreen mobile-automation-authoring MobileRuntimeControlsSheet.test.tsx 2>&1 | tee "$RUNNER_TEMP/device-authorization/mobile.log"
       - name: Check Desktop invitation delivery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
