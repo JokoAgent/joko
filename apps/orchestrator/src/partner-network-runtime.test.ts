@@ -165,6 +165,44 @@ describe("Built-in conversation authority and execution", () => {
     expect(f.foreign.directory()[0]?.removedFromList).toBe(true);
   });
 
+  it("reopens just the original live membership without revealing the roster, accepting a second time or restoring a hidden room", async () => {
+    const f = await fixture(), { joinId, selfId, id: roomId } = f.joined;
+    await expect(f.foreign.preview(f.invitation, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const hidden = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { roomId, joinId, operationId: "hide-before-preview", action: "remove-list", expectedRevision: f.joined.revision }), authority());
+    const { invitation } = await f.owner.invitePartnerNetwork({ operationId: "another-invite", roomId, expectedRevision: hidden.revision });
+    const result = await f.foreign.preview(invitation, authority());
+    expect(result.room).toMatchObject({ id: roomId, joinId, selfId, availability: "available", removedFromList: true, revision: hidden.revision });
+    expect(result.room!.members.map(member => member.name)).toEqual(["Owner"]);
+    await expect(f.foreign.join(create(contract.JoinPartnerNetworkRequestSchema,
+      { operationId: "second-join", invitation, displayName: "Different name" }), authority())).rejects.toMatchObject({ code: Code.AlreadyExists });
+    expect(f.foreign.directory()).toEqual([hidden]);
+    expect(f.host.inspect(invitation).link?.state).toBe("active");
+    expect(f.host.storage.get(roomId).revision).toBe(Number(hidden.revision));
+    await f.manage("remove-member", selfId);
+    const former = await f.foreign.preview(invitation, authority());
+    expect(former.room).toMatchObject({ id: roomId, joinId: "", selfId: "", removedFromList: false });
+    expect(f.host.inspect(invitation).link?.state).toBe("active");
+  });
+
+  it("never routes a public invitation using a foreign node's claimed Home membership", async () => {
+    const f = await fixture();
+    const { invitation } = await f.owner.invitePartnerNetwork({ operationId: "preview-only", roomId: f.room.id, expectedRevision: f.joined.revision });
+    const connect = (options: PartnerNetworkRemoteOptions) => {
+      const remote = createPartnerNetworkRemote(options);
+      return { ...remote, client: { ...remote.client,
+        inspectPartnerNetwork: async (...args: Parameters<typeof remote.client.inspectPartnerNetwork>) => {
+          const result = await remote.client.inspectPartnerNetwork(...args);
+          result.room!.joinId = "foreign-route";
+          return result;
+        }
+      } };
+    };
+    const home = new PartnerNetworkHome({ ...f.foreignOptions, connect }); await home.initialize(); cleanups.push(() => home.close());
+    await expect(home.preview(invitation, authority())).rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(home.directory()).toEqual([f.joined]);
+  });
+
   it("keeps a later hide in Home when an older successful restore reply arrives last", async () => {
     const f = await fixture(), target = { roomId: f.room.id, joinId: f.joined.joinId };
     const hidden = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,

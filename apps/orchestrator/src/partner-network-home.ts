@@ -68,9 +68,35 @@ export class PartnerNetworkHome {
     const remote = (this.options.connect ?? createPartnerNetworkRemote)({ origin: parsed.origin, serverId: parsed.serverId, endpointPublicKey: parsed.endpointPublicKey, allowInsecureLan: this.options.allowInsecureLan === true, assertCurrent: () => this.#check(auth) });
     await remote.verify(auth.signal); this.#check(auth);
     const result = await remote.client.inspectPartnerNetwork({ invitation }, { signal: auth.signal }); this.#check(auth);
-    if (!result.room || result.room.hostServerId !== parsed.serverId || !result.link || result.link.roomId !== result.room.id) throw invalid();
+    if (!result.room || result.room.hostServerId !== parsed.serverId || !result.link || result.link.roomId !== result.room.id
+      || result.room.state !== "active" || result.link.state !== "active" || result.room.joinId || result.room.selfId) throw invalid();
     contract.taskShareOrigin(result.room.hostOrigin);
-    return create(contract.PreviewPartnerNetworkResponseSchema, { ...result, room: { ...result.room, hostOrigin: parsed.origin }, $typeName: undefined });
+    const preview = create(contract.PreviewPartnerNetworkResponseSchema, { link: result.link, room: { ...result.room, hostOrigin: parsed.origin } });
+    // Only Home can supply a local route. Keep the public preview's limited roster, even on a successful membership read.
+    for (const row of this.#joined.values()) {
+      if (row.status !== "joined" || row.serverId !== parsed.serverId || row.origin !== parsed.origin || row.endpointPublicKey !== parsed.endpointPublicKey
+        || row.roomId !== result.room.id || row.memberId !== networkHumanId(this.options.serverId)) continue;
+      let current: contract.PartnerNetworkRoom | undefined;
+      try {
+        const reply = await this.#client(row, auth).client.getPartnerNetwork({ roomId: row.roomId }, { signal: auth.signal });
+        current = reply.snapshot?.room;
+      } catch (error) {
+        this.#check(auth);
+        // A former member can still review a fresh invitation and explicitly rejoin.
+        if (error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code)) continue;
+        throw error;
+      }
+      this.#check(auth);
+      if (!current) throw invalid();
+      this.#validateRoom(current, row);
+      if (row.status !== "joined" || current.selfId !== row.memberId || current.state !== "active" || current.availability !== "available"
+        || !current.members.some(actor => actor.id === row.memberId && actor.homeServerId === this.options.serverId && actor.kind === "human" && actor.state === "joined")) throw denied();
+      if (current.revision < result.room.revision || current.revision < this.#public(row).revision) throw new ConnectError("Refresh this invitation.", Code.Aborted);
+      Object.assign(preview.room!, { joinId: row.id, selfId: row.memberId, availability: current.availability, removedFromList: current.removedFromList,
+        name: current.name, revision: current.revision });
+      break;
+    }
+    return preview;
   }
   join(request: contract.JoinPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkRoom> {
     const fingerprint = networkHash([request.invitation, request.displayName, auth.deviceId]), key = networkIdentity(request.operationId);
@@ -80,6 +106,7 @@ export class PartnerNetworkHome {
       if (row?.status === "joined" || row?.status === "left") return this.#public(row);
       if (!row) {
         const preview = await this.preview(request.invitation, auth); this.#check(auth); const room = preview.room!;
+        if (room.joinId) throw new ConnectError("Open the existing group from the invitation preview.", Code.AlreadyExists);
         const id = randomUUID(), memberId = networkHumanId(this.options.serverId), credential = randomBytes(32).toString("base64url");
         const identity = { id, serverId: room.hostServerId, roomId: room.id, memberId, origin: room.hostOrigin, endpointPublicKey: parsePartnerNetworkInvitation(request.invitation).endpointPublicKey };
         row = { ...identity, operationId: key, fingerprint, deviceId: auth.deviceId, origin: room.hostOrigin, displayName: request.displayName,

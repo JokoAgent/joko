@@ -425,6 +425,21 @@ describe("mounted Partner collaboration product chain", () => {
       expect(new URL(page.url()).hash).toBe(`#/partners/groups/${encodeURIComponent(`network:${joined.joinId}:${joined.id}`)}`);
       expect(await members(first.room.id)).toEqual(["Host"]);
       expect((await members(second.room.id)).sort()).toEqual(["Host", "Visiting member"]);
+      const current = required((await owner.getPartnerNetwork({ roomId: joined.id })).snapshot?.room, "original room");
+      const another = await owner.invitePartnerNetwork({ roomId: joined.id, expectedRevision: current.revision, operationId: crypto.randomUUID() });
+      await page.goto(`${fixture.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
+      let repeatJoins = 0;
+      page.on("request", request => { if (request.url().endsWith("/JoinPartnerNetwork")) repeatJoins++; });
+      await page.locator(".partner-network-section").getByRole("button", { name: "Enter invitation link…" }).click();
+      await link.fill(another.invitation);
+      const [reopened] = await Promise.all([previewReply(), dialog.getByRole("button", { name: "Read invitation" }).click()]);
+      expect(fromBinary(PreviewPartnerNetworkResponseSchema, await reopened.body()).room).toMatchObject({
+        id: joined.id, joinId: joined.joinId, selfId: joined.selfId, members: [expect.objectContaining({ name: "Host" })]
+      });
+      await page.locator(".partner-group-header h1").filter({ hasText: second.room.name }).waitFor();
+      expect(new URL(page.url()).hash).toBe(`#/partners/groups/${encodeURIComponent(`network:${joined.joinId}:${joined.id}`)}`);
+      expect(repeatJoins).toBe(0);
+      expect((await members(second.room.id)).sort()).toEqual(["Host", "Visiting member"]);
     } finally {
       release();
       await host.close({ removeRoot: true });

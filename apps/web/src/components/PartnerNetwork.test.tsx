@@ -276,12 +276,47 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(1); expect(f.api.joinPartnerNetwork).toHaveBeenCalledTimes(2); expect(f.api.joinPartnerNetwork.mock.calls[1]?.[0]).toEqual(original?.[0]);
     expect(f.controller.navigate).toHaveBeenCalledTimes(1);
   });
+  it("opens a current member's own invitation route without accepting, restoring or asking for a new name", async () => {
+    const f = setup();
+    const existing = create(wire.PreviewPartnerNetworkResponseSchema, { room: { ...room, joinId: "original", removedFromList: true },
+      link: { id: "another", roomId: room.id, state: "active" } });
+    f.api.previewPartnerNetwork.mockResolvedValue(existing);
+    const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    await act(async () => button("Enter invitation link…", view.element).click());
+    await fill(document.querySelector<HTMLInputElement>('[role="dialog"] input')!, "joko://conversation/join#existing-member");
+    await act(async () => {
+      button("Read invitation").click();
+      await vi.waitFor(() => expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "partners", groupId: "network:original:room" }));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(f.api.joinPartnerNetwork).not.toHaveBeenCalled();
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+  });
+  it("drops a pending member preview when its original connection is replaced", async () => {
+    const f = setup();
+    let release!: (response: wire.PreviewPartnerNetworkResponse) => void;
+    f.api.previewPartnerNetwork.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    await act(async () => button("Enter invitation link…", view.element).click());
+    await fill(document.querySelector<HTMLInputElement>('[role="dialog"] input')!, "joko://conversation/join#pending");
+    await act(async () => {
+      button("Read invitation").click();
+      await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(1));
+    });
+    const next = setup();
+    await act(async () => view.root.render(<PartnerNetworkSection controller={next.controller} partners={[]} />));
+    await act(async () => release(create(wire.PreviewPartnerNetworkResponseSchema, { room: { ...room, joinId: "old" },
+      link: { id: "original", roomId: room.id, state: "active" } })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(f.controller.navigate).not.toHaveBeenCalled();
+    expect(next.controller.navigate).not.toHaveBeenCalled();
+  });
   it("requires the replacement invitation's own preview before joining its group", async () => {
     const f = setup(), first = "joko://conversation/join#first", second = "joko://conversation/join#second";
     const replacement = create(wire.PartnerNetworkRoomSchema, { ...room, id: "second-room", name: "Second group", joinId: "guest" });
     let release!: (response: wire.PreviewPartnerNetworkResponse) => void;
     f.api.previewPartnerNetwork.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
-      .mockResolvedValueOnce(create(wire.PreviewPartnerNetworkResponseSchema, { room: replacement }));
+      .mockResolvedValueOnce(create(wire.PreviewPartnerNetworkResponseSchema, { room: { ...replacement, joinId: "", selfId: "" } }));
     f.api.joinPartnerNetwork.mockResolvedValueOnce(create(wire.JoinPartnerNetworkResponseSchema, { room: replacement }));
     const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
     await act(async () => { button("Enter invitation link…", view.element).click(); });
@@ -293,7 +328,9 @@ describe("Shared conversation UI receipts", () => {
       await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(1));
     });
     await fill(invitation!, second);
-    await act(async () => { release(create(wire.PreviewPartnerNetworkResponseSchema, { room })); });
+    await act(async () => { release(create(wire.PreviewPartnerNetworkResponseSchema, { room: { ...room, joinId: "old" },
+      link: { id: "original", roomId: room.id, state: "active" } })); });
+    expect(f.controller.navigate).not.toHaveBeenCalled();
     expect(dialog.textContent).not.toContain(room.name);
     await act(async () => {
       button("Read invitation", dialog).click();

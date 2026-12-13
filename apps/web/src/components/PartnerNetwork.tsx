@@ -72,7 +72,9 @@ export function PartnerNetworkNavigation({ controller, onClose }: { controller: 
 export function PartnerNetworkSection({ controller, partners }: { controller: AppController; partners: readonly PartnerProfileView[] }): JSX.Element | null {
   const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), directory = useDirectory(api);
   const pins = useGroupPins(controller.state.activeProfile);
-  const [dialog, setDialog] = useState<"create" | "join">(), [search, setSearch] = useState(""), [history, setHistory] = useState(false);
+  const owner = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId]);
+  const [dialog, setDialog] = useState<{ kind: "create" | "join"; owner: string; api: PartnerNetworkApi }>(), [search, setSearch] = useState(""), [history, setHistory] = useState(false);
+  useLayoutEffect(() => { if (dialog && (dialog.api !== api || dialog.owner !== owner)) setDialog(undefined); }, [api, owner, dialog]);
   if (!api) return null;
   const profile = controller.state.connectionState === "connected" && directory.error === undefined ? controller.state.activeProfile : undefined;
   const pinProfile = (controller.state.connectionState === "connected" || controller.state.connectionState === undefined) && directory.error === undefined
@@ -84,7 +86,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
   return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
     <header><h2><Users aria-hidden="true" />{m.title}</h2><div>
       {profile && <HiddenGroupsAction api={api} m={m} refresh={directory.refresh} visible />}
-      <Button onClick={() => setDialog("create")}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog("join")}>{m.join}</Button></div></header>
+      <Button onClick={() => setDialog({ kind: "create", owner, api })}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog({ kind: "join", owner, api })}>{m.join}</Button></div></header>
     <input aria-label={m.search} placeholder={m.search} value={search} onChange={event => setSearch(event.target.value)} />
     <label className="partner-group-check"><input type="checkbox" checked={history} onChange={event => setHistory(event.target.checked)} />{m.showArchived}</label>
     {directory.error !== undefined && <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>}
@@ -99,7 +101,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
         <GroupPinButton profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />
       )}
     </div>)}</div>
-    {dialog && <NetworkEntry api={api} m={m} kind={dialog} partners={partners} owner={JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId])} onClose={() => setDialog(undefined)} onJoined={room => { setDialog(undefined); directory.refresh(); controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); }} />}
+    {dialog && dialog.api === api && dialog.owner === owner && <NetworkEntry api={api} m={m} kind={dialog.kind} partners={partners} owner={owner} onClose={() => setDialog(undefined)} onJoined={room => { setDialog(undefined); directory.refresh(); controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); }} />}
   </section>;
 }
 function HiddenGroupsAction({ api, m, refresh, visible }: {
@@ -132,33 +134,43 @@ function HiddenGroupsAction({ api, m, refresh, visible }: {
 function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { api: PartnerNetworkApi; m: Copy; kind: "create" | "join"; partners: readonly PartnerProfileView[]; owner: string; onClose(): void; onJoined(room: wire.PartnerNetworkRoom): void }) {
   const [name, setName] = useState(""), [displayName, setDisplayName] = useState(""), [selected, setSelected] = useState<string[]>([]), [invitation, setInvitation] = useState(""), [preview, setPreview] = useState<wire.PreviewPartnerNetworkResponse>(), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
   const lifetime = useRef(new AbortController());
-  const invitationInput = useRef(invitation);
+  const invitationVersion = useRef(0);
   const journal = useMemo(() => new PartnerNetworkEntryJournal(window.localStorage, owner), [owner]);
-  useEffect(() => () => lifetime.current.abort(), []);
+  useLayoutEffect(() => {
+    const active = new AbortController();
+    lifetime.current = active;
+    return () => active.abort();
+  }, []);
   const act = async () => {
     if (busy) return; setBusy(true); setError(undefined);
-    const current = () => !lifetime.current.signal.aborted && invitationInput.current === invitation;
+    const { signal } = lifetime.current, version = invitationVersion.current;
+    const current = () => !signal.aborted && invitationVersion.current === version;
     try {
       const body = JSON.stringify([kind, name, displayName, selected, invitation]), retained = await journal.read(body);
       if (!current()) return;
       if (kind === "join" && !preview && !retained) {
-        const result = await api.previewPartnerNetwork({ invitation }, { signal: lifetime.current.signal });
+        const result = await api.previewPartnerNetwork({ invitation }, { signal });
+        if (!current()) return;
         if (!result.room) throw new Error(m.unavailable);
-        if (current()) setPreview(result);
+        if (result.room.joinId) {
+          if (!result.room.selfId || result.room.availability !== "available" || result.room.state !== "active"
+            || result.link?.roomId !== result.room.id || result.link.state !== "active") throw new Error(m.unavailable);
+          onJoined(result.room);
+        } else setPreview(result);
         return;
       }
       const operationId = retained ?? await journal.prepare(body); if (!current()) return;
-      const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal: lifetime.current.signal })
-        : await api.joinPartnerNetwork({ operationId, invitation, displayName }, { signal: lifetime.current.signal });
+      const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal })
+        : await api.joinPartnerNetwork({ operationId, invitation, displayName }, { signal });
       await journal.confirm(body, operationId);
       if (current() && result.room) onJoined(result.room);
     } catch (reason) { if (current()) setError(errorText(reason, m)); }
-    finally { if (!lifetime.current.signal.aborted) setBusy(false); }
+    finally { if (!signal.aborted) setBusy(false); }
   };
   return <Modal open showClose closeLabel={m.close} title={kind === "create" ? m.create : m.join} onClose={() => { if (!busy) onClose(); }}><form className="partner-group-form" onSubmit={event => { event.preventDefault(); void act(); }}>
     {kind === "create" ? <><label>{m.name}<input autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} /></label><fieldset><legend>{m.addPartner}</legend>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready").map(partner =>
       <label className="partner-group-check" key={partner.id}><input type="checkbox" checked={selected.includes(partner.id)} disabled={selected.length >= 6 && !selected.includes(partner.id)} onChange={event => setSelected(value => event.target.checked ? [...value, partner.id] : value.filter(id => id !== partner.id))} />{partner.displayName}</label>)}</fieldset></>
-      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationInput.current = event.target.value; setInvitation(event.target.value); setPreview(undefined); setError(undefined); }} /></label>}
+      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationVersion.current++; setInvitation(event.target.value); setPreview(undefined); setError(undefined); }} /></label>}
     <label>{m.yourName}<input value={displayName} maxLength={128} onChange={event => setDisplayName(event.target.value)} /></label>
     {preview?.room && <p>{preview.room.name} · {preview.room.members.map(member => member.name).join(" · ")}</p>}
     {error && <p role="alert">{error}</p>}<Button type="submit" tone="primary" disabled={busy || kind === "create" && (!name.trim() || !displayName.trim()) || kind === "join" && (!invitation.trim() || !!preview && !displayName.trim())}>{busy ? <Spinner /> : kind === "create" ? m.create : preview ? m.accept : m.preview}</Button>
