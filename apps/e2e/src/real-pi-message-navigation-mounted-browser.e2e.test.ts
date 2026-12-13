@@ -1,5 +1,5 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
-import { CompletePairingResponseSchema, EntityKind, OperationMutationSchema, OperationState, PromptRecommendationSettingsPatchSchema, QueueDeliveryMode, RunState, SnapshotScopeSchema,
+import { CompletePairingResponseSchema, EntityKind, OperationMutationSchema, OperationState, PermissionMode, PromptRecommendationSettingsPatchSchema, QueueDeliveryMode, RunState, SnapshotScopeSchema,
   SubmitOperationRequestSchema, UpdatePromptRecommendationSettingsMutationSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,6 +11,72 @@ import { cancelQueuedInputMutation, createSessionMutation, deleteSessionMessageM
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim() ? it : it.skip;
+
+mountedIt("opens the right same-title memory from the final Pi reply and rechecks its receipt after reload", { timeout: 150_000 }, async () => {
+  const reads: { scope: string; entry_id: string }[] = [];
+  const answer = "Finished checking the two release notes.";
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, providerResponder: ({ requestNumber }) => {
+      const input = reads[requestNumber - 1];
+      return input ? { kind: "tool", name: "mcp__joko_memory__memory_read", arguments: input, callId: "read-note-" + requestNumber }
+        : { kind: "text", text: answer };
+    } });
+  let browser: Browser | undefined;
+  try {
+    const manager = await fixture.pair("Memory browser setup");
+    const { makerMemory, store } = fixture.application;
+    const targetId = "workspace-real-pi";
+    const fields = { title: "Release notes", description: "Release note index", name: "release" };
+    const personal = makerMemory!.personal.write({ ...fields, kind: "user", body: "Personal release detail." });
+    const project = makerMemory!.write(targetId, { ...fields, kind: "project", body: "Project release detail." });
+    reads.push({ scope: "user", entry_id: personal.id }, { scope: "project", entry_id: project.id },
+      { scope: "user", entry_id: personal.id });
+    expect((await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      payload: { case: "updatePromptRecommendationSettings", value: create(UpdatePromptRecommendationSettingsMutationSchema, {
+        patch: create(PromptRecommendationSettingsPatchSchema, { enabled: false })
+      }) }
+    }))).state).toBe(OperationState.SUCCEEDED);
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: "pi", targetId, displayName: "Confirmed Pi memory reads", permissionMode: PermissionMode.BYPASS_PERMISSIONS,
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off"
+    })));
+    const generation = store.getSession(sessionId).descriptor.binding.generation;
+    const runId = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      sendInputMutation(sessionId, BigInt(generation), "Check the release notes.")));
+    await waitFor(() => manager.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED,
+      "the real Pi memory reads to settle", 45_000);
+    const provider = fixture.providerRequests.map(request => JSON.stringify(request.body));
+    expect(provider[0]).toContain(personal.id);
+    expect(provider[0]).not.toContain(personal.body);
+    expect(provider.at(-1)).toContain(personal.body);
+    expect(provider.at(-1)).toContain(project.body);
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: "en-US" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    await page.goto(fixture.baseUrl + "/#/tasks/" + encodeURIComponent(sessionId));
+    await pairMountedNode(page, fixture, "Private memory browser");
+    const timeline = page.locator('.timeline[data-timeline-session-id="' + sessionId + '"]');
+    const row = timeline.locator("[data-timeline-item-ids]").filter({ hasText: answer });
+    const footer = row.locator(".memory-reads");
+    const open = async (count: number, scope: string, expected: string, excluded: string) => {
+      await footer.getByRole("button", { name: count === 1 ? "Read 1 memory" : "Read 2 memories", exact: true }).click();
+      expect(await timeline.locator(".memory-reads").count()).toBe(1);
+      expect(await footer.locator("li").count()).toBe(count);
+      await footer.locator("li").filter({ hasText: scope }).getByRole("button").click();
+      const detail = page.getByRole("dialog").locator(".partner-memory__body");
+      await detail.getByText(expected, { exact: true }).waitFor();
+      expect(await detail.textContent()).not.toContain(excluded);
+    };
+    await open(2, "Project", project.body, personal.body);
+    await page.reload();
+    await open(2, "Personal", personal.body, project.body);
+    expect(makerMemory!.personal.delete(personal.id)).toBe(true);
+    await page.reload();
+    await open(1, "Project", project.body, personal.body);
+    expect(fixture.providerRequests).toHaveLength(provider.length);
+  } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
+});
 
 mountedIt("confirms dialogue-only rewind of a retained real Pi row without altering the Web draft or files", { timeout: 150_000 }, async () => {
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
