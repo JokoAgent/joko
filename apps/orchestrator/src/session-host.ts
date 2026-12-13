@@ -175,7 +175,7 @@ import {
 } from "./runtime-command-state.js";
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { policySnapshotFor } from "./policy-settings.js";
-import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
+import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL, type OrdinaryMemoryIndex } from "./maker-memory.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
 import { PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
 import { sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
@@ -281,6 +281,8 @@ interface ActiveSession {
   readonly targetId: string;
   /** Private prompt identity applied when this runtime handle was activated. */
   readonly appendSystemPromptDigest: string;
+  /** The index actually admitted by this runtime, even when a refresh is deferred. */
+  readonly ordinaryMemory?: OrdinaryMemoryIndex;
   /** Exact Backend process instance that owns this native runtime handle. */
   readonly backendInstanceGeneration: number;
   /** Resource authority observed before this native runtime began activation. */
@@ -758,7 +760,11 @@ interface ServiceCreationRuntimePromptInput {
   readonly sessionId: string;
   readonly target: TargetDescriptor;
   readonly appendSystemPrompt?: string;
+  readonly ordinaryMemoryPrompt?: string;
 }
+
+type RuntimePromptResolver = (session: SessionDescriptor, assertCurrent: () => void, ordinaryMemoryPrompt?: string) => Promise<string | undefined>;
+type OrdinaryMemoryResolver = (target: TargetDescriptor) => Promise<OrdinaryMemoryIndex | undefined>;
 
 interface QueuedInput {
   readonly providerGroupRebalance?: import("./provider-group-service.js").ProviderGroupRebalanceChoice;
@@ -1254,7 +1260,9 @@ export class SessionHost {
   readonly #extensionPermissionUpdates = new Set<string>();
   readonly #partnerPauseFlights = new Map<string, Promise<void>>();
   readonly #partnerTargetRetired: (targetId: string) => boolean;
-  readonly #resolveServiceRuntimePrompt: ((session: SessionDescriptor, assertCurrent: () => void) => Promise<string | undefined>) | undefined;
+  readonly #resolveServiceRuntimePrompt: RuntimePromptResolver | undefined;
+  readonly #resolveOrdinaryMemory: OrdinaryMemoryResolver | undefined;
+  readonly #ordinaryMemory = new Map<string, OrdinaryMemoryIndex>();
   readonly #resolveServiceCreationPrompt: ((input: ServiceCreationRuntimePromptInput) => string | undefined) | undefined;
   readonly #resolvePartnerReplyQuote: ((sessionId: string, quote: NonNullable<PromptInput['replyQuote']>) => string) | undefined;
   readonly #resolvePartnerTodoQuote: ((sessionId: string, quote: NonNullable<PromptInput['todoQuote']>) => string) | undefined;
@@ -1439,7 +1447,8 @@ export class SessionHost {
       readonly captureHistoryForkTarget?: (backendId: string, providerId: string, modelId: string, controllerDeviceId: string) => (() => void) | undefined;
       readonly partnerTargetRetired?: (targetId: string) => boolean;
       /** Private service identity resolved at native activation, never supplied through RPC or persisted in Session data. */
-      readonly resolveServiceRuntimePrompt?: (session: SessionDescriptor, assertCurrent: () => void) => Promise<string | undefined>;
+      readonly resolveServiceRuntimePrompt?: RuntimePromptResolver;
+      readonly resolveOrdinaryMemory?: OrdinaryMemoryResolver;
       /** Synchronous private snapshot for a new, connection-owned native task before its first effect. */
       readonly resolveServiceCreationPrompt?: (input: ServiceCreationRuntimePromptInput) => string | undefined;
       readonly resolvePartnerReplyQuote?: (sessionId: string, quote: NonNullable<PromptInput['replyQuote']>) => string;
@@ -1538,6 +1547,7 @@ export class SessionHost {
     this.#captureHistoryForkTarget = options.captureHistoryForkTarget;
     this.#partnerTargetRetired = options.partnerTargetRetired ?? (() => false);
     this.#resolveServiceRuntimePrompt = options.resolveServiceRuntimePrompt;
+    this.#resolveOrdinaryMemory = options.resolveOrdinaryMemory;
     this.#resolveServiceCreationPrompt = options.resolveServiceCreationPrompt;
     this.#resolvePartnerReplyQuote = options.resolvePartnerReplyQuote;
     this.#resolvePartnerTodoQuote = options.resolvePartnerTodoQuote;
@@ -7902,6 +7912,7 @@ export class SessionHost {
         this.#store.assertSessionRuntimeHandoffSource(sessionId, origin);
         if (active !== undefined) {
           const sourcePrompt = this.#serviceRuntimePrompts.get(sessionId), sourceConfiguration = this.#serviceRuntimeConfigurations.get(sessionId);
+          const sourceMemory = this.#ordinaryMemory.get(sessionId);
           const lease = this.beginActiveBackendSideEffect(sessionId, active);
           try {
             update({ ...pending, origin, phase: "effect", effect: "close" });
@@ -7916,6 +7927,7 @@ export class SessionHost {
             // Closing the old native runtime must not change the source
             // identity that the pending handoff still needs to prove.
             if (sourcePrompt !== undefined) this.#serviceRuntimePrompts.set(sessionId, sourcePrompt);
+            if (sourceMemory !== undefined) this.#ordinaryMemory.set(sessionId, sourceMemory);
             if (sourceConfiguration !== undefined) this.#serviceRuntimeConfigurations.set(sessionId, sourceConfiguration);
             lease.release();
           }
@@ -8057,6 +8069,8 @@ export class SessionHost {
         return adopted;
       });
       const preparedPrompt = this.#preparedRuntimeHandoffPrompts.get(sessionId);
+      // The target runtime resolves its own private index under the adopted binding.
+      this.#ordinaryMemory.delete(sessionId);
       if (preparedPrompt?.identity === JSON.stringify(pending) && preparedPrompt.backendInstanceGeneration === targetBackendGeneration) {
         if (preparedPrompt.text === undefined) this.#serviceRuntimePrompts.delete(sessionId);
         else this.#serviceRuntimePrompts.set(sessionId, { baseDigest: preparedPrompt.baseDigest, text: preparedPrompt.text });
@@ -14207,6 +14221,7 @@ export class SessionHost {
     this.#active.clear();
     this.#activeResourceCatalogs.clear();
     this.#serviceRuntimePrompts.clear();
+    this.#ordinaryMemory.clear();
     this.#preparedRuntimeHandoffPrompts.clear();
     this.#backendResourceCatalogEpochs.clear();
     this.#targetResourceCatalogEpochs.clear();
@@ -15114,6 +15129,7 @@ export class SessionHost {
       const identity = "workerPartnerIdentity" in input ? input.workerPartnerIdentity : undefined;
       let creationRuntimePrompt = identity === undefined ? appendSystemPrompt : [identity, appendSystemPrompt].filter(Boolean).join("\n\n");
       let resolvedCreationPrompt = identity !== undefined;
+      let creationMemory: OrdinaryMemoryIndex | undefined;
       let nativeAppendSystemPrompt = this.decorateRuntimePrompt(creationRuntimePrompt);
       if (input.worktree !== undefined
         && (nativeStart.kind !== "new" || nativeStart.parentNativeReference !== undefined)) {
@@ -15317,6 +15333,10 @@ export class SessionHost {
               throw turnOverrideError("SESSION_PERMISSION_MODE_UNSUPPORTED", "The selected Backend does not support the scheduled task permission mode.");
             }
             if (authorized && nativeStart.kind === "new" && this.#resolveServiceCreationPrompt !== undefined) {
+              // Resolve before the final synchronous admission checks. Repository ownership can require Git I/O.
+              creationMemory = !historyFork && !input.provisionalDraftId && !input.reuseProvisionalSessionId && nativeStart.parentNativeReference === undefined
+                && !input.catalogImport && runtimeTarget.remoteWorkspace === undefined && runtimeTarget.trusted
+                ? await this.#resolveOrdinaryMemory?.(runtimeTarget) : undefined;
               this.#assertOpen();
               this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
               const operation = this.#store.getOperation(claim.operation.id);
@@ -15331,10 +15351,12 @@ export class SessionHost {
               groupAssignment?.assertCurrent();
               // Recompute before recording any native effect for this route.
               // Cache the private snapshot only after successful adoption.
-              creationRuntimePrompt = this.#resolveServiceCreationPrompt({ sessionId, target: runtimeTarget, appendSystemPrompt });
+              creationMemory?.assertCurrent();
+              creationRuntimePrompt = this.#resolveServiceCreationPrompt({ sessionId, target: runtimeTarget, appendSystemPrompt,
+                ordinaryMemoryPrompt: creationMemory?.prompt });
               resolvedCreationPrompt = true;
               nativeAppendSystemPrompt = this.decorateRuntimePrompt(creationRuntimePrompt);
-              context = { ...context, appendSystemPrompt: nativeAppendSystemPrompt };
+              context = { ...context, appendSystemPrompt: nativeAppendSystemPrompt, ordinaryMemoryPrompt: creationMemory?.prompt };
             }
             try {
               if (historyFork) assertCreationAdoption();
@@ -15625,6 +15647,7 @@ export class SessionHost {
           );
         if (catalogBinding === undefined) {
           if (resolvedCreationPrompt) {
+            if (creationMemory) this.#ordinaryMemory.set(sessionId, creationMemory);
             if (creationRuntimePrompt === undefined) this.#serviceRuntimePrompts.delete(sessionId);
             else this.#serviceRuntimePrompts.set(sessionId, { baseDigest: privatePromptDigest(appendSystemPrompt), text: creationRuntimePrompt });
           }
@@ -16405,7 +16428,8 @@ export class SessionHost {
         && (this.#backendResourceCatalogFences.get(descriptor.backendId)?.size ?? 0) === 0
         && (backend.adapterKind === "pi" && this.isOrdinaryLocalSession(stored)
           || backend.adapterKind === "codex" && !this.isReviewReadOnlySession(sessionId));
-      if ((!idleExit && !refreshResources && active.appendSystemPromptDigest === this.serviceRuntimeDigest(descriptor))
+      if ((!idleExit && !refreshResources && active.appendSystemPromptDigest === this.serviceRuntimeDigest(descriptor)
+        && this.activeMemoryIsCurrent(active))
         || !this.canRefreshPrivatePromptAtBoundary(sessionId)) {
         active.lastActivityAt = this.#monotonicNow();
         return active;
@@ -18180,6 +18204,7 @@ export class SessionHost {
             assertPromptInlineTextRanges(dispatchBody);
           }
           assertGroupRetry?.();
+          this.assertMemoryDispatch(sending, item);
           dispatchPreparation.phase = "sending";
           sending.documentPathDispatch = this.#captureDocumentPathDispatch(item, sending, stored, sendContext);
           const pendingAcceptance: PendingDispatchAcceptance = {};
@@ -18211,6 +18236,7 @@ export class SessionHost {
                   authority.assertCurrent();
                 }
                 telegramHistory?.assertCurrent();
+                this.assertMemoryDispatch(sending, item);
                 this.assertDispatchAdmissionOwner(
                   item,
                   attemptId,
@@ -18618,8 +18644,10 @@ export class SessionHost {
       stored.descriptor.worktree
     );
     const { providerId, modelId } = stored.descriptor;
-    return providerId === undefined || modelId === undefined ? context
-      : { ...context, modelSelection: { providerId, modelId } };
+    const memory = runtimePolicy === undefined && this.#ordinaryMemory.get(stored.descriptor.id);
+    const launch = memory ? { ...context, ordinaryMemoryPrompt: memory.prompt } : context;
+    return providerId === undefined || modelId === undefined ? launch
+      : { ...launch, modelSelection: { providerId, modelId } };
   }
 
   async recordAcpBackgroundEvent(backendId: string, backendInstanceGeneration: number, sessionId: string,
@@ -21928,6 +21956,7 @@ export class SessionHost {
       sessionId,
       targetId: session.descriptor.targetId,
       appendSystemPromptDigest: this.serviceRuntimeDigest(session.descriptor),
+      ordinaryMemory: this.#ordinaryMemory.get(sessionId),
       backendInstanceGeneration,
       resourceCatalogEpoch,
       lastActivityAt: this.#monotonicNow()
@@ -22029,6 +22058,7 @@ export class SessionHost {
     }
     this.#active.delete(sessionId);
     this.#activeResourceCatalogs.delete(sessionId);
+    this.#ordinaryMemory.delete(sessionId);
     this.#serviceRuntimePrompts.delete(sessionId);
     this.#preparedRuntimeHandoffPrompts.delete(sessionId);
     this.#serviceRuntimeConfigurations.delete(sessionId);
@@ -22047,7 +22077,45 @@ export class SessionHost {
   private serviceRuntimeDigest(session: SessionDescriptor): string {
     const key = this.#serviceRuntimeConfigurations.get(session.id);
     const text = this.serviceRuntimePrompt(session);
+    const memory = this.#ordinaryMemory.get(session.id);
+    if (memory) return privatePromptDigest(JSON.stringify([text ?? null, key ?? null, memory.prompt]));
     return privatePromptDigest(key === undefined ? text : JSON.stringify([text ?? null, key]));
+  }
+
+  private ordinaryMemoryAllowed(stored: StoredSession, input?: QueueItemRecord): boolean {
+    const { id } = stored.descriptor;
+    if (!this.isOrdinaryLocalSession(stored) || readProvisionalSession(this.#store, id) !== undefined
+      || readPersonalDevelopmentPurpose(this.#store, id) !== undefined || isExtensionTaskControlled(this.#store, id)
+      || this.#store.findCollaborationWorkerBySession(id) !== undefined || this.#store.findActiveCollaborationGoalByLeadSession(id) !== undefined
+      || this.#store.findPendingSessionLifecycleCleanup(id) !== undefined
+      || new TaskShareStore(this.#store).list().some(share => share.sessionId === id)
+      || this.#store.hasAdmittedTaskGuestInput(id)) return false;
+    const preparation = this.#dispatchPreparations.get(id);
+    const items = input ? [input] : preparation ? [this.#store.getQueueItem(preparation.queueItemId)]
+      : this.#store.listQueueItems({ sessionId: id, states: ["dispatching", "backend_accepted", "dispatch_unknown"] });
+    return items.every(item => {
+      const run = this.#store.getRun(item.runId).descriptor;
+      if (item.state === "dispatch_unknown" || item.sessionId !== id || run.sessionId !== id || run.source !== "user"
+        || run.parentRunId !== undefined || !this.isOwnerRunInput(item)) return false;
+      const connection = this.#store.getOperation(item.operationId).connectionId;
+      return connection !== undefined && this.#store.getConnection(connection).state === "active";
+    });
+  }
+
+  private activeMemoryIsCurrent(active: ActiveSession): boolean {
+    try { active.ordinaryMemory?.assertCurrent(); return true; }
+    catch { return false; }
+  }
+
+  private assertMemoryDispatch(active: ActiveSession, item: QueueItemRecord): void {
+    const prepared = this.#ordinaryMemory.get(item.sessionId);
+    if (!active.ordinaryMemory && !prepared) return;
+    // Busy runtimes can defer a refresh. A guest, channel or service input must never use the prior private index.
+    if (!this.ordinaryMemoryAllowed(this.#store.getSession(item.sessionId), item)) {
+      throw new AuthorizationError("The private memory index must be retired before this input can run.");
+    }
+    active.ordinaryMemory?.assertCurrent();
+    if (prepared !== active.ordinaryMemory) prepared?.assertCurrent();
   }
 
   private serviceRuntimePrompt(session: SessionDescriptor): string | undefined {
@@ -22075,9 +22143,17 @@ export class SessionHost {
       }
     };
     const configuration = this.#resolveServiceRuntimeConfiguration?.(initial.descriptor);
-    const text = await this.#resolveServiceRuntimePrompt?.(initial.descriptor, assertCurrent);
+    const memory = this.#resolveOrdinaryMemory && this.ordinaryMemoryAllowed(initial)
+      ? await this.#resolveOrdinaryMemory(this.targetForSession(initial)) : undefined;
+    assertCurrent();
+    const text = await this.#resolveServiceRuntimePrompt?.(initial.descriptor, assertCurrent, memory?.prompt);
     assertCurrent();
     if (this.#resolveServiceRuntimeConfiguration?.(initial.descriptor) !== configuration) throw new StoreError("The private runtime configuration changed during resolution.");
+    if (memory) {
+      if (!this.ordinaryMemoryAllowed(initial)) throw new StoreError("The private memory audience changed during resolution.");
+      memory.assertCurrent();
+      this.#ordinaryMemory.set(sessionId, memory);
+    } else this.#ordinaryMemory.delete(sessionId);
     if (configuration === undefined) this.#serviceRuntimeConfigurations.delete(sessionId);
     else this.#serviceRuntimeConfigurations.set(sessionId, configuration);
     if (text === undefined) this.#serviceRuntimePrompts.delete(sessionId);

@@ -1432,7 +1432,7 @@ export async function createOrchestratorApplication(
   const runtimeMemoryPrompt = (context: AdapterContext) => {
     const { sessionId, target } = context;
     const home = collaborationPartners.workerHome(sessionId, target.id, target.backendId);
-    if (home === undefined) return makerMemory.runtimePrompt(target.id);
+    if (home === undefined) return context.ordinaryMemoryPrompt ?? makerMemory.runtimePrompt(target.id);
     if (!makerMemory.targetMemoryEnabled(target.id) || [target, store.getTarget(home).descriptor].some(owner => {
       const action = projectMemoryPolicy(store, owner, MAKER_MEMORY_PROVIDER_ID, "memory_list");
       return action === "deny" || action === "ask";
@@ -2176,11 +2176,11 @@ export async function createOrchestratorApplication(
     (partnerId, assertCurrent) => partnerImportStorage.environment.read(partnerId, assertCurrent), makerMemory,
     (session, partnerId) => partnerGroupRuntime?.validTarget(session, partnerId) === true || partnerNetworkLanes?.validTarget(session, partnerId) === true);
   const ordinaryMemoryPrompt = (target: Pick<TargetDescriptor, "id" | "backendId" | "remoteWorkspace">,
-    base: string | undefined): string | undefined => {
+    base: string | undefined, index?: string): string | undefined => {
     const registered = store.getTarget(target.id).descriptor;
     if (!makerMemory.available || !registered.trusted || target.remoteWorkspace !== undefined || registered.remoteWorkspace !== undefined
       || target.backendId !== codexBackendId && target.backendId !== claudeCodeBackendId) return base;
-    const memoryPrompt = makerMemory.runtimePrompt(target.id);
+    const memoryPrompt = index ?? makerMemory.runtimePrompt(target.id);
     return memoryPrompt === undefined ? base : [base, memoryPrompt].filter(value => value !== undefined).join("\n\n");
   };
   let partnerSessionTasks: PartnerSessionTaskManager | undefined;
@@ -2276,6 +2276,10 @@ export async function createOrchestratorApplication(
     sideChatSourceAllowed: sessionId => partnerStore.getSessionLink(sessionId) === undefined,
     captureHistoryForkTarget: (backendId, providerId, modelId, deviceId) => hostedAgentSources?.captureHistoryForkTarget(backendId, providerId, modelId, deviceId),
     decorateRuntimePrompt: answerDeliveryPrompt,
+    resolveOrdinaryMemory: async target => {
+      if (target.remoteWorkspace || !target.trusted || ![piBackendId, codexBackendId, claudeCodeBackendId].includes(target.backendId)) return;
+      return makerMemory.ordinaryRuntimeIndex(target.id, target.backendId);
+    },
     resolveServiceCreationPrompt: input => {
       const existing = store.findSession(input.sessionId)?.descriptor;
       const identity = existing && collaborationPartners.identityFor({ ...existing, backendId: input.target.backendId, remoteWorkspace: input.target.remoteWorkspace });
@@ -2284,9 +2288,9 @@ export async function createOrchestratorApplication(
         && (store.sessionCreationServiceKind(existing.id) !== undefined || store.findSessionRuntimePolicy(existing.id) !== undefined)) {
         return input.appendSystemPrompt;
       }
-      return ordinaryMemoryPrompt(input.target, existing === undefined ? input.appendSystemPrompt : existing.appendSystemPrompt);
+      return ordinaryMemoryPrompt(input.target, existing === undefined ? input.appendSystemPrompt : existing.appendSystemPrompt, input.ordinaryMemoryPrompt);
     },
-    resolveServiceRuntimePrompt: async (session, assertCurrent) => {
+    resolveServiceRuntimePrompt: async (session, assertCurrent, index) => {
       const identity = collaborationPartners.identityFor(session);
       if (identity !== undefined) {
         const base = store.sessionCreationServiceKind(session.id) === undefined
@@ -2300,7 +2304,7 @@ export async function createOrchestratorApplication(
         || store.sessionCreationServiceKind(session.id) !== undefined || store.findSessionRuntimePolicy(session.id) !== undefined) {
         return resolved ?? session.appendSystemPrompt;
       }
-      return ordinaryMemoryPrompt({ id: session.targetId, backendId: session.backendId, remoteWorkspace: session.remoteWorkspace }, session.appendSystemPrompt);
+      return ordinaryMemoryPrompt({ id: session.targetId, backendId: session.backendId, remoteWorkspace: session.remoteWorkspace }, session.appendSystemPrompt, index);
     },
     resolvePartnerReplyQuote: (sessionId, quote) => {
       const session = store.getSession(sessionId).descriptor, link = partnerStore.getSessionLink(sessionId);

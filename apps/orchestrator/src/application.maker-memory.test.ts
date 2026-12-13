@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as claude from "@joko/adapter-claude-code";
 import * as codex from "@joko/adapter-codex";
 import { FakeCodexAppServer, type ScriptedRpcTransport } from "@joko/adapter-codex/testing";
+import { TaskShareStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createOrchestratorApplication } from "./application.js";
@@ -26,6 +27,40 @@ interface NativePromptRequest {
 }
 
 describe("Application ordinary native Maker Memory", () => {
+  it.each(["codex", "claude-code"] as const)("withholds the private index on %s after sharing the original native task", async backendId => {
+    const f = await fixture(backendId), { application } = f, memory = application.makerMemory!;
+    const personal = memory.personal.write({ kind: "user", name: "style", title: "Language",
+      description: "Personal index hook", body: "Private preference body." });
+    const project = memory.write(f.targetId, { kind: "project", name: "local", title: "Commands",
+      description: "Project index hook", body: "Private project body." });
+    const owner = "Private launch instructions";
+    const { sessionId } = (await f.create("private-launch", owner)).value;
+    const original = application.store.getSession(sessionId).descriptor;
+    const startup = f.last().prompt!;
+    expect(startup).toContain(personal.id);
+    expect(startup).toContain(project.id);
+    expect(startup.indexOf(personal.id)).toBeLessThan(startup.indexOf(project.id));
+    expect(startup).not.toContain(personal.body);
+    expect(startup).not.toContain(project.body);
+    expect(startup.match(/# Maker Memory/gu)).toHaveLength(1);
+    expect(original.appendSystemPrompt).toBe(owner);
+    expect(JSON.stringify(application.store.getOperation("private-launch").body)).not.toContain(personal.description);
+    const before = f.requests().length;
+    await application.sessionHost.getCommands(sessionId);
+    expect(f.requests()).toHaveLength(before);
+    const shares = new TaskShareStore(application.store);
+    const share = shares.create({ sessionId, shareId: "share-index", invitationSha256Hex: "1".repeat(64) });
+    await application.sessionHost.resume(sessionId);
+    expect(f.last()).toMatchObject({ kind: "resume", nativeId: original.binding.nativeSessionId });
+    expect(f.last().prompt).toContain(owner);
+    expect(f.last().prompt).toContain(project.id);
+    expect(f.last().prompt).not.toContain(personal.id);
+    shares.end(share.shareId);
+    await application.sessionHost.restart(sessionId);
+    expect(f.last().prompt).not.toContain(personal.description);
+    expect(application.store.getSession(sessionId).descriptor.appendSystemPrompt).toBe(owner);
+  }, 60_000);
+
   it.each(["codex", "claude-code"] as const)("injects %s startup and current same-task snapshots without persisting or duplicating them", async backendId => {
     const f = await fixture(backendId), { application } = f, memory = application.makerMemory!;
     const originalPrompt = "Owner instructions remain unchanged.";

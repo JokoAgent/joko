@@ -106,6 +106,8 @@ export interface AdapterContext {
   readonly rejectedRequestRecovery?: { readonly assertCurrent: () => void; readonly codexTurnBackoff?: true };
   /** Private immutable creation snapshot used only to restore native runtime launch state. */
   readonly appendSystemPrompt?: string;
+  /** Private launch index for an admitted local runtime. Never persist in a binding or send to a hosted runtime. */
+  readonly ordinaryMemoryPrompt?: string;
   /** Host-owned immutable isolation policy. Backends must fail closed on unknown values. */
   readonly runtimePolicy?: "review_read_only";
   /** Host-derived from a durable Side Chat origin. It permits native history

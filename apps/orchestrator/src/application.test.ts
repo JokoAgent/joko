@@ -80,6 +80,8 @@ describe("Orchestrator application composition", () => {
     }));
     const targetId = config.workspace.id;
     const memory = application.makerMemory!;
+    const preference = memory.personal.write({ kind: "user", name: "pi-preference", title: "Language",
+      description: "Pi owner index marker", body: "Personal details stay out of the index." });
     const entry = memory.write(targetId, { kind: "project", name: "report-style", title: "Report style",
       description: "Curated startup index marker", body: "Keep reports concise." });
     const indexEntries = Array.from({ length: 12 }, (_, index) => memory.write(targetId, {
@@ -113,6 +115,10 @@ describe("Orchestrator application composition", () => {
         sessionId, targetId, generation, serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_read", arguments: { entry_id: entry.id } });
     };
     const initialPrompt = await startupPrompt(original.generation);
+    expect(initialPrompt).toContain(preference.description);
+    expect(initialPrompt.indexOf(preference.id)).toBeLessThan(initialPrompt.indexOf(entry.id));
+    expect(initialPrompt).not.toContain(preference.body);
+    expect(initialPrompt.match(/# Maker Memory/gu)).toHaveLength(1);
     expect(initialPrompt).toContain(entry.description);
     for (const item of [entry, ...indexEntries]) expect(initialPrompt).toContain(`(id: ${item.id})`);
     const updated = await operations.submitOperation({
@@ -128,6 +134,7 @@ describe("Orchestrator application composition", () => {
     const restored = application.store.getSession(sessionId).descriptor.binding;
     expect(restored).toMatchObject({ ...original, generation: original.generation + 1 });
     expect(await startupPrompt(restored.generation)).not.toContain(entry.description);
+    expect(await startupPrompt(restored.generation)).not.toContain(preference.description);
     await expect(readCurated(restored.generation)).rejects.toThrow("MCP server is not present in this Pi runtime snapshot.");
     expect(memory.read(targetId, entry.id)).toEqual(entry);
   }, 60_000);

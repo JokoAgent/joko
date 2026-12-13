@@ -54,6 +54,17 @@ describe("MakerMemoryController", () => {
     expect(memory.read("target-a", shared.id).body).toBe("cohortneedle\n\nsecond line");
     expect(memory.list("target-b")).toEqual([]);
     const personal = memory.personal.write({ ...fields, kind: "user", name: "review-preference", body: "Personal review preference." });
+    const startup = (targetId: string) => memory.ordinaryRuntimeIndex(targetId, target.backendId);
+    const linkedIndex = (await startup("target-b"))!;
+    expect(linkedIndex.prompt).toContain(personal.id);
+    expect(linkedIndex.prompt).toContain(shared.id);
+    expect(linkedIndex.prompt.indexOf(personal.id)).toBeLessThan(linkedIndex.prompt.indexOf(shared.id));
+    for (const hidden of [personal.body, fields.body, legacy.id]) expect(linkedIndex.prompt).not.toContain(hidden);
+    const cloneIndex = (await startup("target-clone"))!;
+    expect(cloneIndex.prompt).toContain(personal.id);
+    expect(cloneIndex.prompt).not.toContain(shared.id);
+    expect(memory.runtimePrompt("target-b")).not.toContain(personal.id);
+    expect(memory.runtimePrompt("target-b")).not.toContain(shared.id);
     const { provider: reviewer, run: reviewRun } = reviewFixture(memory);
     const review = (id: string, scoped: boolean) => reviewer.callTool("memory_review", {}, undefined, {
       ...maintenanceContext(id), targetId: "target-b", localProductScope: true,
@@ -77,23 +88,33 @@ describe("MakerMemoryController", () => {
       expectedRevision: memory.read("target-a", shared.id).revision, change: { case: "edit", value: { title: "Revised", body: "Revised owner note" } } });
     await expect(saved.change(change, () => { throw new Error("Owner disconnected"); })).rejects.toThrow("Owner disconnected");
     const edited = await saved.change(change);
+    expect(() => linkedIndex.assertCurrent()).toThrow("changed");
     expect(memory.read("target-a", shared.id).title).toBe("Revised");
     expect(memory.list("target-b")).toEqual([]);
     await expect(call("target-clone", "memory_read", { entry_id: shared.id }, true)).rejects.toThrow("outside");
     const captured = await memory.repositoryScope("target-b", "memory_read", true);
+    const beforeReplacement = (await startup("target-b"))!;
     const pointer = path.join(linked, ".git"), original = path.join(linked, ".git-original");
     await rename(pointer, original);
     await writeFile(pointer, "gitdir: ../clone/.git\n");
     expect(() => captured!.assertCurrent()).toThrow("changed");
+    expect(() => beforeReplacement.assertCurrent()).toThrow("changed");
+    expect((await startup("target-b"))?.prompt).not.toContain(shared.id);
     expect((await browse()).entries).toEqual([]);
     expect(edited).toMatchObject({ updated: { entryId: shared.id } });
     const remove = { ...change, expectedRevision: memory.read("target-a", shared.id).revision, change: { case: "deleteEntry" as const, value: true } };
     await expect(saved.change(remove)).rejects.toThrow("no longer exists");
     expect((await list("target-b", true)).structuredContent).toEqual({ entries: [] });
     await unlink(pointer); await rename(original, pointer);
+    const beforeRevocation = (await startup("target-b"))!;
+    expect(beforeRevocation.prompt).toContain(shared.id);
     store.upsertTarget({ ...target, workspaceRoot: main, trusted: false });
+    expect(() => beforeRevocation.assertCurrent()).toThrow("changed");
+    expect((await startup("target-b"))?.prompt).not.toContain(shared.id);
+    expect(await startup("target-a")).toBeUndefined();
     expect((await list("target-b", true)).structuredContent).toEqual({ entries: [] });
     store.upsertTarget({ ...target, workspaceRoot: main }, { kind: "partner_home" });
+    expect(await startup("target-a")).toBeUndefined();
     expect((await list("target-b", true)).structuredContent).toEqual({ entries: [] });
     store.upsertTarget({ ...target, workspaceRoot: main }, {});
     await saved.change(remove);
@@ -101,6 +122,25 @@ describe("MakerMemoryController", () => {
     expect(memory.read("target-a", legacy.id).body).toBe(fields.body);
     memory.dispose();
   }, 30_000);
+  it("only indexes personal hooks for a managed dialogue and invalidates them after a change", async () => {
+    const { memory, store } = createFixture();
+    const target = store.getTarget("target-a").descriptor;
+    store.upsertTarget({ ...target, managed: true });
+    const fields = { kind: "user" as const, name: "language", title: "Language", description: "Owner marker", body: "Prefer Spanish." };
+    const personal = memory.personal.write(fields);
+    const local = memory.write(target.id, { ...fields, description: "Local marker" });
+    const index = (await memory.ordinaryRuntimeIndex(target.id, target.backendId))!;
+    expect(index.prompt).toContain(personal.id);
+    expect(index.prompt).not.toContain(personal.body);
+    expect(index.prompt).not.toContain(local.id);
+    expect(memory.runtimePrompt(target.id)).not.toContain(personal.id);
+    expect(memory.runtimePrompt(target.id)).not.toContain(local.id);
+    memory.personal.write({ ...fields, mode: "update", description: "Changed marker" });
+    expect(() => index.assertCurrent()).toThrow("changed");
+    await memory.update({ backendId: target.backendId, backendEnabled: false });
+    expect(await memory.ordinaryRuntimeIndex(target.id, target.backendId)).toBeUndefined();
+  });
+
   it("edits the owner's saved memories by scope and revision without exposing private task or digest entries", async () => {
     const { memory, store } = createFixture();
     const saved = new SavedMemory(store, memory);

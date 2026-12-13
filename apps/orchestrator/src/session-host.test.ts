@@ -697,6 +697,45 @@ describe("SessionHost", () => {
     expect(guard).toThrow();
     expect(f.store.listInteractions({ sessionId, status: "open" })).toHaveLength(0);
   });
+  it("retires the original private index before dispatching a guest input on the same task", async () => {
+    const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
+    const send = vi.spyOn(adapter, "send").mockResolvedValue(undefined);
+    const marker = "Private launch-only marker";
+    const { host, store, connection } = await createFixture(adapter, {
+      resolveOrdinaryMemory: async () => ({ prompt: marker, assertCurrent() {} }),
+      resolveServiceCreationPrompt: input => input.ordinaryMemoryPrompt,
+      resolveServiceRuntimePrompt: async (_session, _check, memory) => memory
+    });
+    const { sessionId } = (await host.createSession({ operationId: randomUUID(), connection, targetId: "target-one",
+      title: "Private", fastMode: false, permissionMode: "ask", planMode: false })).value;
+    const original = store.getSession(sessionId).descriptor.binding;
+    const prompt = { text: "Read task", disposition: "prompt" as const, images: [], mentions: [], files: [] };
+    const owner = host.enqueueInput({ operationId: randomUUID(), sessionId, connection, prompt }).value;
+    await eventually(() => store.getQueueItem(owner.queueItemId).state === "backend_accepted");
+    expect(send.mock.calls[0]?.[1].appendSystemPrompt).toBe(marker);
+    await host.abort(sessionId, owner.runId);
+    const shares = new TaskShareStore(store);
+    const share = shares.create({ sessionId, shareId: "memory-switch", invitationSha256Hex: "1".repeat(64) });
+    const { member } = shares.join({ shareId: share.shareId, shareGeneration: share.shareGeneration,
+      invitationSha256Hex: share.invitationSha256Hex, memberId: "reader", intentId: "join-switch",
+      displayName: "Reader", homeServerId: "reader-home", homeDeviceId: "reader-device", credentialSha256Hex: "2".repeat(64) });
+    const author = shares.author({ shareId: share.shareId, shareGeneration: share.shareGeneration, memberId: member.memberId,
+      memberGeneration: member.memberGeneration, credentialSha256Hex: member.credentialSha256Hex });
+    const operationId = randomUUID();
+    const guest = store.runOperation({ id: operationId, kind: "sendInput", body: prompt }, transaction => {
+      shares.recordAuthor(operationId, author);
+      return host.commitQueuedInput(transaction, { sessionId, prompt, operationId });
+    }).value;
+    host.requestQueueDrain(sessionId);
+    await eventually(() => store.getQueueItem(guest.queueItemId).state === "backend_accepted");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[1].appendSystemPrompt).toBeUndefined();
+    expect(send.mock.calls[1]?.[1].ordinaryMemoryPrompt).toBeUndefined();
+    expect(store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(original.generation);
+    expect(store.getSession(sessionId).descriptor.appendSystemPrompt).toBeUndefined();
+    await host.abort(sessionId, guest.runId);
+  });
+
   it("uses both memory scopes on ordinary turns and binds guest reads and writes to owner confirmation", async () => {
     const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
     vi.spyOn(adapter, "send").mockResolvedValue(undefined);
@@ -717,8 +756,8 @@ describe("SessionHost", () => {
       git("init");
       git("-c", "user.name=Owner", "-c", "user.email=owner@example.test", "commit", "--allow-empty", "-m", "root");
       git("worktree", "add", "--detach", linked);
-      await host.registerTarget({ ...target, workspaceRoot: main });
-      await host.registerTarget({ ...target, id: "target-two", workspaceRoot: linked });
+      await host.registerTarget({ ...target, workspaceRoot: main, managed: false });
+      await host.registerTarget({ ...target, id: "target-two", workspaceRoot: linked, managed: false });
       await host.registerTarget({ ...target, id: "target-independent" });
       const task = async (targetId: string) => {
         const { sessionId } = (await host.createSession({ operationId: randomUUID(), connection, targetId, title: targetId,
@@ -20248,7 +20287,9 @@ async function createFixture(
     readonly modelRoutingEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
     readonly modelAccessRestricted?: (backendId: string) => boolean;
     readonly sessionRuntimeFallbackEnabled?: () => boolean;
-    readonly resolveServiceRuntimePrompt?: (session: SessionDescriptor, assertCurrent: () => void) => Promise<string | undefined>;
+    readonly resolveServiceRuntimePrompt?: NonNullable<ConstructorParameters<typeof SessionHost>[3]>["resolveServiceRuntimePrompt"];
+    readonly resolveServiceCreationPrompt?: NonNullable<ConstructorParameters<typeof SessionHost>[3]>["resolveServiceCreationPrompt"];
+    readonly resolveOrdinaryMemory?: NonNullable<ConstructorParameters<typeof SessionHost>[3]>["resolveOrdinaryMemory"];
     readonly decorateRuntimePrompt?: (base: string | undefined) => string | undefined;
     readonly resolveServiceRuntimeConfiguration?: (session: SessionDescriptor) => string | undefined;
     readonly serviceSessionRuntimeFallback?: (input: {
