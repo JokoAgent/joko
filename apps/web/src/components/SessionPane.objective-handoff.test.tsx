@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -31,7 +31,7 @@ vi.mock("./Composer.js", async () => {
           open?.(() => undefined, handoff);
         }
       }, [props.objectiveDialogHandoff, props.onOpenObjective]);
-      return null;
+      return <>{props.controls as ReactNode}<textarea data-composer-editor="true" /></>;
     }
   };
 });
@@ -64,6 +64,29 @@ afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+});
+
+it("locks the permission selector and shortcut until local app ownership is released", async () => {
+  const setPermission = vi.fn(async () => undefined);
+  const controller = Object.assign(objectiveController(), { setPermission });
+  const handoff = objectiveHandoff(), handled = vi.fn();
+  const cycle = async () => act(async () => {
+    host.querySelector("textarea[data-composer-editor]")!.dispatchEvent(new KeyboardEvent("keydown", {
+      code: "Tab", key: "Tab", shiftKey: true, bubbles: true, cancelable: true
+    }));
+  });
+  for (const [policy, label] of [["native", "Local app permissions"], ["client-only", "Local app tools only"]] as const) {
+    await render(controller, { ...session, localAppToolPolicy: policy }, handoff, handled);
+    expect(host.querySelector(`[data-local-app-tool-policy="${policy}"]`)?.textContent).toBe(label);
+    expect(host.querySelector(".permission-selector__trigger")).toBeNull();
+    await cycle();
+    expect(setPermission).not.toHaveBeenCalled();
+  }
+  await render(controller, session, handoff, handled);
+  expect(host.querySelector("[data-local-app-tool-policy]")).toBeNull();
+  expect(host.querySelector(".permission-selector__trigger")).not.toBeNull();
+  await cycle();
+  expect(setPermission).toHaveBeenCalledExactlyOnceWith(session.id, "auto");
 });
 
 it("retires the local handoff request when Objective write access disappears", async () => {
@@ -121,7 +144,11 @@ const backend: BackendView = {
   version: "1",
   health: "healthy",
   authenticationState: "notRequired",
-  capabilities: new Map([["input.text", { name: "input.text", supported: true, options: [] }]])
+  capabilities: new Map([
+    ["input.text", { name: "input.text", supported: true, options: [] }],
+    ["permission.change", { name: "permission.change", supported: true, options: [] }],
+    ["permission.modes", { name: "permission.modes", supported: true, options: ["ask", "auto"] }]
+  ])
 };
 
 function objectiveHandoff(): ObjectiveDialogHandoffRequest {
