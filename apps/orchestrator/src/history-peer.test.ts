@@ -85,7 +85,7 @@ describe("cross-device history discovery, search, and read", () => {
     for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   });
 
-  function setupTwoNodes() {
+  function setupTwoNodes(beforeRemoteQuery?: () => Promise<void>) {
     const localStore = new OperationalStore(":memory:");
     const remoteStore = new OperationalStore(":memory:");
     cleanups.push(() => { localStore.close(); remoteStore.close(); });
@@ -93,7 +93,7 @@ describe("cross-device history discovery, search, and read", () => {
     seedNode(localStore, "local", [
       {
         id: "local-caller",
-        title: "Local Lead Task",
+        title: "Remote Build Investigation",
         messages: [
           { id: "lm-1", role: "user", text: "Check deployment checklist for alpha" },
           { id: "lm-2", role: "assistant", text: "Alpha deployment checklist verified locally." }
@@ -179,7 +179,10 @@ describe("cross-device history discovery, search, and read", () => {
     });
     const remotePort = withHistoryReadPeerPort(
       { invoke: vi.fn(async () => new Uint8Array()), retire: async () => {} },
-      { execute: (tool, args, signal) => remoteProvider.executeRemoteHistoryQuery(tool, args, signal) }
+      { execute: async (tool, args, signal) => {
+        await beforeRemoteQuery?.();
+        return remoteProvider.executeRemoteHistoryQuery(tool, args, signal);
+      } }
     );
 
     const peers = new DevicePeerOwner({
@@ -275,12 +278,26 @@ describe("cross-device history discovery, search, and read", () => {
     const localGroup = listData.groups.find(g => g["deviceId"] === "local")!;
     const macGroup = listData.groups.find(g => g["deviceId"] === "dev-mac")!;
     const offlineGroup = listData.groups.find(g => g["deviceId"] === "dev-offline")!;
-    expect(localGroup["ok"]).toBe(true);
+    expect(localGroup).toMatchObject({ ok: true, sessions: [{ id: "local-caller", title: "Remote Build Investigation" }] });
     expect(macGroup["ok"]).toBe(true);
     expect((macGroup["sessions"] as Array<{ id: string }>).map(s => s.id)).toEqual(
       expect.arrayContaining(["dev-mac::remote-s1", "dev-mac::remote-s2"])
     );
     expect(offlineGroup).toMatchObject({ ok: false, errorCode: "REMOTE_DEVICE_OFFLINE" });
+
+    const firstPage = await callNested(env.localProvider, "list_sessions", { device: "all", limit: 1 });
+    const firstPageData = firstPage["data"] as { groups: Array<Record<string, unknown>> };
+    const firstLocal = firstPageData.groups.find(g => g["deviceId"] === "local")!;
+    const firstRemote = firstPageData.groups.find(g => g["deviceId"] === "dev-mac")!;
+    expect(firstLocal["hasMore"]).toBe(false);
+    expect(firstRemote).toMatchObject({ ok: true, hasMore: true, nextCursor: expect.any(String),
+      sessions: [{ id: "dev-mac::remote-s2" }] });
+    const nextPage = await callNested(env.localProvider, "list_sessions", {
+      device: "dev-mac", limit: 1, cursor: firstRemote["nextCursor"]
+    });
+    expect(nextPage).toMatchObject({ ok: true, data: { partial: false, groups: [
+      { deviceId: "dev-mac", hasMore: false, sessions: [{ id: "dev-mac::remote-s1", title: "Remote Build Investigation" }] }
+    ] } });
 
     // device="all" rejects cursor
     const badCursor = await callNested(env.localProvider, "list_sessions", { device: "all", cursor: "abc" });
@@ -377,5 +394,32 @@ describe("cross-device history discovery, search, and read", () => {
       session_ids: ["dev-mac::remote-s1"]
     });
     expect(deniedRemote).toMatchObject({ ok: false, errorCode: "HISTORY_SCOPE_DENIED" });
+  });
+
+  it("discards a history response when the captured peer permission changes in flight", async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const env = setupTwoNodes(() => {
+      enter();
+      return released;
+    });
+    const read = callNested(env.localProvider, "get_chat_history", { session_ids: ["dev-mac::remote-s1"] });
+    try {
+      expect(await Promise.race([entered.then(() => "entered"), read])).toBe("entered");
+      env.localStore.setDeviceControlRelation({
+        controllerDeviceId: env.localConn.deviceId,
+        targetDeviceId: env.remoteConn.deviceId,
+        outboundEnabled: true,
+        inboundAllowed: false
+      });
+    } finally {
+      release();
+    }
+    const result = await read;
+    expect(result).toMatchObject({ ok: false, errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(result).not.toHaveProperty("data.messages");
+    expect(JSON.stringify(result)).not.toContain("stale cache on Mac Studio");
   });
 });
