@@ -63,7 +63,7 @@ export class ProviderGroupDirectory {
     const sources = this.sources(), anchor = sources.find(source => groupKey(source) === groupKey(group));
     if (!anchor || anchor.kind !== "local") return [];
     return sources.filter(source => source.agentKind === anchor.agentKind && sameProvider(anchor, source)
-      && (source.agentKind !== ACP_ENGINE_KIND || source.kind === "local"));
+      && (source.agentKind !== ACP_ENGINE_KIND || source.kind === "local" || source.kind === "device"));
   }
   async refresh(signal: AbortSignal): Promise<void> {
     const generation = this.options.ownerGeneration(); await this.options.refresh?.(signal);
@@ -75,7 +75,7 @@ export class ProviderGroupDirectory {
     const unavailable = (reason: ProviderGroupMemberStatus["reason"], reachable = source?.available ?? false): ProviderGroupMemberStatus => ({
       member, available: false, reachable, quota: { limited: false }, running: 0, ...(reason ? { reason } : {}), assertCurrent: () => { throw new Error("Provider group member is unavailable."); } });
     if (!source || !source.available) return unavailable("offline", false);
-    if (source.agentKind === ACP_ENGINE_KIND && (source.kind !== "local" || !request.ownTask)) return unavailable("model");
+    if (source.agentKind === ACP_ENGINE_KIND && ((source.kind !== "local" && source.kind !== "device") || !request.ownTask)) return unavailable("model");
     if (source.agentKind !== request.agentKind || source.kind !== "local" && !source.remotelyEnabled) return unavailable("model");
     if (member.paused && !(member.kind === "local" && request.ownTask)) return unavailable("paused");
     const model = source.models.find(model => model.modelId === request.modelId)

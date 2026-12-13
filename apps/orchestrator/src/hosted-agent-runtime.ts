@@ -33,6 +33,7 @@ export interface HostedAgentBackendFactory {
   readonly isolatedGuests?: () => boolean;
   /** Plugin engines host ordinary paired tasks and explicitly isolated direct shares. */
   readonly ordinaryTasksOnly?: true;
+  readonly hostToolsOnly?: () => boolean;
   readonly describe?: () => Pick<BackendDescriptor, "adapterKind" | "providers">;
   /** Current enabled, authenticated models on the actual native Provider node. */
   readonly models: () => readonly ProviderModel[];
@@ -42,6 +43,7 @@ export interface HostedAgentBackendFactory {
 }
 export interface HostedAgentBackendCreation {
   readonly home: string; readonly trust: "owner" | "guest"; readonly providerId: string;
+  readonly hostToolsOnly?: true;
   readonly sourceMcp?: HostedAgentNativeMcp;
   readonly providerIds: readonly string[]; readonly modelIds: readonly string[]; readonly signal: AbortSignal; readonly execution: HostedExecution;
   readonly nativeOwner: { readonly sessionId: string; readonly targetId: string; readonly generation: number; readonly backendInstanceGeneration: number };
@@ -183,7 +185,7 @@ export class HostedAgentRuntime {
         principal.assertCurrent();
         if (!principal.localApplication || principal.trust !== "guest") throw new HostedAgentHostError("ACCESS_DENIED");
         const backends = [...this.#factories.values()].flatMap(factory => {
-          if (factory.ordinaryTasksOnly || factory.isolatedGuests?.() !== true) return [];
+          if ((factory.ordinaryTasksOnly && factory.hostToolsOnly?.() !== true) || factory.isolatedGuests?.() !== true) return [];
           const models = factory.models();
           const providers = factory.providerIds().flatMap(providerId => {
             const matching = models.filter(model => model.providerId === providerId);
@@ -392,8 +394,13 @@ export class HostedAgentRuntime {
     if (principal.localApplication) return this.#authorizeLocalApplication(principal, input);
     const assertComputer = this.settings.captureComputer(), factory = this.#factories.get(input.backendId);
     if (!factory) throw new HostedAgentHostError("UNAVAILABLE");
-    if (factory.ordinaryTasksOnly && (input.groupMember || input.groupSwitch || principal.providerGrant?.groupMember || principal.providerGrant?.reshare ||
-      principal.trust === "guest" && (!principal.providerGrant?.recipient || factory.isolatedGuests?.() !== true))) throw new HostedAgentHostError("ACCESS_DENIED");
+    if (factory.ordinaryTasksOnly && (
+      principal.providerGrant?.reshare
+      || (principal.trust === "guest" && (
+        input.groupMember || input.groupSwitch || principal.providerGrant?.groupMember
+        || !principal.providerGrant?.recipient || factory.isolatedGuests?.() !== true
+      ))
+    )) throw new HostedAgentHostError("ACCESS_DENIED");
     this.assertGuestSelection(principal, input);
     // An owner may change among its explicitly remote-enabled Providers. A
     // shared grant supplies only its selected Provider to a dedicated factory.
@@ -428,13 +435,21 @@ export class HostedAgentRuntime {
 
   #authorizeLocalApplication(principal: HostedAgentPrincipal, input: HostedAgentOpen): ReturnType<HostedAgentHostOptions["authorize"]> {
     const factory = this.#factories.get(input.backendId);
-    if (principal.trust !== "guest" || !factory || factory.ordinaryTasksOnly || factory.isolatedGuests?.() !== true) throw new HostedAgentHostError("ACCESS_DENIED");
+    const hostToolsOnly = factory?.ordinaryTasksOnly === true;
+    if (
+      principal.trust !== "guest"
+      || !factory
+      || factory.isolatedGuests?.() !== true
+      || (hostToolsOnly && (factory.hostToolsOnly?.() !== true || input.workspace.mcpEnabled === true))
+    ) throw new HostedAgentHostError("ACCESS_DENIED");
     const generation = this.#options.store.getBackend(input.backendId).descriptor.instanceGeneration;
     const assertModelAllowed = (providerId: string, modelId: string) => {
       principal.assertCurrent();
       if (providerId !== input.providerId || modelId !== input.modelId) throw new HostedAgentHostError("ACCESS_DENIED");
       if (this.#options.store.getBackend(input.backendId).descriptor.instanceGeneration !== generation
-        || factory.isolatedGuests?.() !== true || !factory.providerIds().includes(providerId)
+        || factory.isolatedGuests?.() !== true
+        || (hostToolsOnly && factory.hostToolsOnly?.() !== true)
+        || !factory.providerIds().includes(providerId)
         || !factory.models().some(model => model.providerId === providerId && model.modelId === modelId)) {
         throw new HostedAgentHostError("UNAVAILABLE");
       }
@@ -446,7 +461,12 @@ export class HostedAgentRuntime {
       artifactCapacityBytes: this.#options.artifactCapacityBytes, modelIds: [input.modelId], assertCurrent, assertModelAllowed,
       createAdapter: creation => {
         assertCurrent();
-        return factory.create({ ...creation, providerIds: [input.providerId], assertModelAllowed });
+        return factory.create({
+          ...creation,
+          providerIds: [input.providerId],
+          assertModelAllowed,
+          ...(hostToolsOnly ? { hostToolsOnly: true as const } : {})
+        });
       }
     };
   }

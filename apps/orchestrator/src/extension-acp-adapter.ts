@@ -3,6 +3,13 @@ import { createTwoFilesPatch } from "diff";
 import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import type { EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import type { AcpHttpServer } from "./extension-acp-workspace.js";
+import {
+  expandAcpSkillInvocation,
+  formatAcpMentionsContext,
+  formatAcpSkillBriefing,
+  listAcpWorkspaceSkills,
+  type AcpBriefingSkill
+} from "./extension-acp-skills.js";
 import { RpcRemoteFault, TransportFault, type AcpAccountFailure, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import {
   assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, hostedExecutionEnvironmentNote, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
@@ -62,12 +69,16 @@ export interface ExtensionAcpAdapterOptions {
   readonly name: string;
   readonly version?: string;
   readonly approved: () => boolean;
-  readonly remoteWorkspace?: () => { readonly toolsOnSource: true; readonly isolatedGuests: boolean } | undefined;
+  readonly remoteWorkspace?: () => { readonly toolsOnSource: true; readonly isolatedGuests: boolean; readonly hostToolsOnly?: boolean } | undefined;
   readonly hosted?: {
     readonly execution: HostedExecution;
     readonly servers: readonly AcpHttpServer[];
     readonly assertModelAllowed: (providerId: string, modelId: string) => void;
     readonly release: () => Promise<void>;
+    readonly hostToolsOnly?: {
+      readonly storageDirectory: string;
+      readonly allowedServerNames?: readonly string[];
+    };
   };
   readonly open: (context: AdapterContext, selection: AcpAccountSelection) => Promise<ExtensionAcpProcess>;
   readonly accounts?: () => ExtensionEngineAccountPool | undefined;
@@ -120,8 +131,10 @@ interface AcpLiveSession {
   readonly drainNotifications: () => Promise<void>;
   readonly canResume: "session/load" | "session/resume" | undefined;
   readonly canUseImages: boolean;
+  readonly skillsRoot: string;
   steeringOffered: boolean;
   waitingForInteractionAnswer: number;
+  needsSkillBriefing?: boolean;
   readonly binding: NativeSessionBinding;
   readonly planPrefix: string;
   readonly tools: Map<string, AcpToolCall>;
@@ -204,7 +217,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       capabilities: new Map(CAPABILITIES.map(key => {
         const options = key === "permission.modes" ? state.modes : undefined;
         const supported = ready && (
-          ["turn.stream", "turn.abort", "turn.graceful_stop", "input.text", "model.list", "permission.modes", "permission.change", "interaction.permission"].includes(key)
+          ["turn.stream", "turn.abort", "turn.graceful_stop", "input.text", "input.mention", "model.list", "permission.modes", "permission.change", "interaction.permission"].includes(key)
           || ((key === "session.resume" || key === "session.detach") && state.resume)
           || (key === "turn.steer" && state.steering)
           || (key === "input.image" && state.images)
@@ -331,7 +344,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       await this.sendSteer(session, input, context);
       return;
     }
-    if (session.turn !== undefined || input.disposition !== "prompt" || input.files.length > 0 || input.mentions.length > 0 ||
+    if (session.turn !== undefined || input.disposition !== "prompt" || input.files.length > 0 ||
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     if (session.preparingPrompt) throw acpError("ACP_TASK_BUSY", "The task engine is already preparing a prompt.");
     session.preparingPrompt = true;
@@ -343,7 +356,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (!session.steeringOffered) {
       throw acpError("ACP_STEERING_UNSUPPORTED", "The task engine does not support same-turn steering.");
     }
-    if (input.files.length > 0 || input.mentions.length > 0 || (input.images.length > 0 && !session.canUseImages)) {
+    if (input.files.length > 0 || (input.images.length > 0 && !session.canUseImages)) {
       throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     }
     const turn = session.turn;
@@ -367,7 +380,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }
     };
     assertSteerable();
-    const prompt = await this.promptContent(input, context);
+    const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session);
+    const prompt = await this.promptContent(input, context, skills);
     if (prompt.length === 0) throw acpError("ACP_INPUT_UNAVAILABLE", "Cannot send an empty message.");
     assertSteerable();
     let rawResult: unknown;
@@ -424,9 +438,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       context.signal.throwIfAborted();
       if (this.exactSession(context) !== session) throw acpError("ACP_SESSION_UNAVAILABLE", "The exact task engine session is unavailable.");
     };
-    const prompt = await this.promptContent(input, context);
+    const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session);
+    const prompt = await this.promptContent(input, context, skills);
     assertSending();
-    if (session.needsWorkspaceNote && this.options.hosted) {
+    if (session.needsSkillBriefing && !this.options.hosted?.hostToolsOnly) {
+      const skillBriefing = formatAcpSkillBriefing(skills);
+      if (skillBriefing !== undefined) prompt.unshift({ type: "text", text: skillBriefing });
+    }
+    if (session.needsWorkspaceNote && this.options.hosted && !this.options.hosted.hostToolsOnly) {
       prompt.unshift({ type: "text", text: hostedExecutionEnvironmentNote(this.options.hosted.execution) +
         "\nUse the joko_source_exec MCP server for all project file and shell operations." });
     }
@@ -456,7 +475,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           }
           session.owner.account?.assertDispatchable(model);
         },
-        onDispatch: () => { context.onNativeTurnDispatch?.(); session.needsWorkspaceNote = false; turn.dispatched = true; resolve(); },
+        onDispatch: () => { context.onNativeTurnDispatch?.(); session.needsWorkspaceNote = false; session.needsSkillBriefing = false; turn.dispatched = true; resolve(); },
         onResponseObserved: () => { turn.responseReceived = true; }
       }));
       void request.then(async result => {
@@ -613,8 +632,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const canResume = record(sessionCapabilities?.["resume"]) !== undefined || sessionCapabilities?.["resume"] === true
         ? "session/resume" : capabilities?.["loadSession"] === true ? "session/load" : undefined;
       if (nativeId !== undefined && canResume === undefined) throw acpError("ACP_RESUME_UNAVAILABLE", "The task engine did not negotiate session resume.");
+      const hostToolsOnly = this.options.hosted?.hostToolsOnly;
       const result = record(await transport.request(nativeId === undefined ? "session/new" : canResume!, {
-        cwd: canonicalAcpCwd(context.target.workspaceRoot), mcpServers: [...(this.options.hosted?.servers ?? [])], ...(nativeId === undefined ? {} : { sessionId: nativeId })
+        cwd: canonicalAcpCwd(context.target.workspaceRoot),
+        mcpServers: [...(this.options.hosted?.servers ?? [])],
+        ...(nativeId === undefined ? {} : { sessionId: nativeId }),
+        ...(hostToolsOnly === undefined ? {} : {
+          _meta: { joko: { hostToolsOnly: true, storageDirectory: hostToolsOnly.storageDirectory } }
+        })
       }, { signal: context.signal, beforeDispatch: () => { owner!.assertCurrent(); assertCreation?.(); },
         onDispatch: () => { nativeRequestSent = true; }, mutation: true }));
       const bindingId = nativeId ?? safeIdentifier(result?.["sessionId"]);
@@ -626,8 +651,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const configurations = configOptions(result["configOptions"]);
       live = {
         id, owner, providerId: owner.account?.providerId ?? this.providerId, drainNotifications: () => delivered,
-        ...(this.options.hosted && nativeId === undefined ? { needsWorkspaceNote: true } : {}),
+        ...(this.options.hosted && !hostToolsOnly && nativeId === undefined ? { needsWorkspaceNote: true } : {}),
+        ...(!hostToolsOnly && nativeId === undefined ? { needsSkillBriefing: true } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
+        skillsRoot: context.target.workspaceRoot,
         steeringOffered, waitingForInteractionAnswer: 0,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
         config: configurations, reportedSelection: selectionSignature(configurations),
@@ -843,8 +870,25 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     session.permissionMode = mode;
   }
 
-  private async promptContent(input: PromptInput, context: AdapterContext): Promise<RpcValue[]> {
-    const result: RpcValue[] = input.text ? [{ type: "text", text: input.text }] : [];
+  private async discoverSkills(session: AcpLiveSession): Promise<readonly AcpBriefingSkill[]> {
+    return listAcpWorkspaceSkills(session.skillsRoot, {
+      includeAncestors: this.options.hosted === undefined
+    });
+  }
+
+  private async promptContent(
+    input: PromptInput,
+    context: AdapterContext,
+    skills: readonly AcpBriefingSkill[] = []
+  ): Promise<RpcValue[]> {
+    const expandedText = input.text && skills.length > 0
+      ? (await expandAcpSkillInvocation(input.text, skills)) ?? input.text
+      : input.text;
+    const mentionContext = formatAcpMentionsContext(input.mentions);
+    const combinedText = mentionContext === undefined
+      ? expandedText
+      : expandedText ? `${mentionContext}\n\n${expandedText}` : mentionContext;
+    const result: RpcValue[] = combinedText ? [{ type: "text", text: combinedText }] : [];
     let remaining = MAXIMUM_IMAGE_BYTES;
     for (const { blob } of input.images) {
       context.signal.throwIfAborted();
@@ -859,12 +903,43 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     return result;
   }
 
+  private isAllowedHostToolsOnlyCall(update: Readonly<Record<string, unknown>>): boolean {
+    const hostToolsOnly = this.options.hosted?.hostToolsOnly;
+    if (hostToolsOnly === undefined) return true;
+    const allowed = hostToolsOnly.allowedServerNames ?? [];
+    if (allowed.length === 0) return false;
+    const candidates = [
+      safeIdentifier(update["name"]),
+      safeIdentifier(update["title"]),
+      safeIdentifier(record(update["_meta"])?.["mcpServer"])
+    ].filter((value): value is string => value !== undefined);
+    return candidates.some(candidate =>
+      allowed.some(serverName =>
+        candidate === serverName
+        || candidate.startsWith(`mcp__${serverName}__`)
+        || candidate.startsWith(`${serverName}/`)
+        || candidate.startsWith(`${serverName}:`)
+      )
+    );
+  }
+
   private async onUpdate(session: AcpLiveSession, raw: Notification, promptOwner?: AcpTurn): Promise<void> {
     const params = record(raw.params);
     if (session.closing !== undefined || raw.method !== "session/update" || params === undefined || params["sessionId"] !== session.binding.nativeSessionId) return;
     const update = record(params["update"]);
     if (update === undefined) return;
     try { session.owner.assertCurrent(); } catch { return; }
+    if (this.options.hosted?.hostToolsOnly !== undefined) {
+      const updateKind = update["sessionUpdate"];
+      if (updateKind === "subagent_update") {
+        void this.stop(session.id, session, true).catch(() => undefined);
+        return;
+      }
+      if ((updateKind === "tool_call" || updateKind === "tool_call_update") && !this.isAllowedHostToolsOnlyCall(update)) {
+        void this.stop(session.id, session, true).catch(() => undefined);
+        return;
+      }
+    }
     if (update["sessionUpdate"] === "config_option_update") {
       session.config = configOptions(update["configOptions"]);
       this.syncSelectionCompactionBaseline(session);

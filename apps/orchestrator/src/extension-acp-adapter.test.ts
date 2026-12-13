@@ -3,7 +3,12 @@ import { isAssistantStreamBlock } from "@joko/contracts";
 import type { AdapterContext, HostedExecution } from "@joko/core";
 import type { PersistedSessionEvent } from "@joko/store";
 import { expect, it, vi } from "vitest";
-import { canonicalAcpCwd, ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ACP_ENGINE_KIND, canonicalAcpCwd, ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
+import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
 import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
 import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
 
@@ -12,7 +17,8 @@ it("keeps ordinary remote execution and personal configuration isolation as sepa
   expect(parseExtensionTaskEngines([engine])).toEqual([engine]);
   expect(parseExtensionTaskEngines([{ ...engine, remoteWorkspace: true }])[0]?.guestWorkspace).toBeUndefined();
   expect(parseExtensionTaskEngines([{ ...engine, remoteWorkspace: true, guestWorkspace: true }])[0]?.guestWorkspace).toBe(true);
-  for (const extra of [{ guestWorkspace: true }, { remoteWorkspace: "yes" }, { remoteWorkspace: true, guestWorkspace: "yes" }]) {
+  expect(parseExtensionTaskEngines([{ ...engine, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }])[0]?.hostToolsOnly).toBe(true);
+  for (const extra of [{ guestWorkspace: true }, { hostToolsOnly: true }, { remoteWorkspace: true, hostToolsOnly: true }, { remoteWorkspace: "yes" }, { remoteWorkspace: true, guestWorkspace: "yes" }]) {
     expect(() => parseExtensionTaskEngines([{ ...engine, ...extra }])).toThrow("virtual workspace");
   }
 });
@@ -1222,4 +1228,182 @@ it("negotiates ACP _session/steering, gates on pending permissions, disables on 
   } finally {
     await fDrop.adapter.dispose();
   }
+});
+
+it("injects workspace skill briefings, expands /skill, accepts input.mentions, enforces hostToolsOnly, and allows own-peer ACP model-group delegation while forbidding guest share", async () => {
+  const root = mkdtempSync(join(tmpdir(), "joko-acp-d2d6-"));
+  mkdirSync(join(root, ".agents", "skills", "verify-ui"), { recursive: true });
+  writeFileSync(
+    join(root, ".agents", "skills", "verify-ui", "SKILL.md"),
+    "---\nname: verify-ui\ndescription: Verify rendered UI states\n---\nCheck every button.\n"
+  );
+  const seenPrompts: unknown[] = [];
+  let seenSessionNewMeta: unknown;
+  let peer!: JsonRpcRecordChannelHandlers;
+  let running = false;
+  let promptId = 0;
+  const openTransport = async () => ({
+    transport: new StdioJsonRpcTransport({
+      channelFactory: () => ({
+        get running() { return running; },
+        async start(handlers) { peer = handlers; running = true; },
+        async close() { running = false; },
+        async write(bytes, admission) {
+          if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+          const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: Record<string, unknown> };
+          if (method === "initialize") {
+            peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } }) + "\n");
+          } else if (method === "session/new") {
+            seenSessionNewMeta = params["_meta"];
+            peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: "native-d2d6" } }) + "\n");
+          } else if (method === "session/prompt") {
+            promptId = id;
+            seenPrompts.push(params["prompt"]);
+          }
+        }
+      })
+    }),
+    assertCurrent: () => undefined,
+    release: async () => undefined
+  });
+
+  const emit = vi.fn(async () => undefined);
+  const adapter = new ExtensionAcpAdapter({
+    id: "engine-skills",
+    generation: 1,
+    name: "Skills Engine",
+    approved: () => true,
+    open: openTransport,
+    readBlob: async () => new Uint8Array(),
+    catalogChanged: () => undefined,
+    sessionCatalogChanged: () => undefined,
+    emitBackground: async () => undefined
+  });
+  const context: AdapterContext = {
+    sessionId: "session-skills",
+    generation: 1,
+    target: { id: "target-skills", backendId: "engine-skills", displayName: "Repo", workspaceRoot: root, managed: false, trusted: true },
+    signal: new AbortController().signal,
+    emit,
+    requestInteraction: async () => ({ kind: "cancelled" }),
+    storeArtifact: async () => { throw new Error("unused"); },
+    artifactCapacityBytes: 1024 * 1024
+  };
+  try {
+    expect((await adapter.describe()).capabilities.get("input.mention")?.supported).toBe(true);
+    await adapter.createSession({ target: context.target, fastMode: false, permissionMode: "ask" }, context);
+    await adapter.send({
+      text: "/verify-ui checkout",
+      disposition: "prompt",
+      images: [],
+      files: [],
+      mentions: [{ kind: "workspace_file", label: "App.tsx", reference: "src/App.tsx" }]
+    }, context);
+    const firstPromptText = JSON.stringify(seenPrompts[0]);
+    expect(firstPromptText).toContain("<available_skills>");
+    expect(firstPromptText).toContain("verify-ui");
+    expect(firstPromptText).toContain("<referenced_context>");
+    expect(firstPromptText).toContain("src/App.tsx");
+    expect(firstPromptText).toContain("Check every button.");
+    expect(firstPromptText).toContain("checkout");
+    peer.onData(JSON.stringify({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } }) + "\n");
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+  } finally {
+    await adapter.dispose();
+  }
+
+  // hostToolsOnly handshake sends _meta.joko.hostToolsOnly and terminates immediately on subagent_update or unauthorized tool_call
+  const execution: HostedExecution = {
+    trust: "guest",
+    guestHome: root,
+    providerId: "engine-host-tools",
+    modelIds: ["default"],
+    workspace: { root, platform: "linux", shell: "bash", isGitRepository: false, additionalRoots: [] },
+    source: { sessionId: "source", targetId: "project", generation: 1 },
+    channel: { endpoint: "http://127.0.0.1:1234/hosted-agent", bearer: "x".repeat(48) },
+    assertCurrent() {}
+  };
+  const hostToolsAdapter = new ExtensionAcpAdapter({
+    id: "engine-host-tools",
+    generation: 1,
+    name: "Host Tools Engine",
+    approved: () => true,
+    remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true, hostToolsOnly: true }),
+    hosted: {
+      execution,
+      servers: [{ type: "http", name: "app_tools", url: "http://127.0.0.1:9999/mcp", headers: [] }],
+      assertModelAllowed: () => undefined,
+      release: async () => undefined,
+      hostToolsOnly: { storageDirectory: root, allowedServerNames: ["app_tools"] }
+    },
+    open: openTransport,
+    readBlob: async () => new Uint8Array(),
+    catalogChanged: () => undefined,
+    sessionCatalogChanged: () => undefined,
+    emitBackground: async () => undefined
+  });
+  const hostEmit = vi.fn(async () => undefined);
+  const hostContext: AdapterContext = {
+    ...context,
+    sessionId: "session-host-tools",
+    target: { id: "virtual", backendId: "engine-host-tools", displayName: "Virtual", workspaceRoot: root, managed: true, trusted: false },
+    hostedExecution: execution,
+    emit: hostEmit
+  };
+  try {
+    await hostToolsAdapter.createSession({ target: hostContext.target, providerId: "engine-host-tools", modelId: "default", fastMode: false, permissionMode: "ask" }, hostContext);
+    expect(seenSessionNewMeta).toEqual({ joko: { hostToolsOnly: true, storageDirectory: root } });
+    await hostToolsAdapter.send({ text: "Use app tool", disposition: "prompt", images: [], files: [], mentions: [] }, hostContext);
+    // Unauthorized non-app tool call immediately stops the session
+    peer.onData(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "native-d2d6", update: { sessionUpdate: "tool_call", toolCallId: "bad-1", name: "Bash", title: "Bash", status: "in_progress" } }
+    }) + "\n");
+    await vi.waitFor(() => expect(hostEmit).toHaveBeenCalledWith({ type: "done", outcome: "failed" }));
+  } finally {
+    await hostToolsAdapter.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // Own paired-computer ("device") ACP plugin engine allowed in ProviderGroupDirectory, while guest "share" remains forbidden
+  const model = { providerId: "ext-acp", modelId: "default", displayName: "Default", api: "acp", contextWindow: 128_000, maxOutputTokens: 4096, supportsImages: false, thinkingLevels: [], cost: {} };
+  const makeSource = (kind: "local" | "device" | "share", key: string, nodeId: string): ProviderGroupDirectorySource => ({
+    key,
+    kind,
+    agentKind: ACP_ENGINE_KIND,
+    backendId: "ext-acp",
+    nativeBackendId: "ext-acp",
+    providerId: "ext-acp",
+    providerName: "Ext ACP",
+    displayName: key,
+    nodeId,
+    available: true,
+    remotelyEnabled: true,
+    models: [model],
+    assertCurrent: () => undefined
+  });
+  const localSrc = makeSource("local", "local:ext-acp", "local-node");
+  const deviceSrc = makeSource("device", "device:mac:ext-acp", "mac-node");
+  const shareSrc = makeSource("share", "share:guest:ext-acp", "guest-node");
+  const directory = new ProviderGroupDirectory({
+    ownerGeneration: () => "1",
+    sources: () => [localSrc, deviceSrc, shareSrc],
+    quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }),
+    running: () => 0
+  });
+  expect(directory.candidates({ backendId: "ext-acp", providerId: "ext-acp" }).map(item => item.key))
+    .toEqual(["local:ext-acp", "device:mac:ext-acp"]);
+  const deviceStatus = await directory.read(
+    { key: deviceSrc.key, kind: "device", displayName: "Mac", backendId: "ext-acp", nativeBackendId: "ext-acp", providerId: "ext-acp", nodeId: "mac-node", capacity: 2, weight: 1, paused: false },
+    { agentKind: ACP_ENGINE_KIND, modelId: "default", ownTask: true },
+    new AbortController().signal
+  );
+  expect(deviceStatus.available).toBe(true);
+  const shareStatus = await directory.read(
+    { key: shareSrc.key, kind: "share", displayName: "Guest", backendId: "ext-acp", nativeBackendId: "ext-acp", providerId: "ext-acp", nodeId: "guest-node", capacity: 2, weight: 1, paused: false },
+    { agentKind: ACP_ENGINE_KIND, modelId: "default", ownTask: true },
+    new AbortController().signal
+  );
+  expect(shareStatus.available).toBe(false);
 });

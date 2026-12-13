@@ -8,6 +8,7 @@ import type { ProviderGroupQuota } from "./provider-group-quota.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { autoProviderPrefix, physicalReference, taskProviderModelKey, taskProviderRoutes, type TaskProviderMember, type TaskProviderRoute } from "./task-model-group-provider-routes.js";
 import { isPublicProviderFamily } from "./public-provider-family.js";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 
 const CONFIG_KEY = "task-model-groups";
 const ROTATION_KEY = "task-model-group-rotation";
@@ -17,7 +18,7 @@ const MAX_GROUPS = 32;
 const MAX_CANDIDATES = 16;
 const MAX_SCHEDULES = 8;
 const USD_TO_CNY = 6.7;
-const ordinaryAgents: ReadonlySet<string> = new Set(["codex", "claude-agent-sdk-stdio", "pi"]);
+const ordinaryAgents: ReadonlySet<string> = new Set(["codex", "claude-agent-sdk-stdio", "pi", ACP_ENGINE_KIND]);
 
 export interface TaskModelGroupSource {
   readonly providerRouteId?: string;

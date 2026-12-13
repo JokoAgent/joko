@@ -221,6 +221,7 @@ export class ExtensionAcpEngines {
                 .set("provider.engine_accounts", { key: "provider.engine_accounts", supported: false, reason: "not_implemented" })
                 .set("provider.engine_account_usage", { key: "provider.engine_account_usage", supported: false, reason: "not_implemented" }),
               isolatedGuests: () => slot.approval === grant && this.remoteWorkspace(slot)?.isolatedGuests === true,
+              hostToolsOnly: () => slot.approval === grant && this.remoteWorkspace(slot)?.hostToolsOnly === true,
               providerIds: () => slot.approval === grant && this.remoteWorkspace(slot) ? [id] : [],
               models: () => slot.approval === grant && this.remoteWorkspace(slot) ? this.options.remoteModels(id).filter(model => model.providerId === id) : [],
               readEngineAccount: async (sessionId, route, model, signal) => {
@@ -257,32 +258,52 @@ export class ExtensionAcpEngines {
     if (this.closed || !grant?.engine.remoteWorkspace || !current(grant)) return undefined;
     const resource = this.options.resources.get(grant.binding.resourceId);
     if (resource.targetId !== undefined || resource.scope === "project") return undefined;
-    return { toolsOnSource: true as const, isolatedGuests: grant.engine.guestWorkspace === true };
+    return {
+      toolsOnSource: true as const,
+      isolatedGuests: grant.engine.guestWorkspace === true,
+      hostToolsOnly: grant.engine.hostToolsOnly === true
+    };
   }
 
   private async createHosted(slot: EngineSlot, grant: ApprovedExtensionTaskEngine, creation: HostedAgentBackendCreation): Promise<ExtensionAcpAdapter> {
     let adapter: ExtensionAcpAdapter | undefined, context: AdapterContext | undefined;
+    const hostToolsOnly = creation.hostToolsOnly === true;
     const approved = () => slot.approval === grant && this.remoteWorkspace(slot) !== undefined &&
-      (creation.trust === "owner" || grant.engine.guestWorkspace === true);
+      (creation.trust === "owner" || grant.engine.guestWorkspace === true) &&
+      (!hostToolsOnly || grant.engine.hostToolsOnly === true);
     const assertCurrent = () => {
       creation.execution.assertCurrent();
       if (!approved()) throw new Error("The hosted task engine approval changed.");
       adapter?.assertHostedModelCurrent();
     };
     assertCurrent();
-    const workspace = await openAcpWorkspaceMcp({ ...creation.execution, assertCurrent }, creation.signal);
+    const workspace = hostToolsOnly ? undefined : await openAcpWorkspaceMcp({ ...creation.execution, assertCurrent }, creation.signal);
     const generation = this.options.registry.get(slot.id).generation;
     let routes: ReturnType<NonNullable<HostedAgentBackendCreation["sourceMcp"]>["acp"]> | undefined;
     const release = async () => {
-      try { await routes?.release(); } finally { await workspace.close(); }
+      try { await routes?.release(); } finally { await workspace?.close(); }
       if (adapter) slot.hostedAdapters.delete(adapter);
     };
     try {
       assertCurrent();
       routes = creation.sourceMcp?.acp(creation.nativeOwner, creation.signal, assertCurrent);
+      const servers = hostToolsOnly
+        ? [...(routes?.servers ?? [])]
+        : [workspace!.server, ...(routes?.servers ?? [])];
       adapter = new ExtensionAcpAdapter({
         id: slot.id, name: slot.name, generation, approved, remoteWorkspace: () => this.remoteWorkspace(slot), accounts: () => slot.accounts,
-        hosted: { execution: creation.execution, servers: [workspace.server, ...(routes?.servers ?? [])], release, assertModelAllowed: creation.assertModelAllowed },
+        hosted: {
+          execution: creation.execution,
+          servers,
+          release,
+          assertModelAllowed: creation.assertModelAllowed,
+          ...(hostToolsOnly ? {
+            hostToolsOnly: {
+              storageDirectory: creation.home,
+              allowedServerNames: servers.map(server => server.name)
+            }
+          } : {})
+        },
         open: (owner, selection) => {
           if (owner.sessionId !== creation.nativeOwner.sessionId || owner.target.id !== creation.nativeOwner.targetId || owner.hostedExecution !== creation.execution) {
             throw new Error("The hosted task engine session owner changed.");
