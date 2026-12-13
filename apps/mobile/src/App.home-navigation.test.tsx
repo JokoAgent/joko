@@ -50,7 +50,8 @@ const surface = ({ children, accessibilityLabel, testID, style, pointerEvents, a
 }, children);
 const empty = Object.freeze([]);
 const homeConnectionId = "home-connection";
-const select = vi.fn(async (_sessionId?: string) => {});
+const select = vi.fn<MobileClient["select"]>(async () => {});
+const connectSaved = vi.fn<MobileClient["connectSaved"]>(async () => {});
 const around = vi.fn<MobileClient["around"]>(async () => {});
 const latest = vi.fn();
 const taskReadingPosition = vi.fn<MobileClient["taskReadingPosition"]>();
@@ -177,7 +178,7 @@ const partnerCallAudio = { permission: vi.fn(async () => true), start: vi.fn(asy
 let collaborationApi: import("./mobile-collaboration").MobileCollaborationApi | undefined;
 let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSheet").MobilePartnerProfileSheet> | undefined;
 const client = new Proxy({
-  get state() { return state; }, select, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer, send: sendTask,
+  get state() { return state; }, select, connectSaved, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer, send: sendTask,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
   partnerRosterSources: () => empty,
   completeRetainedInboxTask, setSessionSnooze, canQueueOfflineInbox, queueOfflineInbox, offlineInboxProjection: () => state.owner,
@@ -439,6 +440,7 @@ beforeEach(async () => {
   drafts.save({ profileId: "profile", sessionId: "current" }, plainTextMobileComposerDraft("Retained composer"));
   await drafts.flush({ profileId: "profile", sessionId: "current" }); draftFlush.mockClear();
   select.mockImplementation(async sessionId => { state = { ...state, selectedId: sessionId }; });
+  connectSaved.mockReset().mockResolvedValue(undefined);
   around.mockReset();
   latest.mockClear();
   taskReadingPosition.mockReset();
@@ -798,6 +800,68 @@ it("binds only on a fresh share press, not a queued press from A after switching
   expect(claimIncomingShare).not.toHaveBeenCalled();
   expect(createNewTask).not.toHaveBeenCalled();
   expect(sendTask).not.toHaveBeenCalled();
+});
+
+it("switches a shared batch to a saved computer only from its current unbound preview", async () => {
+  const { a, b, batch, epoch, show } = prepareUnboundShare();
+  const other = { ...b.saved[0]!, displayName: "Second computer" };
+  const first = { ...a, saved: [...a.saved, other] };
+  await show(first);
+  const stalePress = nativePresses.get(button(other.displayName))!;
+
+  state = { ...first, saved: [...a.saved, { ...other, credentialState: "missing" }] };
+  await act(async () => stalePress());
+  expect(connectSaved).not.toHaveBeenCalled();
+
+  epoch.mockReturnValue("B/2");
+  await show(b);
+  epoch.mockReturnValue("A/3");
+  await show(first);
+  await act(async () => stalePress());
+  expect(connectSaved).not.toHaveBeenCalled();
+
+  incomingShareSnapshot = { ...incomingShareSnapshot, batch: { ...batch, batchId: "replacement" } };
+  await show(first);
+  const currentPress = nativePresses.get(button(other.displayName))!;
+  let release!: () => void;
+  connectSaved.mockImplementationOnce(async () => new Promise<void>(resolve => { release = resolve; }));
+  await act(async () => { currentPress(); currentPress(); });
+  expect(connectSaved).toHaveBeenCalledExactlyOnceWith(other.profileId);
+  await act(async () => release());
+  expect(bindIncomingShare).not.toHaveBeenCalled();
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+});
+
+it("discards a late existing-task selection after the share changes computers", async () => {
+  const { a, b, batch, epoch, show } = prepareUnboundShare();
+  const sessionId = "same-task";
+  const withSameTask = (base: MobileState): MobileState => {
+    const owner = create(SnapshotSchema, { ...base.owner!,
+      sessions: [{ sessionId, displayName: "Share recipient", targetId: "project", backendId: "backend" }],
+      targets: [{ targetId: "project", displayName: "Owned project", backendId: "backend", state: TargetState.ACTIVE }],
+      backends: [{ backendId: "backend", capabilities: { capabilities: [{ name: capabilityNames.inputText,
+        support: CapabilitySupport.SUPPORTED }] } }]
+    });
+    return { ...base, owner, detail: owner };
+  };
+  const original = withSameTask(a);
+  const label = "Share recipient · Owned project · same-tas";
+  incomingShareSnapshot = { ...incomingShareSnapshot, batch: { ...batch, boundProfileId: original.activeProfileId! } };
+  await show(original);
+  await press(message("incoming.existingTaskDraft"));
+  let release!: () => void;
+  select.mockImplementationOnce(async () => new Promise<void>(resolve => { release = resolve; }));
+  await press(label);
+  const signal = select.mock.calls[0]?.[1];
+  expect(signal?.aborted).toBe(false);
+  epoch.mockReturnValue("B/2");
+  await show({ ...withSameTask(b), selectedId: sessionId });
+  expect(signal?.aborted).toBe(true);
+  epoch.mockReturnValue("A/3");
+  await show({ ...original, selectedId: sessionId });
+  await act(async () => release());
+  expect(button(label).getAttribute("aria-selected")).toBe("false");
+  expect(claimIncomingShare).not.toHaveBeenCalled();
 });
 
 it("rejects replaced share previews, missing owner epochs, ambiguous profiles and revoked devices before binding", async () => {

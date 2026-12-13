@@ -2714,8 +2714,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   const [incomingSessionId, setIncomingSessionId] = useState<string>();
   const [incomingGroupId, setIncomingGroupId] = useState<string>();
   const [incomingSwitchingProfileId, setIncomingSwitchingProfileId] = useState<string>();
+  const incomingSwitchInFlight = useRef(false);
   const [incomingSessionSearch, setIncomingSessionSearch] = useState("");
   const [incomingSelectingTask, setIncomingSelectingTask] = useState(false);
+  const incomingSelection = useRef<AbortController | undefined>(undefined);
   const [incomingExistingDraft, setIncomingExistingDraft] = useState<MobileComposerDraft>();
   const [incomingExistingDraftReady, setIncomingExistingDraftReady] = useState(false);
   const [expandedIncomingItemIds, setExpandedIncomingItemIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -3064,6 +3066,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       ], { cancelable: true, onDismiss: () => decide(false) }), leave);
   };
   const incomingBatchIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => () => incomingSelection.current?.abort(), [incomingShareBatch, profileId]);
   useEffect(() => {
     if (incomingBatchIdRef.current === incomingShareBatch?.batchId) return;
     incomingBatchIdRef.current = incomingShareBatch?.batchId;
@@ -3190,6 +3193,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         ? { kind: "existing_task" as const, targetId: incomingSelectedSession.targetId,
           sessionId: incomingSelectedSession.sessionId }
         : undefined;
+  const incomingDestinationKey = incomingControls && incomingDestination
+    ? JSON.stringify([incomingDestination, incomingControls.surfaceOwnerKey]) : undefined;
+  const incomingDestinationKeyRef = useRef(incomingDestinationKey);
+  incomingDestinationKeyRef.current = incomingDestinationKey;
   const incomingSharePlan = useMemo(() => incomingShareBatch?.status === "ready"
     && incomingShareBatch.boundProfileId === profileId && incomingControls && incomingCurrentAttachments && incomingCurrentAtoms
     ? planMobileIncomingShare(incomingShareBatch, incomingCurrentAttachments, incomingControls.policy, incomingCurrentAtoms)
@@ -3200,13 +3207,15 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     : undefined;
   const incomingPreview = incomingDestination && (incomingDestination.kind !== "new_task" || targetAvailable)
     ? incomingSharePlan : undefined;
+  const incomingSwitchSourceEpoch = client.sessionAttentionOwnerKey();
+  const incomingOwnerKey = ownerReady ? incomingShareBindingKey(state) : undefined;
   const incomingBindingKey = ownerReady && incomingShareState.supported && !incomingShareState.busy
     && incomingShareBatch?.status === "ready" && incomingShareBatch.boundProfileId === undefined && !incomingShareBatch.claim
-    ? incomingShareBindingKey(state) : undefined;
+    ? incomingOwnerKey : undefined;
   const canEditIncomingShare = incomingShareBatch?.status === "ready" && !incomingShareBatch.claim
     && !!profileId && incomingShareBatch.boundProfileId === profileId && ownerReady && state.status === "connected"
     && mobileIncomingShare.canRemoveItems;
-  const incomingEditKey = canEditIncomingShare ? incomingShareBindingKey(state) : undefined;
+  const incomingEditKey = canEditIncomingShare ? incomingOwnerKey : undefined;
   const incomingEditDisabled = !incomingEditKey || incomingShareState.busy || incomingSelectingTask || attachmentBusy;
   const incomingSearch = incomingSessionSearch.trim().toLocaleLowerCase();
   const incomingMatchingSessions = incomingSessions.filter((session) => {
@@ -3605,19 +3614,27 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   };
   const switchIncomingConnection = async (targetProfileId: string): Promise<void> => {
     const candidate = incomingConnections.find((item) => item.profileId === targetProfileId);
-    if (!candidate || !candidate.eligible || incomingSwitchingProfileId || incomingShareState.busy
-      || attachmentBusy || AppState.currentState !== "active") {
-      setError(mobileMessage(locale, "incoming.authorityChanged"));
-      return;
-    }
+    const rendered = state.saved.find((item) => item.profileId === targetProfileId);
+    const currentMatches = client.state.saved.filter((item) => item.profileId === targetProfileId);
+    const current = currentMatches.length === 1 ? currentMatches[0] : undefined;
+    const sourceKey = mobileHomeSourceKey(state);
+    const sameSource = () => mountedRef.current && AppState.currentState === "active"
+      && mobileIncomingShare.snapshot === incomingShareState && client.state.activeProfileId === profileId
+      && mobileHomeSourceKey(client.state) === sourceKey
+      && client.sessionAttentionOwnerKey() === incomingSwitchSourceEpoch;
+    if (!sameSource() || incomingSwitchInFlight.current || incomingSelection.current || attachmentNativeActivityRef.current
+      || incomingShareState.busy || !candidate?.eligible || !rendered || current?.credentialState !== "available"
+      || mobilePartnerRosterSourceKey(rendered) !== mobilePartnerRosterSourceKey(current)) return;
+    incomingSwitchInFlight.current = true;
     setIncomingSwitchingProfileId(targetProfileId);
     setError("");
     setIncomingShareNotice("");
     try {
       await client.connectSaved(targetProfileId);
     } catch {
-      if (mountedRef.current) setError(mobileMessage(locale, "incoming.actionFailed"));
+      if (sameSource()) setError(mobileMessage(locale, "incoming.actionFailed"));
     } finally {
+      incomingSwitchInFlight.current = false;
       if (mountedRef.current) setIncomingSwitchingProfileId(undefined);
     }
   };
@@ -3626,38 +3643,46 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     mode: "existing_task" | "partner" = "existing_task"
   ): Promise<void> => {
     const batch = incomingShareBatch;
-    const matching = incomingAllSessions.filter((session) => session.sessionId === sessionId);
-    if (!batch || batch.status !== "ready" || matching.length !== 1 || !ownerReady
-      || state.status !== "connected" || AppState.currentState !== "active"
-      || batch.claim && (batch.claim.destinationKind !== "existing_task" || batch.claim.sessionId !== sessionId)) {
-      setError(mobileMessage(locale, "incoming.authorityChanged"));
-      return;
-    }
+    const matching = incomingAllSessions.find((session) => session.sessionId === sessionId);
+    if (!mountedRef.current || !batch || batch.status !== "ready" || batch.boundProfileId !== profileId
+      || !matching || !incomingOwnerKey || incomingShareBindingKey(client.state) !== incomingOwnerKey
+      || mobileIncomingShare.snapshot !== incomingShareState || incomingShareState.busy || AppState.currentState !== "active"
+      || incomingSelection.current || incomingSwitchInFlight.current || attachmentNativeActivityRef.current
+      || batch.claim && (batch.claim.destinationKind !== "existing_task" || batch.claim.sessionId !== sessionId)) return;
+    const selection = new AbortController();
+    const sourceKey = mobileHomeSourceKey(state);
+    const current = () => !selection.signal.aborted && mountedRef.current && AppState.currentState === "active"
+      && mobileIncomingShare.snapshot.batch === batch && client.state.activeProfileId === profileId
+      && mobileHomeSourceKey(client.state) === sourceKey && incomingShareBindingKey(client.state) !== undefined;
+    incomingSelection.current = selection;
     setIncomingSelectingTask(true);
     setError("");
     try {
-      await client.select(sessionId);
-      if (!mountedRef.current || client.state.selectedId !== sessionId
-        || client.state.activeProfileId !== profileIdRef.current || client.state.status !== "connected"
-        || AppState.currentState !== "active") throw new Error(mobileMessage(locale, "incoming.authorityChanged"));
+      await client.select(sessionId, selection.signal);
+      if (!current()) return;
+      if (client.state.selectedId !== sessionId
+        || !mobileIncomingShareTaskDestinations(client.state.owner).some(session => session.sessionId === sessionId && session.targetId === matching.targetId)) {
+        throw new Error(mobileMessage(locale, "incoming.authorityChanged"));
+      }
       setIncomingGroupId(undefined);
       setIncomingSessionId(sessionId);
       setIncomingDestinationKind(mode);
     } catch {
-      if (mountedRef.current) setError(mobileMessage(locale, "incoming.actionFailed"));
+      if (current()) setError(mobileMessage(locale, "incoming.actionFailed"));
     } finally {
+      incomingSelection.current = undefined;
       if (mountedRef.current) setIncomingSelectingTask(false);
     }
   };
   const chooseIncomingGroup = (groupId: string): void => {
     const batch = incomingShareBatch;
     const candidate = incomingGroups.find((item) => item.groupId === groupId && item.online);
-    if (!batch || batch.status !== "ready" || !candidate || !incomingGroupApi || !ownerReady
-      || state.status !== "connected" || AppState.currentState !== "active"
-      || batch.claim && (batch.claim.destinationKind !== "partner_group" || batch.claim.sessionId !== groupId)) {
-      setError(mobileMessage(locale, "incoming.authorityChanged"));
-      return;
-    }
+    if (!mountedRef.current || !batch || batch.status !== "ready" || batch.boundProfileId !== profileId
+      || !candidate || !incomingGroupApi || client.partnerGroupApi()?.ownerKey !== incomingGroupApi.ownerKey
+      || !incomingOwnerKey || incomingShareBindingKey(client.state) !== incomingOwnerKey
+      || mobileIncomingShare.snapshot !== incomingShareState || incomingShareState.busy || AppState.currentState !== "active"
+      || incomingSelection.current || incomingSwitchInFlight.current || attachmentNativeActivityRef.current
+      || batch.claim && (batch.claim.destinationKind !== "partner_group" || batch.claim.sessionId !== groupId)) return;
     setError("");
     setIncomingSessionId(undefined);
     setIncomingGroupId(groupId);
@@ -3726,8 +3751,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           && client.taskIncomingShareControls()?.surfaceOwnerKey === controls?.surfaceOwnerKey;
     if (!controls || !destination || !destinationReady || !ownerProfileId || mobileIncomingShare.snapshot.batch !== batch
       || controls.profileId !== ownerProfileId || batch.boundProfileId !== ownerProfileId
-      || attachmentNativeActivityRef.current || incomingSelectingTask
-      || state.status !== "connected" || AppState.currentState !== "active") {
+      || !incomingOwnerKey || incomingShareBindingKey(client.state) !== incomingOwnerKey
+      || incomingDestinationKeyRef.current !== incomingDestinationKey
+      || attachmentNativeActivityRef.current || incomingSelection.current || incomingSwitchInFlight.current
+      || AppState.currentState !== "active") {
       setError(mobileMessage(locale, "incoming.authorityChanged"));
       return;
     }
@@ -3740,6 +3767,16 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     setAttachmentBusy(true);
     setError("");
     setIncomingShareNotice("");
+    const verifyGroup = async (): Promise<void> => {
+      if (destination.kind !== "partner_group") return;
+      const api = client.partnerGroupApi();
+      if (!api || api.ownerKey !== incomingGroupApi?.ownerKey) throw new Error(mobileMessage(locale, "incoming.authorityAdding"));
+      const response = await api.get(destination.groupId, undefined, controller.signal);
+      const group = response.detail?.group;
+      if (!group || group.id !== destination.groupId || group.deleting) {
+        throw new Error(mobileMessage(locale, "incoming.authorityAdding"));
+      }
+    };
     try {
       const currentAttachments = destination.kind === "new_task"
         ? draftRef.current.input.attachments : incomingExistingDraft?.attachments;
@@ -3749,6 +3786,12 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       const preview = planMobileIncomingShare(batch, currentAttachments, controls.policy, currentAtoms);
       if (!incomingPreview || preview.accepted.length !== incomingPreview.accepted.length
         || preview.accepted.some((item, index) => incomingPreview.accepted[index]?.storageId !== item.storageId)) {
+        throw new Error(mobileMessage(locale, "incoming.authorityChanged"));
+      }
+      if (destination.kind === "partner_group") await verifyGroup();
+      if (controller.signal.aborted || mobileIncomingShare.snapshot.batch !== batch
+        || incomingDestinationKeyRef.current !== incomingDestinationKey
+        || incomingShareBindingKey(client.state) !== incomingOwnerKey || AppState.currentState !== "active") {
         throw new Error(mobileMessage(locale, "incoming.authorityChanged"));
       }
       const claimedBatch = await mobileIncomingShare.claim(
@@ -3805,7 +3848,9 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
               }
             }
           );
+          if (destination.kind === "partner_group") await verifyGroup();
           if (!mountedRef.current || attachmentGenerationRef.current !== generation
+            || incomingDestinationKeyRef.current !== incomingDestinationKey || AppState.currentState !== "active"
             || profileIdRef.current !== ownerProfileId
             || destination.kind === "new_task" && (draftRef.current.targetId !== destination.targetId
               || client.newTaskIncomingShareControls(destination.targetId)?.surfaceOwnerKey !== controls.surfaceOwnerKey)

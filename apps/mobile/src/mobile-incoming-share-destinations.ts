@@ -9,7 +9,7 @@ export interface MobileIncomingShareConnectionDestination {
   readonly origin: string;
   readonly active: boolean;
   readonly eligible: boolean;
-  readonly reason?: "credential_unavailable";
+  readonly reason?: "credential_unavailable" | "ambiguous_profile";
 }
 
 export interface MobileIncomingSharePartnerDestination {
@@ -40,18 +40,25 @@ export function mobileIncomingShareConnectionDestinations(
   activeProfileId: string | undefined
 ): readonly MobileIncomingShareConnectionDestination[] {
   const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const profile of saved) {
+    if (seen.has(profile.profileId)) ambiguous.add(profile.profileId);
+    seen.add(profile.profileId);
+  }
+  seen.clear();
   const rows: MobileIncomingShareConnectionDestination[] = [];
   for (const profile of saved) {
     if (!profile.profileId || seen.has(profile.profileId)) continue;
     seen.add(profile.profileId);
-    const eligible = profile.credentialState === "available";
+    const reason = ambiguous.has(profile.profileId) ? "ambiguous_profile" as const
+      : profile.credentialState === "available" ? undefined : "credential_unavailable" as const;
     rows.push({
       profileId: profile.profileId,
       displayName: profile.displayName || profile.origin,
       origin: profile.origin,
       active: profile.profileId === activeProfileId,
-      eligible,
-      ...(eligible ? {} : { reason: "credential_unavailable" as const })
+      eligible: reason === undefined,
+      ...(reason === undefined ? {} : { reason })
     });
   }
   return rows.sort((left, right) =>

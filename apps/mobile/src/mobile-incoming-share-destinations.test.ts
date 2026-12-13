@@ -69,6 +69,8 @@ describe("mobile incoming-share task destinations", () => {
       { profileId: "p-mac", displayName: "Mac Studio", origin: "http://b", active: false, eligible: true },
       { profileId: "p-revoked", displayName: "Revoked Box", origin: "http://a", active: false, eligible: false, reason: "credential_unavailable" }
     ]);
+    expect(mobileIncomingShareConnectionDestinations([...saved, { ...saved[1]!, origin: "http://other" }], "p-linux"))
+      .toContainEqual({ profileId: "p-mac", displayName: "Mac Studio", origin: "http://b", active: false, eligible: false, reason: "ambiguous_profile" });
   });
 
   it("scopes partner destinations strictly to the bound computer and distinguishes online vs offline/paused partners", () => {
