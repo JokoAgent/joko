@@ -453,7 +453,7 @@ jobs:
         run: |
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/offline-task-inbox.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder|session history side buttons|macOS session history swipes|task Inspector shortcut|open task in new window|copy task link|rename task'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder|session history side buttons|macOS session history swipes|task Inspector shortcut|open task in new window|copy task link|rename task|focus composer'
       - name: Verify Mobile inbox actions and persisted retry receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
