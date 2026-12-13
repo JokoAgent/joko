@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { create, fromBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import {
-  ComposerDraftChangeEventSchema,
+  SubscribeComposerDraftsResponseSchema,
   ComposerDraftService,
   ComposerDraftSummarySchema,
   ListComposerDraftsResponseSchema,
@@ -197,7 +197,7 @@ export function composerDraftService(
           visibleNew.revision = snapshot.newComposer.revision;
           visibleNew.hasDraft = snapshot.newComposer.hasDraft;
         }
-        yield create(ComposerDraftChangeEventSchema, { event: { case: "snapshot", value: snapshot } });
+        yield create(SubscribeComposerDraftsResponseSchema, { event: { case: "snapshot", value: snapshot } });
         while (!context.signal.aborted && !shutdownSignal?.aborted) {
           if (pending.length === 0) {
             await new Promise<void>((resolve) => {
@@ -223,7 +223,7 @@ export function composerDraftService(
                 visibleSessions.delete(sessionId);
                 const session = store.findSession(sessionId);
                 const head = store.readComposerDraft(sessionId, false);
-                yield create(ComposerDraftChangeEventSchema, {
+                yield create(SubscribeComposerDraftsResponseSchema, {
                   event: {
                     case: "updated",
                     value: create(ComposerDraftSummarySchema, {
@@ -248,7 +248,7 @@ export function composerDraftService(
               if (!request.includeNewComposer || !serverId || change.newComposerServerId !== serverId) continue;
               visibleNew.revision = change.revision;
               visibleNew.hasDraft = change.hasDraft;
-              yield create(ComposerDraftChangeEventSchema, {
+              yield create(SubscribeComposerDraftsResponseSchema, {
                 event: { case: "newComposerUpdated", value: toSummary(change, 0n) }
               });
               continue;
@@ -259,11 +259,11 @@ export function composerDraftService(
               && sessionHost.canSyncComposerDraft(session));
             if (authorized && change.hasDraft) {
               visibleSessions.add(change.sessionId);
-              yield create(ComposerDraftChangeEventSchema, {
+              yield create(SubscribeComposerDraftsResponseSchema, {
                 event: { case: "updated", value: toSummary(change, BigInt(session!.descriptor.binding.generation)) }
               });
             } else if (visibleSessions.delete(change.sessionId)) {
-              yield create(ComposerDraftChangeEventSchema, {
+              yield create(SubscribeComposerDraftsResponseSchema, {
                 event: {
                   case: "updated",
                   value: create(ComposerDraftSummarySchema, {

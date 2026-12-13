@@ -41,6 +41,7 @@ import {
   ScanExternalSessionsResponseSchema,
   StartExternalSessionImportResponseSchema,
   CancelExternalSessionImportResponseSchema,
+  WatchExternalSessionImportResponseSchema,
   type ExternalSessionImportJob
 } from "@joko/contracts";
 import type { EventPayload, MessageBlock, NativeSessionBinding } from "@joko/core";
@@ -1156,7 +1157,7 @@ export function createExternalSessionImportService(
       context.signal.addEventListener("abort", onAbort, { once: true });
       shutdownSignal?.addEventListener("abort", onAbort, { once: true });
       try {
-        yield toProtoJob(initial);
+        yield create(WatchExternalSessionImportResponseSchema, { job: toProtoJob(initial) });
         if (initial.status !== "running") return;
         while (!context.signal.aborted && !shutdownSignal?.aborted) {
           if (queue.length === 0) {
@@ -1166,7 +1167,7 @@ export function createExternalSessionImportService(
           assertActiveEditor(deviceId);
           while (queue.length > 0) {
             const next = queue.shift()!;
-            yield toProtoJob(next);
+            yield create(WatchExternalSessionImportResponseSchema, { job: toProtoJob(next) });
             if (next.status !== "running") return;
           }
         }

@@ -130,7 +130,7 @@ message SubscribeComposerDraftsRequest {
   bool include_new_composer = 1;
 }
 
-message ComposerDraftChangeEvent {
+message SubscribeComposerDraftsResponse {
   oneof event {
     ListComposerDraftsResponse snapshot = 1;
     ComposerDraftSummary updated = 2;
@@ -142,5 +142,5 @@ service ComposerDraftService {
   rpc GetComposerDraft(GetComposerDraftRequest) returns (GetComposerDraftResponse);
   rpc WriteComposerDraft(WriteComposerDraftRequest) returns (WriteComposerDraftResponse);
   rpc ListComposerDrafts(ListComposerDraftsRequest) returns (ListComposerDraftsResponse);
-  rpc SubscribeComposerDrafts(SubscribeComposerDraftsRequest) returns (stream ComposerDraftChangeEvent);
+  rpc SubscribeComposerDrafts(SubscribeComposerDraftsRequest) returns (stream SubscribeComposerDraftsResponse);
 }

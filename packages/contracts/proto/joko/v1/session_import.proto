@@ -121,11 +121,15 @@ message WatchExternalSessionImportRequest {
   string request_id = 1;
 }
 
+message WatchExternalSessionImportResponse {
+  ExternalSessionImportJob job = 1;
+}
+
 service ExternalSessionImportService {
   rpc ScanExternalSessions(ScanExternalSessionsRequest) returns (ScanExternalSessionsResponse);
   rpc StartExternalSessionImport(StartExternalSessionImportRequest) returns (StartExternalSessionImportResponse);
   rpc GetExternalSessionImportJob(GetExternalSessionImportJobRequest) returns (GetExternalSessionImportJobResponse);
   rpc CancelExternalSessionImport(CancelExternalSessionImportRequest) returns (CancelExternalSessionImportResponse);
   rpc RelocateExternalImportedSession(RelocateExternalImportedSessionRequest) returns (RelocateExternalImportedSessionResponse);
-  rpc WatchExternalSessionImport(WatchExternalSessionImportRequest) returns (stream ExternalSessionImportJob);
+  rpc WatchExternalSessionImport(WatchExternalSessionImportRequest) returns (stream WatchExternalSessionImportResponse);
 }

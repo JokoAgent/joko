@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
-import { ComposerDraftChangeEventSchema, ComposerDraftService, ComposerDraftStateSchema, ComposerDraftSummarySchema, ListComposerDraftsResponseSchema, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes } from "@joko/contracts";
+import { SubscribeComposerDraftsResponseSchema, ComposerDraftService, ComposerDraftStateSchema, ComposerDraftSummarySchema, ListComposerDraftsResponseSchema, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { followPairedDraft, listPairedDraftSummaries, pairedDraftDirection, prepareNewComposerClear, shouldRecordDraftCheckpoint, watchPairedDraftPresence, type PairedDraftPresenceState } from "./paired-draft.js";
 
@@ -106,7 +106,7 @@ it("discards a reply after switching editors", async () => {
 });
 
 it("lists and watches paired draft presence across snapshot, live updates, clears, and revocation", async () => {
-  let push!: (event: ReturnType<typeof create<typeof ComposerDraftChangeEventSchema>> | Error) => void;
+  let push!: (event: ReturnType<typeof create<typeof SubscribeComposerDraftsResponseSchema>> | Error) => void;
   const transport = createRouterTransport(router => router.service(ComposerDraftService, {
     getComposerDraft: () => ({ state: create(ComposerDraftStateSchema) }),
     writeComposerDraft: () => ({ state: create(ComposerDraftStateSchema) }),
@@ -115,7 +115,7 @@ it("lists and watches paired draft presence across snapshot, live updates, clear
       newComposer: create(ComposerDraftSummarySchema, { revision: 1n, hasDraft: true, digest: "b".repeat(64) })
     }),
     async *subscribeComposerDrafts() {
-      yield create(ComposerDraftChangeEventSchema, {
+      yield create(SubscribeComposerDraftsResponseSchema, {
         event: {
           case: "snapshot",
           value: create(ListComposerDraftsResponseSchema, {
@@ -124,7 +124,7 @@ it("lists and watches paired draft presence across snapshot, live updates, clear
         }
       });
       while (true) {
-        const next = await new Promise<ReturnType<typeof create<typeof ComposerDraftChangeEventSchema>> | Error>(resolve => { push = resolve; });
+        const next = await new Promise<ReturnType<typeof create<typeof SubscribeComposerDraftsResponseSchema>> | Error>(resolve => { push = resolve; });
         if (next instanceof Error) throw next;
         yield next;
       }
@@ -142,15 +142,15 @@ it("lists and watches paired draft presence across snapshot, live updates, clear
   });
   try {
     await vi.waitFor(() => expect(states).toEqual([{ sessions: ["s-1"], hasNew: false }]));
-    push(create(ComposerDraftChangeEventSchema, {
+    push(create(SubscribeComposerDraftsResponseSchema, {
       event: { case: "updated", value: create(ComposerDraftSummarySchema, { sessionId: "s-2", revision: 1n, hasDraft: true }) }
     }));
     await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: ["s-1", "s-2"], hasNew: false }));
-    push(create(ComposerDraftChangeEventSchema, {
+    push(create(SubscribeComposerDraftsResponseSchema, {
       event: { case: "updated", value: create(ComposerDraftSummarySchema, { sessionId: "s-1", revision: 3n, hasDraft: false }) }
     }));
     await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: ["s-2"], hasNew: false }));
-    push(create(ComposerDraftChangeEventSchema, {
+    push(create(SubscribeComposerDraftsResponseSchema, {
       event: { case: "newComposerUpdated", value: create(ComposerDraftSummarySchema, { revision: 2n, hasDraft: true }) }
     }));
     await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: ["s-2"], hasNew: true }));

@@ -84,9 +84,9 @@ export function createExternalSessionImportClient(
     async *watch(requestId, signal) {
       const combined = combine(signal);
       combined?.throwIfAborted();
-      for await (const job of client.watchExternalSessionImport({ requestId }, { signal: combined })) {
+      for await (const update of client.watchExternalSessionImport({ requestId }, { signal: combined })) {
         combined?.throwIfAborted();
-        yield job;
+        if (update.job) yield update.job;
       }
     }
   };
