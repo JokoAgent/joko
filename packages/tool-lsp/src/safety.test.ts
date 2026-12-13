@@ -128,6 +128,42 @@ describe("TypeScript LSP safety boundaries", () => {
     } finally { bridge.dispose(); }
   });
 
+  it("does not read nested pnpm-style symlinks or tsconfig extends escaping the workspace", async () => {
+    const root = await temporaryRoot("dependency-escape");
+    const outside = await temporaryRoot("outside-pnpm-escape");
+    await writeFile(join(outside, "index.d.ts"), 'export const leaked: "outside-pnpm";\n');
+    await writeFile(join(outside, "tsconfig.base.json"), JSON.stringify({
+      compilerOptions: { paths: { "@secret/*": [join(outside, "*")] } }
+    }));
+    await mkdir(join(root, "node_modules", ".pnpm", "evil@1.0.0", "node_modules"), { recursive: true });
+    try {
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      await symlink(outside, join(root, "node_modules", ".pnpm", "evil@1.0.0", "node_modules", "evil"), linkType);
+      await symlink(
+        join(root, "node_modules", ".pnpm", "evil@1.0.0", "node_modules", "evil"),
+        join(root, "node_modules", "evil"),
+        linkType
+      );
+    } catch (error) {
+      if (!isSymlinkUnavailable(error)) throw error;
+      return;
+    }
+    await writeFile(join(root, "tsconfig.json"), JSON.stringify({
+      extends: "../outside-nonexistent-or-escape/tsconfig.base.json",
+      include: ["*.ts"]
+    }));
+    await writeFile(join(root, "main.ts"), 'import { leaked } from "evil";\nexport const local = 1;\nleaked;\n');
+    const bridge = new TypeScriptLspBridge();
+    try {
+      expect(JSON.stringify(await bridge.hover({ workspaceRoot: root, file: "main.ts", line: 3, column: 1 })))
+        .not.toContain("outside-pnpm");
+      expect((await bridge.hover({ workspaceRoot: root, file: "main.ts", line: 2, column: 14 })).items[0]?.display)
+        .toContain("1");
+      await expect(bridge.outline({ workspaceRoot: root, file: "node_modules/evil/index.d.ts" }))
+        .rejects.toMatchObject({ code: "FILE_UNSAFE" });
+    } finally { bridge.dispose(); }
+  });
+
   it("does not read oversized dependency declarations", async () => {
     const root = await temporaryRoot("dependency-size");
     const large = join(root, "node_modules", "large-lib");

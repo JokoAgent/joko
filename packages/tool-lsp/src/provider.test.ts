@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TypeScriptLspBridge } from "./provider.js";
+import { DEFAULT_LSP_IDLE_DISPOSE_MS, TypeScriptLspBridge } from "./provider.js";
 import { LSP_TOOL_ACTIONS } from "./types.js";
 import { TypeScriptWorkspace } from "./workspace.js";
 
@@ -328,6 +328,187 @@ describe("TypeScript LSP bridge capabilities", () => {
       bridge.dispose();
     }
   });
+
+  it("resolves pnpm symlinked dependencies, @types packages, and workspace package links inside the workspace", async () => {
+    const fixture = await workspaceFixture();
+    const storeLib = join(fixture.root, "node_modules", ".pnpm", "pnpm-lib@1.0.0", "node_modules", "pnpm-lib");
+    const storeTypes = join(fixture.root, "node_modules", ".pnpm", "@types+pnpm-env@1.0.0", "node_modules", "@types", "pnpm-env");
+    const workspaceLib = join(fixture.root, "packages", "lib");
+    const appRoot = join(fixture.root, "packages", "app");
+    await mkdir(join(storeLib, "types"), { recursive: true });
+    await mkdir(storeTypes, { recursive: true });
+    await mkdir(join(workspaceLib, "src"), { recursive: true });
+    await mkdir(join(appRoot, "src"), { recursive: true });
+    await mkdir(join(fixture.root, "node_modules", "@types"), { recursive: true });
+    await mkdir(join(appRoot, "node_modules", "@mono"), { recursive: true });
+
+    await writeFile(join(storeLib, "package.json"), JSON.stringify({ name: "pnpm-lib", type: "module", types: "types/value.d.ts" }));
+    const depDecl = 'export function pnpmValue(): "from-pnpm";\n';
+    await writeFile(join(storeLib, "types", "value.d.ts"), depDecl);
+
+    await writeFile(join(storeTypes, "package.json"), JSON.stringify({ name: "@types/pnpm-env", types: "index.d.ts" }));
+    await writeFile(join(storeTypes, "index.d.ts"), 'declare const pnpmGlobal: { tag: "pnpm-global" };\n');
+
+    await writeFile(join(workspaceLib, "package.json"), JSON.stringify({ name: "@mono/lib", type: "module", types: "src/index.ts" }));
+    await writeFile(join(workspaceLib, "src", "index.ts"), 'export function workspaceHelper(): "from-workspace" { return "from-workspace"; }\n');
+
+    try {
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      await symlink(storeLib, join(fixture.root, "node_modules", "pnpm-lib"), linkType);
+      await symlink(storeTypes, join(fixture.root, "node_modules", "@types", "pnpm-env"), linkType);
+      await symlink(workspaceLib, join(appRoot, "node_modules", "@mono", "lib"), linkType);
+    } catch (error) {
+      if (!isSymlinkUnavailable(error)) throw error;
+      return;
+    }
+
+    await writeFile(join(appRoot, "tsconfig.json"), JSON.stringify({
+      compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext", strict: true },
+      include: ["src/**/*.ts"]
+    }));
+    const appMain = [
+      'import { pnpmValue } from "pnpm-lib";',
+      'import { workspaceHelper } from "@mono/lib";',
+      "export const a = pnpmValue();",
+      "export const b = workspaceHelper();",
+      "export const c = pnpmGlobal.tag;",
+      ""
+    ].join("\n");
+    await writeFile(join(appRoot, "src", "main.ts"), appMain);
+
+    const bridge = new TypeScriptLspBridge();
+    try {
+      const pnpmCall = { workspaceRoot: fixture.root, file: "packages/app/src/main.ts", ...oneBased(appMain, "pnpmValue()") };
+      expect((await bridge.hover(pnpmCall)).items[0]?.display).toContain('"from-pnpm"');
+      expect((await bridge.gotoDefinition(pnpmCall)).items).toEqual([]);
+
+      const refs = await bridge.findReferences({
+        workspaceRoot: fixture.root,
+        file: "node_modules/pnpm-lib/types/value.d.ts",
+        ...oneBased(depDecl, "pnpmValue")
+      });
+      expect(refs.items.some((item) => item.location.path === "packages/app/src/main.ts")).toBe(true);
+      expect(refs.items.every((item) => !item.location.path.startsWith("node_modules/"))).toBe(true);
+
+      const wsCall = { workspaceRoot: fixture.root, file: "packages/app/src/main.ts", ...oneBased(appMain, "workspaceHelper()") };
+      expect((await bridge.hover(wsCall)).items[0]?.display).toContain('"from-workspace"');
+      expect((await bridge.gotoDefinition(wsCall)).items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "workspaceHelper", location: expect.objectContaining({ path: "packages/lib/src/index.ts" }) })
+      ]));
+
+      const globalRef = { workspaceRoot: fixture.root, file: "packages/app/src/main.ts", ...oneBased(appMain, "pnpmGlobal") };
+      expect((await bridge.hover(globalRef)).items[0]?.display).toContain('"pnpm-global"');
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("tolerates non-fatal tsconfig diagnostics, supports pnpm extends, and resolves solution project references", async () => {
+    const fixture = await workspaceFixture();
+    const baseStore = join(fixture.root, "node_modules", ".pnpm", "@tsconfig+base@1.0.0", "node_modules", "@tsconfig", "base");
+    await mkdir(baseStore, { recursive: true });
+    await mkdir(join(fixture.root, "node_modules", "@tsconfig"), { recursive: true });
+    await mkdir(join(fixture.root, "src"), { recursive: true });
+    await writeFile(join(baseStore, "tsconfig.json"), JSON.stringify({
+      compilerOptions: { module: "ESNext", moduleResolution: "Bundler", strict: true }
+    }));
+    let linkedBase = false;
+    try {
+      await symlink(baseStore, join(fixture.root, "node_modules", "@tsconfig", "base"), process.platform === "win32" ? "junction" : "dir");
+      linkedBase = true;
+    } catch (error) {
+      if (!isSymlinkUnavailable(error)) throw error;
+    }
+
+    await writeFile(join(fixture.root, "tsconfig.json"), JSON.stringify({
+      files: [],
+      references: [{ path: "./tsconfig.app.json" }]
+    }));
+    await writeFile(join(fixture.root, "tsconfig.app.json"), JSON.stringify({
+      ...(linkedBase ? { extends: "@tsconfig/base/tsconfig.json" } : {}),
+      compilerOptions: {
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        baseUrl: ".",
+        paths: { "@src/*": ["src/*"] },
+        unknownFutureCompilerOption: true
+      },
+      include: ["src/**/*.ts"]
+    }));
+    await writeFile(join(fixture.root, "src", "helper.ts"), 'export function answer(): "ok" { return "ok"; }\n');
+    const entry = 'import { answer } from "@src/helper";\nexport const value = answer();\n';
+    await writeFile(join(fixture.root, "src", "entry.ts"), entry);
+
+    const bridge = new TypeScriptLspBridge();
+    try {
+      const call = { workspaceRoot: fixture.root, file: "src/entry.ts", ...oneBased(entry, "answer()") };
+      expect((await bridge.hover(call)).items[0]?.display).toContain('"ok"');
+      expect((await bridge.gotoDefinition(call)).items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "answer", location: expect.objectContaining({ path: "src/helper.ts" }) })
+      ]));
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("reuses the warm semantic cache across unchanged queries and updates incrementally on in-place edits", async () => {
+    const fixture = await workspaceFixture();
+    await writeFile(join(fixture.root, "tsconfig.json"), JSON.stringify({ include: ["*.ts"] }));
+    const createWorkspace = TypeScriptWorkspace.create;
+    let capturedWorkspace: TypeScriptWorkspace | undefined;
+    const spy = vi.spyOn(TypeScriptWorkspace, "create").mockImplementationOnce(async (...input) => {
+      const workspace = await createWorkspace(...input);
+      capturedWorkspace = workspace;
+      return workspace;
+    });
+    const bridge = new TypeScriptLspBridge();
+    const callPos = oneBased(fixture.mainSource, "greet");
+    try {
+      await bridge.hover({ workspaceRoot: fixture.root, file: "main.ts", ...callPos });
+      const versionAfterFirst = capturedWorkspace?.projectVersion;
+      expect(versionAfterFirst).toBeDefined();
+      expect(capturedWorkspace?.semanticCacheResetCount).toBe(0);
+
+      await bridge.gotoDefinition({ workspaceRoot: fixture.root, file: "main.ts", ...callPos });
+      await bridge.outline({ workspaceRoot: fixture.root, file: "lib.ts" });
+      expect(capturedWorkspace?.projectVersion).toBe(versionAfterFirst);
+      expect(capturedWorkspace?.semanticCacheResetCount).toBe(0);
+
+      // Same-length rapid in-place edit: should incrementally refresh without wiping the semantic cache.
+      await writeFile(join(fixture.root, "lib.ts"), fixture.librarySource.replace("): string {", "): number {").replace("return format(user.name);", "return user.name.length; "));
+      const updated = await bridge.hover({ workspaceRoot: fixture.root, file: "main.ts", ...callPos });
+      expect(updated.items[0]?.display).toContain("number");
+      expect(capturedWorkspace?.semanticCacheResetCount).toBe(0);
+      expect(capturedWorkspace?.projectVersion).not.toBe(versionAfterFirst);
+
+      // Adding a new file changes workspace structure and refreshes the semantic graph.
+      await writeFile(join(fixture.root, "extra.ts"), "export const extraAdded = 42;\n");
+      const symbols = await bridge.workspaceSymbol({ workspaceRoot: fixture.root, anchorFile: "main.ts", query: "extraAdded" });
+      expect(symbols.items).toEqual([expect.objectContaining({ name: "extraAdded" })]);
+      expect(capturedWorkspace?.semanticCacheResetCount).toBe(1);
+    } finally {
+      spy.mockRestore();
+      bridge.dispose();
+    }
+  });
+
+  it("defaults idle workspace disposal to 10 minutes", async () => {
+    expect(DEFAULT_LSP_IDLE_DISPOSE_MS).toBe(10 * 60 * 1000);
+    const fixture = await workspaceFixture();
+    vi.useFakeTimers();
+    const bridge = new TypeScriptLspBridge();
+    try {
+      await bridge.outline({ workspaceRoot: fixture.root, file: "lib.ts" });
+      expect(bridge.workspaceCount).toBe(1);
+      vi.advanceTimersByTime(9 * 60 * 1000);
+      expect(bridge.workspaceCount).toBe(1);
+      vi.advanceTimersByTime(60 * 1000 + 1);
+      expect(bridge.workspaceCount).toBe(0);
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 async function workspaceFixture() {
@@ -362,4 +543,9 @@ function oneBased(source: string, needle: string): { readonly line: number; read
   const prefix = source.slice(0, offset);
   const lines = prefix.split("\n");
   return { line: lines.length, column: (lines.at(-1)?.length ?? 0) + 1 };
+}
+
+function isSymlinkUnavailable(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error &&
+    (error.code === "EPERM" || error.code === "EACCES" || error.code === "ENOTSUP");
 }

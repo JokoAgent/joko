@@ -38,7 +38,7 @@ import {
   TypeScriptWorkspace
 } from "./workspace.js";
 
-const DEFAULT_IDLE_DISPOSE_MS = 120_000;
+export const DEFAULT_LSP_IDLE_DISPOSE_MS = 10 * 60 * 1000;
 const MAXIMUM_IDLE_DISPOSE_MS = 60 * 60 * 1000;
 const DEFAULT_OPERATION_TIMEOUT_MS = 15_000;
 const MAXIMUM_RESULTS = 100_000;
@@ -83,7 +83,7 @@ export class TypeScriptLspBridge {
 
   constructor(options: TypeScriptLspBridgeOptions = {}) {
     this.#idleDisposeMs = validateIntegerRange(
-      options.idleDisposeMs ?? DEFAULT_IDLE_DISPOSE_MS,
+      options.idleDisposeMs ?? DEFAULT_LSP_IDLE_DISPOSE_MS,
       "idleDisposeMs",
       1,
       MAXIMUM_IDLE_DISPOSE_MS
