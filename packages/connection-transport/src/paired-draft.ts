@@ -137,6 +137,9 @@ export function watchPairedDraftPresence(
   transport: Transport,
   options: {
     readonly includeNewComposer?: boolean;
+    /** Use unary polling on HTTP/1.1 browser/mobile transports so tabs never exhaust the per-origin socket pool. */
+    readonly mode?: "stream" | "poll";
+    readonly pollIntervalMs?: number;
     readonly onChange: (state: PairedDraftPresenceState) => void;
     readonly signal?: AbortSignal;
   }
@@ -145,6 +148,8 @@ export function watchPairedDraftPresence(
   const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
   const client = createClient(ComposerDraftService, transport);
   const includeNewComposer = options.includeNewComposer === true;
+  const mode = options.mode ?? "stream";
+  const pollIntervalMs = Math.max(500, options.pollIntervalMs ?? 5_000);
   let sessionIds = new Set<string>();
   let hasNewComposerDraft = false;
   let emitted = false;
@@ -162,13 +167,66 @@ export function watchPairedDraftPresence(
     options.onChange({ sessionIds: new Set(sessionIds), hasNewComposerDraft });
   };
 
+  const sleep = (ms: number | undefined, wakeOnActivity: boolean): Promise<void> => new Promise<void>((resolve) => {
+    const win = wakeOnActivity && typeof window !== "undefined" ? window : undefined;
+    const doc = wakeOnActivity && typeof document !== "undefined" ? document : undefined;
+    const done = () => {
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+      signal.removeEventListener("abort", done);
+      win?.removeEventListener("focus", done);
+      win?.removeEventListener("online", done);
+      doc?.removeEventListener("visibilitychange", onVisibility);
+      resolve();
+    };
+    const onVisibility = () => {
+      if (doc?.visibilityState !== "hidden") done();
+    };
+    signal.addEventListener("abort", done, { once: true });
+    win?.addEventListener("focus", done, { once: true });
+    win?.addEventListener("online", done, { once: true });
+    doc?.addEventListener("visibilitychange", onVisibility);
+    if (ms !== undefined) timer = setTimeout(done, ms);
+  });
+
   void (async () => {
-    let delay = 1_000;
+    let errorDelay = 1_000;
+    if (mode === "poll") {
+      while (!signal.aborted) {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          await sleep(undefined, true);
+          continue;
+        }
+        let nextDelay = pollIntervalMs;
+        try {
+          const response = await client.listComposerDrafts({ includeNewComposer }, { signal });
+          if (signal.aborted) return;
+          errorDelay = 1_000;
+          const next = new Set<string>();
+          for (const item of response.drafts) {
+            if (item.hasDraft && item.sessionId) next.add(item.sessionId);
+          }
+          publish(next, response.newComposer?.hasDraft === true);
+        } catch (error) {
+          if (signal.aborted) return;
+          const code = ConnectError.from(error).code;
+          if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
+            publish(new Set<string>(), false);
+            return;
+          }
+          nextDelay = errorDelay;
+          errorDelay = Math.min(errorDelay * 2, 15_000);
+        }
+        if (signal.aborted) return;
+        await sleep(nextDelay, true);
+      }
+      return;
+    }
+
     while (!signal.aborted) {
       try {
         for await (const message of client.subscribeComposerDrafts({ includeNewComposer }, { signal })) {
           if (signal.aborted) return;
-          delay = 1_000;
+          errorDelay = 1_000;
           const event = message.event;
           if (event.case === "snapshot") {
             const next = new Set<string>();
@@ -196,16 +254,8 @@ export function watchPairedDraftPresence(
         }
       }
       if (signal.aborted) return;
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
-          signal.removeEventListener("abort", done);
-          resolve();
-        };
-        signal.addEventListener("abort", done, { once: true });
-        timer = setTimeout(done, delay);
-      });
-      delay = Math.min(delay * 2, 15_000);
+      await sleep(errorDelay, false);
+      errorDelay = Math.min(errorDelay * 2, 15_000);
     }
   })();
 

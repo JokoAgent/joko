@@ -1667,7 +1667,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   watchPairedDraftPresence(onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): (() => void) | undefined {
     if (this.#taskSharing) return undefined;
     const scope = this.captureActionScope(signal);
-    return watchPairedDraftPresence(scope.transport, { onChange, signal: scope.signal });
+    return watchPairedDraftPresence(scope.transport, { onChange, signal: scope.signal, mode: "poll" });
   }
 
   externalSessionImport(signal?: AbortSignal): ExternalSessionImportClient | undefined {

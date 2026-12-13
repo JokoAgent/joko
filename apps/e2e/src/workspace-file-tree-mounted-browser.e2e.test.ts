@@ -214,6 +214,8 @@ mountedIt("follows edited Markdown headings across the wide Files rail, narrow o
     await toggle.press("Enter");
     await rail.waitFor();
     await page.setViewportSize({ width: 680, height: 900 });
+    const navigation = page.locator(".sidebar.is-open");
+    if (await navigation.count() > 0) await navigation.getByRole("button", { name: "Close navigation", exact: true }).click();
     await toggle.click();
     await first.click();
     await first.waitFor({ state: "hidden" });

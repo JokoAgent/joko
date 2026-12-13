@@ -3569,7 +3569,7 @@ export const mobileNetwork: MobileNetwork = {
     return newComposerDraftPort(credentialTransport(credential), credential.serverId, signal);
   },
   watchPairedDraftPresence(credential, onChange, signal) {
-    return watchPairedDraftPresence(credentialTransport(credential), { onChange, signal });
+    return watchPairedDraftPresence(credentialTransport(credential), { onChange, signal, mode: "poll" });
   },
   externalSessionImport(credential, signal) {
     return createExternalSessionImportClient(credentialTransport(credential), signal);

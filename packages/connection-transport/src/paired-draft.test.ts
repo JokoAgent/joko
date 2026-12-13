@@ -158,3 +158,51 @@ it("lists and watches paired draft presence across snapshot, live updates, clear
     await vi.waitFor(() => expect(states.at(-1)).toEqual({ sessions: [], hasNew: false }));
   } finally { stop(); }
 });
+
+it("polls paired draft presence without opening a streaming RPC and stops on revocation", async () => {
+  vi.useFakeTimers();
+  let calls = 0;
+  let subscribeCalls = 0;
+  const transport = createRouterTransport(router => router.service(ComposerDraftService, {
+    getComposerDraft: () => ({ state: create(ComposerDraftStateSchema) }),
+    writeComposerDraft: () => ({ state: create(ComposerDraftStateSchema) }),
+    listComposerDrafts: () => {
+      calls += 1;
+      if (calls === 1) {
+        return create(ListComposerDraftsResponseSchema, {
+          drafts: [create(ComposerDraftSummarySchema, { sessionId: "s-1", revision: 1n, hasDraft: true })]
+        });
+      }
+      if (calls === 2) {
+        return create(ListComposerDraftsResponseSchema, {
+          drafts: [create(ComposerDraftSummarySchema, { sessionId: "s-2", revision: 2n, hasDraft: true })],
+          newComposer: create(ComposerDraftSummarySchema, { revision: 1n, hasDraft: true })
+        });
+      }
+      throw new ConnectError("revoked", Code.PermissionDenied);
+    },
+    async *subscribeComposerDrafts() {
+      subscribeCalls += 1;
+      yield create(SubscribeComposerDraftsResponseSchema);
+    }
+  }));
+
+  const states: Array<{ sessions: string[]; hasNew: boolean }> = [];
+  const stop = watchPairedDraftPresence(transport, {
+    includeNewComposer: true,
+    mode: "poll",
+    pollIntervalMs: 1_000,
+    onChange: (state: PairedDraftPresenceState) => states.push({ sessions: [...state.sessionIds].sort(), hasNew: state.hasNewComposerDraft })
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(states).toEqual([{ sessions: ["s-1"], hasNew: false }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(states.at(-1)).toEqual({ sessions: ["s-2"], hasNew: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(states.at(-1)).toEqual({ sessions: [], hasNew: false });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toBe(3);
+    expect(subscribeCalls).toBe(0);
+  } finally { stop(); vi.useRealTimers(); }
+});
