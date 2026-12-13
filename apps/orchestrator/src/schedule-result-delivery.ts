@@ -1,4 +1,5 @@
 import { isPartnerGroupNoReplyText, redactSecrets } from "@joko/core";
+import { MessagingTransportError } from "@joko/messaging";
 import {
   AuthorizationError, isTargetDeleted, operationBodyHash, scheduleDeliveryDefinition, scheduleDeliveryGrantKey,
   scheduleDeliveryKinds, StoreError, type ConnectionRecord, type MessagingDeliveryRecord, type OperationalStore,
@@ -10,6 +11,7 @@ import type { PartnerGroupManager } from "./partner-group-manager.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isProjectScheduleTargetTrusted } from "./project-automation-config.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
+import { prepareScheduleCard, ScheduleCardError, type ScheduleCardInput, type ScheduleCardRecord } from "./schedule-task-card.js";
 
 export const scheduleResultDedupePrefix = "schedule-result:";
 const pendingScope = "schedule.result-delivery.pending.v1";
@@ -37,6 +39,7 @@ interface Grant {
   readonly pinnedBinding?: string;
 }
 interface Job {
+  readonly card?: ScheduleCardRecord;
   readonly scheduleId: string;
   readonly runId: string;
   readonly kind: ScheduleDeliveryKind;
@@ -50,7 +53,7 @@ interface Job {
   readonly part?: { readonly id: string; readonly count: number; readonly index: number; readonly hash: string };
 }
 type Groups = Pick<PartnerGroupManager, "scheduleResultTargets" | "scheduleResultReceipt" | "postScheduleResult" | "scheduleResultOwner" | "scheduleResultLane">;
-type Channels = Pick<MessagingManager, "scheduleResultTargets" | "enqueueScheduleResultPart" | "wakeDeliveries" | "scheduleResultOwner">;
+type Channels = Pick<MessagingManager, "scheduleResultTargets" | "enqueueScheduleResultPart" | "wakeDeliveries" | "scheduleResultOwner" | "applyScheduleCard">;
 
 function jobKey(kind: ScheduleDeliveryKind, runId: string) { return `${kind}:${runId}`; }
 function field(kind: ScheduleDeliveryKind) { return kind === "group" ? "groupKey" : "channelKey"; }
@@ -65,6 +68,7 @@ function receipts(history: ScheduleRunRecord) { return object(object(history.det
 /** Consent and pending work are node-private. Each occurrence joins the index
  * in its admission transaction. Recovery never infers consent from old runs. */
 export class ScheduleResultDelivery {
+  readonly #cardCalls = new Set<string>();
   constructor(
     private readonly store: OperationalStore,
     private readonly groups: () => Groups | undefined,
@@ -288,6 +292,82 @@ export class ScheduleResultDelivery {
     return this.#binding(job.sessionId) === job.sessionBinding && this.#current(job.scheduleId, job.kind, job.grantRevision, true);
   }
 
+  async taskCard(sessionId: string, runId: string, input: ScheduleCardInput, signal: AbortSignal, assertCurrent: () => void) {
+    assertCurrent();
+    const job = this.store.findSetting<Job>("service", pendingScope, jobKey("channel", runId))?.value;
+    if (!job || job.sessionId !== sessionId || job.part || !this.#authorized(job)) {
+      throw new ScheduleCardError("CARD_SCHEDULE_NEEDS_CONFIRMATION", "The desktop owner must approve Feishu delivery for this schedule.");
+    }
+    return this.#applyCard(job, input, signal, assertCurrent, false);
+  }
+
+  #saveCard(job: Job, card: ScheduleCardRecord, state: ScheduleDeliveryState, expected = job.card) {
+    this.store.transaction(store => {
+      const current = store.findSetting<Job>("service", pendingScope, jobKey("channel", job.runId))?.value;
+      if (!current || current.grantRevision !== job.grantRevision || current.sessionBinding !== job.sessionBinding ||
+        current.part || operationBodyHash(current.card ?? null) !== operationBodyHash(expected ?? null)) {
+        throw new ScheduleCardError("CARD_ROUTE_CHANGED", "The card delivery is no longer active.");
+      }
+      this.#save({ ...job, card });
+      store.setScheduleDeliveryReceipt(job.runId, "card", { state, grantRevision: job.grantRevision,
+        destinationId: job.route.id, senderId: job.route.senderId, ...(card.messageId ? { messageId: card.messageId } : {}) });
+    });
+  }
+
+  async #applyCard(job: Job, input: ScheduleCardInput, signal: AbortSignal, assertCurrent: () => void, terminal: boolean) {
+    if (this.#cardCalls.has(job.runId)) throw new ScheduleCardError("CARD_OPERATION_PENDING", "A task card operation is already in progress.");
+    if (!this.channels) throw new ScheduleCardError("CARD_SCOPE_UNAVAILABLE", "Messaging is unavailable.");
+    const request = prepareScheduleCard(job.runId, job.card, input, this.now(), terminal);
+    if (request.replay) return request.replay;
+    const pending = request.record("unknown");
+    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    const current = () => {
+      const history = this.store.findScheduleRunByRunId(job.runId);
+      if (lifetime.aborted || pending.expiresAt <= this.now() || history?.scheduleId !== job.scheduleId || history.sessionId !== job.sessionId
+        || terminal !== (history.finishedAt !== undefined) || !this.#authorized(job)) {
+        throw new ScheduleCardError("CARD_ROUTE_CHANGED", "The original task or its delivery permission changed.");
+      }
+      assertCurrent();
+    };
+    current();
+    // Persist uncertainty before crossing into CardKit. A process restart or
+    // lost HTTP response must never produce a second card or a stale edit.
+    this.#saveCard(job, pending, "unknown");
+    this.#cardCalls.add(job.runId);
+    try {
+      const response = await this.channels.applyScheduleCard(job.route, job.route.recipientSessionId ?? job.sessionId,
+        request.change, lifetime, current);
+      const card = request.record("sent", response);
+      this.#saveCard(job, card, "sent", pending);
+      return { cardId: card.id, revision: card.revision };
+    } catch (error) {
+      if (error instanceof MessagingTransportError && error.options.effect === "none" || error instanceof ScheduleCardError) {
+        const state = error instanceof ScheduleCardError || error.code === "cancelled" ? "blocked" : "failed";
+        this.#saveCard(job, request.record(state), state, pending);
+        throw new ScheduleCardError("CARD_UPDATE_REFUSED", "The task card was refused. Check the original conversation and card write permission.");
+      }
+      throw new ScheduleCardError("CARD_DELIVERY_UNKNOWN", "The task card may have changed. Do not retry this operation.");
+    } finally { this.#cardCalls.delete(job.runId); }
+  }
+
+  #settleCard(job: Job, history: ScheduleRunRecord) {
+    const card = job.card;
+    if (!card || card.terminal || !card.entityId || card.expiresAt <= this.now() ||
+      card.operations.some(operation => operation.state === "unknown")) return false;
+    const failed = history.status === "failed";
+    if (!failed && !(history.status === "success" && card.streaming)) return false;
+    if (!this.#authorized(job)) {
+      this.#saveCard(job, { ...card, terminal: true }, "blocked");
+      return false;
+    }
+    const text = failed ? "Schedule failed. Open the task in Joko for details.\n计划执行失败，请在 Joko 中查看任务详情。"
+      : "Schedule completed.\n计划已完成。";
+    void this.#applyCard(job, { op: card.streaming ? "close" : "update", operationId: "terminal",
+      cardId: card.id, revision: card.revision + 1, streaming: false, text }, AbortSignal.timeout(30_000), () => {}, true)
+      .catch(() => { /* The card receipt records refusal or uncertainty independently of text delivery. */ });
+    return true;
+  }
+
   #text(job: Job, history: ScheduleRunRecord): string {
     const delivery = receipts(history);
     if (history.status !== "success" || history.scheduleId !== job.scheduleId || history.sessionId !== job.sessionId || delivery["silent"] === true) return "";
@@ -338,6 +418,7 @@ export class ScheduleResultDelivery {
   }
 
   #advance(job: Job) {
+    if (job.kind === "channel" && this.#cardCalls.has(job.runId)) return;
     const history = this.store.findScheduleRunByRunId(job.runId);
     if (!history || history.scheduleId !== job.scheduleId) {
       this.#finish(job, "blocked");
@@ -367,6 +448,7 @@ export class ScheduleResultDelivery {
       }
     }
     if (history.finishedAt === undefined && history.status !== "success") return;
+    if (job.kind === "channel" && history.finishedAt !== undefined && this.#settleCard(job, history)) return;
     if (history.status !== "success") { this.#finish(job, "skipped"); return; }
     if (!this.#authorized(job)) {
       this.#finish(job, job.kind === "group" && job.textHash !== undefined ? "unknown" : "blocked");

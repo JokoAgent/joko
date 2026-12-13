@@ -8,6 +8,7 @@ import { isExtensionTaskControlled } from "./extension-tasks.js";
 import type { SessionHost } from "./session-host.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { scheduleProjectAutomationOrigin } from "./project-automation-config.js";
+import { parseScheduleCard, ScheduleCardError } from "./schedule-task-card.js";
 
 import { redactSecrets, type PermissionMode, type PromptInput, type SessionDescriptor } from "@joko/core";
 import {
@@ -61,11 +62,12 @@ export const SCHEDULER_TOOL_NAMES = [
   "schedule_list_runs",
   "schedule_set_pre_run_hook",
   "schedule_notify_current_run",
-  "schedule_silence_current_run"
+  "schedule_silence_current_run",
+  "interactive_card"
 ] as const;
 
 export interface SchedulerToolCoordinator {
-  readonly resultDelivery?: Pick<import("./schedule-result-delivery.js").ScheduleResultDelivery, "authorizeCreation"> | undefined;
+  readonly resultDelivery?: Pick<import("./schedule-result-delivery.js").ScheduleResultDelivery, "authorizeCreation" | "taskCard"> | undefined;
   canFollowPullRequestInTask?(sessionId: string): boolean;
   readonly retryPendingScheduleDeletion?: (operationId: string) => void;
   readonly pluginEvents?: Pick<SchedulePluginEventQueue, "listSources" | "validateSources">;
@@ -319,7 +321,22 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
     "Silence successful-completion attention for the authenticated task's current schedule run; failures still alert.",
     objectSchema({ runId: ID_SCHEMA }),
     true
-  )
+  ),
+  { ...tool(
+    "interactive_card",
+    "Create or update one Feishu or Lark status card in the current scheduled run's approved conversation. Use only for requested cards or progress. Use a distinct operationId per change and the returned cardId with revision plus one for edits. For streaming, create with streaming=true and send the full text for each stream or close. Never retry an uncertain delivery.",
+    objectSchema({
+      op: { type: "string", enum: ["create", "update", "stream", "close"] },
+      operationId: { type: "string", minLength: 1, maxLength: 128 },
+      cardId: { type: "string", pattern: "^[a-f0-9]{48}$" },
+      revision: { type: "integer", minimum: 2 },
+      streaming: { type: "boolean" },
+      expiresAt: { type: "integer", minimum: 1, description: "Expiry as Unix milliseconds, at most fourteen days from creation." },
+      card: objectSchema({ title: { type: "string", maxLength: 256 }, markdown: { type: "string", maxLength: 16_000 } }),
+      text: { type: "string", maxLength: 16_000 }
+    }, ["op", "operationId"]),
+    true
+  ), requiresNativeRoot: true }
 ];
 
 /**
@@ -470,6 +487,26 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
           const limit = optionalInteger(arguments_["limit"], "limit", 1, 500) ?? 100;
           return toolResult(this.#store.listScheduleRuns(scheduleId, limit).map(publicScheduleRun));
         }
+        case "interactive_card": {
+          const input = context.inputQueueItem, delivery = this.#coordinator()?.resultDelivery;
+          if (!delivery || !input || !context.assertCurrent || !context.assertNativeRoot ||
+            context.nativeRootQueueInput && context.nativeRootQueueInput.queueItemId !== input.id) {
+            throw new ScheduleCardError("CARD_SCOPE_UNAVAILABLE", "Only the original scheduled task can post a card.");
+          }
+          const history = this.#store.findScheduleRunByRunId(input.runId);
+          const current = () => {
+            signal?.throwIfAborted();
+            context.assertCurrent!();
+            context.assertNativeRoot!();
+            context.nativeRootQueueInput?.assertCurrent();
+            if (!history || history.sessionId !== caller.id || this.#invokingScheduleRun(history.scheduleId, this.#requireCaller(context), input) !== input.runId) {
+              throw new ScheduleCardError("CARD_SCOPE_UNAVAILABLE", "This scheduled turn is no longer active.");
+            }
+          };
+          current();
+          return toolResult(await delivery.taskCard(caller.id, input.runId, parseScheduleCard(arguments_),
+            signal ?? new AbortController().signal, current));
+        }
         case "schedule_set_pre_run_hook":
           return toolResult(await this.#setPreRunHook(arguments_, caller, context, signal));
         case "schedule_notify_current_run": {
@@ -571,7 +608,8 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     const run = this.#store.findRun(input.runId)?.descriptor;
     if (queue?.id !== input.id || queue.attemptId !== input.attemptId
       || !["dispatching", "backend_accepted"].includes(queue.state)
-      || run?.source !== "schedule" || run.sessionId !== caller.id || run.activeAttemptId !== input.attemptId) return undefined;
+      || run?.source !== "schedule" || run.sessionId !== caller.id || run.activeAttemptId !== input.attemptId
+      || run.endedAt !== undefined || ["completed", "failed", "aborted"].includes(run.state)) return undefined;
     const attempt = this.#store.getAttempt(input.attemptId).descriptor;
     if (attempt.runId !== input.runId || attempt.generation !== caller.binding.generation || attempt.endedAt !== undefined
       || attempt.backendInstanceGeneration !== this.#store.getBackend(caller.backendId).descriptor.instanceGeneration) return undefined;
@@ -1809,7 +1847,7 @@ function toolFailure(error: unknown): McpCallResult {
 }
 
 function classifyToolError(error: unknown): { readonly code: string; readonly message: string } {
-  if (error instanceof SchedulerToolError) return { code: error.code, message: error.message };
+  if (error instanceof SchedulerToolError || error instanceof ScheduleCardError) return { code: error.code, message: error.message };
   if (error instanceof NotFoundError) return { code: "NOT_FOUND", message: "Referenced task or schedule does not exist." };
   if (error instanceof RevisionConflictError) return { code: "CONFLICT", message: "Schedule changed concurrently; read it again and retry." };
   return { code: "INTERNAL", message: "Scheduler operation failed." };

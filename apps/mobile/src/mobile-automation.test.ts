@@ -113,9 +113,11 @@ describe("mobile Automation projection", () => {
 
   it("keeps group and channel delivery receipts distinct and omits unavailable receipts", () => {
     const receipt = projectMobileAutomationRun(run("delivery", {
-      groupDeliveryState: ScheduleResultDeliveryState.SENT, channelDeliveryState: ScheduleResultDeliveryState.UNKNOWN
+      groupDeliveryState: ScheduleResultDeliveryState.SENT, channelDeliveryState: ScheduleResultDeliveryState.UNKNOWN,
+      cardDeliveryState: ScheduleResultDeliveryState.FAILED
     }));
-    expect(receipt).toMatchObject({ groupDeliveryState: "sent", channelDeliveryState: "unknown" });
+    expect(receipt).toMatchObject({ groupDeliveryState: "sent", channelDeliveryState: "unknown", cardDeliveryState: "failed" });
+    expect(projectMobileAutomationRun(run("legacy"))).not.toHaveProperty("cardDeliveryState");
     expect(projectMobileAutomationRun(run("legacy"))).not.toHaveProperty("groupDeliveryState");
   });
   it("projects, sorts, filters and groups exact dialogue and project Schedules", () => {

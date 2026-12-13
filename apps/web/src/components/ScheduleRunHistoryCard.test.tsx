@@ -22,6 +22,13 @@ it("offers the timer workaround only for a GitHub hook skip and preserves ordina
   expect(render({ resultText: "[PR_HOOK_STATUS_ONLY] user output" })).toContain("[PR_HOOK_STATUS_ONLY] user output");
 });
 
+it("keeps an uncertain status card separate from a confirmed text delivery", () => {
+  const html = render({ channelDeliveryState: "sent", cardDeliveryState: "unknown" });
+  expect(html).toContain("Messaging result delivery · Sent");
+  expect(html).toContain("Task status card · Delivery unconfirmed");
+  expect(render({}, "zh-CN")).not.toContain("任务状态卡");
+});
+
 it("opens the original task and shows a localized plugin diagnosis for a blocked gate", () => {
   const html = render({ state: "failed", preRunSourceSessionId: "original-task", error: "fallback",
     preRun: { decision: "block", status: "failed", durationMs: 1, stdoutTruncated: false, stderrTruncated: false,

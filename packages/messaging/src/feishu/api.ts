@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
 
 import * as Lark from "@larksuiteoapi/node-sdk";
@@ -13,7 +14,7 @@ import {
 import { parseFeishuContent } from "./content.js";
 import { feishuPathSegment, requiredFeishuIdentifier } from "./codec.js";
 import type { FeishuHistoryMessage, FeishuService } from "./model.js";
-import { buildFeishuMarkdownCard } from './cards.js';
+import { buildFeishuMarkdownCard, FEISHU_CARD_REQUEST_MAXIMUM_BYTES } from './cards.js';
 
 export const FEISHU_MAXIMUM_FILE_BYTES = 30 * 1024 * 1024;
 export const FEISHU_MAXIMUM_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -40,7 +41,19 @@ export interface FeishuOutboundAttachment {
   readonly mimeType: string;
 }
 
+export interface FeishuTaskCardChange {
+  readonly operationId: string;
+  readonly revision: number;
+  readonly entityId?: string;
+  readonly op: "create" | "update" | "stream" | "close";
+  readonly title?: string;
+  readonly text: string;
+  readonly streaming: boolean;
+}
+
 export interface FeishuApiPort {
+  applyTaskCard?(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal,
+    assertCurrent: () => void): Promise<{ readonly entityId: string; readonly messageId?: string }>;
   probe(signal?: AbortSignal): Promise<FeishuProbeResult>;
   downloadAttachment(input: {
     readonly messageId: string;
@@ -306,6 +319,70 @@ export class FeishuApi implements FeishuApiPort {
     }, signal);
   }
 
+  async #verifyMembership(address: MessagingAddress, signal: AbortSignal | undefined, assertCurrent: () => void) {
+    assertCurrent();
+    if (signal?.aborted) throw cancelledFeishu(false);
+    if (address.conversationKind !== "group") return;
+    await this.#read(async () => {
+      const membership = await this.#client.im.v1.chatMembers.isInChat({
+        path: { chat_id: feishuPathSegment(address.providerConversationId, "chat") }
+      });
+      assertBusinessSuccess(membership, "group membership");
+      if (membership.data?.is_in_chat !== true) throw providerRejected("Feishu could not verify membership in the selected group.");
+    });
+    assertCurrent();
+    if (signal?.aborted) throw cancelledFeishu(false);
+  }
+
+  async applyTaskCard(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal, assertCurrent: () => void) {
+    const root = "/open-apis/cardkit/v1/cards";
+    const { operationId: uuid, op, revision, text } = change;
+    if (!/^[a-f0-9]{32}$/.test(uuid) || !Number.isSafeInteger(revision) || revision < 1 || revision > 10_000 ||
+      (op === "create") !== (change.entityId === undefined) || (op === "create") !== (revision === 1)) {
+      throw providerRejected("Invalid task card operation.");
+    }
+    const write = async (method: "POST" | "PUT" | "PATCH", url: string, data: Record<string, unknown>) => {
+      if (Buffer.byteLength(JSON.stringify(data)) > FEISHU_CARD_REQUEST_MAXIMUM_BYTES) throw providerRejected("Task card is too large.");
+      assertCurrent();
+      return this.#effect(async () => {
+        const response = await this.#client.request<unknown>({ method, url, data });
+        if (!isRecord(response) || typeof response["code"] !== "number") throw unconfirmedDelivery("Missing task card receipt.");
+        assertBusinessSuccess(response, "task card");
+        return response["data"];
+      }, signal);
+    };
+    const card = { type: "card_json", data: JSON.stringify({
+      schema: "2.0", config: { update_multi: true, streaming_mode: change.streaming },
+      ...(change.title ? { header: { title: { tag: "plain_text", content: change.title } } } : {}),
+      body: { elements: [{ tag: "markdown", element_id: "progress", content: text }] }
+    }) };
+    await this.#verifyMembership(address, signal, assertCurrent);
+    if (op === "create") {
+      const entity = await write("POST", root, card);
+      if (!isRecord(entity) || typeof entity["card_id"] !== "string" || !/^[a-zA-Z0-9_-]{1,256}$/.test(entity["card_id"])) {
+        throw unconfirmedDelivery("Missing task card identity.");
+      }
+      const entityId = entity["card_id"];
+      const messageId = await this.#sendMessage(address, "interactive", JSON.stringify({ type: "card", data: { card_id: entityId } }),
+        undefined, signal, assertCurrent, undefined, uuid);
+      return { entityId, messageId };
+    }
+    const entityId = change.entityId!;
+    if (!/^[a-zA-Z0-9_-]{1,256}$/.test(entityId)) throw providerRejected("Invalid task card identity.");
+    const url = `${root}/${entityId}`, sequence = 2 * revision;
+    if (op === "update") await write("PUT", url, { card, sequence, uuid });
+    else {
+      await write("PUT", `${url}/elements/progress/content`, { content: text, sequence, uuid });
+      if (op === "close") {
+        try {
+          await write("PATCH", `${url}/settings`, { sequence: sequence + 1, uuid: createHash("sha256").update(uuid + "/end").digest("hex").slice(0, 32),
+            settings: JSON.stringify({ config: { streaming_mode: false } }) });
+        } catch { throw unconfirmedDelivery("The final task card text was accepted but closing the stream could not be confirmed."); }
+      }
+    }
+    return { entityId };
+  }
+
   async #sendMessage(
     address: MessagingAddress,
     messageType: string,
@@ -313,21 +390,11 @@ export class FeishuApi implements FeishuApiPort {
     replyToMessageId: string | undefined,
     signal: AbortSignal | undefined,
     assertCurrent?: () => void,
-    assertReplyCurrent?: () => void
+    assertReplyCurrent?: () => void,
+    uuid?: string
   ): Promise<string> {
     if (signal?.aborted) throw cancelledFeishu(false);
-    if (assertCurrent && address.conversationKind === "group") {
-      assertCurrent();
-      await this.#read(async () => {
-        const membership = await this.#client.im.v1.chatMembers.isInChat({
-          path: { chat_id: feishuPathSegment(address.providerConversationId, "chat") }
-        });
-        assertBusinessSuccess(membership, "group membership");
-        if (membership.data?.is_in_chat !== true) throw providerRejected("Feishu could not verify membership in the selected group.");
-      });
-      assertCurrent();
-      if (signal?.aborted) throw cancelledFeishu(false);
-    }
+    if (assertCurrent && address.conversationKind === "group") await this.#verifyMembership(address, signal, assertCurrent);
     const replyTarget = replyToMessageId ?? (address.providerThreadId === null
       ? undefined
       : await this.#read(() => this.#resolveThreadAnchor(address, signal, assertCurrent !== undefined)));
@@ -337,11 +404,11 @@ export class FeishuApi implements FeishuApiPort {
       const response = replyTarget === undefined
         ? await this.#client.im.v1.message.create({
           params: { receive_id_type: address.conversationKind === "direct" ? "open_id" : "chat_id" },
-          data: { receive_id: requiredFeishuIdentifier(address.providerConversationId, "conversation"), msg_type: messageType, content }
+          data: { receive_id: requiredFeishuIdentifier(address.providerConversationId, "conversation"), msg_type: messageType, content, ...(uuid ? { uuid } : {}) }
         })
         : await this.#client.im.v1.message.reply({
           path: { message_id: feishuPathSegment(replyTarget, "reply message") },
-          data: { msg_type: messageType, content, reply_in_thread: address.providerThreadId !== null }
+          data: { msg_type: messageType, content, reply_in_thread: address.providerThreadId !== null, ...(uuid ? { uuid } : {}) }
         });
       assertBusinessSuccess(response, "message delivery");
       const messageId = response.data?.message_id;

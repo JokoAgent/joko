@@ -27,6 +27,54 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it("creates a CardKit entity at the approved topic anchor and updates only that entity with monotonic sequences", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ code: 0, data: { card_id: "card_approved" } }).mockResolvedValue({ code: 0 });
+    const isInChat = vi.fn().mockResolvedValue({ code: 0, data: { is_in_chat: true } });
+    const list = vi.fn().mockResolvedValue({ code: 0, data: { items: [{ message_id: "om_anchor", chat_id: "oc_group", thread_id: "omt_topic" }] } });
+    const reply = vi.fn().mockResolvedValue({ code: 0, data: { message_id: "om_card", chat_id: "oc_group", thread_id: "omt_topic" } });
+    const create = vi.fn();
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu",
+      client: { request, im: { v1: { chatMembers: { isInChat }, message: { list, reply, create } } } } as unknown as Lark.Client });
+    const signal = new AbortController().signal, current = vi.fn();
+    const start = { op: "create" as const, operationId: "a".repeat(32), revision: 1, title: "Report", text: "Working", streaming: true };
+    const saved = await api.applyTaskCard(topicAddress, start, signal, current);
+    expect(saved).toEqual({ entityId: "card_approved", messageId: "om_card" });
+    const root = "/open-apis/cardkit/v1/cards";
+    expect(request).toHaveBeenNthCalledWith(1, { method: "POST", url: root, data: { type: "card_json", data: expect.stringContaining("Working") } });
+    expect(reply).toHaveBeenCalledWith({ path: { message_id: "om_anchor" }, data: { msg_type: "interactive",
+      content: JSON.stringify({ type: "card", data: { card_id: "card_approved" } }), reply_in_thread: true, uuid: start.operationId } });
+    expect(create).not.toHaveBeenCalled();
+    const entity = { entityId: saved.entityId, text: "Complete", streaming: false };
+    await api.applyTaskCard(topicAddress, { ...entity, op: "close", operationId: "b".repeat(32), revision: 2 }, signal, current);
+    expect(request).toHaveBeenNthCalledWith(2, { method: "PUT", url: root + "/card_approved/elements/progress/content",
+      data: { content: "Complete", sequence: 4, uuid: "b".repeat(32) } });
+    expect(request).toHaveBeenNthCalledWith(3, { method: "PATCH", url: root + "/card_approved/settings",
+      data: { settings: JSON.stringify({ config: { streaming_mode: false } }), sequence: 5, uuid: expect.stringMatching(/^[a-f0-9]{32}$/) } });
+    await api.applyTaskCard(topicAddress, { ...entity, op: "update", operationId: "c".repeat(32), revision: 3 }, signal, current);
+    expect(request).toHaveBeenNthCalledWith(4, { method: "PUT", url: root + "/card_approved",
+      data: { card: expect.any(Object), sequence: 6, uuid: "c".repeat(32) } });
+    isInChat.mockResolvedValueOnce({ code: 0, data: { is_in_chat: false } });
+    await expect(api.applyTaskCard(topicAddress, { ...entity, op: "update", operationId: "d".repeat(32), revision: 4 }, signal, current))
+      .rejects.toMatchObject({ options: { effect: "none" } });
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(reply).toHaveBeenCalledOnce();
+  });
+
+  it("does not deliver to a changed topic after card allocation or infer success from a missing card receipt", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ code: 0, data: {} }).mockResolvedValueOnce({ code: 0, data: { card_id: "card_one" } });
+    const isInChat = vi.fn().mockResolvedValue({ code: 0, data: { is_in_chat: true } });
+    const list = vi.fn().mockResolvedValue({ code: 0, data: { items: [{ message_id: "om_other", chat_id: "oc_other", thread_id: "omt_topic" }] } });
+    const reply = vi.fn(), create = vi.fn();
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu",
+      client: { request, im: { v1: { chatMembers: { isInChat }, message: { list, reply, create } } } } as unknown as Lark.Client });
+    const start = (id: string) => api.applyTaskCard(topicAddress, { op: "create", operationId: id.repeat(32), revision: 1,
+      text: "Working", streaming: false }, new AbortController().signal, () => undefined);
+    await expect(start("a")).rejects.toMatchObject({ options: { effect: "unknown" } });
+    await expect(start("b")).rejects.toMatchObject({ options: { effect: "none" } });
+    expect(reply).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("rechecks consent after topic lookup and treats a missing send receipt as uncertain", async () => {
     let allowed = true;
     const list = vi.fn(async () => {

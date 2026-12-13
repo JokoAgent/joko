@@ -1031,6 +1031,8 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
       value={mobileMessage(locale, `automation.delivery.${run.groupDeliveryState}`)} colors={colors} />}
     {run.channelDeliveryState && <Info label={mobileMessage(locale, "automation.delivery.channel")}
       value={mobileMessage(locale, `automation.delivery.${run.channelDeliveryState}`)} colors={colors} />}
+    {run.cardDeliveryState && <Info label={mobileMessage(locale, "automation.delivery.card")}
+      value={mobileMessage(locale, `automation.delivery.${run.cardDeliveryState}`)} colors={colors} />}
     {error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>{error}</Text>}
     {run.preRun && <View style={[styles.preRun, { borderColor: colors.border }]}>
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.preRun.summary", {

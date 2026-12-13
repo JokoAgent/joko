@@ -69,6 +69,7 @@ export interface MobileAutomationRun {
   readonly pullRequestUrl?: string;
   readonly groupDeliveryState?: ScheduleDeliveryStatus;
   readonly channelDeliveryState?: ScheduleDeliveryStatus;
+  readonly cardDeliveryState?: ScheduleDeliveryStatus;
   readonly error?: string;
   readonly zeroCost: boolean;
   readonly costAttribution: "exact" | "direct" | "mixed" | "zero" | "unavailable";
@@ -300,6 +301,7 @@ export function projectMobileAutomationRun(run: ScheduleRunHistory): MobileAutom
     ? schedulePullRequestSkipReason(run.pullRequestSkipReason) : undefined;
   const groupDeliveryState = scheduleDeliveryState(run.groupDeliveryState);
   const channelDeliveryState = scheduleDeliveryState(run.channelDeliveryState);
+  const cardDeliveryState = scheduleDeliveryState(run.cardDeliveryState);
   return {
     triggerId,
     runId,
@@ -315,6 +317,7 @@ export function projectMobileAutomationRun(run: ScheduleRunHistory): MobileAutom
       ? { preRunSourceSessionId: requiredIdentifier(run.preRunSourceSessionId, "Automation pre-check task") } : {}),
     ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
     ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
+    ...(cardDeliveryState === undefined ? {} : { cardDeliveryState }),
     ...(run.resultText.length === 0 ? {} : { resultText: boundedText(run.resultText, "Automation result", 131_072) }),
     ...(run.error?.message ? { error: boundedText(run.error.message, "Automation run error") } : {}),
     zeroCost: run.zeroCost,

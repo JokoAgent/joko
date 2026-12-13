@@ -18035,7 +18035,7 @@ export class OperationalStore {
     return scheduleRunFromRow(row);
   }
 
-  setScheduleDeliveryReceipt(runId: string, kind: ScheduleDeliveryKind, receipt: {
+  setScheduleDeliveryReceipt(runId: string, kind: ScheduleDeliveryKind | "card", receipt: {
     readonly state: ScheduleDeliveryState;
     readonly destinationId: string;
     readonly senderId: string;
@@ -18044,10 +18044,13 @@ export class OperationalStore {
     readonly messageId?: string;
   }): void {
     this.write(() => {
-      this.database.prepare(`UPDATE schedule_run_history
+      const result = this.database.prepare(`UPDATE schedule_run_history
         SET detail_json = json_set(CASE WHEN json_type(detail_json) = 'object' THEN detail_json ELSE '{}' END, ?, json(?)),
           revision = ? WHERE run_id = ?`).run(`$.resultDelivery.${kind}`, serializeJson(receipt),
         asSqlInteger(this.requireActiveRevision()), runId);
+      if (result.changes === 1 && receipt.state !== "pending") {
+        this.appendOwnerEvent("schedule-delivery-receipt", this.now(), { type: "schedule_history_changed" });
+      }
     });
   }
 

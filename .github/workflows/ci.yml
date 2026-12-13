@@ -427,7 +427,8 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-script-usage.test.ts src/scheduler-tool-provider.test.ts src/schedule-script-runner.test.ts
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/authenticated-provider.test.ts src/public-provider.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-script-github.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts src/partner-group-manager.test.ts -t 'claims a Feishu owner|Schedule to the approved Feishu topic|live Feishu Schedule creator|active group speaker|delivers the admitted run once'
+          pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/feishu/api.test.ts src/feishu/transport.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts src/partner-group-manager.test.ts -t 'claims a Feishu owner|Schedule to the approved Feishu topic|live Feishu Schedule creator|active group speaker|delivers the admitted run once|scheduled Feishu task card'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileAutomationsScreen.test.tsx src/mobile-client.test.ts -t 'pending project file|project and personal ownership|approves project content|typed operations for project promotion'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-automation.e2e.test.ts -t 'project file|project ownership'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.catalog-node.test.tsx -t 'routes a saved automation link'

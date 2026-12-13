@@ -18925,10 +18925,12 @@ function mapScheduleRunHistory(run: ScheduleRunHistory): ScheduleView["history"]
   const pullRequestSkipReason = state === "skipped" && pullRequestUrl !== undefined
     ? schedulePullRequestSkipReason(run.pullRequestSkipReason) : undefined;
   const groupDeliveryState = scheduleDeliveryState(run.groupDeliveryState), channelDeliveryState = scheduleDeliveryState(run.channelDeliveryState);
+  const cardDeliveryState = scheduleDeliveryState(run.cardDeliveryState);
   return {
     id: run.triggerId,
     ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
     ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
+    ...(cardDeliveryState === undefined ? {} : { cardDeliveryState }),
     runId: run.runId,
     sessionId: run.sessionId,
     state,

@@ -5755,6 +5755,7 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
   const detail = objectValue(record.detail);
   const delivery = objectValue(detail["resultDelivery"]);
   const groupDeliveryState = deliveryState(delivery["group"]), channelDeliveryState = deliveryState(delivery["channel"]);
+  const cardDeliveryState = deliveryState(delivery["card"]);
   const script = objectValue(detail["script"]);
   const error = run?.descriptor.error ?? (isPublicError(record.detail)
     ? record.detail
@@ -5771,6 +5772,7 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
     triggerId: record.id.toString(10),
     ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
     ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
+    ...(cardDeliveryState === undefined ? {} : { cardDeliveryState }),
     runId: record.runId,
     scheduledFor: toProtoTimestamp(record.firedAt),
     triggeredAt: toProtoTimestamp(record.firedAt),

@@ -37,6 +37,7 @@ import {
   type FeishuCallbackUpdate,
   type FeishuNormalizationResult,
   type FeishuPollResult,
+  type FeishuTaskCardChange,
   type FeishuTransportOptions,
   type MessagingAddress,
   type MessagingConnectionProbe,
@@ -393,6 +394,7 @@ interface DingTalkTransportPort extends MessagingTransportEffectsPort {
 }
 
 interface FeishuTransportPort extends MessagingTransportEffectsPort {
+  readonly applyTaskCard?: FeishuTransport["applyTaskCard"];
   readonly channel: "feishu" | "lark";
   readonly sendRichReply: NonNullable<MessagingTransportEffectsPort['sendRichReply']>;
   readonly openReplyProgress: NonNullable<MessagingTransportEffectsPort['openReplyProgress']>;
@@ -898,6 +900,27 @@ export class MessagingManager {
         remaining -= Buffer.byteLength(JSON.stringify(value)) + 1;
         return remaining < 0 ? [] : [value];
       });
+  }
+
+  async applyScheduleCard(route: ScheduleResultRoute, sessionId: string, change: FeishuTaskCardChange,
+    signal: AbortSignal, assertGranted: () => void) {
+    const worker = this.#workers.get(route.senderId), transport = worker?.transport;
+    const reject = () => new MessagingTransportError("cancelled", "The approved task card route is unavailable.", {
+      retryable: false, effect: "none"
+    });
+    if (!worker || !transport || (transport.channel !== "feishu" && transport.channel !== "lark") || !transport.applyTaskCard) throw reject();
+    const lifetime = AbortSignal.any([signal, worker.controller.signal]);
+    const current = () => {
+      assertGranted();
+      const connection = this.#store.findMessagingConnection(route.senderId);
+      if (lifetime.aborted || this.#closed || !connection || connection.runtimeStatus !== "connected" ||
+        worker !== this.#workers.get(route.senderId) || worker.transport !== transport || worker.generation !== connection.generation ||
+        transport.channel !== connection.channel || transport.generation !== connection.generation || transport.connectionId !== connection.id ||
+        !this.scheduleResultTargets(sessionId, route.id).some(item => item.key === route.key && item.senderId === route.senderId)) throw reject();
+      return connection;
+    };
+    const address = addressFor(current(), this.#store.getMessagingConversation(route.id));
+    return transport.applyTaskCard(address, change, lifetime, () => { current(); });
   }
 
   enqueueScheduleResultPart(route: ScheduleResultRoute, sessionId: string, runId: string, text: string, index: number) {

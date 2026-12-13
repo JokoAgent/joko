@@ -13,6 +13,7 @@ import {
   FeishuApi,
   type FeishuApiOptions,
   type FeishuApiPort,
+  type FeishuTaskCardChange,
   type FeishuOutboundAttachment
 } from "./api.js";
 import { buildFeishuClosedCard, buildFeishuInteractionCard, buildFeishuMarkdownCard } from "./cards.js";
@@ -226,6 +227,14 @@ export class FeishuTransport {
       fileName: coordinate.fileName,
       mimeType: coordinate.mimeType ?? downloaded.mimeType
     };
+  }
+
+  async applyTaskCard(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal, assertCurrent: () => void) {
+    this.#assertAddress(address);
+    if (!this.#api.applyTaskCard) throw new MessagingTransportError("provider_rejected", "Task cards are unavailable.", {
+      retryable: false, effect: "none"
+    });
+    return this.#api.applyTaskCard(address, change, signal, assertCurrent);
   }
 
   async sendTextPart(input: {

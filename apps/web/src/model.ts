@@ -3056,6 +3056,7 @@ export interface ScheduleRunHistoryView {
   readonly pullRequestSkipReason?: import("@joko/contracts").SchedulePullRequestSkipReason;
   readonly groupDeliveryState?: ScheduleDeliveryStateView;
   readonly channelDeliveryState?: ScheduleDeliveryStateView;
+  readonly cardDeliveryState?: ScheduleDeliveryStateView;
   readonly id: string;
   readonly runId: string;
   readonly sessionId: string;

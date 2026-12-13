@@ -1034,6 +1034,8 @@ message ScheduleRunHistory {
   optional string pull_request_skip_reason = 22;
   // Original task for a blocked gate. No execution Session was started.
   optional string pre_run_source_session_id = 23;
+  // Kept distinct from the final channel text. Present only when a task card was attempted.
+  optional ScheduleResultDeliveryState card_delivery_state = 24;
 }
 
 enum ScheduleResultDeliveryState {

@@ -76,6 +76,7 @@ const rows = [
   ["automation.info.pullRequest", "Pull request", "拉取请求", "提取要求", "プルリクエスト", "풀 리퀘스트"],
   ["automation.delivery.group", "Partner group", "伙伴群", "夥伴群組", "パートナーグループ", "파트너 그룹"],
   ["automation.delivery.channel", "Messaging channel", "消息渠道", "訊息管道", "メッセージチャネル", "메시징 채널"],
+  ["automation.delivery.card", "Task status card", "任务状态卡", "任務狀態卡", "タスクのステータスカード", "작업 상태 카드"],
   ["automation.delivery.pending", "Waiting to send", "等待发送", "等待傳送", "送信待ち", "전송 대기 중"],
   ["automation.delivery.sent", "Sent", "已发送", "已傳送", "送信済み", "전송됨"],
   ["automation.delivery.unknown", "Delivery unconfirmed", "投递结果未确认", "傳送結果未確認", "送信結果未確認", "전송 결과 미확인"],

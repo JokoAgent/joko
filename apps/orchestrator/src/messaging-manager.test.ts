@@ -18,6 +18,7 @@ import {
   type FeishuCallbackUpdate,
   type FeishuNormalizationResult,
   type FeishuPollResult,
+  type FeishuTaskCardChange,
   type FeishuTransportOptions,
   type DiscordGatewayUpdate,
   type DiscordNormalizationResult,
@@ -68,6 +69,7 @@ import {
 } from "./messaging-manager.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
+import { parseScheduleCard } from "./schedule-task-card.js";
 import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import { SchedulerToolBridgeProvider } from "./scheduler-tool-provider.js";
@@ -3535,6 +3537,69 @@ describe("MessagingManager", () => {
     return { fixture, transport, adapter, enabled };
   }
 
+  it.each(["failed", "uncertain", "revoked"] as const)("fences a scheduled Feishu task card across recovery and a %s terminal update", async outcome => {
+    const { fixture, transport } = await connectedFeishuTopic();
+    const { store, manager } = fixture;
+    const conversation = store.listMessagingConversations({ targetId: "target-one", statuses: ["active"] })
+      .find(row => row.providerThreadId === "omt_topic")!;
+    const sessionId = conversation.sessionId!;
+    await vi.waitFor(() => fixture.host.assertSessionLifecycleIdle(sessionId));
+    const { backendId, targetId } = store.getSession(sessionId).descriptor;
+    const service = () => new ScheduleResultDelivery(store, () => undefined, manager, id => id === "desktop"
+      ? { id, deviceId: "device", name: "Desktop", authKeyDigest: "fixture-digest", state: "active", pairedAt: 1, revision: 1n } : undefined);
+    let delivery = service();
+    const schedule = store.upsertSchedule({ id: "card-schedule", name: "Report", backendId, targetId, sessionId,
+      sessionMode: "bound", kind: "manual", timezone: "UTC", enabled: true,
+      prompt: { text: "Report", images: [], files: [], mentions: [], disposition: "prompt" },
+      executionSnapshot: { scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "agent" } },
+      overlapPolicy: "queue", misfirePolicy: "skip" });
+    const route = delivery.options("desktop", targetId, sessionId, schedule.id).channels[0]!;
+    delivery.configure("desktop", schedule, { groupKey: "", channelKey: route.key });
+    const runId = "card-run", capture = delivery.capture(schedule, runId)!;
+    store.transaction(() => {
+      store.createRun({ id: runId, sessionId, source: "schedule", state: "running", createdAt: Date.now() });
+      store.recordScheduleRun(schedule.id, runId, "running");
+      capture(sessionId);
+    });
+    const current = vi.fn(), signal = new AbortController().signal;
+    const send = (args: Record<string, unknown>, task = sessionId) => delivery.taskCard(task, runId, parseScheduleCard(args), signal, current);
+    const start = { op: "create", operationId: "start", card: { title: "Report", markdown: "Private progress" }, streaming: true };
+    await expect(send(start, "another-task")).rejects.toMatchObject({ code: "CARD_SCHEDULE_NEEDS_CONFIRMATION" });
+    expect(() => parseScheduleCard({ ...start, chat_id: "oc_group" })).toThrow();
+    expect(() => parseScheduleCard({ ...start, card: { actions: [{ name: "send" }] } })).toThrow();
+    const first = await send(start);
+    expect(first).toMatchObject({ cardId: expect.stringMatching(/^[a-f0-9]{48}$/), revision: 1 });
+    expect(JSON.stringify(store.listSettings("service", "schedule.result-delivery.pending.v1").map(row => row.value))).not.toContain("Private progress");
+    delivery = service();
+    await expect(send(start)).resolves.toEqual(first);
+    await expect(send({ ...start, card: { markdown: "Changed" } })).rejects.toMatchObject({ code: "CONFLICT" });
+    const stream = { op: "stream", operationId: "progress", revision: 2, cardId: first.cardId, text: "Preparing" };
+    await expect(send({ ...stream, revision: 3 })).rejects.toMatchObject({ code: "STALE_CARD_REVISION" });
+    if (outcome === "uncertain") {
+      transport.cardUnknown = true;
+      await expect(send(stream)).rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
+      transport.cardUnknown = false;
+      delivery = service();
+      await expect(send(stream)).rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
+      await expect(send({ ...stream, operationId: "replace" })).rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
+    } else await expect(send(stream)).resolves.toEqual({ cardId: first.cardId, revision: 2 });
+    if (outcome === "revoked") delivery.configure("desktop", schedule, { groupKey: "", channelKey: "" });
+    store.updateRunState({ runId, state: "failed", endedAt: Date.now(), traceId: runId,
+      error: { code: "DISPATCH_FAILED", message: "Private failure details", phase: "dispatch", retryable: false, stateMayHaveChanged: false,
+        recovery: "Review the run." } });
+    delivery = service();
+    await vi.waitFor(() => {
+      delivery.drain();
+      expect(store.findScheduleRunByRunId(runId)?.detail).toMatchObject({ resultDelivery: {
+        card: { state: outcome === "failed" ? "sent" : outcome === "revoked" ? "blocked" : "unknown" }, channel: { state: "skipped" }
+      } });
+    });
+    service().drain();
+    expect(transport.taskCards.map(change => change.op)).toEqual(outcome === "failed" ? ["create", "stream", "close"] : ["create", "stream"]);
+    if (outcome === "failed") expect(transport.taskCards.at(-1)).toMatchObject({ text: expect.stringContaining("Schedule failed"), revision: 3 });
+    expect(JSON.stringify([transport.taskCards, transport.sentText])).not.toContain("Private failure details");
+  });
+
   it.each(["fresh", "persistent", "bound"] as const)("delivers a %s Schedule to the approved Feishu topic only while both tasks remain authorized", async sessionMode => {
     const { fixture, transport } = await connectedFeishuTopic();
     const { store, manager } = fixture;
@@ -5044,6 +5109,16 @@ class BlockingWeComReplyTransport extends FakeWeComTransport {
 }
 
 class FakeFeishuTransport {
+  readonly taskCards: FeishuTaskCardChange[] = [];
+  cardUnknown = false;
+  async applyTaskCard(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal, assertCurrent: () => void) {
+    signal.throwIfAborted();
+    assertCurrent();
+    expect(address).toMatchObject({ providerConversationId: "oc_group", providerThreadId: "omt_topic" });
+    this.taskCards.push(change);
+    if (this.cardUnknown) throw new MessagingTransportError("provider_rejected", "Connection dropped", { retryable: false, effect: "unknown" });
+    return { entityId: "card_approved", ...(change.op === "create" ? { messageId: "om_card" } : {}) };
+  }
   readonly channel = "feishu" as const;
   readonly sentText: Array<{
     readonly address: MessagingAddress;

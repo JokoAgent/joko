@@ -55,7 +55,7 @@ describe("SchedulerToolBridgeProvider", () => {
     expect(captureScheduleSubscription).toHaveBeenCalledOnce();
   });
 
-  it("advertises all twelve direct tools with read and mutation permissions separated", () => {
+  it("advertises direct tools with read and mutation permissions separated", async () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(SCHEDULER_TOOL_NAMES);
     expect(provider.tools.map((tool) => tool.runtimeName)).toEqual(SCHEDULER_TOOL_NAMES);
@@ -74,8 +74,12 @@ describe("SchedulerToolBridgeProvider", () => {
       "schedule_run_now",
       "schedule_set_pre_run_hook",
       "schedule_notify_current_run",
-      "schedule_silence_current_run"
+      "schedule_silence_current_run",
+      "interactive_card"
     ]);
+    expect(provider.tools.find(tool => tool.name === "interactive_card")?.requiresNativeRoot).toBe(true);
+    expect(errorData(await call(provider, "interactive_card", { op: "create", operationId: "foreign", card: { markdown: "Private" } })))
+      .toMatchObject({ errorCode: "CARD_SCOPE_UNAVAILABLE" });
     expect(provider.includeForTarget("target-a")).toBe(true);
     expect(provider.includeForTarget("target-untrusted")).toBe(false);
     expect(provider.includeForTarget("missing")).toBe(false);
@@ -695,7 +699,8 @@ describe("SchedulerToolBridgeProvider", () => {
   });
 
   it("changes attention for only the authenticated in-flight schedule run", async () => {
-    const { store, provider, runNotifications } = fixture();
+    const taskCard = vi.fn(async () => ({ cardId: "a".repeat(48), revision: 1 }));
+    const { store, provider, runNotifications } = fixture({ resultDelivery: { authorizeCreation: () => undefined, taskCard } });
     const created = resultData(await call(provider, "schedule_create", {
       name: "Quiet task",
       prompt: "inspect",
@@ -724,6 +729,13 @@ describe("SchedulerToolBridgeProvider", () => {
       return { ...context(sessionId, "target-a"), inputQueueItem: { id: queueItemId, runId, attemptId } };
     };
     const original = startRun("run-live-1"), queued = startRun("run-queued", false);
+    const card = (scope: BridgeToolCallContext) => call(provider, "interactive_card", {
+      op: "create", operationId: "status", card: { title: "Test", markdown: "Running" }
+    }, { ...scope, assertCurrent: vi.fn(), assertNativeRoot: vi.fn() });
+    expect(errorData(await card(queued))).toMatchObject({ errorCode: "CARD_SCOPE_UNAVAILABLE" });
+    expect(resultData(await card(original))).toMatchObject({ cardId: "a".repeat(48), revision: 1 });
+    expect(taskCard).toHaveBeenCalledWith("session-a", "run-live-1", expect.objectContaining({ text: "Running" }),
+      expect.any(AbortSignal), expect.any(Function));
     expect(errorData(await call(provider, "schedule_notify_current_run", {}))).toMatchObject({ errorCode: "NOT_FOUND" });
     expect(errorData(await call(provider, "schedule_notify_current_run", {}, queued))).toMatchObject({ errorCode: "NOT_FOUND" });
     expect(errorData(await call(provider, "schedule_silence_current_run", { runId: "run-queued" }, original))).toMatchObject({ errorCode: "NOT_FOUND" });
@@ -742,6 +754,8 @@ describe("SchedulerToolBridgeProvider", () => {
     expect(store.findScheduleRunByRunId("run-live-1")?.readAt).toBeUndefined();
     expect(restarted.hasOverride("run-live-1")).toBe(false);
     store.cancelQueueItem({ queueItemId: queued.inputQueueItem!.id, traceId: "cancel-queued" });
+    expect(errorData(await card(original))).toMatchObject({ errorCode: "CARD_SCOPE_UNAVAILABLE" });
+    expect(taskCard).toHaveBeenCalledOnce();
 
     const second = startRun("run-live-2");
     const liveProvider = new SchedulerToolBridgeProvider({ store, coordinator: () => undefined, hookScripts: new ScheduleHookScriptInstaller(), runNotifications: restarted });
