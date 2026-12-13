@@ -2952,6 +2952,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       } : undefined}>
       <ExtensionMailReaderProvider controller={controller} sessionId={session.id} disabled={session.archived} readOnly={reviewReadOnly} t={t}><ExtensionCardTimelineProvider controller={controller} readOnly={reviewReadOnly || session.archived} cards={timelineWithPersonalReports.flatMap(item => item.extensionCard ? [item.extensionCard] : [])}><McpAppTimelineProvider controller={controller}><PersonalDevelopmentReportActions.Provider value={personalReportActions}><Timeline
         key={timelineResourceOwnerKey}
+        memoryApi={!guest && !reviewReadOnly && !currentShareSelection && controller.state.connectionState === "connected"
+          ? controller.savedMemoryApi : undefined}
         ownerKey={`${timelineResourceOwnerKey}:${session.generation}:${controller.state.connectionState}`}
         viewportOwnerKey={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin, session.id, String(session.generation)])}
         answerStateOwnerKey={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin, richAnswerSourceKey, session.id, session.createdAt])}

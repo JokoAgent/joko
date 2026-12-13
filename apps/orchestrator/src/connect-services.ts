@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { structuredPatch } from "diff";
 import { SavedMemory } from "./saved-memory.js";
+import { listSavedMemoryReads } from "./saved-memory-reads.js";
 import { beginEngineAccountInput, manageEngineAccount, readEngineAccountReceipt } from "./extension-engine-account-control.js";
 import type { ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import { isInternalContinuation, captureModelPriceReference, createModelPriceOverrideValues, modelPriceOverrideConflict, modelPricesWithOverride, modelTokenPricesAt, type ModelPriceReferenceSnapshot } from "@joko/core";
@@ -5212,6 +5213,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
   };
   const settings = {
     listSavedMemoryScopes: async (_request, context) => ({ scopes: await savedMemory(context).scopes(() => { authenticate(context); }, context.signal) }),
+    listSavedMemoryReads: (request, context) => {
+      authenticate(context);
+      if (!dependencies.makerMemory) throw new ConnectError("Saved memory is unavailable.", Code.Unimplemented);
+      return listSavedMemoryReads(dependencies.store, dependencies.makerMemory, request, () => { authenticate(context); }, context.signal);
+    },
     browseSavedMemory: (request, context) => savedMemory(context).browse(request, () => { authenticate(context); }, context.signal),
     changeSavedMemory: (request, context) => savedMemory(context).change(request, () => { authenticate(context); }, context.signal),
     getSettings: async (_request, context) => {

@@ -1,0 +1,25 @@
+.memory-reads {
+  min-width: 0;
+  margin-block: 4px;
+  color: var(--text-soft);
+  font-size: var(--text-12);
+}
+.memory-reads ul { margin: 0; padding-inline-start: 20px; list-style: none; }
+.memory-reads button,
+.memory-reads li > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.memory-reads button { cursor: pointer; }
+.memory-reads button:hover { color: var(--text); text-decoration: underline; }
+.memory-reads [dir=auto] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.memory-reads small { flex: none; font-size: inherit; }

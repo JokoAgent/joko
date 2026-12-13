@@ -14,6 +14,7 @@ import {
   type BackendAdapter
 } from "@joko/core";
 import { OperationalStore, operationBodyHash, TaskShareStore, type OperationRecord } from "@joko/store";
+import { listSavedMemoryReads } from "./saved-memory-reads.js";
 import { describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
@@ -63,7 +64,7 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       store.upsertTarget({ id: targetId, backendId, displayName: "Workspace", workspaceRoot: root, trusted: true, managed: false });
       store.createSession({ id: sessionId, backendId, targetId, title: "Memory task", binding: { opaqueRef: "memory-native", generation: 1 },
         pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
-      memory.write(targetId, { kind: "project", name: "release", title: "Release checklist", description: "Project decisions", body: "Keep the release checklist current." });
+      const release = memory.write(targetId, { kind: "project", name: "release", title: "Release checklist", description: "Project decisions", body: "Keep the release checklist current." });
       const preference = memory.personal.write({ kind: "user", name: "review-detail", title: "Review detail",
         description: "Preferred review format", body: "List outdated entries first." });
       const bridge = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp", sessionId, targetId, expectedPiGeneration: 1 });
@@ -98,6 +99,29 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       } } });
       expect(JSON.stringify(repeated)).not.toContain(preference.body);
       await expect(read(true)).resolves.toMatchObject(full);
+      const visible = (id = sessionId, runs = [runId], authorize = () => {}) => listSavedMemoryReads(store, memory,
+        create(contract.ListSavedMemoryReadsRequestSchema, { sessionId: id, runIds: runs }), authorize, new AbortController().signal);
+      await expect(visible()).resolves.toMatchObject({ reads: [
+        { runId, scope: { targetRevision: 0n }, entryId: preference.id, title: preference.title }
+      ] });
+      await expect(router.executeBridgeCall({ authorization: `Bearer ${bridge.mcpBridge.token}`, requestId: "read-release",
+        sessionId, targetId, generation: 1, serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_read",
+        arguments: { scope: "project", entry_id: release.id } })).resolves.toMatchObject({ isError: false });
+      const receipts = await visible(sessionId, [runId, runId]);
+      expect(receipts.reads).toMatchObject([
+        { runId, entryId: preference.id },
+        { runId, entryId: release.id, title: release.title, scope: { targetId, targetRevision: store.getTarget(targetId).revision } }
+      ]);
+      for (const row of receipts.reads) {
+        expect(row).not.toHaveProperty("body");
+        expect(row).not.toHaveProperty("description");
+        expect(row.scope?.projectPath).toBeUndefined();
+      }
+      await expect(visible("other-task")).resolves.toMatchObject({ reads: [] });
+      await expect(visible(sessionId, ["other-turn"])).resolves.toMatchObject({ reads: [] });
+      let ownerChecks = 0;
+      await expect(visible(sessionId, [runId], () => { if (++ownerChecks === 2) throw new Error("Owner disconnected"); }))
+        .rejects.toThrow("Owner disconnected");
 
       const waitForApproval = () => vi.waitFor(() => {
         const opened = store.listInteractions({ sessionId, status: "open" });
@@ -197,6 +221,7 @@ describe("Connect Maker Memory owner and reset scopes", () => {
 
       const shares = new TaskShareStore(store);
       const share = shares.create({ sessionId, shareId: "read-audience", invitationSha256Hex: "1".repeat(64) });
+      await expect(visible()).resolves.toMatchObject({ reads: [] });
       host.resolveInteraction(pendingApproval.id, pendingApproval.generation, { kind: "permission", decision: "allow_once" }, "allow-after-sharing");
       await expect(interrupted).resolves.toMatchObject({ isError: true, error: expect.stringContaining(claimed.id) });
       const failure = store.getOperation(claimed.id);
@@ -209,6 +234,7 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       expect(await save("shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       shares.end(share.shareId);
+      await expect(visible()).resolves.toMatchObject({ reads: [] });
       await expect(pendingPromotion("sharing-transition")).rejects.toThrow("private owner");
       await expect(pendingPromotion("formerly-shared-promotion")).rejects.toThrow("private owner");
       expect(store.getOperation(claimed.id)).toEqual(failure);

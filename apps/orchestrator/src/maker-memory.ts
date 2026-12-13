@@ -5,6 +5,7 @@ import { normalizeMakerMemoryFields, NotFoundError, OperationInProgressError, Op
 import { MEMORY_SAVE_REQUEST_PREFIXES } from "./i18n/orchestration-language.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, resolveRepositoryMemory, savedMemoryProjects, type RepositoryMemoryScope } from "./memory-projects.js";
 import { captureMemoryRepository } from "./memory-repository.js";
+import { recordSavedMemoryRead } from "./saved-memory-reads.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
 
@@ -395,6 +396,11 @@ export class MakerMemoryController {
       if (source.descriptor.managed || rule === "ask" || rule === "deny") return MEMORY_RULES;
     }
     return `${MEMORY_RULES}\n\n${curatedMemoryIndex(this.list(targetId))}`;
+  }
+
+  confirmRead(entry: MakerMemoryEntry | PersonalMemoryEntry, context: BridgeToolCallContext): void {
+    if (entry.kind === "digest") return;
+    recordSavedMemoryRead(this.#store, context, { entryId: entry.id, ...("targetId" in entry && { targetId: entry.targetId }) });
   }
 
   async ordinaryRuntimeIndex(targetId: string, backendId: string): Promise<OrdinaryMemoryIndex | undefined> {
@@ -859,7 +865,13 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
     const previous = this.#readReceipts.get(key);
     // A retry of the currently cached full request is not a second model read.
     if (!force && previous?.fingerprint === fingerprint && previous.requestIdentity !== requestIdentity) {
-      return privateResult({ unchanged: true, entry: publicEntry(entry, false, scope),
+      const summary = publicEntry(entry, false, scope);
+      receipt.onInline(output => {
+        if (!isRecord(output) || output["unchanged"] !== true || !isRecord(output["entry"]) || receipt.reader() !== reader) return;
+        const delivered = output["entry"];
+        if (Object.entries(summary).every(([field, value]) => delivered[field] === value)) this.#memory.confirmRead(entry, context);
+      });
+      return privateResult({ unchanged: true, entry: summary,
         hint: "Reuse the earlier content or call memory_read with force: true to read it again." });
     }
     this.#readReceipts.delete(key);
@@ -867,6 +879,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
       if (!isRecord(output) || !isRecord(output["entry"]) || receipt.reader() !== reader) return;
       const delivered = output["entry"];
       if (Object.entries(full).some(([field, value]) => delivered[field] !== value)) return;
+      this.#memory.confirmRead(entry, context);
       this.#readReceipts.set(key, { fingerprint, requestIdentity });
       if (this.#readReceipts.size > MAX_READ_RECEIPTS) this.#readReceipts.delete(this.#readReceipts.keys().next().value!);
     });

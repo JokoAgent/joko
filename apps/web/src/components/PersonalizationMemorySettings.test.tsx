@@ -2,7 +2,8 @@
 
 import { act } from "react";
 import { create } from "@bufbuild/protobuf";
-import { SavedMemoryScopeSchema, SavedMemoryEntrySchema } from "@joko/contracts";
+import { SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema, createSavedMemoryApi,
+  ListSavedMemoryReadsResponseSchema, ListSavedMemoryScopesResponseSchema, BrowseSavedMemoryResponseSchema } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +13,7 @@ import { emptySnapshot, type AppSnapshot } from "../model.js";
 import type { SavedMemoryApi } from "../saved-memory.js";
 import { PersonalizationMemorySettings } from "./PersonalizationMemorySettings.js";
 import { SavedMemoryDialog } from "./SavedMemoryDialog.js";
+import { MemoryReadsFooter, useMemoryReads } from "./MemoryReadsFooter.js";
 
 const roots: Root[] = [];
 
@@ -24,6 +26,42 @@ afterEach(async () => {
   vi.useRealTimers();
   document.body.replaceChildren();
   Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+});
+
+it("deduplicates confirmed turn reads, rechecks the owner and opens only the original project entry", async () => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container); roots.push(root);
+  const scope = create(SavedMemoryScopeSchema, { targetId: "project", targetRevision: 7n, count: 1 });
+  const note = create(SavedMemoryEntrySchema, { entryId: "note", kind: "project", revision: 3n,
+    title: "Working agreement", body: "Original project details" });
+  const read = create(SavedMemoryReadSchema, { runId: "run", scope, entryId: note.entryId, title: note.title });
+  const rpc = {
+    listSavedMemoryReads: vi.fn(async () => create(ListSavedMemoryReadsResponseSchema, { sessionId: "task",
+      reads: [read, read, { ...read, runId: "foreign", title: "Unrelated" }] })),
+    listSavedMemoryScopes: vi.fn(async () => create(ListSavedMemoryScopesResponseSchema, { scopes: [scope] })),
+    browseSavedMemory: vi.fn(async () => create(BrowseSavedMemoryResponseSchema, { scope, entries: [note] })),
+    changeSavedMemory: vi.fn()
+  };
+  const api = createSavedMemoryApi(rpc, signal => signal.throwIfAborted());
+  function Turn({ owner }: { owner: string }) {
+    const data = useMemoryReads(owner ? () => api : undefined, owner, "task", ["run", "run"], false);
+    return data && <MemoryReadsFooter loaded={data} sessionId="task" runId="run" zh={false} readOnly={false} />;
+  }
+  await act(async () => root.render(<Turn owner="paired" />));
+  expect(rpc.listSavedMemoryReads).toHaveBeenCalledWith({ sessionId: "task", runIds: ["run"] }, expect.anything());
+  expect(container.textContent).toContain("Read 1 memory");
+  expect(container.textContent).not.toContain(note.title);
+  await act(async () => { container.querySelector("button")!.click(); });
+  expect(container.textContent).toContain("Project");
+  expect(container.textContent).not.toContain("Unrelated");
+  expect(rpc.browseSavedMemory).not.toHaveBeenCalled();
+  await act(async () => { container.querySelector("li button")!.click(); });
+  expect(rpc.listSavedMemoryReads).toHaveBeenCalledTimes(2);
+  expect(rpc.browseSavedMemory).toHaveBeenCalledWith(expect.objectContaining({ scope, selection: { case: "entryId", value: note.entryId } }), expect.anything());
+  expect(document.body.textContent).toContain(note.body);
+  await act(async () => root.render(<Turn owner="" />));
+  expect(document.body.textContent).not.toContain(note.body);
+  expect(container.textContent).not.toContain("Read 1 memory");
 });
 
 async function openSavedEditor() {

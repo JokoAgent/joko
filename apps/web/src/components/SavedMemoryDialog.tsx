@@ -13,7 +13,10 @@ const components = { img: ({ alt }: { alt?: string }) => <span>{alt}</span> };
 const idle = () => undefined;
 const unselected = () => idle;
 
-interface SavedMemoryDialogProps { api: SavedMemoryApi; zh: boolean; enabled?: boolean; onClose(): void }
+interface SavedMemoryDialogProps {
+  api: SavedMemoryApi; zh: boolean; enabled?: boolean; onClose(): void;
+  initial?: { scope: SavedMemoryScope; detail: SavedMemoryEntry };
+}
 
 export function SavedMemoryDialog(props: SavedMemoryDialogProps) {
   // Settings keys the modal by connection. A replaced API on that same connection
@@ -23,19 +26,19 @@ export function SavedMemoryDialog(props: SavedMemoryDialogProps) {
   return owner === props.api ? <SavedMemoryBrowser {...props} /> : null;
 }
 
-function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProps) {
+function SavedMemoryBrowser({ api, zh, enabled, onClose, initial }: SavedMemoryDialogProps) {
   const labels = partnerMemoryMessages(zh ? "zh-CN" : "en");
   const updated = (entry: SavedMemoryEntry) => {
     const when = entry.updatedAt && timestampDate(entry.updatedAt);
     return when && Number.isFinite(when.getTime()) ? <time dateTime={when.toISOString()}>{when.toLocaleString(zh ? "zh-CN" : "en")}</time> : null;
   };
   const [scopes, setScopes] = useState<readonly SavedMemoryScope[]>();
-  const [targetId, setTargetId] = useState("");
+  const [targetId, setTargetId] = useState(initial?.scope.targetId ?? "");
   const [query, setQuery] = useState("");
   const [loaded, setLoaded] = useState<{
     scope: SavedMemoryScope; query: string; entries: readonly SavedMemoryEntry[];
   }>();
-  const [selected, setSelected] = useState<SavedMemoryEntry>();
+  const [selected, setSelected] = useState<SavedMemoryEntry | undefined>(initial?.detail);
   const [editor, setEditor] = useState<SavedMemoryEditor>(), [confirmDelete, setConfirmDelete] = useState(false);
   const editing = useSyncExternalStore<ReturnType<SavedMemoryEditor["snapshot"]> | undefined>(editor?.subscribe ?? unselected, editor?.snapshot ?? idle);
   useLayoutEffect(() => editor?.activate(), [editor]);
@@ -46,7 +49,13 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProp
   const field = useRef<HTMLInputElement>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const previous = useRef<SavedMemoryEntry | undefined>(undefined);
-  const scope = scopes?.find(item => (item.targetId ?? "") === targetId);
+  // A directory can coalesce linked worktrees under another representative.
+  // Keep the original revision for edits opened directly from a turn.
+  const directoryScope = scopes?.find(item => (item.targetId ?? "") === targetId);
+  const scope = refresh === 0 && initial && selected?.entryId === initial.detail.entryId
+    ? initial.scope : directoryScope;
+  const projectPath = scope?.projectPath ?? (scope && directoryScope && scope.targetId === directoryScope.targetId
+    && scope.targetRevision === directoryScope.targetRevision ? directoryScope.projectPath : undefined);
   // Never show a previous project's rows or counts while the new query is pending.
   const entries = loaded && loaded.scope === scope && loaded.query === query ? loaded.entries : undefined;
   const groups = memoryKinds.map(kind => ({ kind, items: entries?.filter(entry => entry.kind === kind) ?? [] }))
@@ -126,7 +135,7 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProp
   return <Modal open showClose closeLabel={labels.close} title={zh ? "已保存的记忆" : "Saved memories"} onClose={() => { void leave(true); }}>
     <div className="partner-memory">
       {enabled === false && <p className="memory-settings__notice">{labels.disabled}</p>}
-      {scope?.projectPath && <p className="saved-memory__path" dir="auto">{scope.projectPath}</p>}
+      {projectPath && <p className="saved-memory__path" dir="auto">{projectPath}</p>}
       {error && !editor && <div role="alert">{error} <Button disabled={busy} onClick={reload}>{zh ? "重新载入" : "Reload"}</Button></div>}
       {selected && !editing ? <>
         <h3 ref={detailTitle} tabIndex={-1}>{selected.title}</h3>

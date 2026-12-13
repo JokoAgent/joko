@@ -1867,6 +1867,22 @@ message SavedMemoryEntry {
 
 message ListSavedMemoryScopesRequest {}
 message ListSavedMemoryScopesResponse { repeated SavedMemoryScope scopes = 1; }
+// Paired owner projection for the requested visible turns only. Never part of
+// a task event, shared transcript, model input, or offline message cache.
+message ListSavedMemoryReadsRequest {
+  string session_id = 1;
+  repeated string run_ids = 2;
+}
+message SavedMemoryRead {
+  string run_id = 1;
+  SavedMemoryScope scope = 2;
+  string entry_id = 3;
+  string title = 4;
+}
+message ListSavedMemoryReadsResponse {
+  string session_id = 1;
+  repeated SavedMemoryRead reads = 2;
+}
 message BrowseSavedMemoryRequest {
   SavedMemoryScope scope = 1;
   oneof selection { string query = 2; string entry_id = 3; }

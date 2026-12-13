@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CapabilitySupport, MemorySettingsSchema, SavedMemoryScopeSchema, SavedMemoryEntrySchema,
+  CapabilitySupport, MemorySettingsSchema, SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema,
   ConnectionSchema,
   ConnectionState,
   DeviceAuthorizationState,
@@ -41,6 +41,8 @@ import type { MobileVoicePreferencesStoreState } from "./mobile-voice-preference
 import type { MobileUpdateControllerState } from "./mobile-update-controller";
 import type { MobilePushControllerState } from "./mobile-push-controller";
 import { MobileWallpaperStore } from "./mobile-wallpaper";
+import { MobileMemoryReadsFooter, useMobileMemoryReads } from "./MobileMemoryReadsFooter";
+import type { TimelineRow } from "./timeline";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -483,6 +485,42 @@ function deferred<T>() {
 }
 
 describe("MobileSettingsScreen", () => {
+  it("only shows the last completed assistant's memory receipts and retires a late detail with the task", async () => {
+    const scope = create(SavedMemoryScopeSchema, { count: 1 });
+    const read = create(SavedMemoryReadSchema, { runId: "run", scope, entryId: "note", title: "Preference" });
+    const late = deferred<Awaited<ReturnType<MobileSavedMemoryApi["browse"]>>>();
+    let active: AbortSignal | undefined;
+    const api: MobileSavedMemoryApi = { ownerKey: "node", settings: vi.fn(), setEnabled: vi.fn(), change: vi.fn(), scopes: vi.fn(),
+      reads: vi.fn(async () => new Map([["run", [read]]])),
+      browse: async (_, selection, signal) => {
+        expect(selection).toEqual({ case: "entryId", value: "note" }); active = signal; return late.promise;
+      } };
+    const rows: TimelineRow[] = ["early", "last"].map(id => ({
+      id, label: "Assistant", text: id, kind: "assistant", eventId: id, sequence: 1n, memoryRunId: "run", completed: true
+    }));
+    function Turns({ live }: { live: boolean }) {
+      const forRow = useMobileMemoryReads(live ? api : undefined, "task", rows, false);
+      return <>{rows.map(row => {
+        const loaded = forRow(row);
+        return loaded && <div key={row.id} data-turn={row.id}>
+          <MobileMemoryReadsFooter loaded={loaded} runId="run" locale="en" colors={colors} />
+        </div>;
+      })}</>;
+    }
+    const container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root!.render(<Turns live />));
+    expect(container.querySelector("[data-turn=early]")).toBeNull();
+    expect(container.querySelector("[data-turn=last]")).not.toBeNull();
+    await act(async () => { button(container, "Read 1 memory").click(); });
+    await act(async () => { button(container, "Preference · Personal").click(); });
+    expect(active?.aborted).toBe(false);
+    await act(async () => root!.render(<Turns live={false} />));
+    expect(active?.aborted).toBe(true);
+    await act(async () => { late.resolve([create(SavedMemoryEntrySchema, { entryId: "note", body: "Private" })]); });
+    expect(container.textContent).toBe("");
+  });
+
   it("keeps the original project and entry revision when editing and deleting saved memories", async () => {
     const personal = create(SavedMemoryScopeSchema, { count: 1 });
     const project = create(SavedMemoryScopeSchema, { targetId: "repo", targetRevision: 7n, count: 1,

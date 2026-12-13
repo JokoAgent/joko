@@ -292,6 +292,7 @@ service CredentialService {
 service SettingsService {
   rpc GetSettings(GetSettingsRequest) returns (GetSettingsResponse);
   rpc ListSavedMemoryScopes(ListSavedMemoryScopesRequest) returns (ListSavedMemoryScopesResponse);
+  rpc ListSavedMemoryReads(ListSavedMemoryReadsRequest) returns (ListSavedMemoryReadsResponse);
   rpc BrowseSavedMemory(BrowseSavedMemoryRequest) returns (BrowseSavedMemoryResponse);
   rpc ChangeSavedMemory(ChangeSavedMemoryRequest) returns (ChangeSavedMemoryResponse);
   rpc GetSetupSettingsOverrides(GetSetupSettingsOverridesRequest) returns (GetSetupSettingsOverridesResponse);

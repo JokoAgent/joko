@@ -306,6 +306,7 @@ import {
 import { mobileInteractionTitle, mobilePlanDecisionLabel } from "./mobile-interactions";
 import { SwipeableSessionRow } from "./SwipeableSessionRow";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
+import { MobileMemoryReadsFooter, useMobileMemoryReads } from "./MobileMemoryReadsFooter";
 import { MobileConversationShareBar } from "./MobileConversationShareBar";
 import { MobileConversationShareRenderer } from "./MobileConversationShareRenderer";
 import { mobileMessageShareable } from "./mobile-conversation-share";
@@ -5258,6 +5259,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     && ["queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-retry"].includes(item.kind));
   const conversationShare = useMobileConversationShare({ client, rows: partnerRows ?? rows, locale,
     onNativeActivityChange: (active) => { attachmentNativeActivityRef.current = active; } });
+  const memoryApi = useMemo(() => voiceSurfaceActive && !conversationShare.active && state.taskSource?.kind !== "joined"
+    && !partnerIdentity.partner && state.status === "connected" ? client.savedMemoryApi?.() : undefined,
+  [voiceSurfaceActive, conversationShare.active, state.taskSource?.kind, partnerIdentity.partner, state.status,
+    state.owner, blockOwnerKey, timelineForegroundEpoch]);
+  const readsForMessage = useMobileMemoryReads(memoryApi, state.selectedId, rows, actualSessionStreaming);
   const timelineFollowSource = activeMessageFocus === undefined && state.window === undefined && !conversationShare.active ? sendFollowSource : undefined;
   const timelineFollow = useMemo<MobileTaskTimelineFollow | undefined>(() => timelineFollowSource === undefined ? undefined
     : { sourceKey: timelineFollowSource, position: "unmeasured", motion: "idle" }, [timelineFollowSource, timelineListKey, timelineForegroundEpoch]);
@@ -8018,6 +8024,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         {!item.messageParts && item.artifacts && item.artifacts.length > 0 && <View accessibilityLabel={`${item.label} · ${mobileMessage(locale, "task.filesCount", { count: item.artifacts.length })}`} style={styles.messageImages}>
           {item.artifacts.map((artifact) => renderTimelineArtifact(artifact))}
         </View>}
+        {item.kind === "assistant" && item.memoryRunId && !delegatedOnly && (() => {
+          const loaded = readsForMessage(item);
+          return loaded && <MobileMemoryReadsFooter key={JSON.stringify([loaded.owner, item.memoryRunId])}
+            loaded={loaded} runId={item.memoryRunId} colors={colors} locale={locale} />;
+        })()}
         {!delegatedOnly && !item.optimistic && !conversationShare.active && <View style={styles.messageActions}>
           <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "task.viewContextFor", { name: item.label })}
             disabled={state.historyBusy || state.status !== "connected"}

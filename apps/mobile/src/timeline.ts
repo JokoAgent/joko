@@ -77,6 +77,7 @@ export interface TimelineRow {
   readonly startedAtMs?: number;
   readonly lastActivityAtMs?: number;
   readonly turnFinal?: boolean;
+  readonly memoryRunId?: string;
   readonly compactBoundary?: boolean;
   readonly workActivity?: boolean;
   readonly workStreaming?: boolean;
@@ -661,6 +662,7 @@ function attachThinkingParts(rows: Map<string, TimelineRow>, ordered: readonly E
     const startedAtMs = starts.get(messageKey) ?? row.tool?.startedAtMs ?? mobileEventTimestamp(event);
     const thoughtOnly = parts.length > 0 && parts.every((part) => part.kind === "thinking" || part.kind === "text" && part.text.trim() === "");
     rows.set(id, { ...row, ownerScope: scope.ownerScope, runScope: scope.runScope,
+      ...(row.kind === "assistant" && event.identity?.runId && { memoryRunId: event.identity.runId }),
       ...(outcomes.has(scope.runScope) ? { runOutcome: outcomes.get(scope.runScope)! } : {}),
       ...(startedAtMs === undefined ? {} : { startedAtMs }),
       ...(mobileEventTimestamp(event) === undefined ? {} : { lastActivityAtMs: mobileEventTimestamp(event) }),
