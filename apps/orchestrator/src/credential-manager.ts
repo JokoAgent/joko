@@ -33,6 +33,11 @@ import {
   type DiscoveredProviderModel,
   type ProviderModelDiscoverySpec
 } from "./provider-model-discovery.js";
+import {
+  testProviderEndpointConnection,
+  type ProviderConnectionTestResult
+} from "./provider-connection-test.js";
+import { clearProviderCredentialHold } from "./provider-rate-limit.js";
 import { materializeDiscoveredModel, publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration } from "./provider-model-metadata.js";
 import { videoGenerationBaseUrl } from "./video-generation-protocol.js";
 import { GLM_API_BASE, GLM_REALTIME_MODEL, glmVoiceBase, realtimeModelAllowed } from "./voice-conversation/realtime-protocol.js";
@@ -2702,6 +2707,134 @@ export class ProviderCatalogManager {
     return this.get(this.#nativeBackendId, providerId);
   }
 
+  /**
+   * Disconnects credential bindings for a managed/custom provider on any
+   * backend while retaining its endpoint, headers, and model configuration.
+   */
+  async logoutManaged(backendId: string, providerId: string): Promise<ProviderDescriptor> {
+    this.#assertInitialized();
+    const key = managedProviderKey(backendId, providerId);
+    const currentEntry = this.#entries.get(key);
+    if (currentEntry === undefined) throw new Error("Provider does not exist.");
+    if (Object.keys(currentEntry.credentialBindings).length > 0) {
+      await this.#mutate(async () => {
+        const current = this.#require(backendId, providerId);
+        const updated: ManagedProviderEntry = {
+          ...current,
+          credentialBindings: {},
+          version: current.version + 1n,
+          updatedAt: this.#now()
+        };
+        this.#entries.set(key, updated);
+        await this.#bumpAndPersist(() => this.#entries.set(key, current));
+      });
+    }
+    if (backendId === this.#nativeBackendId) {
+      this.#authentication.delete(providerId);
+    }
+    clearProviderCredentialHold(this.#store, backendId, providerId);
+    return this.get(backendId, providerId);
+  }
+
+  /**
+   * Runs a bounded live connectivity probe against a saved managed provider
+   * using its stored credentials without exposing secret values to callers.
+   */
+  async testProviderConnection(
+    backendId: string,
+    providerId: string,
+    modelId?: string,
+    fetchImpl: typeof fetch = fetch,
+    signal?: AbortSignal
+  ): Promise<ProviderConnectionTestResult> {
+    this.#assertInitialized();
+    const entry = this.#entries.get(managedProviderKey(backendId, providerId));
+    if (entry === undefined) throw new Error("Provider does not exist.");
+    if (entry.provider.baseUrl === undefined) {
+      return {
+        ok: false,
+        code: "unsafe_endpoint",
+        httpStatus: 0,
+        latencyMs: 0,
+        detail: "Provider has no configured HTTP base URL to test.",
+        modelId: modelId?.trim() ?? ""
+      };
+    }
+    const headers: Record<string, string> = {};
+    for (const [headerName, source] of Object.entries(entry.provider.headers ?? {})) {
+      const reference = entry.credentialBindings[source.env];
+      if (reference === undefined) {
+        return {
+          ok: false,
+          code: "unauthorized",
+          httpStatus: 0,
+          latencyMs: 0,
+          detail: "Required header credential is not configured.",
+          modelId: modelId?.trim() ?? ""
+        };
+      }
+      try {
+        headers[headerName] = this.#credentials.resolve(reference);
+      } catch {
+        return {
+          ok: false,
+          code: "unauthorized",
+          httpStatus: 0,
+          latencyMs: 0,
+          detail: "Required header credential could not be resolved.",
+          modelId: modelId?.trim() ?? ""
+        };
+      }
+    }
+    let apiKey: string | undefined;
+    if (entry.provider.apiKeyEnv !== undefined && !entry.provider.keyless) {
+      const reference = entry.credentialBindings[entry.provider.apiKeyEnv];
+      if (reference === undefined) {
+        return {
+          ok: false,
+          code: "unauthorized",
+          httpStatus: 0,
+          latencyMs: 0,
+          detail: "Provider API key is not configured.",
+          modelId: modelId?.trim() ?? ""
+        };
+      }
+      try {
+        apiKey = this.#credentials.resolve(reference);
+      } catch {
+        return {
+          ok: false,
+          code: "unauthorized",
+          httpStatus: 0,
+          latencyMs: 0,
+          detail: "Provider API key could not be resolved.",
+          modelId: modelId?.trim() ?? ""
+        };
+      }
+    }
+    const requestedModel = modelId?.trim() ?? "";
+    const selectedModel = requestedModel.length > 0
+      ? entry.provider.models.find(model => model.id === requestedModel)
+      : entry.provider.models.find(model => this.#modelEnabled(entry.backendId, entry.provider.id, model.id) !== false)
+        ?? entry.provider.models[0];
+    const probeBaseUrl = selectedModel?.baseUrl ?? entry.provider.baseUrl;
+    const probeApi = selectedModel?.api ?? entry.provider.api;
+    const result = await testProviderEndpointConnection({
+      baseUrl: probeBaseUrl,
+      ...(probeApi === undefined ? {} : { api: probeApi }),
+      modelId: requestedModel.length > 0 ? requestedModel : (selectedModel?.id ?? ""),
+      ...(apiKey === undefined ? {} : { apiKey }),
+      ...(Object.keys(headers).length === 0 ? {} : { headers }),
+      ...(entry.requestPath === undefined ? {} : { requestPath: entry.requestPath }),
+      ...(entry.modelsEndpoint === undefined ? {} : { modelsEndpoint: entry.modelsEndpoint }),
+      ...(signal === undefined ? {} : { signal })
+    }, fetchImpl);
+    if (result.ok) {
+      clearProviderCredentialHold(this.#store, backendId, providerId);
+    }
+    return result;
+  }
+
   async createPiGenerationSnapshot(input: {
     readonly snapshotsRoot: string;
     readonly settings?: PiManagedSettings;
@@ -2844,7 +2977,9 @@ export class ProviderCatalogManager {
       ...descriptor,
       ...(supportsDeferredTools === true && isClaudeProviderBackend(kind) && usesSingleMessagesRoute(entry.provider) ? { supportsDeferredTools } : {}),
       provider: { ...entry.provider, requestPath: entry.requestPath, models: entry.provider.models.map(model => this.#publicModelDefaults(entry, model, kind)) },
-      ...(native === undefined ? {} : {
+      ...(native === undefined ? {
+        supportsLogout: Object.keys(entry.credentialBindings).length > 0
+      } : {
         kind: native.kind,
         supportsLogin: native.kind === "api_key" || native.kind === "oauth" || native.kind === "subscription",
         supportsLogout: native.kind === "api_key" || native.kind === "oauth" || native.kind === "subscription",

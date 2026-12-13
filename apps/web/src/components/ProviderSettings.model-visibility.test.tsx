@@ -1866,6 +1866,69 @@ describe("ProviderSettings model visibility", () => {
     await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-detail__mobile-back")).click());
     expect(window.location.hash).toBe("#/settings/providers");
   });
+
+  it("allows disconnecting credentials from a custom provider while keeping its configuration and testing its live connection", async () => {
+    const base = emptySnapshot();
+    const custom = provider("custom-relay", "Custom Relay", {
+      kind: "customEndpoint",
+      enabled: true,
+      runtimes: [runtimeConfiguration({
+        backendId: "backend-codex",
+        credentialId: "cred-custom-1",
+        environmentName: "JOKO_CUSTOM_KEY",
+        models: [configuredModel("gpt-5.4", "GPT-5.4")]
+      })]
+    });
+    const snapshot = {
+      ...base,
+      providers: [providerRuntime(custom, {
+        backendId: "backend-codex",
+        authenticationState: "authenticated",
+        supportsLogin: false,
+        supportsLogout: true,
+        supportsModelRefresh: true
+      })],
+      settings: { ...base.settings, providers: [custom] }
+    };
+    const logoutProvider = vi.fn(async () => undefined);
+    const testProviderConnection = vi.fn(async () => ({
+      ok: true,
+      code: "ok",
+      httpStatus: 200,
+      latencyMs: 42,
+      detail: "",
+      modelId: "gpt-5.4"
+    }));
+    const controller = {
+      ...controllerFor(snapshot),
+      logoutProvider,
+      testProviderConnection
+    } as unknown as AppController;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings
+      controller={controller}
+      snapshot={snapshot}
+      runAction={(_key, action) => { void action(); }}
+      t={(key, values) => translate("en", key, values)}
+    />));
+
+    const testButton = required(container.querySelector<HTMLButtonElement>('[data-testid="provider-test-connection"]'));
+    await act(async () => { testButton.click(); await Promise.resolve(); });
+    expect(testProviderConnection).toHaveBeenCalledWith("backend-codex", "custom-relay");
+    expect(container.textContent).toContain("42 ms");
+
+    const disconnect = required(container.querySelector<HTMLButtonElement>('[aria-label="Remove Custom Relay"]'));
+    await act(async () => disconnect.click());
+    expect(document.body.textContent).toContain("Remove Custom Relay?");
+    expect(logoutProvider).not.toHaveBeenCalled();
+
+    const confirm = required(document.body.querySelector<HTMLButtonElement>(".modal .button--danger"));
+    await act(async () => { confirm.click(); await Promise.resolve(); });
+    expect(logoutProvider).toHaveBeenCalledWith("backend-codex", "custom-relay");
+  });
 });
 
 const model: ModelView = {

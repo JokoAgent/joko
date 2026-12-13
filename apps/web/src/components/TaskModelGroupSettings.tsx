@@ -147,7 +147,7 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
         return <div className="provider-group-settings__member" key={key}>
           <label className="provider-group-settings__choice"><input type="checkbox" checked={!candidate.disabled} disabled={busy}
             onChange={event => change({ candidates: group.candidates.map((item, position) => position !== index ? item : { ...item, disabled: !event.target.checked }) })} />
-            <strong>{label}</strong>{!source?.available && <span className="muted">{t("settings.providerGroups.unavailable")}</span>}
+            <strong>{label}</strong>{source?.paused ? <span className="muted">{source.pauseReason === "QUOTA_EXCEEDED" ? t("settings.providerGroups.pausedQuota") : source.pauseReason === "AUTH_INVALID" ? t("settings.providerGroups.pausedAuth") : t("settings.providerGroups.paused")}</span> : !source?.available && <span className="muted">{t("settings.providerGroups.unavailable")}</span>}
           </label>
           <div className="provider-group-settings__reorder">
             {group.strategy === contract.TaskModelGroupStrategy.WEIGHTED && <label>{t("settings.providerGroups.weight")}

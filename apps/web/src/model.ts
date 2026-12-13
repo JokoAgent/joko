@@ -7194,6 +7194,15 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   cancelDevicePairing?(invitation: import("@joko/connection-transport/trust").NodePairingInvitation): Promise<void>;
   saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void>;
   previewProviderModels?(runtime: ProviderRuntimeConfigurationView, secret: string, signal: AbortSignal): Promise<readonly ProviderModelConfigurationView[]>;
+  testProviderConnection?(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal): Promise<{
+    readonly ok: boolean;
+    readonly code: string;
+    readonly httpStatus: number;
+    readonly latencyMs: number;
+    readonly detail: string;
+    readonly modelId: string;
+    readonly retryAfterMs?: number;
+  }>;
   deleteProvider(providerId: string): Promise<void>;
   refreshProviderModels(backendId: string, providerId?: string, automatic?: boolean): Promise<ProviderModelWithdrawalReview | void>;
   confirmProviderModelWithdrawals(review: ProviderModelWithdrawalReview, modelIds: readonly string[], operationId: string): Promise<void>;

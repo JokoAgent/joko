@@ -75,6 +75,8 @@ message TaskModelGroupSource {
   string computer_name = 4;
   bool available = 5;
   bool supports_images = 6;
+  bool paused = 7;
+  string pause_reason = 8;
 }
 message TaskModelGroupSelection {
   string group_id = 1;
@@ -125,6 +127,8 @@ message LocalOpenAiAccount {
   string display_name = 2;
   bool subscription = 3;
   bool included = 4;
+  bool paused = 5;
+  string pause_reason = 6;
 }
 message GetLocalOpenAiPoolResponse {
   uint64 revision = 1;

@@ -4930,6 +4930,13 @@ export function useAppController(): AppController {
     }
     return artifactGateway.previewProviderModels(runtime, secret, signal);
   }, [artifactGateway, linkGatewayGeneration]);
+  const testProviderConnection = useCallback<NonNullable<AppController["testProviderConnection"]>>(async (backendId, providerId, modelId, signal) => {
+    if (artifactGateway?.testProviderConnection === undefined || gatewayRef.current !== artifactGateway
+      || gatewayGenerationRef.current !== linkGatewayGeneration || connectionStateRef.current !== "connected") {
+      throw new Error("The Provider configuration connection is no longer current.");
+    }
+    return artifactGateway.testProviderConnection(backendId, providerId, modelId, signal);
+  }, [artifactGateway, linkGatewayGeneration]);
   const getCollaborationDirectory = useCallback<AppController["getCollaborationDirectory"]>(async (signal) => {
     signal?.throwIfAborted();
     if (artifactGateway === undefined || gatewayRef.current !== artifactGateway
@@ -5728,6 +5735,7 @@ export function useAppController(): AppController {
     logoutConnection,
     saveProvider,
     previewProviderModels,
+    testProviderConnection,
     deleteProvider: (providerId) => gateway().deleteProvider(providerId),
     refreshProviderModels: (backendId, providerId, automatic) => gateway().refreshProviderModels(backendId, providerId, automatic),
     confirmProviderModelWithdrawals: (review, modelIds, operationId) => gateway().confirmProviderModelWithdrawals(review, modelIds, operationId),
@@ -6125,7 +6133,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, testProviderConnection, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

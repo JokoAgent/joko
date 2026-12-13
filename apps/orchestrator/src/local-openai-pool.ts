@@ -4,6 +4,7 @@ import * as contract from "@joko/contracts";
 import { groupKey, RevisionConflictError, type ProviderGroupKey, type ProviderGroupStore } from "@joko/store";
 import { providerGroupDefaultMember, type ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import type { ProviderDescriptor } from "./credential-manager.js";
+import { currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 
 export type LocalOpenAiAccountIdentity = { kind: "subscription" | "key"; generation: string };
 // Reserved internal routing identity. The owner-facing API only accepts actual connections.
@@ -51,10 +52,23 @@ export class LocalOpenAiPools {
     const listed = anchor && anchorKind ? rows.filter(({ source, type }) => source === anchor || members.some(row => row.key === source.key)
       || (type !== anchorKind || members.length > 1) && anchor.models.some(model => anchor.openAiAccount?.(model.modelId) && source.openAiAccount?.(model.modelId))) : [];
     return create(contract.GetLocalOpenAiPoolResponseSchema, { revision: group.revision,
-      accounts: [...listed.map(({ source, type }) => ({ key: { backendId: source.backendId, providerId: source.providerId },
-        displayName: source.providerName, subscription: type === "subscription", included: source === anchor || members.some(row => row.key === source.key) })),
+      accounts: [...listed.map(({ source, type }) => {
+        const keyAccount = type === "key" ? source.models.map(model => source.openAiAccount?.(model.modelId)).find(item => item?.kind === "key") : undefined;
+        const hold = keyAccount === undefined ? undefined : currentProviderCredentialHold(
+          this.store.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(source.backendId, source.providerId))?.value,
+          keyAccount.generation
+        );
+        return {
+          key: { backendId: source.backendId, providerId: source.providerId },
+          displayName: source.providerName,
+          subscription: type === "subscription",
+          included: source === anchor || members.some(row => row.key === source.key),
+          paused: hold !== undefined,
+          pauseReason: hold?.kind ?? ""
+        };
+      }),
       ...members.filter(member => !listed.some(row => row.source.key === member.key)).map(member => ({
-        key: { backendId: member.backendId, providerId: member.providerId }, displayName: member.providerId, included: true }))] });
+        key: { backendId: member.backendId, providerId: member.providerId }, displayName: member.providerId, included: true, paused: false, pauseReason: "" }))] });
   }
 
   set(target: ProviderGroupKey, source: ProviderGroupKey, included: boolean, revision: bigint) {

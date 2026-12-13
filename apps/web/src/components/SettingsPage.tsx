@@ -4302,6 +4302,14 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     readonly entry: ProviderSettingsEntry;
     readonly kind: "configuration" | "authorization";
   }>();
+  const [testingProviderKey, setTestingProviderKey] = useState<string>();
+  const [connectionTestFeedback, setConnectionTestFeedback] = useState<{
+    readonly providerKey: string;
+    readonly ok: boolean;
+    readonly code: string;
+    readonly latencyMs: number;
+    readonly detail: string;
+  }>();
   const [credentialEditorOpen, setCredentialEditorOpen] = useState(false);
   const [priceModel, setPriceModel] = useState<ModelView>();
   const [advancedModel, setAdvancedModel] = useState<{ readonly ownerKey: string; readonly id: string }>();
@@ -4478,6 +4486,36 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
       setRefreshingProviderKey(undefined);
     }
   }, [controller, refreshingProviderKey, advancedOwnerKey]);
+  const testSelectedProviderConnection = useCallback(async (entry: ProviderSettingsEntry): Promise<void> => {
+    const runtime = entry.runtime;
+    if (runtime === undefined || controller.testProviderConnection === undefined || testingProviderKey !== undefined) return;
+    setTestingProviderKey(entry.id);
+    setConnectionTestFeedback(undefined);
+    try {
+      const result = await controller.testProviderConnection(runtime.backendId, entry.provider.id);
+      if (providerOwner.current === advancedOwnerKey) {
+        setConnectionTestFeedback({
+          providerKey: entry.id,
+          ok: result.ok,
+          code: result.code,
+          latencyMs: result.latencyMs,
+          detail: result.detail
+        });
+      }
+    } catch (error) {
+      if (providerOwner.current === advancedOwnerKey) {
+        setConnectionTestFeedback({
+          providerKey: entry.id,
+          ok: false,
+          code: "network_error",
+          latencyMs: 0,
+          detail: error instanceof Error ? error.message : String(error)
+        });
+      }
+    } finally {
+      setTestingProviderKey(undefined);
+    }
+  }, [controller, testingProviderKey, advancedOwnerKey]);
   const providerRuntime = selectedProviderEntry?.runtime;
   const relatedProviderRuntimes = selectedProvider === undefined || providerRuntime === undefined
     ? []
@@ -4631,7 +4669,8 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
               <div className="provider-detail__actions">
                 {providerRuntime?.supportsLogin === true && providerRuntime.loginMethods.length > 0 && authState !== "authenticated" && <Button tone="primary" onClick={() => { setLoginFromAddWizard(false); setLoginTarget(selectedProviderEntry!); }}>{t("providerLogin.signIn")}</Button>}
                 {authState === "authenticated" && <Pill tone="success"><Check aria-hidden="true" />{t("settings.providerConnected")}</Pill>}
-                {nativeProviderAuthorizationRemovable(selectedProvider, providerRuntime) && <Button aria-label={`${t("settings.removeProviderAuthorization")} ${selectedProvider.name}`} onClick={() => setProviderRemovalTarget({ entry: selectedProviderEntry!, kind: "authorization" })}>{t("settings.providerDisconnect")}</Button>}
+                {providerRuntime !== undefined && controller.testProviderConnection !== undefined && (providerRuntime.supportsModelRefresh === true || providerConfigurationEditable(selectedProvider)) && <Button data-testid="provider-test-connection" disabled={testingProviderKey !== undefined} onClick={() => void testSelectedProviderConnection(selectedProviderEntry!)}>{testingProviderKey === selectedProviderEntry!.id ? t("settings.testingConnection") : t("settings.testConnection")}</Button>}
+                {providerAuthorizationRemovable(selectedProvider, providerRuntime) && <Button aria-label={`${t("settings.removeProviderAuthorization")} ${selectedProvider.name}`} onClick={() => setProviderRemovalTarget({ entry: selectedProviderEntry!, kind: "authorization" })}>{t("settings.providerDisconnect")}</Button>}
                 <ProviderDetailMenu
                   providerName={selectedProvider.name}
                   runtime={providerRuntime}
@@ -4656,6 +4695,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
             />)}
           </header>
           {!selectedProviderEnabled && <div className="provider-detail__banner"><span>{t("settings.providerDisabledBody")}</span><Button onClick={() => runAction(`enable-provider:${selectedProviderEntry!.id}`, () => setSelectedProviderEnabled(true))}>{t("settings.providerEnableAction")}</Button></div>}
+          {connectionTestFeedback?.providerKey === selectedProviderEntry!.id && <div className={cx("provider-detail__banner", !connectionTestFeedback.ok && "provider-detail__banner--error")} role={connectionTestFeedback.ok ? "status" : "alert"}><span>{connectionTestFeedback.ok ? t("settings.connectionTestPassed", { ms: connectionTestFeedback.latencyMs }) : t("settings.connectionTestFailed", { code: connectionTestFeedback.code, detail: connectionTestFeedback.detail || connectionTestFeedback.code })}</span></div>}
           {selectedProviderEnabled && providerRuntime?.error !== undefined && <div className="provider-detail__banner provider-detail__banner--error" role="alert"><span>{providerRuntime.error}</span>{providerRuntime.supportsModelRefresh === true && <Button disabled={refreshingProviderKey !== undefined} onClick={() => void refreshModels(selectedProviderEntry!)}>{t("common.retry")}</Button>}</div>}
           {selectedProviderEnabled && <div className="provider-detail__scroll">
             {relatedProviderRuntimes.filter(runtime => runtime.capabilities.has("provider.engine_accounts")).map(runtime => <section key={`engine:${runtime.backendId}`} className="provider-detail-section">
@@ -4713,7 +4753,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
       headerLeading={<ProviderFlowBackButton onBack={() => { setRuntimeOnboardingId(undefined); setAddWizardOpen(true); }} t={t} />}
       headerTrailing={<ProviderWizardProgress activeStep={2} t={t} />}
     ><div className="provider-runtime-onboarding">{snapshot.managedModelRuntimes?.find((runtime) => runtime.id === runtimeOnboardingId) !== undefined && <ManagedModelRuntimeSettings controller={controller} runtimes={[snapshot.managedModelRuntimes!.find((runtime) => runtime.id === runtimeOnboardingId)!]} runAction={runAction} />}</div></Modal>
-    <Modal danger open={providerRemovalTarget !== undefined} title={providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationTitle", { name: providerRemovalTarget.entry.provider.name }) : t("settings.deleteProviderTitle", { name: providerRemovalTarget?.entry.provider.name ?? "" })} description={providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationBody") : t("settings.deleteProviderBody")} size="small" onClose={() => setProviderRemovalTarget(undefined)} headerLeading={<ModalBackButton label={t("common.back")} onClick={() => setProviderRemovalTarget(undefined)} />}><div className="modal__actions"><Button tone="danger" onClick={() => { const target = providerRemovalTarget; if (target === undefined) return; setProviderRemovalTarget(undefined); if (target.kind === "authorization") { const runtime = target.entry.runtime; if (runtime !== undefined) runAction(`remove-provider-authorization:${target.entry.id}`, () => controller.logoutProvider(runtime.backendId, target.entry.provider.id)); } else runAction(`delete-provider:${target.entry.provider.id}`, () => controller.deleteProvider(target.entry.provider.id)); }}>{providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationConfirm") : t("common.delete")}</Button></div></Modal>
+    <Modal danger open={providerRemovalTarget !== undefined} title={providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationTitle", { name: providerRemovalTarget.entry.provider.name }) : t("settings.deleteProviderTitle", { name: providerRemovalTarget?.entry.provider.name ?? "" })} description={providerRemovalTarget?.kind === "authorization" ? (providerConfigurationEditable(providerRemovalTarget.entry.provider) ? t("settings.clearProviderCredentialsBody") : t("settings.removeProviderAuthorizationBody")) : t("settings.deleteProviderBody")} size="small" onClose={() => setProviderRemovalTarget(undefined)} headerLeading={<ModalBackButton label={t("common.back")} onClick={() => setProviderRemovalTarget(undefined)} />}><div className="modal__actions"><Button tone="danger" onClick={() => { const target = providerRemovalTarget; if (target === undefined) return; setProviderRemovalTarget(undefined); if (target.kind === "authorization") { const runtime = target.entry.runtime; if (runtime !== undefined) runAction(`remove-provider-authorization:${target.entry.id}`, () => controller.logoutProvider(runtime.backendId, target.entry.provider.id)); } else runAction(`delete-provider:${target.entry.provider.id}`, () => controller.deleteProvider(target.entry.provider.id)); }}>{providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationConfirm") : t("common.delete")}</Button></div></Modal>
     <CredentialEditor open={credentialEditorOpen} initialProviderId={selectedProvider?.id} providers={snapshot.settings.providers} t={t} onClose={() => setCredentialEditorOpen(false)} onSave={(draft) => { setCredentialEditorOpen(false); runAction(`save-credential:${draft.id}`, () => controller.saveCredential(draft)); }} />
     {withdrawal !== undefined && withdrawal.ownerKey === advancedOwnerKey && <ProviderModelWithdrawalDialog
       key={withdrawal.review.reviewId} review={withdrawal.review} controller={controller} t={t}
@@ -5474,6 +5514,18 @@ export function nativeProviderAuthorizationRemovable(
     && (runtime.authenticationState === "authenticated"
       || runtime.authenticationState === "expired"
       || runtime.authenticationState === "error");
+}
+
+export function providerAuthorizationRemovable(
+  provider: ProviderConfigurationView,
+  runtime?: AppSnapshot["providers"][number]
+): boolean {
+  return nativeProviderAuthorizationRemovable(provider, runtime)
+    || (providerConfigurationEditable(provider)
+      && runtime?.supportsLogout === true
+      && (runtime.authenticationState === "authenticated"
+        || runtime.authenticationState === "expired"
+        || runtime.authenticationState === "error"));
 }
 
 export function managedRuntimeConfiguredForSettings(runtime: NonNullable<AppSnapshot["managedModelRuntimes"]>[number]): boolean {

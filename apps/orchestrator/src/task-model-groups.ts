@@ -9,6 +9,7 @@ import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { autoProviderPrefix, physicalReference, taskProviderModelKey, taskProviderRoutes, type TaskProviderMember, type TaskProviderRoute } from "./task-model-group-provider-routes.js";
 import { isPublicProviderFamily } from "./public-provider-family.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
+import { currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 
 const CONFIG_KEY = "task-model-groups";
 const ROTATION_KEY = "task-model-group-rotation";
@@ -144,9 +145,19 @@ export class TaskModelGroups {
       sources: [...routeRows, ...sources.flatMap(source => {
         const available = source.available && (source.kind === "local" || source.remotelyEnabled);
         return source.models.flatMap(model => {
-          const usable = available && this.modelEnabled(source, model);
+          const openAiKey = source.kind === "local" ? source.openAiAccount?.(model.modelId) : undefined;
+          const hold = openAiKey?.kind === "key"
+            ? currentProviderCredentialHold(
+                this.options.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(source.backendId, source.providerId))?.value,
+                openAiKey.generation
+              )
+            : undefined;
+          const paused = hold !== undefined;
+          const usable = available && !paused && this.modelEnabled(source, model);
           const reference = physicalReference(source, model);
-          return usable || saved.has(candidateKey(reference)) ? [wireSource(source, model, usable)] : [];
+          return usable || paused || saved.has(candidateKey(reference))
+            ? [wireSource(source, model, usable, paused, hold?.kind ?? "")]
+            : [];
         });
       })] });
   }
@@ -541,9 +552,16 @@ function wireGroup(group: Group): contract.TaskModelGroup {
   return create(contract.TaskModelGroupSchema, { ...group, candidates: [...group.candidates], schedules: [...group.schedules] });
 }
 
-function wireSource(source: ProviderGroupDirectorySource, model: ProviderModel, available: boolean): contract.TaskModelGroupSource {
+function wireSource(
+  source: ProviderGroupDirectorySource,
+  model: ProviderModel,
+  available: boolean,
+  paused = false,
+  pauseReason = ""
+): contract.TaskModelGroupSource {
   return create(contract.TaskModelGroupSourceSchema, {
     source: { sourceKey: source.key, backendId: source.backendId, providerId: source.providerId, modelId: model.modelId },
-    modelName: model.displayName, providerName: source.providerName, computerName: source.displayName, available, supportsImages: model.supportsImages
+    modelName: model.displayName, providerName: source.providerName, computerName: source.displayName, available, supportsImages: model.supportsImages,
+    paused, pauseReason
   });
 }

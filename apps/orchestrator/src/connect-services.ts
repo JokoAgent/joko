@@ -5446,6 +5446,31 @@ export function createConnectServices(application: OrchestratorApplication, proj
         if (!(error instanceof ProviderModelDiscoveryError)) throw error;
         throw new ConnectError(error.message, error.code === "unauthorized" ? Code.FailedPrecondition : Code.Unavailable);
       }
+    },
+    testProviderConnection: async (request, context) => {
+      authenticate(context);
+      const backendId = nonBlankRequest(request.backendId, "backend_id");
+      const providerId = nonBlankRequest(request.providerId, "provider_id");
+      const providers = dependencies.providers;
+      if (providers === undefined || !providers.hasManagedProvider(backendId, providerId)) {
+        throw new ConnectError("Provider connection test is only available for configured HTTP providers.", Code.NotFound);
+      }
+      const result = await providers.testProviderConnection(
+        backendId,
+        providerId,
+        request.modelId || undefined,
+        undefined,
+        context.signal
+      );
+      return create(contract.TestProviderConnectionResponseSchema, {
+        ok: result.ok,
+        code: result.code,
+        httpStatus: result.httpStatus,
+        latencyMs: result.latencyMs,
+        detail: result.detail,
+        modelId: result.modelId,
+        ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: BigInt(result.retryAfterMs) })
+      });
     }
   } satisfies ServiceImpl<typeof contract.SettingsService>;
 
@@ -24059,8 +24084,22 @@ async function dispatchMutation(
     case "logoutProvider": {
       const backendId = nonBlankRequest(payload.value.backendId, "backend_id");
       const providerId = nonBlankRequest(payload.value.providerId, "provider_id");
-      if (dependencies.providers?.hasManagedProvider(backendId, providerId) && backendId !== dependencies.providers.nativeAuthenticationBackendId) {
-        return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "This Provider uses explicitly managed credentials.");
+      if (dependencies.providers?.hasManagedProvider(backendId, providerId)) {
+        const descriptor = dependencies.providers.get(backendId, providerId);
+        const isNativePiAuth = backendId === dependencies.providers.nativeAuthenticationBackendId
+          && (descriptor.nativeCredentialReferenceId !== undefined || dependencies.providerAuth?.canHandle(providerId) === true);
+        if (!isNativePiAuth) {
+          return effectOperation(dependencies, operationId, connection, mutation, payload.case, {
+            accepted: true,
+            resultCase: "provider",
+            entityId: providerId
+          }, async () => {
+            await dependencies.providers!.logoutManaged(backendId, providerId);
+            clearManagedProviderRateLimit(dependencies, providerId);
+            await refreshManagedProviderBackends(dependencies, new Set([backendId]));
+            dependencies.messageSearch?.reconcileAvailability();
+          });
+        }
       }
       if (!managedProviderCatalogApplies(dependencies, backendId, providerId)) {
         backendProviderAccountOperations(dependencies, backendId, providerId, "provider.logout");

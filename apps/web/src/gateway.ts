@@ -9540,6 +9540,24 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return response.models.map(mapProviderModelConfiguration);
   }
 
+  async testProviderConnection(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(SettingsService, scope.transport).testProviderConnection(
+      { backendId, providerId, modelId: modelId ?? "" },
+      { signal: scope.signal }
+    );
+    scope.signal.throwIfAborted();
+    return {
+      ok: response.ok,
+      code: response.code,
+      httpStatus: response.httpStatus,
+      latencyMs: response.latencyMs,
+      detail: response.detail,
+      modelId: response.modelId,
+      ...(response.retryAfterMs === undefined ? {} : { retryAfterMs: Number(response.retryAfterMs) })
+    };
+  }
+
   async saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void> {
     const scope = this.captureActionScope(signal);
     if (draft.runtimes.length === 0 || new Set(draft.runtimes.map((runtime) => runtime.backendId)).size !== draft.runtimes.length) {

@@ -318,6 +318,7 @@ service SettingsService {
   rpc ApplySetupPluginCredentialTransfer(ApplySetupPluginCredentialTransferRequest) returns (ApplySetupPluginCredentialTransferResponse);
   rpc ResumeSetupCredentialTransfer(ResumeSetupCredentialTransferRequest) returns (ResumeSetupCredentialTransferResponse);
   rpc PreviewProviderModels(PreviewProviderModelsRequest) returns (PreviewProviderModelsResponse);
+  rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
 }
 
 // Authenticated node-owned third-party Messaging authority. Credentials enter
@@ -3970,4 +3971,20 @@ message GetSetupExtensionGitSourceRequest {
 message GetSetupExtensionGitSourceResponse {
   bool available = 1;
   ExtensionGitSource source = 2;
+}
+
+message TestProviderConnectionRequest {
+  string backend_id = 1;
+  string provider_id = 2;
+  string model_id = 3;
+}
+
+message TestProviderConnectionResponse {
+  bool ok = 1;
+  string code = 2;
+  uint32 http_status = 3;
+  uint32 latency_ms = 4;
+  string detail = 5;
+  string model_id = 6;
+  optional int64 retry_after_ms = 7;
 }
