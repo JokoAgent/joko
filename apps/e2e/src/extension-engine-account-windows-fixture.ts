@@ -113,15 +113,24 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
     const finished = thoughtEvents.flatMap(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT
       ? [event.payload.kind.value.messageId] : []);
     expect(finished).toHaveLength(2);
-    const expectThinkingOnce = async () => {
+    const mountedRows = () => timeline.locator("[data-timeline-item-ids]").evaluateAll(rows => rows.map(row => ({
+      key: row.getAttribute("data-timeline-item-id")!,
+      children: (row.getAttribute("data-timeline-item-ids") ?? "").split(" ").filter(id => id.includes(":thinking:"))
+    })));
+    const expectThinkingOnce = async (tail: Awaited<ReturnType<typeof mountedRows>> = []) => {
       for (const [index, text] of ["Checking.", "Ready."].entries()) {
         await timeline.locator(`[data-timeline-item-ids~="${finished[index]}"]`).getByText(text, { exact: true }).waitFor();
         expect(await timeline.getByText(text, { exact: true }).count()).toBe(1);
       }
-      // The work groups may be folded; count their actual child identities, not open details.
-      const children = await timeline.locator("[data-timeline-item-ids]").evaluateAll(rows => rows.flatMap(row =>
-        (row.getAttribute("data-timeline-item-ids") ?? "").split(" ").filter(id => id.includes(":thinking:"))));
-      expect(children).toEqual(sources);
+      // A folded work group can be mounted in both viewports. Count that row once,
+      // retaining duplicate children within a row and across distinct rows.
+      const observed = new Map<string, string[]>();
+      for (const { key, children } of [...await mountedRows(), ...tail]) {
+        expect(key).toBeTruthy();
+        if (observed.has(key)) expect(children).toEqual(observed.get(key));
+        else observed.set(key, children);
+      }
+      expect([...observed.values()].flat()).toEqual(sources);
     };
     await expectThinkingOnce();
     const planRun = queueRunIdFrom(await submit(clients.operation, connectionId,
@@ -177,10 +186,14 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
       await observer.page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
         .getByRole("button", { name: "Connect", exact: true }).click();
     }
+    await expectSettledPlan();
+    const tail = await mountedRows();
+    // Reload follows the newest turn. Use the timeline's history control to
+    // mount earlier rows before looking up the original completion identities.
+    await timeline.press("Home");
     await expectOneReply();
     await expectSegments();
-    await expectSettledPlan();
-    await expectThinkingOnce();
+    await expectThinkingOnce(tail);
     await taskAccount.click();
     await task.getByText(/Signed out/).waitFor();
     expect(await task.getByText("Independent identity", { exact: true }).count()).toBe(1);
