@@ -5061,7 +5061,7 @@ describe("OperationalStore", () => {
     expect(store.countInteractions()).toBe(0);
     expect(store.openInteraction(request).payload).toEqual(payload);
     expect(store.getInteraction(payload.id).payload).toEqual(payload);
-    const decision = { kind: "permission", decision: "allow_once" } as const;
+    const decision = { kind: "selected", value: "allow_once" } as const;
     store.resolveInteraction(payload.id, 0, decision, "owner-approval");
     expect(store.getInteraction(payload.id).decision).toEqual(decision);
   });
