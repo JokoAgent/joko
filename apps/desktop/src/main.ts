@@ -9160,6 +9160,14 @@ function registerIpc(): void {
       if (choice.response === 1 || choice.response === 2) await rpc.decideDesktopLocalAgentAccess({ requestId, allow: choice.response === 2 }, { signal });
     });
   });
+  ipcMain.handle(DESKTOP_CHANNELS.localAgentsSetVisibleSessions, (event, occurrence: unknown, grantId: unknown, enabled: unknown) => {
+    if (typeof grantId !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(grantId)) throw new TypeError("The local application grant ID is invalid.");
+    if (typeof enabled !== "boolean") throw new TypeError("The visible sessions preference must be a boolean.");
+    assertFocusedTrustedIpcSender(event);
+    return withLocalDesktopAgentManagement(event, occurrence, async (rpc, signal) => {
+      await rpc.setDesktopLocalAgentVisibleSessions({ grantId, createVisibleSessions: enabled }, { signal });
+    });
+  });
   ipcMain.handle(DESKTOP_CHANNELS.localAgentsRevoke, (event, occurrence: unknown, grantId: unknown) => {
     if (typeof grantId !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(grantId)) throw new TypeError("The local application grant ID is invalid.");
     assertFocusedTrustedIpcSender(event);

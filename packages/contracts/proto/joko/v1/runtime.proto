@@ -435,6 +435,16 @@ message Session {
   // offering rebuild_from_history; the Host rechecks idle state, the exact
   // visible user anchor and the current generation. Never grants file rewind.
   optional bool history_rewind_allowed = 41;
+  // Present only while an active local application runtime owns this visible
+  // Session's tool permissions. Manual permission changes are rejected until
+  // the local application closes or the user takes over the task.
+  LocalAppToolPolicy local_app_tool_policy = 42;
+}
+
+enum LocalAppToolPolicy {
+  LOCAL_APP_TOOL_POLICY_UNSPECIFIED = 0;
+  LOCAL_APP_TOOL_POLICY_NATIVE = 1;
+  LOCAL_APP_TOOL_POLICY_CLIENT_ONLY = 2;
 }
 
 // Original task admission, not a grant. Empty fields mean ordinary;

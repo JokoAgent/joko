@@ -116,6 +116,7 @@ const DESKTOP_CHANNELS = {
   codeHostLoginCancel: "joko:code-host-login:cancel",
   localAgentsList: "joko:local-agents:list",
   localAgentsReview: "joko:local-agents:review",
+  localAgentsSetVisibleSessions: "joko:local-agents:set-visible-sessions",
   localAgentsRevoke: "joko:local-agents:revoke",
   windowMinimize: "joko:window:minimize",
   windowToggleMaximize: "joko:window:toggle-maximize",
@@ -529,6 +530,8 @@ const desktopApi = Object.freeze({
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsList, mainDocumentOccurrence),
     review: (requestId: string): Promise<void> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsReview, mainDocumentOccurrence, requestId),
+    setVisibleSessions: (grantId: string, enabled: boolean): Promise<void> =>
+      ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsSetVisibleSessions, mainDocumentOccurrence, grantId, enabled),
     revoke: (grantId: string): Promise<void> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsRevoke, mainDocumentOccurrence, grantId)
   }) }),

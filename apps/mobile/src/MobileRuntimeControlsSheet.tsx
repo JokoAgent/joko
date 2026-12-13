@@ -390,7 +390,19 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
       </Text>}
     </>}
 
-    {controls.canSetPermission && <>
+    {controls.localAppToolPolicy !== undefined ? <>
+      <SectionTitle label={mobileMessage(locale, "common.permission")} colors={colors} />
+      <View style={[styles.settingRow, { borderColor: colors.border }]}>
+        <View style={styles.flex}>
+          <Text style={[styles.rowLabel, { color: colors.ink }]}>
+            {mobileMessage(locale, controls.localAppToolPolicy === "native" ? "controls.permission.localAppNative" : "controls.permission.localAppClientOnly")}
+          </Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>
+            {mobileMessage(locale, "controls.permission.localAppControlledDescription")}
+          </Text>
+        </View>
+      </View>
+    </> : controls.canSetPermission && <>
       <SectionTitle label={mobileMessage(locale, "common.permission")} colors={colors} />
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "controls.changePermission")} disabled={disabled}
         onPress={onOpenPermission} style={[styles.settingRow, { borderColor: colors.border }, disabled && styles.disabled]}>
@@ -414,7 +426,7 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
           trackColor={{ false: colors.border, true: colors.accent }} thumbColor={colors.surface} />
       </View>
     </>}
-    {!controls.canSwitchModel && !configurableCurrent && !controls.canSetPermission && !controls.canSetPlanMode
+    {!controls.canSwitchModel && !configurableCurrent && !controls.canSetPermission && controls.localAppToolPolicy === undefined && !controls.canSetPlanMode
       && <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "controls.noneMutable")}</Text>}
   </View>;
 }

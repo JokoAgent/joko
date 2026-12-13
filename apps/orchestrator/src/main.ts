@@ -192,7 +192,12 @@ async function main(): Promise<void> {
   let startupError: unknown;
   try {
     const localAgentApplications = desktopHostedPersistent && application.hostedAgents
-      ? new LocalAgentApplications({ store: application.store, connections: application.connections, runtime: application.hostedAgents })
+      ? new LocalAgentApplications({
+          store: application.store,
+          connections: application.connections,
+          runtime: application.hostedAgents,
+          sessionHost: application.sessionHost
+        })
       : undefined;
     if (localAgentApplications) application.registerServiceCleanup?.(() => localAgentApplications.close());
     const server = lifecycle.registerPublicServer(await createPublicServer(application, { localAgentApplications }));

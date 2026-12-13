@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/local_agent.proto.
  */
 export const file_joko_v1_local_agent: GenFile = /*@__PURE__*/
-  fileDesc("Chlqb2tvL3YxL2xvY2FsX2FnZW50LnByb3RvEgdqb2tvLnYxIkAKFUxvY2FsQWdlbnRBcHBsaWNhdGlvbhIRCgljbGllbnRfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIlUKHlJlcXVlc3RMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBIzCgthcHBsaWNhdGlvbhgBIAEoCzIeLmpva28udjEuTG9jYWxBZ2VudEFwcGxpY2F0aW9uImAKH1JlcXVlc3RMb2NhbEFnZW50QWNjZXNzUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCRINCgVjbGFpbRgCIAEoCRIaChJleHBpcmVzX2F0X3VuaXhfbXMYAyABKAQiQAobUmVhZExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSDQoFY2xhaW0YAiABKAkibgocUmVhZExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZRItCgVzdGF0ZRgBIAEoDjIeLmpva28udjEuTG9jYWxBZ2VudEFjY2Vzc1N0YXRlEhAKCGdyYW50X2lkGAIgASgJEg0KBXRva2VuGAMgASgJIkIKHUNhbmNlbExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSDQoFY2xhaW0YAiABKAkiIAoeQ2FuY2VsTG9jYWxBZ2VudEFjY2Vzc1Jlc3BvbnNlIoUBCh5EZXNrdG9wTG9jYWxBZ2VudEFjY2Vzc1JlcXVlc3QSEgoKcmVxdWVzdF9pZBgBIAEoCRIzCgthcHBsaWNhdGlvbhgCIAEoCzIeLmpva28udjEuTG9jYWxBZ2VudEFwcGxpY2F0aW9uEhoKEmV4cGlyZXNfYXRfdW5peF9tcxgDIAEoBCKMAQoWRGVza3RvcExvY2FsQWdlbnRHcmFudBIQCghncmFudF9pZBgBIAEoCRIzCgthcHBsaWNhdGlvbhgCIAEoCzIeLmpva28udjEuTG9jYWxBZ2VudEFwcGxpY2F0aW9uEhoKEmdyYW50ZWRfYXRfdW5peF9tcxgDIAEoBBIPCgdyZXRpcmVkGAQgASgIIh8KHUxpc3REZXNrdG9wTG9jYWxBZ2VudHNSZXF1ZXN0IowBCh5MaXN0RGVza3RvcExvY2FsQWdlbnRzUmVzcG9uc2USOQoIcmVxdWVzdHMYASADKAsyJy5qb2tvLnYxLkRlc2t0b3BMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBIvCgZncmFudHMYAiADKAsyHy5qb2tvLnYxLkRlc2t0b3BMb2NhbEFnZW50R3JhbnQiSQokRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSDQoFYWxsb3cYAiABKAgiJwolRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZSI4CiRSZXZva2VEZXNrdG9wTG9jYWxBZ2VudEFjY2Vzc1JlcXVlc3QSEAoIZ3JhbnRfaWQYASABKAkiJwolUmV2b2tlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZSIdChtMaXN0TG9jYWxBZ2VudE1vZGVsc1JlcXVlc3QiVAocTGlzdExvY2FsQWdlbnRNb2RlbHNSZXNwb25zZRI0CghiYWNrZW5kcxgBIAMoCzIiLmpva28udjEuSG9zdGVkQWdlbnRCYWNrZW5kQ2F0YWxvZyJGChVPcGVuTG9jYWxBZ2VudFJlcXVlc3QSLQoEb3BlbhgBIAEoCzIfLmpva28udjEuT3Blbkhvc3RlZEFnZW50UmVxdWVzdCJKChZPcGVuTG9jYWxBZ2VudFJlc3BvbnNlEjAKBnJlc3VsdBgBIAEoCzIgLmpva28udjEuT3Blbkhvc3RlZEFnZW50UmVzcG9uc2UiRgoVQ2FsbExvY2FsQWdlbnRSZXF1ZXN0Ei0KBGNhbGwYASABKAsyHy5qb2tvLnYxLkNhbGxIb3N0ZWRBZ2VudFJlcXVlc3QiSgoWQ2FsbExvY2FsQWdlbnRSZXNwb25zZRIwCgZyZXN1bHQYASABKAsyIC5qb2tvLnYxLkNhbGxIb3N0ZWRBZ2VudFJlc3BvbnNlIkgKFlBvbGxMb2NhbEFnZW50c1JlcXVlc3QSLgoEcG9sbBgBIAEoCzIgLmpva28udjEuUG9sbEhvc3RlZEFnZW50c1JlcXVlc3QiTAoXUG9sbExvY2FsQWdlbnRzUmVzcG9uc2USMQoGcmVzdWx0GAEgASgLMiEuam9rby52MS5Qb2xsSG9zdGVkQWdlbnRzUmVzcG9uc2UiSQoWUmVwbHlMb2NhbEFnZW50UmVxdWVzdBIvCgVyZXBseRgBIAEoCzIgLmpva28udjEuUmVwbHlIb3N0ZWRBZ2VudFJlcXVlc3QiTAoXUmVwbHlMb2NhbEFnZW50UmVzcG9uc2USMQoGcmVzdWx0GAEgASgLMiEuam9rby52MS5SZXBseUhvc3RlZEFnZW50UmVzcG9uc2UiVgodUmVhZExvY2FsQWdlbnRBcnRpZmFjdFJlcXVlc3QSNQoEcmVhZBgBIAEoCzInLmpva28udjEuUmVhZEhvc3RlZEFnZW50QXJ0aWZhY3RSZXF1ZXN0IloKHlJlYWRMb2NhbEFnZW50QXJ0aWZhY3RSZXNwb25zZRI4CgZyZXN1bHQYASABKAsyKC5qb2tvLnYxLlJlYWRIb3N0ZWRBZ2VudEFydGlmYWN0UmVzcG9uc2UiSQoWQ2xvc2VMb2NhbEFnZW50UmVxdWVzdBIvCgVjbG9zZRgBIAEoCzIgLmpva28udjEuQ2xvc2VIb3N0ZWRBZ2VudFJlcXVlc3QiTAoXQ2xvc2VMb2NhbEFnZW50UmVzcG9uc2USMQoGcmVzdWx0GAEgASgLMiEuam9rby52MS5DbG9zZUhvc3RlZEFnZW50UmVzcG9uc2UqswEKFUxvY2FsQWdlbnRBY2Nlc3NTdGF0ZRIoCiRMT0NBTF9BR0VOVF9BQ0NFU1NfU1RBVEVfVU5TUEVDSUZJRUQQABIkCiBMT0NBTF9BR0VOVF9BQ0NFU1NfU1RBVEVfUEVORElORxABEiUKIUxPQ0FMX0FHRU5UX0FDQ0VTU19TVEFURV9BUFBST1ZFRBACEiMKH0xPQ0FMX0FHRU5UX0FDQ0VTU19TVEFURV9ERU5JRUQQAzLJBwoRTG9jYWxBZ2VudFNlcnZpY2USbAoXUmVxdWVzdExvY2FsQWdlbnRBY2Nlc3MSJy5qb2tvLnYxLlJlcXVlc3RMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBooLmpva28udjEuUmVxdWVzdExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZRJjChRSZWFkTG9jYWxBZ2VudEFjY2VzcxIkLmpva28udjEuUmVhZExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0GiUuam9rby52MS5SZWFkTG9jYWxBZ2VudEFjY2Vzc1Jlc3BvbnNlEmkKFkNhbmNlbExvY2FsQWdlbnRBY2Nlc3MSJi5qb2tvLnYxLkNhbmNlbExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0Gicuam9rby52MS5DYW5jZWxMb2NhbEFnZW50QWNjZXNzUmVzcG9uc2USYwoUTGlzdExvY2FsQWdlbnRNb2RlbHMSJC5qb2tvLnYxLkxpc3RMb2NhbEFnZW50TW9kZWxzUmVxdWVzdBolLmpva28udjEuTGlzdExvY2FsQWdlbnRNb2RlbHNSZXNwb25zZRJRCg5PcGVuTG9jYWxBZ2VudBIeLmpva28udjEuT3BlbkxvY2FsQWdlbnRSZXF1ZXN0Gh8uam9rby52MS5PcGVuTG9jYWxBZ2VudFJlc3BvbnNlElEKDkNhbGxMb2NhbEFnZW50Eh4uam9rby52MS5DYWxsTG9jYWxBZ2VudFJlcXVlc3QaHy5qb2tvLnYxLkNhbGxMb2NhbEFnZW50UmVzcG9uc2USVAoPUG9sbExvY2FsQWdlbnRzEh8uam9rby52MS5Qb2xsTG9jYWxBZ2VudHNSZXF1ZXN0GiAuam9rby52MS5Qb2xsTG9jYWxBZ2VudHNSZXNwb25zZRJUCg9SZXBseUxvY2FsQWdlbnQSHy5qb2tvLnYxLlJlcGx5TG9jYWxBZ2VudFJlcXVlc3QaIC5qb2tvLnYxLlJlcGx5TG9jYWxBZ2VudFJlc3BvbnNlEmkKFlJlYWRMb2NhbEFnZW50QXJ0aWZhY3QSJi5qb2tvLnYxLlJlYWRMb2NhbEFnZW50QXJ0aWZhY3RSZXF1ZXN0Gicuam9rby52MS5SZWFkTG9jYWxBZ2VudEFydGlmYWN0UmVzcG9uc2USVAoPQ2xvc2VMb2NhbEFnZW50Eh8uam9rby52MS5DbG9zZUxvY2FsQWdlbnRSZXF1ZXN0GiAuam9rby52MS5DbG9zZUxvY2FsQWdlbnRSZXNwb25zZTKFAwoYRGVza3RvcExvY2FsQWdlbnRTZXJ2aWNlEmkKFkxpc3REZXNrdG9wTG9jYWxBZ2VudHMSJi5qb2tvLnYxLkxpc3REZXNrdG9wTG9jYWxBZ2VudHNSZXF1ZXN0Gicuam9rby52MS5MaXN0RGVza3RvcExvY2FsQWdlbnRzUmVzcG9uc2USfgodRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3MSLS5qb2tvLnYxLkRlY2lkZURlc2t0b3BMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBouLmpva28udjEuRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZRJ+Ch1SZXZva2VEZXNrdG9wTG9jYWxBZ2VudEFjY2VzcxItLmpva28udjEuUmV2b2tlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0Gi4uam9rby52MS5SZXZva2VEZXNrdG9wTG9jYWxBZ2VudEFjY2Vzc1Jlc3BvbnNlYgZwcm90bzM", [file_joko_v1_hosted_agent]);
+  fileDesc("Chlqb2tvL3YxL2xvY2FsX2FnZW50LnByb3RvEgdqb2tvLnYxIkAKFUxvY2FsQWdlbnRBcHBsaWNhdGlvbhIRCgljbGllbnRfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIlUKHlJlcXVlc3RMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBIzCgthcHBsaWNhdGlvbhgBIAEoCzIeLmpva28udjEuTG9jYWxBZ2VudEFwcGxpY2F0aW9uImAKH1JlcXVlc3RMb2NhbEFnZW50QWNjZXNzUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCRINCgVjbGFpbRgCIAEoCRIaChJleHBpcmVzX2F0X3VuaXhfbXMYAyABKAQiQAobUmVhZExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSDQoFY2xhaW0YAiABKAkibgocUmVhZExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZRItCgVzdGF0ZRgBIAEoDjIeLmpva28udjEuTG9jYWxBZ2VudEFjY2Vzc1N0YXRlEhAKCGdyYW50X2lkGAIgASgJEg0KBXRva2VuGAMgASgJIkIKHUNhbmNlbExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSDQoFY2xhaW0YAiABKAkiIAoeQ2FuY2VsTG9jYWxBZ2VudEFjY2Vzc1Jlc3BvbnNlIoUBCh5EZXNrdG9wTG9jYWxBZ2VudEFjY2Vzc1JlcXVlc3QSEgoKcmVxdWVzdF9pZBgBIAEoCRIzCgthcHBsaWNhdGlvbhgCIAEoCzIeLmpva28udjEuTG9jYWxBZ2VudEFwcGxpY2F0aW9uEhoKEmV4cGlyZXNfYXRfdW5peF9tcxgDIAEoBCKtAQoWRGVza3RvcExvY2FsQWdlbnRHcmFudBIQCghncmFudF9pZBgBIAEoCRIzCgthcHBsaWNhdGlvbhgCIAEoCzIeLmpva28udjEuTG9jYWxBZ2VudEFwcGxpY2F0aW9uEhoKEmdyYW50ZWRfYXRfdW5peF9tcxgDIAEoBBIPCgdyZXRpcmVkGAQgASgIEh8KF2NyZWF0ZV92aXNpYmxlX3Nlc3Npb25zGAUgASgIIh8KHUxpc3REZXNrdG9wTG9jYWxBZ2VudHNSZXF1ZXN0IowBCh5MaXN0RGVza3RvcExvY2FsQWdlbnRzUmVzcG9uc2USOQoIcmVxdWVzdHMYASADKAsyJy5qb2tvLnYxLkRlc2t0b3BMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBIvCgZncmFudHMYAiADKAsyHy5qb2tvLnYxLkRlc2t0b3BMb2NhbEFnZW50R3JhbnQiSQokRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSDQoFYWxsb3cYAiABKAgiJwolRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZSJfCipTZXREZXNrdG9wTG9jYWxBZ2VudFZpc2libGVTZXNzaW9uc1JlcXVlc3QSEAoIZ3JhbnRfaWQYASABKAkSHwoXY3JlYXRlX3Zpc2libGVfc2Vzc2lvbnMYAiABKAgiXQorU2V0RGVza3RvcExvY2FsQWdlbnRWaXNpYmxlU2Vzc2lvbnNSZXNwb25zZRIuCgVncmFudBgBIAEoCzIfLmpva28udjEuRGVza3RvcExvY2FsQWdlbnRHcmFudCI4CiRSZXZva2VEZXNrdG9wTG9jYWxBZ2VudEFjY2Vzc1JlcXVlc3QSEAoIZ3JhbnRfaWQYASABKAkiJwolUmV2b2tlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZSIdChtMaXN0TG9jYWxBZ2VudE1vZGVsc1JlcXVlc3QiVAocTGlzdExvY2FsQWdlbnRNb2RlbHNSZXNwb25zZRI0CghiYWNrZW5kcxgBIAMoCzIiLmpva28udjEuSG9zdGVkQWdlbnRCYWNrZW5kQ2F0YWxvZyJGChVPcGVuTG9jYWxBZ2VudFJlcXVlc3QSLQoEb3BlbhgBIAEoCzIfLmpva28udjEuT3Blbkhvc3RlZEFnZW50UmVxdWVzdCJKChZPcGVuTG9jYWxBZ2VudFJlc3BvbnNlEjAKBnJlc3VsdBgBIAEoCzIgLmpva28udjEuT3Blbkhvc3RlZEFnZW50UmVzcG9uc2UiRgoVQ2FsbExvY2FsQWdlbnRSZXF1ZXN0Ei0KBGNhbGwYASABKAsyHy5qb2tvLnYxLkNhbGxIb3N0ZWRBZ2VudFJlcXVlc3QiSgoWQ2FsbExvY2FsQWdlbnRSZXNwb25zZRIwCgZyZXN1bHQYASABKAsyIC5qb2tvLnYxLkNhbGxIb3N0ZWRBZ2VudFJlc3BvbnNlIkgKFlBvbGxMb2NhbEFnZW50c1JlcXVlc3QSLgoEcG9sbBgBIAEoCzIgLmpva28udjEuUG9sbEhvc3RlZEFnZW50c1JlcXVlc3QiTAoXUG9sbExvY2FsQWdlbnRzUmVzcG9uc2USMQoGcmVzdWx0GAEgASgLMiEuam9rby52MS5Qb2xsSG9zdGVkQWdlbnRzUmVzcG9uc2UiSQoWUmVwbHlMb2NhbEFnZW50UmVxdWVzdBIvCgVyZXBseRgBIAEoCzIgLmpva28udjEuUmVwbHlIb3N0ZWRBZ2VudFJlcXVlc3QiTAoXUmVwbHlMb2NhbEFnZW50UmVzcG9uc2USMQoGcmVzdWx0GAEgASgLMiEuam9rby52MS5SZXBseUhvc3RlZEFnZW50UmVzcG9uc2UiVgodUmVhZExvY2FsQWdlbnRBcnRpZmFjdFJlcXVlc3QSNQoEcmVhZBgBIAEoCzInLmpva28udjEuUmVhZEhvc3RlZEFnZW50QXJ0aWZhY3RSZXF1ZXN0IloKHlJlYWRMb2NhbEFnZW50QXJ0aWZhY3RSZXNwb25zZRI4CgZyZXN1bHQYASABKAsyKC5qb2tvLnYxLlJlYWRIb3N0ZWRBZ2VudEFydGlmYWN0UmVzcG9uc2UiSQoWQ2xvc2VMb2NhbEFnZW50UmVxdWVzdBIvCgVjbG9zZRgBIAEoCzIgLmpva28udjEuQ2xvc2VIb3N0ZWRBZ2VudFJlcXVlc3QiTAoXQ2xvc2VMb2NhbEFnZW50UmVzcG9uc2USMQoGcmVzdWx0GAEgASgLMiEuam9rby52MS5DbG9zZUhvc3RlZEFnZW50UmVzcG9uc2UqswEKFUxvY2FsQWdlbnRBY2Nlc3NTdGF0ZRIoCiRMT0NBTF9BR0VOVF9BQ0NFU1NfU1RBVEVfVU5TUEVDSUZJRUQQABIkCiBMT0NBTF9BR0VOVF9BQ0NFU1NfU1RBVEVfUEVORElORxABEiUKIUxPQ0FMX0FHRU5UX0FDQ0VTU19TVEFURV9BUFBST1ZFRBACEiMKH0xPQ0FMX0FHRU5UX0FDQ0VTU19TVEFURV9ERU5JRUQQAzLJBwoRTG9jYWxBZ2VudFNlcnZpY2USbAoXUmVxdWVzdExvY2FsQWdlbnRBY2Nlc3MSJy5qb2tvLnYxLlJlcXVlc3RMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBooLmpva28udjEuUmVxdWVzdExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZRJjChRSZWFkTG9jYWxBZ2VudEFjY2VzcxIkLmpva28udjEuUmVhZExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0GiUuam9rby52MS5SZWFkTG9jYWxBZ2VudEFjY2Vzc1Jlc3BvbnNlEmkKFkNhbmNlbExvY2FsQWdlbnRBY2Nlc3MSJi5qb2tvLnYxLkNhbmNlbExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0Gicuam9rby52MS5DYW5jZWxMb2NhbEFnZW50QWNjZXNzUmVzcG9uc2USYwoUTGlzdExvY2FsQWdlbnRNb2RlbHMSJC5qb2tvLnYxLkxpc3RMb2NhbEFnZW50TW9kZWxzUmVxdWVzdBolLmpva28udjEuTGlzdExvY2FsQWdlbnRNb2RlbHNSZXNwb25zZRJRCg5PcGVuTG9jYWxBZ2VudBIeLmpva28udjEuT3BlbkxvY2FsQWdlbnRSZXF1ZXN0Gh8uam9rby52MS5PcGVuTG9jYWxBZ2VudFJlc3BvbnNlElEKDkNhbGxMb2NhbEFnZW50Eh4uam9rby52MS5DYWxsTG9jYWxBZ2VudFJlcXVlc3QaHy5qb2tvLnYxLkNhbGxMb2NhbEFnZW50UmVzcG9uc2USVAoPUG9sbExvY2FsQWdlbnRzEh8uam9rby52MS5Qb2xsTG9jYWxBZ2VudHNSZXF1ZXN0GiAuam9rby52MS5Qb2xsTG9jYWxBZ2VudHNSZXNwb25zZRJUCg9SZXBseUxvY2FsQWdlbnQSHy5qb2tvLnYxLlJlcGx5TG9jYWxBZ2VudFJlcXVlc3QaIC5qb2tvLnYxLlJlcGx5TG9jYWxBZ2VudFJlc3BvbnNlEmkKFlJlYWRMb2NhbEFnZW50QXJ0aWZhY3QSJi5qb2tvLnYxLlJlYWRMb2NhbEFnZW50QXJ0aWZhY3RSZXF1ZXN0Gicuam9rby52MS5SZWFkTG9jYWxBZ2VudEFydGlmYWN0UmVzcG9uc2USVAoPQ2xvc2VMb2NhbEFnZW50Eh8uam9rby52MS5DbG9zZUxvY2FsQWdlbnRSZXF1ZXN0GiAuam9rby52MS5DbG9zZUxvY2FsQWdlbnRSZXNwb25zZTKYBAoYRGVza3RvcExvY2FsQWdlbnRTZXJ2aWNlEmkKFkxpc3REZXNrdG9wTG9jYWxBZ2VudHMSJi5qb2tvLnYxLkxpc3REZXNrdG9wTG9jYWxBZ2VudHNSZXF1ZXN0Gicuam9rby52MS5MaXN0RGVza3RvcExvY2FsQWdlbnRzUmVzcG9uc2USfgodRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3MSLS5qb2tvLnYxLkRlY2lkZURlc2t0b3BMb2NhbEFnZW50QWNjZXNzUmVxdWVzdBouLmpva28udjEuRGVjaWRlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXNwb25zZRKQAQojU2V0RGVza3RvcExvY2FsQWdlbnRWaXNpYmxlU2Vzc2lvbnMSMy5qb2tvLnYxLlNldERlc2t0b3BMb2NhbEFnZW50VmlzaWJsZVNlc3Npb25zUmVxdWVzdBo0Lmpva28udjEuU2V0RGVza3RvcExvY2FsQWdlbnRWaXNpYmxlU2Vzc2lvbnNSZXNwb25zZRJ+Ch1SZXZva2VEZXNrdG9wTG9jYWxBZ2VudEFjY2VzcxItLmpva28udjEuUmV2b2tlRGVza3RvcExvY2FsQWdlbnRBY2Nlc3NSZXF1ZXN0Gi4uam9rby52MS5SZXZva2VEZXNrdG9wTG9jYWxBZ2VudEFjY2Vzc1Jlc3BvbnNlYgZwcm90bzM", [file_joko_v1_hosted_agent]);
 
 /**
  * @generated from message joko.v1.LocalAgentApplication
@@ -214,6 +214,11 @@ export type DesktopLocalAgentGrant = Message<"joko.v1.DesktopLocalAgentGrant"> &
    * @generated from field: bool retired = 4;
    */
   retired: boolean;
+
+  /**
+   * @generated from field: bool create_visible_sessions = 5;
+   */
+  createVisibleSessions: boolean;
 };
 
 /**
@@ -294,6 +299,45 @@ export const DecideDesktopLocalAgentAccessResponseSchema: GenMessage<DecideDeskt
   messageDesc(file_joko_v1_local_agent, 12);
 
 /**
+ * @generated from message joko.v1.SetDesktopLocalAgentVisibleSessionsRequest
+ */
+export type SetDesktopLocalAgentVisibleSessionsRequest = Message<"joko.v1.SetDesktopLocalAgentVisibleSessionsRequest"> & {
+  /**
+   * @generated from field: string grant_id = 1;
+   */
+  grantId: string;
+
+  /**
+   * @generated from field: bool create_visible_sessions = 2;
+   */
+  createVisibleSessions: boolean;
+};
+
+/**
+ * Describes the message joko.v1.SetDesktopLocalAgentVisibleSessionsRequest.
+ * Use `create(SetDesktopLocalAgentVisibleSessionsRequestSchema)` to create a new message.
+ */
+export const SetDesktopLocalAgentVisibleSessionsRequestSchema: GenMessage<SetDesktopLocalAgentVisibleSessionsRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_local_agent, 13);
+
+/**
+ * @generated from message joko.v1.SetDesktopLocalAgentVisibleSessionsResponse
+ */
+export type SetDesktopLocalAgentVisibleSessionsResponse = Message<"joko.v1.SetDesktopLocalAgentVisibleSessionsResponse"> & {
+  /**
+   * @generated from field: joko.v1.DesktopLocalAgentGrant grant = 1;
+   */
+  grant?: DesktopLocalAgentGrant | undefined;
+};
+
+/**
+ * Describes the message joko.v1.SetDesktopLocalAgentVisibleSessionsResponse.
+ * Use `create(SetDesktopLocalAgentVisibleSessionsResponseSchema)` to create a new message.
+ */
+export const SetDesktopLocalAgentVisibleSessionsResponseSchema: GenMessage<SetDesktopLocalAgentVisibleSessionsResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_local_agent, 14);
+
+/**
  * @generated from message joko.v1.RevokeDesktopLocalAgentAccessRequest
  */
 export type RevokeDesktopLocalAgentAccessRequest = Message<"joko.v1.RevokeDesktopLocalAgentAccessRequest"> & {
@@ -308,7 +352,7 @@ export type RevokeDesktopLocalAgentAccessRequest = Message<"joko.v1.RevokeDeskto
  * Use `create(RevokeDesktopLocalAgentAccessRequestSchema)` to create a new message.
  */
 export const RevokeDesktopLocalAgentAccessRequestSchema: GenMessage<RevokeDesktopLocalAgentAccessRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 13);
+  messageDesc(file_joko_v1_local_agent, 15);
 
 /**
  * @generated from message joko.v1.RevokeDesktopLocalAgentAccessResponse
@@ -321,7 +365,7 @@ export type RevokeDesktopLocalAgentAccessResponse = Message<"joko.v1.RevokeDeskt
  * Use `create(RevokeDesktopLocalAgentAccessResponseSchema)` to create a new message.
  */
 export const RevokeDesktopLocalAgentAccessResponseSchema: GenMessage<RevokeDesktopLocalAgentAccessResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 14);
+  messageDesc(file_joko_v1_local_agent, 16);
 
 /**
  * @generated from message joko.v1.ListLocalAgentModelsRequest
@@ -334,7 +378,7 @@ export type ListLocalAgentModelsRequest = Message<"joko.v1.ListLocalAgentModelsR
  * Use `create(ListLocalAgentModelsRequestSchema)` to create a new message.
  */
 export const ListLocalAgentModelsRequestSchema: GenMessage<ListLocalAgentModelsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 15);
+  messageDesc(file_joko_v1_local_agent, 17);
 
 /**
  * @generated from message joko.v1.ListLocalAgentModelsResponse
@@ -351,7 +395,7 @@ export type ListLocalAgentModelsResponse = Message<"joko.v1.ListLocalAgentModels
  * Use `create(ListLocalAgentModelsResponseSchema)` to create a new message.
  */
 export const ListLocalAgentModelsResponseSchema: GenMessage<ListLocalAgentModelsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 16);
+  messageDesc(file_joko_v1_local_agent, 18);
 
 /**
  * @generated from message joko.v1.OpenLocalAgentRequest
@@ -368,7 +412,7 @@ export type OpenLocalAgentRequest = Message<"joko.v1.OpenLocalAgentRequest"> & {
  * Use `create(OpenLocalAgentRequestSchema)` to create a new message.
  */
 export const OpenLocalAgentRequestSchema: GenMessage<OpenLocalAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 17);
+  messageDesc(file_joko_v1_local_agent, 19);
 
 /**
  * @generated from message joko.v1.OpenLocalAgentResponse
@@ -385,7 +429,7 @@ export type OpenLocalAgentResponse = Message<"joko.v1.OpenLocalAgentResponse"> &
  * Use `create(OpenLocalAgentResponseSchema)` to create a new message.
  */
 export const OpenLocalAgentResponseSchema: GenMessage<OpenLocalAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 18);
+  messageDesc(file_joko_v1_local_agent, 20);
 
 /**
  * @generated from message joko.v1.CallLocalAgentRequest
@@ -402,7 +446,7 @@ export type CallLocalAgentRequest = Message<"joko.v1.CallLocalAgentRequest"> & {
  * Use `create(CallLocalAgentRequestSchema)` to create a new message.
  */
 export const CallLocalAgentRequestSchema: GenMessage<CallLocalAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 19);
+  messageDesc(file_joko_v1_local_agent, 21);
 
 /**
  * @generated from message joko.v1.CallLocalAgentResponse
@@ -419,7 +463,7 @@ export type CallLocalAgentResponse = Message<"joko.v1.CallLocalAgentResponse"> &
  * Use `create(CallLocalAgentResponseSchema)` to create a new message.
  */
 export const CallLocalAgentResponseSchema: GenMessage<CallLocalAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 20);
+  messageDesc(file_joko_v1_local_agent, 22);
 
 /**
  * @generated from message joko.v1.PollLocalAgentsRequest
@@ -436,7 +480,7 @@ export type PollLocalAgentsRequest = Message<"joko.v1.PollLocalAgentsRequest"> &
  * Use `create(PollLocalAgentsRequestSchema)` to create a new message.
  */
 export const PollLocalAgentsRequestSchema: GenMessage<PollLocalAgentsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 21);
+  messageDesc(file_joko_v1_local_agent, 23);
 
 /**
  * @generated from message joko.v1.PollLocalAgentsResponse
@@ -453,7 +497,7 @@ export type PollLocalAgentsResponse = Message<"joko.v1.PollLocalAgentsResponse">
  * Use `create(PollLocalAgentsResponseSchema)` to create a new message.
  */
 export const PollLocalAgentsResponseSchema: GenMessage<PollLocalAgentsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 22);
+  messageDesc(file_joko_v1_local_agent, 24);
 
 /**
  * @generated from message joko.v1.ReplyLocalAgentRequest
@@ -470,7 +514,7 @@ export type ReplyLocalAgentRequest = Message<"joko.v1.ReplyLocalAgentRequest"> &
  * Use `create(ReplyLocalAgentRequestSchema)` to create a new message.
  */
 export const ReplyLocalAgentRequestSchema: GenMessage<ReplyLocalAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 23);
+  messageDesc(file_joko_v1_local_agent, 25);
 
 /**
  * @generated from message joko.v1.ReplyLocalAgentResponse
@@ -487,7 +531,7 @@ export type ReplyLocalAgentResponse = Message<"joko.v1.ReplyLocalAgentResponse">
  * Use `create(ReplyLocalAgentResponseSchema)` to create a new message.
  */
 export const ReplyLocalAgentResponseSchema: GenMessage<ReplyLocalAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 24);
+  messageDesc(file_joko_v1_local_agent, 26);
 
 /**
  * @generated from message joko.v1.ReadLocalAgentArtifactRequest
@@ -504,7 +548,7 @@ export type ReadLocalAgentArtifactRequest = Message<"joko.v1.ReadLocalAgentArtif
  * Use `create(ReadLocalAgentArtifactRequestSchema)` to create a new message.
  */
 export const ReadLocalAgentArtifactRequestSchema: GenMessage<ReadLocalAgentArtifactRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 25);
+  messageDesc(file_joko_v1_local_agent, 27);
 
 /**
  * @generated from message joko.v1.ReadLocalAgentArtifactResponse
@@ -521,7 +565,7 @@ export type ReadLocalAgentArtifactResponse = Message<"joko.v1.ReadLocalAgentArti
  * Use `create(ReadLocalAgentArtifactResponseSchema)` to create a new message.
  */
 export const ReadLocalAgentArtifactResponseSchema: GenMessage<ReadLocalAgentArtifactResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 26);
+  messageDesc(file_joko_v1_local_agent, 28);
 
 /**
  * @generated from message joko.v1.CloseLocalAgentRequest
@@ -538,7 +582,7 @@ export type CloseLocalAgentRequest = Message<"joko.v1.CloseLocalAgentRequest"> &
  * Use `create(CloseLocalAgentRequestSchema)` to create a new message.
  */
 export const CloseLocalAgentRequestSchema: GenMessage<CloseLocalAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 27);
+  messageDesc(file_joko_v1_local_agent, 29);
 
 /**
  * @generated from message joko.v1.CloseLocalAgentResponse
@@ -555,7 +599,7 @@ export type CloseLocalAgentResponse = Message<"joko.v1.CloseLocalAgentResponse">
  * Use `create(CloseLocalAgentResponseSchema)` to create a new message.
  */
 export const CloseLocalAgentResponseSchema: GenMessage<CloseLocalAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_local_agent, 28);
+  messageDesc(file_joko_v1_local_agent, 30);
 
 /**
  * @generated from enum joko.v1.LocalAgentAccessState
@@ -699,6 +743,14 @@ export const DesktopLocalAgentService: GenService<{
     methodKind: "unary";
     input: typeof DecideDesktopLocalAgentAccessRequestSchema;
     output: typeof DecideDesktopLocalAgentAccessResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.DesktopLocalAgentService.SetDesktopLocalAgentVisibleSessions
+   */
+  setDesktopLocalAgentVisibleSessions: {
+    methodKind: "unary";
+    input: typeof SetDesktopLocalAgentVisibleSessionsRequestSchema;
+    output: typeof SetDesktopLocalAgentVisibleSessionsResponseSchema;
   },
   /**
    * @generated from rpc joko.v1.DesktopLocalAgentService.RevokeDesktopLocalAgentAccess

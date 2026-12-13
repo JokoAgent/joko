@@ -388,6 +388,7 @@ export interface SessionMappingContext {
   readonly sideChatSourceAllowed?: boolean;
   readonly historyForkSourceAllowed?: boolean;
   readonly historyRewindAllowed?: boolean;
+  readonly localAppToolPolicy?: "native" | "client-only";
   readonly inboxSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
   readonly provisionalDraftId?: string;
@@ -694,6 +695,11 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
     sideChatSourceAllowed: context.sideChatSourceAllowed,
     historyForkSourceAllowed: context.historyForkSourceAllowed,
     historyRewindAllowed: context.historyRewindAllowed,
+    localAppToolPolicy: context.localAppToolPolicy === "native"
+      ? contract.LocalAppToolPolicy.NATIVE
+      : context.localAppToolPolicy === "client-only"
+        ? contract.LocalAppToolPolicy.CLIENT_ONLY
+        : contract.LocalAppToolPolicy.UNSPECIFIED,
     provisionalDraftId: context.provisionalDraftId ?? "",
     ...(context.localWorkspace === undefined ? {} : { localWorkspace: message<contract.SessionLocalWorkspace>("joko.v1.SessionLocalWorkspace", context.localWorkspace) }),
     sessionId: session.id,

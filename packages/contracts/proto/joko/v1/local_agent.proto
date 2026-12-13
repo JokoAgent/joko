@@ -23,6 +23,7 @@ service LocalAgentService {
 service DesktopLocalAgentService {
   rpc ListDesktopLocalAgents(ListDesktopLocalAgentsRequest) returns (ListDesktopLocalAgentsResponse);
   rpc DecideDesktopLocalAgentAccess(DecideDesktopLocalAgentAccessRequest) returns (DecideDesktopLocalAgentAccessResponse);
+  rpc SetDesktopLocalAgentVisibleSessions(SetDesktopLocalAgentVisibleSessionsRequest) returns (SetDesktopLocalAgentVisibleSessionsResponse);
   rpc RevokeDesktopLocalAgentAccess(RevokeDesktopLocalAgentAccessRequest) returns (RevokeDesktopLocalAgentAccessResponse);
 }
 
@@ -69,6 +70,7 @@ message DesktopLocalAgentGrant {
   LocalAgentApplication application = 2;
   uint64 granted_at_unix_ms = 3;
   bool retired = 4;
+  bool create_visible_sessions = 5;
 }
 message ListDesktopLocalAgentsRequest {}
 message ListDesktopLocalAgentsResponse {
@@ -80,6 +82,13 @@ message DecideDesktopLocalAgentAccessRequest {
   bool allow = 2;
 }
 message DecideDesktopLocalAgentAccessResponse {}
+message SetDesktopLocalAgentVisibleSessionsRequest {
+  string grant_id = 1;
+  bool create_visible_sessions = 2;
+}
+message SetDesktopLocalAgentVisibleSessionsResponse {
+  DesktopLocalAgentGrant grant = 1;
+}
 message RevokeDesktopLocalAgentAccessRequest { string grant_id = 1; }
 message RevokeDesktopLocalAgentAccessResponse {}
 

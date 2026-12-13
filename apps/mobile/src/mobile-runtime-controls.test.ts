@@ -9,6 +9,7 @@ import {
   DeviceKind,
   DeviceSchema,
   EntityVersionSchema,
+  LocalAppToolPolicy,
   ModelDeclaredModalitiesSchema,
   ModelDescriptorSchema,
   ModelInputModality,
@@ -225,6 +226,21 @@ describe("mobile runtime controls", () => {
     expect(malformedControls?.canSetPermission).toBe(false);
     expect(malformedControls?.canSetPlanMode).toBe(true);
     expect(() => assertMobilePermissionMode(malformedControls!, PermissionMode.AUTO)).toThrow(/unavailable/u);
+
+    for (const [policy, expected] of [
+      [LocalAppToolPolicy.NATIVE, "native"],
+      [LocalAppToolPolicy.CLIENT_ONLY, "client-only"]
+    ] as const) {
+      const ownedDetail = {
+        ...detail,
+        sessions: detail.sessions.map((item) => ({ ...item, localAppToolPolicy: policy }))
+      };
+      const locked = resolveMobileRuntimeControls(identity, owner, ownedDetail, "session");
+      expect(locked?.localAppToolPolicy).toBe(expected);
+      expect(locked?.canSetPermission).toBe(false);
+      expect(locked?.permissionModes).toEqual([]);
+      expect(() => assertMobilePermissionMode(locked!, PermissionMode.AUTO)).toThrow(/unavailable/u);
+    }
   });
 
   it("validates route, effort, and Fast Mode as independent advertised axes", () => {

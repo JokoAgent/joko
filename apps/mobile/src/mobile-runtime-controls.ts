@@ -2,6 +2,7 @@ import {
   CapabilitySupport,
   ConnectionState,
   DeviceKind,
+  LocalAppToolPolicy,
   ModelInputModality,
   ModelOutputModality,
   ModelSourceKind,
@@ -86,6 +87,7 @@ export interface MobileRuntimeControls {
   readonly canSetFastMode: boolean;
   readonly permissionModes: readonly PermissionMode[];
   readonly canSetPermission: boolean;
+  readonly localAppToolPolicy?: "native" | "client-only";
   readonly canSetPlanMode: boolean;
   readonly favorites: readonly MobileModelFavoriteConfiguration[];
   readonly favoriteRevision: bigint;
@@ -256,9 +258,15 @@ export function resolveMobileRuntimeControls(
       } satisfies MobileCurrentModel
     : undefined;
 
-  const permissionModes = advertisedPermissionModes(backend);
+  const localAppToolPolicy = session.localAppToolPolicy === LocalAppToolPolicy.NATIVE
+    ? "native" as const
+    : session.localAppToolPolicy === LocalAppToolPolicy.CLIENT_ONLY
+      ? "client-only" as const
+      : undefined;
+  const permissionModes = localAppToolPolicy === undefined ? advertisedPermissionModes(backend) : [];
   const permissionChange = typedPermissionCapability(backend, capabilityNames.permissionChange);
-  const canSetPermission = permissionModes.length > 0
+  const canSetPermission = localAppToolPolicy === undefined
+    && permissionModes.length > 0
     && permissionChange?.mutableDuringSession === true
     && validPermissionMode(session.permissionMode);
   const canSetPlanMode = supportedCapability(backend, capabilityNames.planMode) !== undefined;
@@ -309,6 +317,7 @@ export function resolveMobileRuntimeControls(
     canSetFastMode,
     permissionModes,
     canSetPermission,
+    ...(localAppToolPolicy === undefined ? {} : { localAppToolPolicy }),
     canSetPlanMode,
     favorites: favorites.filter((favorite) => (unifiedSources || favorite.backendId === session.backendId)
       && validRoutes.some(route => route.backendId === favorite.backendId && route.providerId === favorite.providerId && route.modelId === favorite.modelId

@@ -1595,6 +1595,7 @@ export interface SessionView {
   readonly historyForkSourceAllowed?: boolean;
   /** Explicit host authority, never inferred from message deletion or native navigation. */
   readonly historyRewindAllowed?: boolean;
+  readonly localAppToolPolicy?: "native" | "client-only";
   readonly inboxSnoozeAllowed?: boolean;
   readonly snooze?: { readonly setAt: number; readonly until?: number };
   readonly provisionalDraftId?: string;

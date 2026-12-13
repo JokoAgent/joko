@@ -525,6 +525,7 @@ interface JokoDesktopApi {
   readonly localAgents?: {
     list(): Promise<{ readonly origin: string; readonly applications: import("@joko/contracts").ListDesktopLocalAgentsResponse }>;
     review(requestId: string): Promise<void>;
+    setVisibleSessions(grantId: string, enabled: boolean): Promise<void>;
     revoke(grantId: string): Promise<void>;
   };
   readonly voiceConversation?: { control(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };

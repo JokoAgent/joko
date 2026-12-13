@@ -39,9 +39,9 @@ import { WorkspaceTextPreviewCache, workspacePreviewConnectionFailure } from "./
 import { isWorkspaceDirectoryArchiveName, WORKSPACE_DIRECTORY_ARCHIVE_MAXIMUM_BYTES, WORKSPACE_DIRECTORY_ARCHIVE_MEDIA_TYPE } from "@joko/contracts";
 import { hostedAgentSettingsMutation, projectHostedAgentCatalog, projectHostedAgentSettings, type HostedAgentSettingsUpdate,
   type HostedAgentSettingsView, type HostedAgentCatalogView } from "./hosted-agent-settings.js";
-import {
-  HelpService,
+import { HelpService,
   HelpRole,
+  LocalAppToolPolicy,
   TargetBranchCheckoutStrategy,
   WorktreeRecycleAction,
   WorktreeRecycleState,
@@ -17101,6 +17101,11 @@ function mapSession(
     } }),
     ...(session.historyForkSourceAllowed === undefined ? {} : { historyForkSourceAllowed: session.historyForkSourceAllowed }),
     ...(session.historyRewindAllowed === undefined ? {} : { historyRewindAllowed: session.historyRewindAllowed }),
+    ...(session.localAppToolPolicy === LocalAppToolPolicy.NATIVE
+      ? { localAppToolPolicy: "native" as const }
+      : session.localAppToolPolicy === LocalAppToolPolicy.CLIENT_ONLY
+        ? { localAppToolPolicy: "client-only" as const }
+        : {}),
     ...(descriptor !== undefined
       ? { model: mapModel(descriptor, selectedProvider) }
       : selected === undefined ? {} : { model: unavailableSessionModel(session.backendId, selected.providerId, selected.modelId, selectedProvider) }),

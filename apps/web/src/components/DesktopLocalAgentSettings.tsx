@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import type { Translator } from "./types.js";
-import { Button } from "./ui.js";
+import { Button, CheckboxControl } from "./ui.js";
 
 type LocalAgentApi = NonNullable<JokoDesktopApi["localAgents"]>;
 
@@ -52,7 +52,18 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
         </article>)}
         {snapshot.applications.grants.map(grant => <article key={grant.grantId}>
           <div><span><strong>{grant.application?.displayName}</strong><small>{grant.application?.clientId}</small>
-            {grant.retired && <small role="status">{t("settings.localAgents.retired")}</small>}</span></div>
+            {grant.retired && <small role="status">{t("settings.localAgents.retired")}</small>}
+            {!grant.retired && <label className="settings-checkbox-row" style={{ marginTop: 6, display: "flex", alignItems: "flex-start", gap: 8 }}>
+              <CheckboxControl
+                checked={grant.createVisibleSessions === true}
+                disabled={pending}
+                onChange={(event) => void change(() => api.setVisibleSessions(grant.grantId, event.target.checked))}
+              />
+              <span>
+                <span>{t("settings.localAgents.createVisibleSessions")}</span>
+                <small style={{ display: "block" }}>{t("settings.localAgents.createVisibleSessionsHint")}</small>
+              </span>
+            </label>}</span></div>
           <Button disabled={pending} tone="ghost" onClick={() => void change(() => api.revoke(grant.grantId))}>
             {t(grant.retired ? "common.retry" : "settings.localAgents.revoke")}
           </Button>

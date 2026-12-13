@@ -10,6 +10,7 @@ export const DESKTOP_CHANNELS = {
   codeHostLoginCancel: "joko:code-host-login:cancel",
   localAgentsList: "joko:local-agents:list",
   localAgentsReview: "joko:local-agents:review",
+  localAgentsSetVisibleSessions: "joko:local-agents:set-visible-sessions",
   localAgentsRevoke: "joko:local-agents:revoke",
   sessionWindowOpen: "joko:session-window:open",
   sessionWindowGetOwner: "joko:session-window:owner:get",

@@ -2142,6 +2142,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveSideChatSourceAllowed: sessionId => dependencies.sessionHost.sideChatSourceAllowed(sessionId),
         resolveHistoryForkSourceAllowed: session => dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
         resolveHistoryRewindAllowed: session => dependencies.sessionHost.historyRewindAllowed?.(session) === true,
+        resolveLocalAppToolPolicy: session => dependencies.sessionHost.localAppToolPolicy?.(session.descriptor.id),
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
@@ -8978,6 +8979,7 @@ function eventContext(
         sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
         historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
         historyRewindAllowed: sharedTask ? undefined : dependencies.sessionHost.historyRewindAllowed?.(session) === true,
+        localAppToolPolicy: sharedTask ? undefined : dependencies.sessionHost.localAppToolPolicy?.(session.descriptor.id),
         inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
         composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
@@ -9154,6 +9156,7 @@ export function mapSession(
     sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
     historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
     historyRewindAllowed: dependencies.sessionHost.historyRewindAllowed?.(session) === true,
+    localAppToolPolicy: dependencies.sessionHost.localAppToolPolicy?.(session.descriptor.id),
     inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
     composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
@@ -20493,6 +20496,10 @@ async function dispatchMutation(
       let assertRewriteAuthorized: (() => void) | undefined;
       let assertHookSourceCurrent: (() => void) | undefined;
       const overrides = coreTurnOverrides(payload.value.overrides);
+      if (overrides?.permissionMode !== undefined && host.hasLocalAgentVisibleRuntime(payload.value.sessionId)) {
+        throw new ConnectError("The local application controls permissions for this task.", Code.FailedPrecondition);
+      }
+      await host.takeOverLocalAgentVisibleSession(payload.value.sessionId);
       const starterEventId = payload.value.partnerStarterEventId === undefined ? undefined
         : strictDerivationIdentity(payload.value.partnerStarterEventId, "send_input.partner_starter_event_id");
       if (starterEventId !== undefined && (disposition !== "prompt" || payload.value.messageEdit !== undefined

@@ -1055,6 +1055,8 @@ export interface BackendProviderAuthenticationRetirement {
   readonly retirementToken: symbol;
 }
 
+export type LocalAppToolPolicy = "native" | "client-only";
+
 export class TaskCopySourceUnavailableError extends Error {}
 
 export class SessionHost {
@@ -1062,6 +1064,10 @@ export class SessionHost {
   readonly #stopObservingVolatileStateRetirement: () => void;
   readonly #runtimeHandoffs: SessionRuntimeHandoffStore;
   readonly #artifactStore: ArtifactStore;
+  readonly #localAgentVisibleRuntimes = new Map<string, {
+    readonly toolPolicy: LocalAppToolPolicy;
+    readonly close: () => Promise<void>;
+  }>();
   readonly #adapters = new Map<string, BackendAdapter>();
   readonly #adapterGenerations = new Map<string, number>();
   readonly #nativePreviewOwners = new WeakMap<NativeSessionCatalogEntry, { readonly backendId: string; readonly adapter: BackendAdapter; readonly generation: number }>();
@@ -2911,6 +2917,132 @@ export class SessionHost {
     return { live: current?.live, closed: current?.closed, durable };
   }
 
+  localAppToolPolicy(sessionId: string): LocalAppToolPolicy | undefined {
+    return this.#localAgentVisibleRuntimes.get(sessionId)?.toolPolicy;
+  }
+
+  hasLocalAgentVisibleRuntime(sessionId: string): boolean {
+    return this.#localAgentVisibleRuntimes.has(sessionId);
+  }
+
+  registerLocalAgentVisibleRuntime(
+    sessionId: string,
+    toolPolicy: LocalAppToolPolicy,
+    close: () => Promise<void>
+  ): () => void {
+    const entry = { toolPolicy, close };
+    this.#localAgentVisibleRuntimes.set(sessionId, entry);
+    this.#emitLocalAppToolPolicyChanged(sessionId, "registered");
+    return () => {
+      if (this.#localAgentVisibleRuntimes.get(sessionId) !== entry) return;
+      this.#localAgentVisibleRuntimes.delete(sessionId);
+      this.#emitLocalAppToolPolicyChanged(sessionId, "released");
+    };
+  }
+
+  async takeOverLocalAgentVisibleSession(sessionId: string): Promise<void> {
+    const active = this.#localAgentVisibleRuntimes.get(sessionId);
+    if (active === undefined) return;
+    await active.close();
+  }
+
+  openLocalAgentVisibleSession(input: {
+    readonly displayName: string;
+    readonly backendId: string;
+    readonly providerId?: string;
+    readonly modelId?: string;
+    readonly effort?: string;
+    readonly fastMode?: boolean | "ultrafast";
+  }): StoredSession | undefined {
+    this.#assertOpen();
+    const targets = this.#store.listTargets().filter(target =>
+      target.descriptor.backendId === input.backendId && target.descriptor.trusted
+    );
+    const target = targets.find(candidate => candidate.descriptor.managed) ?? targets[0];
+    if (target === undefined) return undefined;
+    const now = Date.now();
+    const sessionId = randomUUID();
+    const binding: NativeSessionBinding = {
+      opaqueRef: `local-agent-visible:${sessionId}`,
+      nativeSessionId: sessionId,
+      generation: 1
+    };
+    const descriptor: SessionDescriptor = {
+      id: sessionId,
+      backendId: input.backendId,
+      targetId: target.descriptor.id,
+      title: input.displayName.trim() || "Local application",
+      binding,
+      pinned: false,
+      archived: false,
+      hidden: false,
+      permissionMode: "ask",
+      planMode: false,
+      ...(input.providerId === undefined ? {} : { providerId: input.providerId }),
+      ...(input.modelId === undefined ? {} : { modelId: input.modelId }),
+      ...(input.effort === undefined ? {} : { effort: input.effort }),
+      fastMode: input.fastMode ?? false,
+      createdAt: now,
+      updatedAt: now
+    };
+    const created = this.#store.transaction(store => {
+      const stored = store.createSession(descriptor, { nativeSessionBlank: true });
+      store.appendEvent({
+        backendId: descriptor.backendId,
+        targetId: descriptor.targetId,
+        sessionId: descriptor.id,
+        generation: binding.generation,
+        emittedAt: now,
+        traceId: `local-agent-visible:${sessionId}:created`,
+        payload: { type: "session_changed" }
+      });
+      return stored;
+    });
+    return created;
+  }
+
+  appendLocalAgentVisibleMessage(
+    sessionId: string,
+    role: "user" | "assistant",
+    text: string,
+    traceId: string
+  ): void {
+    if (this.#disposed || !text.trim()) return;
+    let stored: StoredSession;
+    try { stored = this.#store.getSession(sessionId); } catch { return; }
+    if (stored.descriptor.deletedAt !== undefined) return;
+    const now = Date.now();
+    this.#store.appendEvent({
+      backendId: stored.descriptor.backendId,
+      targetId: stored.descriptor.targetId,
+      sessionId,
+      generation: stored.descriptor.binding.generation,
+      emittedAt: now,
+      traceId,
+      payload: {
+        type: "message_complete",
+        role,
+        blocks: [{ kind: "text", text }]
+      }
+    });
+  }
+
+  #emitLocalAppToolPolicyChanged(sessionId: string, state: "registered" | "released"): void {
+    if (this.#disposed) return;
+    let stored: StoredSession;
+    try { stored = this.#store.getSession(sessionId); } catch { return; }
+    if (stored.descriptor.deletedAt !== undefined) return;
+    this.#store.appendEvent({
+      backendId: stored.descriptor.backendId,
+      targetId: stored.descriptor.targetId,
+      sessionId,
+      generation: stored.descriptor.binding.generation,
+      emittedAt: Date.now(),
+      traceId: `local-agent-visible:${sessionId}:${state}:${randomUUID()}`,
+      payload: { type: "session_changed" }
+    });
+  }
+
   async setSessionRuntimeControl(input: {
     readonly sessionId: string;
     readonly expectedGeneration: number;
@@ -2934,6 +3066,7 @@ export class SessionHost {
     }
     return this.#withSessionRuntimeControlLock(input.sessionId, async () => {
       input.assertAuthority?.();
+      await this.takeOverLocalAgentVisibleSession(input.sessionId);
       const stored = this.#store.getSession(input.sessionId);
       if (stored.descriptor.deletedAt !== undefined || stored.descriptor.archived) {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Archived or deleted tasks cannot change runtime selection.");
@@ -9064,6 +9197,12 @@ export class SessionHost {
     readonly assertSettingsAuthority?: (session: StoredSession) => void;
   } = {}): Promise<NativeSessionState | undefined> {
     if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer runtime settings are immutable.");
+    if (fields.permissionMode !== undefined && this.hasLocalAgentVisibleRuntime(sessionId)) {
+      throw turnOverrideError(
+        "SESSION_PERMISSION_MODE_LOCKED",
+        "The local application controls permissions for this task."
+      );
+    }
     const stored = this.#store.getSession(sessionId);
     const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
     const hasProvider = fields.providerId !== undefined;
@@ -14167,6 +14306,7 @@ export class SessionHost {
     this.#providerGroupRecoveries.clear();
     await this.#providerGroups?.service.close();
     this.#partnerLearningTurns.clear();
+    this.#localAgentVisibleRuntimes.clear();
     for (const calls of this.#nativeDerivationCleanupCalls.values()) {
       for (const controller of calls) controller.abort(new StoreError("Native derivation lifecycle work was interrupted by shutdown."));
     }
@@ -17651,6 +17791,9 @@ export class SessionHost {
     this.#drainSettlements.set(sessionId, settlement);
     this.#draining.add(sessionId);
     try {
+      if (this.hasLocalAgentVisibleRuntime(sessionId)) {
+        await this.takeOverLocalAgentVisibleSession(sessionId);
+      }
       while (!this.#disposed) {
         if (
           this.#providerAuthenticationRuntimeInvalidations.has(sessionId)

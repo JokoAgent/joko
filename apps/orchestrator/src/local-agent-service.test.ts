@@ -16,6 +16,10 @@ import { createHostedAgentConnectService } from "./hosted-agent-connect-service.
 import { HostedAgentRuntime, type HostedAgentBackendCreation } from "./hosted-agent-runtime.js";
 import { encodeHostedAgentValue } from "./hosted-agent-wire.js";
 import { LocalAgentApplications, registerLocalAgentServices } from "./local-agent-service.js";
+import { ArtifactStore } from "./artifact-store.js";
+import { OperationalArtifactRepository } from "./artifact-repository.js";
+import { SessionHost } from "./session-host.js";
+import { mapSession, type ConnectServiceDependencies } from "./connect-services.js";
 
 it("keeps independently approved same-name applications isolated through a native host restart and revocation", async () => {
   const parent = await realpath(tmpdir());
@@ -142,6 +146,176 @@ it("keeps independently approved same-name applications isolated through a nativ
   } finally {
     await host?.close();
     if (dirname(root) !== parent || !basename(root).startsWith("joko-local-agent-") || await realpath(root) !== root) throw new Error("Unsafe test cleanup.");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("creates visible sessions when enabled, locks manual permission changes, and releases policy on user takeover", async () => {
+  const parent = await realpath(tmpdir());
+  const root = await mkdtemp(join(parent, "joko-local-agent-visible-"));
+  const database = join(root, "node.db");
+  const artifactsRoot = join(root, "artifacts");
+  const hostKey = "v".repeat(43);
+  const model: ProviderModel = {
+    providerId: "provider", modelId: "model", displayName: "Model", api: "openai-completions",
+    contextWindow: 32768, maxOutputTokens: 1024, supportsImages: false, thinkingLevels: [],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  };
+  let permissionApplied = "ask";
+  const closeHostedRun = vi.fn(async () => {});
+  const start = async () => {
+    const store = new OperationalStore(database);
+    try {
+      const connections = new ConnectionManager(store);
+      const capabilities = new Map([
+        ["permission.change", { key: "permission.change", supported: true, options: ["ask", "auto"] }],
+        ["permission.modes", { key: "permission.modes", supported: true, options: ["ask", "auto"] }]
+      ]);
+      const descriptor = {
+        id: "native", adapterKind: "native", instanceGeneration: 1, displayName: "Native", version: "1",
+        health: "healthy" as const, installationState: "installed" as const, authenticationState: "not_required" as const,
+        capabilities, models: [model], tools: [], diagnostics: []
+      };
+      store.upsertBackend(descriptor);
+      store.upsertTarget({
+        id: "dialogue-target", backendId: "native", displayName: "Dialogue",
+        workspaceRoot: root, managed: true, trusted: true
+      });
+      const adapter = {
+        id: "native",
+        describe: async () => descriptor,
+        createSession: async () => ({ opaqueRef: "vis-1", nativeSessionId: "vis-1", generation: 1 }),
+        resumeSession: async (binding: NativeSessionBinding) => ({
+          binding, streaming: false, providerId: "provider", modelId: "model", fastMode: false, permissionMode: permissionApplied as "ask" | "auto"
+        }),
+        inspectSession: async (binding: NativeSessionBinding) => ({
+          binding, streaming: false, providerId: "provider", modelId: "model", fastMode: false, permissionMode: permissionApplied as "ask" | "auto"
+        }),
+        setPermissionMode: async (mode: string) => { permissionApplied = mode; },
+        send: async () => {},
+        abort: async () => {},
+        closeSession: async () => {},
+        dispose: async () => {}
+      } as unknown as BackendAdapter;
+      const sessionHost = new SessionHost(store, new ArtifactStore({ rootDirectory: artifactsRoot, repository: new OperationalArtifactRepository(store), ingestRoots: [root] }), [adapter]);
+      let runs = 0;
+      const runtime = new HostedAgentRuntime({
+        store, root, connections, artifactCapacityBytes: 1_024,
+        factories: [{
+          backendId: "native", isolatedGuests: () => true, models: () => [model], providerIds: () => ["provider"],
+          create: () => ({
+            id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
+            createSession: async () => ({ opaqueRef: `hosted-${++runs}`, nativeSessionId: `hosted-${runs}`, generation: 1 }),
+            resumeSession: async (binding: NativeSessionBinding) => ({
+              binding, streaming: false, providerId: "provider", modelId: "model", fastMode: false, permissionMode: "ask"
+            }),
+            inspectSession: async (binding: unknown) => ({ binding }),
+            send: async () => {},
+            closeSession: closeHostedRun,
+            dispose: async () => {}
+          } as unknown as BackendAdapter)
+        }]
+      });
+      const server = Fastify();
+      await registerLocalAgentServices(server, new LocalAgentApplications({ store, connections, runtime, sessionHost }), false);
+      const origin = await server.listen({ host: "127.0.0.1", port: 0 });
+      const transport = createConnectTransport({ baseUrl: origin, httpVersion: "1.1", useBinaryFormat: true });
+      return {
+        store, connections, runtime, sessionHost,
+        application: createClient(contract.LocalAgentService, transport),
+        desktop: createClient(contract.DesktopLocalAgentService, transport),
+        close: async () => { await server.close(); await runtime.close(); await sessionHost.dispose(); store.close(); }
+      };
+    } catch (error) {
+      store.close();
+      throw error;
+    }
+  };
+  let host: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    host = await start();
+    const owner = host.connections.issueTrustedDesktopConnection({
+      desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(),
+      defaultDeviceName: "Local desktop", platform: process.platform, appVersion: "0.1.0", desktopHostAuthKey: hostKey
+    });
+    const headers = { authorization: `Bearer ${owner.authKey}`, [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${hostKey}` };
+    host.connections.confirmTrustedDesktopConnection(owner.connection.id, owner.authKey);
+    const req = await host.application.requestLocalAgentAccess({ application: { clientId: "visible.app", displayName: "Visible App" } });
+    await host.desktop.decideDesktopLocalAgentAccess({ requestId: req.requestId, allow: true }, { headers });
+    const approved = await host.application.readLocalAgentAccess({ requestId: req.requestId, claim: req.claim });
+    const appHeaders = { headers: { authorization: `LocalAgent ${approved.grantId}.${approved.token}` } };
+
+    expect((await host.desktop.listDesktopLocalAgents({}, { headers })).grants[0]?.createVisibleSessions).toBe(false);
+    const enabled = await host.desktop.setDesktopLocalAgentVisibleSessions({ grantId: approved.grantId, createVisibleSessions: true }, { headers });
+    expect(enabled.grant?.createVisibleSessions).toBe(true);
+
+    // Persists across restart.
+    await host.close();
+    host = undefined;
+    host = await start();
+    expect((await host.desktop.listDesktopLocalAgents({}, { headers })).grants[0]?.createVisibleSessions).toBe(true);
+
+    // Open a visible run with mcpEnabled omitted -> CLIENT_ONLY policy.
+    await host.application.openLocalAgent({
+      open: {
+        format: 1,
+        openJson: encodeHostedAgentValue({
+          runId: "vis-run-1", nativeSessionId: "local-vis-1", start: "create", sessionId: "task", targetId: "workspace",
+          generation: 1, backendId: "native", providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false,
+          workspace: { platform: process.platform, shell: "sh", isGitRepository: false }
+        })
+      }
+    }, appHeaders);
+
+    const visibleSessions = host.store.listSessions().filter(item => item.descriptor.title === "Visible App");
+    expect(visibleSessions).toHaveLength(1);
+    const visibleSession = visibleSessions[0]!;
+    const sessionId = visibleSession.descriptor.id;
+    const deps = { store: host.store, sessionHost: host.sessionHost } as unknown as ConnectServiceDependencies;
+    expect(mapSession(deps, visibleSession).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.CLIENT_ONLY);
+
+    // Sending input via local app records visible user message.
+    await host.application.callLocalAgent({
+      call: {
+        format: 1, runId: "vis-run-1", callId: "msg-1",
+        commandJson: encodeHostedAgentValue({
+          kind: "send", durableFence: false,
+          input: { text: "Draft status summary", images: [], files: [], mentions: [], disposition: "prompt" }
+        })
+      }
+    }, appHeaders);
+    expect(host.store.listEvents({ sessionId }).some(e => e.payload.type === "message_complete" && e.payload.role === "user")).toBe(true);
+
+    // Manual permission mode edits are rejected while local app owns the session.
+    await expect(host.sessionHost.applySessionSettings(sessionId, { permissionMode: "auto" }))
+      .rejects.toThrow(/local application controls permissions/iu);
+    expect(permissionApplied).toBe("ask");
+
+    // User takeover closes the local-app run, releases the lock, and restores permission edits.
+    await host.sessionHost.takeOverLocalAgentVisibleSession(sessionId);
+    expect(host.sessionHost.hasLocalAgentVisibleRuntime(sessionId)).toBe(false);
+    expect(mapSession(deps, host.store.getSession(sessionId)).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.UNSPECIFIED);
+    await host.sessionHost.applySessionSettings(sessionId, { permissionMode: "auto" });
+    expect(permissionApplied).toBe("auto");
+
+    // Open a second run with mcpEnabled: true -> NATIVE policy, released on closeLocalAgent.
+    await host.application.openLocalAgent({
+      open: {
+        format: 1,
+        openJson: encodeHostedAgentValue({
+          runId: "vis-run-2", nativeSessionId: "local-vis-2", start: "create", sessionId: "task", targetId: "workspace",
+          generation: 1, backendId: "native", providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false,
+          workspace: { platform: process.platform, shell: "sh", isGitRepository: false, mcpEnabled: true }
+        })
+      }
+    }, appHeaders);
+    const second = host.store.listSessions().find(item => item.descriptor.id !== sessionId)!;
+    expect(mapSession(deps, second).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.NATIVE);
+    await host.application.closeLocalAgent({ close: { format: 1, runId: "vis-run-2" } }, appHeaders);
+    expect(mapSession(deps, host.store.getSession(second.descriptor.id)).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.UNSPECIFIED);
+  } finally {
+    await host?.close();
+    if (dirname(root) !== parent || !basename(root).startsWith("joko-local-agent-visible-") || await realpath(root) !== root) throw new Error("Unsafe test cleanup.");
     await rm(root, { recursive: true, force: true });
   }
 });

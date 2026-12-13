@@ -744,7 +744,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const canSetEffort = !reviewReadOnly && !nativeRuntimeLocked && backend?.capabilities.get("model.effort")?.supported === true;
   const canSetFast = !reviewReadOnly && !nativeRuntimeLocked && backend?.capabilities.get("model.fast_mode")?.supported === true;
   const allowedPermissions = advertisedPermissionModes(backend);
-  const canSetPermission = !reviewReadOnly && !nativeRuntimeLocked && permissionChangeSupported(backend);
+  const localAppToolPolicy = session.localAppToolPolicy;
+  const canSetPermission = !reviewReadOnly && !nativeRuntimeLocked && localAppToolPolicy === undefined && permissionChangeSupported(backend);
   const canListRuntimeCommands = !reviewReadOnly && !sideChatRuntimeReadOnly && backend?.capabilities.get("runtime.commands")?.supported === true;
   const objectiveAccess = guest ? "hidden" : objectiveSessionAccess(session, backend, {
     connected: controller.state.connectionState === "connected",
@@ -2695,7 +2696,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     : [...scopedSessionModels, ...unifiedSessionModels.filter(model => model.backendId !== session.backendId)];
   const composerControls = partnerRuntimeLocked ? undefined : (
     <div className="composer__controls" aria-label={t("session.controls")}>
-      {canSetPermission && <PermissionSelector
+      {localAppToolPolicy !== undefined ? (
+        <Pill tone="neutral" className="control-chip" data-local-app-tool-policy={localAppToolPolicy}>
+          {t(localAppToolPolicy === "native" ? "localAgent.nativePermissions" : "localAgent.clientPermissions")}
+        </Pill>
+      ) : canSetPermission && <PermissionSelector
         value={session.permissionMode}
         modes={allowedPermissions}
         onChange={setPermission}

@@ -109,6 +109,7 @@ export interface SnapshotProviderCatalogEntry {
 export interface SnapshotProjectorOptions {
   readonly resolveHistoryForkSourceAllowed?: (session: StoredSession) => boolean;
   readonly resolveHistoryRewindAllowed?: (session: StoredSession) => boolean;
+  readonly resolveLocalAppToolPolicy?: (session: StoredSession) => SessionMappingContext["localAppToolPolicy"];
   readonly resolveSideChatSourceAllowed?: (sessionId: string) => boolean;
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
@@ -145,6 +146,7 @@ export interface SnapshotProjectorOptions {
 export interface SessionProjectionContextOptions {
   readonly historyForkSourceAllowed?: boolean;
   readonly historyRewindAllowed?: boolean;
+  readonly localAppToolPolicy?: SessionMappingContext["localAppToolPolicy"];
   readonly sideChatSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
@@ -200,6 +202,7 @@ export function sessionProjectionContext(
     ...(options.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: options.sideChatSourceAllowed }),
     historyForkSourceAllowed: options.historyForkSourceAllowed,
     historyRewindAllowed: options.historyRewindAllowed,
+    ...(options.localAppToolPolicy === undefined ? {} : { localAppToolPolicy: options.localAppToolPolicy }),
     taskSource: readSessionTaskSource(store, session.descriptor.id),
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
@@ -684,6 +687,7 @@ export class SnapshotProjector {
         sideChatSourceAllowed: this.options.resolveSideChatSourceAllowed?.(session.descriptor.id),
         historyForkSourceAllowed: this.options.resolveHistoryForkSourceAllowed?.(session),
         historyRewindAllowed: this.options.resolveHistoryRewindAllowed?.(session),
+        localAppToolPolicy: this.options.resolveLocalAppToolPolicy?.(session),
         inboxSnoozeAllowed: this.options.resolveInboxSnoozeAllowed?.(session),
         composerDraftSync: this.options.resolveComposerDraftSync?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),
