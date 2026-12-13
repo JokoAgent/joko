@@ -2965,7 +2965,7 @@ export interface ScheduleView {
   readonly script?: {
     readonly command: string;
     readonly timeoutMs?: number;
-    readonly capabilities: readonly "sessions.dispatch"[];
+    readonly capabilities: readonly import("@joko/contracts").ScheduleScriptPermission[];
   };
   readonly model?: { readonly providerId: string; readonly modelId: string; readonly effort?: string; readonly fastMode: boolean | "ultrafast" };
   readonly permissionMode: PermissionMode;
@@ -3164,6 +3164,7 @@ export interface ScheduleDraft {
   readonly scriptCommand: string;
   readonly scriptTimeoutMs?: number;
   readonly scriptDispatchSessions: boolean;
+  readonly scriptReadUsage?: boolean;
   readonly providerId: string;
   readonly modelId: string;
   readonly effort?: string;

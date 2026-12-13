@@ -12,6 +12,7 @@ export * from "./background-workflow.js";
 export * from "./extension-settings-bridge.js";
 export * from "./session-archive.js";
 export * from "./schedule-run-identity.js";
+export * from "./schedule-script-capability.js";
 export * from "./schedule-result-delivery.js";
 export * from "./project-automation-review.js";
 export * from "./schedule-pull-request.js";

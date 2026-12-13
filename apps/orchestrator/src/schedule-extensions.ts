@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { normalizeSchedulePluginSources, normalizeSchedulePullRequestRule, type SchedulePluginSource, type SchedulePullRequestRule } from "@joko/contracts";
 import type { ScheduleRecord } from "@joko/store";
 import type { ScheduleScriptCapability } from "./schedule-script-runner.js";
+import { isScheduleScriptPermission } from "@joko/contracts";
 
 export function boundOneShotScheduleProvider(schedule: Pick<ScheduleRecord, "kind" | "sessionMode" | "sessionId" | "executionSnapshot">): string | undefined {
   if (schedule.kind !== "one_shot" || schedule.sessionMode !== "bound" || schedule.sessionId === undefined
@@ -180,7 +181,7 @@ function scheduleScriptExecutionConfiguration(value: unknown): ScheduleScriptExe
   if (
     command === undefined ||
     (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) <= 0)) ||
-    !Array.isArray(capabilities) || capabilities.some((capability) => capability !== "sessions.dispatch") ||
+    !Array.isArray(capabilities) || !capabilities.every(isScheduleScriptPermission) ||
     new Set(capabilities).size !== capabilities.length
   ) throw new Error("Stored Schedule script execution configuration is invalid.");
   return {

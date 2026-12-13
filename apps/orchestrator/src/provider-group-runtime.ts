@@ -7,6 +7,7 @@ import { ProviderGroupStore, ProviderGroupUsageStore, type OperationalStore, typ
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
+import { ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
 import { ProviderGroupLeases } from "./provider-group-leases.js";
 import { ProviderGroupRouter } from "./provider-group-router.js";
@@ -48,6 +49,7 @@ export interface ProviderGroupTaskMember {
   readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly quotaReadable: boolean;
 }
 export class ProviderGroupRuntime {
+  readonly scriptUsage: ScheduleScriptUsage;
   readonly store: ProviderGroupStore; readonly usage: ProviderGroupUsage; readonly service: ProviderGroupService;
   readonly directory: ProviderGroupDirectory; readonly router: ProviderGroupRouter; readonly leases: ProviderGroupLeases;
   readonly guestSwitch: ProviderGroupGuestSwitch;
@@ -116,6 +118,13 @@ export class ProviderGroupRuntime {
     this.store = new ProviderGroupStore(options.store, options.nodeId);
     options.sources.installGroupStore(this.store);
     this.usage = new ProviderGroupUsage(this.store, new ProviderGroupUsageStore(options.store, options.nodeId), now);
+    this.scriptUsage = new ScheduleScriptUsage({
+      store: options.store, nodeId: options.nodeId, ownerGeneration: () => options.ownerGeneration(),
+      readAccountUsage: (backendId, providerId, signal) => options.readAccountUsage(backendId, providerId, signal),
+      sources: () => this.sources(),
+      group: (backendId, providerId) => this.store.snapshot({ backendId, providerId }),
+      history: (backendId, providerId) => this.usage.usage.rows({ group: { backendId, providerId }, nodeId: options.nodeId })
+    });
     const quotas = new ProviderGroupQuotaReader({ now,
       readLocal: (member, signal) => options.readAccountUsage(member.backendId, member.providerId, signal),
       readRemote: async (member, signal) => {

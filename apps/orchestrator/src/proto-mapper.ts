@@ -5640,8 +5640,7 @@ function toProtoScheduleExecution(value: unknown): ScheduleExecutionSnapshot {
       timeout: extension.scriptConfig.timeoutMs === undefined
         ? undefined
         : toProtoDuration(extension.scriptConfig.timeoutMs),
-      capabilities: extension.scriptConfig.capabilities.map(() =>
-        contract.ScheduleScriptCapability.SESSIONS_DISPATCH)
+      capabilities: extension.scriptConfig.capabilities.map(contract.scheduleScriptPermissionValue)
       }
     ),
     silentWhenIdle: extension.silentWhenIdle,
@@ -5683,14 +5682,15 @@ function fromProtoScheduleExecution(value: ScheduleExecutionSnapshot | undefined
     : {
         command: requiredProtoText(value.script.command, "schedule.execution.script.command", 32_768),
         capabilities: value.script.capabilities.map((capability) => {
-          if (capability !== contract.ScheduleScriptCapability.SESSIONS_DISPATCH) {
+          const permission = contract.scheduleScriptPermission(capability);
+          if (!permission) {
             throw new ProtoMappingError(
               "invalid_argument",
               "schedule.execution.script.capabilities",
               "Schedule script capability is unsupported."
             );
           }
-          return "sessions.dispatch" as const;
+          return permission;
         }),
         ...(value.script.timeout === undefined
           ? {}

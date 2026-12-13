@@ -56,10 +56,12 @@ describe("mobile Automation authoring", () => {
       timeZone: "America/New_York", expireAt: Date.parse("2027-11-07T06:30:45.123Z"), inputText: "", executionMode: "script", script: { command: "node task.mjs", dispatchSessions: true }, permissionMode: "ask", planMode: false,
       useWorktree: false, refreshWorktreeRemote: false, extraDirectoryIds: [], silentWhenIdle: false, notifyDesktop: true, overlapPolicy: "queue", misfirePolicy: "runOnce",
       unreadRunCount: 0, recentRuns: [], revision: { value: 2n, etag: "script-r2" }, generation: 1n };
-    const draft = createMobileAutomationDraft(owner, existing);
+    const draft = createMobileAutomationDraft(owner, { ...existing, script: { ...existing.script!, readUsage: true } });
     expect(draft.model).toBeUndefined(); expect(draft.sessionId).toBe("session");
+    expect(draft.scriptReadUsage).toBe(true);
     const saved = buildMobileAutomationScheduleInput(owner, { ...draft, name: "Renamed script" }, existing, undefined).schedule;
     expect(saved).toMatchObject({ displayName: "Renamed script", sessionMode: ScheduleSessionMode.BOUND, sessionId: "session" });
+    expect(saved.execution?.script?.capabilities).toEqual([1, 2]);
     expect(saved.execution?.model).toBeUndefined();
     expect(draft.expireAtExpression).toBe("2027-11-07T01:30");
     expect(saved.execution?.expireAt).toMatchObject({ seconds: BigInt(Date.parse("2027-11-07T06:30:45Z") / 1000), nanos: 123_000_000 });

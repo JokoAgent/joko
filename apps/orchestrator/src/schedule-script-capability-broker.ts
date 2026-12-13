@@ -10,8 +10,11 @@ import type {
   ScheduleScriptCapabilityCall
 } from "./schedule-script-runner.js";
 import type { SessionHost } from "./session-host.js";
+import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
+import { safeUsageId, usageMethods, type ScheduleScriptUsage } from "./schedule-script-usage.js";
 
 const METHOD_CATALOG = [
+  ...usageMethods,
   {
     method: "host.capabilities",
     capability: null,
@@ -41,7 +44,8 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
 
   constructor(
     private readonly store: OperationalStore,
-    private readonly host: SessionHost
+    private readonly host: SessionHost,
+    private readonly usage?: ScheduleScriptUsage
   ) {}
 
   hasActiveCalls(runId: string): boolean { return this.#active.has(runId); }
@@ -69,9 +73,40 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
         granted: [...granted].sort(),
         methods: METHOD_CATALOG.map((entry) => ({
           ...entry,
-          available: entry.capability === null || granted.has(entry.capability)
+          available: entry.capability === null || (granted.has(entry.capability) &&
+            (entry.capability !== "usage.read" || this.usage !== undefined))
         }))
       };
+    }
+    const usage = usageMethods.find(entry => entry.method === request.method);
+    if (usage) {
+      requireCapability(granted, "usage.read");
+      if (!this.usage) throw new ScheduleScriptCapabilityError("UNSUPPORTED_CAPABILITY", "Usage reads are unavailable on this host.");
+      assertOnlyKeys(request.params, ["providerId", "device"]);
+      if (request.params["device"] !== undefined && request.params["device"] !== "local") {
+        throw new ScheduleScriptCapabilityError("INVALID_ARGS", "Usage is limited to the local device.");
+      }
+      const providerId = request.params["providerId"];
+      if (providerId === undefined ? usage.method !== "usage.get_subscription_usage" :
+        typeof providerId !== "string" || !safeUsageId(providerId)) {
+        throw new ScheduleScriptCapabilityError("INVALID_ARGS", "A valid local providerId is required.");
+      }
+      const assertCurrent = () => {
+        context.assertCurrent();
+        const schedule = this.requireScriptSchedule(context.schedule);
+        const live = this.store.getSchedule(schedule.id);
+        if (live.backendId !== schedule.backendId || live.targetId !== schedule.targetId || live.createdAt !== schedule.createdAt ||
+          !scheduleExtensionSnapshot(live.executionSnapshot).scriptConfig?.capabilities.includes("usage.read")) {
+          throw new ScheduleScriptCapabilityError("CAPABILITY_DENIED", "Usage permission is no longer active.");
+        }
+      };
+      assertCurrent();
+      try {
+        return await this.usage.read(usage.method, typeof providerId === "string" ? providerId : undefined, { ...context, assertCurrent });
+      } catch {
+        assertCurrent();
+        throw new ScheduleScriptCapabilityError("USAGE_UNAVAILABLE", "The local usage source changed or is unavailable.");
+      }
     }
     if (request.method !== "sessions.dispatch") {
       throw new ScheduleScriptCapabilityError(

@@ -3113,6 +3113,7 @@ export async function createOrchestratorApplication(
   messaging.setScheduleResultGuard(delivery => resultDelivery.canSend(delivery));
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
     resultDelivery,
+    scriptUsage: providerGroups.scriptUsage,
     hookResources: piResources,
     maxConcurrentRuns: hostScheduleExecutionLimit,
     onActivityTransition: runtimeActivity.markBlockingActivity,

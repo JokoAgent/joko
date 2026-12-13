@@ -620,7 +620,7 @@ describe("SchedulerToolBridgeProvider", () => {
       scriptConfig: {
         command: "node scripts/probe.mjs",
         timeoutMs: 15_000,
-        capabilities: ["sessions.dispatch"]
+        capabilities: ["sessions.dispatch", "usage.read"]
       }
     })) as Record<string, unknown>;
     expect(created).toMatchObject({
@@ -630,7 +630,7 @@ describe("SchedulerToolBridgeProvider", () => {
       scriptConfig: {
         command: "node scripts/probe.mjs",
         timeoutMs: 15_000,
-        capabilities: ["sessions.dispatch"]
+        capabilities: ["sessions.dispatch", "usage.read"]
       },
       persistentSession: false,
       silentWhenIdle: false
@@ -643,7 +643,7 @@ describe("SchedulerToolBridgeProvider", () => {
           executionMode: "script",
           scriptConfig: {
             command: "node scripts/probe.mjs",
-            capabilities: ["sessions.dispatch"]
+            capabilities: ["sessions.dispatch", "usage.read"]
           }
         }
       }

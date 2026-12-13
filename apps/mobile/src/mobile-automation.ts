@@ -11,6 +11,7 @@ import {
   ScheduleRunOutcome,
   ScheduleRunPhase,
   ScheduleScriptCapability,
+  scheduleScriptPermission,
   ScheduleSessionMode,
   ScheduleSource,
   ScheduleState,
@@ -98,6 +99,7 @@ export interface MobileAutomationSchedule {
     readonly command: string;
     readonly timeoutMs?: number;
     readonly dispatchSessions: boolean;
+    readonly readUsage?: boolean;
   };
   readonly model?: {
     readonly providerId: string;
@@ -509,7 +511,7 @@ function scheduleExecution(
   if (executionMode === "script") {
     if (execution.script === undefined) throw new Error("The Joko node returned a script Automation without a command.");
     const capabilities = execution.script.capabilities;
-    if (capabilities.some((value) => value !== ScheduleScriptCapability.SESSIONS_DISPATCH)
+    if (capabilities.some((value) => !scheduleScriptPermission(value))
       || new Set(capabilities).size !== capabilities.length) {
       throw new Error("The Joko node returned an unknown Automation script capability.");
     }
@@ -518,7 +520,8 @@ function scheduleExecution(
       ...(execution.script.timeout === undefined
         ? {}
         : { timeoutMs: requiredDuration(execution.script.timeout, "Automation script timeout") }),
-      dispatchSessions: capabilities.includes(ScheduleScriptCapability.SESSIONS_DISPATCH)
+      dispatchSessions: capabilities.includes(ScheduleScriptCapability.SESSIONS_DISPATCH),
+      ...(capabilities.includes(ScheduleScriptCapability.USAGE_READ) ? { readUsage: true } : {})
     };
   } else if (execution.script !== undefined) {
     throw new Error("The Joko node returned script settings on an agent Automation.");

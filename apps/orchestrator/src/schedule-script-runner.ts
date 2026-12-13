@@ -3,6 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import { TextDecoder } from "node:util";
 
 import { redactSecrets } from "@joko/core";
+import { isScheduleScriptPermission, type ScheduleScriptPermission } from "@joko/contracts";
 import type { ScheduleRecord } from "@joko/store";
 
 const SCRIPT_PROTOCOL = "joko-schedule-script/1" as const;
@@ -40,7 +41,7 @@ const ENVIRONMENT_ALLOWLIST = new Set([
 const SENSITIVE_ENVIRONMENT_NAME = /(?:AUTH|BEARER|COOKIE|CREDENTIAL|JWT|KEY|PASS(?:WORD|WD)?|PRIVATE|SECRET|SESSION|TOKEN)/iu;
 const SAFE_CODE = /^[A-Z][A-Z0-9_.-]{0,63}$/u;
 
-export type ScheduleScriptCapability = "sessions.dispatch";
+export type ScheduleScriptCapability = ScheduleScriptPermission;
 
 export interface ScheduleScriptCapabilityCall {
   readonly id: string;
@@ -637,7 +638,7 @@ function validateInput(input: ExecuteScheduleScriptInput): void {
   if (!Number.isFinite(input.firedAt)) invalidInput("fire timestamp");
   if (!Array.isArray(input.capabilities)) invalidInput("capability list");
   for (const capability of input.capabilities) {
-    if (capability !== "sessions.dispatch") invalidInput("capability list");
+    if (!isScheduleScriptPermission(capability)) invalidInput("capability list");
   }
   if (input.broker === null || typeof input.broker !== "object" || typeof input.broker.call !== "function") {
     invalidInput("capability broker");

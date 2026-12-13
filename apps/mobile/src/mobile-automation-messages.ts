@@ -169,6 +169,7 @@ const rows = [
   ["automation.editor.scriptCommand", "Script command", "脚本命令", "指令碼命令", "スクリプトコマンド", "스크립트 명령"],
   ["automation.editor.timeout", "Timeout seconds (optional)", "超时秒数（可选）", "逾時秒數（選填）", "タイムアウト秒数（省略可）", "제한 시간(초, 선택 사항)"],
   ["automation.editor.allowDispatch", "Allow task dispatch", "允许分派任务", "允許分派任務", "タスクのディスパッチを許可", "작업 전달 허용"],
+  ["automation.editor.readUsage", "Read local usage and quotas", "读取本机用量与额度", "讀取本機用量與額度", "ローカルの使用量と上限を読み取る", "로컬 사용량 및 한도 읽기"],
   ["automation.editor.desktopNotification", "Desktop notification", "桌面通知", "桌面通知", "デスクトップ通知", "데스크톱 알림"],
   ["automation.editor.managedPreRun", "Managed pre-run hook", "托管的运行前钩子", "受管理的執行前掛鉤", "管理された実行前フック", "관리되는 실행 전 훅"],
   ["automation.editor.save", "Save Automation", "保存自动化", "儲存自動化", "自動化を保存", "자동화 저장"],

@@ -982,6 +982,7 @@ enum ScheduleExecutionMode {
 enum ScheduleScriptCapability {
   SCHEDULE_SCRIPT_CAPABILITY_UNSPECIFIED = 0;
   SCHEDULE_SCRIPT_CAPABILITY_SESSIONS_DISPATCH = 1;
+  SCHEDULE_SCRIPT_CAPABILITY_USAGE_READ = 2;
 }
 
 message ScheduleScriptExecution {

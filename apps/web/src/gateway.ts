@@ -400,6 +400,7 @@ import {
   ScheduleRunPhase,
   ScheduleGeneratedSessionDisposition,
   ScheduleScriptCapability,
+  scheduleScriptPermission,
   ScheduleSessionMode,
   ScheduleSource,
   SchedulerService,
@@ -5248,7 +5249,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           script: {
             command: draft.scriptCommand,
             ...(draft.scriptTimeoutMs === undefined ? {} : { timeout: durationFromMs(draft.scriptTimeoutMs) }),
-            capabilities: draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []
+            capabilities: [
+              ...(draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []),
+              ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : [])
+            ]
           }
         } : {}),
         silentWhenIdle: !scriptMode && draft.silentWhenIdle,
@@ -18870,9 +18874,7 @@ function mapSchedule(schedule: Schedule): ScheduleView {
         ...(schedule.execution.script.timeout === undefined
           ? {}
           : { timeoutMs: Math.round(durationSeconds(schedule.execution.script.timeout) * 1_000) }),
-        capabilities: schedule.execution.script.capabilities
-          .filter((capability) => capability === ScheduleScriptCapability.SESSIONS_DISPATCH)
-          .map(() => "sessions.dispatch" as const)
+        capabilities: schedule.execution.script.capabilities.flatMap(value => scheduleScriptPermission(value) ?? [])
       }
     }),
     ...(schedule.execution?.model?.model === undefined ? {} : {

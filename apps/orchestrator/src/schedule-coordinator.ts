@@ -74,6 +74,7 @@ export interface ScheduleCoordinatorOptions {
   readonly hookResources?: ScheduleHookResources;
   readonly executeScript?: (input: ScheduleScriptInput) => Promise<ScheduleScriptExecutionResult>;
   readonly scriptBroker?: ScheduleScriptCapabilityBroker;
+  readonly scriptUsage?: import("./schedule-script-usage.js").ScheduleScriptUsage;
   readonly maxConcurrentRuns?: number | (() => number);
   readonly maxConcurrentPrechecks?: number;
   readonly schedulerInstanceId?: string;
@@ -194,7 +195,7 @@ export class ScheduleCoordinator {
     this.#validatePreRunHookBinding = options.validatePreRunHookBinding ?? validateScheduleHookScriptBinding;
     this.#hookResources = options.hookResources;
     this.#executeScript = options.executeScript ?? executeScheduleScript;
-    this.#scriptBroker = options.scriptBroker ?? new HostScheduleScriptCapabilityBroker(store, host);
+    this.#scriptBroker = options.scriptBroker ?? new HostScheduleScriptCapabilityBroker(store, host, options.scriptUsage);
     this.#onConcurrencyGateHolding = options.onConcurrencyGateHolding;
     this.#runtime = new SchedulerRuntimeState({
       ...(options.maxConcurrentRuns === undefined ? {} : { maxConcurrentRuns: options.maxConcurrentRuns }),

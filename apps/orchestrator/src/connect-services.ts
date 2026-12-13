@@ -27722,10 +27722,11 @@ function publicScheduleScriptConfiguration(
     throw invalidArgument("schedule.execution.script.command cannot contain credential material");
   }
   const capabilities = input.capabilities.map((capability) => {
-    if (capability !== contract.ScheduleScriptCapability.SESSIONS_DISPATCH) {
+    const permission = contract.scheduleScriptPermission(capability);
+    if (!permission) {
       throw invalidArgument("schedule.execution.script.capabilities contains an unsupported capability");
     }
-    return "sessions.dispatch" as const;
+    return permission;
   });
   if (new Set(capabilities).size !== capabilities.length) {
     throw invalidArgument("schedule.execution.script.capabilities cannot contain duplicates");

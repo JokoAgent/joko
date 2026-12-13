@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { normalizeSchedulePluginSources, normalizeSchedulePullRequestRule, type SchedulePullRequestRule } from "@joko/contracts";
+import { isScheduleScriptPermission, scheduleScriptPermissions } from "@joko/contracts";
 import type { SchedulePluginEventQueue } from "./schedule-plugin-event-queue.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -142,9 +143,9 @@ const SCRIPT_CONFIG_SCHEMA = {
     timeoutMs: { type: "integer", minimum: 1 },
     capabilities: {
       type: "array",
-      items: { type: "string", enum: ["sessions.dispatch"] },
+      items: { type: "string", enum: [...scheduleScriptPermissions] },
       uniqueItems: true,
-      maxItems: 1
+      maxItems: scheduleScriptPermissions.length
     }
   },
   required: ["command", "capabilities"],
@@ -1410,7 +1411,7 @@ function scriptExecutionConfiguration(value: unknown): ScheduleScriptExecutionCo
     throw new SchedulerToolError("INVALID_ARGS", "scriptConfig.command cannot contain credential material.");
   }
   const capabilities = value["capabilities"];
-  if (!Array.isArray(capabilities) || capabilities.some((item) => item !== "sessions.dispatch")) {
+  if (!Array.isArray(capabilities) || !capabilities.every(isScheduleScriptPermission)) {
     throw new SchedulerToolError("INVALID_ARGS", "scriptConfig.capabilities contains an unsupported capability.");
   }
   if (new Set(capabilities).size !== capabilities.length) {
@@ -1418,7 +1419,7 @@ function scriptExecutionConfiguration(value: unknown): ScheduleScriptExecutionCo
   }
   return {
     command,
-    capabilities: capabilities as readonly "sessions.dispatch"[],
+    capabilities,
     ...(value["timeoutMs"] === undefined
       ? {}
       : { timeoutMs: requiredInteger(value["timeoutMs"], "scriptConfig.timeoutMs", 1, Number.MAX_SAFE_INTEGER) })

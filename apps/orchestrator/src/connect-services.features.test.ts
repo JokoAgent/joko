@@ -5479,7 +5479,7 @@ describe("Connect typed feature boundaries", () => {
           script: create(contract.ScheduleScriptExecutionSchema, {
             command: "node task.mjs",
             timeout: create(DurationSchema, { seconds: 45n }),
-            capabilities: [contract.ScheduleScriptCapability.SESSIONS_DISPATCH]
+            capabilities: [contract.ScheduleScriptCapability.SESSIONS_DISPATCH, contract.ScheduleScriptCapability.USAGE_READ]
           }),
           notify: create(contract.ScheduleNotificationSchema, { desktop: false }),
           expireAt: toProtoTimestamp(expiresAt),
@@ -5497,7 +5497,7 @@ describe("Connect typed feature boundaries", () => {
           scriptConfig: {
             command: "node task.mjs",
             timeoutMs: 45_000,
-            capabilities: ["sessions.dispatch"]
+            capabilities: ["sessions.dispatch", "usage.read"]
           },
           silentWhenIdle: false,
           notify: { desktop: false },
