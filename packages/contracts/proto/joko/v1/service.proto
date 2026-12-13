@@ -96,6 +96,9 @@ service EventService {
 
 service OperationService {
   rpc SubmitOperation(SubmitOperationRequest) returns (SubmitOperationResponse);
+  // Only the original connection can stop an unadopted fresh project task.
+  // Acknowledge with its original receipt, including when adoption won.
+  rpc CancelSessionCreation(CancelSessionCreationRequest) returns (CancelSessionCreationResponse);
   rpc GetOperation(GetOperationRequest) returns (GetOperationResponse);
   rpc ListOperations(ListOperationsRequest) returns (ListOperationsResponse);
   rpc WatchOperation(WatchOperationRequest) returns (stream WatchOperationResponse);
@@ -4067,4 +4070,13 @@ message CancelLocalProviderImportRequest {
 
 message CancelLocalProviderImportResponse {
   bool cancelled = 1;
+}
+
+message CancelSessionCreationRequest {
+  // Exact original input, including target revision and worktree selection.
+  SubmitOperationRequest original = 1;
+}
+
+message CancelSessionCreationResponse {
+  Operation operation = 1;
 }

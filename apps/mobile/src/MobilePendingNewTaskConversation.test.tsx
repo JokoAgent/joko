@@ -8,7 +8,9 @@ import type { MobileClient } from "./mobile-client";
 import type { MobileComposerRichInput } from "./MobileComposerRichInput";
 
 let rich: ComponentProps<typeof MobileComposerRichInput>;
+const alert = vi.hoisted(() => vi.fn());
 vi.mock("react-native", () => ({
+  Alert: { alert },
   StyleSheet: { create: (value: unknown) => value }, AppState: { currentState: "active" },
   View: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement("div", { "data-testid": testID }, children),
   ScrollView: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement("div", { "data-testid": testID }, children),
@@ -30,7 +32,7 @@ let host: HTMLDivElement, root: Root;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 
-async function renderConversation(locale: "en" | "zh-CN", busy: boolean, stop?: () => boolean) {
+async function renderConversation(locale: "en" | "zh-CN", busy: boolean, stop?: () => boolean, cancel?: () => Promise<void>) {
   const values = new Map<string, string>();
   const store = new MobileNewTaskDraftStore({ getItem: async key => values.get(key) ?? null,
     setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } });
@@ -41,7 +43,7 @@ async function renderConversation(locale: "en" | "zh-CN", busy: boolean, stop?: 
   const reconcile = vi.fn(async () => {});
   const newTaskCreationStop = vi.fn(() => stop);
   const client = { state: { activeProfileId: "profile", busy, status: "connected" }, newTaskAttachmentControls: () => undefined,
-    newTaskCreationStop, reconcile } as unknown as MobileClient;
+    newTaskCreationStop, newTaskCreationCancel: () => cancel, reconcile } as unknown as MobileClient;
   function Harness() {
     useSyncExternalStore(listener => store.subscribe(listener), () => store.revision(identity));
     return <MobilePendingNewTaskConversation client={client} store={store} identity={identity} draft={store.readSync(identity)!}
@@ -64,6 +66,25 @@ it.each([{ locale: "en", label: "Stop creating and keep input" }, { locale: "zh-
     await act(async () => { await store.advanceToSending(identity, "create-one", "task", 1n); });
     expect(button(label)).toBeUndefined();
   });
+
+it("confirms a dispatched creation before stopping and locks unsent messages until the node responds", async () => {
+  const cancel = vi.fn(async () => {});
+  const { store, identity, button, reconcile } = await renderConversation("zh-CN", true, undefined, cancel);
+  const label = "停止创建，保留输入";
+  act(() => button(label)!.click());
+  expect(alert).toHaveBeenCalledWith(label, expect.stringContaining("保留已创建的任务"), expect.any(Array));
+  expect(cancel).not.toHaveBeenCalled();
+  const submission = store.readSync(identity)!.submission!;
+  if (submission.phase !== "creating") throw new Error("Expected a pending creation.");
+  cancel.mockImplementationOnce(() => store.requestCreationCancellation(identity, submission));
+  await act(async () => { alert.mock.calls.at(-1)![2][1].onPress(); await store.flush(identity); });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(button(label)).toBeUndefined();
+  expect(rich.editable).toBe(false);
+  expect(host.textContent).toContain("正在等待节点确认");
+  expect(host.textContent).toContain("First message");
+});
 
 it.each([
   { locale: "en", resume: "Check status · Continue", check: "Check retained status",

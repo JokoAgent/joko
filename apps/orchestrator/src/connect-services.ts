@@ -362,6 +362,7 @@ import { BROWSER_TOOLS } from "./browser-tool-bridge.js";
 import type { OperationalBrowserState, RecoverableBrowserPageRecord } from "./operational-browser-state.js";
 import {
   InteractionDecisionValidationError,
+  sessionCreationCancelled,
   type BackendProviderAuthenticationEvidence,
   type BackendProviderAuthenticationRetirement,
   type CreateSessionInput,
@@ -2386,9 +2387,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
         return { operation: storedOperation(existing, authenticated.id, publicMutation) };
       }
       let presented: PresentedOperation;
+      // Transport disconnects do not cancel durable work. Revocation of the
+      // original connection, on the other hand, must interrupt checkout I/O.
+      const preparation = mutation.payload.case === "createSession" || mutation.payload.case === "cloneSession"
+        || mutation.payload.case === "forkSession" ? new AbortController() : undefined;
+      const stopRevocation = preparation && dependencies.connections.onRevoked(authenticated.id,
+        () => preparation.abort(new AuthorizationError("The original connection was revoked.")));
       try {
         presented = await dispatchMutation(dependencies, request.operationId, stableConnection(authenticated), request.mutation, privateBody,
-          inputTraceparent(context.requestHeader.get("traceparent")));
+          inputTraceparent(context.requestHeader.get("traceparent")), preparation?.signal);
       } catch (error) {
         if (
           !(error instanceof OperationPreviouslyFailedError)
@@ -2398,11 +2405,53 @@ export function createConnectServices(application: OrchestratorApplication, proj
         const current = dependencies.store.getOperation(request.operationId);
         checkReplay(current);
         return { operation: storedOperation(current, authenticated.id, publicMutation) };
+      } finally {
+        stopRevocation?.();
       }
       if (mutation.payload.case === "pickExtensionDirectory") {
         return { operation: storedOperation(presented.record, authenticated.id, publicMutation) };
       }
       return { operation: toProtoOperation(dependencies, presented.record, publicMutation, presented.outcome, now()) };
+    },
+    cancelSessionCreation: (request, context) => {
+      const connection = authenticate(context);
+      const original = request.original, mutation = original?.mutation;
+      if (!original?.operationId.trim() || mutation?.payload.case !== "createSession") {
+        throw invalidArgument("The original task creation request is required.");
+      }
+      if (original.connectionId !== connection.id) throw new AuthorizationError("The original connection is required.");
+      const { operationId } = original, task = mutation.payload.value;
+      const start = task.nativeStart?.kind, guard = mutation.preconditions[0];
+      if (task.initialPlacement !== contract.NativeSessionPlacement.PROJECT || task.catalogImport || task.provisionalDraftId
+        || task.reuseProvisionalSessionId || start?.case !== "newSession" || start.value.parentNativeReference
+        || !task.targetId || !task.backendId || mutation.preconditions.length !== 1 || guard?.entity?.kind !== contract.EntityKind.TARGET
+        || guard.entity.id !== task.targetId || !guard.expectedRevision?.value) {
+        throw invalidArgument("Only a fresh task with its original project revision can be cancelled.");
+      }
+      const nestedId = nestedOperationId("createSession", operationId);
+      const record = dependencies.store.transaction(store => {
+        const previous = store.findOperation(operationId);
+        if (previous) {
+          if (previous.connectionId !== connection.id) throw new AuthorizationError("The operation belongs to a different connection.");
+          const hash = operationBodyHash(mutation);
+          if (previous.kind !== "createSession" || previous.bodyHash !== hash) {
+            throw new OperationConflictError(operationId, previous.bodyHash, hash);
+          }
+          return previous;
+        }
+        // The create may still be queued behind a target mutation. Atomically
+        // retire its exact ID so a delayed Submit cannot resurrect the task.
+        if (store.findOperation(nestedId) || store.findSession(createSessionIdForOperation(operationId))) {
+          throw new ConnectError("The original task outcome is unknown.", Code.FailedPrecondition);
+        }
+        if (store.getTarget(task.targetId).descriptor.backendId !== task.backendId) throw invalidArgument("The project Backend changed.");
+        const claim = store.claimAuthorizedDeferredEffectOperation(connection.id, connection.authKeyDigest,
+          { id: operationId, kind: "createSession", body: mutation }, scope => validatePreconditions(scope, mutation));
+        if (!claim.claimed) return claim.operation;
+        return store.failEffectOperation(operationId, claim.operation.bodyHash, sessionCreationCancelled());
+      });
+      if (record.status === "started") dependencies.sessionHost.cancelSessionCreation(connection, operationId, nestedId);
+      return { operation: storedOperation(record, connection.id, mutation) };
     },
     getOperation: (request, context) => {
       const authenticated = authenticate(context);
@@ -7969,7 +8018,8 @@ export function toProtoOperation(
     }),
     mutation: publicOperationMutation(mutation),
     result,
-    state: rejected ? contract.OperationState.FAILED : base.state,
+    state: record.status === "failed" && record.kind === "createSession" && asRecord(record.error)["code"] === "SESSION_CREATION_CANCELLED"
+      ? contract.OperationState.CANCELLED : rejected ? contract.OperationState.FAILED : base.state,
     error: record.status === "failed"
       ? mapErrorToProto(record.error)
       : outcome.unsupportedReason === undefined ? base.error : unsupportedError(record.kind, outcome.unsupportedReason)
@@ -18635,7 +18685,8 @@ async function dispatchMutation(
   connection: ConnectionRecord,
   mutation: contract.OperationMutation,
   privateBody?: unknown,
-  inputTraceparent?: string
+  inputTraceparent?: string,
+  creationSignal?: AbortSignal
 ): Promise<PresentedOperation> {
   const host = withOperationPreconditions(dependencies.sessionHost as ExtendedSessionHost, mutation, privateBody);
   dependencies = { ...dependencies, sessionHost: host };
@@ -19593,6 +19644,7 @@ async function dispatchMutation(
           effect: async () => {
             const nested = await dependencies.sessionHost.deriveSession({
               operationId: nestedId,
+              signal: creationSignal,
               connection,
               sourceSessionId: sourceId,
               title: payload.value.displayName || "",
@@ -19611,7 +19663,7 @@ async function dispatchMutation(
       const withCreationReceipt = (
         createTask: (receipt?: CreateSessionInput["commitCreationReceipt"]) => Promise<void>
       ): Pick<HostMutationInput<OperationOutcome>, "effect" | "complete"> => {
-        const freshProjectTask = initialPlacement === "project" && catalogImport === undefined && taskModelGroup === undefined
+        const freshProjectTask = initialPlacement === "project" && catalogImport === undefined
           && provisionalDraftId === undefined && reuseProvisionalSessionId === undefined
           && (nativeStart?.case === undefined || nativeStart.case === "newSession" && nativeStart.value.parentNativeReference === "");
         if (!freshProjectTask) return { effect: createTask };
@@ -19652,8 +19704,8 @@ async function dispatchMutation(
           try {
             nested = await dependencies.sessionHost.createSession({
               operationId: nestedId,
-              ...(commitCreationReceipt === undefined ? {} : { commitCreationReceipt }),
-              ...(catalogImport === undefined ? {} : { requestOperationId: operationId }),
+              ...(commitCreationReceipt === undefined ? {} : { commitCreationReceipt, signal: creationSignal }),
+              ...(catalogImport || commitCreationReceipt ? { requestOperationId: operationId } : {}),
               connection,
               targetId: payload.value.targetId,
               title: payload.value.displayName || "New task",
@@ -20225,12 +20277,14 @@ async function dispatchMutation(
         commit: () => ({ accepted: true, resultCase: "session", entityId: sessionId } satisfies OperationOutcome),
         effect: async () => {
           const nested = history && model ? await host.forkVisibleHistory({
+            signal: creationSignal,
             operationId: nestedId, requestOperationId: operationId, connection, title: payload.value.newDisplayName,
             source: { sessionId: payload.value.sourceSessionId, generation: Number(generation!), messageId: sourceMessage!.messageId, eventId: sourceMessage!.eventId },
             backendId: history.backendId, providerId: model.providerId, modelId: model.modelId,
             ...(history.model!.effortId ? { effort: history.model!.effortId } : {}), fastMode: contract.decodeModelSpeed(history.model!)
           }) : await host.deriveSession({
             operationId: nestedId,
+            signal: creationSignal,
             connection,
             sourceSessionId: payload.value.sourceSessionId,
             title: payload.value.newDisplayName || "",
@@ -20261,6 +20315,7 @@ async function dispatchMutation(
         effect: async () => {
           const nested = await host.deriveSession({
             operationId: nestedId,
+            signal: creationSignal,
             connection,
             sourceSessionId: payload.value.sourceSessionId,
             title: payload.value.newDisplayName || "",

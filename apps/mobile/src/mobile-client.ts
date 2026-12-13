@@ -358,6 +358,7 @@ import {
 import {
   mergeMobileNewTaskUnsentInput,
   normalizeMobileNewTaskWorktree,
+  sameMobileNewTaskSubmission,
   type MobileNewTaskCreateSubmission,
   type MobileNewTaskDraft,
   type MobileNewTaskDraftIdentity,
@@ -1200,6 +1201,8 @@ export class MobileClient {
   #queueEditLease?: MobileQueueEditLease;
   #queueInteractionLease?: MobileQueueInteractionLease;
   #newTaskSubmissionActive = false;
+  #creatingRequest?: { readonly operationId: string; readonly stop: AbortController };
+  #cancellingCreation?: { readonly epoch: number; readonly operationId: string };
   #newTaskPreflight?: {
     readonly submission: MobileNewTaskCreateSubmission;
     readonly current: () => boolean;
@@ -11427,6 +11430,74 @@ export class MobileClient {
     };
   }
 
+  // Unlike the preflight stop this must retire the original ID at its node.
+  // A missing GetOperation alone cannot rule out a delayed submission.
+  newTaskCreationCancel(identity: MobileNewTaskDraftIdentity, submission: MobileNewTaskSubmission): (() => Promise<void>) | undefined {
+    if (submission.phase !== "creating" || submission.cancelRequested || submission.objective || submission.collaboration || !this.network.cancelSessionCreation) return;
+    const epoch = this.#epoch, credential = this.#credential, generation = this.#state.owner?.generation;
+    const store = this.newTaskDrafts;
+    if (!credential || !store || !generation || credential.profileId !== identity.profileId
+      || credential.connectionId !== submission.connectionId || credential.serverId !== submission.serverId) return;
+    const current = () => {
+      if (!this.#current(epoch) || !this.#foreground || this.#credential !== credential || this.#joinedTask
+        || this.#state.status !== "connected" || this.#activeProfileId !== identity.profileId
+        || this.#state.owner?.scope?.kind.case !== "owner" || this.#state.owner.generation !== generation
+        || this.#newTaskPreflight || this.#cancellingCreation?.epoch === epoch) return false;
+      const retained = store.readSync(identity);
+      return retained?.submission?.phase === "creating" && sameMobileNewTaskSubmission(retained.submission, submission)
+        && !!retained.conversation && !retained.conversation.sealed
+        && retained.conversation.followUps.every(item => item.state === "queued");
+    };
+    if (!current()) return;
+    return async () => {
+      if (!current()) return;
+      const claim = { epoch, operationId: submission.createOperationId };
+      this.#cancellingCreation = claim;
+      try {
+        await store.requestCreationCancellation(identity, submission);
+        if (!this.#current(epoch) || this.#credential !== credential || this.#state.owner?.generation !== generation) return;
+        if (this.#creatingRequest?.operationId === claim.operationId) this.#creatingRequest.stop.abort();
+        await this.#cancelRetainedCreation(identity, submission, epoch);
+      } finally {
+        if (this.#cancellingCreation === claim) this.#cancellingCreation = undefined;
+      }
+    };
+  }
+
+  async #cancelRetainedCreation(identity: MobileNewTaskDraftIdentity, submission: MobileNewTaskCreateSubmission, epoch: number): Promise<void> {
+    const store = this.newTaskDrafts, credential = this.#ready(), signal = this.#abort!.signal;
+    const id = submission.createOperationId, generation = this.#state.owner?.generation;
+    const current = () => {
+      const retained = store?.readSync(identity);
+      return this.#current(epoch) && !signal.aborted && this.#foreground && credential === this.#credential
+        && this.#state.status === "connected" && !this.#joinedTask && credential.profileId === identity.profileId
+        && credential.connectionId === submission.connectionId && credential.serverId === submission.serverId
+        && this.#state.owner?.scope?.kind.case === "owner" && !!generation && generation === this.#state.owner.generation
+        && retained?.submission?.phase === "creating" && sameMobileNewTaskSubmission(retained.submission, { ...submission, cancelRequested: true })
+        && !!retained.conversation && !retained.conversation.sealed && retained.conversation.followUps.every(item => item.state === "queued");
+    };
+    if (!store || !current() || !this.network.cancelSessionCreation) return;
+    await store.flush(identity);
+    if (!current()) return;
+    let receipt = await this.network.cancelSessionCreation(credential, id, this.#newTaskCreateMutation(submission), signal);
+    if (!current()) return;
+    if (!receipt.mutation || !this.#matchesNewTaskCreation(receipt, submission)) throw new Error("The cancellation receipt does not match the retained creation.");
+    if (!isTerminal(receipt.state)) receipt = await this.network.waitOperation(credential, id, signal);
+    if (!current()) return;
+    if (!receipt.mutation || !this.#matchesNewTaskCreation(receipt, submission) || !isTerminal(receipt.state) || unknownCreationOutcome(receipt)) {
+      throw new Error("The original task outcome is still unknown. Its unsent input was retained.");
+    }
+    const pending = this.#state.pending.find(item => item.kind === "create" && item.operationId === id && item.connectionId === credential.connectionId);
+    if (pending && !await this.#persistPending(pending, "remove", epoch)) return;
+    if (!current()) return;
+    await store.clearSubmission(identity, id);
+    if (!this.#current(epoch)) return;
+    if (receipt.state === OperationState.SUCCEEDED) {
+      await this.refresh();
+      if (this.#current(epoch)) this.#set({ error: "The task was already created. It was kept and its unsent messages are back in the draft." });
+    } else this.#set({ error: undefined });
+  }
+
   async create(targetId: string, name: string, firstInput: MobileComposerDraft, objective?: MobileObjectiveInput, collaboration?: MobileWorkerForm,
     uploadObserver?: MobileNewTaskUploadObserver, worktree?: MobileNewTaskWorktree, taskModelGroup?: MobileNewTaskGroup): Promise<MobileNewTaskResult> {
     const input = normalizeMobileComposerDraft(firstInput);
@@ -11557,11 +11628,12 @@ export class MobileClient {
         await this.newTaskDrafts.clearSubmission(identity, createOperationId).catch(() => undefined);
         throw error;
       }
+      if (stop) this.#creatingRequest = { operationId: createOperationId, stop };
       const result = await this.#submitTerminal(
         this.#newTaskCreateMutation(submission),
         { kind: "create" },
         createOperationId, true, true, {
-          signal: lifetime,
+          signal: signal ?? lifetime,
           isCurrent: () => this.#current(epoch) && this.#credential === credential,
           // Retire the local-only proof synchronously before network.submit.
           beforeDispatch: () => this.newTaskDrafts!.takeUndispatchedCreation(identity, submission)
@@ -11570,6 +11642,7 @@ export class MobileClient {
       if (this.#mutationOwner === action) this.#set({ busy: true });
       return await this.#continueNewTaskCreation(identity, submission, result);
     } finally {
+      if (this.#creatingRequest?.operationId === createOperationId) this.#creatingRequest = undefined;
       uploadObserver?.onUploadingChange(false);
       this.#newTaskUploadObserver = undefined;
       this.#newTaskSubmissionActive = false;
@@ -11643,6 +11716,10 @@ export class MobileClient {
     result: TrackedMutationResult
   ): Promise<MobileNewTaskResult> {
     if (!this.newTaskDrafts || !this.composerDrafts) throw new Error("Retained new-task drafts are unavailable.");
+    const retained = this.newTaskDrafts.readSync(identity)?.submission;
+    if (retained?.phase !== "creating" || retained.createOperationId !== submission.createOperationId || retained.cancelRequested) {
+      return { created: false, sent: false, definitive: false };
+    }
     const operation = result.operation;
     if (!result.definitive || operation && unknownCreationOutcome(operation)) {
       return { created: false, sent: false, definitive: false };
@@ -19522,7 +19599,9 @@ export class MobileClient {
           return { accepted: false, definitive: true, operation: receipt };
         }
       }
-      if (this.#current(epoch)) this.#set({ ...(markBusy ? { busy: false } : {}), error: `Operation ${pending.operationId}: ${message(error)}. Check status; it was not resent.` });
+      if (this.#current(epoch) && (pending.kind !== "create" || requestCurrent())) {
+        this.#set({ ...(markBusy ? { busy: false } : {}), error: `Operation ${pending.operationId}: ${message(error)}. Check status; it was not resent.` });
+      }
       return { accepted: false, definitive: false };
     }
     if (!this.#current(epoch) || !requestCurrent()) return { accepted: false, definitive: false };
@@ -19537,7 +19616,7 @@ export class MobileClient {
       try {
         operation = await this.network.waitOperation(credential, pending.operationId, operationSignal);
       } catch (error) {
-        if (this.#current(epoch)) this.#set({
+        if (this.#current(epoch) && (pending.kind !== "create" || requestCurrent())) this.#set({
           ...(markBusy ? { busy: false } : {}),
           error: `Operation ${pending.operationId}: ${message(error)}. Its durable result is unknown; it was not resent.`
         });
@@ -19932,6 +20011,10 @@ export class MobileClient {
     this.#newTaskSubmissionActive = true;
     try {
       if (submission.phase === "creating") {
+        if (submission.cancelRequested) {
+          if (this.#cancellingCreation?.epoch !== epoch) await this.#cancelRetainedCreation(identity, submission, epoch);
+          return;
+        }
         const observed = await this.#observeRetainedNewTaskOperation(submission, epoch);
         if (!this.#current(epoch)) return;
         if (observed === "not-dispatched") {

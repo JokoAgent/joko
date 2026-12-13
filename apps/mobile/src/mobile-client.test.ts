@@ -8220,6 +8220,81 @@ describe("native mobile connection and operation ownership", () => {
       expect(restarted.submit).not.toHaveBeenCalled();
     });
 
+  it("cancels the dispatched creation by its exact receipt and ignores a late successful submit", async () => {
+    const { app, saved, drafts, files, identity, network, worktree, operationId, creating, submission, release } = await heldNewTaskPreflight("owner");
+    let finish!: () => void, dispatched: AbortSignal | undefined;
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, id, mutation, signal) => {
+      dispatched = signal;
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { ...successfulOperation(id, { case: "session", value: runtimeSession }), mutation };
+    });
+    const cancel = vi.fn<NonNullable<MobileNetwork["cancelSessionCreation"]>>(async (value, id, mutation) => {
+      expect(dispatched?.aborted).toBe(true);
+      expect((await new MobileNewTaskDraftStore(drafts.newTask.driver).read(identity))?.submission)
+        .toMatchObject({ createOperationId: operationId, cancelRequested: true });
+      return create(OperationSchema, { operationId: id, connectionId: value.connectionId, mutation, state: OperationState.RUNNING });
+    });
+    network.cancelSessionCreation = cancel;
+    expect(app.newTaskCreationCancel(identity, submission)).toBeUndefined();
+    release();
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    try {
+      const mutation = vi.mocked(network.submit).mock.calls[0]![2];
+      vi.mocked(network.waitOperation).mockResolvedValueOnce(create(OperationSchema, {
+        operationId, connectionId: credential.connectionId, mutation, state: OperationState.CANCELLED
+      }));
+      drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Queued"));
+      await drafts.newTask.queueFollowUp(identity, operationId, "follow-up", plainTextMobileComposerDraft("Queued"));
+      drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Still typing"));
+      expect(app.newTaskCreationCancel(identity, { ...submission, targetId: "another" })).toBeUndefined();
+      expect(app.newTaskCreationCancel(identity, { ...submission, connectionId: "another" })).toBeUndefined();
+      const confirm = app.newTaskCreationCancel(identity, submission)!;
+      await Promise.all([confirm(), confirm()]);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledWith(credential, operationId, mutation, expect.any(AbortSignal));
+      expect(network.waitOperation).toHaveBeenCalledOnce();
+    } finally { finish(); }
+    await expect(creating).resolves.toMatchObject({ sent: false });
+    expect(drafts.newTask.readSync(identity)).toEqual({ targetId: "target", name: "Review", worktree,
+      input: localAttachmentDraft("First\n\nQueued\n\nStill typing") });
+    expect(saved.pending()).toEqual([]);
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(network.uploadBlob).not.toHaveBeenCalled();
+    expect(files.removed).toEqual([]);
+    app.dispose();
+  });
+
+  it.each(["unknown", "foreign", "missing body"])("retains a dispatched creation across %s cancellation and recovers only the original after restart", async fault => {
+    const { app, saved, drafts, identity, network, owner, operationId, worktree, creating, submission, release } = await heldNewTaskPreflight("owner");
+    vi.mocked(network.submit).mockRejectedValueOnce(new Error("lost submit reply"));
+    release();
+    await creating;
+    const mutation = vi.mocked(network.submit).mock.calls[0]![2];
+    network.cancelSessionCreation = async (value, id) => create(OperationSchema, {
+      operationId: id, connectionId: fault === "foreign" ? "another" : value.connectionId,
+      ...(fault === "missing body" ? {} : { mutation }),
+      state: fault === "unknown" ? OperationState.FAILED : OperationState.CANCELLED,
+      ...(fault === "unknown" ? { error: { code: "EFFECT_OUTCOME_UNKNOWN" } } : {})
+    });
+    await expect(app.newTaskCreationCancel(identity, submission)!()).rejects.toThrow();
+    expect(drafts.newTask.readSync(identity)?.submission).toMatchObject({ createOperationId: operationId, cancelRequested: true });
+    expect(saved.pending()).toMatchObject([{ kind: "create", operationId }]);
+    app.dispose();
+    const cold = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) };
+    const restarted = projectedNetwork(owner);
+    restarted.cancelSessionCreation = vi.fn<NonNullable<MobileNetwork["cancelSessionCreation"]>>(async (_credential, id, original) =>
+      ({ ...successfulOperation(id, { case: "session", value: runtimeSession }), mutation: original }));
+    const recovered = client(restarted, saved.storage, undefined, undefined, undefined, undefined, cold);
+    await recovered.start();
+    expect(restarted.cancelSessionCreation).toHaveBeenCalledWith(credential, operationId, mutation, expect.any(AbortSignal));
+    expect(restarted.cancelSessionCreation).toHaveBeenCalledOnce();
+    expect(cold.newTask.readSync(identity)).toEqual({ targetId: "target", name: "Review", worktree, input: localAttachmentDraft("First") });
+    expect(saved.pending()).toEqual([]);
+    expect(restarted.submit).not.toHaveBeenCalled();
+    expect(restarted.uploadBlob).not.toHaveBeenCalled();
+    recovered.dispose();
+  });
+
   it.each([false, true])("closes the stop gate before pending persistence and keeps an unknown creation after restart, screen left=%s", async left => {
     const { app, saved, drafts, identity, network, owner, operationId, screen, creating, submission,
       stop, signal, release } = await heldNewTaskPreflight("owner");

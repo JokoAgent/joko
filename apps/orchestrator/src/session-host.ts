@@ -655,8 +655,15 @@ interface PortableImportActivationRecord {
   readonly updatedAt: number;
 }
 
+export function sessionCreationCancelled(): JokoError {
+  return new JokoError({ code: "SESSION_CREATION_CANCELLED", phase: "session", retryable: false, stateMayHaveChanged: false,
+    message: "Task creation was cancelled.", recovery: "Review the retained input before starting a new task." });
+}
+
 export interface CreateSessionInput {
   readonly operationId: string;
+  /** Host-owned cancellation of preparation, independent of the RPC transport. */
+  readonly signal?: AbortSignal;
   /** The authenticated product request whose effect is this exact creation. */
   readonly requestOperationId?: string;
   /** Synchronously finish the original RPC inside the same transaction as fresh task adoption. */
@@ -812,6 +819,7 @@ export interface EnqueueResult {
 
 export interface DeriveSessionInput {
   readonly operationId: string;
+  readonly signal?: AbortSignal;
   readonly connection: ConnectionRecord;
   readonly sourceSessionId: string;
   readonly title: string;
@@ -850,6 +858,7 @@ export interface ExportPortableSessionResult extends Omit<PortableSessionExportB
 
 export interface ImportPortableSessionInput {
   readonly operationId: string;
+  readonly signal?: AbortSignal;
   readonly connection: ConnectionRecord;
   readonly targetId: string;
   readonly package: BlobRef;
@@ -1195,6 +1204,7 @@ export class SessionHost {
     readonly bodyHash: string;
     readonly connectionId: string;
     readonly authKeyDigest: string;
+    readonly cancellation?: { readonly requestId: string; readonly controller: AbortController };
     readonly task: Promise<OperationExecution<{ readonly sessionId: string }>>;
   }>();
   readonly #portableImportLocks = new Map<string, {
@@ -1229,7 +1239,7 @@ export class SessionHost {
   readonly #assertPrewarmResources: ((target: TargetDescriptor) => string) | undefined;
   readonly #sessionRuntimeControlEffects = new Set<string>();
   readonly #exclusiveModelSelections = new Set<string>();
-  readonly #taskModelGroupLifetime = new AbortController();
+  readonly #lifetime = new AbortController();
   readonly #sessionRuntimeRecoveries = new Map<string, SessionRuntimeRecoveryState>();
   #providerGroups?: ProviderGroupRuntime;
   readonly #providerGroupRecoveries = new Map<string, { readonly runId: string; readonly controller: AbortController; readonly lease: ProviderGroupRecoveryLease }>();
@@ -2325,6 +2335,15 @@ export class SessionHost {
     }
   }
 
+  cancelSessionCreation(connection: ConnectionRecord, requestId: string, operationId: string): void {
+    this.#assertOpen();
+    this.#store.authorizeConnection(connection.id, connection.authKeyDigest);
+    const lock = this.#creationLocks.get(operationId);
+    if (!lock?.cancellation || lock.cancellation.requestId !== requestId || lock.connectionId !== connection.id
+      || lock.authKeyDigest !== connection.authKeyDigest) return;
+    lock.cancellation.controller.abort(sessionCreationCancelled());
+  }
+
   async createSession(input: CreateSessionInput): Promise<OperationExecution<{ readonly sessionId: string }>> {
     this.#assertOpen();
     validateAppendSystemPrompt(input.appendSystemPrompt);
@@ -2358,7 +2377,10 @@ export class SessionHost {
       }
       return existingLock.task;
     }
-    const create = () => this.createSessionOnce(input);
+    const cancellation = input.commitCreationReceipt && input.requestOperationId
+      ? { requestId: input.requestOperationId, controller: new AbortController() } : undefined;
+    const create = () => this.createSessionOnce(cancellation ? { ...input, signal: input.signal
+      ? AbortSignal.any([input.signal, cancellation.controller.signal]) : cancellation.controller.signal } : input);
     const task = (input.provisionalDraftId === undefined ? create() : (async () => {
       this.assertProvisionalCreationReady(input);
       const sessionId = stableId("session", input.operationId);
@@ -2372,6 +2394,7 @@ export class SessionHost {
     })()).finally(() => this.#creationLocks.delete(input.operationId));
     this.#creationLocks.set(input.operationId, {
       bodyHash,
+      cancellation,
       connectionId: input.connection.id,
       authKeyDigest: input.connection.authKeyDigest,
       task
@@ -3268,7 +3291,7 @@ export class SessionHost {
     assertOwner: () => void,
     callerSignal?: AbortSignal
   ): Promise<void> {
-    const lifetime = this.#taskModelGroupLifetime.signal;
+    const lifetime = this.#lifetime.signal;
     const signal = callerSignal === undefined ? lifetime : AbortSignal.any([lifetime, callerSignal]);
     const bind = await this.#prepareTaskModelGroupSwitch(offered, assertOwner, signal, offered);
     bind();
@@ -3354,7 +3377,7 @@ export class SessionHost {
     const effective = this.getSessionRuntimeControl(sessionId).effective, binding = models.binding(sessionId);
     if (binding?.groupId === groupId && binding.revision === selection.expectedRevision.toString() && effective
       && models.ownsRoute(sessionId, effective) && accept(effective)) return { profile: effective };
-    const choice = await models.resolve(selection, { signal: this.#taskModelGroupLifetime.signal, accepts: (source, model) =>
+    const choice = await models.resolve(selection, { signal: this.#lifetime.signal, accepts: (source, model) =>
       source.kind === "local" && accept({ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false }) });
     if (!choice) return undefined;
     choice.assertCurrent();
@@ -3371,7 +3394,7 @@ export class SessionHost {
   }): Promise<void> {
     this.#assertOpen();
     const { sessionId, selection } = input;
-    const lifetime = this.#taskModelGroupLifetime.signal;
+    const lifetime = this.#lifetime.signal;
     const signal = input.signal === undefined ? lifetime : AbortSignal.any([lifetime, input.signal]);
     await this.#withSessionRuntimeControlLock(sessionId, async () => {
       const groups = this.#providerGroups?.taskModels;
@@ -7065,6 +7088,7 @@ export class SessionHost {
   }
 
   async forkVisibleHistory(input: {
+    readonly signal?: AbortSignal;
     readonly operationId: string; readonly requestOperationId?: string; readonly connection: ConnectionRecord; readonly source: HistoryForkSource;
     readonly title: string; readonly backendId: string; readonly providerId: string; readonly modelId: string;
     readonly effort?: string; readonly fastMode: boolean | "ultrafast";
@@ -7089,6 +7113,7 @@ export class SessionHost {
     assertTarget();
     const prefix = readHistoryForkPrefix(this.#store, input.source, this.hasDurableSessionWork(source.id));
     return this.createSession({ operationId: input.operationId, requestOperationId: input.requestOperationId, connection: input.connection, targetId: source.targetId,
+      signal: input.signal,
       title: input.title, historyFork: { source: input.source, backendId: input.backendId, sourceScope: historyForkSourceScope(source), prefixDigest: prefix.digest, assertTarget },
       providerId: input.providerId, modelId: input.modelId, effort: input.effort, fastMode: input.fastMode,
       permissionMode: source.permissionMode, planMode: source.planMode });
@@ -7250,26 +7275,26 @@ export class SessionHost {
       };
       const derivesWorkspace = this.#store.getBackend(source.descriptor.backendId)
         .descriptor.capabilities.get("workspace.derive")?.supported === true;
+      const signal = this.worktreeSignal(input.signal);
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+        const current = this.assertActiveBackendSideEffectLease(sideEffectLease!);
+        this.assertSessionDerivationTarget(admittedTarget, current, sourceContext);
+      };
+      const checkout = { sessionId, sourceSessionId: source.descriptor.id, signal, assertCurrent };
       const remotePlan = derivesWorkspace && source.descriptor.remoteWorkspace !== undefined
-        ? await this.#worktrees!.planRemoteDerivation({
-            sessionId,
-            sourceSessionId: source.descriptor.id
-          })
+        ? await this.#worktrees!.planRemoteDerivation(checkout)
         : undefined;
       let readOnlySideChat = input.sideChat === true && !derivesWorkspace;
       let derivedWorktree = !readOnlySideChat && source.descriptor.worktree !== undefined
         && source.descriptor.remoteWorkspace === undefined
-        ? await this.#worktrees!.derive({
-            sessionId,
-            sourceSessionId: source.descriptor.id
-          })
+        ? await this.#worktrees!.derive(checkout)
         : derivesWorkspace && source.descriptor.remoteWorkspace === undefined
-          ? await this.#worktrees!.deriveFromCheckout({
-              sessionId,
-              sourceSessionId: source.descriptor.id
-            })
+          ? await this.#worktrees!.deriveFromCheckout(checkout)
           : undefined;
       if (derivedWorktree !== undefined) acquiredDerivedWorktree = derivedWorktree;
+      assertCurrent();
       if (input.sideChat && derivedWorktree === undefined && remotePlan === undefined) readOnlySideChat = true;
       const derivationTarget = readOnlySideChat ? sourceContext.target : derivedWorktree === undefined
         ? remotePlan === undefined
@@ -7313,8 +7338,7 @@ export class SessionHost {
           ...(remotePlan === undefined ? {} : { remoteWorktreePlan: remotePlan })
         });
         if (remotePlan !== undefined) {
-          const assertCurrent = () => { this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest); };
-          derivedWorktree = await this.#worktrees!.acquirePlannedRemoteDerivation(remotePlan, assertCurrent);
+          derivedWorktree = await this.#worktrees!.acquirePlannedRemoteDerivation(remotePlan, assertCurrent, signal);
           acquiredDerivedWorktree = derivedWorktree;
           assertCurrent();
           this.#store.attachNativeSessionDerivationWorktree({
@@ -7324,7 +7348,7 @@ export class SessionHost {
           });
           this.assertActiveBackendSideEffectLease(sideEffectLease);
           this.assertSessionDerivationTarget(admittedTarget, source, sourceContext);
-          await this.#worktrees!.assertActiveRemoteWorktree(sessionId, derivedWorktree);
+          await this.#worktrees!.assertActiveRemoteWorktree(sessionId, derivedWorktree, { register: true, signal });
           assertCurrent();
         }
       }
@@ -7358,6 +7382,7 @@ export class SessionHost {
         assertMessageForkSource(this.#store, this.assertActiveBackendSideEffectLease(sideEffectLease));
       }
       if (treeSourceMessage !== undefined) assertPiForkCurrent();
+      assertCurrent();
       const forkResult: NativeSessionForkResult | undefined = input.kind === "fork"
         ? await active.adapter.fork(requiredEntryId(input.entryId), sourceContext, derivation)
         : undefined;
@@ -9101,7 +9126,7 @@ export class SessionHost {
       };
       bindGroup = await this.#prepareTaskModelGroupSwitch({
         sessionId, sessionGeneration: BigInt(stored.descriptor.binding.generation), failedRunId
-      }, assertCurrent, this.#taskModelGroupLifetime.signal);
+      }, assertCurrent, this.#lifetime.signal);
     }
     const failedError = failed.error;
     const failedDecision = failedError ? decideProviderGroupFailure(providerGroupFailureSignals(failedError), "run") : undefined;
@@ -14614,7 +14639,7 @@ export class SessionHost {
   async dispose(): Promise<void> {
     if (this.#disposed) return;
     this.#disposed = true;
-    this.#taskModelGroupLifetime.abort();
+    this.#lifetime.abort();
     this.#stopObservingVolatileStateRetirement();
     for (const timer of this.#queueLockWakeups.values()) clearTimeout(timer);
     this.#queueLockWakeups.clear();
@@ -14989,6 +15014,11 @@ export class SessionHost {
         : await this.#worktrees!.acquire({
             sessionId,
             target: target.descriptor,
+            signal: this.worktreeSignal(input.signal),
+            assertCurrent: () => {
+              this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+              input.assertTaskCopyCurrent?.();
+            },
             ...(input.worktree.sourceRef === undefined ? {} : { sourceRef: input.worktree.sourceRef }),
             refreshRemote: input.worktree.refreshRemote
           });
@@ -15373,6 +15403,10 @@ export class SessionHost {
     }
   }
 
+  private worktreeSignal(signal?: AbortSignal): AbortSignal {
+    return signal ? AbortSignal.any([this.#lifetime.signal, signal]) : this.#lifetime.signal;
+  }
+
   private async createSessionOnce(input: SessionCreationInput): Promise<OperationExecution<{ readonly sessionId: string }>> {
     const releaseTargetAdmission = this.beginTargetSessionCreation(input.targetId);
     try {
@@ -15421,6 +15455,7 @@ export class SessionHost {
     let createdBinding: NativeSessionBinding | undefined;
     const assertCreationAdoption = (): "active" | "cancelled" => {
       this.#assertOpen();
+      if (authorized) input.signal?.throwIfAborted();
       if (historyFork && authorized) {
         this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
         historyFork.assertTarget();
@@ -15438,8 +15473,9 @@ export class SessionHost {
     let adapterForCleanup: BackendAdapter | undefined;
     let personalNativeCreationDispatched = false;
     let personalNativeCreationClosed = false;
+    let cancellableNativeStart = false;
     let contextForCleanup: AdapterContext | undefined;
-    let acquiredWorktreeSessionId: string | undefined;
+    let acquiredWorktree: { sessionId: string; binding: SessionWorktreeBinding } | undefined;
     let preparedWorkerSessionId: string | undefined;
     let scheduledWorktreeSessionId: string | undefined;
     let releaseBackendAdmission: (() => void) | undefined;
@@ -15476,7 +15512,7 @@ export class SessionHost {
         }
         const selection = workerGroup ? { ...taskModelGroup, hasImages: workerGroup.hasImages } : taskModelGroup;
         taskModelAssignment = await this.#providerGroups.taskModels.resolve(selection, {
-          signal: workerGroup ? this.#taskModelGroupLifetime.signal : new AbortController().signal,
+          signal: workerGroup ? this.#lifetime.signal : new AbortController().signal,
           requireReady: workerGroup !== undefined,
           accepts: (source, model) => {
             if (!authorized && source.kind !== "local") return false;
@@ -15665,12 +15701,24 @@ export class SessionHost {
         });
       }
       const forkWorktree = historyFork && this.historyForkSource(historyFork.source).worktree;
+      const worktreeControl = {
+        signal: this.worktreeSignal(authorized ? input.signal : undefined),
+        assertCurrent: () => {
+          if (authorized) this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+          if ("assertServiceScope" in input) input.assertServiceScope?.();
+          const current = this.assertTargetAcceptsSessionCreation(this.#store, input.targetId);
+          if (current.revision !== registeredTarget.revision) {
+            throw new RevisionConflictError("Target", input.targetId, registeredTarget.revision, current.revision);
+          }
+        }
+      };
       const sessionWorktree = forkWorktree && historyFork
-        ? await this.#worktrees!.derive({ sessionId, sourceSessionId: historyFork.source.sessionId })
+        ? await this.#worktrees!.derive({ sessionId, sourceSessionId: historyFork.source.sessionId, ...worktreeControl })
         : input.worktree === undefined
         ? undefined
         : await this.#worktrees!.acquire({
             sessionId,
+            ...worktreeControl,
             target: "workerWorkspace" in input && input.workerWorkspace?.worktreeRoot
               ? { ...registeredTarget.descriptor, workspaceRoot: input.workerWorkspace.worktreeRoot }
               : registeredTarget.descriptor,
@@ -15678,7 +15726,7 @@ export class SessionHost {
             refreshRemote: input.worktree.refreshRemote
           });
       if (forkWorktree && !sessionWorktree) throw new StoreError("The history fork could not preserve the source worktree.");
-      if (sessionWorktree !== undefined) acquiredWorktreeSessionId = sessionId;
+      if (sessionWorktree !== undefined) acquiredWorktree = { sessionId, binding: sessionWorktree };
       if (sessionWorktree !== undefined && worktreeOwner !== undefined) {
         this.#store.setSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY, {
           format: 1,
@@ -15861,7 +15909,7 @@ export class SessionHost {
               context = { ...context, appendSystemPrompt: nativeAppendSystemPrompt, ordinaryMemoryPrompt: creationMemory?.prompt };
             }
             try {
-              if (historyFork) assertCreationAdoption();
+              if (historyFork || authorized && input.signal) assertCreationAdoption();
               if (historyFork || groupAssignment || taskModelAssignment) {
                 assertWorkerGroup();
                 groupAssignment?.assertCurrent();
@@ -15881,6 +15929,7 @@ export class SessionHost {
                 personalNativeCreationDispatched = true;
                 personalNativeCreationClosed = false;
               }
+              cancellableNativeStart = authorized && input.commitCreationReceipt !== undefined;
               binding = await adapter.createSession({ target: runtimeTarget, name: input.title, ...creationAuthority,
                 ...(!attaching && routedInput.providerId !== undefined ? { providerId: routedInput.providerId } : {}),
                 ...(!attaching && routedInput.modelId !== undefined ? { modelId: routedInput.modelId } : {}),
@@ -15890,6 +15939,7 @@ export class SessionHost {
               break;
             } catch (error) {
               const evidence = providerGroupFailureSignals(error);
+              if (evidence.stateMayHaveChanged === false) cancellableNativeStart = false;
               const closed = evidence.stateMayHaveChanged === false || dedicatedScheduleCreation && !personalNativeCreationDispatched;
               if (dedicatedScheduleCreation || workerGroup) personalNativeCreationClosed = closed;
               if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment && !historyFork) throw error;
@@ -16165,7 +16215,7 @@ export class SessionHost {
         }
         if (privateCreationSessionId !== undefined) this.#store.deleteSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY);
         createdBinding = undefined;
-        acquiredWorktreeSessionId = undefined;
+        acquiredWorktree = undefined;
         preparedWorkerSessionId = undefined;
         return result;
       };
@@ -16223,11 +16273,20 @@ export class SessionHost {
       } else if ((dedicatedScheduleCreation || workerGroup) && groupCreationEffectDispatched) {
         this.#runtimeHandoffs.creationPhase(claim.operation.id, "unknown");
       }
-      if (acquiredWorktreeSessionId !== undefined && this.#worktrees !== undefined) {
+      // An interrupted native start may still own the checkout. Keep its
+      // lease until closure is proven, even after the caller asks to cancel.
+      if (cancellableNativeStart && authorized && input.signal?.aborted && !personalNativeCreationClosed) {
+        return this.failClaimedEffect(operationKind, claim.operation.id, claim.operation.bodyHash, new JokoError({
+          code: "EFFECT_OUTCOME_UNKNOWN", phase: "session", retryable: false, stateMayHaveChanged: true,
+          message: "The original native task could not be confirmed closed.",
+          recovery: "Inspect the original task and workspace before retrying."
+        }));
+      }
+      if (acquiredWorktree !== undefined && this.#worktrees !== undefined) {
         if ((!personalNativeCreationDispatched && !groupCreationEffectDispatched) || personalNativeCreationClosed) {
-          await this.#worktrees.release(acquiredWorktreeSessionId).catch(() => undefined);
+          await this.#worktrees.release(acquiredWorktree.sessionId, acquiredWorktree.binding).catch(() => undefined);
         }
-        this.#store.deleteSetting("service", acquiredWorktreeSessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
+        this.#store.deleteSetting("service", acquiredWorktree.sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
       }
       if (preparedWorkerSessionId !== undefined && ((!personalNativeCreationDispatched && !groupCreationEffectDispatched) || personalNativeCreationClosed)) {
         this.#worktrees?.unregisterWorkerWorkspace(preparedWorkerSessionId);
@@ -16237,7 +16296,8 @@ export class SessionHost {
         && personalNativeCreationDispatched || workerGroup && groupCreationEffectDispatched)) {
         throw new OperationInProgressError(claim.operation.id);
       }
-      return this.failClaimedEffect(operationKind, claim.operation.id, claim.operation.bodyHash, error);
+      return this.failClaimedEffect(operationKind, claim.operation.id, claim.operation.bodyHash,
+        authorized && input.signal?.aborted ? input.signal.reason : error);
     } finally {
       groupAssignment?.release();
       this.#nativeCatalogAdoptionFlights.delete(claim.operation.id);

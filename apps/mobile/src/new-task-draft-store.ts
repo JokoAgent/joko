@@ -69,6 +69,7 @@ interface MobileNewTaskSubmissionBase {
 
 export interface MobileNewTaskCreateSubmission extends MobileNewTaskSubmissionBase {
   readonly phase: "creating";
+  readonly cancelRequested?: true;
 }
 
 export interface MobileNewTaskSendSubmission extends MobileNewTaskSubmissionBase {
@@ -370,6 +371,16 @@ export class MobileNewTaskDraftStore {
     return this.#undispatched.delete(key);
   }
 
+  async requestCreationCancellation(identity: MobileNewTaskDraftIdentity, expected: MobileNewTaskCreateSubmission): Promise<void> {
+    const current = this.#conversationOwner(identity, expected.createOperationId);
+    if (!current.submission || !sameSubmission(current.submission, expected) || expected.collaboration || expected.objective
+      || !current.conversation || current.conversation.sealed || current.conversation.followUps.some(item => item.state !== "queued")) {
+      throw new Error("The original task creation is no longer pending.");
+    }
+    // Install the fence synchronously, then persist before contacting the node.
+    await this.#replace(identity, { ...current, submission: { ...expected, cancelRequested: true } });
+  }
+
   async advanceToSending(
     identity: MobileNewTaskDraftIdentity,
     createOperationId: string,
@@ -380,7 +391,7 @@ export class MobileNewTaskDraftStore {
     const exact = normalizeIdentity(identity);
     const current = this.#required(exact);
     const submission = current.submission;
-    if (submission?.phase !== "creating" || submission.createOperationId !== createOperationId) {
+    if (submission?.phase !== "creating" || submission.cancelRequested || submission.createOperationId !== createOperationId) {
       throw new Error("The retained new-task creation changed before its first message was prepared.");
     }
     assertIdentity(sessionId, "task");
@@ -703,7 +714,12 @@ function normalizeSubmission(value: MobileNewTaskSubmission): MobileNewTaskSubmi
     input
   };
   if (base.taskModelGroup && (base.taskModelGroup.serverId !== base.serverId || base.taskModelGroup.targetId !== base.targetId)) throw new Error("The saved model group belongs to another project or node.");
-  if (value.phase === "creating") return { phase: "creating", ...base };
+  if (value.phase === "creating") {
+    if (value.cancelRequested !== undefined && (value.cancelRequested !== true || base.collaboration || base.objective)) {
+      throw new Error("The retained task cancellation is invalid.");
+    }
+    return { phase: "creating", ...base, ...(value.cancelRequested ? { cancelRequested: true } : {}) };
+  }
   if (value.taskModelGroup && (value.adoptedBackendId === undefined || !base.model)) throw new Error("The accepted model group route is missing.");
   if (value.adoptedBackendId !== undefined) {
     if (!value.taskModelGroup) throw new Error("The task has no model group.");
@@ -831,6 +847,7 @@ function normalizeNewTaskInput(value: MobileComposerDraft): MobileComposerDraft 
   return input;
 }
 
+export { sameSubmission as sameMobileNewTaskSubmission };
 function sameSubmission(left: MobileNewTaskSubmission, right: MobileNewTaskSubmission): boolean {
   if (left.phase !== right.phase || left.connectionId !== right.connectionId || left.serverId !== right.serverId
     || left.backendId !== right.backendId || left.targetId !== right.targetId
@@ -842,7 +859,7 @@ function sameSubmission(left: MobileNewTaskSubmission, right: MobileNewTaskSubmi
     || !sameNewTaskModelSelection(left.model, right.model)
     || !mobileComposerDraftsEqual(left.input, right.input)) return false;
   if (JSON.stringify(left.objective) !== JSON.stringify(right.objective) || JSON.stringify(left.collaboration) !== JSON.stringify(right.collaboration)) return false;
-  return left.phase === "creating" && right.phase === "creating"
+  return left.phase === "creating" && right.phase === "creating" && left.cancelRequested === right.cancelRequested
     || left.phase === "sending" && right.phase === "sending"
       && left.sessionId === right.sessionId && left.runtimeGeneration === right.runtimeGeneration
       && left.sendOperationId === right.sendOperationId && left.firstInputAccepted === right.firstInputAccepted

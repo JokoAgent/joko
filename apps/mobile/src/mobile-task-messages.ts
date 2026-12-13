@@ -238,6 +238,8 @@ const mobileTaskMessageRows = [
   ["newTask.firstMessage", "First message", "第一条消息", "第一則訊息", "最初のメッセージ", "첫 메시지"],
   ["newTask.inputLabel", "First message", "第一条消息", "第一則訊息", "最初のメッセージ", "첫 메시지"],
   ["newTask.stopCreation", "Stop creating and keep input", "停止创建，保留输入", "停止建立，保留輸入", "作成を停止して入力を保持", "생성 중지 및 입력 유지"],
+  ["newTask.stopConfirmation", "Unsent messages will return to the draft. The node will clean up an unused checkout and keep any task already created.", "未发送的消息会回到草稿。节点会清理未使用的工作树，保留已创建的任务。", "未傳送的訊息會回到草稿。節點會清理未使用的工作樹，保留已建立的任務。", "未送信のメッセージを下書きに戻します。未使用の作業ツリーを整理し、作成済みのタスクは保持します。", "보내지 않은 메시지를 초안으로 되돌립니다. 사용하지 않은 작업 트리를 정리하고 이미 만든 작업은 유지합니다."],
+  ["newTask.stopping", "Waiting for the node to confirm. Messages will stay in the draft.", "正在等待节点确认。消息会保留在草稿里。", "正在等候節點確認。訊息會保留在草稿中。", "ノードの確認を待っています。メッセージは下書きに残ります。", "노드의 확인을 기다리고 있습니다. 메시지는 초안에 남습니다."],
   ["newTask.inputHint", "This structured message is sent after the task is created", "此结构化消息会在任务创建后发送", "此結構化訊息會在任務建立後傳送", "この構造化メッセージはタスク作成後に送信されます", "이 구조화된 메시지는 작업 생성 후 전송됩니다"],
   ["newTask.placeholder", "What should Joko do?", "希望 Joko 做什么？", "希望 Joko 做什麼？", "Joko に何をしてほしいですか？", "Joko가 무엇을 해야 하나요?"],
   ["newTask.restoring", "Restoring saved draft…", "正在恢复已保存的草稿…", "正在還原已儲存的草稿…", "保存済みの下書きを復元中…", "저장된 초안을 복원하는 중…"],

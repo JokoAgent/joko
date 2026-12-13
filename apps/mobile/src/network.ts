@@ -568,6 +568,7 @@ export interface MobileNetwork {
   getVoiceInputSession(credential: PairedCredential, voiceInputId: string, signal?: AbortSignal): Promise<MobileVoiceSession>;
   prepareTarget(credential: PairedCredential, target: Target, signal?: AbortSignal): Promise<void>;
   submit(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
+  cancelSessionCreation?(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
   waitOperation(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation>;
   getOperation(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation | undefined>;
 }
@@ -3594,6 +3595,15 @@ export const mobileNetwork: MobileNetwork = {
     }, options(signal));
     if (!response.operation || response.operation.operationId !== operationId || response.operation.connectionId !== credential.connectionId) {
       throw new Error("The Joko node returned a mismatched operation receipt.");
+    }
+    return response.operation;
+  },
+  async cancelSessionCreation(credential, operationId, mutation, signal) {
+    const response = await createClient(OperationService, credentialTransport(credential)).cancelSessionCreation({
+      original: { operationId, connectionId: credential.connectionId, mutation }
+    }, options(signal));
+    if (!response.operation || response.operation.operationId !== operationId || response.operation.connectionId !== credential.connectionId) {
+      throw new Error("The Joko node returned a mismatched creation receipt.");
     }
     return response.operation;
   },

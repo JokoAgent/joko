@@ -45,6 +45,103 @@ afterEach(async () => {
 });
 
 describe("SessionWorktreeCoordinator lifecycle", () => {
+  test("cancels only the original pending project creation before dispatch, after checkout or during native startup", { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-cancel-create-"));
+    const repositoryRoot = await createRepository(join(root, "project"));
+    const store = new OperationalStore(join(root, "store.db"));
+    const artifactRepository = new OperationalArtifactRepository(store);
+    const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: artifactRepository, ingestRoots: [root] });
+    const workspaces = new WorkspaceService(), storageRoot = join(root, "isolated");
+    const service = new EphemeralWorktreeService({ storageRoot });
+    const worktrees = new SessionWorktreeCoordinator({ store, workspaces, storageRoot, service });
+    const adapter = new TargetCaptureAdapter();
+    const host = new SessionHost(store, artifacts, [adapter], { worktrees });
+    cleanups.push(async () => {
+      await host.dispose().catch(() => undefined);
+      worktrees.dispose();
+      await workspaces.close();
+      store.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+    await artifacts.initialize();
+    await worktrees.initialize();
+    await host.initialize();
+    await host.registerTarget({ id: "project", backendId: adapter.id, displayName: "Project", workspaceRoot: repositoryRoot, managed: false, trusted: true });
+    await workspaces.register({ id: "project", root: repositoryRoot, displayName: "Project", trusted: true });
+    const application = {
+      config: { publicOrigin: "http://127.0.0.1:4318" }, store, sessionHost: host, sessionWorktrees: worktrees, workspaces,
+      connections: new ConnectionManager(store), artifacts, artifactRepository, adapters: [adapter],
+      scheduler: {}, blobTransfers: {}, workspaceChanges: {}, browserActivity: [],
+      registerServiceCleanup: (close: () => void) => { cleanups.push(close); return () => undefined; }
+    } as unknown as OrchestratorApplication;
+    const client = createClient(contract.OperationService, createRouterTransport(router => registerConnectServices(router, application)));
+    const auth = { headers: { authorization: "Bearer owner-token" } }, foreign = { headers: { authorization: "Bearer foreign-token" } };
+    const owner = store.createConnection({ id: "owner", name: "Owner", authKeyDigest: digestAuthKey("owner-token") });
+    store.createConnection({ id: "foreign", name: "Foreign", authKeyDigest: digestAuthKey("foreign-token") });
+    const request = (operationId: string, displayName = "Review") => create(contract.SubmitOperationRequestSchema, {
+      operationId, connectionId: owner.id, mutation: {
+        preconditions: [{ entity: { kind: contract.EntityKind.TARGET, id: "project" }, expectedRevision: { value: store.getTarget("project").revision } }],
+        payload: { case: "createSession", value: { backendId: adapter.id, targetId: "project", displayName,
+          nativeStart: { kind: { case: "newSession", value: { parentNativeReference: "" } } },
+          permissionMode: contract.PermissionMode.ASK, initialPlacement: contract.NativeSessionPlacement.PROJECT,
+          useWorktree: true, worktreeSourceRef: "refs/heads/main" } }
+      }
+    });
+    const createNative = adapter.createSession.bind(adapter), start = vi.spyOn(adapter, "createSession");
+    const close = vi.spyOn(adapter, "closeSession"), acquire = service.acquire.bind(service);
+    const checkout = vi.spyOn(service, "acquire");
+    const early = request("cancel-before-arrival");
+    expect((await client.cancelSessionCreation({ original: early }, auth)).operation?.state).toBe(contract.OperationState.CANCELLED);
+    expect((await client.submitOperation(early, auth)).operation?.state).toBe(contract.OperationState.CANCELLED);
+    expect(checkout).not.toHaveBeenCalled();
+    const initial = await git(repositoryRoot, ["worktree", "list", "--porcelain"]);
+    for (const stage of ["checkout", "native"]) {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let held = false;
+      if (stage === "checkout") checkout.mockImplementationOnce(async (...args) => {
+        const acquired = await acquire(...args);
+        held = true;
+        await gate;
+        return acquired;
+      });
+      else start.mockImplementationOnce(async (...args) => {
+        const native = await createNative(...args);
+        held = true;
+        await gate;
+        return native;
+      });
+      const original = request(`cancel-during-${stage}`);
+      const pending = client.submitOperation(original, auth);
+      void pending.catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(held).toBe(true), { timeout: 15_000 });
+        const signal = checkout.mock.calls.at(-1)?.[1]?.signal;
+        await expect(client.cancelSessionCreation({ original }, foreign)).rejects.toThrow();
+        await expect(client.cancelSessionCreation({ original: request(original.operationId, "Changed") }, auth)).rejects.toThrow();
+        expect(signal?.aborted).toBe(false);
+        expect((await client.cancelSessionCreation({ original }, auth)).operation?.state).toBe(contract.OperationState.RUNNING);
+        expect(signal?.aborted).toBe(true);
+      } finally { release(); }
+      expect((await pending).operation?.state).toBe(contract.OperationState.CANCELLED);
+      expect((await client.getOperation({ operationId: original.operationId }, auth)).operation).toMatchObject({
+        state: contract.OperationState.CANCELLED, mutation: original.mutation
+      });
+      expect((await client.cancelSessionCreation({ original }, auth)).operation?.state).toBe(contract.OperationState.CANCELLED);
+      expect(await git(repositoryRoot, ["worktree", "list", "--porcelain"])).toBe(initial);
+      expect(workspaces.listRegistrations().map(item => item.id)).toEqual(["project"]);
+      if (stage === "checkout") expect(start).not.toHaveBeenCalled();
+    }
+    expect(close).toHaveBeenCalledOnce();
+    const adopted = request("cancel-after-adoption");
+    const completed = await client.submitOperation(adopted, auth);
+    expect(completed.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const kept = await client.cancelSessionCreation({ original: adopted }, auth);
+    expect(kept.operation?.result).toEqual(completed.operation?.result);
+    expect(await git(repositoryRoot, ["worktree", "list", "--porcelain"])).not.toBe(initial);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   test("reviews a source task's actual checkout and retains its original worktree ownership", { timeout: 40_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-review-worktree-"));
     const repositoryRoot = await createRepository(join(root, "project"));
@@ -1370,7 +1467,13 @@ describe("remote checkout coordination", () => {
       remoteWorktreePlan: f.plan
     });
 
-    const binding = await f.worktrees.acquirePlannedRemoteDerivation(f.plan);
+    const stopped = new AbortController();
+    stopped.abort(new Error("Revoked checkout"));
+    await expect(f.worktrees.acquirePlannedRemoteDerivation(f.plan, undefined, stopped.signal)).rejects.toThrow("Revoked checkout");
+    expect(f.owner.derive).not.toHaveBeenCalled();
+    const signal = new AbortController().signal;
+    const binding = await f.worktrees.acquirePlannedRemoteDerivation(f.plan, undefined, signal);
+    expect(f.owner.derive).toHaveBeenCalledWith(f.plan, signal, undefined);
     expect(binding).toEqual({
       ...remoteBindingFromLease(f.plan.workspaceId, f.lease),
       updatedAt: binding.updatedAt

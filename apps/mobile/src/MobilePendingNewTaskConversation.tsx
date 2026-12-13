@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import type { MobileClient } from "./mobile-client";
@@ -42,7 +42,8 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
   };
   const fail = (cause: unknown) => { if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause)); };
   const controls = client.newTaskAttachmentControls(submission.targetId);
-  const editable = !conversation.sealed && !busy && client.state.activeProfileId === identity.profileId;
+  const stopping = submission.phase === "creating" && submission.cancelRequested === true;
+  const editable = !conversation.sealed && !busy && !stopping && client.state.activeProfileId === identity.profileId;
   const stage = async (load: (signal: AbortSignal) => Promise<readonly MobileComposerAttachment[]>): Promise<void> => {
     if (!controls || busy || !editable) return;
     const controller = new AbortController(); picker.current = controller; setBusy(true); setError("");
@@ -81,21 +82,36 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
   const firstState = submission.phase === "creating" || !submission.sendOperationId ? "queued"
     : submission.firstInputAccepted ? "accepted" : "dispatching";
   const rows = [{ operationId: submission.createOperationId, input: submission.input, state: firstState }, ...conversation.followUps];
-  const checkLabel = !conversation.sealed && rows.some(row => row.state === "queued")
+  const checkLabel = !stopping && !conversation.sealed && rows.some(row => row.state === "queued")
     ? `${mobileMessage(locale, "receipt.check")} · ${mobileMessage(locale, "common.continue")}`
     : mobileMessage(locale, "newTask.checkRetained");
   const stopCreation = submission.phase === "creating" && !conversation.sealed
     ? client.newTaskCreationStop?.(identity, submission) : undefined;
+  const cancelCreation = !stopCreation && !stopping && submission.phase === "creating" && !conversation.sealed
+    ? client.newTaskCreationCancel?.(identity, submission) : undefined;
+  const stopLabel = mobileMessage(locale, "newTask.stopCreation");
+  const requestStop = () => {
+    if (!mounted.current || AppState.currentState !== "active" || picker.current) return;
+    if (stopCreation) { stopCreation(); return; }
+    if (cancelCreation) Alert.alert(stopLabel, mobileMessage(locale, "newTask.stopConfirmation"), [
+      { text: mobileMessage(locale, "common.cancel"), style: "cancel" },
+      { text: stopLabel, onPress: () => {
+        if (!mounted.current || AppState.currentState !== "active" || picker.current) return;
+        setError(""); setBusy(true);
+        void cancelCreation().catch(fail).finally(() => { if (mounted.current) setBusy(false); });
+      } }
+    ]);
+  };
   return <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled" testID="newTask.localConversation">
     {action(mobileMessage(locale, "common.tasks"), onBack)}
     <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{draft.name.trim() || mobileMessage(locale, "newTask.localConversation")}</Text>
-    <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{mobileMessage(locale, "newTask.followUpHint")}</Text>
+    <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{mobileMessage(locale, stopping ? "newTask.stopping" : "newTask.followUpHint")}</Text>
     {rows.map(row => <View key={row.operationId} testID={`newTask.localMessage.${row.operationId}`}
       style={[styles.message, { backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
       <MobileUserMessageContent ownerKey={row.operationId} text={row.input.text} automation={false} selectable locale={locale} colors={colors} />
       {row.input.atoms.map(atom => <Text key={atom.atomId} selectable style={{ color: colors.muted }}>{atom.kind === "route-reference" ? atom.displayText : atom.text}</Text>)}
       {row.input.attachments.map(item => <Text key={item.attachmentId} style={{ color: colors.muted }}>{item.fileName}</Text>)}
-      {!conversation.sealed && row.state !== "accepted" && <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.muted }]}>
+      {!stopping && !conversation.sealed && row.state !== "accepted" && <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.muted }]}>
         {mobileMessage(locale, row.state === "dispatching" ? "task.outboxUnknownHint"
           : row.operationId === submission.createOperationId ? "newTask.inputHint" : "newTask.followUpSaved")}
       </Text>}
@@ -143,10 +159,8 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
       })().catch(fail); }, !editable || !conversation.input.text.trim() && !conversation.input.attachments.length)}
     </View>
     {(localError || error) && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{localError || error}</Text>}
-    {stopCreation && action(mobileMessage(locale, "newTask.stopCreation"), () => {
-      if (mounted.current && AppState.currentState === "active" && !picker.current) stopCreation();
-    }, !editable)}
-    {action(checkLabel, () => { void client.reconcile().catch(fail); }, client.state.busy || client.state.status !== "connected")}
+    {(stopCreation || cancelCreation) && action(stopLabel, requestStop, !editable)}
+    {action(checkLabel, () => { setError(""); void client.reconcile().catch(fail); }, busy || client.state.busy || client.state.status !== "connected")}
   </ScrollView>;
 }
 

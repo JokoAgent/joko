@@ -13,6 +13,7 @@ import {
   resolvePhysicalOrMissingPath,
   syncWorktreeBranch,
   type MainBranchCheckoutStrategy,
+  type WorktreeAcquisition,
   type WorktreeAutoCleanupPolicy,
   type WorktreeAutoCleanupPolicyPatch,
   type WorktreeBranchStatus,
@@ -169,17 +170,16 @@ export interface TargetWorktreeProbe {
   readonly canRefreshRemote: boolean;
 }
 
-export interface AcquireSessionWorktreeInput {
+export interface AcquireSessionWorktreeInput extends WorktreeCallOptions {
   readonly sessionId: string;
   readonly target: TargetDescriptor;
   readonly sourceRef?: string;
   readonly refreshRemote?: boolean;
 }
 
-export interface DeriveSessionWorktreeInput {
+export interface DeriveSessionWorktreeInput extends WorktreeCallOptions {
   readonly sessionId: string;
   readonly sourceSessionId: string;
-  readonly signal?: AbortSignal;
 }
 
 export interface SessionWorktreeRemovalPreview {
@@ -424,18 +424,34 @@ export class SessionWorktreeCoordinator {
       cwd: input.target.workspaceRoot,
       ...(input.sourceRef === undefined ? {} : { sourceRef: input.sourceRef }),
       refreshRemote: input.refreshRemote === true
-    });
+    }, input);
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
-    const binding = worktreeBindingFor(input.sessionId, result.value.lease);
+    return this.#registerAcquisition(input, input.target, result.value);
+  }
+
+  async #registerAcquisition(input: AcquireSessionWorktreeInput | DeriveSessionWorktreeInput,
+    target: TargetDescriptor, acquisition: WorktreeAcquisition): Promise<SessionWorktreeBinding> {
+    const binding = worktreeBindingFor(input.sessionId, acquisition.lease);
+    let registered = false;
     try {
+      input.signal?.throwIfAborted();
+      input.assertCurrent?.();
       await this.#workspaces.register({
         id: binding.workspaceId,
         root: binding.path,
-        displayName: `${input.target.displayName} · ${binding.branch}`,
-        trusted: input.target.trusted
+        displayName: `${target.displayName} · ${binding.branch}`,
+        trusted: target.trusted
       });
+      registered = true;
+      input.signal?.throwIfAborted();
+      input.assertCurrent?.();
     } catch (error) {
-      await this.#service.release(input.sessionId).catch(() => undefined);
+      // Registration can outlive the caller. Reclaim only a lease we just
+      // created, using a fresh cleanup budget and its exact identity.
+      if (!acquisition.existing) {
+        if (registered) this.#workspaces.unregister(binding.workspaceId);
+        await this.release(input.sessionId, binding).catch(() => undefined);
+      }
       throw error;
     }
     this.#activeBindings.set(input.sessionId, binding);
@@ -457,23 +473,10 @@ export class SessionWorktreeCoordinator {
       sessionId: input.sessionId,
       sourceSessionId: input.sourceSessionId,
       sourceLeaseId: sourceBinding.leaseId
-    });
+    }, input);
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
-    const binding = worktreeBindingFor(input.sessionId, result.value.lease);
     const target = this.#store.getTarget(source.descriptor.targetId).descriptor;
-    try {
-      await this.#workspaces.register({
-        id: binding.workspaceId,
-        root: binding.path,
-        displayName: `${target.displayName} · ${binding.branch}`,
-        trusted: target.trusted
-      });
-    } catch (error) {
-      await this.#service.release(input.sessionId).catch(() => undefined);
-      throw error;
-    }
-    this.#activeBindings.set(input.sessionId, binding);
-    return binding;
+    return this.#registerAcquisition(input, target, result.value);
   }
 
   async deriveFromCheckout(input: DeriveSessionWorktreeInput): Promise<SessionWorktreeBinding | undefined> {
@@ -484,7 +487,7 @@ export class SessionWorktreeCoordinator {
     }
     const target = this.#store.getTarget(source.descriptor.targetId).descriptor;
     if (source.descriptor.remoteWorkspace !== undefined || target.remoteWorkspace !== undefined) return undefined;
-    const detection = await this.#service.detectCwd(target.workspaceRoot);
+    const detection = await this.#service.detectCwd(target.workspaceRoot, input);
     if (!detection.ok) {
       const eligibility = probeEligibility(detection.error.code);
       if (eligibility === "not_git_repository") return undefined;
@@ -497,22 +500,9 @@ export class SessionWorktreeCoordinator {
       sessionId: input.sessionId,
       sourceSessionId: input.sourceSessionId,
       sourceCwd: target.workspaceRoot
-    });
+    }, input);
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
-    const binding = worktreeBindingFor(input.sessionId, result.value.lease);
-    try {
-      await this.#workspaces.register({
-        id: binding.workspaceId,
-        root: binding.path,
-        displayName: `${target.displayName} · ${binding.branch}`,
-        trusted: target.trusted
-      });
-    } catch (error) {
-      await this.#service.release(input.sessionId).catch(() => undefined);
-      throw error;
-    }
-    this.#activeBindings.set(input.sessionId, binding);
-    return binding;
+    return this.#registerAcquisition(input, target, result.value);
   }
 
   /** Read-only remote source probe. The returned full plan must be written to
@@ -531,7 +521,9 @@ export class SessionWorktreeCoordinator {
     const sourceLease = sourceBinding === undefined
       ? undefined
       : remoteLeaseFromBinding(input.sourceSessionId, sourceBinding);
-    if (sourceBinding !== undefined) await this.assertActiveRemoteWorktree(input.sourceSessionId, sourceBinding);
+    if (sourceBinding !== undefined) await this.assertActiveRemoteWorktree(input.sourceSessionId, sourceBinding, { register: true, signal: input.signal });
+    input.signal?.throwIfAborted();
+    input.assertCurrent?.();
     return owner.plan({
       target,
       sessionId: input.sessionId,
@@ -543,11 +535,13 @@ export class SessionWorktreeCoordinator {
     });
   }
 
-  async acquirePlannedRemoteDerivation(plan: RemoteGitCheckoutPlan, assertCurrent?: () => void): Promise<SessionWorktreeBinding> {
+  async acquirePlannedRemoteDerivation(plan: RemoteGitCheckoutPlan, assertCurrent?: () => void, signal?: AbortSignal): Promise<SessionWorktreeBinding> {
     this.#requireInitialized();
     this.#assertDurableRemotePlan(plan);
+    signal?.throwIfAborted();
     assertCurrent?.();
-    const lease = await this.#requireRemoteOwner().derive(plan, undefined, assertCurrent);
+    const lease = await this.#requireRemoteOwner().derive(plan, signal, assertCurrent);
+    signal?.throwIfAborted();
     const binding = remoteBindingFromLease(plan.workspaceId, lease);
     if (!remoteBindingMatchesPlan(binding, plan)) {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
@@ -555,7 +549,7 @@ export class SessionWorktreeCoordinator {
     const target = this.#store.getTarget(plan.authority.targetId);
     assertCurrent?.();
     await this.#registerRemoteWorkspace(target, plan.sessionId, binding, `${target.descriptor.displayName} · ${binding.branch}`);
-    try { assertCurrent?.(); }
+    try { signal?.throwIfAborted(); assertCurrent?.(); }
     catch (error) { this.#workspaces.unregister(binding.workspaceId); throw error; }
     this.#activeBindings.set(plan.sessionId, binding);
     return binding;
@@ -601,7 +595,7 @@ export class SessionWorktreeCoordinator {
 
   /** Prove the remote manifest and checkout under current SSH authority. */
   async assertActiveRemoteWorktree(sessionId: string, expectedBinding: SessionWorktreeBinding,
-    options?: { readonly register: boolean }): Promise<string> {
+    options?: { readonly register: boolean; readonly signal?: AbortSignal }): Promise<string> {
     this.#requireInitialized();
     if (expectedBinding.remote === undefined || expectedBinding.state !== "active"
       || expectedBinding.workspaceId !== workspaceIdFor(sessionId)
@@ -609,7 +603,10 @@ export class SessionWorktreeCoordinator {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
     const target = this.#store.getTarget(expectedBinding.remote.targetId);
-    await this.#requireRemoteOwner().assertExact(sessionId, expectedBinding);
+    const owner = this.#requireRemoteOwner();
+    if (options?.signal) await owner.assertExact(sessionId, expectedBinding, options.signal);
+    else await owner.assertExact(sessionId, expectedBinding);
+    options?.signal?.throwIfAborted();
     if (expectedBinding.remote.binding.kind === "ssh" && this.#store.getTarget(target.descriptor.id).revision !== target.revision) {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
