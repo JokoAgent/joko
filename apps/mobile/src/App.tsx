@@ -7819,7 +7819,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     </MobileWorkGroupCard>;
     if (item.pendingSend && state.activeProfileId) {
       const record = item.pendingSend.outboxId ? localOutbox.find(record => record.id === item.pendingSend!.outboxId) : undefined;
-      return <MobilePendingSendBubble progress={item.pendingSend} colors={colors} locale={locale} files={mobileAttachmentFiles} profileId={state.activeProfileId}>
+      return <MobilePendingSendBubble ownerKey={JSON.stringify([blockOwnerKey, item.operationId, item.id])}
+        progress={item.pendingSend} colors={colors} locale={locale} files={mobileAttachmentFiles} profileId={state.activeProfileId}>
         {record && record.state !== "accepted" ? <View style={styles.queueActions}>
           {record.state === "confirming" || record.attempted && record.failureKind !== "rejected" ? <>
             <Action label={mobileMessage(locale, "receipt.check")} colors={colors} compact

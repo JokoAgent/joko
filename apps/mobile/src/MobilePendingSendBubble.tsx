@@ -7,10 +7,12 @@ import type { MobileComposerAttachment } from "./mobile-attachments";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { mobileRadius } from "./mobile-surface-style";
+import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
+import { MobileUserMessageContent } from "./MobileUserMessageContent";
 
-export function MobilePendingSendBubble({ progress, colors, locale, files, profileId, children }: {
+export function MobilePendingSendBubble({ ownerKey, progress, colors, locale, files, profileId, children }: {
   readonly progress: MobilePendingSendProgress; readonly locale: MobileSupportedLocale;
-  readonly colors: { readonly ink: string; readonly muted: string; readonly accent: string; readonly border: string; readonly brandBackground: string; readonly negative: string };
+  readonly ownerKey: string; readonly colors: MobileInteractionSheetColors;
   readonly files: Pick<MobileAttachmentFiles, "readOwnedBytes">; readonly profileId: string; readonly children?: ReactNode;
 }) {
   const [visible, setVisible] = useState(Date.now() >= progress.sentAt + 300);
@@ -30,7 +32,8 @@ export function MobilePendingSendBubble({ progress, colors, locale, files, profi
       <View style={[styles.bubble, { backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
         {progress.input.replyQuote && <Text numberOfLines={3} style={{ color: colors.muted }}>{progress.input.replyQuote.excerpt}</Text>}
         {progress.input.todoQuote && <Text numberOfLines={3} style={{ color: colors.muted }}>{progress.input.todoQuote.title}</Text>}
-        {!!text && <Text selectable style={[styles.body, { color: colors.ink }]}>{text}</Text>}
+        {!!text && <MobileUserMessageContent ownerKey={ownerKey} text={text} automation={false} selectable
+          formatExpandedCode={false} colors={colors} locale={locale} />}
         {progress.input.attachments.map(attachment => <View key={attachment.attachmentId} style={styles.attachment}>
           {attachment.kind === "image" && <PendingImage files={files} profileId={profileId} attachment={attachment} />}
           <Text numberOfLines={2} style={{ color: failed && progress.attachmentId === attachment.attachmentId ? colors.negative : colors.ink }}>{attachment.fileName}</Text>
@@ -67,5 +70,5 @@ function PendingImage({ files, profileId, attachment }: { readonly files: Pick<M
 }
 const styles = StyleSheet.create({ root: { alignSelf: "flex-end", maxWidth: "100%", gap: 4 }, line: { flexDirection: "row", alignItems: "center", gap: 8 },
   indicator: { width: 20, alignItems: "center" }, bubble: { padding: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, maxWidth: "90%", gap: 8 },
-  body: { fontSize: 16, lineHeight: 23 }, attachment: { gap: 3 }, image: { width: 180, height: 140 }, note: { fontSize: 12, lineHeight: 17 },
+  attachment: { gap: 3 }, image: { width: 180, height: 140 }, note: { fontSize: 12, lineHeight: 17 },
   status: { paddingLeft: 28, paddingHorizontal: 4, fontSize: 12, lineHeight: 18 } });
