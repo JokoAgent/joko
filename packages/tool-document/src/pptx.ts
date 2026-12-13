@@ -1,4 +1,5 @@
 import path from "node:path";
+import JSZip from "jszip";
 import * as pptxgenModule from "pptxgenjs";
 import sharp from "sharp";
 import { z } from "zod";
@@ -766,9 +767,11 @@ export async function createPptxBuffer(
     if (slide.notes && slide.notes.length > 0) page.addNotes(slide.notes);
   }
 
-  const buffer = (await pptx.write({
+  const rawBuffer = (await pptx.write({
     outputType: 'nodebuffer',
   })) as Buffer;
+  signal?.throwIfAborted();
+  const buffer = await repairPptxPackage(rawBuffer);
 
   signal?.throwIfAborted();
   const first = slides[0]!;
@@ -776,4 +779,42 @@ export async function createPptxBuffer(
     ...(title === undefined ? {} : { title }), firstSlide: {
       title: first.title, ...(first.subtitle === undefined ? {} : { subtitle: first.subtitle })
     } };
+}
+
+/**
+ * Repair known pptxgenjs OOXML package defects before saving:
+ * 1. Strip `[Content_Types].xml` `<Override>` entries referencing missing ZIP parts.
+ * 2. Move `<p:notesMasterIdLst>` immediately after `</p:sldMasterIdLst>` when emitted
+ *    after `<p:sldIdLst>` in `ppt/presentation.xml` (per ECMA-376 CT_Presentation order).
+ */
+export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(buffer);
+  const contentTypesFile = zip.file('[Content_Types].xml');
+  const presentationFile = zip.file('ppt/presentation.xml');
+  if (!contentTypesFile || !presentationFile) return buffer;
+
+  const contentTypes = await contentTypesFile.async('string');
+  const fixedContentTypes = contentTypes.replace(
+    /<Override\b[^>]*\bPartName="\/([^"]+)"[^>]*\/>/g,
+    (override, part: string) => (zip.file(part) ? override : ''),
+  );
+
+  const presentation = await presentationFile.async('string');
+  let fixedPresentation = presentation;
+  const notesMasters = /<p:notesMasterIdLst>[\s\S]*?<\/p:notesMasterIdLst>/.exec(presentation)?.[0];
+  const masterEnd = '</p:sldMasterIdLst>';
+  if (notesMasters) {
+    const withoutNotes = presentation.replace(notesMasters, '');
+    const at = withoutNotes.indexOf(masterEnd);
+    const sldIdAt = presentation.indexOf('<p:sldIdLst');
+    if (at >= 0 && sldIdAt >= 0 && presentation.indexOf(notesMasters) > sldIdAt) {
+      const insertAt = at + masterEnd.length;
+      fixedPresentation = withoutNotes.slice(0, insertAt) + notesMasters + withoutNotes.slice(insertAt);
+    }
+  }
+
+  if (fixedContentTypes === contentTypes && fixedPresentation === presentation) return buffer;
+  zip.file('[Content_Types].xml', fixedContentTypes);
+  zip.file('ppt/presentation.xml', fixedPresentation);
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
