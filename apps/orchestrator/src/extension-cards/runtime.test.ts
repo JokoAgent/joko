@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { OperationalStore } from "@joko/store";
-import { AnswerDesktopExtensionFormRequestSchema, ExtensionCardService, encodeExtensionFormValues, readMailCard, type WatchDesktopExtensionFormsResponse } from "@joko/contracts";
+import { AnswerDesktopExtensionFormRequestSchema, ExtensionCardPendingPhase, ExtensionCardService, encodeExtensionFormValues, readMailCard, type WatchDesktopExtensionFormsResponse } from "@joko/contracts";
 import { create } from "@bufbuild/protobuf";
 import { ExtensionFormHost } from "../extension-form-host.js";
 import { ConnectionManager } from "../connection-manager.js";
@@ -96,7 +96,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           }
         });
         joko.tools.register('card', async message => {
-          const published = await joko.card.update({ callId: message.callId, html: '<p>Approved source</p><button data-joko-action="refresh">Refresh</button><button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Follow task">Choose model</button>' });
+          const published = await joko.card.update({ callId: message.callId, html: '<p>Approved source</p><button data-joko-action="verify" data-joko-pending-label="Verifying">Verify</button><button data-joko-action="refresh">Refresh</button><button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Follow task">Choose model</button>' });
           return { ok: published.ok, result: { published: published.ok, nodeVisible: typeof process !== 'undefined', agentVisible: !!joko.agent } };
         });
         joko.tools.register('network', async message => {
@@ -139,6 +139,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           return { ok: true, result: { accountId: 'one', messageId: 'one', from: 'Sender', to: 'Owner', cc: '', bcc: '', date: 'Today', subject: message.arguments.markRead ? 'Opened' : 'Unread', bodyHtml: '<p>Hello</p>', bodyText: mailSource, attachments: [] } };
         });
         joko.onHostMessage(async message => {
+          if (message.actionId === 'verify') await joko.card.ack({ clickId: message.clickId, status: 'rejected', note: 'Not ready' });
           if (message.actionId === 'pick' || message.actionId === 'inherit') modelActions.push({ actionId: message.actionId, ...(message.modelSelection ? { route: message.modelSelection } : {}) });
           if (message.type === 'device-sync-request') await joko.deviceSync.reply(message.requestId, { received: message.data });
           if (message.actionId === 'refresh') {
@@ -341,6 +342,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     const first = await provider.callTool("card", {}, undefined, context).catch(error => { throw new Error(`${String(error)}; ${startupErrors.join("; ")}`); });
     expect(first).toMatchObject({ isError: false, structuredContent: { published: true, nodeVisible: false, agentVisible: true } });
     const cardId = first.structuredContent?.joko_card_id as string; expect(manager.get("task", cardId).card.html).toContain("Approved source");
+    const verification = await mail.dispatch({ sessionId: "task", cardId, actionId: "verify" }, owner);
+    expect(verification.accepted).toBe(true);
+    expect(verification.clickId).toBeTruthy();
+    await vi.waitFor(async () => expect((await mail.get({ sessionId: "task", cardId }, owner)).pending)
+      .toMatchObject({ clickId: verification.clickId, actionId: "verify", phase: ExtensionCardPendingPhase.REJECTED, note: "Not ready" }));
     const selectedModel = { backendId: "pi", providerId: "work", modelId: "review", effort: "high", ultrafastMode: true };
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "refresh", modelSelection: selectedModel }, owner)).accepted).toBe(false);
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "pick", modelSelection: selectedModel }, owner)).accepted).toBe(true);

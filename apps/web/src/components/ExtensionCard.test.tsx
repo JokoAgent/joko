@@ -254,7 +254,10 @@ it("retires the original attachment selection before a new connection can dispat
   expect(first.dispatch).not.toHaveBeenCalled(); expect(second.dispatch).not.toHaveBeenCalled(); expect(pendingExtensionCardFormDelivery(first.formScope("task"))).toBeUndefined();
 });
 
-it("displays host-synced slow, rejected, and unconfirmed pending states and locks controls while pending", async () => {
+it.each([
+  [ExtensionCardPendingPhase.REJECTED, "Mailbox quota reached"],
+  [ExtensionCardPendingPhase.UNCONFIRMED, t("extensionCards.actionUnconfirmed")]
+] as const)("locks the form while slow and releases it after host phase %s", async (phase, notice) => {
   const f = mount(), api = apiFixture(); vi.useFakeTimers();
   api.get
     .mockResolvedValueOnce(create(ExtensionCardServiceGetResponseSchema, {
@@ -274,14 +277,16 @@ it("displays host-synced slow, rejected, and unconfirmed pending states and lock
         clickId: "click_slow_01",
         actionId: "send",
         label: "Sending...",
-        phase: ExtensionCardPendingPhase.REJECTED,
-        note: "Mailbox quota reached"
+        phase,
+        ...(phase === ExtensionCardPendingPhase.REJECTED ? { note: notice } : {})
       })
     }));
   await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={controller(api)}><ExtensionCard card={card()} t={t} /></ExtensionCardTimelineProvider>));
   expect(f.element.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
+  expect(f.element.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.disabled).toBe(true);
   expect(f.element.querySelector(".extension-card__pending-notice")?.textContent).toBe("Still working...");
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(f.element.querySelector("article")?.getAttribute("aria-busy")).toBe("false");
-  expect(f.element.querySelector(".extension-card__pending-notice")?.textContent).toBe("Mailbox quota reached");
+  expect(f.element.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.disabled).toBe(false);
+  expect(f.element.querySelector(".extension-card__pending-notice")?.textContent).toBe(notice);
 });

@@ -138,7 +138,10 @@ it("releases an owned audio lease when its card leaves the foreground", async ()
   await act(async () => { native.state = "background"; for (const listener of native.listeners) listener("background"); });
   expect(element.querySelector("[data-audio]")).toBeNull(); expect(release).toHaveBeenCalled();
 });
-it("syncs host pending slow and rejected status on mobile and injects busy visual lock", async () => {
+it.each([
+  [ExtensionCardPendingPhase.REJECTED, "Calendar is full"],
+  [ExtensionCardPendingPhase.UNCONFIRMED, "Action did not confirm"]
+] as const)("blocks a duplicate mobile card action while slow and releases it after host phase %s", async (phase, notice) => {
   vi.useFakeTimers();
   try {
     const api = apiFixture();
@@ -156,14 +159,23 @@ it("syncs host pending slow and rejected status on mobile and injects busy visua
     await render(api);
     expect(element.textContent).toContain("Still working...");
     expect(poster().props.injectedJavaScript).toContain('"label":"Running..."');
+    const click = async () => {
+      const current = poster();
+      await message(current.props, current.id, { type: "action", action: "run" });
+    };
+    await click();
+    expect(api.dispatch).not.toHaveBeenCalled();
     pendingState = create(ExtensionCardPendingStateSchema, {
       clickId: "click_mob_01",
       actionId: "run",
       label: "Running...",
-      phase: ExtensionCardPendingPhase.UNCONFIRMED
+      phase,
+      ...(phase === ExtensionCardPendingPhase.REJECTED ? { note: notice } : {})
     });
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-    expect(element.textContent).toContain("Action did not confirm");
+    expect(element.textContent).toContain(notice);
+    await click();
+    expect(api.dispatch).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }
