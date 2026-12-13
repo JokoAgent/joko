@@ -545,7 +545,7 @@ describe("CodexBackendAdapter", () => {
     const profileDirectory = await mkdtemp(join(tmpdir(), "joko-codex-custom-profile-"));
     cleanups.push(() => rm(profileDirectory, { recursive: true, force: true }));
     const setup = await createSetup(7, { profileDirectory });
-    setup.fake.modelList.push({
+    setup.fake.modelList = [...setup.fake.modelList, {
       ...setup.fake.modelList[0]!,
       id: "deepseek-v4.1-flash",
       model: "deepseek-v4.1-flash",
@@ -553,7 +553,7 @@ describe("CodexBackendAdapter", () => {
       defaultReasoningEffort: "high",
       supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }, { reasoningEffort: "high", description: "" }],
       inputModalities: ["text"]
-    });
+    }];
     const base = {
       ...context(setup.target, [], { backendInstanceGeneration: 7 }),
       resolveModelWorkingContext: () => 512_000,
