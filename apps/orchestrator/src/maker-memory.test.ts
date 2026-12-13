@@ -65,6 +65,14 @@ describe("MakerMemoryController", () => {
     expect(cloneIndex.prompt).not.toContain(shared.id);
     expect(memory.runtimePrompt("target-b")).not.toContain(personal.id);
     expect(memory.runtimePrompt("target-b")).not.toContain(shared.id);
+    expect(memory.runtimePrompt("target-a")).toContain(legacy.id);
+    expect(memory.runtimePrompt("target-a")).not.toContain(shared.id);
+    const sharedProject = (await memory.ordinaryRuntimeIndex("target-a", target.backendId, "shared"))!;
+    expect(sharedProject.prompt).toContain(shared.id);
+    expect(sharedProject.prompt).toContain(legacy.id);
+    expect(sharedProject.prompt).not.toContain(personal.id);
+    expect(await memory.ordinaryRuntimeIndex("target-b", target.backendId, "shared")).toBeUndefined();
+    expect(await memory.ordinaryRuntimeIndex("target-clone", target.backendId, "shared")).toBeUndefined();
     const { provider: reviewer, run: reviewRun } = reviewFixture(memory);
     const review = (id: string, scoped: boolean) => reviewer.callTool("memory_review", {}, undefined, {
       ...maintenanceContext(id), targetId: "target-b", localProductScope: true,
@@ -89,6 +97,7 @@ describe("MakerMemoryController", () => {
     await expect(saved.change(change, () => { throw new Error("Owner disconnected"); })).rejects.toThrow("Owner disconnected");
     const edited = await saved.change(change);
     expect(() => linkedIndex.assertCurrent()).toThrow("changed");
+    expect(() => sharedProject.assertCurrent()).toThrow("changed");
     expect(memory.read("target-a", shared.id).title).toBe("Revised");
     expect(memory.list("target-b")).toEqual([]);
     await expect(call("target-clone", "memory_read", { entry_id: shared.id }, true)).rejects.toThrow("outside");

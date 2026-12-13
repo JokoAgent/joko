@@ -179,8 +179,9 @@ export interface MakerMemorySettingsPatch {
   readonly backendEnabled?: boolean;
 }
 
-/** In-memory launch state for a private local task. Never copy it into a Session or an Operation. */
+/** In-memory launch state for a local task. Never copy it into a Session or an Operation. */
 export interface OrdinaryMemoryIndex {
+  readonly audience: "private" | "shared";
   readonly prompt: string;
   assertCurrent(): void;
 }
@@ -395,7 +396,9 @@ export class MakerMemoryController {
       const rule = projectMemoryPolicy(this.#store, source.descriptor, MAKER_MEMORY_PROVIDER_ID, "memory_list");
       if (source.descriptor.managed || rule === "ask" || rule === "deny") return MEMORY_RULES;
     }
-    return `${MEMORY_RULES}\n\n${curatedMemoryIndex(this.list(targetId))}`;
+    // Synchronous callers have no proof of the repository currently at this path.
+    // Only the asynchronous launch snapshot may include repository-bound entries.
+    return `${MEMORY_RULES}\n\n${curatedMemoryIndex(this.#listTarget(targetId, undefined, undefined, true))}`;
   }
 
   confirmRead(entry: MakerMemoryEntry | PersonalMemoryEntry, context: BridgeToolCallContext): void {
@@ -403,7 +406,8 @@ export class MakerMemoryController {
     recordSavedMemoryRead(this.#store, context, { entryId: entry.id, ...("targetId" in entry && { targetId: entry.targetId }) });
   }
 
-  async ordinaryRuntimeIndex(targetId: string, backendId: string): Promise<OrdinaryMemoryIndex | undefined> {
+  async ordinaryRuntimeIndex(targetId: string, backendId: string,
+    audience: OrdinaryMemoryIndex["audience"] = "private"): Promise<OrdinaryMemoryIndex | undefined> {
     const source = this.#store.getTarget(targetId);
     const allowed = () => {
       const current = this.#store.getTarget(targetId);
@@ -416,21 +420,26 @@ export class MakerMemoryController {
     if (!allowed()) return;
     // Plain workspaces need no Git subprocess until a curated entry carries a repository key.
     const projectless = source.descriptor.managed;
-    const repositories = projectless ? [] : this.#store.curatedMemoryRepositoryCounts();
+    const privateOwner = audience === "private";
+    // Shared inputs may use the current project, never personal notes or another worktree's grant.
+    const personalIndex = () => privateOwner ? this.personal.list() : [];
+    const repositories = projectless ? [] : this.#store.curatedMemoryRepositoryCounts()
+      .filter(row => privateOwner || row.targetId === targetId);
     const hasRepositories = repositories.length > 0;
-    if (!hasRepositories && !this.personal.list().length) return;
-    const repository = hasRepositories ? await this.repositoryScope(targetId, "memory_list", true) : undefined;
-    if (repository && !repository.peers.length && !repositories.some(row => row.targetId === targetId) && !this.personal.list().length) return;
+    if (!hasRepositories && !personalIndex().length) return;
+    const repository = hasRepositories ? await this.repositoryScope(targetId, "memory_list", privateOwner) : undefined;
+    if (repository && !repository.peers.length && !repositories.some(row => row.targetId === targetId) && !personalIndex().length) return;
     const render = () => {
       if (!allowed() || hasRepositories && !repository) throw new Error("The private memory permission changed.");
-      const personal = this.personal.list();
+      const personal = personalIndex();
       const sections = [MEMORY_RULES];
       if (personal.length) sections.push(curatedMemoryIndex(personal, "Personal memory (scope: user)"));
-      if (!projectless) sections.push(curatedMemoryIndex(this.list(targetId, undefined, repository), "Project memory (scope: project)"));
+      if (!projectless) sections.push(curatedMemoryIndex(repository ? this.list(targetId, undefined, repository)
+        : this.#listTarget(targetId, undefined, undefined, true), "Project memory (scope: project)"));
       return sections.join("\n\n");
     };
     const prompt = render();
-    return { prompt, assertCurrent: () => {
+    return { prompt, audience, assertCurrent: () => {
       if (render() !== prompt) throw new Error("The private memory index changed.");
     } };
   }

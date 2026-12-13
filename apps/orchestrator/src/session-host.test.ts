@@ -701,8 +701,9 @@ describe("SessionHost", () => {
     const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
     const send = vi.spyOn(adapter, "send").mockResolvedValue(undefined);
     const marker = "Private launch-only marker";
+    const sharedMarker = "Shared project marker";
     const { host, store, connection } = await createFixture(adapter, {
-      resolveOrdinaryMemory: async () => ({ prompt: marker, assertCurrent() {} }),
+      resolveOrdinaryMemory: async (_target, audience) => ({ audience, prompt: audience === "private" ? marker : sharedMarker, assertCurrent() {} }),
       resolveServiceCreationPrompt: input => input.ordinaryMemoryPrompt,
       resolveServiceRuntimePrompt: async (_session, _check, memory) => memory
     });
@@ -729,8 +730,8 @@ describe("SessionHost", () => {
     host.requestQueueDrain(sessionId);
     await eventually(() => store.getQueueItem(guest.queueItemId).state === "backend_accepted");
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[1]?.[1].appendSystemPrompt).toBeUndefined();
-    expect(send.mock.calls[1]?.[1].ordinaryMemoryPrompt).toBeUndefined();
+    expect(send.mock.calls[1]?.[1].appendSystemPrompt).toBe(sharedMarker);
+    expect(send.mock.calls[1]?.[1].ordinaryMemoryPrompt).toBe(sharedMarker);
     expect(store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(original.generation);
     expect(store.getSession(sessionId).descriptor.appendSystemPrompt).toBeUndefined();
     await host.abort(sessionId, guest.runId);
@@ -783,7 +784,9 @@ describe("SessionHost", () => {
       await expect(first.call("memory_write", { ...preference, scope: "project", body: "This workspace uses English." }))
         .resolves.toMatchObject({ isError: false, details: { mcpStructuredContent: { entry: { scope: "project" } } } });
       const projectId = memory.list("target-one")[0]!.id, personalId = memory.personal.list()[0]!.id;
-      expect(memory.runtimePrompt("target-one")).toContain(projectId);
+      expect((await memory.ordinaryRuntimeIndex("target-one", target.backendId))?.prompt).toContain(projectId);
+      expect((await memory.ordinaryRuntimeIndex("target-one", target.backendId, "shared"))?.prompt).toContain(projectId);
+      expect(memory.runtimePrompt("target-one")).not.toContain(projectId);
       expect(memory.runtimePrompt("target-two")).not.toContain(personalId);
 
       const shares = new TaskShareStore(store);

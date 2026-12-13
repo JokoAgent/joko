@@ -764,7 +764,7 @@ interface ServiceCreationRuntimePromptInput {
 }
 
 type RuntimePromptResolver = (session: SessionDescriptor, assertCurrent: () => void, ordinaryMemoryPrompt?: string) => Promise<string | undefined>;
-type OrdinaryMemoryResolver = (target: TargetDescriptor) => Promise<OrdinaryMemoryIndex | undefined>;
+type OrdinaryMemoryResolver = (target: TargetDescriptor, audience: OrdinaryMemoryIndex["audience"]) => Promise<OrdinaryMemoryIndex | undefined>;
 
 interface QueuedInput {
   readonly providerGroupRebalance?: import("./provider-group-service.js").ProviderGroupRebalanceChoice;
@@ -15336,7 +15336,7 @@ export class SessionHost {
               // Resolve before the final synchronous admission checks. Repository ownership can require Git I/O.
               creationMemory = !historyFork && !input.provisionalDraftId && !input.reuseProvisionalSessionId && nativeStart.parentNativeReference === undefined
                 && !input.catalogImport && runtimeTarget.remoteWorkspace === undefined && runtimeTarget.trusted
-                ? await this.#resolveOrdinaryMemory?.(runtimeTarget) : undefined;
+                ? await this.#resolveOrdinaryMemory?.(runtimeTarget, "private") : undefined;
               this.#assertOpen();
               this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
               const operation = this.#store.getOperation(claim.operation.id);
@@ -22078,28 +22078,32 @@ export class SessionHost {
     const key = this.#serviceRuntimeConfigurations.get(session.id);
     const text = this.serviceRuntimePrompt(session);
     const memory = this.#ordinaryMemory.get(session.id);
-    if (memory) return privatePromptDigest(JSON.stringify([text ?? null, key ?? null, memory.prompt]));
+    if (memory) return privatePromptDigest(JSON.stringify([text ?? null, key ?? null, memory.audience, memory.prompt]));
     return privatePromptDigest(key === undefined ? text : JSON.stringify([text ?? null, key]));
   }
 
-  private ordinaryMemoryAllowed(stored: StoredSession, input?: QueueItemRecord): boolean {
+  private ordinaryMemoryAudience(stored: StoredSession, input?: QueueItemRecord): OrdinaryMemoryIndex["audience"] | undefined {
     const { id } = stored.descriptor;
     if (!this.isOrdinaryLocalSession(stored) || readProvisionalSession(this.#store, id) !== undefined
       || readPersonalDevelopmentPurpose(this.#store, id) !== undefined || isExtensionTaskControlled(this.#store, id)
       || this.#store.findCollaborationWorkerBySession(id) !== undefined || this.#store.findActiveCollaborationGoalByLeadSession(id) !== undefined
-      || this.#store.findPendingSessionLifecycleCleanup(id) !== undefined
-      || new TaskShareStore(this.#store).list().some(share => share.sessionId === id)
-      || this.#store.hasAdmittedTaskGuestInput(id)) return false;
+      || this.#store.findPendingSessionLifecycleCleanup(id) !== undefined) return;
+    const shares = new TaskShareStore(this.#store);
+    const shared = shares.list().some(share => share.sessionId === id);
+    if (!shared && this.#store.hasAdmittedTaskGuestInput(id)) return;
     const preparation = this.#dispatchPreparations.get(id);
     const items = input ? [input] : preparation ? [this.#store.getQueueItem(preparation.queueItemId)]
       : this.#store.listQueueItems({ sessionId: id, states: ["dispatching", "backend_accepted", "dispatch_unknown"] });
-    return items.every(item => {
+    const eligible = items.every(item => {
       const run = this.#store.getRun(item.runId).descriptor;
       if (item.state === "dispatch_unknown" || item.sessionId !== id || run.sessionId !== id || run.source !== "user"
-        || run.parentRunId !== undefined || !this.isOwnerRunInput(item)) return false;
+        || run.parentRunId !== undefined || item.body.messagingOrigin !== undefined) return false;
+      if (shared && shares.getAuthorForOperation(item.operationId)?.sessionId === id) return true;
+      if (!this.isOwnerRunInput(item)) return false;
       const connection = this.#store.getOperation(item.operationId).connectionId;
       return connection !== undefined && this.#store.getConnection(connection).state === "active";
     });
+    return eligible ? shared ? "shared" : "private" : undefined;
   }
 
   private activeMemoryIsCurrent(active: ActiveSession): boolean {
@@ -22111,7 +22115,8 @@ export class SessionHost {
     const prepared = this.#ordinaryMemory.get(item.sessionId);
     if (!active.ordinaryMemory && !prepared) return;
     // Busy runtimes can defer a refresh. A guest, channel or service input must never use the prior private index.
-    if (!this.ordinaryMemoryAllowed(this.#store.getSession(item.sessionId), item)) {
+    const audience = this.ordinaryMemoryAudience(this.#store.getSession(item.sessionId), item);
+    if (active.ordinaryMemory && active.ordinaryMemory.audience !== audience || prepared && prepared.audience !== audience) {
       throw new AuthorizationError("The private memory index must be retired before this input can run.");
     }
     active.ordinaryMemory?.assertCurrent();
@@ -22143,14 +22148,14 @@ export class SessionHost {
       }
     };
     const configuration = this.#resolveServiceRuntimeConfiguration?.(initial.descriptor);
-    const memory = this.#resolveOrdinaryMemory && this.ordinaryMemoryAllowed(initial)
-      ? await this.#resolveOrdinaryMemory(this.targetForSession(initial)) : undefined;
+    const audience = this.#resolveOrdinaryMemory && this.ordinaryMemoryAudience(initial);
+    const memory = audience ? await this.#resolveOrdinaryMemory?.(this.targetForSession(initial), audience) : undefined;
     assertCurrent();
     const text = await this.#resolveServiceRuntimePrompt?.(initial.descriptor, assertCurrent, memory?.prompt);
     assertCurrent();
     if (this.#resolveServiceRuntimeConfiguration?.(initial.descriptor) !== configuration) throw new StoreError("The private runtime configuration changed during resolution.");
     if (memory) {
-      if (!this.ordinaryMemoryAllowed(initial)) throw new StoreError("The private memory audience changed during resolution.");
+      if (memory.audience !== this.ordinaryMemoryAudience(initial)) throw new StoreError("The memory audience changed during resolution.");
       memory.assertCurrent();
       this.#ordinaryMemory.set(sessionId, memory);
     } else this.#ordinaryMemory.delete(sessionId);

@@ -2276,9 +2276,9 @@ export async function createOrchestratorApplication(
     sideChatSourceAllowed: sessionId => partnerStore.getSessionLink(sessionId) === undefined,
     captureHistoryForkTarget: (backendId, providerId, modelId, deviceId) => hostedAgentSources?.captureHistoryForkTarget(backendId, providerId, modelId, deviceId),
     decorateRuntimePrompt: answerDeliveryPrompt,
-    resolveOrdinaryMemory: async target => {
+    resolveOrdinaryMemory: async (target, audience) => {
       if (target.remoteWorkspace || !target.trusted || ![piBackendId, codexBackendId, claudeCodeBackendId].includes(target.backendId)) return;
-      return makerMemory.ordinaryRuntimeIndex(target.id, target.backendId);
+      return makerMemory.ordinaryRuntimeIndex(target.id, target.backendId, audience);
     },
     resolveServiceCreationPrompt: input => {
       const existing = store.findSession(input.sessionId)?.descriptor;
