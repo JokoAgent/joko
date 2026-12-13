@@ -12,6 +12,7 @@ import { workspaceDocumentController } from "../workspace-document-controller.js
 import { requestWorkspaceDocumentLeave } from "../workspace-document-lifecycle.js";
 import { workspaceOpenTabsStore } from "../workspace-open-tabs.js";
 import { WorkspaceFilesRoute } from "./WorkspaceFilesRoute.js";
+import { WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY } from "./workspace-tree-state.js";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -29,6 +30,64 @@ afterEach(() => {
 });
 
 describe("WorkspaceFilesRoute leave gate", () => {
+  it("keeps legacy Files expansions separate from the show-ignored view across toggles and collapse all", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const preference = "joko:workspace-files:show-ignored-directories:v1";
+    const legacy = "joko.workspaceFiles.expanded.v1";
+    const previous = [preference, legacy, WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY].map(key => [key, localStorage.getItem(key)] as const);
+    const view = workspace();
+    const saved = JSON.stringify({ version: 1, workspaces: [{ workspaceId: view.id, paths: ["docs"] }] });
+    const normal = { policy: "documentTree", includeHidden: true };
+    const reveal = { policy: "documentTreeShowIgnored", includeHidden: true };
+    const directory = (name: string) => ({ path: name, name, kind: "directory" as const, generated: name === "node_modules" });
+    const list = vi.fn<AppController["listWorkspaceEntries"]>(async (_id, parent, options) => {
+      if (parent !== "") return [];
+      return options?.policy === "documentTreeShowIgnored" ? [directory("docs"), directory("node_modules")] : [directory("docs")];
+    });
+    const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+    const row = (path: string) => host.querySelector<HTMLButtonElement>(`[data-workspace-tree-row][data-relative-path="${path}"]`);
+    const click = (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="workspace.${label}"]`)!.click());
+    try {
+      localStorage.removeItem(preference);
+      localStorage.removeItem(WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY);
+      localStorage.setItem(legacy, saved);
+      await act(async () => root.render(routeView({ ...controller(), listWorkspaceEntries: list }, backend(), view)));
+      expect(row("docs")?.getAttribute("aria-expanded")).toBe("true");
+      await click("showIgnoredDirectories");
+      await act(async () => row("node_modules")!.click());
+      expect(list).toHaveBeenCalledWith(view.id, "node_modules", reveal);
+      await click("collapseFolders");
+      expect(row("node_modules")?.getAttribute("aria-expanded")).toBe("false");
+      expect(localStorage.getItem(legacy)).toBe(saved);
+      await act(async () => row("node_modules")!.click());
+      expect(localStorage.getItem(legacy)).toBe(saved);
+
+      list.mockClear();
+      await click("showIgnoredDirectories");
+      expect(list.mock.calls).toEqual([[view.id, "", normal], [view.id, "docs", normal]]);
+      expect(row("node_modules")).toBeNull();
+      expect(row("docs")?.getAttribute("aria-expanded")).toBe("true");
+      await click("collapseFolders");
+      expect(row("docs")?.getAttribute("aria-expanded")).toBe("false");
+
+      list.mockClear();
+      await click("showIgnoredDirectories");
+      expect(list).toHaveBeenCalledWith(view.id, "node_modules", reveal);
+      expect(row("node_modules")?.getAttribute("aria-expanded")).toBe("true");
+      list.mockClear();
+      await click("showIgnoredDirectories");
+      expect(list).toHaveBeenCalledExactlyOnceWith(view.id, "", normal);
+      expect(row("docs")?.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      for (const [key, value] of previous) {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      }
+    }
+  });
+
   it("reveals ignored directories on remote Files and drops a late tree when the same workspace switches nodes", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const preference = "joko:workspace-files:show-ignored-directories:v1";

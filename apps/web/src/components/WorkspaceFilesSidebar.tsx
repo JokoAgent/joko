@@ -408,6 +408,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   const reportRevealFailure = useCallback((): void => setNotice(labels.loadFailed), [labels.loadFailed]);
   const tree = useWorkspaceDirectoryTree({
     workspaceId,
+    showIgnored: ignoredDirectories?.shown === true,
     selectedPath,
     storage,
     initialDirectories,
@@ -876,6 +877,7 @@ export const WorkspaceFilesSidebar = forwardRef<WorkspaceFilesSidebarHandle, Wor
 
 function useWorkspaceDirectoryTree(input: {
   readonly workspaceId: string;
+  readonly showIgnored: boolean;
   readonly selectedPath?: string;
   readonly storage?: WorkspaceFilesStorage;
   readonly initialDirectories?: ReadonlyMap<string, readonly WorkspaceFilesEntryView[]>;
@@ -912,8 +914,8 @@ function useWorkspaceDirectoryTree(input: {
   const persistExpanded = useCallback((next: ReadonlySet<string>): void => {
     expandedRef.current = next;
     setExpanded(next);
-    saveWorkspaceExpandedPaths(input.workspaceId, next, currentStorage());
-  }, [currentStorage, input.workspaceId]);
+    saveWorkspaceExpandedPaths(input.workspaceId, next, currentStorage(), input.showIgnored);
+  }, [currentStorage, input.showIgnored, input.workspaceId]);
 
   const load = useCallback(async (requestedPath: string, force = false): Promise<boolean> => {
     const parentPath = canonicalWorkspaceRelativePath(requestedPath, true);
@@ -978,7 +980,7 @@ function useWorkspaceDirectoryTree(input: {
     const seeded = initialDirectoryState(input.initialDirectories);
     directoriesRef.current = seeded;
     setDirectories(seeded);
-    const restored = loadWorkspaceExpandedPaths(input.workspaceId, currentStorage());
+    const restored = loadWorkspaceExpandedPaths(input.workspaceId, currentStorage(), input.showIgnored);
     expandedRef.current = restored;
     setExpanded(restored);
 
@@ -995,7 +997,7 @@ function useWorkspaceDirectoryTree(input: {
       }
     };
     void Promise.all(Array.from({ length: Math.min(DIRECTORY_RESTORE_CONCURRENCY, paths.length) }, restore));
-  }, [currentStorage, input.initialDirectories, input.workspaceId, load]);
+  }, [currentStorage, input.initialDirectories, input.showIgnored, input.workspaceId, load]);
 
   const toggleDirectory = useCallback((requestedPath: string): void => {
     const path = canonicalWorkspaceRelativePath(requestedPath);
@@ -1098,14 +1100,14 @@ function useWorkspaceDirectoryTree(input: {
       // the current tree. That also prevents stale descendants flashing under
       // the new basename before their listing is fetched again.
       const rewritten = rewriteWorkspacePathPrefix(expandedRef.current, oldCanonical, newCanonical);
-      saveWorkspaceExpandedPaths(input.workspaceId, rewritten, currentStorage());
+      saveWorkspaceExpandedPaths(input.workspaceId, rewritten, currentStorage(), input.showIgnored);
       const collapsed = removeWorkspacePathPrefix(expandedRef.current, oldCanonical);
       expandedRef.current = collapsed;
       setExpanded(collapsed);
       replaceDirectories((current) => new Map([...current].filter(([path]) => path !== oldCanonical && !path.startsWith(`${oldCanonical}/`))));
     }
     await load(workspacePathParent(oldCanonical), true);
-  }, [currentStorage, input.workspaceId, load, replaceDirectories]);
+  }, [currentStorage, input.showIgnored, input.workspaceId, load, replaceDirectories]);
 
   const afterDelete = useCallback(async (path: string, directory: boolean): Promise<void> => {
     const canonical = canonicalWorkspaceRelativePath(path);

@@ -1,5 +1,8 @@
 export const WORKSPACE_ENTRY_DRAG_MIME = "application/x-joko-workspace-entry+json";
+// Keep existing expansion preferences in the normal view. A separate bag
+// avoids encoding view suffixes into canonical workspace IDs.
 export const WORKSPACE_EXPANDED_STORAGE_KEY = "joko.workspaceFiles.expanded.v1";
+export const WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY = "joko.workspaceFiles.expanded.showIgnored.v1";
 export const WORKSPACE_FILTER_RESULT_LIMIT = 200;
 
 const MAXIMUM_WORKSPACES = 100;
@@ -342,10 +345,11 @@ export function decodeWorkspaceEntryDragPayload(raw: string): WorkspaceEntryDrag
 
 export function loadWorkspaceExpandedPaths(
   workspaceId: string,
-  storage: WorkspaceFilesStorage | undefined
+  storage: WorkspaceFilesStorage | undefined,
+  showIgnored = false
 ): ReadonlySet<string> {
   const safeWorkspaceId = canonicalWorkspaceId(workspaceId);
-  const bag = loadExpandedBag(storage);
+  const bag = loadExpandedBag(storage, expandedStorageKey(showIgnored));
   const record = bag.workspaces.find((workspace) => workspace.workspaceId === safeWorkspaceId);
   if (record === undefined) return new Set();
   return new Set(record.paths);
@@ -354,7 +358,8 @@ export function loadWorkspaceExpandedPaths(
 export function saveWorkspaceExpandedPaths(
   workspaceId: string,
   expanded: ReadonlySet<string>,
-  storage: WorkspaceFilesStorage | undefined
+  storage: WorkspaceFilesStorage | undefined,
+  showIgnored = false
 ): void {
   if (storage === undefined) return;
   const safeWorkspaceId = canonicalWorkspaceId(workspaceId);
@@ -362,12 +367,13 @@ export function saveWorkspaceExpandedPaths(
     .filter((path) => path !== "")
     .map((path) => canonicalWorkspaceRelativePath(path))
     .slice(0, MAXIMUM_EXPANDED_PATHS);
-  const bag = loadExpandedBag(storage);
+  const key = expandedStorageKey(showIgnored);
+  const bag = loadExpandedBag(storage, key);
   const workspaces = bag.workspaces.filter((workspace) => workspace.workspaceId !== safeWorkspaceId);
   if (paths.length > 0) workspaces.push({ workspaceId: safeWorkspaceId, paths });
   const bounded = workspaces.slice(-MAXIMUM_WORKSPACES);
   try {
-    storage.setItem(WORKSPACE_EXPANDED_STORAGE_KEY, JSON.stringify({ version: 1, workspaces: bounded } satisfies PersistedExpandedBag));
+    storage.setItem(key, JSON.stringify({ version: 1, workspaces: bounded } satisfies PersistedExpandedBag));
   } catch {
     // Browser storage can be disabled or full; in-memory expansion still works.
   }
@@ -395,10 +401,14 @@ export function removeWorkspacePathPrefix(paths: ReadonlySet<string>, prefix: st
   return new Set([...paths].filter((path) => path !== canonicalPrefix && !path.startsWith(`${canonicalPrefix}/`)));
 }
 
-function loadExpandedBag(storage: WorkspaceFilesStorage | undefined): PersistedExpandedBag {
+function expandedStorageKey(showIgnored: boolean): string {
+  return showIgnored ? WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY : WORKSPACE_EXPANDED_STORAGE_KEY;
+}
+
+function loadExpandedBag(storage: WorkspaceFilesStorage | undefined, key: string): PersistedExpandedBag {
   if (storage === undefined) return { version: 1, workspaces: [] };
   try {
-    const raw = storage.getItem(WORKSPACE_EXPANDED_STORAGE_KEY);
+    const raw = storage.getItem(key);
     if (raw === null) return { version: 1, workspaces: [] };
     const parsed: unknown = JSON.parse(raw);
     if (
