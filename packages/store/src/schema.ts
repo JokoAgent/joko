@@ -3184,6 +3184,13 @@ function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
 export const SCHEMA_BASELINE_ID = baselineId(BASELINE_SCHEMA);
+// These additive variants share the current durable JSON and all other SQL.
+// Incompatible development databases must still fail the exact catalog check.
+export const additiveSchemaBaselines = Object.freeze({
+  beforeComposerDrafts: baselineId(schemaBeforeComposerDrafts),
+  beforeMemoryRepositories: baselineId(schemaBeforeMemoryRepositories),
+  beforeNewComposer: baselineId(schemaBeforeNewComposer)
+});
 
 let expectedSchemaCatalogId: string | undefined;
 
@@ -3310,9 +3317,9 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
     const previous = row?.["baseline_id"];
-    const upgrade = previous === baselineId(schemaBeforeComposerDrafts) ? composerDraftSchema + memoryRepositorySchema + newComposerSchema
-      : previous === baselineId(schemaBeforeMemoryRepositories) ? memoryRepositorySchema + newComposerSchema
-      : previous === baselineId(schemaBeforeNewComposer) ? newComposerSchema : undefined;
+    const upgrade = previous === additiveSchemaBaselines.beforeComposerDrafts ? composerDraftSchema + memoryRepositorySchema + newComposerSchema
+      : previous === additiveSchemaBaselines.beforeMemoryRepositories ? memoryRepositorySchema + newComposerSchema
+      : previous === additiveSchemaBaselines.beforeNewComposer ? newComposerSchema : undefined;
     if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
       database.exec("BEGIN IMMEDIATE");
       try {

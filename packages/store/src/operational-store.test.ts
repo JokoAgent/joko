@@ -34,6 +34,7 @@ import {
 } from "./index.js";
 import type { PersistedEvent } from "./types.js";
 import { isOperationalSqliteCorruption } from "./operational-sqlite.js";
+import { additiveSchemaBaselines } from "./schema.js";
 
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
@@ -48,9 +49,9 @@ afterEach(() => {
 
 describe("OperationalStore", () => {
   it.each([
-    ["before composer drafts", "98050f3ca641033d817d6c83f4045bf531a67ec9353634398ddb237cf48f952c", false, false],
-    ["with composer drafts", "de5d6145f6d754ce5c35b134697a5dcd3621cbb6874643f24255e34d19bc7c2f", true, false],
-    ["with repository memory", "21fd80b5f08a99a2d2d2a8196a06e636b925950c802489da144a173646a4dd42", true, true]
+    ["before composer drafts", additiveSchemaBaselines.beforeComposerDrafts, false, false],
+    ["with composer drafts", additiveSchemaBaselines.beforeMemoryRepositories, true, false],
+    ["with repository memory", additiveSchemaBaselines.beforeNewComposer, true, true]
   ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories) => {
     const f = createFixture(), file = f.store.filePath;
     const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
@@ -74,6 +75,9 @@ describe("OperationalStore", () => {
     expect(f.store.writeComposerDraft(form, 0n, "web", Uint8Array.of(7))?.revision).toBe(1n);
     const shared = f.store.putMakerMemoryEntry({ ...fields, slug: "linked", repositoryKey });
     f.store.close();
+    const upgraded = new DatabaseSync(file, { readOnly: true });
+    try { expect(upgraded.prepare("SELECT baseline_id FROM schema_version").get()?.["baseline_id"]).toBe(SCHEMA_BASELINE_ID); }
+    finally { upgraded.close(); }
     f.replaceStore(new OperationalStore(file));
     expect(f.store.makerMemoryRepositoryKey(shared.id)).toBe(repositoryKey);
     expect(f.store.getMakerMemoryEntry(entry.id)).toEqual(entry);
@@ -3029,7 +3033,12 @@ describe("OperationalStore", () => {
     expect(() => new OperationalStore(filePath)).toThrow(/schema is unsupported/u);
   });
 
-  it("rejects a same-version stale durable-shape baseline before opening stored rows", () => {
+  it.each([
+    "0".repeat(64),
+    "98050f3ca641033d817d6c83f4045bf531a67ec9353634398ddb237cf48f952c",
+    "de5d6145f6d754ce5c35b134697a5dcd3621cbb6874643f24255e34d19bc7c2f",
+    "21fd80b5f08a99a2d2d2a8196a06e636b925950c802489da144a173646a4dd42"
+  ])("rejects a same-version stale durable-shape baseline before opening stored rows (%s)", (baseline) => {
     const directory = mkdtempSync(path.join(tmpdir(), "joko-store-stale-durable-shape-"));
     const filePath = path.join(directory, "operational.sqlite");
     cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -3037,10 +3046,13 @@ describe("OperationalStore", () => {
     current.close();
 
     const stale = new DatabaseSync(filePath);
-    stale.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run("0".repeat(64));
+    stale.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(baseline);
     stale.close();
 
     expect(() => new OperationalStore(filePath)).toThrow(/schema is unsupported/u);
+    const retained = new DatabaseSync(filePath, { readOnly: true });
+    try { expect(retained.prepare("SELECT baseline_id FROM schema_version").get()?.["baseline_id"]).toBe(baseline); }
+    finally { retained.close(); }
   });
 
   it("rejects a tampered schema catalog even when the v1 marker and fingerprint are unchanged", () => {

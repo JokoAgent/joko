@@ -496,7 +496,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'persists Schedule run read state'
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'persists Schedule run read state|baseline without changing existing memory|same-version stale durable-shape|rejects a tampered schema catalog'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SessionScheduleNotice.test.tsx src/components/ScheduleRunHistoryCard.test.tsx src/schedule-failure-dismissal.test.ts src/schedule-notifications.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-automation.test.ts src/mobile-automation-presentation.test.ts src/mobile-client.test.ts -t 'explicitly acknowledges an Automation failure|opens the blocked gate|mobile Automation projection|explains selective GitHub checks'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/resource-manager.test.ts -t 'original managed Skill generation'
