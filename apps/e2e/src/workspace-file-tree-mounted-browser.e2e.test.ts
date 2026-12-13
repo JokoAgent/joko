@@ -236,10 +236,11 @@ mountedIt("follows edited Markdown headings across the wide Files rail, narrow o
 
 const sshFixtureDirectory = process.env.JOKO_E2E_SSH_DIRECTORY;
 const sshFixturePort = Number(process.env.JOKO_E2E_SSH_PORT);
+const mountedSshIt = browserPath && webDirectory && sshFixtureDirectory !== undefined ? it : it.skip;
 
 mountedIt("renders complete workspace SVGs and downloads the unchanged source while editing", { timeout: 90_000 }, () => verifyWorkspaceSvg());
 
-mountedIt.skipIf(sshFixtureDirectory === undefined)("browses and edits SVGs through the owned OpenSSH workspace", { timeout: 90_000 }, async () => {
+mountedSshIt("browses and edits SVGs through the owned OpenSSH workspace", { timeout: 90_000 }, async () => {
   if (!sshFixtureDirectory || !isAbsolute(sshFixtureDirectory) || !Number.isInteger(sshFixturePort) || sshFixturePort < 1024 || sshFixturePort > 65535) {
     throw new Error("The OpenSSH workspace fixture requires its isolated directory and loopback port.");
   }
