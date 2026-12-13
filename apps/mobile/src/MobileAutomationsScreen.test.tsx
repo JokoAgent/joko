@@ -324,6 +324,11 @@ function mobileClient(): MobileAutomationsClient {
     promoteAutomation: vi.fn(async () => projectSchedule),
     cloneProjectAutomation: vi.fn(async () => dialogueSchedule),
     removeProjectAutomation: vi.fn(async () => true),
+    reviewProjectAutomations: vi.fn(async () => ({
+      serverId: "node", connectionId: "connection", targetId: "target", configHash: "file", reviewToken: "token",
+      state: "pending" as const, entries: [{ id: "job", name: "Check", change: "added" as const, details: "node check.mjs" }],
+      removedNames: ["Retired"], activeNames: ["Retired"], hasApproval: true
+    })),
     reconcileProjectAutomations: vi.fn(async () => true)
   };
 }
@@ -659,18 +664,38 @@ describe("MobileAutomationsScreen", () => {
     );
   });
 
+  it("reviews a pending project file without existing schedules and asks before revoking", async () => {
+    const client = mobileClient();
+    const { container } = mount(mobileState({
+      schedules: [], selectedScheduleId: undefined, detail: undefined, pendingProjectTargetIds: ["target"]
+    }, { owner: authoringOwner() }), client);
+    await act(async () => button(container, "Project files (1)").click());
+    expect(container.textContent).toContain("Retired");
+    act(() => button(container, "Add · Check (job)").click());
+    expect(container.textContent).toContain("node check.mjs");
+    act(() => button(container, "Revoke approval").click());
+    expect(client.reconcileProjectAutomations).not.toHaveBeenCalled();
+    const confirm = native.alert.mock.calls.at(-1)?.[2]?.[1] as { onPress?: () => void } | undefined;
+    await act(async () => confirm?.onPress?.());
+    expect(client.reconcileProjectAutomations).toHaveBeenCalledWith("target", expect.objectContaining({ revoke: true }));
+  });
+
   it("exposes dedicated project and personal ownership actions", async () => {
     native.width = 900;
     const projectClient = mobileClient();
     const project = mount(mobileState({}, { owner: authoringOwner() }), projectClient);
 
     await act(async () => button(project.container, "Clone personal copy").click());
-    await act(async () => button(project.container, "Reconcile project").click());
+    await act(async () => button(project.container, "Review project").click());
+    expect(projectClient.reconcileProjectAutomations).not.toHaveBeenCalled();
+    await act(async () => button(project.container, "Approve changes").click());
     act(() => button(project.container, "Remove from project").click());
     const keepCopy = native.alert.mock.calls.at(-1)?.[2]?.[2] as { onPress?: () => void } | undefined;
     await act(async () => keepCopy?.onPress?.());
     expect(projectClient.cloneProjectAutomation).toHaveBeenCalledWith(projectSchedule.scheduleId, "Project check (copy)");
-    expect(projectClient.reconcileProjectAutomations).toHaveBeenCalledWith(projectSchedule.targetId);
+    expect(projectClient.reconcileProjectAutomations).toHaveBeenCalledWith(projectSchedule.targetId, {
+      preview: expect.objectContaining({ configHash: "file", reviewToken: "token" }), revoke: false
+    });
     expect(projectClient.removeProjectAutomation).toHaveBeenCalledWith(projectSchedule.scheduleId, true);
 
     act(() => root?.unmount());

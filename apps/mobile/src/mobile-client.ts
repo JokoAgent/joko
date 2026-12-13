@@ -1,6 +1,7 @@
 import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, observeEndpointTrustFailure, rememberEndpointTrust,
   replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
+import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
@@ -7326,8 +7327,9 @@ export class MobileClient {
       error: undefined
     } });
     try {
+      let pendingProjectTargetIds: readonly string[] = [];
       const [rawCatalog, rawRuntime] = await Promise.all([
-        this.network.listSchedules(credential, controller.signal),
+        this.network.listSchedules(credential, controller.signal, ids => { pendingProjectTargetIds = ids; }),
         this.network.readSchedulerRuntime(credential, controller.signal)
       ]);
       const schedules = projectMobileAutomationCatalog(rawCatalog);
@@ -7341,6 +7343,7 @@ export class MobileClient {
           ...this.#state.automations,
           status: "ready",
           schedules,
+          pendingProjectTargetIds,
           selectedScheduleId: undefined,
           detail: undefined,
           history: [],
@@ -7374,6 +7377,7 @@ export class MobileClient {
         ...this.#state.automations,
         status: "ready",
         schedules,
+        pendingProjectTargetIds,
         selectedScheduleId,
         detail,
         history,
@@ -7702,7 +7706,26 @@ export class MobileClient {
     } finally { this.#releaseMutation(action); }
   }
 
-  async reconcileProjectAutomations(targetId: string): Promise<boolean> {
+  async reviewProjectAutomations(targetId: string, signal?: AbortSignal): Promise<ProjectAutomationPreview> {
+    const credential = this.#credential;
+    const authority = this.#automationOwnerKey();
+    const current = () => this.#state.automations.open && this.#state.automations.status === "ready" &&
+      mobileAutomationTargetOptions(this.#state.owner).filter(target => target.targetId === targetId &&
+        target.projectAutomationEligible && this.#state.owner?.workspaces.some(workspace =>
+          workspace.workspaceId === target.workspaceId && workspace.trusted)).length === 1;
+    if (!credential || !authority || !current() || !this.network.reviewProjectAutomations) {
+      throw new Error("Choose a trusted local project to review its Automations.");
+    }
+    const preview = await this.network.reviewProjectAutomations(credential, targetId, signal);
+    signal?.throwIfAborted();
+    if (authority !== this.#automationOwnerKey() || !current() || preview.targetId !== targetId ||
+      preview.connectionId !== credential.connectionId || preview.serverId !== credential.serverId) {
+      throw new Error("The project or its connection changed during review.");
+    }
+    return preview;
+  }
+
+  async reconcileProjectAutomations(targetId: string, decision?: ProjectAutomationDecision): Promise<boolean> {
     this.#assertNoPendingAutomationAuthoring(undefined, targetId);
     const action = this.#claimMutation();
     try {
@@ -7710,14 +7733,19 @@ export class MobileClient {
       const authorityKey = this.#automationOwnerKey();
       const options = mobileAutomationTargetOptions(owner).filter((candidate) => candidate.targetId === targetId);
       const target = owner?.targets.filter((candidate) => candidate.targetId === targetId);
-      if (!owner || !authorityKey || !this.#state.automations.open || this.#state.automations.status !== "ready"
+      const credential = this.#credential;
+      if (!owner || !credential || !authorityKey || !this.#state.automations.open || this.#state.automations.status !== "ready"
         || options.length !== 1 || options[0]!.workspaceKind !== "project"
         || !options[0]!.projectAutomationEligible || target?.length !== 1) {
         throw new Error("Choose a current local project before reconciling its Automations.");
       }
+      if (decision && !owner.workspaces.some(workspace => workspace.workspaceId === options[0]!.workspaceId && workspace.trusted)) {
+        throw new Error("Review a trusted project before changing its Automations.");
+      }
       const result = await this.#submitTerminal(create(OperationMutationSchema, {
         preconditions: [this.#automationTargetPrecondition(target[0]!)],
-        payload: { case: "reconcileProjectAutomations", value: create(ReconcileProjectAutomationsMutationSchema, { targetId }) }
+        payload: { case: "reconcileProjectAutomations", value: create(ReconcileProjectAutomationsMutationSchema,
+          decision ? projectAutomationDecisionInput(targetId, credential, decision) : { targetId }) }
       }), { kind: "schedule-project-reconcile", targetId }, undefined, true, false);
       let accepted = false;
       let validationError: unknown;

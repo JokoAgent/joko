@@ -153,6 +153,7 @@ export interface MobileSchedulerRuntime {
 
 export interface MobileAutomationsState {
   readonly open: boolean;
+  readonly pendingProjectTargetIds?: readonly string[];
   readonly status: "idle" | "loading" | "ready" | "offline" | "error";
   readonly filter: MobileAutomationFilter;
   readonly schedules: readonly MobileAutomationSchedule[];

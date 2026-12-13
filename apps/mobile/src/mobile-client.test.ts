@@ -6313,6 +6313,32 @@ describe("native mobile Automation ownership and recovery", () => {
     expect(fixture.catalog()).toEqual([]);
   });
 
+  it("approves project content on its original connection without copying the file into a mutation", async () => {
+    const { network } = authoringAutomationNetwork([]);
+    network.reviewProjectAutomations = vi.fn(async () => ({
+      serverId: credential.serverId, connectionId: credential.connectionId, targetId: "target",
+      configHash: "hash", reviewToken: "token", state: "pending" as const, hasApproval: false,
+      entries: [{ id: "job", name: "Nightly", change: "added" as const, details: "node check.mjs" }],
+      removedNames: [], activeNames: []
+    }));
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    await app.openAutomations();
+    const preview = await app.reviewProjectAutomations("target");
+    await expect(app.reconcileProjectAutomations("target", {
+      preview: { ...preview, connectionId: "other" }, revoke: false
+    })).rejects.toThrow("original device");
+    expect(network.submit).not.toHaveBeenCalled();
+    await expect(app.reconcileProjectAutomations("target", { preview, revoke: false })).resolves.toBe(true);
+    const mutation = vi.mocked(network.submit).mock.calls[0]![2];
+    expect(mutation.payload).toMatchObject({
+      case: "reconcileProjectAutomations", value: { targetId: "target", approvedConfigHash: "hash", reviewToken: "token", revoke: false }
+    });
+    expect(mutation.payload.value).not.toHaveProperty("preview");
+    expect(mutation.preconditions[0]?.expectedRevision?.value).toBe(3n);
+    app.dispose();
+  });
+
   it("uses dedicated typed operations for project promotion, clone, removal and reconcile", async () => {
     const fixture = authoringAutomationNetwork();
     const app = client(fixture.network, memoryStorage(credential).storage);

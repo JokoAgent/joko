@@ -1,5 +1,6 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
+import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
 import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { createProviderAccountResetApi } from "@joko/connection-transport";
 import { streamTaskActivity } from "@joko/connection-transport";
@@ -536,7 +537,8 @@ export interface MobileNetwork {
   listRuntimeCommands(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<readonly RuntimeCommand[]>;
   listSessionResources(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<readonly SessionResource[]>;
   listArtifactReferenceCatalog(credential: PairedCredential, sessionId: string, generation: bigint, signal?: AbortSignal): Promise<ArtifactCatalogSnapshot>;
-  listSchedules(credential: PairedCredential, signal?: AbortSignal): Promise<readonly Schedule[]>;
+  listSchedules(credential: PairedCredential, signal?: AbortSignal, pending?: (ids: readonly string[]) => void): Promise<readonly Schedule[]>;
+  reviewProjectAutomations?(credential: PairedCredential, targetId: string, signal?: AbortSignal): Promise<ProjectAutomationPreview>;
   readSchedule(credential: PairedCredential, scheduleId: string, signal?: AbortSignal): Promise<Schedule>;
   listScheduleHistory(credential: PairedCredential, scheduleId: string, pageToken?: string, signal?: AbortSignal): Promise<ScheduleHistoryPage>;
   readSchedulerRuntime(credential: PairedCredential, signal?: AbortSignal): Promise<SchedulerRuntimeSnapshot>;
@@ -3285,19 +3287,27 @@ export const mobileNetwork: MobileNetwork = {
       };
     });
   },
-  async listSchedules(credential, signal) {
+  async listSchedules(credential, signal, pending) {
     const client = createClient(SchedulerService, credentialTransport(credential));
     return collectSchedulePages(async (pageToken) => {
       const response = await client.listSchedules({
         page: { pageSize: SCHEDULE_PAGE_SIZE, pageToken }
       }, options(signal));
       if (!response.page) throw new Error("The Joko node did not return Automation catalog page metadata.");
+      if (!pageToken) pending?.(response.pendingProjectAutomationTargetIds);
       return {
         schedules: response.schedules,
         nextPageToken: response.page.nextPageToken,
         totalSize: response.page.totalSize
       };
     });
+  },
+  async reviewProjectAutomations(credential, targetId, signal) {
+    if (!validCatalogIdentity(targetId, 512)) throw new Error("A current project is required.");
+    const response = await createClient(SchedulerService, credentialTransport(credential)).listSchedules({
+      targetId, includeProjectAutomationReview: true, page: { pageSize: 1 }
+    }, options(signal));
+    return projectAutomationPreview(response.projectAutomationReview, targetId, credential);
   },
   async readSchedule(credential, scheduleId, signal) {
     if (!validCatalogIdentity(scheduleId, 512)) throw new Error("A current Automation Schedule is required.");

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { timedPullRequestCheck } from "@joko/contracts";
+import { timedPullRequestCheck, type ProjectAutomationPreview } from "@joko/contracts";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
@@ -87,7 +87,7 @@ export type MobileAutomationsClient = Pick<MobileClient,
   | "markAllAutomationRunsRead" | "deleteAutomationRun" | "openAutomationRunTask"
   | "loadAutomationWorktree" | "saveAutomation" | "prepareAutomationDeletion" | "deleteAutomation"
   | "promoteAutomation" | "cloneProjectAutomation" | "removeProjectAutomation"
-  | "reconcileProjectAutomations">;
+  | "reviewProjectAutomations" | "reconcileProjectAutomations">;
 
 export interface MobileAutomationsScreenProps {
   readonly colors: MobileAutomationsColors;
@@ -107,7 +107,11 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
     readonly draft: MobileAutomationDraft;
   }>();
   const [deleting, setDeleting] = useState<MobileAutomationSchedule>();
+  const [reviewTarget, setReviewTarget] = useState<string>();
+  const projects = useMemo(() => mobileAutomationTargetOptions(state.owner).filter(target => target.projectAutomationEligible &&
+    state.owner?.workspaces.some(workspace => workspace.workspaceId === target.workspaceId && workspace.trusted)), [state.owner]);
   const automations = state.automations;
+  const pendingProjects = projects.filter(target => automations.pendingProjectTargetIds?.includes(target.targetId));
   const wide = width >= 700;
   const online = state.status === "connected" && automations.open && automations.status === "ready";
   const opening = state.status === "connected" && (!automations.open
@@ -183,6 +187,9 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
         <Text style={[styles.buttonText, { color: colors.ink }]}>{mobileAutomationFilterLabel(locale, filter)}</Text>
       </Pressable>)}
     </View>
+    {online && projects.length > 0 && <Button colors={colors} disabled={state.busy}
+      label={mobileMessage(locale, "automation.reviewFiles") + (pendingProjects.length ? ` (${pendingProjects.length})` : "")}
+      onPress={() => setReviewTarget(pendingProjects[0]?.targetId ?? projects[0]!.targetId)} />}
     {online && unreadTotal > 0 && <Button label={mobileMessage(locale, "automation.markAllRead")} colors={colors} disabled={state.busy}
       onPress={() => void run(() => client.markAllAutomationRunsRead())} />}
     {(opening || automations.status === "loading") && schedules.length === 0
@@ -211,7 +218,13 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
   const detail = <AutomationDetail colors={colors} state={state} schedule={selected} client={client} locale={locale}
     online={online} localError={localError} setLocalError={setLocalError} onRun={run}
     onBack={wide ? undefined : () => setNarrowDetail(false)} onOpenTask={onOpenTask}
-    onEdit={openEditor} onDelete={setDeleting} />;
+    onEdit={openEditor} onDelete={setDeleting} onReview={setReviewTarget} />;
+
+  if (reviewTarget !== undefined) return <View style={[styles.root, { backgroundColor: colors.canvas ?? colors.background }]}>
+    <AutomationReviewPanel colors={colors} client={client} state={state} locale={locale}
+      key={JSON.stringify([state.activeProfileId, state.owner?.server?.serverId, reviewTarget])}
+      targetId={reviewTarget} projects={projects} online={online} select={setReviewTarget} onClose={() => setReviewTarget(undefined)} />
+  </View>;
 
   if (editor !== undefined) return <View style={[styles.root, { backgroundColor: colors.canvas ?? colors.background }]}>
     <AutomationEditor colors={colors} state={state} client={client} initialDraft={editor.draft} locale={locale}
@@ -227,6 +240,83 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
     {list}
     {wide && <View style={[styles.detailPane, { borderColor: colors.border }]}>{detail}</View>}
   </View>;
+}
+
+function AutomationReviewPanel({ colors, client, state, locale, targetId, projects, online, select, onClose }: {
+  readonly colors: MobileAutomationsColors;
+  readonly client: MobileAutomationsClient;
+  readonly state: MobileState;
+  readonly locale: MobileSupportedLocale;
+  readonly targetId: string;
+  readonly projects: ReturnType<typeof mobileAutomationTargetOptions>;
+  readonly online: boolean;
+  readonly select: (targetId: string) => void;
+  readonly onClose: () => void;
+}) {
+  const [preview, setPreview] = useState<ProjectAutomationPreview>();
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [attempt, retry] = useState(0);
+  const [expanded, expand] = useState<string>();
+  const current = projects.find(target => target.targetId === targetId);
+  const blocked = state.pending.some(item => item.kind === "schedule-project-reconcile" && item.targetId === targetId);
+  const ready = online && !!current && !blocked;
+  const disabled = !ready || submitting || state.busy;
+  useEffect(() => {
+    const abort = new AbortController();
+    setPreview(undefined);
+    setLoading(ready);
+    if (ready) void client.reviewProjectAutomations(targetId, abort.signal).then(result => {
+      if (!abort.signal.aborted && result.targetId === targetId) setPreview(result);
+    }).catch(() => undefined).finally(() => { if (!abort.signal.aborted) setLoading(false); });
+    return () => abort.abort();
+  }, [client, targetId, ready, attempt]);
+  const decide = async (revoke: boolean) => {
+    if (!preview || disabled) return;
+    setSubmitting(true);
+    try {
+      if (await client.reconcileProjectAutomations(targetId, { preview, revoke })) onClose();
+      else setPreview(undefined);
+    } catch { setPreview(undefined); }
+    finally { setSubmitting(false); }
+  };
+  const revoke = () => Alert.alert(mobileMessage(locale, "automation.reviewRevoke"),
+    [mobileMessage(locale, "automation.reviewRevokeBody"), ...(preview?.activeNames ?? [])].join("\n"),
+    [{ text: mobileMessage(locale, "common.cancel"), style: "cancel" },
+      { text: mobileMessage(locale, "automation.reviewRevokeConfirm"), style: "destructive", onPress: () => void decide(true) }]);
+  return <ScrollView contentContainerStyle={styles.detail}>
+    <View style={styles.headerRow}>
+      <Button label={mobileMessage(locale, "common.back")} colors={colors} disabled={submitting} onPress={onClose} />
+      <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "automation.reviewFiles")}</Text>
+    </View>
+    <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.reviewProject")}</Text>
+    <View style={styles.actionRow}>{projects.map(project =>
+      <Button key={project.targetId} colors={colors} disabled={submitting || project.targetId === targetId}
+        label={`${project.displayName} · ${project.backendId}` + (state.automations.pendingProjectTargetIds?.includes(project.targetId)
+          ? ` · ${mobileMessage(locale, "automation.reviewPending")}` : "")} onPress={() => select(project.targetId)} />)}
+    </View>
+    <Text style={[styles.body, { color: colors.ink }]}>{current?.displayName} · .joko/automations/schedules.json</Text>
+    {loading || submitting ? <ActivityIndicator color={colors.accent} /> : !ready || !preview ? <>
+      <Notice colors={colors} danger text={mobileMessage(locale, "automation.reviewFailed")} />
+      <Button label={mobileMessage(locale, "common.refresh")} colors={colors} disabled={disabled} onPress={() => retry(value => value + 1)} />
+    </> : <>
+      <Text style={[styles.body, { color: colors.ink }]}>{mobileMessage(locale, preview.state === "pending" ? "automation.reviewSummary"
+        : preview.state === "current" ? "automation.reviewCurrent" : preview.state === "missing" ? "automation.reviewMissing" : "automation.reviewInvalid")}</Text>
+      {!!preview.configHash && <Text selectable style={[styles.caption, { color: colors.muted }]}>SHA-256 · {preview.configHash}</Text>}
+      {preview.removedNames.length > 0 && <Text style={[styles.body, { color: colors.negative }]}>
+        {mobileMessage(locale, "automation.reviewRemove")} · {preview.removedNames.join(" · ")}</Text>}
+      {preview.entries.map(entry => <View key={entry.id}>
+        <Button colors={colors} onPress={() => expand(expanded === entry.id ? undefined : entry.id)}
+          label={`${mobileMessage(locale, entry.change === "added" ? "automation.reviewAdd" :
+            entry.change === "updated" ? "automation.reviewUpdate" : "automation.reviewKeep")} · ${entry.name} (${entry.id})`} />
+        {expanded === entry.id && <Text selectable style={[styles.body, { color: colors.ink }]}>{entry.details}</Text>}
+      </View>)}
+      {preview.state === "pending" && <Button colors={colors} disabled={disabled} label={mobileMessage(locale, "automation.reviewApprove")}
+        onPress={() => void decide(false)} />}
+      {(preview.hasApproval || preview.activeNames.length > 0) && <Button colors={colors} danger disabled={disabled}
+        label={mobileMessage(locale, "automation.reviewRevoke")} onPress={revoke} />}
+    </>}
+  </ScrollView>;
 }
 
 function ScheduleRow({ schedule, selected, disabled, colors, locale, onPress }: {
@@ -256,7 +346,7 @@ function ScheduleRow({ schedule, selected, disabled, colors, locale, onPress }: 
 }
 
 function AutomationDetail({ colors, state, schedule, client, online, localError, setLocalError, onRun, onBack, onOpenTask,
-  onEdit, onDelete, locale }: {
+  onEdit, onDelete, onReview, locale }: {
   readonly colors: MobileAutomationsColors;
   readonly state: MobileState;
   readonly locale: MobileSupportedLocale;
@@ -270,6 +360,7 @@ function AutomationDetail({ colors, state, schedule, client, online, localError,
   readonly onOpenTask: () => void;
   readonly onEdit: (schedule: MobileAutomationSchedule) => void;
   readonly onDelete: (schedule: MobileAutomationSchedule) => void;
+  readonly onReview: (targetId: string) => void;
 }) {
   const automations = state.automations;
   if (!schedule) return <Centered colors={colors} label={mobileMessage(locale, "automation.select")} />;
@@ -341,7 +432,7 @@ function AutomationDetail({ colors, state, schedule, client, online, localError,
         : <>
           <Button label={mobileMessage(locale, "automation.action.clone")} colors={colors} disabled={disabled} onPress={clone} />
           <Button label={mobileMessage(locale, "automation.action.reconcile")} colors={colors} disabled={disabled}
-            onPress={() => void onRun(() => client.reconcileProjectAutomations(schedule.targetId))} />
+            onPress={() => onReview(schedule.targetId)} />
           <Button label={mobileMessage(locale, "automation.action.removeProject")} danger colors={colors} disabled={disabled} onPress={removeProject} />
         </>}
     </View>
