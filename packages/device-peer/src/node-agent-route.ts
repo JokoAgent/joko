@@ -431,7 +431,8 @@ function validateCapabilities(values: readonly DevicePeerCapabilityKind[]): void
       && value !== DevicePeerCapabilityKind.FORWARDING
       && value !== DevicePeerCapabilityKind.REMOTE_DESKTOP
       && value !== DevicePeerCapabilityKind.NATIVE_AGENTS && value !== DevicePeerCapabilityKind.EXTENSION_SYNC
-      && value !== DevicePeerCapabilityKind.COLLABORATION_WORKERS && value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS)) throw routeFailure();
+      && value !== DevicePeerCapabilityKind.COLLABORATION_WORKERS && value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS
+      && value !== DevicePeerCapabilityKind.HISTORY_READ)) throw routeFailure();
 }
 
 function validateDeviceKind(value: DeviceKind): void {

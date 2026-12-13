@@ -29,6 +29,12 @@ import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
+import {
+  HISTORY_PEER_RESPONSE_SOFT_BYTES,
+  type HistoryDevice,
+  type HistoryQueryTool,
+  type SessionHelperHistoryRemote
+} from "./history-peer.js";
 
 export const SESSION_HELPER_TOOL_PROVIDER_ID = "joko_session_helper";
 export const COLLABORATION_TOOL_POLICY_ID = "joko-collaboration-tools";
@@ -100,6 +106,17 @@ const HISTORY_FILTER_PROPERTIES = {
     maxItems: HISTORY_ROLES.length
   }
 } as const;
+
+const HISTORY_DEVICE_SCHEMA = {
+  type: "string",
+  minLength: 1,
+  maxLength: 256,
+  default: "local",
+  description: "local (default), all (local + online authorized computers), or exact deviceId from list_history_devices. Cross-device results are grouped per device with independent nextCursor values."
+} as const;
+
+const HISTORY_DEVICE_TOOL_DESCRIPTION =
+  'Use device="all" to discover/query local and online authorized computers, or list_history_devices then device=<exact id>. Results are grouped per device with independent nextCursor values; paginate each device separately. Unavailable devices and partial coverage are explicit. Remote session IDs (deviceId::sessionId) can be passed directly to get_chat_history. Local-only remains the default.';
 
 const EXTERNAL_SESSION_IMPORT_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
   nestedTool(
@@ -347,10 +364,18 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     true
   ),
   nestedTool(
+    "list_history_devices",
+    "history",
+    "Discover authorized computers for read-only history queries. Returns exact device IDs, names, availability, and explicit reasons for unavailable computers. Does not enable remote access or read offline caches.",
+    objectSchema({}),
+    true
+  ),
+  nestedTool(
     "list_sessions",
     "history",
-    "List task metadata and current queued counts. Use get_chat_history for message content.",
+    "List task metadata and current queued counts. Use get_chat_history for message content. " + HISTORY_DEVICE_TOOL_DESCRIPTION,
     objectSchema({
+      device: HISTORY_DEVICE_SCHEMA,
       workdir: { type: "string", minLength: 1, maxLength: 4_096 },
       from: { type: "string", minLength: 1, maxLength: 128 },
       to: { type: "string", minLength: 1, maxLength: 128 },
@@ -377,7 +402,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "get_chat_history",
     "history",
-    "Read durable raw chat history with exact task/workdir/time/role filters and cursor pagination. At least one main filter is required.",
+    "Read durable raw chat history with exact task/workdir/time/role filters and cursor pagination. At least one main filter is required. Cross-device read-only history accepts exactly one session_id in deviceId::sessionId form from an online authorized computer.",
     objectSchema({
       ...HISTORY_FILTER_PROPERTIES,
       include_rewound: { type: "boolean", default: false },
@@ -391,8 +416,9 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "search_chat_history",
     "history",
-    "Search owner chat history with FTS and optional semantic augmentation, then return centered durable context windows.",
+    "Search owner chat history with FTS and optional semantic augmentation, then return centered durable context windows. " + HISTORY_DEVICE_TOOL_DESCRIPTION,
     objectSchema({
+      device: HISTORY_DEVICE_SCHEMA,
       query: { type: "string", minLength: 1, maxLength: 4_096 },
       ...HISTORY_FILTER_PROPERTIES,
       context_radius: { type: "integer", minimum: 0, maximum: 10, default: 2 },
@@ -462,6 +488,7 @@ export interface SessionHelperToolProviderOptions {
   readonly host: () => HelperHost | undefined;
   readonly messageSearch?: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
+  readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
   readonly canSendTaskMessage?: (caller: SessionDescriptor, targetSessionId: string | undefined) => boolean;
@@ -520,6 +547,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #host: () => HelperHost | undefined;
   readonly #messageSearch: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly #externalSessionImport: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
+  readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
@@ -531,12 +559,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#host = options.host;
     this.#messageSearch = options.messageSearch ?? (() => undefined);
     this.#externalSessionImport = options.externalSessionImport ?? (() => undefined);
+    this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
-    if (SESSION_HELPER_NESTED_TOOLS.length !== 30) {
-      throw new Error("The task helper catalog must expose exactly thirty applicable nested tools.");
+    if (SESSION_HELPER_NESTED_TOOLS.length !== 31) {
+      throw new Error("The task helper catalog must expose exactly thirty-one applicable nested tools.");
     }
   }
 
@@ -546,6 +575,200 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Executes one strictly local, read-only history query received over an
+   * authenticated Device Peer route. Never federates recursively to other peers.
+   */
+  async executeRemoteHistoryQuery(
+    tool: HistoryQueryTool,
+    args: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal
+  ): Promise<Readonly<Record<string, unknown>>> {
+    try {
+      signal?.throwIfAborted();
+      const device = args["device"];
+      if (device !== undefined && device !== "local") {
+        throw new SessionHelperError("INVALID_ARGS", "Remote history queries must target device=\"local\".");
+      }
+      if (tool === "list_sessions") {
+        const result = this.#listSessionsLocal(args, HISTORY_PEER_RESPONSE_SOFT_BYTES);
+        return { ok: true, ...result };
+      }
+      if (tool === "get_chat_history") {
+        const requested = optionalHistorySessionIds(args["session_ids"], "session_ids", MAXIMUM_HISTORY_SESSION_IDS);
+        if (requested?.some(id => id.includes("::"))) {
+          throw new SessionHelperError("INVALID_ARGS", "Remote history queries cannot forward qualified session_ids.");
+        }
+        const result = this.#getChatHistoryLocal(args, HISTORY_PEER_RESPONSE_SOFT_BYTES);
+        return { ok: true, ...result };
+      }
+      if (tool === "search_chat_history") {
+        const requested = optionalHistorySessionIds(args["session_ids"], "session_ids", MAXIMUM_HISTORY_SESSION_IDS);
+        if (requested?.some(id => id.includes("::"))) {
+          throw new SessionHelperError("INVALID_ARGS", "Remote history queries cannot forward qualified session_ids.");
+        }
+        const result = await this.#searchChatHistoryLocal(args, signal, HISTORY_PEER_RESPONSE_SOFT_BYTES);
+        return { ok: true, ...result };
+      }
+      throw new SessionHelperError("UNKNOWN_TOOL", "Unsupported remote history query tool.");
+    } catch (error) {
+      if (error instanceof SessionHelperError) {
+        return { ok: false, errorCode: error.code, message: error.message };
+      }
+      if (error instanceof NotFoundError) {
+        return { ok: false, errorCode: "NOT_FOUND", message: error.message };
+      }
+      return { ok: false, errorCode: "INTERNAL", message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  #assertCrossDeviceHistoryCaller(caller: SessionDescriptor, context: BridgeToolCallContext): SessionHelperHistoryRemote {
+    context.assertCurrent?.();
+    if (caller.hidden || caller.remoteWorkspace !== undefined
+      || isActiveIncomingPairedWorker(this.#store, caller.id)
+      || this.#isPartnerCanonicalTask(caller.id)) {
+      throw new SessionHelperError("HISTORY_SCOPE_DENIED", "Only ordinary local owner tasks can query cross-device history.");
+    }
+    const remote = this.#historyRemote();
+    if (remote === undefined) {
+      throw new SessionHelperError("REMOTE_UNSUPPORTED", "Cross-device history discovery is unavailable on this host.");
+    }
+    return remote;
+  }
+
+  async #listHistoryDevices(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext
+  ): Promise<unknown> {
+    assertKeys(input, []);
+    const remote = this.#assertCrossDeviceHistoryCaller(caller, context);
+    try {
+      const devices = await remote.listDevices();
+      context.assertCurrent?.();
+      return { devices };
+    } catch (error) {
+      if (error instanceof SessionHelperError) throw error;
+      throw new SessionHelperError("DEVICE_DISCOVERY_FAILED", "Could not retrieve authorized history devices; retry shortly.");
+    }
+  }
+
+  async #queryHistoryDevices(
+    tool: "list_sessions" | "search_chat_history",
+    input: Readonly<Record<string, unknown>>,
+    device: string,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    const remote = this.#assertCrossDeviceHistoryCaller(caller, context);
+    if (device === "all" && input["cursor"] !== undefined && input["cursor"] !== "") {
+      throw new SessionHelperError("INVALID_ARGS", "Continue cross-device pagination with a specific deviceId and its nextCursor.");
+    }
+    const requested = optionalHistorySessionIds(input["session_ids"], "session_ids", MAXIMUM_HISTORY_SESSION_IDS);
+    if (device === "all" && (requested?.length ?? 0) > 0) {
+      throw new SessionHelperError("INVALID_ARGS", "Specify a single device when filtering by session_ids.");
+    }
+    if (requested?.some(id => id.includes("::"))
+      && (device === "all" || requested.some(id => !id.startsWith(`${device}::`)))) {
+      throw new SessionHelperError("INVALID_ARGS", "Qualified session_ids must all belong to the selected device.");
+    }
+    let devices: readonly HistoryDevice[];
+    let discoveryFailed = false;
+    try {
+      devices = await remote.listDevices();
+    } catch {
+      if (device !== "all") {
+        throw new SessionHelperError("DEVICE_DISCOVERY_FAILED", "Could not retrieve authorized history devices; retry shortly.");
+      }
+      discoveryFailed = true;
+      devices = [{ deviceId: "local", deviceName: "Local", local: true, available: true }];
+    }
+    context.assertCurrent?.();
+    signal?.throwIfAborted();
+    const targets = device === "all" ? devices : devices.filter(item => item.deviceId === device);
+    if (targets.length === 0) {
+      throw new SessionHelperError("NOT_FOUND", "The requested device is not in the authorized history device list.");
+    }
+    const groups: Record<string, unknown>[] = [];
+    for (let start = 0; start < targets.length; start += 3) {
+      context.assertCurrent?.();
+      signal?.throwIfAborted();
+      const batch = await Promise.all(targets.slice(start, start + 3).map(async (target) => {
+        if (!target.available) {
+          return { ...target, ok: false, errorCode: target.unavailableReason ?? "REMOTE_UNAVAILABLE" };
+        }
+        const queryArgs: Record<string, unknown> = {
+          ...input,
+          device: "local",
+          ...(requested === undefined ? {} : {
+            session_ids: requested.map(id => id.startsWith(`${target.deviceId}::`) ? id.slice(target.deviceId.length + 2) : id)
+          })
+        };
+        try {
+          context.assertCurrent?.();
+          const result: Record<string, unknown> = target.local
+            ? {
+                ok: true,
+                ...(tool === "list_sessions"
+                  ? this.#listSessionsLocal(queryArgs)
+                  : await this.#searchChatHistoryLocal(queryArgs, signal))
+              }
+            : qualifyHistoryPayload(
+                await remote.query(target.deviceId, tool, queryArgs, signal),
+                target.deviceId
+              );
+          context.assertCurrent?.();
+          return { ...result, ...target };
+        } catch (error) {
+          if (error instanceof SessionHelperError) {
+            return { ...target, ok: false, errorCode: error.code, message: error.message };
+          }
+          return { ...target, ok: false, errorCode: "REMOTE_UNAVAILABLE" };
+        }
+      }));
+      groups.push(...batch);
+    }
+    context.assertCurrent?.();
+    return {
+      groups,
+      partial: discoveryFailed || groups.some(group => group["ok"] !== true),
+      ...(discoveryFailed ? { discoveryError: "DEVICE_DISCOVERY_FAILED" } : {}),
+      hasMore: groups.some(group => group["hasMore"] === true),
+      pagination: "Continue each successful group using device=<deviceId> and cursor=<nextCursor>, preserving query filters. Scores are comparable only within a device."
+    };
+  }
+
+  async #readRemoteChatHistory(
+    qualifiedSessionId: string,
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    const parsed = parseQualifiedHistorySessionId(qualifiedSessionId);
+    if (parsed === undefined) {
+      throw new SessionHelperError("INVALID_ARGS", "Remote session_id must use deviceId::sessionId format.");
+    }
+    const remote = this.#assertCrossDeviceHistoryCaller(caller, context);
+    const remoteArgs: Record<string, unknown> = {
+      ...input,
+      session_ids: [parsed.sessionId]
+    };
+    const response = await remote.query(parsed.deviceId, "get_chat_history", remoteArgs, signal);
+    context.assertCurrent?.();
+    if (response["ok"] !== true) {
+      const code = typeof response["errorCode"] === "string" ? response["errorCode"] : "REMOTE_UNAVAILABLE";
+      const message = typeof response["message"] === "string" ? response["message"] : "Remote chat history read failed.";
+      throw new SessionHelperError(code, message);
+    }
+    const { ok: _ok, ...rest } = qualifyHistoryPayload(response, parsed.deviceId);
+    const queryObj = typeof rest["query"] === "object" && rest["query"] !== null
+      ? { ...(rest["query"] as Record<string, unknown>), session_ids: [qualifiedSessionId] }
+      : rest["query"];
+    return { ...rest, ...(queryObj === undefined ? {} : { query: queryObj }) };
   }
 
   async callTool(
@@ -668,10 +891,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "import_sessions": return this.#importSessions(input, caller);
       case "get_session_import_status": return this.#getSessionImportStatus(input, caller);
       case "list_workdirs": return this.#listWorkdirs(input);
-      case "list_sessions": return this.#listSessions(input);
+      case "list_history_devices": return this.#listHistoryDevices(input, caller, context);
+      case "list_sessions": return this.#listSessions(input, caller, context, signal);
       case "list_session_queue": return this.#listSessionQueue(input);
-      case "get_chat_history": return this.#getChatHistory(input);
-      case "search_chat_history": return this.#searchChatHistory(input, signal);
+      case "get_chat_history": return this.#getChatHistory(input, caller, context, signal);
+      case "search_chat_history": return this.#searchChatHistory(input, caller, context, signal);
       case "send_to_session": return this.#sendToSession(input, caller, context);
       default: throw new SessionHelperError("UNKNOWN_TOOL", "The requested nested task helper is unavailable.");
     }
@@ -1518,8 +1742,21 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     };
   }
 
-  #listSessions(input: Readonly<Record<string, unknown>>): unknown {
+  async #listSessions(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    assertKeys(input, ["device", "workdir", "from", "to", "agent_kind", "include_deleted", "limit", "cursor", "order"]);
+    const device = optionalText(input["device"], "device", 256)?.trim() || "local";
+    if (device !== "local") return this.#queryHistoryDevices("list_sessions", input, device, caller, context, signal);
+    return this.#listSessionsLocal(input);
+  }
+
+  #listSessionsLocal(input: Readonly<Record<string, unknown>>, softBudgetBytes?: number): Readonly<Record<string, unknown>> {
     assertKeys(input, [
+      "device",
       "workdir",
       "from",
       "to",
@@ -1552,8 +1789,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         order
       ));
     const page = offsetPage(sessions, cursor?.offset ?? 0, limit, "sessions");
-    return {
-      sessions: page.items.map((stored) => {
+    const mapped = page.items.map((stored) => {
         const session = stored.descriptor;
         const queuedCount = this.#store.countQueueItems({
           sessionId: session.id,
@@ -1575,11 +1811,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           createdAt: iso(session.createdAt),
           updatedAt: iso(session.updatedAt),
           messageCount: countConversationMessages(this.#store, session.id),
-          queuedCount
+          ...(softBudgetBytes === undefined ? { queuedCount } : {})
         };
-      }),
-      nextCursor: page.nextCursor,
-      hasMore: page.hasMore,
+      });
+    const bounded = sliceBySoftBytes(mapped, softBudgetBytes);
+    const finalPage = bounded.length < mapped.length ? offsetPage(sessions, cursor?.offset ?? 0, bounded.length, "sessions") : page;
+    return {
+      sessions: bounded,
+      nextCursor: finalPage.nextCursor,
+      hasMore: finalPage.hasMore,
       query: {
         workdir: workdir ?? null,
         from: input["from"] ?? null,
@@ -1627,7 +1867,28 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     };
   }
 
-  #getChatHistory(input: Readonly<Record<string, unknown>>): unknown {
+  async #getChatHistory(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    assertKeys(input, [
+      "session_ids", "workdir", "from", "to", "agent_kind", "roles",
+      "include_rewound", "include_full_history", "limit", "cursor", "order"
+    ]);
+    const requestedSessionIds = optionalHistorySessionIds(input["session_ids"], "session_ids", MAXIMUM_HISTORY_SESSION_IDS);
+    const remoteIds = requestedSessionIds?.filter(id => id.includes("::")) ?? [];
+    if (remoteIds.length > 0) {
+      if ((requestedSessionIds?.length ?? 0) !== 1) {
+        throw new SessionHelperError("INVALID_ARGS", "Cross-device get_chat_history accepts exactly one deviceId::sessionId without mixing local or other remote IDs.");
+      }
+      return this.#readRemoteChatHistory(remoteIds[0]!, input, caller, context, signal);
+    }
+    return this.#getChatHistoryLocal(input);
+  }
+
+  #getChatHistoryLocal(input: Readonly<Record<string, unknown>>, softBudgetBytes?: number): Readonly<Record<string, unknown>> {
     assertKeys(input, [
       "session_ids",
       "workdir",
@@ -1673,9 +1934,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       order,
       cursor: cursor?.cursor
     });
+    const publicMessages = page.items.map(publicHistoryMessage);
+    const boundedMessages = sliceBySoftBytes(publicMessages, softBudgetBytes);
+    const trimmed = boundedMessages.length < publicMessages.length;
+    const boundedItems = trimmed ? page.items.slice(0, boundedMessages.length) : page.items;
+    const lastBounded = boundedItems.at(-1);
+    const hasMore = trimmed || page.hasMore;
+    const nextCursor = hasMore && lastBounded !== undefined ? encodeHistoryCursor(lastBounded.event.globalCursor) : page.nextCursor;
     const sessionsById = new Map(sessions.map((session) => [session.descriptor.id, session.descriptor] as const));
     const sessionMetadata: Record<string, unknown> = {};
-    for (const item of page.items) {
+    for (const item of boundedItems) {
       const session = sessionsById.get(item.event.sessionId);
       if (session !== undefined && sessionMetadata[session.id] === undefined) {
         sessionMetadata[session.id] = {
@@ -1687,9 +1955,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     return {
       sessions: sessionMetadata,
-      messages: page.items.map(publicHistoryMessage),
-      nextCursor: page.nextCursor,
-      hasMore: page.hasMore,
+      messages: boundedMessages,
+      nextCursor,
+      hasMore,
       query: {
         session_ids: requestedSessionIds ?? null,
         workdir: workdir ?? null,
@@ -1761,9 +2029,30 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   async #searchChatHistory(
     input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
     signal: AbortSignal | undefined
   ): Promise<unknown> {
     assertKeys(input, [
+      "device", "query", "session_ids", "workdir", "from", "to", "agent_kind", "roles",
+      "context_radius", "limit", "cursor"
+    ]);
+    const device = optionalText(input["device"], "device", 256)?.trim() || "local";
+    if (device !== "local") return this.#queryHistoryDevices("search_chat_history", input, device, caller, context, signal);
+    const requestedSessionIds = optionalHistorySessionIds(input["session_ids"], "session_ids", MAXIMUM_HISTORY_SESSION_IDS);
+    if (requestedSessionIds?.some(id => id.includes("::"))) {
+      throw new SessionHelperError("INVALID_ARGS", "Remote session_ids must specify the matching device.");
+    }
+    return this.#searchChatHistoryLocal(input, signal);
+  }
+
+  async #searchChatHistoryLocal(
+    input: Readonly<Record<string, unknown>>,
+    signal: AbortSignal | undefined,
+    softBudgetBytes?: number
+  ): Promise<Readonly<Record<string, unknown>>> {
+    assertKeys(input, [
+      "device",
       "query",
       "session_ids",
       "workdir",
@@ -1828,7 +2117,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       page = this.#store.searchSessionMessages(baseSearch);
     }
     const roleSet = new Set(roles);
-    const hits = page.matches.flatMap((match) => {
+    const allHits = page.matches.flatMap((match) => {
       const event = this.#store.findEvent(match.eventId);
       const hit = event === undefined ? undefined : historyMessageFromEvent(event);
       if (hit === undefined || !roleSet.has(hit.role)) return [];
@@ -1856,6 +2145,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         }))
       }];
     });
+    const hits = sliceBySoftBytes(allHits, softBudgetBytes);
+    const trimmed = hits.length < allHits.length;
     const sessionMetadata: Record<string, unknown> = {};
     for (const hit of hits) {
       const session = this.#store.getSession(hit.sessionId).descriptor;
@@ -1865,6 +2156,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         title: session.title
       };
     }
+    let nextCursor = page.nextPageToken ?? null;
+    if (trimmed) {
+      const trimmedPage = this.#store.searchSessionMessages({
+        ...baseSearch,
+        limit: hits.length,
+        ...(!cursorWarning && cursor !== undefined ? { pageToken: cursor } : {})
+      });
+      nextCursor = trimmedPage.nextPageToken ?? null;
+    }
     return {
       hits,
       sessions: sessionMetadata,
@@ -1872,8 +2172,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       ...(page.vectorSkipReason === undefined ? {} : { vector_skip_reason: page.vectorSkipReason }),
       pool_size: page.totalSize,
       pool_capped: page.poolCapped,
-      nextCursor: page.nextPageToken ?? null,
-      hasMore: page.nextPageToken !== undefined,
+      nextCursor,
+      hasMore: nextCursor !== null,
       query: {
         query,
         session_ids: requestedSessionIds ?? null,
@@ -2686,5 +2986,96 @@ function emptySearchHistoryResult(
       context_radius: contextRadius,
       limit
     }
+  };
+}
+
+function parseQualifiedHistorySessionId(value: string): { readonly deviceId: string; readonly sessionId: string } | undefined {
+  const split = value.indexOf("::");
+  if (split <= 0 || split >= value.length - 2) return undefined;
+  const deviceId = value.slice(0, split);
+  const sessionId = value.slice(split + 2);
+  if (deviceId.includes("::") || sessionId.includes("::")) return undefined;
+  return { deviceId, sessionId };
+}
+
+function optionalHistorySessionIds(value: unknown, key: string, maximum: number): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > maximum) {
+    throw new SessionHelperError("INVALID_ARGS", `${key} must be an array with at most ${maximum} task IDs.`);
+  }
+  if (value.length === 0) return [];
+  const ids = value.map((item, index) => {
+    if (typeof item !== "string" || item.trim() === "" || item.length > 514 || item.includes("\0")) {
+      throw new SessionHelperError("INVALID_ARGS", `${key}[${index}] is invalid.`);
+    }
+    return item.trim();
+  });
+  assertUnique(ids, key);
+  return ids;
+}
+
+function sliceBySoftBytes<T>(items: readonly T[], softBudgetBytes: number | undefined): readonly T[] {
+  if (softBudgetBytes === undefined || items.length <= 1) return items;
+  let totalBytes = 0;
+  const result: T[] = [];
+  for (const item of items) {
+    const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8");
+    if (result.length > 0 && totalBytes + itemBytes > softBudgetBytes) break;
+    result.push(item);
+    totalBytes += itemBytes;
+  }
+  return result;
+}
+
+export function qualifyHistoryPayload(
+  value: Readonly<Record<string, unknown>>,
+  deviceId: string
+): Record<string, unknown> {
+  if (value["ok"] !== true) return { ...value };
+  const qualify = (id: string) => `${deviceId}::${id}`;
+  if (Array.isArray(value["sessions"])) {
+    return {
+      ...value,
+      sessions: value["sessions"].map((entry: Record<string, unknown>) => ({
+        ...entry,
+        id: qualify(String(entry["id"])),
+        ...(typeof entry["parentSessionId"] === "string"
+          ? { parentSessionId: qualify(entry["parentSessionId"]) }
+          : {})
+      }))
+    };
+  }
+  const sessions = value["sessions"] as Record<string, unknown> | undefined;
+  return {
+    ...value,
+    ...(sessions && !Array.isArray(sessions)
+      ? {
+          sessions: Object.fromEntries(
+            Object.entries(sessions).map(([id, meta]) => [qualify(id), meta])
+          )
+        }
+      : {}),
+    ...(Array.isArray(value["messages"])
+      ? {
+          messages: value["messages"].map((message: Record<string, unknown>) => ({
+            ...message,
+            sessionId: qualify(String(message["sessionId"]))
+          }))
+        }
+      : {}),
+    ...(Array.isArray(value["hits"])
+      ? {
+          hits: value["hits"].map((hit: Record<string, unknown>) => ({
+            ...hit,
+            sessionId: qualify(String(hit["sessionId"])),
+            context: Array.isArray(hit["context"])
+              ? (hit["context"] as Record<string, unknown>[]).map((item) => ({
+                  ...item,
+                  sessionId: qualify(String(item["sessionId"]))
+                }))
+              : hit["context"]
+          }))
+        }
+      : {})
   };
 }

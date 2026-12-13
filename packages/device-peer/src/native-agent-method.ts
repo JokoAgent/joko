@@ -6,6 +6,7 @@ export function devicePeerNativeAgentMethodCapability(method: HostedAgentPeerMet
   if (method === HostedAgentPeerMethod.WORKER_CATALOG || method === HostedAgentPeerMethod.WORKER_COMMAND
     || method === HostedAgentPeerMethod.WORKER_SETTLEMENT) return DevicePeerCapabilityKind.COLLABORATION_WORKERS;
   if (method === HostedAgentPeerMethod.EXTENSION_SYNC) return DevicePeerCapabilityKind.EXTENSION_SYNC;
+  if (method === HostedAgentPeerMethod.HISTORY_QUERY) return DevicePeerCapabilityKind.HISTORY_READ;
   return DevicePeerCapabilityKind.NATIVE_AGENTS;
 }
 
@@ -25,7 +26,8 @@ export function devicePeerNativeAgentMethodEffect(method: HostedAgentPeerMethod)
     case HostedAgentPeerMethod.GUEST_RELAY_POLL:
     case HostedAgentPeerMethod.GUEST_RELAY_READ_ARTIFACT:
     case HostedAgentPeerMethod.POLL:
-    case HostedAgentPeerMethod.READ_ARTIFACT: return "read_only";
+    case HostedAgentPeerMethod.READ_ARTIFACT:
+    case HostedAgentPeerMethod.HISTORY_QUERY: return "read_only";
     case HostedAgentPeerMethod.UPDATE_SETTINGS:
     case HostedAgentPeerMethod.WORKER_COMMAND:
     case HostedAgentPeerMethod.GROUP_PICK:

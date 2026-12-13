@@ -39,6 +39,7 @@ message OpenDesktopHostedAgentDelegateResponse {
   string server_id = 3;
   bool supports_extension_sync = 4;
   bool supports_collaboration_workers = 5;
+  bool supports_history_read = 6;
 }
 message InvokeDesktopHostedAgentDelegateRequest {
   uint32 format = 1;

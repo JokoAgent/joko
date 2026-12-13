@@ -29,11 +29,11 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(30);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(30);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(31);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(31);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(2);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(19);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(8);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(9);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).not.toContain("submit_github_issue");
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).not.toContain("create_worker");
@@ -43,7 +43,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       categories: [
         { name: "product", tool_count: 2 },
         { name: "control", tool_count: 19 },
-        { name: "history", tool_count: 8 },
+        { name: "history", tool_count: 9 },
         { name: "handoff", tool_count: 1 }
       ],
       hint: expect.any(String)

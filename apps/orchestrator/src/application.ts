@@ -381,6 +381,7 @@ import {
   SessionHelperToolBridgeProvider
 } from "./session-helper-tool-provider.js";
 import { ExternalSessionImportManager } from "./external-session-import.js";
+import { createDevicePeerHistoryRemote, type HistoryQueryTool } from "./history-peer.js";
 import { SessionHost, withSessionReferenceCapability } from "./session-host.js";
 import { configuredSessionRuntimeFallback } from "./session-runtime-fallback.js";
 import { readSilentStopAutoResumeEnabled } from "./silent-stop-auto-resume-settings.js";
@@ -513,6 +514,7 @@ export interface OrchestratorApplication {
   readonly workspaceChanges: WorkspaceChangeSetService;
   readonly sessionHost: SessionHost;
   readonly externalSessionImport?: ExternalSessionImportManager;
+  readonly executeRemoteHistoryQuery?: (tool: HistoryQueryTool, args: Readonly<Record<string, unknown>>, signal?: AbortSignal) => Promise<Readonly<Record<string, unknown>>>;
   /** Session-scoped isolated workspace owner; never exposes a repository path as target identity. */
   readonly sessionWorktrees: SessionWorktreeCoordinator;
   /** Content-free authority used to preserve the unattended-update quiet period. */
@@ -1350,22 +1352,23 @@ export async function createOrchestratorApplication(
     },
     isBackendEnabled: (backendId) => backendRoutingEnabled(store, backendId)
   });
-  const unregisterSessionHelperTools = mcpRouter.registerBridgeToolProvider(
-    new SessionHelperToolBridgeProvider({
-      store,
-      host: () => sessionHostForHelperTools,
-      messageSearch: () => messageSearchForHelperTools,
-      externalSessionImport: () => externalSessionImport,
-      canSendTaskMessage: (caller, targetSessionId) => canSendFollowUpTaskMessage(partnerStore, caller, targetSessionId),
-      isPartnerCanonicalTask: sessionId => partnerStore.findPartnerByCanonicalSession(sessionId) !== undefined,
-      taskSenderPartner: sessionId => {
-        const link = partnerStore.getSessionLink(sessionId);
-        if (link?.role !== "canonical" && link?.role !== "routine") return undefined;
-        const partner = partnerStore.getPartner(link.partnerId);
-        return { senderPartnerId: partner.id, senderPartnerName: partner.displayName };
-      }
-    })
-  );
+  const historyRemote = createDevicePeerHistoryRemote({ store, peers: devicePeers });
+  const sessionHelperProvider = new SessionHelperToolBridgeProvider({
+    store,
+    host: () => sessionHostForHelperTools,
+    messageSearch: () => messageSearchForHelperTools,
+    externalSessionImport: () => externalSessionImport,
+    historyRemote: () => historyRemote,
+    canSendTaskMessage: (caller, targetSessionId) => canSendFollowUpTaskMessage(partnerStore, caller, targetSessionId),
+    isPartnerCanonicalTask: sessionId => partnerStore.findPartnerByCanonicalSession(sessionId) !== undefined,
+    taskSenderPartner: sessionId => {
+      const link = partnerStore.getSessionLink(sessionId);
+      if (link?.role !== "canonical" && link?.role !== "routine") return undefined;
+      const partner = partnerStore.getPartner(link.partnerId);
+      return { senderPartnerId: partner.id, senderPartnerName: partner.displayName };
+    }
+  });
+  const unregisterSessionHelperTools = mcpRouter.registerBridgeToolProvider(sessionHelperProvider);
   const unregisterContactTools = mcpRouter.registerBridgeToolProvider(
     new ContactToolBridgeProvider({ store, contacts, systemContacts: {
       getPort: () => nativeInputHandoff?.systemContacts(),
@@ -4158,6 +4161,7 @@ export async function createOrchestratorApplication(
     workspaceChanges,
     sessionHost,
     externalSessionImport,
+    executeRemoteHistoryQuery: (tool, args, signal) => sessionHelperProvider.executeRemoteHistoryQuery(tool, args, signal),
     sessionWorktrees,
     runtimeActivity,
     runtimeGovernance,

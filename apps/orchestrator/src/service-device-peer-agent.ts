@@ -32,6 +32,7 @@ import type { OrchestratorApplication } from "./application.js";
 import { createHostedAgentPeerPort } from "./hosted-agent-peer-port.js";
 import { withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 import { withProviderGroupPeerPort } from "./provider-group-peer.js";
+import { withHistoryReadPeerPort } from "./history-peer.js";
 
 type ServiceDevicePeerAgentConfig = NonNullable<OrchestratorConfig["devicePeerAgent"]>;
 
@@ -44,8 +45,11 @@ export async function startServiceDevicePeerAgent(application: OrchestratorAppli
       createNativeAgentPort: () => {
         const native = withCollaborationWorkerCatalog(createHostedAgentPeerPort(hostedAgents, config.controllerServerId),
           application.serverId, hostedAgents.settings, pairedWorkerExecution && { owner: pairedWorkerExecution, controllerServerId: config.controllerServerId });
-        return providerGroups ? withProviderGroupPeerPort(native,
+        const grouped = providerGroups ? withProviderGroupPeerPort(native,
           providerGroups.connectOptions(() => { throw new Error("A current Device route is required."); })) : native;
+        return application.executeRemoteHistoryQuery
+          ? withHistoryReadPeerPort(grouped, { execute: (tool, args, signal) => application.executeRemoteHistoryQuery!(tool, args, signal) })
+          : grouped;
       }
     }),
     runtimeExecutables: await createServiceDevicePeerRuntimeExecutables(application.config)

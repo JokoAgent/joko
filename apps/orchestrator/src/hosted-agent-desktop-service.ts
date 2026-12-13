@@ -15,6 +15,7 @@ import { createHostedAgentPeerPort } from "./hosted-agent-peer-port.js";
 import type { HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 import type { ProviderGroupConnectOptions } from "./provider-group-connect-service.js";
+import { withHistoryReadPeerPort, type HistoryQueryTool } from "./history-peer.js";
 
 const FORMAT = 1;
 interface DesktopAuthority {
@@ -39,6 +40,7 @@ export interface HostedAgentDesktopServiceOptions {
   readonly groupOptions?: Omit<ProviderGroupConnectOptions, "authenticate">;
   readonly workers?: { owner: PairedWorkerExecution; controller: PairedWorkerController };
   readonly media?: { readonly localUdpRetirementRequired: boolean; retireLocalMedia(connection: ConnectionRecord, leaseId: string, attemptId: string): Promise<void> };
+  readonly historyQuery?: (tool: HistoryQueryTool, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<Readonly<Record<string, unknown>>>;
 }
 
 /** Each committed Main-process route owns a distinct native authority. The
@@ -103,8 +105,10 @@ export class HostedAgentDesktopDelegates {
                 return () => { this.#assertAuthority(authority); route.assertCurrent(); };
               }
             } });
-          const port = this.options.groupOptions
+          const grouped = this.options.groupOptions
             ? withProviderGroupPeerPort(native, this.options.groupOptions, () => this.#assertAuthority(authority)) : native;
+          const port = this.options.historyQuery
+            ? withHistoryReadPeerPort(grouped, { execute: this.options.historyQuery, assertCurrent: () => this.#assertAuthority(authority) }) : grouped;
           let captured!: Delegate;
           const unsubscribe = this.options.connections.onRevoked(authority.connection.id, () => {
             void this.#retire(captured).catch(() => {});
@@ -113,7 +117,8 @@ export class HostedAgentDesktopDelegates {
           this.#routes.set(id, entry); this.#instances.set(instanceKey, entry);
         }
         return create(contract.OpenDesktopHostedAgentDelegateResponseSchema, { format: FORMAT, delegateId: entry.id, serverId: this.options.serverId,
-          supportsExtensionSync: entry.port.supportsExtensionSync === true, supportsCollaborationWorkers: entry.port.supportsCollaborationWorkers === true });
+          supportsExtensionSync: entry.port.supportsExtensionSync === true, supportsCollaborationWorkers: entry.port.supportsCollaborationWorkers === true,
+          supportsHistoryRead: entry.port.supportsHistoryRead === true });
       }),
       invokeDesktopHostedAgentDelegate: (request, context) => invoke(request.format, context, async authority => {
         const entry = this.#entry(authority, request.delegateId);
