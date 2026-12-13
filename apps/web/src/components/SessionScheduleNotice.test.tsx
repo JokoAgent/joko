@@ -163,6 +163,32 @@ describe("session automation history attention", () => {
     expect(host.textContent).toContain("Scheduled command failed");
   });
 
+  it("routes blocked checks to the original task and only retires a matching older precheck on a healthy skip", async () => {
+    const markRead = vi.fn(async () => {});
+    const failed = run("9", { sessionId: "", preRunSourceSessionId: "task", readAt: 4, preRun: {
+      status: "failed", decision: "block", exitCode: 1, durationMs: 2, checkDiagnosis: "dns",
+      stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false
+    } });
+    const skipped = run("10", { state: "skipped", sessionId: "", preRun: {
+      status: "skipped", decision: "skip", exitCode: 2, durationMs: 1,
+      stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false
+    } });
+    const healthy = { ...skipped, preRun: { ...skipped.preRun!, checkSucceeded: true } };
+    await render("gate", [{ ...failed, preRunSourceSessionId: "other-task" }], markRead);
+    expect(host.textContent).not.toContain("Check DNS");
+    await render("gate", [skipped, failed], markRead);
+    expect(host.textContent).toContain("Check DNS");
+    await renderSchedules("gate", [schedule("other", [healthy]), schedule("schedule", [failed])], markRead);
+    expect(host.textContent).toContain("Check DNS");
+    await render("gate", [{ ...healthy, triggeredAt: 1 }, failed], markRead);
+    expect(host.textContent).toContain("Check DNS");
+    await render("gate", [healthy, failed], markRead);
+    expect(host.textContent).not.toContain("Check DNS");
+    await render("gate", [healthy, run("8", { readAt: 3 })], markRead);
+    expect(host.textContent).toContain("Scheduled command failed");
+    expect(markRead).not.toHaveBeenCalled();
+  });
+
   it("auto-retires a failed or interrupted banner when a newer occurrence completes or the bound session completes a newer clean turn", async () => {
     const markRead = vi.fn(async () => undefined);
     const failed = run("failure-1", { finishedAt: 10, error: "Expired route unavailable" });

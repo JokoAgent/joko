@@ -11,6 +11,7 @@ import {
 import type { Translator } from "./types.js";
 import { Button, IconButton } from "./ui.js";
 import { isUnreadScheduleHistoryRun } from "./ScheduleRunHistoryCard.js";
+import { precheckFailureRecovered } from "../schedule-notifications.js";
 
 export type SessionScheduleTurnTimelineItem = Pick<
   TimelineItemView,
@@ -57,7 +58,7 @@ export function SessionScheduleNotice({
   } | null>(null);
   const dismissalPrefix = scheduleFailureDismissalPrefix(ownerId, sessionId);
   const records = useMemo(() => schedules.flatMap((schedule) => schedule.history
-    .filter((run) => run.sessionId === sessionId && run.state !== "running" && run.state !== "skipped")
+    .filter((run) => (run.sessionId || run.preRunSourceSessionId) === sessionId && run.state !== "running" && run.state !== "skipped")
     .map((run) => ({ schedule, run, key: JSON.stringify([ownerId, sessionId, schedule.id, run.id, run.finishedAt]) }))), [ownerId, schedules, sessionId]);
   const latest = useMemo(() => records.reduce<(typeof records)[number] | undefined>((current, candidate) => {
     if (candidate.run.state !== "failed" && candidate.run.state !== "interrupted") return current;
@@ -151,7 +152,9 @@ export function SessionScheduleNotice({
     {visible && latest !== undefined && latestFailure !== undefined && <>
       <AlertTriangle aria-hidden="true" />
       <div><strong>{latest.schedule.name} · {t("scheduler.runFailed")}</strong>
-        {latest.run.error !== undefined && <p>{latest.run.error}</p>}
+        {latest.run.preRun?.checkDiagnosis
+          ? <p>{t(`scheduler.check.${latest.run.preRun.checkDiagnosis}`)}</p>
+          : latest.run.error !== undefined && <p>{latest.run.error}</p>}
       </div>
       <Button onClick={() => {
         const targetWindow = rootRef.current?.ownerDocument.defaultView;
@@ -226,6 +229,7 @@ function isScheduleFailureAutoRetired(
   }
 ): boolean {
   const candidateIdentity = failureIdentity(record);
+  if (precheckFailureRecovered(record.run, record.schedule.history)) return true;
   const newerCompletedOccurrence = record.schedule.history.some((other) =>
     other.state === "completed"
     && compareScheduleFailureDismissals(failureIdentity({ schedule: record.schedule, run: other }), candidateIdentity) > 0);

@@ -7,6 +7,32 @@ import {
 
 export const schedulePullRequestChanges = ["any", "merged", "review", "checks"] as const;
 export type SchedulePullRequestCondition = typeof schedulePullRequestChanges[number];
+export type SchedulePullRequestSkipReason = "PR_STATUS_ONLY" | "PR_HOOK_STATUS_ONLY" | "PR_FOLLOW_MERGED";
+export type ScheduleCheckDiagnosis = "auth" | "dns" | "timeout" | "rate-limit";
+
+export function schedulePullRequestSkipReason(value: unknown): SchedulePullRequestSkipReason | undefined {
+  return value === "PR_STATUS_ONLY" || value === "PR_HOOK_STATUS_ONLY" || value === "PR_FOLLOW_MERGED" ? value : undefined;
+}
+
+export function scheduleCheckDiagnosis(value: unknown): ScheduleCheckDiagnosis | undefined {
+  return value === "auth" || value === "dns" || value === "timeout" || value === "rate-limit" ? value : undefined;
+}
+
+/** Skip is also used for backoff. Only a complete, explicitly healthy probe clears a precheck failure. */
+export function scheduleCheckSucceeded(result: {
+  readonly status: unknown;
+  readonly decision: unknown;
+  readonly exitCode?: unknown;
+  readonly stdoutTruncated?: unknown;
+  readonly timedOut?: unknown;
+  readonly aborted?: unknown;
+  readonly checkSucceeded?: unknown;
+}): boolean {
+  return result.checkSucceeded === true && result.stdoutTruncated === false && result.timedOut === false && result.aborted === false &&
+    ((result.status === "passed" && result.decision === "run" && result.exitCode === 0)
+      || (result.status === "skipped" && result.decision === "skip" && result.exitCode === 2));
+}
+
 export interface SchedulePullRequestRule {
   readonly url: string;
   readonly change: SchedulePullRequestCondition;

@@ -7895,9 +7895,9 @@ export class MobileClient {
   }
 
   async openAutomationRunTask(scheduleId: string, triggerId: string): Promise<void> {
-    const run = this.#automationRun(scheduleId, triggerId, (candidate) => candidate.sessionId !== undefined,
+    const run = this.#automationRun(scheduleId, triggerId, (candidate) => (candidate.sessionId ?? candidate.preRunSourceSessionId) !== undefined,
       "This Automation run has no task to open.");
-    const sessionId = run.sessionId!;
+    const sessionId = (run.sessionId ?? run.preRunSourceSessionId)!;
     if (this.#state.owner?.sessions.filter((session) => session.sessionId === sessionId).length !== 1) {
       throw new Error("The Automation run task is no longer available on this Joko node.");
     }

@@ -10,6 +10,7 @@ import {
   ScheduleOverlapPolicy,
   ScheduleRunCostAttribution,
   ScheduleRunHistorySchema,
+  SchedulePreRunResultSchema,
   ScheduleResultDeliveryState,
   ScheduleRunOutcome,
   ScheduleRunPhase,
@@ -83,6 +84,28 @@ function schedule(
 }
 
 describe("mobile Automation projection", () => {
+  it("keeps check evidence separate from task execution and ignores malformed or truncated reports", () => {
+    const preRun = create(SchedulePreRunResultSchema, {
+      status: "failed", decision: "block", exitCode: 1, duration: { seconds: 1n },
+      checkDiagnosis: "auth", checkSucceeded: true
+    });
+    const blocked = run("blocked", { outcome: ScheduleRunOutcome.FAILED, preRunSourceSessionId: "bound", preRun });
+    const projected = projectMobileAutomationRun(blocked);
+    expect(projected).toMatchObject({ preRunSourceSessionId: "bound", preRun: { checkDiagnosis: "auth" } });
+    expect(projected.sessionId).toBeUndefined();
+    expect(projected.preRun?.checkSucceeded).toBeUndefined();
+    preRun.checkDiagnosis = "custom message";
+    expect(projectMobileAutomationRun(blocked).preRun?.checkDiagnosis).toBeUndefined();
+    const skipped = run("skip", { outcome: ScheduleRunOutcome.SKIPPED, pullRequestUrl: "https://github.com/jokoagent/joko/pull/42",
+      pullRequestSkipReason: "PR_HOOK_STATUS_ONLY" });
+    expect(projectMobileAutomationRun(skipped).pullRequestSkipReason).toBe("PR_HOOK_STATUS_ONLY");
+    const checked = run("checked", { outcome: ScheduleRunOutcome.SKIPPED, preRun: create(SchedulePreRunResultSchema,
+      { decision: "skip", status: "skipped", exitCode: 2, checkSucceeded: true, duration: { seconds: 1n } }) });
+    expect(projectMobileAutomationRun(checked).preRun?.checkSucceeded).toBe(true);
+    checked.preRun!.stdoutTruncated = true;
+    expect(projectMobileAutomationRun(checked).preRun?.checkSucceeded).toBeUndefined();
+  });
+
   it("keeps group and channel delivery receipts distinct and omits unavailable receipts", () => {
     const receipt = projectMobileAutomationRun(run("delivery", {
       groupDeliveryState: ScheduleResultDeliveryState.SENT, channelDeliveryState: ScheduleResultDeliveryState.UNKNOWN

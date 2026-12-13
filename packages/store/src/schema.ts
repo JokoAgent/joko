@@ -21,6 +21,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "device-content-event:owner-routing-null+exact-default/manual/effective-projection-v1",
   "extension-oauth-change-event:owner-routing-null+content-free-v1",
   "schedule-history-change-event:owner-routing-null+content-free-v1",
+  "schedule-pre-run-hook:explicit-check-success+diagnosis-category+source-session-v1",
   "native-derivation-remote-worktree-plan:exact-v1",
   "native-derivation-worktree:optional-remote-owner-exact-v1",
   "task-tag-catalog-event:exact-v1",

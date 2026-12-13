@@ -6115,6 +6115,27 @@ describe("native mobile Automation ownership and recovery", () => {
     expect(network.submit).not.toHaveBeenCalled();
   });
 
+  it("opens the blocked gate's captured source only while that task is available on the original node", async () => {
+    const network = automationNetwork();
+    const blocked = create(ScheduleRunHistorySchema, {
+      runId: "run-blocked", triggerId: "trigger-blocked", state: RunState.FAILED, outcome: ScheduleRunOutcome.FAILED,
+      scheduledFor: { seconds: 10n }, triggeredAt: { seconds: 11n }, finishedAt: { seconds: 12n },
+      costAttribution: ScheduleRunCostAttribution.UNAVAILABLE,
+      preRunSourceSessionId: "session", preRun: { decision: "block", status: "failed", exitCode: 1, duration: { seconds: 1n } }
+    });
+    const missing = create(ScheduleRunHistorySchema, {
+      ...blocked, triggerId: "missing", runId: "missing", preRunSourceSessionId: "gone"
+    });
+    network.listScheduleHistory = vi.fn(async () => ({ history: [blocked, missing], nextPageToken: "", totalSize: 2 }));
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    await app.openAutomations();
+    await expect(app.openAutomationRunTask(automationSchedule.scheduleId, "missing")).rejects.toThrow(/no longer available/);
+    await app.openAutomationRunTask(automationSchedule.scheduleId, blocked.triggerId);
+    expect(app.state.selectedId).toBe("session");
+    expect(app.state.automations.open).toBe(false);
+  });
+
   it("opens only the run's actual available task and never the Schedule binding", async () => {
     const network = automationNetwork();
     const saved = memoryStorage(credential);

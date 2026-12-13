@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
 import { homedir } from "node:os";
 
+import { scheduleCheckSucceeded, type ScheduleCheckDiagnosis } from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 import { safeComputerEnvironment } from "@joko/tool-computer";
 
@@ -49,6 +50,8 @@ export interface SchedulePreRunHookResult {
   readonly stderrTruncated: boolean;
   readonly timedOut: boolean;
   readonly aborted: boolean;
+  readonly checkSucceeded?: boolean;
+  readonly checkDiagnosis?: ScheduleCheckDiagnosis;
   /** Transient gate hint. Only the scheduler can change a due time. */
   readonly nextCheckAt?: number;
   readonly spawnError?: string;
@@ -124,6 +127,7 @@ export async function executeSchedulePreRunHook(
       const output = hookOutput(stdout.text());
       const finishedAt = now();
       const nextCheckAt = status === "skipped" && !stdout.truncated ? parseNextCheckAt(output.text, finishedAt) : undefined;
+      const checkSucceeded = (status === "passed" || status === "skipped") && !stdout.truncated && output.healthy;
       const hint = status === "failed" && exitCode !== null && !stdout.truncated && output.diagnosis !== undefined
         ? prCheckFailureHint(output.diagnosis) : undefined;
       const error = normalizedSpawnError ?? syntaxError ?? (
@@ -131,7 +135,7 @@ export async function executeSchedulePreRunHook(
           ? `Pre-run hook timed out after ${timeoutMs ?? 0}ms.`
           : !aborted && exitCode === null
             ? "Pre-run hook exited without a valid result."
-            : hint
+            : hint?.message
       );
       resolve({
         status,
@@ -144,6 +148,8 @@ export async function executeSchedulePreRunHook(
         stderrTruncated: stderr.truncated,
         timedOut,
         aborted,
+        ...(checkSucceeded ? { checkSucceeded: true } : {}),
+        ...(hint === undefined ? {} : { checkDiagnosis: hint.kind }),
         ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
         ...(normalizedSpawnError === undefined ? {} : { spawnError: normalizedSpawnError }),
         ...(error === undefined ? {} : { error })
@@ -238,15 +244,20 @@ export async function executeSchedulePreRunHook(
 
 // A probe can supply untrusted metadata, not display text. Strip its control
 // lines even on malformed, truncated or non-failing output and self-test replay.
-function hookOutput(raw: string): { text: string; diagnosis: string | undefined } {
+function hookOutput(raw: string): { text: string; diagnosis: string | undefined; healthy: boolean } {
   const prefix = "JOKO_PR_CHECK_DIAGNOSIS ";
   const markers: string[] = [];
+  let healthy = false;
   const text = raw.split("\n").filter(line => {
+    if (line === "JOKO_PRECHECK_OK" || line === "JOKO_PRECHECK_OK\r") {
+      healthy = true;
+      return false;
+    }
     if (!line.startsWith(prefix)) return true;
     markers.push(line.slice(prefix.length));
     return false;
   }).join("\n");
-  return { text, diagnosis: markers.length === 1 ? markers[0] : undefined };
+  return { text, diagnosis: markers.length === 1 ? markers[0] : undefined, healthy };
 }
 
 function parseNextCheckAt(stdout: string, finishedAt: number): number | undefined {
@@ -260,7 +271,7 @@ function parseNextCheckAt(stdout: string, finishedAt: number): number | undefine
   return undefined;
 }
 
-function prCheckFailureHint(payload: string): string | undefined {
+function prCheckFailureHint(payload: string): { kind: ScheduleCheckDiagnosis; message: string } | undefined {
   let value: unknown;
   try { value = JSON.parse(payload); } catch { return undefined; }
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -270,11 +281,11 @@ function prCheckFailureHint(payload: string): string | undefined {
     return undefined;
   }
   switch (kind) {
-    case "auth": return "The PR check reported an authentication failure. Check the code host sign-in and repository access.";
+    case "auth": return { kind, message: "The PR check reported an authentication failure. Check the code host sign-in and repository access." };
     case "dns": return typeof host === "string" && /^[A-Za-z0-9.-]{1,253}$/u.test(host)
-      ? "The PR check could not resolve the code host. Check DNS on the device running the schedule." : undefined;
-    case "timeout": return "The PR check timed out. Check the connection to the code host.";
-    case "rate-limit": return "The PR check reached the code host's rate limit. Wait for it to reset before retrying.";
+      ? { kind, message: "The PR check could not resolve the code host. Check DNS on the device running the schedule." } : undefined;
+    case "timeout": return { kind, message: "The PR check timed out. Check the connection to the code host." };
+    case "rate-limit": return { kind, message: "The PR check reached the code host's rate limit. Wait for it to reset before retrying." };
     default: return undefined;
   }
 }
@@ -310,6 +321,8 @@ export function durableSchedulePreRunHookResult(
     stderrTruncated: result.stderrTruncated,
     timedOut: result.timedOut,
     aborted: result.aborted,
+    ...(scheduleCheckSucceeded(result) ? { checkSucceeded: true } : {}),
+    ...(result.checkDiagnosis === undefined ? {} : { checkDiagnosis: result.checkDiagnosis }),
     ...(result.error === undefined ? {} : { error: redactHookOutput(result.error).slice(0, 2_048) }),
     ...(stdoutSummary === "" ? {} : { stdoutSummary }),
     ...(stderrSummary === "" ? {} : { stderrSummary })

@@ -1116,7 +1116,8 @@ export class ScheduleCoordinator {
           status,
           ...(status === "skipped" && restoredArchivedTarget && current.sessionId !== undefined
             ? { quietArchive: { sessionId: current.sessionId, since: quietArchiveSince } } : {}),
-          detail: preRun.detail
+          detail: status === "failed" && current.sessionMode !== "fresh" && current.sessionId !== undefined
+            ? { ...preRun.detail, preRunSourceSessionId: current.sessionId } : preRun.detail
         }, finishedAt);
         return { runId, status };
       }

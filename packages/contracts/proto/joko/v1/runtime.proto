@@ -1027,6 +1027,10 @@ message ScheduleRunHistory {
   optional ScheduleResultDeliveryState channel_delivery_state = 20;
   // Independent of read_at, which can be set automatically in the foreground.
   google.protobuf.Timestamp failure_dismissed_at = 21;
+  // PR_STATUS_ONLY, PR_HOOK_STATUS_ONLY or PR_FOLLOW_MERGED, from the scheduler only.
+  optional string pull_request_skip_reason = 22;
+  // Original task for a blocked gate. No execution Session was started.
+  optional string pre_run_source_session_id = 23;
 }
 
 enum ScheduleResultDeliveryState {
@@ -1365,6 +1369,10 @@ message SchedulePreRunResult {
   bool aborted = 10;
   string spawn_error = 11;
   string error = 12;
+  // An explicit successful check, independent of the hook's run/skip decision.
+  optional bool check_succeeded = 13;
+  // Validated category only, never the hook's raw diagnostic payload.
+  optional string check_diagnosis = 14;
 }
 
 enum LocalBackendRuntimeState {

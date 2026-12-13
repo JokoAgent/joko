@@ -3034,6 +3034,8 @@ export interface ScheduleRunMoneyView {
 }
 
 export interface SchedulePreRunResultView {
+  readonly checkSucceeded?: boolean;
+  readonly checkDiagnosis?: import("@joko/contracts").ScheduleCheckDiagnosis;
   readonly status: "passed" | "skipped" | "failed" | "timed_out" | "aborted";
   readonly decision: "run" | "skip" | "block";
   readonly exitCode?: number;
@@ -3049,6 +3051,8 @@ export interface SchedulePreRunResultView {
 }
 
 export interface ScheduleRunHistoryView {
+  readonly preRunSourceSessionId?: string;
+  readonly pullRequestSkipReason?: import("@joko/contracts").SchedulePullRequestSkipReason;
   readonly groupDeliveryState?: ScheduleDeliveryStateView;
   readonly channelDeliveryState?: ScheduleDeliveryStateView;
   readonly id: string;

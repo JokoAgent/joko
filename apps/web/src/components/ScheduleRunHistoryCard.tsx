@@ -42,6 +42,7 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
   const terminal = isTerminalScheduleHistoryRun(run);
   const unread = isUnreadScheduleHistoryRun(run);
   const restartable = canRestartScheduleHistoryRun(run);
+  const taskId = run.sessionId || run.preRunSourceSessionId;
   const markRead = (): void => { if (unread) onMarkRead(run); };
   const handleClick = (event: MouseEvent<HTMLElement>): void => {
     if (unread && scheduleHistoryCardShouldMarkRead(event.target)) markRead();
@@ -53,6 +54,8 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
   };
   const durationMs = run.durationMs ?? (run.finishedAt === undefined ? undefined : Math.max(0, run.finishedAt - run.triggeredAt));
   const cost = scheduleHistoryCostText(run, locale, t);
+  const result = run.pullRequestSkipReason ? t(`scheduler.skip.${run.pullRequestSkipReason}`) : run.resultText;
+  const error = run.preRun?.checkDiagnosis ? t(`scheduler.check.${run.preRun.checkDiagnosis}`) : run.error;
   return <article
     className={`schedule-history-card${unread ? " is-unread" : ""}`}
     tabIndex={unread ? 0 : undefined}
@@ -68,7 +71,7 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
       <span><strong>{scheduleRunStateLabel(run.state, t)}</strong><small>{formatDateTime(run.triggeredAt || run.scheduledAt, locale)}</small></span>
       <div className="schedule-history-card__actions">
         {unread && <IconButton disabled={pending} label={t("scheduler.markRunRead")} onClick={markRead}><Check aria-hidden="true" /></IconButton>}
-        {run.sessionId.length > 0 && sessionAvailable && <IconButton label={t("scheduler.openRunTask")} onClick={() => onOpenTask(run)}><ExternalLink aria-hidden="true" /></IconButton>}
+        {taskId && sessionAvailable && <IconButton label={t("scheduler.openRunTask")} onClick={() => onOpenTask(run)}><ExternalLink aria-hidden="true" /></IconButton>}
         {restartable && <IconButton disabled={pending} label={t("scheduler.restartRun")} onClick={() => onRestart(run)}><RotateCw aria-hidden="true" /></IconButton>}
         {terminal && <IconButton disabled={pending} label={t("scheduler.deleteRun")} onClick={() => onDelete(run)}><Trash2 aria-hidden="true" /></IconButton>}
       </div>
@@ -80,12 +83,13 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
       {cost !== undefined && <span>{cost}</span>}
       {run.groupDeliveryState && <span>{t("scheduler.deliveryGroup")} · {t(`scheduler.delivery.${run.groupDeliveryState}`)}</span>}
       {run.channelDeliveryState && <span>{t("scheduler.deliveryChannel")} · {t(`scheduler.delivery.${run.channelDeliveryState}`)}</span>}
-      {run.sessionId.length > 0 && !sessionAvailable && <span>{t("scheduler.runTaskUnavailable")}</span>}
+      {taskId && !sessionAvailable && <span>{t("scheduler.runTaskUnavailable")}</span>}
     </div>
-    {run.resultText !== undefined && <p className="schedule-history-card__result">{run.resultText}</p>}
-    {run.error !== undefined && <p className="danger-text">{run.error}</p>}
+    {result !== undefined && <p className="schedule-history-card__result">{result}</p>}
+    {error !== undefined && <p className="danger-text">{error}</p>}
     {run.preRun !== undefined && <details className="schedule-history-card__pre-run">
       <summary>{t("scheduler.preRunResult")}</summary>
+      {run.preRun.checkSucceeded && <p>{t("scheduler.check.healthy")}</p>}
       <dl>
         <div><dt>{t("common.status")}</dt><dd>{run.preRun.status}</dd></div>
         <div><dt>{t("scheduler.preRunDecision")}</dt><dd>{run.preRun.decision}</dd></div>
@@ -95,7 +99,7 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
       {run.preRun.stdout !== undefined && <pre>{run.preRun.stdout}{run.preRun.stdoutTruncated ? `\n${t("common.truncated")}` : ""}</pre>}
       {run.preRun.stderr !== undefined && <pre>{run.preRun.stderr}{run.preRun.stderrTruncated ? `\n${t("common.truncated")}` : ""}</pre>}
       {run.preRun.spawnError !== undefined && <p className="danger-text">{run.preRun.spawnError}</p>}
-      {run.preRun.error !== undefined && <p className="danger-text">{run.preRun.error}</p>}
+      {run.preRun.error !== undefined && !run.preRun.checkDiagnosis && <p className="danger-text">{run.preRun.error}</p>}
     </details>}
   </article>;
 }

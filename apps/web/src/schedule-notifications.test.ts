@@ -54,7 +54,7 @@ describe("schedule notification tracker", () => {
     expect(observe(failure("5"), recovered, distinct, repeated, initial).notifications).toHaveLength(1);
   });
 
-  it("treats a completed pre-run gate as recovery for an earlier pre-run failure", () => {
+  it.each([true, false])("only resets repeated failures after an explicitly healthy pre-check (%s)", (healthy) => {
     const tracker = new ScheduleNotificationTracker();
     const blocked: SchedulePreRunResultView = { status: "failed", decision: "block", stderr: "Missing script",
       durationMs: 10, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false };
@@ -62,10 +62,11 @@ describe("schedule notification tracker", () => {
     const next = run("2", "failed", { triggeredAt: 2, error: first.error!, preRun: blocked });
     tracker.observe("owner", [schedule(first, { silentWhenIdle: true })]);
     expect(tracker.observe("owner", [schedule(next, { silentWhenIdle: true, history: [next, first] })]).notifications).toEqual([]);
-    const skipped = run("3", "skipped", { triggeredAt: 3, preRun: { ...blocked, status: "skipped", decision: "skip", exitCode: 2 } });
+    const skipped = run("3", "skipped", { triggeredAt: 3, preRun: { ...blocked, status: "skipped", decision: "skip", exitCode: 2,
+      ...(healthy ? { checkSucceeded: true } : {}) } });
     const failedAgain = run("4", "failed", { triggeredAt: 4, error: first.error!, preRun: blocked });
     expect(tracker.observe("owner", [schedule(failedAgain, { silentWhenIdle: true, history: [failedAgain, skipped, next, first] })])
-      .notifications).toHaveLength(1);
+      .notifications).toHaveLength(healthy ? 1 : 0);
   });
 
   it("checks older durable history when the owner snapshot has reached its limit", async () => {

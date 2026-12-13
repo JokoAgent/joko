@@ -974,27 +974,29 @@ export function ScheduleDetail({ controller, schedule, sessions, session, target
   };
   const renderHistoryRun = (run: ScheduleRunHistoryView): JSX.Element => <ScheduleRunHistoryCard
     run={run}
-    sessionAvailable={!isOffline && run.sessionId.length > 0 && sessions.some((candidate) => candidate.id === run.sessionId)}
+    sessionAvailable={!isOffline && sessions.some((candidate) => candidate.id === (run.sessionId || run.preRunSourceSessionId))}
     locale={locale}
     t={t}
     pending={isOffline || pendingHistoryRunId === run.id || pendingHistoryRunId === "*"}
     onMarkRead={markRunRead}
     onOpenTask={(candidate) => {
+      const sessionId = candidate.sessionId || candidate.preRunSourceSessionId;
+      if (!sessionId) return;
       if (historyApiRef.current !== undefined) {
-        if (!sessions.some((current) => current.id === candidate.sessionId)) {
+        if (!sessions.some((current) => current.id === sessionId)) {
           setHistoryError(t("scheduler.runTaskUnavailable"));
           return;
         }
         markRunRead(candidate);
-        historyApiRef.current.openSession(candidate.sessionId);
+        historyApiRef.current.openSession(sessionId);
         return;
       }
-      if (!controller.state.snapshot.sessions.some((current) => current.id === candidate.sessionId)) {
+      if (!controller.state.snapshot.sessions.some((current) => current.id === sessionId)) {
         setHistoryError(t("scheduler.runTaskUnavailable"));
         return;
       }
       markRunRead(candidate);
-      controller.navigate({ kind: "session", sessionId: candidate.sessionId });
+      controller.navigate({ kind: "session", sessionId });
     }}
     onRestart={restartHistoryRun}
     onDelete={setDeleteHistoryRun}

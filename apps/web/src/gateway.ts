@@ -11,7 +11,8 @@ import { providerModelInheritedField, protoProviderModelInheritedField } from ".
 import { extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
   parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationKind } from "./extension-settings-operation.js";
 import { ProjectArchiveBlocker, readSessionArchivePreview, type GetProjectArchivePreviewResponse } from "@joko/contracts";
-import { normalizeSchedulePullRequestRule, schedulePullRequestRuleFromProto, schedulePullRequestRuleToProto, schedulePullRequestUrl,
+import { scheduleCheckDiagnosis, scheduleCheckSucceeded, schedulePullRequestSkipReason,
+  normalizeSchedulePullRequestRule, schedulePullRequestRuleFromProto, schedulePullRequestRuleToProto, schedulePullRequestUrl,
   schedulePluginSourcesFromProto, schedulePluginSourcesToProto } from "@joko/contracts";
 import { builtinSkillIntentForText, resolveBuiltinSkillDraft } from "./builtin-skill-intent.js";
 import { CONTACTS_TOOL_POLICY_ID } from "./contacts-draft.js";
@@ -18888,6 +18889,9 @@ function mapSchedule(schedule: Schedule): ScheduleView {
 
 function mapScheduleRunHistory(run: ScheduleRunHistory): ScheduleView["history"][number] {
   const pullRequestUrl = schedulePullRequestUrl(run.pullRequestUrl);
+  const state = scheduleRunHistoryState(run);
+  const pullRequestSkipReason = state === "skipped" && pullRequestUrl !== undefined
+    ? schedulePullRequestSkipReason(run.pullRequestSkipReason) : undefined;
   const groupDeliveryState = scheduleDeliveryState(run.groupDeliveryState), channelDeliveryState = scheduleDeliveryState(run.channelDeliveryState);
   return {
     id: run.triggerId,
@@ -18895,7 +18899,10 @@ function mapScheduleRunHistory(run: ScheduleRunHistory): ScheduleView["history"]
     ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
     runId: run.runId,
     sessionId: run.sessionId,
-    state: scheduleRunHistoryState(run),
+    state,
+    ...(pullRequestSkipReason === undefined ? {} : { pullRequestSkipReason }),
+    ...(state === "failed" && !run.sessionId && run.preRun?.decision === "block" && run.preRunSourceSessionId
+      ? { preRunSourceSessionId: run.preRunSourceSessionId } : {}),
     scheduledAt: timestampMs(run.scheduledFor),
     triggeredAt: timestampMs(run.triggeredAt),
     ...(run.finishedAt === undefined ? {} : { finishedAt: timestampMs(run.finishedAt) }),
@@ -18975,7 +18982,11 @@ function schedulePreRunResult(
   if (!statuses.has(value.status as never) || !decisions.has(value.decision as never) || value.duration === undefined) {
     throw new GatewayError("Orchestrator returned invalid Schedule pre-run metadata.");
   }
+  const checkDiagnosis = value.status === "failed" && value.decision === "block" && !value.stdoutTruncated
+    ? scheduleCheckDiagnosis(value.checkDiagnosis) : undefined;
   return {
+    ...(scheduleCheckSucceeded(value) ? { checkSucceeded: true } : {}),
+    ...(checkDiagnosis === undefined ? {} : { checkDiagnosis }),
     status: value.status as import("./model.js").SchedulePreRunResultView["status"],
     decision: value.decision as import("./model.js").SchedulePreRunResultView["decision"],
     ...(value.exitCode === undefined ? {} : { exitCode: value.exitCode }),

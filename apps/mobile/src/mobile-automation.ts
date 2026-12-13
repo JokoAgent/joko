@@ -1,4 +1,6 @@
-import { decodeModelSpeed, scheduleDeliveryState, schedulePullRequestRuleFromProto, schedulePullRequestUrl, type ScheduleDeliveryStatus } from "@joko/contracts";
+import { decodeModelSpeed, scheduleCheckDiagnosis, scheduleCheckSucceeded, scheduleDeliveryState,
+  schedulePullRequestRuleFromProto, schedulePullRequestSkipReason, schedulePullRequestUrl,
+  type ScheduleCheckDiagnosis, type ScheduleDeliveryStatus, type SchedulePullRequestSkipReason } from "@joko/contracts";
 import {
   PermissionMode,
   ScheduleExecutionMode,
@@ -34,6 +36,8 @@ export interface MobileAutomationMoney {
 }
 
 export interface MobileAutomationPreRun {
+  readonly checkSucceeded?: boolean;
+  readonly checkDiagnosis?: ScheduleCheckDiagnosis;
   readonly status: "passed" | "skipped" | "failed" | "timed_out" | "aborted";
   readonly decision: "run" | "skip" | "block";
   readonly exitCode?: number;
@@ -49,6 +53,8 @@ export interface MobileAutomationPreRun {
 }
 
 export interface MobileAutomationRun {
+  readonly preRunSourceSessionId?: string;
+  readonly pullRequestSkipReason?: SchedulePullRequestSkipReason;
   readonly triggerId: string;
   readonly runId: string;
   readonly sessionId?: string;
@@ -284,6 +290,8 @@ export function projectMobileAutomationRun(run: ScheduleRunHistory): MobileAutom
   const durationMs = run.duration === undefined ? undefined : requiredDuration(run.duration, "Automation run");
   const readAt = optionalTimestamp(run.readAt, "Automation run read receipt");
   const pullRequestUrl = schedulePullRequestUrl(run.pullRequestUrl);
+  const pullRequestSkipReason = state === "skipped" && pullRequestUrl !== undefined
+    ? schedulePullRequestSkipReason(run.pullRequestSkipReason) : undefined;
   const groupDeliveryState = scheduleDeliveryState(run.groupDeliveryState);
   const channelDeliveryState = scheduleDeliveryState(run.channelDeliveryState);
   return {
@@ -296,6 +304,9 @@ export function projectMobileAutomationRun(run: ScheduleRunHistory): MobileAutom
     ...(finishedAt === undefined ? {} : { finishedAt }),
     ...(durationMs === undefined ? {} : { durationMs }),
     ...(pullRequestUrl === undefined ? {} : { pullRequestUrl }),
+    ...(pullRequestSkipReason === undefined ? {} : { pullRequestSkipReason }),
+    ...(state === "failed" && !sessionId && run.preRun?.decision === "block" && run.preRunSourceSessionId
+      ? { preRunSourceSessionId: requiredIdentifier(run.preRunSourceSessionId, "Automation pre-check task") } : {}),
     ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
     ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
     ...(run.resultText.length === 0 ? {} : { resultText: boundedText(run.resultText, "Automation result", 131_072) }),
@@ -605,7 +616,11 @@ function schedulePreRun(value: SchedulePreRunResult): MobileAutomationPreRun {
     || value.exitCode !== undefined && !Number.isSafeInteger(value.exitCode)) {
     throw new Error("The Joko node returned invalid Automation pre-run metadata.");
   }
+  const checkDiagnosis = value.status === "failed" && value.decision === "block" && !value.stdoutTruncated
+    ? scheduleCheckDiagnosis(value.checkDiagnosis) : undefined;
   return {
+    ...(scheduleCheckSucceeded(value) ? { checkSucceeded: true } : {}),
+    ...(checkDiagnosis === undefined ? {} : { checkDiagnosis }),
     status: value.status as MobileAutomationPreRun["status"],
     decision: value.decision as MobileAutomationPreRun["decision"],
     ...(value.exitCode === undefined ? {} : { exitCode: value.exitCode }),

@@ -70,6 +70,7 @@ describe("executeSchedulePreRunHook", () => {
     expect(schedulePreRunFailureSummary(result)).toContain(hint);
     const stored = durableSchedulePreRunHookResult(result);
     expect(stored.error).toContain(hint);
+    expect(stored.checkDiagnosis).toBe(kind);
     expect(JSON.stringify(stored)).not.toMatch(/untrusted-device|private\.example|PR_CHECK_DIAGNOSIS/u);
   });
 
@@ -90,6 +91,26 @@ describe("executeSchedulePreRunHook", () => {
     expect(result.stdoutTruncated).toBe(scenario === "truncated");
     expect(result.error).toBeUndefined();
     expect(result.stdout + result.stderr).not.toContain("private.example");
+    expect(result.checkDiagnosis).toBeUndefined();
+  });
+
+  it.each([
+    ["passed", 0, "console.log(line)", true],
+    ["skipped", 2, "console.log('normal');console.log(line+'\\r')", true],
+    ["blocked", 1, "console.log(line)", false],
+    ["backoff", 2, "console.log('JOKO_NEXT_CHECK_AT=2000000000000')", false],
+    ["truncated", 2, "console.log(line);console.log('x'.repeat(9000))", false],
+    ["stderr", 2, "console.error(line)", false],
+    ["embedded", 2, "console.log('echo '+line)", false],
+    ["whitespace", 0, "console.log(line+' ')", false]
+  ] as const)("only accepts an explicit healthy check on complete stdout (%s)", async (_, exit, output, healthy) => {
+    const command = nodeEval(`const line='JOKO_PRECHECK_OK';${output};process.exitCode=${exit}`);
+    const result = await executeSchedulePreRunHook({ command, stdinPayload: payload });
+    expect(result.exitCode).toBe(exit);
+    expect(result.checkSucceeded).toBe(healthy ? true : undefined);
+    const stored = durableSchedulePreRunHookResult(result);
+    expect(stored.checkSucceeded).toBe(healthy ? true : undefined);
+    if (healthy) expect(JSON.stringify(stored)).not.toContain("JOKO_PRECHECK_OK");
   });
 
   it.each([

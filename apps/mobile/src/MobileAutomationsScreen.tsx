@@ -375,8 +375,8 @@ function AutomationDetail({ colors, state, schedule, client, online, localError,
           : mobileMessage(locale, "automation.history.uncached")} />
         : automations.history.map((run) => <RunCard key={run.triggerId} run={run} schedule={schedule}
           colors={colors} client={client} disabled={disabled} onRun={onRun} onOpenTask={onOpenTask} locale={locale}
-          setLocalError={setLocalError} sessionAvailable={run.sessionId !== undefined
-            && state.owner?.sessions.filter((session) => session.sessionId === run.sessionId).length === 1} />)}
+          setLocalError={setLocalError} sessionAvailable={state.owner?.sessions
+            .filter((session) => session.sessionId === (run.sessionId ?? run.preRunSourceSessionId)).length === 1} />)}
     {automations.historyNextPageToken && <Button label={automations.historyStatus === "loading-more"
       ? mobileMessage(locale, "automation.history.loadingMore") : mobileMessage(locale, "automation.history.loadMore")}
       colors={colors} disabled={!online || automations.historyStatus !== "ready"}
@@ -913,6 +913,8 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
       .catch((error) => setLocalError(errorText(error)));
   };
   const stateLabel = mobileAutomationRunStateLabel(locale, run.state);
+  const result = run.pullRequestSkipReason ? mobileMessage(locale, `automation.skip.${run.pullRequestSkipReason}`) : run.resultText;
+  const error = run.preRun?.checkDiagnosis ? mobileMessage(locale, `automation.check.${run.preRun.checkDiagnosis}`) : run.error;
   return <View accessibilityLabel={mobileMessage(locale, "automation.run.accessibility", { state: stateLabel })}
     style={[styles.card, unread && { borderColor: colors.accent }, { backgroundColor: colors.surface, borderColor: unread ? colors.accent : colors.border }]}>
     <View style={styles.rowBetween}>
@@ -925,25 +927,26 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
     <Text style={[styles.caption, { color: colors.muted }]}>{formatMobileAutomationCost(run, locale)}</Text>
     {run.pullRequestUrl !== undefined && <Info label={mobileMessage(locale, "automation.info.pullRequest")}
       value={run.pullRequestUrl.replace("https://github.com/", "")} colors={colors} />}
-    {run.resultText && <Text style={[styles.body, { color: colors.ink }]}>{run.resultText}</Text>}
+    {result && <Text style={[styles.body, { color: colors.ink }]}>{result}</Text>}
     {run.groupDeliveryState && <Info label={mobileMessage(locale, "automation.delivery.group")}
       value={mobileMessage(locale, `automation.delivery.${run.groupDeliveryState}`)} colors={colors} />}
     {run.channelDeliveryState && <Info label={mobileMessage(locale, "automation.delivery.channel")}
       value={mobileMessage(locale, `automation.delivery.${run.channelDeliveryState}`)} colors={colors} />}
-    {run.error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>{run.error}</Text>}
+    {error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>{error}</Text>}
     {run.preRun && <View style={[styles.preRun, { borderColor: colors.border }]}>
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.preRun.summary", {
         status: mobileAutomationPreRunStatusLabel(locale, run.preRun.status),
         decision: mobileAutomationPreRunDecisionLabel(locale, run.preRun.decision),
         duration: formatMobileAutomationDuration(run.preRun.durationMs, locale)
       })}</Text>
+      {run.preRun.checkSucceeded && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.check.healthy")}</Text>}
       {run.preRun.stdout && <Text style={[styles.mono, { color: colors.ink }]}>{run.preRun.stdout}</Text>}
       {run.preRun.stderr && <Text style={[styles.mono, { color: colors.negative }]}>{run.preRun.stderr}</Text>}
     </View>}
     <View style={styles.actionRow}>
       {unread && <Button label={mobileMessage(locale, "automation.run.markRead")} compact colors={colors} disabled={disabled}
         onPress={() => void onRun(() => client.markAutomationRunRead(schedule.scheduleId, run.triggerId))} />}
-      {run.sessionId && <Button label={sessionAvailable ? mobileMessage(locale, "automation.run.openTask")
+      {(run.sessionId ?? run.preRunSourceSessionId) && <Button label={sessionAvailable ? mobileMessage(locale, "automation.run.openTask")
         : mobileMessage(locale, "automation.run.taskUnavailable")} compact colors={colors}
         disabled={!sessionAvailable} onPress={openTask} />}
       {restartable && <Button label={mobileMessage(locale, "automation.run.restart")} compact colors={colors} disabled={disabled}

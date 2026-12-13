@@ -5764,6 +5764,9 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
   const estimatedValue = scheduleHistoryMoney(detail["estimatedValueMoney"], "value-estimate");
   const preRun = scheduleHistoryPreRunResult(detail["preRunHook"]);
   const pullRequestUrl = contract.schedulePullRequestUrl(detail["pullRequestUrl"]) ?? "";
+  const pullRequestSkipReason = record.status === "skipped" && pullRequestUrl
+    ? contract.schedulePullRequestSkipReason(detail["reason"]) : undefined;
+  const sourceSession = detail["preRunSourceSessionId"];
   return message<ScheduleRunHistory>("joko.v1.ScheduleRunHistory", {
     triggerId: record.id.toString(10),
     ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
@@ -5782,6 +5785,9 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
       : typeof script["resultText"] === "string" ? redactSecrets(script["resultText"]) : "",
     zeroCost: detail["costAttribution"] === "zero",
     pullRequestUrl,
+    ...(pullRequestSkipReason === undefined ? {} : { pullRequestSkipReason }),
+    ...(record.status === "failed" && record.sessionId === undefined && preRun?.decision === "block"
+      && typeof sourceSession === "string" && sourceSession.length > 0 ? { preRunSourceSessionId: sourceSession } : {}),
     outcome: scheduleRunOutcome(record.status),
     costAttribution: scheduleRunCostAttribution(detail["costAttribution"]),
     ...(cost === undefined ? {} : { cost }),
@@ -5970,9 +5976,17 @@ function scheduleHistoryPreRunResult(value: unknown): contract.SchedulePreRunRes
     return undefined;
   }
   const exitCode = result["exitCode"];
+  const checkSucceeded = contract.scheduleCheckSucceeded({
+    status, decision, exitCode, stdoutTruncated: result["stdoutTruncated"], timedOut: result["timedOut"],
+    aborted: result["aborted"], checkSucceeded: result["checkSucceeded"]
+  });
+  const checkDiagnosis = status === "failed" && decision === "block" && result["stdoutTruncated"] === false
+    ? contract.scheduleCheckDiagnosis(result["checkDiagnosis"]) : undefined;
   return message<contract.SchedulePreRunResult>("joko.v1.SchedulePreRunResult", {
     status,
     decision,
+    ...(checkSucceeded ? { checkSucceeded } : {}),
+    ...(checkDiagnosis === undefined ? {} : { checkDiagnosis }),
     ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) && exitCode >= -2_147_483_648 && exitCode <= 2_147_483_647
       ? { exitCode }
       : {}),

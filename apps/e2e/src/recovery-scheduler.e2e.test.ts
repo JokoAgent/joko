@@ -201,7 +201,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     const scheduler = { now: () => clock, heartbeatLeaseMs: 20 * 60_000 };
     const host = fixture = await OrchestratorE2eFixture.start({ scheduler });
     const { clients, connectionId } = await host.pair("Adaptive timer");
-    const command = `joko-node -e "const t=JSON.parse(require('node:fs').readFileSync(0,'utf8')).firedAt;console.log('${prefix}_NEXT_CHECK_AT='+(t+${delay}));process.exitCode=2"`;
+    const command = `joko-node -e "const t=JSON.parse(require('node:fs').readFileSync(0,'utf8')).firedAt;console.log('JOKO_PRECHECK_OK');console.log('${prefix}_NEXT_CHECK_AT='+(t+${delay}));process.exitCode=2"`;
     const request = createManualScheduleMutation({ backendId: host.adapter().id, targetId: host.targetId(),
       text: "Check for updates.", execution: { preRunHook: { command } } });
     if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
@@ -223,7 +223,8 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     const { history } = await clients.scheduler.listScheduleRunHistory({ scheduleId });
     expect(history).toHaveLength(2);
     expect(history[0]).toMatchObject({ outcome: ScheduleRunOutcome.SKIPPED, zeroCost: true, sessionId: "",
-      preRun: { decision: "skip", exitCode: 2 } });
+      preRun: { decision: "skip", exitCode: 2, checkSucceeded: true } });
+    expect(history[0]!.preRun?.stdout).not.toContain("JOKO_PRECHECK_OK");
     expect(host.adapter().sendCalls).toHaveLength(0);
 
     const rootDirectory = host.rootDirectory;
@@ -274,19 +275,24 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(host.adapter().sendCalls).toHaveLength(0);
   });
 
-  it("publishes only the fixed PR check hint for a blocked schedule without admitting a task", async () => {
+  it.each(["bound", "fresh"])("publishes only the fixed PR check hint for a blocked %s schedule without admitting a task", async (mode) => {
     const host = fixture = await OrchestratorE2eFixture.start();
     const { clients, connectionId } = await host.pair("Schedule diagnostics");
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = mode === "bound"
+      ? sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId }))) : undefined;
     const command = `joko-node -e "console.log('JOKO_PR_CHECK_DIAGNOSIS '+JSON.stringify({kind:'dns',host:'private.example',failures:2,retryAt:1800000}));process.exitCode=1"`;
     const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
-      backendId: host.adapter().id, targetId: host.targetId(), text: "Check the PR.", execution: { preRunHook: { command } }
+      backendId, targetId, ...(sessionId ? { sessionId, sessionMode: ScheduleSessionMode.BOUND } : {}),
+      text: "Check the PR.", execution: { preRunHook: { command } }
     })));
     await submit(clients.operation, connectionId, triggerScheduleMutation(scheduleId));
     const { history } = await clients.scheduler.listScheduleRunHistory({ scheduleId });
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({ outcome: ScheduleRunOutcome.FAILED, sessionId: "",
       error: { message: expect.stringContaining("Check DNS") },
-      preRun: { decision: "block", exitCode: 1, stdout: "", error: expect.stringContaining("Check DNS") } });
+      preRun: { decision: "block", exitCode: 1, stdout: "", checkDiagnosis: "dns", error: expect.stringContaining("Check DNS") } });
+    expect(history[0]?.preRunSourceSessionId).toBe(sessionId);
     expect(JSON.stringify(host.application.store.listScheduleRuns(scheduleId)[0]!.detail)).not.toMatch(/private\.example|PR_CHECK_DIAGNOSIS/u);
     expect(host.adapter().sendCalls).toHaveLength(0);
   });
@@ -347,6 +353,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(skipped[0]!.finishedAt).toBeDefined();
     expect(skipped[0]!.readAt).toEqual(skipped[0]!.finishedAt);
     expect(skipped[0]!.preRun).toBeUndefined();
+    expect(skipped[0]!.pullRequestSkipReason).toBe(withHook ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY");
     const detail = store.getScheduleRun(BigInt(skipped[0]!.triggerId)).detail;
     expect(detail).toMatchObject({ reason: withHook ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY" });
     expect(detail).not.toHaveProperty("script");
@@ -381,6 +388,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(ended).toMatchObject({ zeroCost: true, sessionId: "", pullRequestUrl: url,
       resultText: `Pull request merged. Follow-up ended for ${url}` });
     expect(ended.preRun).toBeUndefined();
+    expect(ended.pullRequestSkipReason).toBe("PR_FOLLOW_MERGED");
     expect(ended.readAt).toEqual(ended.finishedAt);
     expect(store.getScheduleRun(BigInt(ended.triggerId)).detail).toMatchObject({ reason: "PR_FOLLOW_MERGED", mergedAt });
     expect(store.getSchedule(scheduleId)).toMatchObject({ enabled: false, executionSnapshot: { scheduler: { expireAt: clock } } });

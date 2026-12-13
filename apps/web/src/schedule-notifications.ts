@@ -1,3 +1,4 @@
+import { scheduleCheckSucceeded } from "@joko/contracts";
 import type { ScheduleHistoryPageView, ScheduleRunHistoryView, ScheduleView } from "./model.js";
 
 const OWNER_SNAPSHOT_HISTORY_LIMIT = 100;
@@ -58,13 +59,15 @@ export class ScheduleNotificationTracker {
         if (isNewerScheduleRun(run, latestRecency)) latestRecency = scheduleRunRecency(run);
         if (!newlyTerminal || !schedule.notifyDesktop || run.state === "skipped") continue;
         if (run.state === "completed" && run.readAt !== undefined) continue;
+        if (precheckFailureRecovered(run, schedule.history)) continue;
         const checkFailure = schedule.silentWhenIdle && run.state === "failed" && failureSignature(run) !== undefined;
         const repeated = checkFailure ? repeatedFailureInHistory(run, schedule.history) : false;
         if (repeated === true) continue;
+        const sessionId = run.sessionId || run.preRunSourceSessionId;
         notifications.push({
           title: schedule.name,
           kind: run.state === "completed" ? "done" : "error",
-          ...(run.sessionId.trim() === "" ? {} : { sessionId: run.sessionId }),
+          ...(sessionId?.trim() ? { sessionId } : {}),
           ...(repeated === undefined && schedule.history.length >= OWNER_SNAPSHOT_HISTORY_LIMIT
             ? { failureHistory: { scheduleId: schedule.id, run } } : {})
         });
@@ -109,6 +112,16 @@ export async function hasUnrecoveredScheduleFailure(
   return false;
 }
 
+function healthyCheck(run: ScheduleRunHistoryView): boolean {
+  return (run.state === "completed" || run.state === "failed" || run.state === "skipped")
+    && run.preRun !== undefined && scheduleCheckSucceeded(run.preRun);
+}
+
+export function precheckFailureRecovered(run: ScheduleRunHistoryView, history: readonly ScheduleRunHistoryView[]): boolean {
+  return run.preRun?.decision === "block" && (run.state === "failed" || run.state === "interrupted")
+    && history.some(later => isNewerScheduleRun(later, scheduleRunRecency(run)) && (later.state === "completed" || healthyCheck(later)));
+}
+
 function repeatedFailureInHistory(run: ScheduleRunHistoryView, history: readonly ScheduleRunHistoryView[]): boolean | undefined {
   const signature = failureSignature(run);
   if (signature === undefined) return false;
@@ -117,8 +130,7 @@ function repeatedFailureInHistory(run: ScheduleRunHistoryView, history: readonly
   let repeated: boolean | undefined;
   for (const prior of history) {
     if (!isNewerScheduleRun(run, scheduleRunRecency(prior)) || !isNewerScheduleRun(prior, latest)) continue;
-    const recovered = prior.state === "completed" || (preCheckFailure && (prior.state === "failed" || prior.state === "skipped") &&
-      (prior.preRun?.decision === "run" || prior.preRun?.decision === "skip"));
+    const recovered = prior.state === "completed" || (preCheckFailure && healthyCheck(prior));
     const matches = (prior.state === "failed" || prior.state === "interrupted") && failureSignature(prior) === signature;
     if (recovered || matches) {
       latest = scheduleRunRecency(prior);
