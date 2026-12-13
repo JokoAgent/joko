@@ -13103,6 +13103,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           ...(values?.workerIdleReleaseMinutes !== undefined
             ? { workerIdleReleaseMinutes: values.workerIdleReleaseMinutes }
             : {}),
+          ...(values?.defaultWorkerPermissionMode !== undefined
+            ? { defaultWorkerPermissionMode: values.defaultWorkerPermissionMode ?? "" }
+            : {}),
           resetAll
         }
       }
@@ -22353,6 +22356,9 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       workerSoftLimit: settings.collaboration.workerSoftLimit,
       workerHardLimit: settings.collaboration.workerHardLimit,
       workerIdleReleaseMinutes: settings.collaboration.workerIdleReleaseMinutes,
+      ...(parseOptionalPermissionMode(settings.collaboration.defaultWorkerPermissionMode)
+        ? { defaultWorkerPermissionMode: parseOptionalPermissionMode(settings.collaboration.defaultWorkerPermissionMode) }
+        : {}),
       customized: settings.collaboration.customized,
       revision: settings.collaboration.version?.revision?.value ?? 0n
     },
@@ -27925,6 +27931,13 @@ function fromProtoGitSafetyMode(mode: GitSafetyMode): import("./model.js").GitSa
     case GitSafetyMode.ALL_PROJECTS: return "all-projects";
     default: throw new GatewayError("Orchestrator returned an unknown Git safety mode.");
   }
+}
+
+function parseOptionalPermissionMode(mode: string | undefined): import("./model.js").PermissionMode | undefined {
+  if (mode === "ask" || mode === "acceptEdits" || mode === "auto" || mode === "bypassPermissions") {
+    return mode;
+  }
+  return undefined;
 }
 
 function mapLocalProviderImportItem(

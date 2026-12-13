@@ -104,6 +104,19 @@ describe("RuntimeGovernanceSettings", () => {
     await changeAndBlur(softLimit, "4");
     expect(updateCollaborationSettings).toHaveBeenCalledWith({ workerSoftLimit: 4 });
 
+    const defaultPermission = container.querySelector<HTMLSelectElement>('select[aria-label="Default Worker Permission"]')!;
+    expect(defaultPermission.value).toBe("");
+    await act(async () => {
+      defaultPermission.value = "auto";
+      defaultPermission.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(updateCollaborationSettings).toHaveBeenCalledWith({ defaultWorkerPermissionMode: "auto" });
+    await act(async () => {
+      defaultPermission.value = "";
+      defaultPermission.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(updateCollaborationSettings).toHaveBeenCalledWith({ defaultWorkerPermissionMode: null });
+
     await clickButton(container, "All projects");
     expect(updateGitSafetySettings).toHaveBeenCalledWith({ mode: "all-projects" });
 

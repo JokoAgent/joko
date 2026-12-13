@@ -849,6 +849,9 @@ message CollaborationSettings {
   uint32 worker_idle_release_minutes = 3;
   bool customized = 4;
   EntityVersion version = 5;
+  // Saved default permission mode for newly created Workers when omitted.
+  // Empty / unset inherits the Lead task's permission mode.
+  optional string default_worker_permission_mode = 6;
 }
 
 enum GitSafetyMode {
@@ -1989,6 +1992,9 @@ message CollaborationSettingsPatch {
   optional uint32 worker_hard_limit = 2;
   optional uint32 worker_idle_release_minutes = 3;
   bool reset_all = 4;
+  // Set to "ask", "acceptEdits", "auto", or "bypassPermissions", or "" to
+  // clear back to inheriting the Lead task's permission mode.
+  optional string default_worker_permission_mode = 5;
 }
 
 message GitSafetySettingsPatch {

@@ -90,6 +90,8 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import {
   DEFAULT_AGENT_RESOURCE_SETTINGS,
   DEFAULT_COLLABORATION_SETTINGS,
+  DEFAULT_WORKER_PERMISSION_MODES,
+  type DefaultWorkerPermissionMode,
   type ManagedProcessPriority
 } from "@joko/runtime-governance";
 import { JokoError, MEMORY_NATIVE_DEFAULT_DISABLED_OPTION, MEMORY_NATIVE_LIVE_LOCAL_OPTION, MEMORY_NATIVE_RESET_LOCAL_OPTION, containsRecognizedCredential, redactSecrets, type BackendAdapter, type BackendDescriptor, type BackendToolDescriptor, type BlobRef, type DynamicInputFieldType, type NativeMemoryResetResult, type NativeMemoryStatus, type NativeSessionCandidate as CoreNativeSessionCandidate, type NativeSessionCatalogEntry as CoreNativeSessionCatalogEntry, type PermissionMode as CorePermissionMode, type PiNativeStateMetadata, type PromptInput, type ProviderModel, type RuntimeCommand, type RuntimeResource, type RuntimeToolCatalog, type SessionTree, type SessionTreeNode, type TurnExecutionOverrides } from "@joko/core";
@@ -16086,7 +16088,15 @@ function setupSettingsOverrides(
       const { maxConcurrentCommands, capToolchainThreads, processPriority } = (governance?.agentResource ?? repository.agentResourceSnapshot()).overrides;
       return { maxConcurrentCommands, capToolchainThreads, processPriority: processPriority === undefined ? undefined : toProtoManagedProcessPriority(processPriority) };
     }),
-    collaboration: readGroup(() => (governance?.collaboration ?? repository.collaborationSnapshot()).overrides),
+    collaboration: readGroup(() => {
+      const { workerSoftLimit, workerHardLimit, workerIdleReleaseMinutes, defaultWorkerPermissionMode } = (governance?.collaboration ?? repository.collaborationSnapshot()).overrides;
+      return {
+        ...(workerSoftLimit === undefined ? {} : { workerSoftLimit }),
+        ...(workerHardLimit === undefined ? {} : { workerHardLimit }),
+        ...(workerIdleReleaseMinutes === undefined ? {} : { workerIdleReleaseMinutes }),
+        ...(defaultWorkerPermissionMode === undefined ? {} : { defaultWorkerPermissionMode: defaultWorkerPermissionMode ?? "" })
+      };
+    }),
     computerAutomationEnabled: portable ? readGroup(() => dependencies.computerAutomation?.enabled()) : undefined,
     androidAutomationEnabled: portable ? readGroup(() => dependencies.androidAutomation?.enabled()) : undefined,
     gitSafety: readGroup(() => {
@@ -16390,6 +16400,9 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
         ?? DEFAULT_COLLABORATION_SETTINGS.workerHardLimit,
       workerIdleReleaseMinutes: collaboration?.value.workerIdleReleaseMinutes
         ?? DEFAULT_COLLABORATION_SETTINGS.workerIdleReleaseMinutes,
+      ...(collaboration?.value.defaultWorkerPermissionMode
+        ? { defaultWorkerPermissionMode: collaboration.value.defaultWorkerPermissionMode }
+        : {}),
       customized: Object.keys(collaboration?.overrides ?? {}).length > 0,
       version: toProtoEntityVersion(
         collaboration?.revision ?? health.revision,
@@ -16931,11 +16944,19 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
         processPriority: group.value.processPriority === undefined ? undefined : nativeManagedProcessPriority(group.value.processPriority),
         capToolchainThreads: group.value.capToolchainThreads
       }, repository.agentResourceSnapshot().overrides, patch => repository.updateAgentResource(patch));
-    case "collaboration":
+    case "collaboration": {
+      const defaultWorkerPermissionMode = group.value.defaultWorkerPermissionMode === undefined
+        ? undefined
+        : parseOptionalDefaultWorkerPermissionMode(
+            group.value.defaultWorkerPermissionMode,
+            "collaboration.default_worker_permission_mode"
+          );
       return merge({
         workerSoftLimit: group.value.workerSoftLimit, workerHardLimit: group.value.workerHardLimit,
-        workerIdleReleaseMinutes: group.value.workerIdleReleaseMinutes
+        workerIdleReleaseMinutes: group.value.workerIdleReleaseMinutes,
+        defaultWorkerPermissionMode
       }, repository.collaborationSnapshot().overrides, patch => repository.updateCollaboration(patch));
+    }
     case "gitSafety":
       return merge({ mode: group.value.mode === undefined ? undefined : fromProtoGitSafetyMode(group.value.mode) },
         repository.gitSafetySnapshot().overrides, patch => repository.updateGitSafety(patch));
@@ -22446,7 +22467,8 @@ async function dispatchMutation(
       if (patch === undefined) throw invalidArgument("update_collaboration_settings.patch is required");
       const hasFields = patch.workerSoftLimit !== undefined
         || patch.workerHardLimit !== undefined
-        || patch.workerIdleReleaseMinutes !== undefined;
+        || patch.workerIdleReleaseMinutes !== undefined
+        || patch.defaultWorkerPermissionMode !== undefined;
       if (patch.resetAll === hasFields) {
         throw invalidArgument("Specify reset_all or at least one collaboration field, but not both");
       }
@@ -22459,6 +22481,12 @@ async function dispatchMutation(
           throw invalidArgument(`patch.${field} must be an integer from ${minimum} through ${maximum}`);
         }
       }
+      const nextDefaultWorkerPermissionMode = patch.defaultWorkerPermissionMode === undefined
+        ? undefined
+        : parseOptionalDefaultWorkerPermissionMode(
+            patch.defaultWorkerPermissionMode,
+            "patch.default_worker_permission_mode"
+          );
       const current = repository.collaboration();
       const nextSoft = patch.workerSoftLimit ?? current.workerSoftLimit;
       const nextHard = patch.workerHardLimit ?? current.workerHardLimit;
@@ -22477,7 +22505,10 @@ async function dispatchMutation(
             ...(patch.workerHardLimit === undefined ? {} : { workerHardLimit: patch.workerHardLimit }),
             ...(patch.workerIdleReleaseMinutes === undefined
               ? {}
-              : { workerIdleReleaseMinutes: patch.workerIdleReleaseMinutes })
+              : { workerIdleReleaseMinutes: patch.workerIdleReleaseMinutes }),
+            ...(nextDefaultWorkerPermissionMode === undefined
+              ? {}
+              : { defaultWorkerPermissionMode: nextDefaultWorkerPermissionMode })
           });
           return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
         }
@@ -28297,6 +28328,14 @@ function fromProtoGitSafetyMode(mode: contract.GitSafetyMode): import("@joko/git
     case contract.GitSafetyMode.ALL_PROJECTS: return "all-projects";
     default: throw invalidArgument("Git safety mode is required and must be known");
   }
+}
+
+function parseOptionalDefaultWorkerPermissionMode(raw: string, field: string): DefaultWorkerPermissionMode | null {
+  if (raw === "") return null;
+  if ((DEFAULT_WORKER_PERMISSION_MODES as readonly string[]).includes(raw)) {
+    return raw as DefaultWorkerPermissionMode;
+  }
+  throw invalidArgument(`${field} must be ask, acceptEdits, auto, bypassPermissions, or empty to inherit the Lead task`);
 }
 
 function toProtoLocalProviderImportItem(item: LocalProviderImportItemView): contract.LocalProviderImportItem {

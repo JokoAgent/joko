@@ -95,7 +95,7 @@ describe("RuntimeGovernanceSettingsRepository", () => {
     let repository = new RuntimeGovernanceSettingsRepository({ store, now: () => 1_000 });
     expect(store.health().schemaVersion).toBe(SCHEMA_VERSION);
     repository.updateAgentResource({ maxConcurrentCommands: 7, processPriority: "low", capToolchainThreads: true });
-    repository.updateCollaboration({ workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 15 });
+    repository.updateCollaboration({ workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 15, defaultWorkerPermissionMode: "auto" });
     repository.updateGitSafety({ mode: "all-projects" });
     store.close();
 
@@ -103,11 +103,35 @@ describe("RuntimeGovernanceSettingsRepository", () => {
     repository = new RuntimeGovernanceSettingsRepository({ store, now: () => 2_000 });
     expect(repository.snapshot()).toMatchObject({
       agentResource: { value: { maxConcurrentCommands: 7, processPriority: "low", capToolchainThreads: true } },
-      collaboration: { value: { workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 15 } },
+      collaboration: {
+        value: { workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 15, defaultWorkerPermissionMode: "auto" },
+        overrides: { workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 15, defaultWorkerPermissionMode: "auto" }
+      },
       gitSafety: { value: { mode: "all-projects" } }
     });
+    repository.updateCollaboration({ defaultWorkerPermissionMode: null });
+    expect(repository.collaborationSnapshot().value.defaultWorkerPermissionMode).toBeNull();
+    expect(repository.collaborationSnapshot().overrides).not.toHaveProperty("defaultWorkerPermissionMode");
     expect(store.health().schemaVersion).toBe(SCHEMA_VERSION);
     store.close();
+  });
+
+  it("decodes legacy v1 collaboration settings rows that omit defaultWorkerPermissionMode", () => {
+    const store = new OperationalStore(":memory:");
+    try {
+      store.setSetting("service", "orchestrator", COLLABORATION_SETTING_KEY, {
+        format: 1,
+        workerSoftLimit: 4,
+        workerHardLimit: 9,
+        workerIdleReleaseMinutes: 0,
+        overrideKeys: ["workerSoftLimit", "workerHardLimit"]
+      });
+      const repository = new RuntimeGovernanceSettingsRepository({ store });
+      expect(repository.collaborationSnapshot()).toMatchObject({
+        value: { workerSoftLimit: 4, workerHardLimit: 9, workerIdleReleaseMinutes: 0, defaultWorkerPermissionMode: null },
+        overrides: { workerSoftLimit: 4, workerHardLimit: 9 }
+      });
+    } finally { store.close(); }
   });
 
   it("rejects pre-existing settings that do not have the current encoded shape", () => {

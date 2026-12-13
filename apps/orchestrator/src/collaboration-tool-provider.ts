@@ -880,7 +880,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       input["permission_mode"],
       "permission_mode",
       ["ask", "acceptEdits", "auto", "bypassPermissions"] as const
-    ) ?? caller.permissionMode;
+    );
     const parentWorkerId = optionalId(input["parent_worker_id"], "parent_worker_id");
     const effort = optionalText(input["effort"], "effort", 64) ?? (inheritLead ? caller.effort : undefined);
     const workingDirectory = optionalText(input["working_directory"], "working_directory", 32768);
@@ -910,7 +910,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         ...inheritedProvider,
         ...(effort === undefined ? {} : { effort }),
         fastMode: optionalFastMode(input["fast_mode"]) ?? (inheritLead ? caller.fastMode : false),
-        permissionMode: permission as PermissionMode,
+        ...(permission === undefined ? {} : { permissionMode: permission as PermissionMode }),
         planMode: optionalBoolean(input["plan_mode"], "plan_mode") ?? caller.planMode
       }
     };

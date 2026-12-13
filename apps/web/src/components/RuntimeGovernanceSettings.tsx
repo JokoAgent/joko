@@ -3,7 +3,7 @@ import type { JSX } from "react";
 
 import type { AppController } from "../controller.js";
 import { remoteMachineProfileKey } from "../machine-federation.js";
-import type { AgentResourceSettingsView, AppSnapshot, CollaborationSettingsView, GitSafetySettingsView } from "../model.js";
+import type { AgentResourceSettingsView, AppSnapshot, CollaborationSettingsView, GitSafetySettingsView, PermissionMode } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, Pill, cx, SwitchControl, SegmentedControl } from "./ui.js";
 
@@ -252,6 +252,28 @@ function CollaborationSettings({ controller, settings, commitWithRollback, runAc
         onCommit={(workerIdleReleaseMinutes, rollback) => commitWithRollback("collaboration-idle-release", () =>
           controller.updateCollaborationSettings({ workerIdleReleaseMinutes }), rollback)}
       />
+      <label className="setting-row">
+        <SettingCopy
+          title={t("settings.collaboration.defaultWorkerPermission")}
+          body={t("settings.collaboration.defaultWorkerPermissionHint")}
+        />
+        <select
+          aria-label={t("settings.collaboration.defaultWorkerPermission")}
+          value={settings.defaultWorkerPermissionMode ?? ""}
+          onChange={(event) => {
+            const raw = event.currentTarget.value;
+            const next: PermissionMode | null = raw === "" ? null : raw as PermissionMode;
+            runAction("collaboration-default-worker-permission", () =>
+              controller.updateCollaborationSettings({ defaultWorkerPermissionMode: next }));
+          }}
+        >
+          <option value="">{t("settings.collaboration.inheritLeadPermission")}</option>
+          <option value="ask">{t("permission.ask")}</option>
+          <option value="acceptEdits">{t("permission.edits")}</option>
+          <option value="auto">{t("permission.auto")}</option>
+          <option value="bypassPermissions">{t("permission.full")}</option>
+        </select>
+      </label>
     </div>
   </section>;
 }

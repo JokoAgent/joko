@@ -21,6 +21,28 @@ describe("runtime governance settings", () => {
       workerHardLimit: 7,
       workerIdleReleaseMinutes: 0
     })).toThrow(/workerHardLimit/u);
+    expect(() => validateCollaborationSettings({
+      workerSoftLimit: 5,
+      workerHardLimit: 8,
+      workerIdleReleaseMinutes: 0,
+      defaultWorkerPermissionMode: "invalid" as never
+    })).toThrow(/defaultWorkerPermissionMode/u);
+    expect(validateCollaborationSettings({
+      workerSoftLimit: 5,
+      workerHardLimit: 8,
+      workerIdleReleaseMinutes: 0,
+      defaultWorkerPermissionMode: "auto"
+    })).toEqual({
+      workerSoftLimit: 5,
+      workerHardLimit: 8,
+      workerIdleReleaseMinutes: 0,
+      defaultWorkerPermissionMode: "auto"
+    });
+    expect(validateCollaborationSettings({
+      workerSoftLimit: 5,
+      workerHardLimit: 8,
+      workerIdleReleaseMinutes: 0
+    })).toEqual(DEFAULT_COLLABORATION_SETTINGS);
     expect(() => validateAgentResourceSettings({
       maxConcurrentCommands: 0,
       processPriority: "normal",

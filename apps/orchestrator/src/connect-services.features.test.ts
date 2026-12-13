@@ -6186,20 +6186,44 @@ describe("Connect typed feature boundaries", () => {
     })).rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(updateCollaboration).not.toHaveBeenCalled();
 
+    await expect(submit("operation-collaboration-invalid-permission", {
+      case: "updateCollaborationSettings",
+      value: create(contract.UpdateCollaborationSettingsMutationSchema, {
+        patch: create(contract.CollaborationSettingsPatchSchema, {
+          defaultWorkerPermissionMode: "invalid"
+        })
+      })
+    })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(updateCollaboration).not.toHaveBeenCalled();
+
     await submit("operation-collaboration", {
       case: "updateCollaborationSettings",
       value: create(contract.UpdateCollaborationSettingsMutationSchema, {
         patch: create(contract.CollaborationSettingsPatchSchema, {
           workerSoftLimit: 4,
           workerHardLimit: 9,
-          workerIdleReleaseMinutes: 10
+          workerIdleReleaseMinutes: 10,
+          defaultWorkerPermissionMode: "auto"
         })
       })
     });
     expect(updateCollaboration).toHaveBeenCalledWith({
       workerSoftLimit: 4,
       workerHardLimit: 9,
-      workerIdleReleaseMinutes: 10
+      workerIdleReleaseMinutes: 10,
+      defaultWorkerPermissionMode: "auto"
+    });
+
+    await submit("operation-collaboration-clear-permission", {
+      case: "updateCollaborationSettings",
+      value: create(contract.UpdateCollaborationSettingsMutationSchema, {
+        patch: create(contract.CollaborationSettingsPatchSchema, {
+          defaultWorkerPermissionMode: ""
+        })
+      })
+    });
+    expect(updateCollaboration).toHaveBeenLastCalledWith({
+      defaultWorkerPermissionMode: null
     });
 
     await submit("operation-git-safety", {

@@ -4,6 +4,8 @@ export const MAX_WORKER_IDLE_RELEASE_MINUTES = 120;
 
 export type ManagedProcessPriority = "normal" | "low" | "lowest";
 export type AgentResourcePreset = "full" | "balanced" | "background";
+export const DEFAULT_WORKER_PERMISSION_MODES = ["ask", "acceptEdits", "auto", "bypassPermissions"] as const;
+export type DefaultWorkerPermissionMode = (typeof DEFAULT_WORKER_PERMISSION_MODES)[number];
 
 export interface AgentResourceSettings {
   readonly maxConcurrentCommands: number;
@@ -15,6 +17,7 @@ export interface CollaborationSettings {
   readonly workerSoftLimit: number;
   readonly workerHardLimit: number;
   readonly workerIdleReleaseMinutes: number;
+  readonly defaultWorkerPermissionMode?: DefaultWorkerPermissionMode | null;
 }
 
 export const DEFAULT_AGENT_RESOURCE_SETTINGS: AgentResourceSettings = Object.freeze({
@@ -26,7 +29,8 @@ export const DEFAULT_AGENT_RESOURCE_SETTINGS: AgentResourceSettings = Object.fre
 export const DEFAULT_COLLABORATION_SETTINGS: CollaborationSettings = Object.freeze({
   workerSoftLimit: 5,
   workerHardLimit: 8,
-  workerIdleReleaseMinutes: 0
+  workerIdleReleaseMinutes: 0,
+  defaultWorkerPermissionMode: null
 });
 
 export class RuntimeGovernanceSettingsError extends Error {
@@ -55,7 +59,12 @@ export function validateAgentResourceSettings(value: AgentResourceSettings): Age
 
 export function validateCollaborationSettings(value: CollaborationSettings): CollaborationSettings {
   if (!isRecord(value)) throw new RuntimeGovernanceSettingsError("collaboration", "Collaboration settings are required.");
-  requireExactKeys(value, ["workerSoftLimit", "workerHardLimit", "workerIdleReleaseMinutes"], "collaboration");
+  requireKeysInSet(
+    value,
+    ["workerSoftLimit", "workerHardLimit", "workerIdleReleaseMinutes"],
+    ["defaultWorkerPermissionMode"],
+    "collaboration"
+  );
   const soft = requiredInteger(value.workerSoftLimit, "workerSoftLimit", 1, MAX_WORKERS);
   return {
     workerSoftLimit: soft,
@@ -65,7 +74,8 @@ export function validateCollaborationSettings(value: CollaborationSettings): Col
       "workerIdleReleaseMinutes",
       0,
       MAX_WORKER_IDLE_RELEASE_MINUTES
-    )
+    ),
+    defaultWorkerPermissionMode: optionalDefaultWorkerPermissionMode(value.defaultWorkerPermissionMode)
   };
 }
 
@@ -105,9 +115,33 @@ function requiredBoolean(value: unknown, field: string): boolean {
   return value;
 }
 
+function optionalDefaultWorkerPermissionMode(value: unknown): DefaultWorkerPermissionMode | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" && (DEFAULT_WORKER_PERMISSION_MODES as readonly string[]).includes(value)) {
+    return value as DefaultWorkerPermissionMode;
+  }
+  throw new RuntimeGovernanceSettingsError(
+    "defaultWorkerPermissionMode",
+    "defaultWorkerPermissionMode must be ask, acceptEdits, auto, bypassPermissions, or null."
+  );
+}
+
 function requireExactKeys(value: Record<string, unknown>, keys: readonly string[], field: string): void {
   const expected = new Set(keys);
   if (Object.keys(value).length !== expected.size || Object.keys(value).some((key) => !expected.has(key))) {
+    throw new RuntimeGovernanceSettingsError(field, `${field} settings must use the current exact shape.`);
+  }
+}
+
+function requireKeysInSet(
+  value: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[],
+  field: string
+): void {
+  const allowed = new Set([...required, ...optional]);
+  const actual = Object.keys(value);
+  if (required.some((key) => !Object.hasOwn(value, key)) || actual.some((key) => !allowed.has(key))) {
     throw new RuntimeGovernanceSettingsError(field, `${field} settings must use the current exact shape.`);
   }
 }

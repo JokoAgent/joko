@@ -511,9 +511,57 @@ describe("CollaborationToolBridgeProvider", () => {
       ]
     });
   });
+
+  it("applies the saved owner defaultWorkerPermissionMode when create_worker omits permission_mode", async () => {
+    const { store, provider, leadSessionId } = await createFixture({
+      ...DEFAULT_COLLABORATION_SETTINGS,
+      defaultWorkerPermissionMode: "auto"
+    });
+    const lead = (seed: string) => context(store, leadSessionId, seed);
+    await nestedCall(provider, lead("1"), "start_goal", {
+      title: "Default permission goal",
+      objective: "Verify saved Worker permission preference"
+    });
+
+    const { worker: autoWorker } = await nestedCall(provider, lead("2"), "create_worker", {
+      label: "Default Auto",
+      role: "builder"
+    }) as { worker: PublicWorker };
+    expect(store.getCollaborationWorker(autoWorker.id).permissionMode).toBe("auto");
+    expect(store.getSession(autoWorker.session_id!).descriptor.permissionMode).toBe("auto");
+
+    const { worker: explicitWorker } = await nestedCall(provider, lead("3"), "create_worker", {
+      label: "Explicit Ask",
+      role: "reviewer",
+      permission_mode: "ask"
+    }) as { worker: PublicWorker };
+    expect(store.getCollaborationWorker(explicitWorker.id).permissionMode).toBe("ask");
+  });
+
+  it("falls back to the Lead permission mode when saved defaultWorkerPermissionMode is unsupported by the target backend", async () => {
+    const { store, provider, leadSessionId } = await createFixture({
+      ...DEFAULT_COLLABORATION_SETTINGS,
+      defaultWorkerPermissionMode: "acceptEdits"
+    }, undefined, ["ask", "auto", "bypassPermissions"]);
+    const lead = (seed: string) => context(store, leadSessionId, seed);
+    await nestedCall(provider, lead("1"), "start_goal", {
+      title: "Unsupported default permission goal",
+      objective: "Fallback when target backend lacks acceptEdits"
+    });
+
+    const { worker: fallbackWorker } = await nestedCall(provider, lead("2"), "create_worker", {
+      label: "Fallback Ask",
+      role: "builder"
+    }) as { worker: PublicWorker };
+    expect(store.getCollaborationWorker(fallbackWorker.id).permissionMode).toBe("ask");
+  });
 });
 
-async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORATION_SETTINGS, assertWorkerAdmission?: (leadId: string) => void) {
+async function createFixture(
+  settings: CollaborationSettings = DEFAULT_COLLABORATION_SETTINGS,
+  assertWorkerAdmission?: (leadId: string) => void,
+  permissionModes?: readonly ("ask" | "acceptEdits" | "auto" | "bypassPermissions")[]
+) {
   const directory = mkdtempSync(join(tmpdir(), "joko-collaboration-tools-"));
   const store = new OperationalStore(join(directory, "operational.db"));
   const artifacts = new ArtifactStore({
@@ -522,7 +570,15 @@ async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORA
     ingestRoots: [directory]
   });
   await artifacts.initialize();
-  const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+  const profile = permissionModes === undefined ? PI_LIKE_PROFILE : {
+    ...PI_LIKE_PROFILE,
+    capabilities: PI_LIKE_PROFILE.capabilities.map((capability) =>
+      capability.key === "permission.modes"
+        ? { key: "permission.modes", supported: true, options: [...permissionModes] }
+        : capability
+    )
+  };
+  const adapter = new FakeBackendAdapter(profile);
   const host = new SessionHost(store, artifacts, [adapter]);
   await host.initialize();
   await host.registerTarget({

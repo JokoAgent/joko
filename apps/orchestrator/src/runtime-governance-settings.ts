@@ -153,7 +153,7 @@ export class RuntimeGovernanceSettingsRepository {
   }
 
   updateCollaboration(patch: Partial<CollaborationSettings>, expectedRevision?: bigint) {
-    return this.#write(collaborationGroup, patch, expectedRevision);
+    return this.#write(collaborationGroup, patch, expectedRevision, ["defaultWorkerPermissionMode"]);
   }
 
   updateGitSafety(patch: Partial<GitSafetySettings>, expectedRevision?: bigint) {
@@ -227,12 +227,24 @@ export class RuntimeGovernanceSettingsRepository {
     return { value, overrides, revision: record.revision, updatedAt: record.updatedAt };
   }
 
-  #write<T extends object>(group: GovernanceGroup<T>, patch: Partial<T> | undefined, expected?: bigint): GovernanceSettingSnapshot<T> {
+  #write<T extends object>(
+    group: GovernanceGroup<T>,
+    patch: Partial<T> | undefined,
+    expected?: bigint,
+    clearOnDefault: readonly (keyof T & string)[] = []
+  ): GovernanceSettingSnapshot<T> {
     if (patch !== undefined) assertPatch(patch, Object.keys(group.defaults));
     return this.#store.transaction(store => {
       const current = this.#read(group);
       assertRevision(group.key, current.revision, expected);
       const overrides: Partial<T> = patch === undefined ? {} : { ...current.overrides, ...patch };
+      if (patch !== undefined) {
+        for (const key of clearOnDefault) {
+          if (Object.hasOwn(patch, key) && patch[key] === group.defaults[key]) {
+            delete overrides[key];
+          }
+        }
+      }
       const value = group.validate({ ...group.defaults, ...overrides });
       const keys = Object.keys(group.defaults) as (keyof T & string)[];
       if (keys.every(key => value[key] === current.value[key] && Object.hasOwn(overrides, key) === Object.hasOwn(current.overrides, key))) {
@@ -259,7 +271,10 @@ function decodeCollaboration(value: unknown): CollaborationSettings {
   return validateCollaborationSettings({
     workerSoftLimit: value["workerSoftLimit"],
     workerHardLimit: value["workerHardLimit"],
-    workerIdleReleaseMinutes: value["workerIdleReleaseMinutes"]
+    workerIdleReleaseMinutes: value["workerIdleReleaseMinutes"],
+    defaultWorkerPermissionMode: value["defaultWorkerPermissionMode"] === undefined
+      ? null
+      : value["defaultWorkerPermissionMode"]
   } as CollaborationSettings);
 }
 

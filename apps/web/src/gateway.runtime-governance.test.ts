@@ -28,6 +28,7 @@ describe("runtime governance gateway", () => {
           workerSoftLimit: 3,
           workerHardLimit: 6,
           workerIdleReleaseMinutes: 15,
+          defaultWorkerPermissionMode: "auto",
           version: { revision: { value: 8n } }
         },
         gitSafety: {
@@ -54,6 +55,7 @@ describe("runtime governance gateway", () => {
       workerSoftLimit: 3,
       workerHardLimit: 6,
       workerIdleReleaseMinutes: 15,
+      defaultWorkerPermissionMode: "auto",
       revision: 8n
     });
     expect(snapshot.settings.gitSafety).toMatchObject({
@@ -85,7 +87,11 @@ describe("runtime governance gateway", () => {
     await gateway.updateCollaborationSettings({
       workerSoftLimit: 4,
       workerHardLimit: 9,
-      workerIdleReleaseMinutes: 20
+      workerIdleReleaseMinutes: 20,
+      defaultWorkerPermissionMode: "bypassPermissions"
+    });
+    await gateway.updateCollaborationSettings({
+      defaultWorkerPermissionMode: null
     });
     await gateway.updateGitSafetySettings({ mode: "all-projects" });
     await gateway.cleanupGitSafetySavepoints();
@@ -110,6 +116,14 @@ describe("runtime governance gateway", () => {
           workerSoftLimit: 4,
           workerHardLimit: 9,
           workerIdleReleaseMinutes: 20,
+          defaultWorkerPermissionMode: "bypassPermissions",
+          resetAll: false
+        }) })
+      }),
+      expect.objectContaining({
+        case: "updateCollaborationSettings",
+        value: expect.objectContaining({ patch: expect.objectContaining({
+          defaultWorkerPermissionMode: "",
           resetAll: false
         }) })
       }),

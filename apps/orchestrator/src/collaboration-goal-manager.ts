@@ -106,7 +106,7 @@ interface WorkerRouteInput {
   readonly modelId?: string;
   readonly effort?: string;
   readonly fastMode: boolean | "ultrafast";
-  readonly permissionMode: PermissionMode;
+  readonly permissionMode?: PermissionMode;
   readonly planMode: boolean;
 }
 
@@ -448,6 +448,20 @@ export class CollaborationGoalManager {
     });
   }
 
+  resolveDefaultWorkerPermissionMode(targetId: string, fallback: PermissionMode, leadSessionId?: string): PermissionMode {
+    if (leadSessionId !== undefined && isExtensionTaskControlled(this.#store, leadSessionId)) return fallback;
+    const saved = this.#readSettings().defaultWorkerPermissionMode;
+    if (!saved) return fallback;
+    const target = this.#store.findTarget(targetId);
+    if (!target) return fallback;
+    const backend = this.#store.listBackends().find((entry) => entry.descriptor.id === target.descriptor.backendId);
+    const permissionModes = backend?.descriptor.capabilities.get("permission.modes");
+    if (permissionModes !== undefined && (!permissionModes.supported || (permissionModes.options && !permissionModes.options.includes(saved)))) {
+      return fallback;
+    }
+    return saved;
+  }
+
   async createWorker(input: {
     readonly partner?: SelectedPartner;
     readonly inheritPartnerSpeed?: true;
@@ -489,8 +503,12 @@ export class CollaborationGoalManager {
       }
 
       const goal = this.#store.getCollaborationGoal(input.goalId);
+      const lead = this.#store.getSession(goal.leadSessionId).descriptor;
+      const resolvedPermissionMode = input.route.permissionMode
+        ?? this.resolveDefaultWorkerPermissionMode(input.route.targetId, lead.permissionMode, input.callerLeadSessionId);
+      const resolvedRoute = { ...input.route, permissionMode: resolvedPermissionMode };
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
-      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, input);
+      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
       if (input.taskModelGroupId !== undefined) {
         const id = input.taskModelGroupId;
         if (!id || id !== id.trim() || id.length > 96 || /[\p{Cc}\u2028\u2029]/u.test(id)) {
@@ -504,7 +522,6 @@ export class CollaborationGoalManager {
         throw new AuthorizationError("A plugin worker plan cannot expand its approved project directory.");
       }
       const target = this.#store.getTarget(input.route.targetId);
-      const lead = this.#store.getSession(goal.leadSessionId).descriptor;
       if (goal.leadSessionId !== input.callerLeadSessionId || lead.binding.generation !== goal.sessionGeneration) {
         throw new AuthorizationError("The worker must be created by the current Goal lead.");
       }
@@ -542,7 +559,7 @@ export class CollaborationGoalManager {
           (store) => {
             assertCurrent();
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
-            const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, input);
+            const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
             const currentPartner = capturePartner();
             if (currentPartner) store.setSetting("service", workerId, COLLABORATION_PARTNER_KEY, partnerSnapshot(currentPartner));
             const paired = pairedWorkers(store);
@@ -567,9 +584,9 @@ export class CollaborationGoalManager {
               expectedGoalRevision: input.expectedGoalRevision,
               createOperationId: input.operationId,
               backendId: target.descriptor.backendId,
-              ...input.route,
+              ...resolvedRoute,
               ...(primary && !primary.taskModelGroupId && { providerId: primary.providerId, modelId: primary.modelId }),
-              ...(primary && { effort: input.route.effort ?? primary.effort, fastMode: input.inheritPartnerSpeed ? primary.fastMode : input.route.fastMode }),
+              ...(primary && { effort: resolvedRoute.effort ?? primary.effort, fastMode: input.inheritPartnerSpeed ? primary.fastMode : resolvedRoute.fastMode }),
               targetId: target.descriptor.id,
               ...(input.parentWorkerId === undefined ? {} : { parentWorkerId: input.parentWorkerId }),
               label: input.label,

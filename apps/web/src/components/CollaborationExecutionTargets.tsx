@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { CollaborationExecutionView, CollaborationGoalView, DevicePeerView, OperationApi, PairedWorkerActionView, PairedWorkerView } from "../model.js";
+import type { CollaborationExecutionView, CollaborationGoalView, DevicePeerView, OperationApi, PairedWorkerActionView, PairedWorkerView, PermissionMode } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 
 export type WorkerDestination = Pick<Extract<PairedWorkerActionView, { kind: "open" }>, "device" | "serverId" | "project" | "providerId" | "modelId" | "effort" | "fastMode" | "permissionMode" | "workingDirectory">;
-export function CollaborationExecutionTargets({ goal, load, t, choose }: {
+export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPermissionMode }: {
   goal: CollaborationGoalView; load: NonNullable<OperationApi["listCollaborationExecutionTargets"]>; t: Translator;
   choose?: (value: WorkerDestination | null | undefined) => void;
+  defaultPermissionMode?: PermissionMode;
 }) {
   const [devices, setDevices] = useState<readonly DevicePeerView[]>();
   const [selected, setSelected] = useState("");
@@ -60,8 +61,12 @@ export function CollaborationExecutionTargets({ goal, load, t, choose }: {
         const key = event.currentTarget.value, project = catalog.targets.find(item => item.targetId === projectId);
         const model = project?.models.find(item => JSON.stringify([item.providerId, item.modelId]) === key);
         const device = devices?.find(item => item.route.targetDeviceId === selected);
+        const initialPermission = (defaultPermissionMode === "auto" || defaultPermissionMode === "bypassPermissions")
+          && project?.permissionModes?.includes(defaultPermissionMode)
+          ? defaultPermissionMode
+          : undefined;
         select(project && model && device ? { device: device.route, serverId: catalog.serverId, project,
-          providerId: model.providerId, modelId: model.modelId } : null);
+          providerId: model.providerId, modelId: model.modelId, ...(initialPermission ? { permissionMode: initialPermission } : {}) } : null);
       }}><option disabled value="">—</option>{catalog.targets.find(project => project.targetId === projectId)?.models.map(model => {
         const key = JSON.stringify([model.providerId, model.modelId]);
         return <option key={key} value={key}>{model.displayName} · {model.providerId}</option>;

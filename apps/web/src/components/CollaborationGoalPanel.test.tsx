@@ -33,6 +33,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
+  window.localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -512,6 +513,119 @@ describe("CollaborationGoalPanel", () => {
     expect(host.textContent).not.toContain("collaboration.createGoal");
     expect(createCollaborationGoal).not.toHaveBeenCalled();
     expect(stopCollaborationWorker).not.toHaveBeenCalled();
+  });
+  it("initializes Worker drafts from Orchestrator defaultWorkerPermissionMode and persists owner creation prefs across reopen", async () => {
+    const createCollaborationWorker = vi.fn().mockResolvedValue(tree());
+    const snapshot = {
+      ...emptySnapshot(),
+      targets: [target()],
+      settings: {
+        ...emptySnapshot().settings,
+        collaboration: {
+          ...emptySnapshot().settings.collaboration,
+          defaultWorkerPermissionMode: "auto" as const
+        }
+      }
+    };
+    const model = {
+      backendId: "backend-one",
+      providerId: "provider-one",
+      providerName: "Provider",
+      modelId: "model-two",
+      name: "Model Two",
+      available: true,
+      supportsImages: false,
+      inputModalities: ["text"] as const,
+      outputModalities: ["text"] as const,
+      efforts: ["low", "high"],
+      supportsFast: true,
+      supportsUltrafast: false,
+      contextWindow: 128_000,
+      maximumOutputTokens: 8_192,
+      currencyCode: "USD"
+    };
+    const view = controller({ state: { snapshot } as unknown as AppController["state"], createCollaborationWorker });
+    await render(<CollaborationGoalPanel
+      controller={view}
+      session={session({ permissionMode: "ask" })}
+      models={[model]}
+      locale="en"
+      ownerKey="owner-prefs"
+      open={true}
+      readOnly={false}
+      onClose={() => undefined}
+      t={t}
+    />);
+    const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const labelOf = (key: string) => required([...form.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
+    const permissionSelect = required(labelOf("controls.permission").querySelector("select"));
+    expect(permissionSelect.value).toBe("auto");
+
+    await act(async () => {
+      changeValue(required(labelOf("collaboration.workerLabel").querySelector("input")), "Builder");
+      changeValue(required(labelOf("collaboration.workerRole").querySelector("input")), "architect");
+      changeSelect(required(labelOf("controls.effort").querySelector("select")), "high");
+      changeSelect(permissionSelect, "bypassPermissions");
+      required([...form.querySelectorAll("label")].find(item => item.textContent?.includes("controls.plan"))?.querySelector<HTMLButtonElement>("[role=checkbox]")).click();
+    });
+    await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
+    expect(createCollaborationWorker).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "goal-one" }),
+      expect.objectContaining({
+        label: "Builder",
+        role: "architect",
+        effort: "high",
+        permissionMode: "bypassPermissions",
+        planMode: true
+      }),
+      expect.any(AbortSignal)
+    );
+
+    // Close and reopen panel for the same owner: saved prefs should be restored.
+    await render(<CollaborationGoalPanel
+      controller={view}
+      session={session({ permissionMode: "ask" })}
+      models={[model]}
+      locale="en"
+      ownerKey="owner-prefs"
+      open={false}
+      readOnly={false}
+      onClose={() => undefined}
+      t={t}
+    />);
+    await render(<CollaborationGoalPanel
+      controller={view}
+      session={session({ permissionMode: "ask" })}
+      models={[model]}
+      locale="en"
+      ownerKey="owner-prefs"
+      open={true}
+      readOnly={false}
+      onClose={() => undefined}
+      t={t}
+    />);
+    const reopenedForm = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const reopenedLabel = (key: string) => required([...reopenedForm.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
+    expect(required(reopenedLabel("collaboration.workerRole").querySelector("input")).value).toBe("architect");
+    expect(required(reopenedLabel("controls.effort").querySelector("select")).value).toBe("high");
+    expect(required(reopenedLabel("controls.permission").querySelector("select")).value).toBe("bypassPermissions");
+
+    // Different ownerKey must stay isolated and fall back to Orchestrator defaultWorkerPermissionMode.
+    await render(<CollaborationGoalPanel
+      controller={view}
+      session={session({ permissionMode: "ask" })}
+      models={[model]}
+      locale="en"
+      ownerKey="other-owner"
+      open={true}
+      readOnly={false}
+      onClose={() => undefined}
+      t={t}
+    />);
+    const otherForm = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const otherLabel = (key: string) => required([...otherForm.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
+    expect(required(otherLabel("collaboration.workerRole").querySelector("input")).value).toBe("");
+    expect(required(otherLabel("controls.permission").querySelector("select")).value).toBe("auto");
   });
 });
 

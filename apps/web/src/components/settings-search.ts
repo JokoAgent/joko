@@ -70,6 +70,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.agentResource.title", "settings.agentResource.preset", "settings.agentResource.maxConcurrent",
     "settings.agentResource.priority", "settings.agentResource.capThreads", "settings.collaboration.title",
     "settings.collaboration.workerSoftLimit", "settings.collaboration.workerHardLimit", "settings.collaboration.idleRelease",
+    "settings.collaboration.defaultWorkerPermission",
     "settings.gitSafety.title", "settings.gitSafety.autoSnapshotTitle", "settings.languageTools.title"
   ], { aliases: ["notification", "awake", "concurrency", "worker", "git", "lsp", "通知", "休眠", "并发"] }),
   ...group("general", "settings.applicationBehavior", ["settings.activationClick"], { capability: "window.activationClick" }),

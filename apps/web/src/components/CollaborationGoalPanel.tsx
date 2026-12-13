@@ -18,10 +18,11 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type JSX } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type JSX } from "react";
 
 import type { AppController } from "../controller.js";
 import type {
+  BackendView,
   CollaborationGoalTreeView,
   CollaborationGoalView,
   CollaborationPartnerView,
@@ -35,6 +36,7 @@ import type {
   SessionView,
   TargetView
 } from "../model.js";
+import { readWorkerCreationPrefs, saveWorkerCreationPrefs } from "../worker-creation-prefs.js";
 import { Button, CheckboxControl, IconButton, Modal, Pill, Spinner, StatusDot, cx } from "./ui.js";
 import { CollaborationExecutionTargets, PairedWorkerRow, type WorkerDestination } from "./CollaborationExecutionTargets.js";
 import type { Translator } from "./types.js";
@@ -120,7 +122,17 @@ export function CollaborationGoalPanel({
   const [actionNotice, setActionNotice] = useState<string>();
   const [goalDraft, setGoalDraft] = useState<GoalDraft>(EMPTY_GOAL_DRAFT);
   const targets = controller.state.snapshot.targets.filter((candidate) => candidate.trusted && !candidate.archived);
-  const [workerDraft, setWorkerDraft] = useState<WorkerDraft>(() => initialWorkerDraft(session, targets, models));
+  const recentRolesListId = useId();
+  const [recentRoles, setRecentRoles] = useState<readonly string[]>(() => readWorkerCreationPrefs(ownerKey)?.recentRoles ?? []);
+  const [workerDraft, setWorkerDraft] = useState<WorkerDraft>(() => initialWorkerDraft(
+    session,
+    targets,
+    controller.state.snapshot.backends,
+    models,
+    ownerKey,
+    controller.state.snapshot.settings.collaboration.defaultWorkerPermissionMode,
+    controller.state.snapshot.settings.workerModelGroupsAvailable === true
+  ));
   const [destination, setDestination] = useState<{ scope: string; selected: WorkerDestination | null }>();
   const pairedOperations = useRef(new Map<string, { id: string; goal: CollaborationGoalView; original: PairedWorkerActionView }>());
   const [workerEdit, setWorkerEdit] = useState<WorkerEditDraft>();
@@ -216,7 +228,16 @@ export function CollaborationGoalPanel({
     setWorkerEdit(undefined);
     setDispatchEdit(undefined);
     setStopConfirmation(undefined);
-    setWorkerDraft(initialWorkerDraft(session, targets, models));
+    setRecentRoles(readWorkerCreationPrefs(ownerKey)?.recentRoles ?? []);
+    setWorkerDraft(initialWorkerDraft(
+      session,
+      targets,
+      controller.state.snapshot.backends,
+      models,
+      ownerKey,
+      controller.state.snapshot.settings.collaboration.defaultWorkerPermissionMode,
+      controller.state.snapshot.settings.workerModelGroupsAvailable === true
+    ));
     if (!open) return;
     const abort = new AbortController();
     loadAbortRef.current = abort;
@@ -389,7 +410,14 @@ export function CollaborationGoalPanel({
     if (label === "" || role === "") return;
     if (remote !== undefined) {
       if (remote) void runPaired({ kind: "open", ...remote, label, role, initialTask: assignment }).then(ok => {
-        if (ok) setWorkerDraft(current => current === workerDraft ? { ...current, label: "", role: "", assignment: "" } : current);
+        if (ok) {
+          const saved = saveWorkerCreationPrefs(ownerKey, {
+            role,
+            ...(remote.permissionMode ? { permissionMode: remote.permissionMode } : {})
+          });
+          if (saved) setRecentRoles(saved.recentRoles);
+          setWorkerDraft(current => current === workerDraft ? { ...current, label: "", role, assignment: "" } : current);
+        }
       });
       return;
     }
@@ -415,8 +443,22 @@ export function CollaborationGoalPanel({
     };
     void runMutation("create-worker", (signal) => latestControllerRef.current.createCollaborationWorker(tree.goal, draft, signal))
       .then((succeeded) => {
-        if (succeeded) setWorkerDraft(current => current === workerDraft
-          ? { ...current, label: "", role: "", assignment: "", parentWorkerId: "" } : current);
+        if (succeeded) {
+          const saved = saveWorkerCreationPrefs(ownerKey, {
+            role,
+            ...(!workerDraft.partner ? {
+              modelKey: workerDraft.modelKey,
+              taskModelGroupId: workerDraft.taskModelGroupId ?? null,
+              effort: workerDraft.effort,
+              fastMode: workerDraft.fastMode
+            } : {}),
+            permissionMode: workerDraft.permissionMode,
+            planMode: workerDraft.planMode
+          });
+          if (saved) setRecentRoles(saved.recentRoles);
+          setWorkerDraft(current => current === workerDraft
+            ? { ...current, label: "", role, assignment: "", parentWorkerId: "" } : current);
+        }
       });
   };
 
@@ -521,10 +563,14 @@ export function CollaborationGoalPanel({
             {!collaborationReadOnly && controller.listCollaborationExecutionTargets && <CollaborationExecutionTargets
               key={JSON.stringify([ownerKey, tree.goal.id, tree.goal.sessionGeneration.toString()])}
               goal={tree.goal} load={controller.listCollaborationExecutionTargets} t={t}
+              defaultPermissionMode={readWorkerCreationPrefs(ownerKey)?.permissionMode
+                ?? controller.state.snapshot.settings.collaboration.defaultWorkerPermissionMode}
               choose={selected => setDestination(selected === undefined ? undefined : { scope: executionScope, selected })} />}
             <form onSubmit={createWorker}>
               <label>{t("collaboration.workerLabel")}<input required maxLength={64} value={workerDraft.label} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, label: value })); }} /></label>
-              <label>{t("collaboration.workerRole")}<input required maxLength={128} value={workerDraft.role} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, role: value })); }} /></label>
+              <label>{t("collaboration.workerRole")}<input required maxLength={128} list={recentRoles.length > 0 ? recentRolesListId : undefined} value={workerDraft.role} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, role: value })); }} />
+                {recentRoles.length > 0 && <datalist id={recentRolesListId}>{recentRoles.map((candidate) => <option key={candidate} value={candidate} />)}</datalist>}
+              </label>
               <label className="is-wide">{t("collaboration.workerInitialAssignment")}<textarea maxLength={32_000} rows={3} value={workerDraft.assignment} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, assignment: value })); }} /></label>
               {remote === undefined && <>
               <label>{t("collaboration.workerParent")}<select value={workerDraft.parentWorkerId} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, parentWorkerId: value })); }}><option value="">{t("collaboration.workerParentLead")}</option>{tree.workers.filter((worker) => worker.status !== "archived").map((worker) => <option key={worker.id} value={worker.id}>{worker.label}</option>)}</select></label>
@@ -700,24 +746,63 @@ export function CollaborationGoalPanel({
   </section>;
 }
 
-function initialWorkerDraft(session: SessionView, targets: readonly TargetView[], models: readonly ModelView[]): WorkerDraft {
+function initialWorkerDraft(
+  session: SessionView,
+  targets: readonly TargetView[],
+  backends: readonly BackendView[],
+  models: readonly ModelView[],
+  ownerKey: string,
+  defaultWorkerPermissionMode: PermissionMode | undefined,
+  workerModelGroupsAvailable: boolean
+): WorkerDraft {
+  const saved = readWorkerCreationPrefs(ownerKey);
   const targetId = targets.some((target) => target.id === session.targetId) ? session.targetId : targets[0]?.id ?? session.targetId;
-  const model = session.model ?? models.find((candidate) => candidate.available && candidate.backendId === session.backendId);
+  const target = targets.find((candidate) => candidate.id === targetId);
+  const backendId = target?.backendId ?? session.backendId;
+  const backend = backends.find((candidate) => candidate.id === backendId);
+  const availableModels = models.filter((candidate) => candidate.available && candidate.backendId === backendId);
+  const canUseGroup = Boolean(saved?.taskModelGroupId && workerModelGroupsAvailable && target?.trusted && target.remoteWorkspace === undefined && session.remoteWorkspace === undefined);
+  const savedModel = !canUseGroup && saved?.modelKey ? modelForKey(availableModels, saved.modelKey) : undefined;
+  const fallbackModel = session.model ?? availableModels[0];
+  const chosenModel = canUseGroup ? undefined : (savedModel ?? fallbackModel);
+  const effort = savedModel
+    ? (saved?.effort && chosenModel?.efforts.includes(saved.effort) ? saved.effort : "")
+    : (canUseGroup ? "" : (session.effort ?? ""));
+  const fastMode: boolean | "ultrafast" = canUseGroup
+    ? false
+    : savedModel
+      ? resolveSavedFastMode(saved?.fastMode, chosenModel)
+      : session.fastMode;
+  const preferredPermission = saved?.permissionMode ?? defaultWorkerPermissionMode ?? session.permissionMode;
+  const supportsAcceptEdits = backend?.capabilities.get("permission.modes")?.options.includes("acceptEdits") === true;
+  const permissionMode: PermissionMode = preferredPermission === "acceptEdits" && !supportsAcceptEdits
+    ? session.permissionMode
+    : preferredPermission;
   return {
     label: "",
-    role: "",
+    role: saved?.role ?? "",
     assignment: "",
     parentWorkerId: "",
     targetId,
-    modelKey: model === undefined ? "" : modelKey(model),
-    effort: session.effort ?? "",
-    fastMode: session.fastMode,
+    ...(canUseGroup && saved?.taskModelGroupId ? { taskModelGroupId: saved.taskModelGroupId } : {}),
+    modelKey: chosenModel === undefined ? "" : modelKey(chosenModel),
+    effort,
+    fastMode,
     workingDirectory: "",
     createWorktree: false,
     sourceRef: "",
-    permissionMode: session.permissionMode,
-    planMode: session.planMode
+    permissionMode,
+    planMode: saved?.planMode ?? session.planMode
   };
+}
+
+function resolveSavedFastMode(
+  saved: boolean | "ultrafast" | undefined,
+  model: ModelView | undefined
+): boolean | "ultrafast" {
+  if (saved === "ultrafast") return model?.supportsUltrafast === true ? "ultrafast" : false;
+  if (saved === true) return model?.supportsFast === true ? true : false;
+  return false;
 }
 
 function orderWorkers(workers: readonly CollaborationWorkerView[]): readonly { readonly worker: CollaborationWorkerView; readonly depth: number }[] {

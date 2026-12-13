@@ -5140,6 +5140,7 @@ export interface CollaborationSettingsView {
   readonly workerSoftLimit: number;
   readonly workerHardLimit: number;
   readonly workerIdleReleaseMinutes: number;
+  readonly defaultWorkerPermissionMode?: PermissionMode;
   readonly customized: boolean;
   readonly revision: bigint;
 }
@@ -7544,8 +7545,10 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   setClaudeCompactionPreference(pct?: number): Promise<void>;
   updateAgentResourceSettings(patch: Partial<Pick<AgentResourceSettingsView,
     "maxConcurrentCommands" | "processPriority" | "capToolchainThreads">> | { readonly resetAll: true }): Promise<void>;
-  updateCollaborationSettings(patch: Partial<Pick<CollaborationSettingsView,
-    "workerSoftLimit" | "workerHardLimit" | "workerIdleReleaseMinutes">> | { readonly resetAll: true }): Promise<void>;
+  updateCollaborationSettings(patch: (Partial<Pick<CollaborationSettingsView,
+    "workerSoftLimit" | "workerHardLimit" | "workerIdleReleaseMinutes">> & {
+    readonly defaultWorkerPermissionMode?: PermissionMode | null;
+  }) | { readonly resetAll: true }): Promise<void>;
   updateGitSafetySettings(patch: { readonly mode: GitSafetySettingsView["mode"] } | { readonly resetAll: true }): Promise<void>;
   cleanupGitSafetySavepoints(): Promise<void>;
   predictNextPrompt(sessionId: string, expectedLastActivityAt: number, expectedGeneration: bigint, signal: AbortSignal): Promise<string>;

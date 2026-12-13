@@ -424,7 +424,15 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
   const collaboration = previewFields(source.collaboration, local.collaboration, create(CollaborationSettingsPatchSchema), [
     { key: "workerSoftLimit", label: "settings.collaboration.workerSoftLimit" },
     { key: "workerHardLimit", label: "settings.collaboration.workerHardLimit" },
-    { key: "workerIdleReleaseMinutes", label: "settings.collaboration.idleRelease" }
+    { key: "workerIdleReleaseMinutes", label: "settings.collaboration.idleRelease" },
+    { key: "defaultWorkerPermissionMode", label: "settings.collaboration.defaultWorkerPermission", display: value => {
+      if (value === "" || value === undefined) return "settings.collaboration.inheritLeadPermission";
+      if (value === "ask") return "permission.ask";
+      if (value === "acceptEdits") return "permission.edits";
+      if (value === "auto") return "permission.auto";
+      if (value === "bypassPermissions") return "permission.full";
+      throw new Error("The node uses an unsupported default worker permission mode.");
+    } }
   ]);
   const git = previewFields(source.gitSafety, local.gitSafety, create(GitSafetySettingsPatchSchema), [
     { key: "mode", label: "settings.gitSafety.modeAria", display: value => {
