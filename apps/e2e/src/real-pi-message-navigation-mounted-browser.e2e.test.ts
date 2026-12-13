@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 
-import { closeCompactNavigationDrawer, pairMountedNode, routeFixtureDiscovery, selectSystemTheme, setBrowserColorScheme, waitFor } from "./fixture.js";
+import { closeCompactNavigationDrawer, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, selectSystemTheme, setBrowserColorScheme, waitFor } from "./fixture.js";
 import { cancelQueuedInputMutation, createSessionMutation, deleteSessionMessageMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -70,9 +70,11 @@ mountedIt("opens the right same-title memory from the final Pi reply and recheck
     };
     await open(2, "Project", project.body, personal.body);
     await page.reload();
+    await reconnectSavedMountedNode(page, fixture.baseUrl);
     await open(2, "Personal", personal.body, project.body);
     expect(makerMemory!.personal.delete(personal.id)).toBe(true);
     await page.reload();
+    await reconnectSavedMountedNode(page, fixture.baseUrl);
     await open(1, "Project", project.body, personal.body);
     expect(fixture.providerRequests).toHaveLength(provider.length);
   } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
