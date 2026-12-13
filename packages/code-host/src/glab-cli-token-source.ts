@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -159,8 +160,10 @@ function readDefaultGlabConfigSnapshot(
     try {
       const stat = statSync(file);
       if (!stat.isFile() || stat.size > GLAB_CONFIG_MAX_BYTES) continue;
-      fingerprints.push(`${file}:${stat.mtimeMs}:${stat.size}`);
-      for (const host of parseGlabConfigHosts(readFileSync(file, "utf8"))) {
+      const bytes = readFileSync(file);
+      if (bytes.length > GLAB_CONFIG_MAX_BYTES) continue;
+      fingerprints.push(`${file}:${stat.mtimeMs}:${createHash("sha256").update(bytes).digest("hex")}`);
+      for (const host of parseGlabConfigHosts(bytes.toString("utf8"))) {
         if (!hosts.includes(host) && hosts.length < GLAB_MAX_CONFIG_HOSTS) hosts.push(host);
       }
     } catch {
@@ -319,14 +322,17 @@ export class GlabCliTokenSource {
     const generation = this.#generation;
     const probeAbort = new AbortController();
     const promise = this.#probeHost(host, probeAbort.signal)
-      .then((result) => {
-        if (this.#generation === generation) {
-          this.#setCache(host, {
-            result,
-            fingerprint: snapshot.fingerprint,
-            until: this.#now() + (result.ok ? this.#positiveTtlMs : this.#negativeTtlMs)
-          });
+      .then((result): GlabTokenResult => {
+        const current = this.#safeSnapshot();
+        if (!current.hosts.includes(host)) return { ok: false, reason: "host-not-configured" };
+        if (this.#generation !== generation || current.fingerprint !== snapshot.fingerprint) {
+          return { ok: false, reason: "no-token" };
         }
+        this.#setCache(host, {
+          result,
+          fingerprint: snapshot.fingerprint,
+          until: this.#now() + (result.ok ? this.#positiveTtlMs : this.#negativeTtlMs)
+        });
         return result;
       })
       .finally(() => {

@@ -1,3 +1,6 @@
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
   createGitLabCodeHostProvider,
@@ -156,6 +159,48 @@ it("parses glab config.yml HTTPS hosts and resolves platform config paths", () =
     expect.stringMatching(/Library[\\/]Application Support[\\/]glab-cli[\\/]config\.yml$/u),
     expect.stringMatching(/\.config[\\/]glab-cli[\\/]config\.yml$/u)
   ]);
+});
+
+it("revalidates the actual glab config across same-size rotations, host removal and late probes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-glab-"));
+  const file = join(root, "config.yml"), signal = new AbortController().signal;
+  const host = "git.room.example", other = "lab.room.example";
+  const configure = async (name: string, user: string) => {
+    await writeFile(file, `hosts:\n  ${name}:\n    api_protocol: https\n    user: ${user}\n`);
+    await utimes(file, 1700000000, 1700000000);
+  };
+  let token = "first";
+  const exec = vi.fn<GlabExecCommand>(async (_binary, args, options) => {
+    expect(options.env["GLAB_CONFIG_DIR"]).toBe(root);
+    expect(args).toEqual(["config", "get", "token", "--host", host]);
+    return { ok: true, stdout: token };
+  });
+  const source = createGlabCliTokenSource({ home: root, env: { GLAB_CONFIG_DIR: root }, exec, binary: () => "glab" });
+  try {
+    await configure(host, "alpha");
+    await expect(source.readToken(other, signal)).resolves.toBeUndefined();
+    expect(exec).not.toHaveBeenCalled();
+    await expect(source.readToken(host, signal)).resolves.toBe("first");
+    await configure(host, "bravo");
+    token = "second";
+    await expect(source.confirmToken(host, "first", signal)).resolves.toBe(false);
+    await expect(source.readToken(host, signal)).resolves.toBe("second");
+    expect(exec).toHaveBeenCalledTimes(2);
+    source.invalidate();
+    exec.mockImplementationOnce(async () => {
+      await configure(other, "bravo");
+      return { ok: true, stdout: "removed" };
+    });
+    await expect(source.readTokenDetailed(host, signal)).resolves.toEqual({ ok: false, reason: "host-not-configured" });
+    await configure(host, "bravo");
+    exec.mockImplementationOnce(async () => {
+      source.invalidate();
+      return { ok: true, stdout: "invalidated" };
+    });
+    await expect(source.readToken(host, signal)).resolves.toBeUndefined();
+    await expect(source.readToken(host, signal)).resolves.toBe("second");
+    expect(exec).toHaveBeenCalledTimes(5);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 it("binds glab tokens to configured hosts, deduplicates concurrent probes, and detects config rotation or 401 rejection", async () => {
