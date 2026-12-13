@@ -52,6 +52,26 @@ describe("Codex smart subagent routing catalog", () => {
       visibility: "list",
       supported_in_api: true
     });
+
+    const thirdParty = buildCodexSmartModelCatalog({
+      models: nativeCatalog().models.map((entry) => ({
+        ...entry,
+        apply_patch_tool_type: "freeform",
+        base_instructions: "- Use the `apply_patch` tool to edit files."
+      }))
+    }, "native-revision", "openai", [
+      { ...candidate("managed", "deepseek-v4.1-flash", "managed-ds"), model: { ...model("managed", "deepseek-v4.1-flash"), contextWindow: 1_000_000 } }
+    ])!;
+    const dsEntry = thirdParty.models.find((entry) => entry.slug === "deepseek-v4.1-flash")!;
+    expect(dsEntry).toMatchObject({
+      slug: "deepseek-v4.1-flash",
+      multi_agent_version: "v2",
+      visibility: "list",
+      context_window: 1_000_000,
+      max_context_window: 1_000_000
+    });
+    expect(dsEntry["apply_patch_tool_type"]).toBeUndefined();
+    expect(String(dsEntry["base_instructions"])).toContain("Follow the current tool declarations for file edits.");
     expect(JSON.stringify(built)).not.toContain("ignored-secret");
     expect(buildCodexSmartModelCatalog(nativeCatalog(), "native-revision", "openai", [
       candidate("managed", "gpt-5.6-luna", "managed-a")

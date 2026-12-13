@@ -8,6 +8,11 @@ import type {
   ManagedProviderSmartRoutingRoute,
   ProviderModel
 } from "@joko/core";
+import {
+  isNativeOpenAiCodexSlug,
+  nativeCodexFallbackModel,
+  rewriteApplyPatchEditGuidance
+} from "./custom-model-catalog.js";
 
 const SOURCE_FILE = "models_cache.json";
 const MAXIMUM_SOURCE_BYTES = 16 * 1024 * 1024;
@@ -253,7 +258,7 @@ export function buildCodexSmartModelCatalog(
     const candidate = selectedBySlug.get(record.slug);
     const next = candidate === undefined || (candidate.native && record.multi_agent_version === "v2")
       ? { ...record }
-      : upgradedRecord(record, candidate.model);
+      : upgradedRecord(record, candidate.model, candidate.native);
     const routed = candidate !== undefined || nativeRoutes.some((route) => route.modelId === record.slug);
     // Keep every native v2 record byte-for-byte when it has frozen authority.
     // Unauthenticated or overflow native entries retain their v2 contract but
@@ -266,8 +271,7 @@ export function buildCodexSmartModelCatalog(
   for (const candidate of selected) {
     if (bySlug.has(candidate.model.modelId)) continue;
     output.push({
-      ...template,
-      ...upgradedRecord(template, candidate.model),
+      ...upgradedRecord(template, candidate.model, candidate.native),
       slug: candidate.model.modelId,
       priority: priority++,
       upgrade: null
@@ -459,13 +463,34 @@ function nativeProviderModel(providerId: string, record: CatalogRecord): Provide
   };
 }
 
-function upgradedRecord(record: CatalogRecord, model: ProviderModel): CatalogRecord {
+function upgradedRecord(record: CatalogRecord, model: ProviderModel, native = false): CatalogRecord {
+  const existingMax = finiteNumber(record["max_context_window"]) ?? 0;
+  const maxContextWindow = Math.max(existingMax, model.contextWindow);
+  if (!native && !isNativeOpenAiCodexSlug(model.modelId)) {
+    const templateInstructions = typeof record["base_instructions"] === "string"
+      ? record["base_instructions"]
+      : undefined;
+    return nativeCodexFallbackModel(model.modelId, {
+      displayName: model.displayName,
+      contextWindow: maxContextWindow,
+      maxOutputTokens: model.maxOutputTokens,
+      thinkingLevels: model.thinkingLevels,
+      supportsImages: model.supportsImages,
+      ...(templateInstructions === undefined ? {} : { instructions: templateInstructions }),
+      multiAgentV2: true,
+      visibility: "list"
+    }) as CatalogRecord;
+  }
+  const baseInstructions = typeof record["base_instructions"] === "string" && !isNativeOpenAiCodexSlug(model.modelId)
+    ? rewriteApplyPatchEditGuidance(record["base_instructions"])
+    : undefined;
   return {
     ...record,
     slug: model.modelId,
     display_name: model.displayName,
     context_window: model.contextWindow,
-    max_context_window: model.contextWindow,
+    max_context_window: maxContextWindow,
+    ...(baseInstructions === undefined ? {} : { base_instructions: baseInstructions }),
     ...(model.maxOutputTokens > 0 ? { max_output_tokens: model.maxOutputTokens } : {}),
     ...(model.thinkingLevels.length === 0 ? {} : {
       supported_reasoning_levels: model.thinkingLevels.map((effort) => ({

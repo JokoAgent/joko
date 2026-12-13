@@ -541,6 +541,46 @@ describe("CodexBackendAdapter", () => {
     expect(await setup.adapter.inspectSession(binding, bound)).toMatchObject({ binding, modelId: "gpt-test" });
   });
 
+  it("injects custom model_catalog_json with unclamped >272K window and non-OpenAI edit guidance on non-smartRouting sessions", async () => {
+    const profileDirectory = await mkdtemp(join(tmpdir(), "joko-codex-custom-profile-"));
+    cleanups.push(() => rm(profileDirectory, { recursive: true, force: true }));
+    const setup = await createSetup(7, { profileDirectory });
+    setup.fake.modelList.push({
+      ...setup.fake.modelList[0]!,
+      id: "deepseek-v4.1-flash",
+      model: "deepseek-v4.1-flash",
+      displayName: "DeepSeek V4.1 Flash",
+      defaultReasoningEffort: "high",
+      supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }, { reasoningEffort: "high", description: "" }],
+      inputModalities: ["text"]
+    });
+    const base = {
+      ...context(setup.target, [], { backendInstanceGeneration: 7 }),
+      resolveModelWorkingContext: () => 512_000,
+      resolveModelAutoCompactionThreshold: () => 85
+    };
+    const binding = await setup.adapter.createSession({
+      ...sessionInput(setup.target),
+      modelId: "deepseek-v4.1-flash"
+    }, base);
+    const startParams = setup.fake.transport!.requests.find((request) => request.method === "thread/start")!.params as JsonObject;
+    const config = startParams["config"] as JsonObject;
+    expect(typeof config["model_catalog_json"]).toBe("string");
+    const catalog = JSON.parse(await readFile(config["model_catalog_json"] as string, "utf8")) as {
+      models: Array<Record<string, unknown> & { slug: string }>;
+    };
+    const entry = catalog.models.find((item) => item.slug === "deepseek-v4.1-flash")!;
+    expect(entry).toMatchObject({
+      slug: "deepseek-v4.1-flash",
+      context_window: 512_000,
+      max_context_window: 512_000,
+      auto_compact_token_limit: 435_200
+    });
+    expect(entry["apply_patch_tool_type"]).toBeUndefined();
+    expect(String(entry["base_instructions"])).toContain("Follow the current tool declarations for file edits.");
+    expect(binding.nativeSessionId).toBeTruthy();
+  });
+
   it("retains exact thread cleanup responsibility when working context unload is unconfirmed", async () => {
     const setup = await createSetup(); let budget = 12_000;
     const base = { ...context(setup.target, [], { backendInstanceGeneration: 7 }), resolveModelWorkingContext: () => budget };

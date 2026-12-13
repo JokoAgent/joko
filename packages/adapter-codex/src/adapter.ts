@@ -151,6 +151,10 @@ import {
   type YieldedExecCell
 } from "./yielded-exec-cell.js";
 import {
+  needsCustomCodexModelCatalog,
+  prepareCodexCustomContextCatalog
+} from "./custom-model-catalog.js";
+import {
   inspectCodexSmartRouting,
   type CodexSmartRoutingInspection,
   type CodexSmartRoutingGeneration,
@@ -663,6 +667,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   readonly #hostCapabilities: ReadonlySet<HostComposedCapability>;
   readonly #compactionTimeoutMs: number;
   readonly #profileDirectory: string;
+  readonly #customCatalogHome: string | undefined;
   readonly #activeProfileKey: Promise<string>;
   readonly #catalogProfileDirectories: readonly string[] | undefined;
   readonly #catalogSources = new Map<string, CodexCatalogSource>();
@@ -772,10 +777,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     this.#now = options.now ?? Date.now;
     this.#hostCapabilities = validatedHostCapabilities(options.hostCapabilities);
     this.#compactionTimeoutMs = options.compactionTimeoutMs ?? 120_000;
-    this.#profileDirectory = resolve(options.profileDirectory
+    const explicitProfileDirectory = options.profileDirectory
       ?? options.appServer?.transport?.env?.["CODEX_HOME"]
-      ?? process.env["CODEX_HOME"]
-      ?? join(homedir(), ".codex"));
+      ?? process.env["CODEX_HOME"];
+    this.#profileDirectory = resolve(explicitProfileDirectory ?? join(homedir(), ".codex"));
+    this.#customCatalogHome = explicitProfileDirectory === undefined ? undefined : this.#profileDirectory;
     this.#activeProfileKey = realpath(this.#profileDirectory)
       .catch(() => this.#profileDirectory)
       .then((directory) => codexProfileKey(directory));
@@ -1387,8 +1393,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       if (smartRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? smartRoute.modelProviderId;
       else if (managedRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? nativeManagedProviderId(managedRoute);
       const managedConfiguration = this.#nativeRouteConfiguration(managedRoute, smartRoute, scope.processProviderId);
+      const customCatalogConfiguration = await this.#customModelCatalogConfiguration(
+        scope.remote, context, input.providerId, input.modelId, managedRoute, smartRoute
+      );
       nativeConfiguration = workingContextConfiguration({ ...(nativeConfiguration ?? {}), ...this.#taskShellConfiguration(context),
-        ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) }, context, input.providerId, input.modelId);
+        ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot),
+        ...(customCatalogConfiguration ?? {}) }, context, input.providerId, input.modelId);
       const initialConfiguration: JsonObject = {
         ...(managedConfiguration ?? {}),
         ...(nativeConfiguration ?? {}),
@@ -1629,9 +1639,13 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     let nativeConfiguration: JsonObject;
     let environments: JsonObject;
     try {
+      const customCatalogConfiguration = await this.#customModelCatalogConfiguration(
+        inspection.scope.remote, context, context.modelSelection?.providerId, context.modelSelection?.modelId, managedRoute, smartRoute
+      );
       nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskShellConfiguration(context),
         ...(isJsonObject(readOnlyProfile?.["config"]) ? readOnlyProfile["config"] : {}),
-        ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) }, context,
+        ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot),
+        ...(customCatalogConfiguration ?? {}) }, context,
         context.modelSelection?.providerId, context.modelSelection?.modelId);
       environments = this.#executionEnvironments(context);
     } catch (error) {
@@ -4337,6 +4351,44 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     }
   }
 
+  async #customModelCatalogConfiguration(
+    remote: boolean,
+    context: AdapterContext,
+    providerId: string | undefined,
+    modelId: string | undefined,
+    managedRoute: ManagedProviderRouteBinding | undefined,
+    smartRoute: ManagedProviderSmartRoutingBinding | undefined
+  ): Promise<JsonObject | undefined> {
+    if (remote || smartRoute !== undefined || this.#customCatalogHome === undefined || modelId === undefined) return undefined;
+    const model = managedRoute?.model;
+    const workingContext = resolveWorkingContext(context, providerId, modelId);
+    const effectiveWindow = workingContext ?? model?.contextWindow;
+    const declareFastMode = model?.supportsFastMode === true;
+    const declareUltrafastMode = model?.supportsUltrafastMode === true;
+    if (!needsCustomCodexModelCatalog({
+      modelId,
+      isManagedProvider: managedRoute !== undefined,
+      ...(effectiveWindow === undefined ? {} : { contextWindow: effectiveWindow }),
+      declareFastMode,
+      declareUltrafastMode
+    })) return undefined;
+    const compactionPct = modelAutoCompactionThreshold(context, providerId, modelId);
+    try {
+      const prepared = await prepareCodexCustomContextCatalog({
+        codexHome: this.#customCatalogHome,
+        modelId,
+        ...(model === undefined ? {} : { model }),
+        ...(effectiveWindow === undefined ? {} : { contextWindow: effectiveWindow }),
+        ...(compactionPct === undefined ? {} : { compactionPct }),
+        declareFastMode,
+        declareUltrafastMode
+      });
+      return { model_catalog_json: prepared.catalogPath };
+    } catch {
+      return undefined;
+    }
+  }
+
   #nativeRouteConfiguration(
     route?: ManagedProviderRouteBinding,
     smartRoute?: ManagedProviderSmartRoutingBinding,
@@ -4876,8 +4928,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       mcp = preparedMcp.mcp;
       const preparedSkills = await this.#prepareSkills(this.#scopeForRuntime(runtime), context, preparedMcp.nativeConfiguration);
       nativeSkills = preparedSkills.nativeSkills;
+      const customCatalogConfiguration = await this.#customModelCatalogConfiguration(
+        runtime.remote, context, providerId, modelId, route, smartRoute
+      );
       const nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskShellConfiguration(context),
         ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot),
+        ...(customCatalogConfiguration ?? {}),
         ...(runtime.effort === undefined ? {} : { model_reasoning_effort: runtime.effort }),
         service_tier: fastServiceTier(runtime.fastMode)
       }, context, providerId, modelId);

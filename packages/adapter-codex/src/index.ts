@@ -3,6 +3,7 @@ export * from "./host.js";
 export * from "./transport.js";
 export * from "./errors.js";
 export * from "./smart-subagent-routing.js";
+export * from "./custom-model-catalog.js";
 export * from "./hosted-execution.js";
 export * from "./native-execution.js";
 export * from "./external-auth.js";
