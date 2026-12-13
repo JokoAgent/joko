@@ -380,6 +380,7 @@ describe("TaskImportSettings", () => {
       await step(label);
       const review = document.querySelector('[role="alertdialog"]')!;
       expect(review.textContent).toContain("settings.sessionImport.reviewGrowth");
+      expect(host.querySelector('[role="progressbar"]')).toBeNull();
       expect(review.textContent).toContain(`settings.sessionImport.sourceSize:${bytes}`);
       expect(current.createTarget).not.toHaveBeenCalled();
       expect(current.moveSessionProject).not.toHaveBeenCalled();
@@ -786,6 +787,61 @@ describe("TaskImportSettings", () => {
     expect(current.moveSessionProject).toHaveBeenCalledOnce();
   });
 
+  it("counts failed, created and reclassified tasks against the frozen batch despite filtering and retry", async () => {
+    const [create, missing, existing] = batchEntries(3);
+    const move = { ...existing!, existingSessionId: "previous" };
+    const preflight = deferred<NativeSessionCatalogView>();
+    const created = deferred<Awaited<ReturnType<AppController["createSession"]>>>();
+    const moved = deferred<void>();
+    const refreshed = deferred<void>();
+    const retried = deferred<Awaited<ReturnType<AppController["createSession"]>>>();
+    const current = controller({
+      scanNativeSessionCatalog: vi.fn<AppController["scanNativeSessionCatalog"]>()
+        .mockResolvedValueOnce(catalog([create!, missing!, move])).mockReturnValueOnce(preflight.promise)
+        .mockResolvedValue(catalog([missing!])),
+      createSession: vi.fn<AppController["createSession"]>().mockReturnValueOnce(created.promise).mockReturnValueOnce(retried.promise),
+      moveSessionProject: () => moved.promise,
+      refresh: () => refreshed.promise
+    });
+    let actionPromise: Promise<void> | undefined;
+    const host = await renderSettings(current, makeSnapshot([backend("progress", true, "Runtime")]), (_key, action) => {
+      actionPromise = action();
+      void actionPromise.catch(() => undefined);
+    });
+    const progress = () => host.querySelector('[role="progressbar"]');
+    const check = (settled: number, total: number): void => {
+      expect(progress()?.getAttribute("aria-label")).toBe("settings.sessionImport.item.importing");
+      expect(progress()?.getAttribute("aria-valuenow")).toBe(String(settled));
+      expect(progress()?.getAttribute("aria-valuemax")).toBe(String(total));
+      expect(host.querySelector(".task-import-footer p")?.textContent).toBe(`${settled} / ${total}`);
+    };
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')!.click());
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    expect(progress()).toBeNull();
+    await act(async () => preflight.resolve(catalog([create!, move])));
+    check(1, 3);
+    await searchCatalog(host, missing!.title!);
+    expect(host.querySelector(".task-import-row.is-error em")?.textContent).toBe("settings.sessionImport.changed");
+    await act(async () => created.resolve({ sessionId: "new", generation: 1n }));
+    check(2, 3);
+    await act(async () => moved.resolve());
+    check(3, 3);
+    await act(async () => {
+      refreshed.resolve();
+      await expect(actionPromise).rejects.toThrow("settings.sessionImport.changed");
+    });
+    expect(progress()).toBeNull();
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    check(0, 1);
+    await act(async () => {
+      retried.resolve({ sessionId: "retry", generation: 1n });
+      await actionPromise;
+    });
+    expect(progress()).toBeNull();
+    expect(current.createSession).toHaveBeenCalledTimes(2);
+    expect(current.moveSessionProject).toHaveBeenCalledOnce();
+  });
+
   it("reports a failed preflight on its original row without submitting or exposing the source error", async () => {
     const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => catalog([
       entry({ id: "broken", reference: "native://broken", title: "Broken task", placement: "dialogue" })
@@ -938,9 +994,12 @@ describe("TaskImportSettings", () => {
     await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
     await waitFor(() => createTarget.mock.calls.length === 1);
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuemax")).toBe("2");
     (currentController.state as unknown as { activeProfile?: { id: string; serverId: string } }).activeProfile = {
       id: "another-profile", serverId: "another-server"
     };
+    await searchCatalog(container, "First");
+    expect(container.querySelector('[role="progressbar"]')).toBeNull();
     target.resolve("target-old-profile");
     let actionError: unknown;
     await act(async () => {

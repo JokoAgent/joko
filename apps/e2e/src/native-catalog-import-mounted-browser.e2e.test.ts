@@ -100,6 +100,9 @@ mountedIt("imports only the recent filtered project task through the mounted Set
   const now = Date.now();
   const day = 86_400_000;
   const bound: string[] = [];
+  let bindingStarted = false;
+  let releaseBinding!: () => void;
+  const bindingGate = new Promise<void>((resolve) => { releaseBinding = resolve; });
   let directory = "";
   let omitOlderOnce = false;
   let recentBytes = 1_073_741_824;
@@ -133,6 +136,8 @@ mountedIt("imports only the recent filtered project task through the mounted Set
       generation: number,
       claimMaterialization: (claim: { readonly binding: NativeSessionBinding; readonly recoveryReference: string }) => Promise<void>
     ): Promise<NativeSessionBinding> {
+      bindingStarted = true;
+      await bindingGate;
       const binding = { opaqueRef: `fake://active/${entry.nativeSessionId}`, nativeSessionId: entry.nativeSessionId, generation };
       await claimMaterialization({ binding, recoveryReference: JSON.stringify({ source: entry.nativeReference, active: binding.opaqueRef }) });
       bound.push(entry.nativeReference);
@@ -160,6 +165,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     const search = catalog.getByRole("searchbox", { name: "Search by title, project, or path" });
     const titles = catalog.locator(".task-import-row strong");
     const footer = catalog.locator(".task-import-footer p");
+    const progress = catalog.getByRole("progressbar", { name: "Importing", exact: true });
     const openProjectImport = async (): Promise<void> => {
       const card = page.locator(".project-card").filter({ has: page.getByRole("heading", { name: "Orchard", exact: true }) });
       await card.getByRole("button", { name: "Import tasks", exact: true }).click();
@@ -188,6 +194,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await review.getByText("Known size: 1,073,741,824 B · Unknown sizes: 49", { exact: true }).waitFor();
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
     await review.waitFor({ state: "hidden" });
+    expect(await progress.count()).toBe(0);
     expect(await footer.textContent()).toContain("51 selected");
     expect(bound).toEqual([]);
     await catalog.getByRole("radio", { name: "Last 30 days", exact: true }).click();
@@ -217,9 +224,17 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await updated.getByText("Source size: 1,073,741,825 B", { exact: true }).waitFor();
     await updated.getByText("The selected source files exceed 1 GiB.", { exact: true }).waitFor();
     await updated.getByText("The known size increased during verification.", { exact: false }).waitFor();
+    expect(await progress.count()).toBe(0);
     expect(bound).toEqual([]);
     expect(fixture.application.store.listSessions({ includeDeleted: true })).toHaveLength(0);
     await updated.getByRole("button", { name: "Import task", exact: true }).click();
+    await expect.poll(() => bindingStarted, { timeout: 20_000 }).toBe(true);
+    await progress.waitFor();
+    expect(await progress.getAttribute("aria-valuenow")).toBe("0");
+    expect(await progress.getAttribute("aria-valuemax")).toBe("1");
+    expect(await footer.textContent()).toBe("0 / 1");
+    expect(bound).toEqual([]);
+    releaseBinding();
     await expect.poll(() => [...bound], { timeout: 20_000 }).toEqual(["fake://catalog/recent"]);
     const sessions = () => fixture.application.store.listSessions({ includeDeleted: true }).map((item) => item.descriptor);
     await expect.poll(sessions, { timeout: 20_000 }).toMatchObject([{
@@ -227,6 +242,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     }]);
     await expect.poll(() => scansAfterBinding, { timeout: 20_000 }).toBeGreaterThan(0);
     await expect.poll(() => footer.textContent(), { timeout: 20_000 }).toBe("0 selected");
+    expect(await progress.count()).toBe(0);
     await expect.poll(() => titles.allTextContents(), { timeout: 20_000 }).toEqual(["Quartz notes"]);
     expect(await older.locator("em").textContent()).toBe("The task or its destination changed. Review the latest scan.");
     expect(bound).toEqual(["fake://catalog/recent"]);
@@ -237,6 +253,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     expect(new URL(page.url()).hash.split("?")[0]).toBe(`#/tasks/${encodeURIComponent(imported[0]!.id)}`);
     expect(bound).toEqual(["fake://catalog/recent"]);
   } finally {
+    releaseBinding();
     await browser?.close();
     await fixture.close();
   }

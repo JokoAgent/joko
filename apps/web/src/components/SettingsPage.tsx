@@ -1784,7 +1784,14 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [collapsedMatches, setCollapsedMatches] = useState<ReadonlySet<string>>(() => new Set());
   const [review, setReview] = useState<NativeImportBatch>();
-  const [importing, setImporting] = useState(false);
+  const [activeImport, setActiveImport] = useState<{
+    readonly batch: NativeImportBatch;
+    readonly scope: string;
+    readonly settled?: number;
+  }>();
+  const importing = activeImport !== undefined;
+  const progress = activeImport?.settled !== undefined && activeImport.scope === scanCacheKey && activeImport.batch.isCurrentOwner()
+    ? { settled: activeImport.settled, total: activeImport.batch.items.length } : undefined;
   const [adoptionRefresh, setAdoptionRefresh] = useState(0);
   const [outcomes, setItemStates] = useState<ReadonlyMap<string, NativeImportOutcome>>(() => new Map());
   const itemStates = scanState.key === scanCacheKey ? outcomes : new Map<string, NativeImportOutcome>();
@@ -1975,7 +1982,8 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     const assertBatchOwner = (): void => {
       if (!isCurrentBatchOwner()) throw new Error(tRef.current("settings.sessionImport.ownerChanged"));
     };
-    setImporting(true);
+    const active = { batch, scope: scanCacheKey };
+    setActiveImport(active);
     runAction("import-native-sessions", async () => {
       try {
         assertBatchOwner();
@@ -2016,15 +2024,24 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         }
         const generation = ++batchGeneration.current;
         setResults(undefined);
+        // A preflight can still require another review. Start counting only the admitted batch.
+        const settled = new Set<NativeImportItem>();
+        setActiveImport({ ...active, settled: 0 });
         setItemStates((current) => {
           const next = new Map(current);
           for (const item of batchItems) next.delete(item.key);
           return next;
         });
         const failures = new Map<string, NativeImportIssue>();
+        const settle = (item: NativeImportItem, outcome: NativeImportOutcome): void => {
+          if (settled.has(item) || !isCurrentBatchOwner()) return;
+          settled.add(item);
+          setItemStates((current) => new Map(current).set(item.key, outcome));
+          setActiveImport({ ...active, settled: settled.size });
+        };
         const fail = (item: NativeImportItem, issue: NativeImportIssue): void => {
           failures.set(item.key, issue);
-          if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, { issue }));
+          settle(item, { issue });
         };
         let cleanupFailed = false;
         let importedCount = 0;
@@ -2104,7 +2121,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                   id: original.id, backendId: item.backendId, targetId: original.targetId,
                   projectId: visibleProjectTargetId, generation: original.generation
                 });
-                if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "success"));
+                settle(item, "success");
                 continue;
               }
               const runtimeTarget = await resolveTarget(item.backendId, candidate.workingDirectory, candidate.targetId);
@@ -2148,7 +2165,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                 id: sessionId, backendId: item.backendId, targetId: runtimeTarget.targetId,
                 projectId: visibleProjectTargetId, generation: runtimeGeneration
               });
-              if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "success"));
+              settle(item, "success");
             } catch (error) {
               if (createdSessionId !== undefined && isCurrentBatchOwner()) {
                 try {
@@ -2204,7 +2221,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
           throw new Error(`${summary} ${details.join(" ")}`);
         }
       } finally {
-        setImporting(false);
+        setActiveImport((current) => current?.batch === batch ? undefined : current);
         setAdoptionRefresh((value) => value + 1);
       }
     });
@@ -2342,11 +2359,16 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                 </section>;
               })}
             </div>
+            {progress && <div className="background-task-progress" role="progressbar"
+              aria-label={t("settings.sessionImport.item.importing")} aria-valuemin={0}
+              aria-valuemax={progress.total} aria-valuenow={progress.settled}>
+              <span style={{ width: `${100 * progress.settled / progress.total}%` }} />
+            </div>}
             <footer className="task-import-footer">
-              <p>{t("settings.sessionImport.selected", { count: selectedItems.length })}
+              {progress ? <p>{progress.settled} / {progress.total}</p> : <p>{t("settings.sessionImport.selected", { count: selectedItems.length })}
                 {hiddenSelectedCount > 0 && ` · ${t("settings.sessionImport.selectedOutsideFilter", { count: hiddenSelectedCount })}`}
                 {selectedItems.length > 0 && ` · ${nativeImportSizeLabel(selectedSize, controller.state.effectiveLocale, t)}`}
-              </p>
+              </p>}
               <Button tone="primary" disabled={selectedItems.length === 0 || importing || scanning} onClick={importSelected}>
                 <Check aria-hidden="true" />{importing ? t("settings.sessionImport.importing") : t("settings.sessionImport.importSelected")}
               </Button>
