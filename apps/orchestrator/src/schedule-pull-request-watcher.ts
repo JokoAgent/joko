@@ -14,6 +14,12 @@ import type { SessionHost } from "./session-host.js";
 const SWEEP_MS = 5_000;
 const MIN_RETRIGGER_MS = 60_000;
 const DEFAULT_POLL_MS = 60_000;
+const MERGE_GRACE_MS = 2 * 60 * 60_000;
+
+export interface TimedPullRequestCheck {
+  readonly revision: bigint;
+  readonly fire: () => Promise<ScheduleRecord | undefined>;
+}
 
 interface WatchedSchedule {
   readonly schedule: ScheduleRecord;
@@ -108,11 +114,15 @@ interface WatcherOptions {
   readonly providers: readonly CodeHostProvider[];
   readonly now: () => number;
   readonly ownsScheduler: () => boolean;
+  readonly endMergedFollow?: (schedule: ScheduleRecord, rule: SchedulePullRequestRule, mergedAt: number) => void;
   readonly dispatch: (schedule: ScheduleRecord, wakeup: SchedulePullRequestWakeup, isCurrent: () => boolean) => Promise<boolean | ScheduleCapacityDeferral>;
 }
 
 export class SchedulePullRequestWatcher {
-  private readonly nextPoll = new Map<string, { readonly identity: string; readonly at: number; readonly baseline: boolean }>();
+  private readonly nextPoll = new Map<string, {
+    readonly identity: string; readonly at: number; readonly baseline: boolean;
+    readonly ownerRevision: string; readonly mergedAt?: number;
+  }>();
   private running = false;
   private nextSweepAt = 0;
   private lifecycle = new AbortController();
@@ -126,12 +136,12 @@ export class SchedulePullRequestWatcher {
     this.nextSweepAt = 0;
   }
 
-  tick(): void {
+  async tick(timed?: ReadonlyMap<string, TimedPullRequestCheck>): Promise<void> {
     const at = this.options.now();
-    if (this.running || at < this.nextSweepAt || !this.options.ownsScheduler()) return;
+    if (this.running || (at < this.nextSweepAt && !timed?.size) || !this.options.ownsScheduler()) return;
     this.nextSweepAt = at + SWEEP_MS;
     this.running = true;
-    void this.sweep(this.lifecycle.signal).finally(() => { this.running = false; }).catch(() => undefined);
+    try { await this.sweep(this.lifecycle.signal, timed); } finally { this.running = false; }
   }
 
   ownsOccurrence(scheduleId: string, runId: string): boolean {
@@ -139,7 +149,7 @@ export class SchedulePullRequestWatcher {
     return pending != null && scheduleRunIdFromDigest(createHash("sha256").update(pending.operationId).digest("hex")) === runId;
   }
 
-  private async sweep(signal: AbortSignal): Promise<void> {
+  private async sweep(signal: AbortSignal, timed?: ReadonlyMap<string, TimedPullRequestCheck>): Promise<void> {
     const enabled = this.options.store.listSchedules({ enabledOnly: true });
     const ids = new Set(enabled.map(schedule => schedule.id));
     for (const id of this.nextPoll.keys()) if (!ids.has(id)) this.nextPoll.delete(id);
@@ -148,19 +158,20 @@ export class SchedulePullRequestWatcher {
       while (cursor < enabled.length && !signal.aborted && this.options.ownsScheduler()) {
         const scheduleId = enabled[cursor++]!.id;
         // A bad stored rule, provider failure or changed owner leaves unrelated watches available.
-        await this.readAndDispatch(scheduleId, signal).catch(() => undefined);
+        await this.readAndDispatch(scheduleId, signal, timed?.get(scheduleId)).catch(() => undefined);
       }
     }));
   }
 
-  private async readAndDispatch(scheduleId: string, signal: AbortSignal): Promise<void> {
+  private async readAndDispatch(scheduleId: string, signal: AbortSignal, timed?: TimedPullRequestCheck): Promise<void> {
     const { store, authority, now, ownsScheduler } = this.options;
-    const watched = authority.current(scheduleId);
+    let watched = authority.current(scheduleId);
     if (watched === undefined) {
       this.nextPoll.delete(scheduleId);
       return;
     }
-    const isCurrent = () => !signal.aborted && ownsScheduler() && authority.current(scheduleId)?.ownerRevision === watched.ownerRevision;
+    let ownerRevision = watched.ownerRevision;
+    const isCurrent = () => !signal.aborted && ownsScheduler() && authority.current(scheduleId)?.ownerRevision === ownerRevision;
     const saved = store.findSetting<StoredWatchState>("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY)?.value;
     let state: WatchState | undefined;
     if (saved?.format === 1 && saved.identity === watched.identity && saved.baseline != null) {
@@ -211,12 +222,36 @@ export class SchedulePullRequestWatcher {
           store.setSetting("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, state);
         }
       }
-      this.nextPoll.set(scheduleId, { identity: watched.identity, at: now() + read.delayMs, baseline: state !== undefined });
+      const mergedAt = read.result?.state === "merged" ? read.result.activity?.mergedAt : undefined;
+      this.nextPoll.set(scheduleId, { identity: watched.identity, ownerRevision: watched.ownerRevision,
+        at: now() + read.delayMs, baseline: state !== undefined, ...(mergedAt === undefined ? {} : { mergedAt }) });
+    }
+    if (!isCurrent()) return;
+    const observed = this.nextPoll.get(scheduleId);
+    const mergedAt = observed?.ownerRevision === watched.ownerRevision ? observed.mergedAt : undefined;
+    const schedule = watched.schedule;
+    // Missing or stale metadata, manual watches and post-merge schedules never expire by inference.
+    if (this.options.endMergedFollow && schedule.kind !== "manual" && mergedAt !== undefined && Number.isSafeInteger(mergedAt)
+      && mergedAt > schedule.createdAt && mergedAt <= now()
+      && (now() - mergedAt >= MERGE_GRACE_MS || store.hasSuccessfulScheduleRunSince(scheduleId, mergedAt))) {
+      this.options.endMergedFollow(schedule, watched.rule, mergedAt);
+      return;
+    }
+    if (timed?.revision === schedule.revision) {
+      const advanced = await timed.fire();
+      // Only our own status receipt may advance the revision used to dispatch
+      // a change detected by the very same poll. An intervening edit wins.
+      if (!advanced || !state?.pending || signal.aborted || !ownsScheduler()) return;
+      const latest = authority.current(scheduleId);
+      if (!latest || latest.schedule.revision !== advanced.revision || latest.identity !== watched.identity) return;
+      watched = latest;
+      ownerRevision = latest.ownerRevision;
     }
     const pending = state?.pending;
     if (state === undefined || pending === undefined || !isCurrent() || (pending.retryAt ?? 0) > now() ||
       (state.lastDispatchedAt !== undefined && now() - state.lastDispatchedAt < MIN_RETRIGGER_MS)) return;
-    const ownsRule = () => !signal.aborted && ownsScheduler() && authority.current(scheduleId)?.identity === watched.identity;
+    const identity = watched.identity;
+    const ownsRule = () => !signal.aborted && ownsScheduler() && authority.current(scheduleId)?.identity === identity;
     const accepted = await this.options.dispatch(watched.schedule, pending, ownsRule);
     if (!accepted || signal.aborted || !ownsScheduler() || authority.current(scheduleId)?.identity !== watched.identity) return;
     const latest = store.findSetting<WatchState>("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY)?.value;

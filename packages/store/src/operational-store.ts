@@ -17513,6 +17513,11 @@ export class OperationalStore {
     readonly hookSkipped: boolean;
     readonly runId: string;
     readonly pullRequestUrl: string;
+  } | {
+    readonly kind: "pr_follow_ended";
+    readonly runId: string;
+    readonly pullRequestUrl: string;
+    readonly mergedAt: number;
   }): ScheduleRecord {
     return this.write(() => {
       if (this.findPendingScheduleDeletionCleanupForSchedule(input.id) !== undefined) {
@@ -17619,6 +17624,20 @@ export class OperationalStore {
         )) this.deleteSetting("service", input.id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY);
       }
       const saved = this.getSchedule(input.id);
+      if (typeof occurrence === "object" && occurrence.kind === "pr_follow_ended") {
+        const rule = storedSchedulePullRequestRule(existing?.executionSnapshot);
+        if (!existing?.enabled || saved.enabled || saved.nextRunAt !== undefined || existing.kind === "manual"
+          || existing.kind === "one_shot" || existing.revision !== input.expectedRevision || !isRecord(rule)
+          || rule["url"] !== occurrence.pullRequestUrl || !Number.isSafeInteger(occurrence.mergedAt)
+          || occurrence.mergedAt <= existing.createdAt || occurrence.mergedAt > now) {
+          throw new StoreError("A merged PR receipt requires a current recurring follow.");
+        }
+        this.upsertScheduleRunHistory({
+          schedule: saved, runId: occurrence.runId, firedAt: now, finishedAt: now, status: "skipped", historyOnly: true,
+          detail: { reason: "PR_FOLLOW_MERGED", pullRequestUrl: occurrence.pullRequestUrl, mergedAt: occurrence.mergedAt, costAttribution: "zero" }
+        });
+        this.appendOwnerEvent("schedule-pr-follow-ended", now, { type: "schedule_history_changed" });
+      }
       if (typeof occurrence === "object" && occurrence.kind === "pr_status_only") {
         if (existing?.nextRunAt === undefined || existing.nextRunAt > now) {
           throw new StoreError("A PR status receipt requires a due Schedule.");
@@ -19114,6 +19133,15 @@ export class OperationalStore {
         traceId: `${traceScope}:aborted`
       });
     }
+  }
+
+  hasSuccessfulScheduleRunSince(scheduleId: string, since: number): boolean {
+    this.assertOpen();
+    return this.database.prepare(`
+      SELECT 1 FROM schedule_run_history
+      WHERE schedule_id = ? AND fired_at >= ? AND lower(status) IN ('completed', 'success', 'succeeded')
+      LIMIT 1
+    `).get(scheduleId, since) !== undefined;
   }
 
   markScheduleRunRead(

@@ -15,7 +15,8 @@ afterEach(() => {
 
 function createFixture(
   responses: CodeHostProviderResult[] | ((authority: SchedulePullRequestAuthorization) => readonly CodeHostProvider[]),
-  rule: SchedulePullRequestRule = { url: "https://github.com/acme/repo/pull/42", change: "any" }
+  rule: SchedulePullRequestRule = { url: "https://github.com/acme/repo/pull/42", change: "any" },
+  timed = false
 ) {
   const dir = mkdtempSync(join(tmpdir(), "joko-pr-watch-"));
   const store = new OperationalStore(join(dir, "store.db"));
@@ -40,7 +41,9 @@ function createFixture(
   store.upsertSchedule({
     id: "sched-pr",
     name: "Watch PR",
-    kind: "manual",
+    kind: timed ? "interval" : "manual",
+    ...(timed ? { anchorAt: 1, expression: "300000", nextRunAt: 900_001 } : {}),
+    now: 1,
     timezone: "UTC",
     enabled: true,
     sessionMode: "bound",
@@ -75,22 +78,23 @@ function createFixture(
     supports: () => true,
     getPullRequest: vi.fn(async () => responses[Math.min(index++, responses.length - 1)]!)
   }];
+  const endMergedFollow = vi.fn();
   const watcher = new SchedulePullRequestWatcher({
     store,
     authority,
     providers,
     now: () => clock,
     ownsScheduler: () => true,
-    dispatch
+    dispatch,
+    endMergedFollow
   });
   return {
     watcher,
+    store,
+    endMergedFollow,
     dispatch,
     async pollOnce() {
-      watcher.tick();
-      await vi.waitFor(() => {
-        expect((watcher as unknown as { running: boolean }).running).toBe(false);
-      });
+      await watcher.tick();
     },
     advance(ms: number) { clock += ms; }
   };
@@ -111,6 +115,61 @@ function prResult(overrides: Partial<CodeHostProviderResult>): CodeHostProviderR
     ...overrides
   };
 }
+
+describe("ending recurring PR follows", () => {
+  const mergedAt = 900_000;
+  const rule = { url: "https://github.com/acme/repo/pull/42", change: "review" } as const;
+  const merged = prResult({ state: "merged", activity: { mergedAt } });
+
+  it.each([
+    ["success", -1, false], ["skipped", 0, false], ["failed", 1, false], ["completed", 0, true], ["success", 1, true]
+  ] as const)("checks %s by fire time at merge offset %i before running the timer", async (status, offset, ends) => {
+    const f = createFixture([merged], rule, true);
+    f.store.recordScheduleOccurrence({ scheduleId: "sched-pr", runId: "check", status,
+      firedAt: mergedAt + offset, finishedAt: mergedAt + 1_000 });
+    const schedule = f.store.getSchedule("sched-pr");
+    const fire = vi.fn(async () => undefined);
+    await f.watcher.tick(new Map([[schedule.id, { revision: schedule.revision, fire }]]));
+    expect(f.endMergedFollow).toHaveBeenCalledTimes(ends ? 1 : 0);
+    expect(fire).toHaveBeenCalledTimes(ends ? 0 : 1);
+    expect(f.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("ends at two hours only on a verified merge after creation and leaves manual watches alone", async () => {
+    const f = createFixture([merged], rule, true);
+    f.advance(mergedAt + 7_200_000 - 1_000_000 - 5_000);
+    await f.pollOnce();
+    expect(f.endMergedFollow).not.toHaveBeenCalled();
+    f.advance(5_000);
+    await f.pollOnce();
+    expect(f.endMergedFollow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "sched-pr" }), rule, mergedAt);
+    for (const [result, timed] of [
+      [merged, false], [prResult({ state: "closed", activity: { mergedAt } }), true],
+      [prResult({ state: "merged", activity: { mergedAt: 1 } }), true], [prResult({ state: "merged", activity: {} }), true]
+    ] as const) {
+      const other = createFixture([result], rule, timed);
+      other.advance(8_000_000);
+      await other.pollOnce();
+      expect(other.endMergedFollow).not.toHaveBeenCalled();
+    }
+  });
+
+  it("discards a late merge when the original schedule is edited during the read", async () => {
+    let resolve!: (result: CodeHostProviderResult) => void;
+    const response = new Promise<CodeHostProviderResult>(complete => { resolve = complete; });
+    const read = vi.fn(() => response);
+    const f = createFixture(() => [{ capability: "code-host.pull-request", supports: () => true, getPullRequest: read }], rule, true);
+    f.advance(8_000_000);
+    const pending = f.watcher.tick();
+    expect(read).toHaveBeenCalledOnce();
+    const current = f.store.getSchedule("sched-pr");
+    f.store.upsertSchedule({ ...current, name: "Revised", expectedRevision: current.revision });
+    resolve(merged);
+    await pending;
+    expect(f.endMergedFollow).not.toHaveBeenCalled();
+    expect(f.dispatch).not.toHaveBeenCalled();
+  });
+});
 
 describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
   it.each([

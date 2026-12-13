@@ -5775,7 +5775,9 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
     error: optionalError(error),
     sessionId: record.sessionId ?? "",
     finishedAt: optionalTimestamp(finishedAt),
-    resultText: record.status === "skipped" && detail["reason"] === "PR_HOOK_STATUS_ONLY" && pullRequestUrl.startsWith("https://github.com/")
+    resultText: record.status === "skipped" && detail["reason"] === "PR_FOLLOW_MERGED" && pullRequestUrl
+      ? `Pull request merged. Follow-up ended for ${pullRequestUrl}`
+      : record.status === "skipped" && detail["reason"] === "PR_HOOK_STATUS_ONLY" && pullRequestUrl.startsWith("https://github.com/")
       ? '[PR_HOOK_STATUS_ONLY] The pre-run hook did not run this round. A separate watcher triggers it on matching PR changes. Choose "any" to run it every scheduled round.'
       : typeof script["resultText"] === "string" ? redactSecrets(script["resultText"]) : "",
     zeroCost: detail["costAttribution"] === "zero",

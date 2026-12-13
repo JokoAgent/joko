@@ -377,6 +377,18 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect((await history()).map(run => run.outcome)).toEqual([
       ScheduleRunOutcome.SKIPPED, ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED
     ]);
+    const ended = (await history())[0]!;
+    expect(ended).toMatchObject({ zeroCost: true, sessionId: "", pullRequestUrl: url,
+      resultText: `Pull request merged. Follow-up ended for ${url}` });
+    expect(ended.preRun).toBeUndefined();
+    expect(ended.readAt).toEqual(ended.finishedAt);
+    expect(store.getScheduleRun(BigInt(ended.triggerId)).detail).toMatchObject({ reason: "PR_FOLLOW_MERGED", mergedAt });
+    expect(store.getSchedule(scheduleId)).toMatchObject({ enabled: false, executionSnapshot: { scheduler: { expireAt: clock } } });
+    expect(store.getSchedule(scheduleId).nextRunAt).toBeUndefined();
+    clock += 300_000;
+    await scheduler.tick();
+    expect(await history()).toHaveLength(3);
+    expect(readableChecks).toBe(2);
     expect(store.getSchedule(scheduleId).lastRunAt).toBe(dispatchedAt);
     expect(host.adapter().sendCalls).toHaveLength(1);
   });

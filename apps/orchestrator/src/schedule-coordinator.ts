@@ -18,6 +18,7 @@ import {
   scheduleExtensionSnapshot,
   scheduleNativeSubscriptionKey,
   scheduleWorktreeConfiguration,
+  withScheduleExtensionSnapshot,
   type ScheduleExtensionSnapshot,
   type ScheduleWorktreeConfiguration
 } from "./schedule-extensions.js";
@@ -26,7 +27,8 @@ import { SchedulePluginEventQueue, schedulePluginEventContext, type SchedulePlug
 import {
   SchedulePullRequestAuthorization,
   SchedulePullRequestWatcher,
-  type SchedulePullRequestWakeup
+  type SchedulePullRequestWakeup,
+  type TimedPullRequestCheck
 } from "./schedule-pull-request-watcher.js";
 import {
   durableSchedulePreRunHookResult,
@@ -229,6 +231,19 @@ export class ScheduleCoordinator {
           if (this.#timer === undefined) return false;
           const owner = store.getSchedulerRuntimeOwner();
           return owner?.ownerId === this.#runtime.instanceId() && owner.leaseExpiresAt > this.#now();
+        },
+        endMergedFollow: (schedule, rule, mergedAt) => {
+          if (this.isScheduleDeletionFenced(schedule.id) || this.#activeOccurrences.get(schedule.id)?.size
+            || store.listScheduleRuntimeOccurrences({ scheduleId: schedule.id, limit: 1 }).length) return;
+          const now = this.#now();
+          const extension = scheduleExtensionSnapshot(schedule.executionSnapshot);
+          store.upsertSchedule({
+            ...copyScheduleForCoordinator(schedule, { enabled: false, expectedRevision: schedule.revision, now }),
+            executionSnapshot: withScheduleExtensionSnapshot(schedule.executionSnapshot, { ...extension, expireAt: now })
+          }, {
+            kind: "pr_follow_ended", mergedAt, pullRequestUrl: rule.url,
+            runId: scheduledRunId(JSON.stringify(["pr-follow-ended", schedule.id, schedule.createdAt, rule.url, mergedAt, String(schedule.revision)]))
+          });
         },
         dispatch: (schedule, wakeup, isCurrent) => this.dispatchPullRequestWakeup(schedule, wakeup, isCurrent)
       });
@@ -519,26 +534,18 @@ export class ScheduleCoordinator {
         if (page.length < 100) break;
       }
       const waiting: SchedulerWaitingSchedule[] = [];
+      const timedPullRequests = new Map<string, TimedPullRequestCheck>();
       for (const schedule of dueSchedules) {
         // Loading, hooks and scripts retain their own occurrence until they
         // settle. A later scan must still admit unrelated due Schedules.
         if ((this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0) continue;
         const extension = occurrenceExtension(schedule);
-        const rule = timedPullRequestCheck(extension);
-        if (rule !== undefined) {
-          const nextRunAt = nextScheduleOccurrenceOrUndefined(schedule, dueAt);
-          // A status-only round has a receipt even without a configured gate.
-          // It proves neither a provider reply nor a watcher dispatch.
-          this.#store.upsertSchedule(copyScheduleForCoordinator(schedule, {
-            enabled: nextRunAt !== undefined,
-            ...(nextRunAt === undefined ? {} : { nextRunAt }),
-            expectedRevision: schedule.revision,
-            now: dueAt
-          }), {
-            kind: "pr_status_only",
-            hookSkipped: extension?.preRunHook !== undefined,
-            runId: scheduledRunId(`pr-status-${occurrenceOperationId(schedule.id, schedule.nextRunAt ?? dueAt)}`),
-            pullRequestUrl: rule.url
+        if (extension?.followPullRequest) {
+          // Join the authorized watcher sweep before consuming the timer. A
+          // merge can end this follow instead of starting another hook or run.
+          timedPullRequests.set(schedule.id, {
+            revision: schedule.revision,
+            fire: () => this.fireTimedPullRequest(schedule, extension, dueAt)
           });
           continue;
         }
@@ -559,7 +566,11 @@ export class ScheduleCoordinator {
       this.#runtime.syncWaiting(waiting);
       if (waiting.length > 0) this.#logConcurrencyGateHolding(waiting);
       else this.#resetGateLogState();
-      this.#pullRequests?.tick();
+      if (this.#pullRequests) {
+        const sweep = this.#pullRequests.tick(timedPullRequests);
+        if (timedPullRequests.size) dispatches.push(sweep);
+        else void sweep.catch(() => undefined);
+      }
       this.pluginEvents.tick();
       this.resultDelivery?.drain();
     } finally {
@@ -690,6 +701,25 @@ export class ScheduleCoordinator {
         detail: { reason: "The task for these plugin events could not be created.", costAttribution: "zero" } });
     }
     return recorded();
+  }
+
+  private async fireTimedPullRequest(schedule: ScheduleRecord, extension: ScheduleExtensionSnapshot, dueAt: number): Promise<ScheduleRecord | undefined> {
+    if (this.isScheduleDeletionFenced(schedule.id) || this.#activeOccurrences.get(schedule.id)?.size) return;
+    const rule = timedPullRequestCheck(extension);
+    if (!rule) {
+      const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic" }, extension);
+      await dispatch?.catch((error: unknown) => this.recordFailure(schedule, error));
+      return;
+    }
+    const nextRunAt = nextScheduleOccurrenceOrUndefined(schedule, dueAt);
+    return this.#store.upsertSchedule(copyScheduleForCoordinator(schedule, {
+      enabled: nextRunAt !== undefined, ...(nextRunAt === undefined ? {} : { nextRunAt }), expectedRevision: schedule.revision, now: dueAt
+    }), {
+      kind: "pr_status_only",
+      hookSkipped: extension.preRunHook !== undefined,
+      runId: scheduledRunId(`pr-status-${occurrenceOperationId(schedule.id, schedule.nextRunAt ?? dueAt)}`),
+      pullRequestUrl: rule.url
+    });
   }
 
   private async dispatchPullRequestWakeup(
