@@ -203,6 +203,33 @@ describe("Built-in conversation authority and execution", () => {
     expect(home.directory()).toEqual([f.joined]);
   });
 
+  it.each(["snapshot", "timeout"])("keeps a newer restore through a late directory %s, an old hide receipt and restart", async outcome => {
+    const f = await fixture(), target = { roomId: f.room.id, joinId: f.joined.joinId };
+    const hide = create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, action: "remove-list", operationId: "original-hide", expectedRevision: f.joined.revision });
+    const hidden = await f.foreign.manage(hide, authority());
+    let home: PartnerNetworkHome;
+    const connect = (options: PartnerNetworkRemoteOptions) => {
+      const remote = createPartnerNetworkRemote(options);
+      return { ...remote, client: { ...remote.client,
+        getPartnerNetwork: async (...args: Parameters<typeof remote.client.getPartnerNetwork>) => {
+          const result = await remote.client.getPartnerNetwork(...args);
+          await home.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, action: "restore-list",
+            operationId: "restore-during-refresh", expectedRevision: hidden.revision }), authority());
+          if (outcome === "timeout") throw new ConnectError("late timeout", Code.DeadlineExceeded);
+          return result;
+        }
+      } };
+    };
+    home = new PartnerNetworkHome({ ...f.foreignOptions, connect }); await home.initialize(); cleanups.push(() => home.close());
+    const expected = { removedFromList: false, availability: "available", revision: hidden.revision + 1n, readSequence: hidden.readSequence };
+    expect(await home.refresh(authority())).toMatchObject([expected]);
+    await home.manage(hide, authority());
+    expect(home.directory()).toMatchObject([expected]);
+    const reopened = new PartnerNetworkHome(f.foreignOptions); await reopened.initialize(); cleanups.push(() => reopened.close());
+    expect(reopened.directory()).toMatchObject([expected]);
+  });
+
   it("keeps a later hide in Home when an older successful restore reply arrives last", async () => {
     const f = await fixture(), target = { roomId: f.room.id, joinId: f.joined.joinId };
     const hidden = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,

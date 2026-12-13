@@ -141,8 +141,11 @@ export class PartnerNetworkHome {
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
       for (;;) { const row = rows[next++]; if (!row) break;
+        const observed = row.room;
         try { await this.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: row.roomId, joinId: row.id }), auth); }
-        catch (error) { this.#check(auth); const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
+        catch (error) { this.#check(auth);
+          if (row.status !== "joined" || row.room !== observed) continue;
+          const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
           row.room = toJsonString(contract.PartnerNetworkRoomSchema, { ...room, availability: error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code) ? "denied" : "unavailable" }); }
       }
     }));
@@ -150,9 +153,24 @@ export class PartnerNetworkHome {
   }
   async snapshot(request: contract.GetPartnerNetworkRequest, auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">): Promise<contract.PartnerNetworkSnapshot> {
     const row = this.#room(request.joinId, request.roomId), result = await this.#client(row, auth).client.getPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth?.signal ?? this.signal }); this.#check(auth);
-    if (!result.snapshot?.room) throw invalid(); this.#validateRoom(result.snapshot.room, row);
-    row.room = toJsonString(contract.PartnerNetworkRoomSchema, result.snapshot.room); await this.#save(); this.#check(auth);
-    return create(contract.PartnerNetworkSnapshotSchema, { ...result.snapshot, room: this.#public(row) });
+    if (!result.snapshot) throw invalid();
+    return this.#storeSnapshot(row, result.snapshot, auth);
+  }
+  async #storeSnapshot(row: Joined, snapshot: contract.PartnerNetworkSnapshot, auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">): Promise<contract.PartnerNetworkSnapshot> {
+    const room = snapshot.room;
+    if (!room) throw invalid();
+    this.#validateRoom(room, row);
+    if (row.status !== "joined") throw denied();
+    const current = this.#public(row);
+    if (room.revision < current.revision || room.revision === current.revision && room.removedFromList !== current.removedFromList) {
+      throw new ConnectError("Refresh this conversation.", Code.Aborted);
+    }
+    // Keep the messages and the directory at the same authority revision across the asynchronous disk write.
+    const stored = toJsonString(contract.PartnerNetworkRoomSchema, room);
+    row.room = stored;
+    await this.#save(); this.#check(auth);
+    if (row.status !== "joined" || row.room !== stored) throw new ConnectError("Refresh this conversation.", Code.Aborted);
+    return create(contract.PartnerNetworkSnapshotSchema, { ...snapshot, room: this.#public(row) });
   }
   async failures(request: contract.ReadPartnerNetworkFailuresRequest, auth: PartnerNetworkAuthority): Promise<contract.ReadPartnerNetworkFailuresResponse> {
     if (request.sourceMessageIds.length > 100) throw invalid();
@@ -171,10 +189,10 @@ export class PartnerNetworkHome {
   }
   async plan(request: contract.PlanPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PlanPartnerNetworkResponse> {
     const row = this.#room(request.joinId, request.roomId), result = await this.#client(row, auth).client.planPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);
-    if (!result.snapshot?.room) throw invalid(); this.#validateRoom(result.snapshot.room, row);
+    if (!result.snapshot) throw invalid();
     if (result.plan && result.plan.roomId !== row.roomId) throw invalid();
-    row.room = toJsonString(contract.PartnerNetworkRoomSchema, result.snapshot.room); await this.#save(); this.#check(auth);
-    return create(contract.PlanPartnerNetworkResponseSchema, { ...result, $typeName: undefined, snapshot: { ...result.snapshot, room: this.#public(row) } });
+    const snapshot = await this.#storeSnapshot(row, result.snapshot, auth);
+    return create(contract.PlanPartnerNetworkResponseSchema, { ...result, $typeName: undefined, snapshot });
   }
   async invite(request: contract.InvitePartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.InvitePartnerNetworkResponse> {
     const row = this.#room(request.joinId, request.roomId), result = await this.#client(row, auth).client.invitePartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);
@@ -199,6 +217,8 @@ export class PartnerNetworkHome {
         throw new ConnectError("Refresh this conversation before restoring it.", Code.Aborted);
       }
     }
+    // A replayed mutation receipt may precede a later list change. Never persist it over the newer directory.
+    if (result.room.revision < this.#public(row).revision) return this.#public(row);
     row.room = toJsonString(contract.PartnerNetworkRoomSchema, result.room); if (request.action === "leave") row.status = "left";
     await this.#save(); this.#check(auth); return this.#public(row);
   }
