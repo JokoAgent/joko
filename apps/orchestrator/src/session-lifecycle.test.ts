@@ -346,6 +346,113 @@ describe("durable task lifecycle cleanup", () => {
     expect(fixture.store.getSession(fixture.sessionId).descriptor.archived).toBe(true);
     expect(fixture.store.getSession(fixture.sessionId).descriptor.deletedAt).toBeUndefined();
   });
+
+  it("refuses ordinary unarchive for archived collaboration Worker sessions while allowing ordinary archived tasks", async () => {
+    const fixture = createFixture();
+    const services = servicesFor(fixture);
+    const workerSessionId = "session-collab-worker";
+    fixture.store.createSession({
+      id: workerSessionId,
+      backendId: "backend",
+      targetId: "target",
+      title: "Archived Worker",
+      binding: { opaqueRef: "native/worker", generation: 0 },
+      pinned: false,
+      archived: false,
+      permissionMode: "ask",
+      planMode: false,
+      fastMode: false,
+      createdAt: 1,
+      updatedAt: 1
+    });
+    const goal = fixture.store.createCollaborationGoal({
+      id: "goal-unarchive-guard",
+      leadSessionId: fixture.sessionId,
+      expectedSessionGeneration: 0,
+      title: "Guard Goal",
+      objective: "Verify worker lifecycle",
+      createdAt: 1
+    });
+    const worker = fixture.store.claimDeferredEffectOperation<{ readonly workerId: string }>(
+      { id: "op-create-worker-guard", kind: "create_collaboration_worker", body: { workerId: "worker-unarchive-guard" } },
+      (store) => {
+        store.reserveCollaborationWorker({
+          id: "worker-unarchive-guard",
+          goalId: goal.id,
+          callerLeadSessionId: fixture.sessionId,
+          expectedGoalRevision: goal.revision,
+          createOperationId: "op-create-worker-guard",
+          backendId: "backend",
+          targetId: "target",
+          permissionMode: "ask",
+          planMode: false,
+          fastMode: false,
+          label: "auditor",
+          role: "reviewer",
+          assignment: "Inspect",
+          softLimit: 5,
+          hardLimit: 8,
+          createdAt: 1
+        });
+      }
+    );
+    const reservedWorker = fixture.store.getCollaborationWorker("worker-unarchive-guard");
+    expect(worker.claimed).toBe(true);
+    const bound = fixture.store.bindCollaborationWorkerSession({
+      workerId: reservedWorker.id,
+      callerLeadSessionId: fixture.sessionId,
+      expectedRevision: reservedWorker.revision,
+      sessionId: workerSessionId,
+      expectedSessionGeneration: 0,
+      expectedBackendInstanceGeneration: 0,
+      updatedAt: 2
+    });
+    const stopped = fixture.store.updateCollaborationWorkerState({
+      workerId: reservedWorker.id,
+      callerLeadSessionId: fixture.sessionId,
+      expectedRevision: bound.revision,
+      status: "stopped",
+      updatedAt: 3
+    });
+    fixture.store.updateCollaborationWorkerState({
+      workerId: reservedWorker.id,
+      callerLeadSessionId: fixture.sessionId,
+      expectedRevision: stopped.revision,
+      status: "archived",
+      runtimeReleased: true,
+      updatedAt: 4
+    });
+    const storedWorkerSession = fixture.store.getSession(workerSessionId);
+    fixture.store.updateSession(workerSessionId, { archived: true }, storedWorkerSession.revision, 3);
+
+    await expect(services.operation.submitOperation(
+      archiveRequest(fixture.connection.id, "unarchive-collab-worker", workerSessionId, false),
+      context()
+    )).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(fixture.store.getSession(workerSessionId).descriptor.archived).toBe(true);
+
+    // Ordinary archived task still unarchives cleanly
+    const ordinaryId = "session-ordinary-archived";
+    fixture.store.createSession({
+      id: ordinaryId,
+      backendId: "backend",
+      targetId: "target",
+      title: "Ordinary Archived",
+      binding: { opaqueRef: "native/ordinary", generation: 0 },
+      pinned: false,
+      archived: true,
+      permissionMode: "ask",
+      planMode: false,
+      fastMode: false,
+      createdAt: 1,
+      updatedAt: 1
+    });
+    await services.operation.submitOperation(
+      archiveRequest(fixture.connection.id, "unarchive-ordinary-task", ordinaryId, false),
+      context()
+    );
+    expect(fixture.store.getSession(ordinaryId).descriptor.archived).toBe(false);
+  });
 });
 
 function servicesFor(fixture: ReturnType<typeof createFixture>, overrides: Record<string, unknown> = {}) {

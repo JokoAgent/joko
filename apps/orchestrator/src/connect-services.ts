@@ -285,7 +285,7 @@ import {
   clearProviderRateLimit,
   providerRateLimitSettingKey
 } from "./provider-rate-limit.js";
-import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
+import { incomingPairedWorker, isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import {
   PROVIDER_ACCOUNT_USAGE_CAPABILITY,
   type ProviderAccountUsageProvider,
@@ -9817,6 +9817,20 @@ function assertNotActiveCollaborationWorkerSession(store: OperationalStore, sess
   const boundWorker = store.findCollaborationWorkerBySession?.(sessionId);
   if (boundWorker !== undefined && boundWorker.status !== "archived" && !boundWorker.runtimeReleased) {
     throw new ConnectError("Archive this Worker from its collaboration team so its runtime shutdown can be confirmed.", Code.FailedPrecondition);
+  }
+}
+
+function assertCanUnarchiveCollaborationWorkerSession(store: OperationalStore, sessionId: string): void {
+  let hasIncomingPairedWorker = false;
+  try {
+    hasIncomingPairedWorker = incomingPairedWorker(store, sessionId) !== undefined;
+  } catch {
+    hasIncomingPairedWorker = true;
+  }
+  if (hasIncomingPairedWorker
+    || store.findCollaborationWorkerBySession?.(sessionId) !== undefined
+    || store.sessionCreationServiceKind(sessionId) === "collaboration") {
+    throw new ConnectError("Archived collaboration Worker conversations are read-only and cannot be unarchived.", Code.FailedPrecondition);
   }
 }
 
@@ -19911,6 +19925,7 @@ async function dispatchMutation(
         if (!payload.value.archived && personalPurpose.editing === "ended") throw new ConnectError("Create a new personal task or resolve the retained source merge from Settings.", Code.FailedPrecondition);
       }
       if (!payload.value.archived) {
+        assertCanUnarchiveCollaborationWorkerSession(dependencies.store, payload.value.sessionId);
         // A crash after SSH registration but before the Session commit leaves the
         // checkout active while the task is still archived. Recheck that exact lease.
         const worktree = existing.descriptor.worktree;
@@ -27058,6 +27073,9 @@ async function updateSessionOperation(
     kind,
     body: mutation,
     commit: (store) => {
+      if (patch.archived === false) {
+        assertCanUnarchiveCollaborationWorkerSession(store, sessionId);
+      }
       if (patch.pinned !== undefined && store.findPendingSessionLifecycleCleanup(sessionId) !== undefined) {
         throw new ConnectError("Wait for the task lifecycle transition to finish before changing its pin.", Code.FailedPrecondition);
       }

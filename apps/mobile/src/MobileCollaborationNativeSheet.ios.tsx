@@ -40,20 +40,33 @@ function Content(props: MobileCollaborationNativeSheetProps) {
       {action(copy.lead, props.onLead)}
       {view.self && view.self.status !== CollaborationWorkerStatus.ARCHIVED && action(copy.archive, () => props.onArchive(view.self!))}
     </Section>}
-    {!props.loading && view?.role === "lead" && !props.showForm && <>
-      <Section title={copy.workers}>
-        {capacity && <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(props.colors.muted)]}>{capacity}</Text>}
-        {view.tree?.workers.filter(value => value.status !== CollaborationWorkerStatus.ARCHIVED).map(worker => <Group key={worker.workerId}>
-          <Button onPress={() => props.onOpen(worker)} modifiers={[buttonStyle("plain"), disabled(block || !worker.sessionId),
-            frame({ minHeight: 52 }), onLongPressGesture(() => { if (!block) props.onArchive(worker); })]}>
+    {!props.loading && view?.role === "lead" && !props.showForm && (() => {
+      const activeLocal = view.tree?.workers.filter(value => value.status !== CollaborationWorkerStatus.ARCHIVED) ?? [];
+      const archivedLocal = view.tree?.workers.filter(value => value.status === CollaborationWorkerStatus.ARCHIVED) ?? [];
+      const activePaired = view.tree?.pairedWorkers.filter(worker => worker.state !== "archived") ?? [];
+      const archivedPaired = view.tree?.pairedWorkers.filter(worker => worker.state === "archived") ?? [];
+      return <>
+        <Section title={copy.workers}>
+          {capacity && <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(props.colors.muted)]}>{capacity}</Text>}
+          {activeLocal.map(worker => <Group key={worker.workerId}>
+            <Button onPress={() => props.onOpen(worker)} modifiers={[buttonStyle("plain"), disabled(block || !worker.sessionId),
+              frame({ minHeight: 52 }), onLongPressGesture(() => { if (!block) props.onArchive(worker); })]}>
+              <Text>{worker.label} · {worker.role}</Text><Text modifiers={[foregroundStyle(props.colors.muted)]}>{mobileWorkerStatus(worker, props.locale)}</Text>
+            </Button>
+            {!!worker.error?.message && <Text modifiers={[foregroundStyle(props.colors.negative)]}>{worker.error.message}</Text>}
+            {action(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
+          </Group>)}
+          {activePaired.map(worker => <NativePairedWorker key={worker.workerId} worker={worker} {...props} />)}
+        </Section>
+        {(archivedLocal.length > 0 || archivedPaired.length > 0) && <Section title={copy.archived}>
+          {archivedLocal.map(worker => <Button key={worker.workerId} onPress={() => props.onOpen(worker)} modifiers={[buttonStyle("plain"), disabled(block || !worker.sessionId), frame({ minHeight: 52 })]}>
             <Text>{worker.label} · {worker.role}</Text><Text modifiers={[foregroundStyle(props.colors.muted)]}>{mobileWorkerStatus(worker, props.locale)}</Text>
-          </Button>
-          {!!worker.error?.message && <Text modifiers={[foregroundStyle(props.colors.negative)]}>{worker.error.message}</Text>}
-          {action(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
-        </Group>)}
-        {view.tree?.pairedWorkers.filter(worker => worker.state !== "archived").map(worker => <NativePairedWorker key={worker.workerId} worker={worker} {...props} />)}
-      </Section><Section>{action(copy.create, props.onCreate, !props.targets.length && !props.devices?.length)}{action(copy.end, props.onEnd)}</Section>
-    </>}
+          </Button>)}
+          {archivedPaired.map(worker => <NativePairedWorker key={worker.workerId} worker={worker} {...props} />)}
+        </Section>}
+        <Section>{action(copy.create, props.onCreate, !props.targets.length && !props.devices?.length)}{action(copy.end, props.onEnd)}</Section>
+      </>;
+    })()}
     {!props.loading && props.showForm && <>
       {(!!props.devices?.length || !!props.selectedDevice) && <Section title={copy.executionComputer}>
         <Picker label={copy.executionComputer} selection={props.selectedDevice ?? ""} onSelectionChange={id => props.onDevice?.(id)} modifiers={[pickerStyle("menu"), disabled(block)]}>

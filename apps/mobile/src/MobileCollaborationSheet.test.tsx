@@ -155,4 +155,28 @@ describe("mobile collaboration native form controller", () => {
     expect(host.textContent).not.toContain("reviewer · Complete");
     await act(async () => complete(shown)); expect(host.textContent).not.toContain("reviewer · Complete");
   });
+  it("shows archived local and paired workers read-only under the Archived section without archive actions", async () => {
+    const tree = create(CollaborationGoalTreeSchema, {
+      workers: [
+        { workerId: "worker-active", sessionId: "session-active", label: "builder", role: "developer", status: CollaborationWorkerStatus.RUNNING },
+        { workerId: "worker-archived", sessionId: "session-archived", label: "auditor", role: "reviewer", status: CollaborationWorkerStatus.ARCHIVED }
+      ],
+      pairedWorkers: [
+        { workerId: "paired-archived", label: "remote-qa", role: "tester", deviceId: "mac-2", deviceName: "Mac Studio", state: "archived" }
+      ]
+    });
+    const value = api({ role: "lead", tree });
+    await render(value);
+    expect(host.textContent).toContain("Archived");
+    expect(host.textContent).toContain("auditor · reviewer");
+    expect(host.textContent).toContain("remote-qa · tester");
+    expect(host.querySelector('[aria-label="Archive worker · auditor"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Archive worker · builder"]')).not.toBeNull();
+    await press("auditor · Archived");
+    expect(value.openWorker).toHaveBeenCalledWith(
+      expect.objectContaining({ role: "lead" }),
+      expect.objectContaining({ workerId: "worker-archived", sessionId: "session-archived" }),
+      expect.any(AbortSignal)
+    );
+  });
 });

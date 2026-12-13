@@ -103,20 +103,37 @@ export function MobileCollaborationViewContent(props: MobileCollaborationViewPro
       {button(copy.lead, props.onLead)}
       {view.self && view.self.status !== CollaborationWorkerStatus.ARCHIVED && button(copy.archive, () => props.onArchive(view.self!))}
     </>}
-    {!props.loading && view?.role === "lead" && !props.showForm && <>
-      <Text style={[styles.title, { color: colors.ink }]}>{copy.workers}</Text>
-      {mobileCollaborationCapacity(view, locale) && <Text style={{ color: colors.muted }}>{mobileCollaborationCapacity(view, locale)}</Text>}
-      {view.tree?.workers.filter(worker => worker.status !== CollaborationWorkerStatus.ARCHIVED).map(worker => <View key={worker.workerId}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`${worker.label} · ${mobileWorkerStatus(worker, locale)}`}
-          accessibilityHint={copy.archive} disabled={disabled || !worker.sessionId}
-          onPress={() => props.onOpen(worker)} onLongPress={() => props.onArchive(worker)} style={[styles.worker, { borderColor: colors.border }]}>
-          <Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text><Text style={{ color: colors.muted }}>{mobileWorkerStatus(worker, locale)}</Text>
-          {!!worker.error?.message && <Text style={{ color: colors.negative }}>{worker.error.message}</Text>}
-        </Pressable>{button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
-      </View>)}
-      {view.tree?.pairedWorkers.filter(worker => worker.state !== "archived").map(worker => <PairedWorkerRow key={worker.workerId} worker={worker} {...props} />)}
-      {view.tree?.goal?.status === CollaborationGoalStatus.ACTIVE && <>{button(copy.create, props.onCreate, !props.targets.length && !props.devices?.length)}{button(copy.end, props.onEnd)}</>}
-    </>}
+    {!props.loading && view?.role === "lead" && !props.showForm && (() => {
+      const activeLocal = view.tree?.workers.filter(worker => worker.status !== CollaborationWorkerStatus.ARCHIVED) ?? [];
+      const archivedLocal = view.tree?.workers.filter(worker => worker.status === CollaborationWorkerStatus.ARCHIVED) ?? [];
+      const activePaired = view.tree?.pairedWorkers.filter(worker => worker.state !== "archived") ?? [];
+      const archivedPaired = view.tree?.pairedWorkers.filter(worker => worker.state === "archived") ?? [];
+      return <>
+        <Text style={[styles.title, { color: colors.ink }]}>{copy.workers}</Text>
+        {mobileCollaborationCapacity(view, locale) && <Text style={{ color: colors.muted }}>{mobileCollaborationCapacity(view, locale)}</Text>}
+        {activeLocal.map(worker => <View key={worker.workerId}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`${worker.label} · ${mobileWorkerStatus(worker, locale)}`}
+            accessibilityHint={copy.archive} disabled={disabled || !worker.sessionId}
+            onPress={() => props.onOpen(worker)} onLongPress={() => props.onArchive(worker)} style={[styles.worker, { borderColor: colors.border }]}>
+            <Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text><Text style={{ color: colors.muted }}>{mobileWorkerStatus(worker, locale)}</Text>
+            {!!worker.error?.message && <Text style={{ color: colors.negative }}>{worker.error.message}</Text>}
+          </Pressable>{button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
+        </View>)}
+        {activePaired.map(worker => <PairedWorkerRow key={worker.workerId} worker={worker} {...props} />)}
+        {(archivedLocal.length > 0 || archivedPaired.length > 0) && <>
+          <Text style={[styles.label, { color: colors.muted }]}>{copy.archived}</Text>
+          {archivedLocal.map(worker => <View key={worker.workerId}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${worker.label} · ${mobileWorkerStatus(worker, locale)}`}
+              disabled={disabled || !worker.sessionId}
+              onPress={() => props.onOpen(worker)} style={[styles.worker, { borderColor: colors.border, opacity: 0.8 }]}>
+              <Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text><Text style={{ color: colors.muted }}>{mobileWorkerStatus(worker, locale)}</Text>
+            </Pressable>
+          </View>)}
+          {archivedPaired.map(worker => <PairedWorkerRow key={worker.workerId} worker={worker} {...props} />)}
+        </>}
+        {view.tree?.goal?.status === CollaborationGoalStatus.ACTIVE && <>{button(copy.create, props.onCreate, !props.targets.length && !props.devices?.length)}{button(copy.end, props.onEnd)}</>}
+      </>;
+    })()}
     {!props.loading && props.showForm && <>
       {(!!props.devices?.length || !!props.selectedDevice) && <View style={styles.stack}><Text style={[styles.label, { color: colors.ink }]}>{copy.executionComputer}</Text>
         {[{ id: "", name: copy.leadComputer }, ...(props.devices ?? []).map(device => ({ id: device.route!.targetDeviceId, name: device.displayName || device.route!.targetDeviceId }))].map(device =>
