@@ -837,10 +837,11 @@ it("discards a late existing-task selection after the share changes computers", 
   const sessionId = "same-task";
   const withSameTask = (base: MobileState): MobileState => {
     const owner = create(SnapshotSchema, { ...base.owner!,
-      sessions: [{ sessionId, displayName: "Share recipient", targetId: "project", backendId: "backend" }],
-      targets: [{ targetId: "project", displayName: "Owned project", backendId: "backend", state: TargetState.ACTIVE }],
-      backends: [{ backendId: "backend", capabilities: { capabilities: [{ name: capabilityNames.inputText,
-        support: CapabilitySupport.SUPPORTED }] } }]
+      sessions: [create(SessionSchema, { sessionId, displayName: "Share recipient", targetId: "project", backendId: "backend" })],
+      targets: [create(TargetSchema, { targetId: "project", displayName: "Owned project", backendId: "backend", state: TargetState.ACTIVE })],
+      backends: [create(BackendDescriptorSchema, { backendId: "backend", capabilities: create(CapabilityManifestSchema, {
+        capabilities: [create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })]
+      }) })]
     });
     return { ...base, owner, detail: owner };
   };
