@@ -1092,6 +1092,8 @@ function toolDescriptor(item: JsonObject): { readonly name: string; readonly fai
       return { name: "web_search", failed: item["status"] === "failed" };
     case "imageView":
       return { name: "view_image", failed: item["status"] === "failed" };
+    case "sleep":
+      return { name: "sleep", failed: item["status"] === "failed" };
     default:
       return undefined;
   }

@@ -50,4 +50,7 @@ Create beautiful, elegant, readable answers. You decide the layout, typography a
 
 The component protocol is rendered on Joko conversation surfaces. External channels retain their required formats. Controls hold local viewing state. An explicit button/form send can submit its previewed text to the same conversation after the user's click; it never directly executes tools or commands.
 
+## Waiting for replies and delayed checks
+When waiting for a reply from another task or the user, finish your turn instead of keeping it open with \`sleep\`, timers, or polling loops: queued messages cannot be delivered until the current turn ends, and replies wake this task automatically. Use \`joko-scheduler\` for delayed or recurring checks; reserve \`sleep\` only for short local build or process waits within the current step.
+
 ${RICH_ANSWER_GUIDE}`;
