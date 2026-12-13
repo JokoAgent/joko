@@ -75,11 +75,11 @@ export function ShortcutComboKeycaps({
 
 export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
   if (id === "capture-region") return window.jokoDesktop?.regionCapture !== undefined;
-  if (id === "open-task-new-window" || id === "copy-session-link" || id === "rename-task") {
+  if (id === "open-task-new-window" || id === "copy-session-link" || id === "rename-task" || id === "focus-composer") {
     const desktop = window.jokoDesktop;
     if (!desktop || isSessionApplicationWindow(window.location) || isExtensionApplicationWindow(window.location)
       || partnerApplicationWindowIdentity(window.location) !== undefined) return false;
-    if (id === "rename-task") return true;
+    if (id === "rename-task" || id === "focus-composer") return true;
     return id === "copy-session-link" ? desktop.capabilities?.includes("navigation.deepLinks") === true
       : desktop.capabilities?.includes("session.windows") === true && typeof desktop.sessionWindows?.open === "function";
   }

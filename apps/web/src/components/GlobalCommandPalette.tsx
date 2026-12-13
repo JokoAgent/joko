@@ -15,7 +15,7 @@ import { Modal, modalOwnsKeyboardEvent } from "./ui.js";
 // Never synthesize keystrokes or infer executable actions from translated labels.
 const commandIds = [
   "new-maker", "open-settings", "toggle-sidebar", "toggle-right-sidebar", "session-history-back", "session-history-forward",
-  "rename-task", "copy-session-link", "open-task-new-window", "zoom-in", "zoom-out", "zoom-reset"
+  "rename-task", "copy-session-link", "open-task-new-window", "focus-composer", "zoom-in", "zoom-out", "zoom-reset"
 ] as const satisfies readonly AppShortcutId[];
 type CommandId = (typeof commandIds)[number];
 type CommandAction = (() => void) | string;
@@ -52,6 +52,16 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
   }, [tasks?.contains]);
   const input = useRef<HTMLInputElement>(null);
   const committed = useRef(false);
+  const trigger = useRef<Element | null>(null);
+  const focusAfterClose = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (open) return;
+    // Let Modal release its lock and restore the trigger before resolving the composer owner.
+    const focus = focusAfterClose.current;
+    focusAfterClose.current = null;
+    if (focus && document.activeElement === trigger.current && !isStartupUpdateInteractionBlocked()) focus();
+    trigger.current = null;
+  }, [open]);
   const listId = useId();
   const platform = currentAppShortcutPlatform();
   useAppShortcut(tasks ? "command-palette" : "command-palette-commands", overrides, event => {
@@ -66,6 +76,7 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
     if (tasks && (document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]')
       || document.querySelector('[data-conversation-search-popover="true"]'))) return false;
     committed.current = false;
+    trigger.current = document.activeElement;
     const needsTask = commandIds.some(id => typeof actions[id] === "object" && shortcutAvailableInWindow(id));
     setTaskFocus(needsTask ? captureTaskCommandFocus(document) : undefined);
     setQuery("");
@@ -119,8 +130,9 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
       setSelected(null);
       return;
     }
+    if (id === "focus-composer" && typeof action === "function") focusAfterClose.current = action;
     setOpen(false);
-    if (typeof action === "function") action();
+    if (typeof action === "function" && id !== "focus-composer") action();
   };
   return <Modal open title={title} showClose closeLabel={t("common.close")} className="shortcut-help command-palette"
     onClose={() => setOpen(false)} initialFocus={() => input.current} ownerDocument={document}>

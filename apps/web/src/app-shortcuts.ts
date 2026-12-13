@@ -24,6 +24,7 @@ export const APP_SHORTCUT_IDS = [
   "copy-session-link",
   "copy-conversation-markdown",
   "open-task-new-window",
+  "focus-composer",
   "capture-region",
   "open-settings",
   "command-palette",
@@ -129,6 +130,7 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   definition("copy-session-link", "app", () => []),
   definition("copy-conversation-markdown", "app", () => []),
   definition("open-task-new-window", "app", () => []),
+  definition("focus-composer", "app", platform => [modCombo("KeyJ", platform)], { yieldsToUserBindings: true }),
   definition("capture-region", "app", (platform) => [combo("KeyA", platform === "darwin"
     ? { ctrl: true, shift: true } : { alt: true, shift: true })], { menuBacked: true, platforms: ["darwin", "win32"] }),
   definition("open-settings", "app", () => [combo("Comma", { meta: true })], {

@@ -254,7 +254,84 @@ describe("Desktop system handoff App boundary", () => {
     expect(renameSession).not.toHaveBeenCalled();
   });
 
+  it("uses focus composer on split B only, after the palette releases its lock, and never retargets A", async ({ onTestFinished }) => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_000);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(window, "scrollBy").mockImplementation(() => undefined);
+    // The mounted TipTap editor needs Range geometry for its focus scroll. jsdom provides none.
+    for (const [key, value] of Object.entries({
+      getClientRects: () => [new DOMRect(0, 0, 1, 16)],
+      getBoundingClientRect: () => new DOMRect(0, 0, 1, 16)
+    })) {
+      const previous = Object.getOwnPropertyDescriptor(Range.prototype, key);
+      Object.defineProperty(Range.prototype, key, { configurable: true, value });
+      onTestFinished(() => {
+        if (previous) Object.defineProperty(Range.prototype, key, previous);
+        else Reflect.deleteProperty(Range.prototype, key);
+      });
+    }
+    const { state, open, press } = taskWindowShortcutFixture("focus-composer");
+    const [a, b] = state.snapshot.sessions;
+    const profile = state.activeProfile!;
+    const navigate = vi.fn();
+    const defaults = { ...state, preferences: { ...state.preferences, appShortcutOverrides: {} } };
+    const chord = { code: "KeyJ", key: "j", shiftKey: false };
+    writeSessionSplitLayout(profile.serverId, addSessionSplit({}, b!.id, a!.id, "right"));
+    const view = renderApp(defaults, { navigate, readDraftSnapshot: async () => ({ revision: 0 }), saveDraft: vi.fn(async () => undefined) });
+    try {
+      await view.render();
+      const pane = view.container.querySelector<HTMLElement>('[data-session-split-pane="task-b"]')!;
+      const editor = pane.querySelector<HTMLElement>(".composer-rich-editor__content")!;
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      const terminal = view.container.appendChild(document.createElement("div"));
+      terminal.className = "xterm";
+      const locks: boolean[] = [];
+      editor.addEventListener("focus", () => locks.push(document.body.classList.contains("modal-open")));
+      await act(async () => { pane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+      trigger.focus();
+      await act(async () => {
+        expect(press(terminal, chord)).toBe(false);
+        expect(press(view.container.querySelector<HTMLInputElement>("#conversation-search-input")!, chord)).toBe(false);
+        expect(press(trigger, { ...chord, isComposing: true })).toBe(false);
+        expect(press(trigger, { ...chord, repeat: true })).toBe(false);
+        expect(press(trigger, chord)).toBe(true);
+        expect(document.activeElement).toBe(editor);
+        expect(press(editor, chord)).toBe(false);
+      });
+      const showCommand = async () => {
+        trigger.focus();
+        await act(async () => { expect(press(trigger, { code: "KeyP", key: "P" })).toBe(true); });
+        const row = document.querySelector<HTMLButtonElement>('[data-command-id="focus-composer"]')!;
+        expect(row.disabled).toBe(false);
+        return row;
+      };
+      const row = await showCommand();
+      await act(async () => { expect(press(row, chord)).toBe(false); row.click(); row.click(); });
+      expect(document.activeElement).toBe(editor);
+      expect(locks).toEqual([false, false]);
+
+      const stale = await showCommand();
+      const other = view.container.querySelector<HTMLElement>('[data-session-split-pane="task-a"]')!;
+      await act(async () => { other.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+      await act(async () => stale.click());
+      expect(document.activeElement).toBe(trigger);
+      expect(locks).toHaveLength(2);
+      await view.render(state);
+      await act(async () => {
+        expect(press(trigger, chord)).toBe(false);
+        expect(press(trigger)).toBe(true);
+      });
+      expect(document.activeElement?.closest("[data-session-split-pane]")).toBe(other);
+      expect(open).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      await view.dispose();
+      writeSessionSplitLayout(profile.serverId, {});
+    }
+  });
+
   it.each([
+    { action: "focus composer", id: "focus-composer" },
     { action: "rename task", id: "rename-task" },
     { action: "open task in new window", id: "open-task-new-window" },
     { action: "copy task link", id: "copy-session-link" }
@@ -282,7 +359,7 @@ describe("Desktop system handoff App boundary", () => {
       window.history.replaceState(null, "", "?sessionWindow=1&bootSession=task-a#/tasks/task-a");
       await attempt(state);
       window.history.replaceState(null, "", previousUrl);
-      if (id === "rename-task") Reflect.deleteProperty(window, "jokoDesktop");
+      if (id === "rename-task" || id === "focus-composer") Reflect.deleteProperty(window, "jokoDesktop");
       else Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
         ...window.jokoDesktop, capabilities: [id === "copy-session-link" ? "session.windows" : "navigation.deepLinks"]
       } });
@@ -2216,17 +2293,19 @@ async function editTaskTitle(title: string): Promise<HTMLFormElement> {
   return editor.form!;
 }
 
-function taskWindowShortcutFixture(id: "open-task-new-window" | "copy-session-link" | "rename-task" = "open-task-new-window") {
+function taskWindowShortcutFixture(id: "open-task-new-window" | "copy-session-link" | "rename-task" | "focus-composer" = "open-task-new-window") {
   const open = vi.fn<JokoDesktopApi["sessionWindows"]["open"]>().mockResolvedValue({ opened: true });
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
     ...desktopDeepLinkApi(vi.fn(), async () => true), sessionWindows: { open },
-    capabilities: id === "rename-task" ? [] : id === "copy-session-link" ? ["navigation.deepLinks"] : ["navigation.deepLinks", "session.windows"]
+    capabilities: id === "rename-task" || id === "focus-composer" ? [] : id === "copy-session-link" ? ["navigation.deepLinks"] : ["navigation.deepLinks", "session.windows"]
   } });
   const base = connectedState({ route: { kind: "session", sessionId: "task-a" },
     sessions: [session("task-a"), { ...session("task-b"), generation: 8n }] });
   const profile = { ...base.activeProfile!, serverId: "task-window-shortcut-test" };
   const state: ControllerState = { ...base, profiles: [profile], activeProfile: profile,
-    machinePresenceByProfile: { [profile.id]: "current" }, snapshot: { ...base.snapshot, generation: 5n },
+    machinePresenceByProfile: { [profile.id]: "current" }, snapshot: { ...base.snapshot, generation: 5n,
+      backends: id === "focus-composer" ? [{ id: "backend", name: "Pi", version: "1", health: "healthy",
+        capabilities: new Map([["input.text", { name: "input.text", supported: true, options: [] }]]) }] : base.snapshot.backends },
     preferences: { ...base.preferences, appShortcutOverrides: {
       [id]: { code: "KeyG", ctrl: true, shift: true, alt: false, meta: false }
     } } };

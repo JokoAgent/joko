@@ -2610,8 +2610,14 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   }, [voiceRoot, sendOwner]);
 
   useAppInputComposerOwner(voiceRoot, sendOwner, {
-    focus: () => {
+    focus: (immediate) => {
       if (composerLocked) return false;
+      if (immediate) {
+        if (!voiceRoot || composerIsComposingRef.current || (!effectiveBashMode && supportedModes.length === 0)) return false;
+        // Do not defer the actual focus past the shortcut's owner and modal checks.
+        richEditorRef.current?.focus("end", { immediate: true });
+        return voiceRoot.contains(voiceRoot.ownerDocument.activeElement?.closest("[data-composer-editor]") ?? null);
+      }
       richEditorRef.current?.focus();
       return true;
     },

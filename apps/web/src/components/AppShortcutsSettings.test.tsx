@@ -72,7 +72,7 @@ describe("application shortcut settings", () => {
     expect(help()?.querySelector("input")?.value).toBe("");
   });
 
-  it("shows the live task Inspector shortcut in Desktop help and settings", async () => {
+  it("shows the live task Inspector and focus composer shortcuts in Desktop help and settings", async () => {
     Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { platform: "win32", capabilities: [] } });
     try {
       const container = document.body.appendChild(document.createElement("div"));
@@ -84,11 +84,14 @@ describe("application shortcut settings", () => {
         <ShortcutHelpDialog overrides={overrides} t={(id, values) => translate("en", id, values)} onCustomize={vi.fn()} />
       </>));
       expect(container.querySelector('[aria-label="Edit shortcut for Toggle task details"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="Edit shortcut for Focus message input"]')).not.toBeNull();
       expect(container.querySelector('[data-shortcut-id="open-task-new-window"]')).toBeNull();
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "Slash", key: "/", ctrlKey: true, cancelable: true })); });
       const row = required(document.querySelector('[data-shortcut-help="toggle-right-sidebar"]'));
       expect(row.textContent).toContain("Toggle task details");
       expect([...row.querySelectorAll("kbd")].map(node => node.textContent)).toEqual(["Ctrl", "Shift", "G"]);
+      const composer = required(document.querySelector('[data-shortcut-help="focus-composer"]'));
+      expect([...composer.querySelectorAll("kbd")].map(node => node.textContent)).toEqual(["Ctrl", "J"]);
     } finally { Reflect.deleteProperty(window, "jokoDesktop"); }
   });
 
@@ -143,6 +146,7 @@ describe("application shortcut settings", () => {
     expect(container.querySelector('[aria-label="Edit shortcut for Open terminal"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Copy conversation as Markdown"]')).not.toBeNull();
     expect(container.querySelector('[data-shortcut-id="rename-task"]')).toBeNull();
+    expect(container.querySelector('[data-shortcut-id="focus-composer"]')).toBeNull();
     expect(container.textContent).toContain("Focus address bar");
     expect(container.textContent).toContain("Reload page");
     expect(container.textContent).not.toContain("Save file");

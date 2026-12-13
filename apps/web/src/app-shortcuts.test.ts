@@ -29,7 +29,7 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(38);
+    expect(APP_SHORTCUT_IDS).toHaveLength(39);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
@@ -47,6 +47,17 @@ describe("application shortcut registry", () => {
       const saved = withAppShortcutOverride({}, id, ctrlG, platform);
       expect(effectiveAppShortcutCombos(id, saved, platform)).toEqual([ctrlG]);
       expect(findAppShortcutConflict("copy-conversation-markdown", ctrlG, saved, platform)).toBe(id);
+    }
+  });
+
+  it("uses the platform J chord for focus composer without displacing explicit user bindings", () => {
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      const chord = { code: "KeyJ", meta: platform === "darwin", ctrl: platform !== "darwin", shift: false, alt: false };
+      expect(effectiveAppShortcutCombos("focus-composer", {}, platform)).toEqual([chord]);
+      expect(validateAppShortcutCombo("toggle-sidebar", chord, {}, platform)).toBeNull();
+      const existing = withAppShortcutOverride({}, "toggle-sidebar", chord, platform);
+      expect(effectiveAppShortcutCombos("focus-composer", existing, platform)).toEqual([]);
+      expect(findAppShortcutConflict("focus-composer", chord, existing, platform)).toBe("toggle-sidebar");
     }
   });
 
@@ -246,6 +257,7 @@ describe("application shortcut registry", () => {
       "copy-session-link",
       "copy-conversation-markdown",
       "open-task-new-window",
+      "focus-composer",
       "command-palette",
       "command-palette-commands",
       "shortcut-cheatsheet",
@@ -273,6 +285,7 @@ describe("application shortcut registry", () => {
       "copy-session-link",
       "copy-conversation-markdown",
       "open-task-new-window",
+      "focus-composer",
       "capture-region",
       "command-palette",
       "command-palette-commands",

@@ -79,6 +79,7 @@ import { shortcutAvailableInWindow } from "./components/AppShortcutsSettings.js"
 import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
 import { captureTaskCommandFocus, focusedCommandTask, paletteTasks, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
+import { dispatchAppInputComposerAction } from "./app-input-owners.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import { useSessionHistoryInput } from "./use-session-history-input.js";
 import { windowZoomAfterIntent, type WindowZoomIntent } from "./appearance-settings.js";
@@ -1810,7 +1811,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   useEffect(() => {
     if (renameRequest && !renameSession) setRenameRequest(current => current === renameRequest ? undefined : current);
   }, [renameRequest, renameSession]);
-  const taskCommand = (id: "open-task-new-window" | "copy-session-link" | "rename-task", focus: TaskCommandFocus | undefined) => {
+  const taskShortcutOwners = ".browser-canvas, .remote-browser__viewport, [role=menu], [role=dialog], [role=listbox]";
+  const taskCommand = (id: "open-task-new-window" | "copy-session-link" | "rename-task" | "focus-composer", focus: TaskCommandFocus | undefined) => {
     if (!hasTaskCommandOwner || !focus || !nativeTaskStatusVisibleSessionIds.includes(focus.sessionId)
       || !shortcutAvailableInWindow(id)) return;
     const task = focusedCommandTask(state, focus);
@@ -1820,6 +1822,12 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       if (current.isMachineRouteHandoffPending?.() || !shortcutAvailableInWindow(id)
         || authenticatedConnectionKey(current.state) !== connectionOwner || current.state.navigationRevision !== state.navigationRevision
         || focusedCommandTask(current.state, focus)?.targetId !== task.targetId) return false;
+      if (id === "focus-composer") {
+        const active = captureTaskCommandFocus(document);
+        return active?.sessionId === focus.sessionId && active.generation === focus.generation
+          && document.visibilityState === "visible" && document.hasFocus() && !document.activeElement?.closest(taskShortcutOwners)
+          && dispatchAppInputComposerAction(document, { kind: "focus", immediate: true });
+      }
       if (id === "rename-task") requestRename(task, focus);
       else if (id === "copy-session-link") copyTaskLink(task, state.activeProfile?.id, focus);
       else openTaskWindow(task);
@@ -2121,10 +2129,13 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     return true;
   });
   const ownsTaskShortcut = (event: KeyboardEvent): boolean => {
-    const owned = ".browser-canvas, .remote-browser__viewport, [role=menu], [role=dialog], [role=listbox]";
-    return canOpenShortcutDialog(event) && !document.activeElement?.closest(owned)
-      && !event.composedPath().some(node => node instanceof Element && node.matches(owned));
+    return canOpenShortcutDialog(event) && !document.activeElement?.closest(taskShortcutOwners)
+      && !event.composedPath().some(node => node instanceof Element && node.matches(taskShortcutOwners));
   };
+  useAppShortcut("focus-composer", shortcutOverrides, event => {
+    if (!ownsTaskShortcut(event) || event.key === "Process" || event.keyCode === 229) return false;
+    return taskCommand("focus-composer", captureTaskCommandFocus(document))?.() === true;
+  }, { enabled: hasTaskCommandOwner && shortcutAvailableInWindow("focus-composer") });
   useAppShortcut("open-task-new-window", shortcutOverrides, event => {
     if (!ownsTaskShortcut(event)) return false;
     return taskCommand("open-task-new-window", captureTaskCommandFocus(document))?.() === true;
@@ -2319,6 +2330,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "open-task-new-window": { forTask: focus => taskCommand("open-task-new-window", focus) ?? t("common.unavailable") },
     "copy-session-link": { forTask: focus => taskCommand("copy-session-link", focus) ?? t("common.unavailable") },
     "rename-task": { forTask: focus => taskCommand("rename-task", focus) ?? t("common.unavailable") },
+    "focus-composer": { forTask: focus => taskCommand("focus-composer", focus) ?? t("common.unavailable") },
     "session-history-back": visitCommand(previousVisit),
     "session-history-forward": visitCommand(nextVisit),
     "zoom-in": zoomCommand("zoom-in", "increase"),
