@@ -179,6 +179,8 @@ export interface PiMcpToolDescriptor {
   readonly requiresPermission: boolean;
   /** Owner assistance can only originate in the authenticated native root turn. */
   readonly requiresNativeRoot?: true;
+  /** Hint for Claude Code MCP tool search to load the tool eagerly. */
+  readonly alwaysLoad?: true;
 }
 
 export interface PiMcpBridgeDescriptor {
@@ -451,6 +453,7 @@ export async function writeMcpDescriptor(path: string, descriptor: PiMcpBridgeDe
       throw piError("PI_MCP_INVALID_PERMISSION_HINT", `MCP tool '${fullName}' has an invalid permission hint`, "provision");
     }
     if (tool.requiresNativeRoot !== undefined && tool.requiresNativeRoot !== true) throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid native root tool requirement", "provision");
+    if (tool.alwaysLoad !== undefined && tool.alwaysLoad !== true) throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid always-load tool hint", "provision");
   }
   await atomicWriteJson(path, descriptor);
 }

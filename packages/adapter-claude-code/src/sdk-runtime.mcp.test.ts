@@ -61,4 +61,40 @@ describe("Claude product MCP SDK server", () => {
       await Promise.allSettled([client.close(), tools[name]!.instance.close()]);
     }
   });
+
+  it("emits _meta['anthropic/alwaysLoad'] only for tools declaring alwaysLoad", async () => {
+    const call = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ok" }], isError: false }));
+    const tools = createProductMcpServers([
+      {
+        serverId: "joko_session_helper",
+        name: "ask_user_question_async",
+        description: "Ask async user questions",
+        inputSchema: { type: "object", properties: { questions: { type: "array" } }, required: ["questions"] },
+        requiresNativeRoot: true,
+        alwaysLoad: true,
+        call
+      },
+      {
+        serverId: "joko_session_helper",
+        name: "manage_user_questions",
+        description: "Manage async user questions",
+        inputSchema: { type: "object", properties: { action: { type: "string" } }, required: ["action"] },
+        requiresNativeRoot: true,
+        call
+      }
+    ]);
+    const name = claudeMcpServerName("joko_session_helper");
+    const client = new Client({ name: "always-load-client", version: "1.0.0" }, { capabilities: {} });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await Promise.all([client.connect(clientTransport), tools[name]!.instance.connect(serverTransport)]);
+      const listed = (await client.listTools()).tools;
+      const askTool = listed.find((tool) => tool.name === "ask_user_question_async");
+      const manageTool = listed.find((tool) => tool.name === "manage_user_questions");
+      expect(askTool?._meta).toEqual({ "anthropic/alwaysLoad": true });
+      expect(manageTool?._meta).toBeUndefined();
+    } finally {
+      await Promise.allSettled([client.close(), tools[name]!.instance.close()]);
+    }
+  });
 });

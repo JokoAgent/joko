@@ -133,6 +133,7 @@ export interface McpToolDescriptor {
   readonly audioResultMapping?: McpAudioResultMapping;
   readonly requiresPermission: boolean;
   readonly requiresNativeRoot?: true;
+  readonly alwaysLoad?: true;
   readonly modelVisible?: boolean;
   readonly appResourceUri?: string;
   readonly appTitle?: string;
@@ -1165,7 +1166,8 @@ export class McpRouter {
           inputSchema: tool.inputSchema,
           ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
           requiresPermission: tool.requiresPermission,
-          ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {})
+          ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {}),
+          ...(tool.alwaysLoad ? { alwaysLoad: true as const } : {})
         });
         if (tool.audioResultMapping !== undefined) {
           // The catalog descriptor is observable through list/get. Re-parse it
@@ -1208,7 +1210,8 @@ export class McpRouter {
           inputSchema: tool.inputSchema,
           ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
           requiresPermission: tool.requiresPermission,
-          ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {})
+          ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {}),
+          ...(tool.alwaysLoad ? { alwaysLoad: true as const } : {})
         });
         if (tool.audioResultMapping !== undefined) {
           audioResultMappings.set(
@@ -3417,7 +3420,8 @@ function bridgeGrantAuthorityDigest(input: {
       inputSchema: tool.inputSchema,
       ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
       requiresPermission: tool.requiresPermission,
-      ...(tool.requiresNativeRoot ? { requiresNativeRoot: true } : {})
+      ...(tool.requiresNativeRoot ? { requiresNativeRoot: true } : {}),
+      ...(tool.alwaysLoad ? { alwaysLoad: true } : {})
     })),
     audioResultMappings: [...input.audioResultMappings]
       .sort(([left], [right]) => left.localeCompare(right, "en"))

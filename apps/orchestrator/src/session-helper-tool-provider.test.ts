@@ -13,7 +13,9 @@ import {
   SESSION_HELPER_NESTED_TOOLS,
   SessionHelperToolBridgeProvider
 } from "./session-helper-tool-provider.js";
-import type { EnqueueServiceInput, SessionHost } from "./session-host.js";
+import { ArtifactStore } from "./artifact-store.js";
+import { OperationalArtifactRepository } from "./artifact-repository.js";
+import { SessionHost, type EnqueueServiceInput } from "./session-host.js";
 
 const NOW = Date.UTC(2026, 7, 25, 8, 0, 0);
 const openStores: OperationalStore[] = [];
@@ -704,6 +706,206 @@ describe("SessionHelperToolBridgeProvider", () => {
     });
     expect(errorData(await callNested(provider, "get_current_session_id", { hidden: true })))
       .toMatchObject({ errorCode: "INVALID_ARGS", message: "Unexpected argument: hidden." });
+  });
+
+  it("gates ask_user_question_async and manage_user_questions by backend, enforces native root, and drives SessionHost async lifecycle", async () => {
+    const store = new OperationalStore(":memory:");
+    openStores.push(store);
+    const root = mkdtempSync(join(tmpdir(), "joko-async-questions-"));
+    temporaryRoots.push(root);
+    const supported = (key: string): Capability => ({ key, supported: true });
+    for (const [id, adapterKind] of [
+      ["claude-backend", "claude-agent-sdk-stdio"],
+      ["pi-backend", "pi-stdio"],
+      ["codex-backend", "codex"],
+      ["acp-backend", "acp-stdio"]
+    ] as const) {
+      store.upsertBackend({
+        id,
+        displayName: id,
+        version: "test",
+        health: "healthy",
+        adapterKind,
+        instanceGeneration: 1,
+        installationState: "installed",
+        authenticationState: "authenticated",
+        capabilities: new Map([
+          ["input.text", supported("input.text")],
+          ["turn.abort", supported("turn.abort")],
+          ["turn.steer", supported("turn.steer")]
+        ]),
+        models: [],
+        tools: [],
+        diagnostics: []
+      });
+      store.upsertTarget({
+        id: `target-${id}`,
+        backendId: id,
+        displayName: id,
+        workspaceRoot: root,
+        managed: false,
+        trusted: true
+      });
+      createSession(store, {
+        id: `session-${id}`,
+        backendId: id,
+        targetId: `target-${id}`,
+        title: id,
+        fastMode: false,
+        permissionMode: "ask",
+        planMode: false,
+        createdAt: NOW,
+        updatedAt: NOW
+      });
+    }
+    const artifactStore = new ArtifactStore({
+      rootDirectory: join(root, "artifacts"),
+      repository: new OperationalArtifactRepository(store),
+      ingestRoots: [root]
+    });
+    const host = new SessionHost(store, artifactStore, []);
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host });
+    try {
+      const claudeTools = provider.toolsForSession("session-claude-backend", "target-claude-backend");
+      expect(claudeTools.find((tool) => tool.name === "ask_user_question_async")).toMatchObject({
+        requiresPermission: false,
+        requiresNativeRoot: true,
+        alwaysLoad: true
+      });
+      expect(claudeTools.find((tool) => tool.name === "manage_user_questions")).toMatchObject({
+        requiresPermission: false,
+        requiresNativeRoot: true
+      });
+      expect(claudeTools.find((tool) => tool.name === "manage_user_questions")?.alwaysLoad).toBeUndefined();
+
+      const piTools = provider.toolsForSession("session-pi-backend", "target-pi-backend");
+      expect(piTools.find((tool) => tool.name === "ask_user_question_async")?.alwaysLoad).toBeUndefined();
+      expect(piTools.map((tool) => tool.name)).toContain("manage_user_questions");
+
+      const codexTools = provider.toolsForSession("session-codex-backend", "target-codex-backend");
+      expect(codexTools.map((tool) => tool.name)).not.toContain("ask_user_question_async");
+      expect(codexTools.map((tool) => tool.name)).toContain("manage_user_questions");
+
+      const acpTools = provider.toolsForSession("session-acp-backend", "target-acp-backend");
+      expect(acpTools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
+
+      const claudeCtxNoRoot: BridgeToolCallContext = {
+        sessionId: "session-claude-backend",
+        targetId: "target-claude-backend",
+        generation: 7
+      };
+      expect(errorData(await provider.callTool("ask_user_question_async", {
+        questions: [{ question: "Which scope?" }]
+      }, undefined, claudeCtxNoRoot))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+      expect(errorData(await provider.callTool("manage_user_questions", {
+        action: "list"
+      }, undefined, claudeCtxNoRoot))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+
+      const codexRootCtx: BridgeToolCallContext = {
+        sessionId: "session-codex-backend",
+        targetId: "target-codex-backend",
+        generation: 7,
+        assertNativeRoot: () => undefined
+      };
+      expect(errorData(await provider.callTool("ask_user_question_async", {
+        questions: [{ question: "Not for codex?" }]
+      }, undefined, codexRootCtx))).toMatchObject({ errorCode: "CAPABILITY_NOT_AVAILABLE" });
+
+      store.createRun({
+        id: "run-origin-1",
+        sessionId: "session-claude-backend",
+        source: "user",
+        state: "running",
+        createdAt: NOW
+      });
+      const claudeRootCtx: BridgeToolCallContext = {
+        ...claudeCtxNoRoot,
+        assertNativeRoot: () => undefined
+      };
+      const askReceipt = resultData(await provider.callTool("ask_user_question_async", {
+        questions: [
+          { question: "Already resolved?", options: [{ label: "Yes" }, { label: "No" }] },
+          { question: "Need quick steer?", options: [{ label: "Alpha" }, { label: "Beta" }] },
+          { question: "Which branch?", options: [{ label: "main", description: "Default" }, { label: "release" }] }
+        ]
+      }, undefined, claudeRootCtx)) as {
+        readonly request_id: string;
+        readonly status: string;
+        readonly pending_count: number;
+        readonly questions: readonly { readonly request_id: string; readonly question: string }[];
+      };
+      expect(askReceipt.status).toBe("pending");
+      expect(askReceipt.pending_count).toBe(3);
+      expect(askReceipt.questions).toHaveLength(3);
+
+      const [firstQ, steerQ, secondQ] = askReceipt.questions;
+      const listedBefore = resultData(await provider.callTool("manage_user_questions", {
+        action: "list"
+      }, undefined, claudeRootCtx)) as { readonly questions: readonly { readonly request_id: string; readonly question: string; readonly status: string }[] };
+      expect(listedBefore.questions.map((q) => q.request_id)).toEqual([firstQ!.request_id, steerQ!.request_id, secondQ!.request_id]);
+
+      const withdrawResult = resultData(await provider.callTool("manage_user_questions", {
+        action: "withdraw",
+        request_ids: [firstQ!.request_id, "missing-id"],
+        reason: "Confirmed from build logs"
+      }, undefined, claudeRootCtx)) as { readonly results: readonly { readonly request_id: string; readonly status: string }[] };
+      expect(withdrawResult.results).toEqual([
+        { request_id: firstQ!.request_id, status: "withdrawn" },
+        { request_id: "missing-id", status: "not_pending" }
+      ]);
+      expect(store.getInteraction(firstQ!.request_id).status).toBe("dismissed");
+
+      // Same-turn answer while run-origin-1 is still running steers without late context
+      host.resolveInteraction(
+        steerQ!.request_id,
+        7,
+        { kind: "question", answers: [{ fieldId: "answer", value: { kind: "choice", value: "option_0" } }] },
+        "test:same-turn-answer"
+      );
+      const queuedAfterSteer = store.listQueueItems({ sessionId: "session-claude-backend" });
+      expect(queuedAfterSteer).toHaveLength(1);
+      expect(queuedAfterSteer[0]!.disposition).toBe("steer");
+      expect(queuedAfterSteer[0]!.body.text).toBe("> Need quick steer?\n\nAlpha");
+      expect(queuedAfterSteer[0]!.body.text).not.toContain("<joko_question_context>");
+
+      store.updateRunState({ runId: "run-origin-1", state: "completed", traceId: "test:complete" });
+      expect(store.getInteraction(secondQ!.request_id).status).toBe("open");
+
+      host.resolveInteraction(
+        secondQ!.request_id,
+        7,
+        { kind: "question", answers: [{ fieldId: "answer", value: { kind: "choice", value: "option_1" } }] },
+        "test:late-answer"
+      );
+      expect(store.getInteraction(secondQ!.request_id).status).toBe("resolved");
+      const queuedAfterLate = store.listQueueItems({ sessionId: "session-claude-backend" });
+      expect(queuedAfterLate).toHaveLength(2);
+      const lateItem = queuedAfterLate.find((item) => item.body.text.includes("Which branch?"))!;
+      expect(lateItem.disposition).toBe("prompt");
+      expect(lateItem.body.text).toContain("> Which branch?\n\nrelease");
+      expect(lateItem.body.text).toContain("<joko_question_context>");
+
+      const thirdReceipt = resultData(await provider.callTool("ask_user_question_async", {
+        questions: [{ question: "Keep old draft?" }]
+      }, undefined, claudeRootCtx)) as { readonly questions: readonly { readonly request_id: string }[] };
+      const thirdId = thirdReceipt.questions[0]!.request_id;
+      const conn = store.createConnection({
+        id: "conn-user-1",
+        deviceId: "device-user-1",
+        name: "Test Desktop",
+        authKeyDigest: "digest-1",
+        pairedAt: NOW
+      });
+      host.enqueueInput({
+        operationId: "user-supersede-1",
+        sessionId: "session-claude-backend",
+        connection: conn,
+        prompt: { text: "Fresh user direction", images: [], files: [], mentions: [], disposition: "prompt" }
+      });
+      expect(store.getInteraction(thirdId).status).toBe("dismissed");
+    } finally {
+      await host.dispose();
+    }
   });
 });
 

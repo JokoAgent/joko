@@ -22,7 +22,7 @@ import type {
   McpCallResult,
   McpToolDescriptor
 } from "./mcp-router.js";
-import type { SessionHost } from "./session-host.js";
+import type { AsyncUserQuestionInput, SessionHost } from "./session-host.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -48,6 +48,11 @@ export const COLLABORATION_TOOL_POLICY: BridgeToolPolicyDeclaration = Object.fre
 
 const LIST_TOOLS_NAME = "list_tools";
 const CALL_TOOL_NAME = "call_tool";
+export const ASK_USER_QUESTION_ASYNC_TOOL_NAME = "ask_user_question_async";
+export const MANAGE_USER_QUESTIONS_TOOL_NAME = "manage_user_questions";
+const CLAUDE_CODE_ADAPTER_KIND = "claude-agent-sdk-stdio";
+const PI_ADAPTER_KIND = "pi-stdio";
+const CODEX_ADAPTER_KIND = "codex";
 const MAXIMUM_MESSAGE_LENGTH = 262_144;
 const MAXIMUM_HISTORY_SESSION_IDS = 50;
 const DEFAULT_WORKDIR_WINDOW_MS = 180 * 24 * 60 * 60_000;
@@ -477,11 +482,84 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   }
 ]);
 
+const ASK_USER_QUESTION_ASYNC_INPUT_SCHEMA = objectSchema({
+  questions: {
+    type: "array",
+    minItems: 1,
+    maxItems: 16,
+    items: objectSchema({
+      question: { type: "string", minLength: 1, maxLength: 4_000 },
+      options: {
+        type: "array",
+        minItems: 1,
+        maxItems: 16,
+        items: objectSchema({
+          label: { type: "string", minLength: 1, maxLength: 500 },
+          description: { type: "string", maxLength: 2_000 }
+        }, ["label"])
+      }
+    }, ["question"])
+  }
+}, ["questions"]);
+
+const MANAGE_USER_QUESTIONS_INPUT_SCHEMA = objectSchema({
+  action: { type: "string", enum: ["list", "withdraw"] },
+  request_ids: {
+    type: "array",
+    minItems: 1,
+    maxItems: 64,
+    items: { type: "string", minLength: 1, maxLength: 256 }
+  },
+  reason: { type: "string", minLength: 1, maxLength: 200 }
+}, ["action"]);
+
+const ASK_USER_QUESTION_ASYNC_DESCRIPTION =
+  "Ask questions in Joko cards and immediately continue independent work. "
+  + "This returns per-question request_ids and the task's pending_count, not an answer. "
+  + "Users can answer or skip each question independently; answers arrive as user input. "
+  + "Unanswered questions remain available after execution ends; a later answer can start a new turn. Never infer a choice. "
+  + "Use manage_user_questions to review pending questions and withdraw obsolete ones before finishing. "
+  + "Use this instead of your synchronous question tool unless clarifying the user's latest request before starting work. "
+  + "For a go-ahead to push, publish, or take another action, finish independent work and end your turn without taking that action; the answer starts a new turn. "
+  + "A pending synchronous question blocks the entire task. Not for tool-permission prompts or plan approvals, which have their own flows.";
+
+const MANAGE_USER_QUESTIONS_DESCRIPTION =
+  "List or withdraw your current task's unanswered asynchronous questions. "
+  + "Before finishing, review pending questions: keep those whose answers still help; withdraw only questions made obsolete by completed work, new evidence, or changed scope. "
+  + "Execution ending or elapsed time alone does not make a question obsolete. Use the per-question request_ids from the ask receipt, or list to obtain them, then withdraw with a short user-facing reason in the user's language. "
+  + "Withdrawal leaves history and never assumes an answer or starts work. Not for permissions, approvals, or synchronous questions.";
+
+function asyncQuestionBridgeToolsForAdapter(adapterKind: string): readonly McpToolDescriptor[] {
+  const tools: McpToolDescriptor[] = [];
+  if (adapterKind === CLAUDE_CODE_ADAPTER_KIND || adapterKind === PI_ADAPTER_KIND) {
+    tools.push({
+      serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
+      name: ASK_USER_QUESTION_ASYNC_TOOL_NAME,
+      description: ASK_USER_QUESTION_ASYNC_DESCRIPTION,
+      inputSchema: ASK_USER_QUESTION_ASYNC_INPUT_SCHEMA,
+      requiresPermission: false,
+      requiresNativeRoot: true,
+      ...(adapterKind === CLAUDE_CODE_ADAPTER_KIND ? { alwaysLoad: true as const } : {})
+    });
+  }
+  if (adapterKind === CLAUDE_CODE_ADAPTER_KIND || adapterKind === PI_ADAPTER_KIND || adapterKind === CODEX_ADAPTER_KIND) {
+    tools.push({
+      serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
+      name: MANAGE_USER_QUESTIONS_TOOL_NAME,
+      description: MANAGE_USER_QUESTIONS_DESCRIPTION,
+      inputSchema: MANAGE_USER_QUESTIONS_INPUT_SCHEMA,
+      requiresPermission: false,
+      requiresNativeRoot: true
+    });
+  }
+  return tools;
+}
+
 type HelperHost = Pick<
   SessionHost,
   "abort" | "createServiceSession" | "enqueueServiceInput" | "getSessionRuntimeControl" |
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
->;
+> & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
@@ -574,6 +652,28 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       return this.#store.getTarget(targetId).descriptor.trusted;
     } catch {
       return false;
+    }
+  }
+
+  toolsForSession(sessionId: string, targetId: string): readonly McpToolDescriptor[] {
+    try {
+      const session = this.#store.findSession(sessionId)?.descriptor;
+      if (
+        session === undefined
+        || session.targetId !== targetId
+        || session.archived
+        || session.deletedAt !== undefined
+        || !this.#store.getTarget(targetId).descriptor.trusted
+        || this.#store.findSessionRuntimePolicy(sessionId)?.policy === "review_read_only"
+        || isExtensionTaskControlled(this.#store, sessionId)
+      ) {
+        return BRIDGE_TOOLS;
+      }
+      const backend = this.#store.getBackend(session.backendId).descriptor;
+      const questionTools = asyncQuestionBridgeToolsForAdapter(backend.adapterKind);
+      return questionTools.length === 0 ? BRIDGE_TOOLS : [...BRIDGE_TOOLS, ...questionTools];
+    } catch {
+      return BRIDGE_TOOLS;
     }
   }
 
@@ -782,6 +882,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       const caller = this.#requireCaller(context);
       if (isExtensionTaskControlled(this.#store, caller.id)) throw new SessionHelperError("PERMISSION_DENIED", "Plugin-managed tasks cannot use account-wide task helpers.");
       if (name === LIST_TOOLS_NAME) return this.#listTools(arguments_);
+      if (name === ASK_USER_QUESTION_ASYNC_TOOL_NAME) return this.#askUserQuestionAsync(arguments_, caller, context);
+      if (name === MANAGE_USER_QUESTIONS_TOOL_NAME) return this.#manageUserQuestions(arguments_, caller, context);
       if (name !== CALL_TOOL_NAME) throw new Error("Task helper tool is not part of this runtime snapshot.");
       assertKeys(arguments_, ["name", "args"]);
       const selectedName = requiredText(arguments_, "name", 128);
@@ -826,6 +928,130 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "Reviewer runtimes cannot use owner task controls.");
     }
     return session;
+  }
+
+  #askUserQuestionAsync(
+    arguments_: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext
+  ): McpCallResult {
+    const adapterKind = this.#store.getBackend(caller.backendId).descriptor.adapterKind;
+    if (adapterKind !== CLAUDE_CODE_ADAPTER_KIND && adapterKind !== PI_ADAPTER_KIND) {
+      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Use your native question tool.");
+    }
+    if (context.assertNativeRoot === undefined) {
+      throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to relay the question.");
+    }
+    context.assertNativeRoot();
+    assertKeys(arguments_, ["questions"]);
+    const rawQuestions = arguments_["questions"];
+    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0 || rawQuestions.length > 16) {
+      throw new SessionHelperError("INVALID_ARGS", "questions must be a non-empty array of at most 16 question objects.");
+    }
+    const questions: AsyncUserQuestionInput[] = rawQuestions.map((entry) => {
+      const record = coerceRecord(entry);
+      if (record === undefined) {
+        throw new SessionHelperError("INVALID_ARGS", "Each question entry must be a JSON object.");
+      }
+      assertKeys(record, ["question", "options"]);
+      const question = requiredText(record, "question", 4_000);
+      const rawOptions = record["options"];
+      if (rawOptions === undefined) return { question };
+      if (!Array.isArray(rawOptions) || rawOptions.length === 0 || rawOptions.length > 16) {
+        throw new SessionHelperError("INVALID_ARGS", "options must be a non-empty array when provided.");
+      }
+      const options = rawOptions.map((optionEntry) => {
+        const optionRecord = coerceRecord(optionEntry);
+        if (optionRecord === undefined) {
+          throw new SessionHelperError("INVALID_ARGS", "Each option must be a JSON object.");
+        }
+        assertKeys(optionRecord, ["label", "description"]);
+        const label = requiredText(optionRecord, "label", 500);
+        const rawDescription = optionRecord["description"];
+        if (rawDescription !== undefined && (typeof rawDescription !== "string" || rawDescription.length > 2_000)) {
+          throw new SessionHelperError("INVALID_ARGS", "Option description must be a string up to 2000 characters.");
+        }
+        return rawDescription === undefined ? { label } : { label, description: rawDescription };
+      });
+      return { question, options };
+    });
+    const host = this.#host();
+    if (host?.openAsyncUserQuestions === undefined) {
+      throw new SessionHelperError("QUESTION_UNAVAILABLE", "No active task with question UI and answer delivery support.");
+    }
+    try {
+      const receipt = host.openAsyncUserQuestions({
+        sessionId: caller.id,
+        generation: caller.binding.generation,
+        questions
+      });
+      return toolResult({ ...receipt, status: "pending" });
+    } catch {
+      throw new SessionHelperError("QUESTION_UNAVAILABLE", "No active task with question UI and answer delivery support.");
+    }
+  }
+
+  #manageUserQuestions(
+    arguments_: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext
+  ): McpCallResult {
+    const adapterKind = this.#store.getBackend(caller.backendId).descriptor.adapterKind;
+    if (adapterKind !== CLAUDE_CODE_ADAPTER_KIND && adapterKind !== PI_ADAPTER_KIND && adapterKind !== CODEX_ADAPTER_KIND) {
+      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Question management is unavailable in this task.");
+    }
+    if (context.assertNativeRoot === undefined) {
+      throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage its questions.");
+    }
+    context.assertNativeRoot();
+    assertKeys(arguments_, ["action", "request_ids", "reason"]);
+    const action = arguments_["action"];
+    if (action !== "list" && action !== "withdraw") {
+      throw new SessionHelperError("INVALID_ARGS", "action must be list or withdraw.");
+    }
+    const rawRequestIds = arguments_["request_ids"];
+    const rawReason = arguments_["reason"];
+    const host = this.#host();
+    if (host?.manageAsyncUserQuestions === undefined) {
+      throw new SessionHelperError("QUESTION_UNAVAILABLE", "The current task instance is no longer active.");
+    }
+    if (action === "list") {
+      if (rawRequestIds !== undefined || rawReason !== undefined) {
+        throw new SessionHelperError("INVALID_ARGS", "List takes no request_ids or reason.");
+      }
+      try {
+        return toolResult(host.manageAsyncUserQuestions({
+          sessionId: caller.id,
+          generation: caller.binding.generation,
+          action: "list"
+        }));
+      } catch {
+        throw new SessionHelperError("QUESTION_UNAVAILABLE", "The current task instance is no longer active.");
+      }
+    }
+    if (!Array.isArray(rawRequestIds) || rawRequestIds.length === 0 || rawRequestIds.length > 64) {
+      throw new SessionHelperError("INVALID_ARGS", "Withdrawal requires request_ids and a user-facing reason.");
+    }
+    const requestIds = rawRequestIds.map((item) => {
+      if (typeof item !== "string" || item.trim().length === 0 || item.trim().length > 256) {
+        throw new SessionHelperError("INVALID_ARGS", "Each request_id must be a non-empty string.");
+      }
+      return item.trim();
+    });
+    if (typeof rawReason !== "string" || rawReason.trim().length === 0 || rawReason.trim().length > 200) {
+      throw new SessionHelperError("INVALID_ARGS", "Withdrawal requires request_ids and a user-facing reason.");
+    }
+    try {
+      return toolResult(host.manageAsyncUserQuestions({
+        sessionId: caller.id,
+        generation: caller.binding.generation,
+        action: "withdraw",
+        request_ids: requestIds,
+        reason: rawReason.trim()
+      }));
+    } catch {
+      throw new SessionHelperError("QUESTION_UNAVAILABLE", "The current task instance is no longer active.");
+    }
   }
 
   #listTools(arguments_: Readonly<Record<string, unknown>>): McpCallResult {

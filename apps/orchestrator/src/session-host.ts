@@ -275,6 +275,31 @@ const SESSION_RUNTIME_USAGE_SOURCE_ID = "session-runtime";
 const PI_REQUEST_USAGE_CURSOR_KEY = "usage.pi_request_cursor";
 const USAGE_COUNTERS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"] as const;
 
+export const ASYNC_USER_QUESTION_PREFIX = "async-question:";
+const ASYNC_USER_QUESTION_LATE_CONTEXT = `\n\n<joko_question_context>\nThis is a delayed answer to an earlier question. Check the current task state and whether the question still applies before acting; do not repeat work already completed. This context is added by Joko, not part of the user's answer or new authorization.\n</joko_question_context>`;
+
+export interface AsyncUserQuestionInput {
+  readonly question: string;
+  readonly options?: readonly {
+    readonly label: string;
+    readonly description?: string;
+  }[];
+}
+
+export interface AsyncUserQuestionReceipt {
+  readonly request_id: string;
+  readonly questions: readonly { readonly request_id: string; readonly question: string }[];
+  readonly pending_count: number;
+}
+
+export type ManageAsyncUserQuestionsInput =
+  | { readonly action: "list" }
+  | { readonly action: "withdraw"; readonly request_ids: readonly string[]; readonly reason: string };
+
+export type ManageAsyncUserQuestionsResult =
+  | { readonly questions: readonly { readonly request_id: string; readonly question: string; readonly status: "pending" }[] }
+  | { readonly results: readonly { readonly request_id: string; readonly status: "withdrawn" | "not_pending" }[] };
+
 interface ActiveSession {
   readonly adapter: BackendAdapter;
   readonly sessionId: string;
@@ -4221,6 +4246,11 @@ export class SessionHost {
 
   enqueueInput(input: QueuedInput & { readonly connection: ConnectionRecord }): OperationExecution<EnqueueResult> {
     this.#assertOpen();
+    const supersedeAsyncQuestionIds = (input.source ?? "user") === "user"
+      ? listAllInteractions(this.#store, { sessionId: input.sessionId, status: "open", kinds: ["question"] })
+          .filter((item) => isAsyncUserQuestionInteraction(item))
+          .map((item) => item.id)
+      : [];
     const execution = this.#store.runAuthorizedOperation(
       input.connection.id, input.connection.authKeyDigest,
       {
@@ -4234,7 +4264,16 @@ export class SessionHost {
       },
       (store) => this.commitQueuedInput(store, { ...input, restoreArchived: true })
     );
-    if (!execution.replayed) this.drainQueuedInput(input.sessionId, input.source);
+    if (!execution.replayed) {
+      if (supersedeAsyncQuestionIds.length > 0) {
+        this.#dismissAsyncUserQuestionsById(
+          input.sessionId,
+          supersedeAsyncQuestionIds,
+          "Superseded by newer user input."
+        );
+      }
+      this.drainQueuedInput(input.sessionId, input.source);
+    }
     return execution;
   }
 
@@ -10481,7 +10520,8 @@ export class SessionHost {
     try {
       this.#dismissPendingInteractions(
         new Set([lease.sessionId]),
-        "Per-turn execution policy lease ended while the interaction was pending."
+        "Per-turn execution policy lease ended while the interaction was pending.",
+        { preserveAsyncQuestions: true }
       );
       context = this.contextFor(
         sideEffect.stored,
@@ -13300,7 +13340,8 @@ export class SessionHost {
       if (decision.kind === "plan_review" && decision.decision === "execute") {
         store.updateSession(interaction.sessionId, { planMode: false });
       }
-      return this.commitPostTurnPlanReviewContinuation(store, interaction, decision);
+      return this.commitPostTurnPlanReviewContinuation(store, interaction, decision)
+        ?? this.commitAsyncQuestionAnswerContinuation(store, interaction, decision);
     });
     this.#store.afterCommit(() => {
       this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
@@ -13385,6 +13426,267 @@ export class SessionHost {
           source: "system",
           state: "queued",
           parentRunId: sourceRun.id,
+          createdAt: now
+        });
+        owner.createAttempt({
+          id: attemptId,
+          runId,
+          ordinal: 1,
+          generation: owner.getSession(interaction.sessionId).descriptor.binding.generation,
+          startedAt: now
+        });
+        owner.enqueueQueueItem({
+          id: queueItemId,
+          sessionId: interaction.sessionId,
+          runId,
+          attemptId,
+          operationId: continuationOperationId,
+          disposition: acceptedPrompt.disposition,
+          body: acceptedPrompt,
+          createdAt: now
+        });
+        return { sessionId: interaction.sessionId, runId, attemptId, queueItemId };
+      }
+    );
+    return execution.value;
+  }
+
+  /**
+   * Opens one or more non-blocking user question cards on a session without
+   * blocking the active turn. Each question is persisted independently so
+   * users can answer or skip them in any order, even after the originating turn
+   * completes.
+   */
+  openAsyncUserQuestions(input: {
+    readonly sessionId: string;
+    readonly generation: number;
+    readonly questions: readonly AsyncUserQuestionInput[];
+  }): AsyncUserQuestionReceipt {
+    this.#assertOpen();
+    if (input.questions.length === 0) {
+      throw new StoreError("At least one question is required.");
+    }
+    const stored = this.#store.getSession(input.sessionId);
+    const session = stored.descriptor;
+    if (session.archived || session.deletedAt !== undefined || session.binding.generation !== input.generation) {
+      throw new StoreError("No active task instance for this question.");
+    }
+    const activeRun = listAllRuns(this.#store, { sessionId: input.sessionId, activeOnly: true })
+      .find((run) => run.descriptor.state === "running")?.descriptor;
+    const batchId = `${ASYNC_USER_QUESTION_PREFIX}${randomUUID()}`;
+    const receipts: { readonly request_id: string; readonly question: string }[] = [];
+    const openedIds: string[] = [];
+    this.#store.transaction((store) => {
+      input.questions.forEach((item, index) => {
+        const questionText = item.question.trim();
+        if (questionText.length === 0) {
+          throw new StoreError("Question text must not be empty.");
+        }
+        const requestId = input.questions.length === 1 ? batchId : `${batchId}:${index}`;
+        const options = item.options?.filter((option) => option.label.trim().length > 0) ?? [];
+        const field: Extract<InteractionPayload, { readonly kind: "question" }>["fields"][number] = options.length > 0
+          ? {
+              id: "answer",
+              kind: "single",
+              label: questionText,
+              required: true,
+              allowOther: true,
+              choices: options.map((option, optionIndex) => ({
+                id: `option_${optionIndex}`,
+                label: option.label.trim(),
+                ...(option.description !== undefined && option.description.trim().length > 0
+                  ? { description: option.description.trim() }
+                  : {})
+              }))
+            }
+          : {
+              id: "answer",
+              kind: "text",
+              label: questionText,
+              required: true,
+              multiline: true
+            };
+        const payload: Extract<InteractionPayload, { readonly kind: "question" }> = {
+          id: requestId,
+          kind: "question",
+          title: questionText,
+          prompt: questionText,
+          fields: [field]
+        };
+        validateInteractionRequestDeclaration(payload);
+        store.openInteraction({
+          sessionId: input.sessionId,
+          ...(activeRun === undefined ? {} : { runId: activeRun.id }),
+          generation: input.generation,
+          payload,
+          traceId: `async-question:${requestId}`
+        });
+        receipts.push({ request_id: requestId, question: questionText });
+        openedIds.push(requestId);
+      });
+    });
+    if (this.#onServiceInteractionOpened !== undefined) {
+      for (const interactionId of openedIds) {
+        queueMicrotask(() => void Promise.resolve()
+          .then(() => this.#onServiceInteractionOpened?.({ sessionId: input.sessionId, interactionId }))
+          .catch((error) => this.recordFailure("service_interaction_opened", error)));
+      }
+    }
+    const pendingCount = listAllInteractions(this.#store, {
+      sessionId: input.sessionId,
+      status: "open",
+      kinds: ["question"]
+    }).filter((item) => isAsyncUserQuestionInteraction(item)).length;
+    return { request_id: batchId, questions: receipts, pending_count: pendingCount };
+  }
+
+  manageAsyncUserQuestions(input: {
+    readonly sessionId: string;
+    readonly generation: number;
+  } & ManageAsyncUserQuestionsInput): ManageAsyncUserQuestionsResult {
+    this.#assertOpen();
+    const session = this.#store.getSession(input.sessionId).descriptor;
+    if (session.archived || session.deletedAt !== undefined || session.binding.generation !== input.generation) {
+      throw new StoreError("The current task instance is no longer active.");
+    }
+    const open = listAllInteractions(this.#store, {
+      sessionId: input.sessionId,
+      status: "open",
+      kinds: ["question"]
+    })
+      .filter((item) => isAsyncUserQuestionInteraction(item))
+      .sort((left, right) =>
+        left.createdAt - right.createdAt
+        || (left.revision < right.revision ? -1 : left.revision > right.revision ? 1 : left.id.localeCompare(right.id, "en"))
+      );
+    if (input.action === "list") {
+      return {
+        questions: open.map((item) => ({
+          request_id: item.id,
+          question: item.payload.kind === "question" ? item.payload.prompt : item.id,
+          status: "pending" as const
+        }))
+      };
+    }
+    const reason = input.reason.trim();
+    if (reason.length === 0) throw new StoreError("A withdrawal reason is required.");
+    const openById = new Map(open.map((item) => [item.id, item]));
+    const results: { readonly request_id: string; readonly status: "withdrawn" | "not_pending" }[] = [];
+    for (const requestId of new Set(input.request_ids)) {
+      const existing = openById.get(requestId);
+      if (existing === undefined) {
+        results.push({ request_id: requestId, status: "not_pending" });
+        continue;
+      }
+      try {
+        this.#store.dismissInteraction(
+          existing.id,
+          existing.generation,
+          reason,
+          `async-question-withdraw:${existing.id}`
+        );
+        this.notifyServiceInteractionSettled(existing.sessionId, existing.id);
+        results.push({ request_id: requestId, status: "withdrawn" });
+      } catch (error) {
+        if (error instanceof InvalidStateTransitionError || error instanceof StaleGenerationError) {
+          results.push({ request_id: requestId, status: "not_pending" });
+        } else {
+          throw error;
+        }
+      }
+    }
+    return { results };
+  }
+
+  #dismissAsyncUserQuestionsById(sessionId: string, interactionIds: readonly string[], reason: string): void {
+    for (const id of interactionIds) {
+      const existing = this.#store.findInteraction(id);
+      if (existing === undefined || existing.sessionId !== sessionId || existing.status !== "open" || !isAsyncUserQuestionInteraction(existing)) {
+        continue;
+      }
+      try {
+        this.#store.dismissInteraction(
+          existing.id,
+          existing.generation,
+          reason,
+          `async-question-superseded:${existing.id}`
+        );
+        this.notifyServiceInteractionSettled(existing.sessionId, existing.id);
+      } catch (error) {
+        if (!(error instanceof InvalidStateTransitionError || error instanceof StaleGenerationError)) throw error;
+      }
+    }
+  }
+
+  private commitAsyncQuestionAnswerContinuation(
+    store: OperationalStore,
+    interaction: InteractionRecord,
+    decision: InteractionDecision
+  ): EnqueueResult | undefined {
+    if (!isAsyncUserQuestionInteraction(interaction) || interaction.payload.kind !== "question" || decision.kind !== "question") {
+      return undefined;
+    }
+    const answerText = formatAsyncUserQuestionAnswer(interaction.payload, decision.answers);
+    if (answerText.length === 0) return undefined;
+    const stored = store.getSession(interaction.sessionId);
+    const session = stored.descriptor;
+    if (session.deletedAt !== undefined || session.archived) {
+      throw new StoreError("The async-question task is archived or deleted.");
+    }
+    this.assertBackendAdmissionOpen(session.backendId);
+    this.assertSessionNotPendingScheduleDeletion(interaction.sessionId);
+    this.assertMessageDeletionAdmission(interaction.sessionId);
+    const sourceRun = interaction.runId === undefined ? undefined : store.findRun(interaction.runId)?.descriptor;
+    const late = sourceRun !== undefined && sourceRun.state !== "running" && sourceRun.state !== "queued";
+    const text = late ? `${answerText}${ASYNC_USER_QUESTION_LATE_CONTEXT}` : answerText;
+    const activeRun = listAllRuns(store, { sessionId: interaction.sessionId, activeOnly: true })
+      .find((run) => run.descriptor.state === "running")?.descriptor;
+    const backend = store.getBackend(session.backendId).descriptor;
+    const supportsSteer = backend.capabilities.get("turn.steer")?.supported === true;
+    const foregroundSteer = activeRun !== undefined && supportsSteer
+      ? this.captureForegroundSteer(stored, activeRun, true)
+      : undefined;
+    const canSteerActiveTurn = activeRun !== undefined && supportsSteer
+      && (!this.isOrdinaryLocalCodexSession(stored) || foregroundSteer !== undefined);
+    const prompt: PromptInput = {
+      text,
+      images: [],
+      files: [],
+      mentions: [],
+      disposition: canSteerActiveTurn ? "steer" : "prompt",
+      ...(canSteerActiveTurn && foregroundSteer !== undefined
+        ? { nativeSteerTarget: { ...foregroundSteer, allowManualPause: false } }
+        : {})
+    };
+    const acceptedPrompt = this.canonicalQueuedPrompt(interaction.sessionId, prompt);
+    assertPromptInlineTextRanges(acceptedPrompt);
+    this.assertInputCapabilities(interaction.sessionId, acceptedPrompt);
+    const continuationOperationId = stableId(
+      "async-question-answer",
+      `${interaction.id}:${interaction.generation}`
+    );
+    const runId = stableId("run", continuationOperationId);
+    const attemptId = stableId("attempt", continuationOperationId);
+    const queueItemId = stableId("queue", continuationOperationId);
+    const now = Date.now();
+    const execution = store.runOperation(
+      {
+        id: continuationOperationId,
+        kind: "async_question_continuation",
+        body: {
+          sessionId: interaction.sessionId,
+          interactionId: interaction.id,
+          ...(sourceRun === undefined ? {} : { sourceRunId: sourceRun.id }),
+          late,
+          prompt: acceptedPrompt
+        }
+      },
+      (owner) => {
+        owner.createRun({
+          id: runId,
+          sessionId: interaction.sessionId,
+          source: "system",
+          state: "queued",
           createdAt: now
         });
         owner.createAttempt({
@@ -13755,11 +14057,18 @@ export class SessionHost {
     this.#dismissPendingInteractions(sessionIds, reason);
   }
 
-  #dismissPendingInteractions(sessionIds: ReadonlySet<string>, reason: string): ReadonlySet<string> {
+  #dismissPendingInteractions(
+    sessionIds: ReadonlySet<string>,
+    reason: string,
+    options?: { readonly preserveAsyncQuestions?: boolean }
+  ): ReadonlySet<string> {
     const dismissedPlanReviews = new Set<string>();
     if (sessionIds.size === 0) return dismissedPlanReviews;
     const open = listAllInteractions(this.#store, { status: "open" })
-      .filter((interaction) => sessionIds.has(interaction.sessionId));
+      .filter((interaction) =>
+        sessionIds.has(interaction.sessionId)
+        && !(options?.preserveAsyncQuestions === true && isAsyncUserQuestionInteraction(interaction))
+      );
     for (const interaction of open) {
       try {
         this.#store.dismissInteraction(
@@ -25408,6 +25717,59 @@ function hasExactKeys(
 
 function invalidInteractionDecision(message: string): InteractionDecisionValidationError {
   return new InteractionDecisionValidationError(message);
+}
+
+function isAsyncUserQuestionInteraction(interaction: InteractionRecord): boolean {
+  return interaction.payload.kind === "question" && interaction.id.startsWith(ASYNC_USER_QUESTION_PREFIX);
+}
+
+function formatAsyncUserQuestionAnswer(
+  payload: Extract<InteractionPayload, { readonly kind: "question" }>,
+  answers: Readonly<Record<string, InteractionQuestionAnswer>>
+): string {
+  const parts: string[] = [];
+  for (const field of payload.fields) {
+    const answer = answers[field.id];
+    if (answer === undefined) continue;
+    let formatted = "";
+    switch (answer.kind) {
+      case "text":
+        formatted = answer.value.trim();
+        break;
+      case "single":
+        if (answer.selection.kind === "choice") {
+          const selectedChoiceId = answer.selection.choiceId;
+          const choice = field.kind === "single"
+            ? field.choices.find((candidate) => candidate.id === selectedChoiceId)
+            : undefined;
+          formatted = (choice?.label ?? selectedChoiceId).trim();
+        } else {
+          formatted = answer.selection.text.trim();
+        }
+        break;
+      case "multiple": {
+        const labels = answer.choiceIds.map((choiceId) => {
+          const choice = field.kind === "multiple"
+            ? field.choices.find((candidate) => candidate.id === choiceId)
+            : undefined;
+          return (choice?.label ?? choiceId).trim();
+        });
+        if (answer.otherText !== undefined && answer.otherText.trim().length > 0) {
+          labels.push(answer.otherText.trim());
+        }
+        formatted = labels.filter((value) => value.length > 0).join(", ");
+        break;
+      }
+      case "boolean":
+        formatted = answer.value ? "Yes" : "No";
+        break;
+    }
+    if (formatted.length > 0) parts.push(formatted);
+  }
+  const answerBody = parts.join("\n").trim();
+  if (answerBody.length === 0) return "";
+  const quoted = payload.prompt.split("\n").map((line) => `> ${line}`).join("\n");
+  return `${quoted}\n\n${answerBody}`;
 }
 
 function clearPendingInteractionExpiry(interaction: PendingInteraction): void {

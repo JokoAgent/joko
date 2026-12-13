@@ -1218,7 +1218,8 @@ export function createProductMcpServers(tools: readonly ClaudeSdkMcpTool[]): Rec
         inputSchema: tool.inputSchema as { readonly type: "object"; readonly [key: string]: unknown },
         ...(tool.outputSchema === undefined ? {} : {
           outputSchema: tool.outputSchema as { readonly type: "object"; readonly [key: string]: unknown }
-        })
+        }),
+        ...(tool.alwaysLoad ? { _meta: { "anthropic/alwaysLoad": true } } : {})
       }))
     }));
     servers[name] = { type: "sdk", name, instance };

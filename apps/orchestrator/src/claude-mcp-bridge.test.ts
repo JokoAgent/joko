@@ -147,6 +147,54 @@ describe("Claude product MCP Router bridge", () => {
     expect(pi.mcpBridge.tools.map(tool => tool.name)).toEqual(["echo"]);
     pi.revoke();
   });
+
+  it("propagates alwaysLoad from bridge tool providers to ClaudeMcpTool leases", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-claude-mcp-always-load-"));
+    const store = new OperationalStore(":memory:");
+    const vault = await CredentialVault.open(join(root, "vault.key"));
+    const credentials = new CredentialManager({ vault, storagePath: join(root, "credentials.json") });
+    await credentials.initialize();
+    const router = new McpRouter({ store, credentials });
+    cleanups.push(async () => { await router.dispose(); store.close(); await rm(root, { recursive: true, force: true }); });
+    await router.initialize();
+    router.registerBridgeToolProvider({
+      id: "joko_always_load_fixture",
+      generation: 1,
+      available: true,
+      tools: [
+        {
+          serverId: "joko_always_load_fixture",
+          name: "ask_user_question_async",
+          description: "Ask async",
+          inputSchema: { type: "object", properties: {} },
+          requiresPermission: false,
+          requiresNativeRoot: true,
+          alwaysLoad: true
+        },
+        {
+          serverId: "joko_always_load_fixture",
+          name: "manage_user_questions",
+          description: "Manage async",
+          inputSchema: { type: "object", properties: {} },
+          requiresPermission: false,
+          requiresNativeRoot: true
+        }
+      ],
+      callTool: async () => ({ content: [{ type: "text", text: "ok" }], isError: false })
+    });
+    const bridge = createClaudeMcpBridge({ router, includeToolPolicy: () => true, assertSessionCurrent: () => {} });
+    const lease = bridge.open({ sessionId: "session-1", targetId: "target-1", generation: 1, signal: new AbortController().signal });
+    try {
+      const ask = lease.tools.find(tool => tool.name === "ask_user_question_async");
+      const manage = lease.tools.find(tool => tool.name === "manage_user_questions");
+      expect(ask?.alwaysLoad).toBe(true);
+      expect(ask?.requiresNativeRoot).toBe(true);
+      expect(manage?.alwaysLoad).toBeUndefined();
+      expect(manage?.requiresNativeRoot).toBe(true);
+    } finally {
+      lease.release();
+    }
+  });
 });
 
 async function toolCatalogServer(firstTool: Tool) {

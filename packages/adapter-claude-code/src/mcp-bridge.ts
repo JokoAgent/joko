@@ -11,6 +11,7 @@ export interface ClaudeMcpTool {
   readonly outputSchema?: Readonly<Record<string, unknown>>;
   readonly requiresNativeRoot?: true;
   readonly approvalInHost?: true;
+  readonly alwaysLoad?: true;
 }
 
 export interface ClaudeMcpCallResult {
