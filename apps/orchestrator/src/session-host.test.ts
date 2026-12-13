@@ -1541,13 +1541,12 @@ describe("SessionHost", () => {
     expect(store.listEvents({ sessionId }).some(event => event.payload.type === "message_deleted")).toBe(false);
   });
 
-  it("atomically rebuilds context and queues an edited latest user message across generations without duplicating replay", async () => {
-    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability =>
+  it.each(["older generation", "no native rewind"] as const)("atomically rebuilds context and queues an edited latest user message without duplicating replay (%s)", async mode => {
+    const adapter = new FakeBackendAdapter(mode === "older generation" ? PI_LIKE_PROFILE : { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability =>
       capability.key !== "session.rewind") });
-    const { host, store, connection } = await createFixture(adapter);
+    const { host, store, connection, directory } = await createFixture(adapter);
     const { sessionId } = (await host.createSession({ operationId: "edit-history-create", connection, targetId: "target-one",
       title: "Cross-gen edit", permissionMode: "ask", planMode: false, fastMode: false })).value;
-    const binding = store.getSession(sessionId).descriptor.binding;
     const now = Date.now();
     appendSessionEvent(store, sessionId, "first-user", now, { type: "message_complete", role: "user",
       blocks: [{ kind: "text", text: "Keep this first turn" }] });
@@ -1558,6 +1557,15 @@ describe("SessionHost", () => {
     appendSessionEvent(store, sessionId, "second-assistant", now + 3, { type: "message_complete", role: "assistant",
       blocks: [{ kind: "text", text: "Second reply to retire" }] });
 
+    const original = store.getSession(sessionId);
+    if (mode === "older generation") {
+      expect(store.getBackend(original.descriptor.backendId).descriptor.capabilities.get("session.rewind")?.supported).toBe(true);
+      store.updateSession(sessionId, { binding: { opaqueRef: "fake://new-context", nativeSessionId: "new-context",
+        generation: original.descriptor.binding.generation + 1 } }, original.revision);
+    }
+    const binding = store.getSession(sessionId).descriptor.binding;
+    expect(store.findEvent("second-user")?.generation).toBe(binding.generation - (mode === "older generation" ? 1 : 0));
+    const navigate = vi.spyOn(adapter, "navigateTree");
     const rebuild = vi.spyOn(adapter, "rebuildContext").mockImplementation(async input => {
       expect(input.messages.map(row => row.blocks[0]?.kind === "text" ? row.blocks[0].text : "")).toEqual([
         "Keep this first turn", "First reply kept"
@@ -1598,6 +1606,18 @@ describe("SessionHost", () => {
     expect(queued[0]).toMatchObject({ operationId: "edit-latest-op", body: expect.objectContaining({ text: "Edited second prompt" }) });
     expect(store.getOperation("edit-latest-op")).toMatchObject({ kind: "sendInput", status: "completed" });
     expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+    expect(navigate).not.toHaveBeenCalled();
+    await host.dispose();
+    store.close();
+    const reopened = new OperationalStore(join(directory, "store.db"));
+    try {
+      reopened.recoverStartup();
+      expect(reopened.getSession(sessionId).descriptor.binding).toEqual(updated.binding);
+      expect(reopened.getOperation("edit-latest-op")).toMatchObject({ kind: "sendInput", status: "completed", response: first.value });
+      expect(reopened.listQueueItems({ sessionId, states: ["accepted"] })).toEqual(queued);
+      expect(reopened.findEvent("second-user")).toBeUndefined();
+      expect(reopened.findEvent("first-assistant")).toBeDefined();
+    } finally { reopened.close(); }
   });
 
   it("reserves the assembled prompt before consuming a runtime handoff", async () => {
