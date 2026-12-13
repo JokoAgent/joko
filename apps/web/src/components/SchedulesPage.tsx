@@ -807,7 +807,7 @@ export function ScheduleRowMenu({ schedule, expired, t, onEdit, onToggle, onProm
 export interface ScheduleDetailHistoryApi {
   readonly ownerKey: string;
   readonly listScheduleRunHistory: (scheduleId: string, pageToken?: string, pageSize?: number) => Promise<ScheduleHistoryPageView>;
-  readonly markScheduleRunRead: (scheduleId: string, triggerId: string) => Promise<void>;
+  readonly markScheduleRunRead: (scheduleId: string, triggerId: string, intent?: "viewed" | "explicit") => Promise<void>;
   readonly markScheduleRunsRead: (scheduleId: string) => Promise<number>;
   readonly restartScheduleRun: (scheduleId: string, triggerId: string) => Promise<void>;
   readonly deleteScheduleRun: (scheduleId: string, triggerId: string) => Promise<void>;
@@ -920,10 +920,11 @@ export function ScheduleDetail({ controller, schedule, sessions, session, target
       if (historyOwnerRef.current === owner) setPendingHistoryRunId(undefined);
     }
   };
-  const markRunRead = (run: ScheduleView["history"][number]): void => {
+  const markRunRead = (run: ScheduleView["history"][number], intent: "viewed" | "explicit" = "explicit"): void => {
     if (isOffline || run.state === "running" || run.state === "skipped" || run.readAt !== undefined || pendingHistoryRunId !== undefined) return;
     const api = historyApiRef.current;
-    void applyHistoryReceipt(run.id, () => (api ? api.markScheduleRunRead(schedule.id, run.id) : controller.markScheduleRunRead(schedule.id, run.id)), () => {
+    void applyHistoryReceipt(run.id, () => (api ? api.markScheduleRunRead(schedule.id, run.id, intent)
+      : controller.markScheduleRunRead(schedule.id, run.id, intent)), () => {
       const readAt = Date.now();
       setHistory((current) => current.map((candidate) => candidate.id === run.id ? { ...candidate, readAt } : candidate));
     });
@@ -987,7 +988,7 @@ export function ScheduleDetail({ controller, schedule, sessions, session, target
           setHistoryError(t("scheduler.runTaskUnavailable"));
           return;
         }
-        markRunRead(candidate);
+        markRunRead(candidate, "viewed");
         historyApiRef.current.openSession(sessionId);
         return;
       }
@@ -995,7 +996,7 @@ export function ScheduleDetail({ controller, schedule, sessions, session, target
         setHistoryError(t("scheduler.runTaskUnavailable"));
         return;
       }
-      markRunRead(candidate);
+      markRunRead(candidate, "viewed");
       controller.navigate({ kind: "session", sessionId });
     }}
     onRestart={restartHistoryRun}

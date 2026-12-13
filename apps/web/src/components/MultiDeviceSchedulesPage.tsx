@@ -569,7 +569,7 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
     return {
       ownerKey,
       listScheduleRunHistory: (scheduleId, pageToken, pageSize) => api!.listScheduleRunHistory(bucket.profile.id, scheduleId, pageToken, pageSize),
-      markScheduleRunRead: (scheduleId, triggerId) => api!.markScheduleRunRead(bucket.profile.id, scheduleId, triggerId),
+      markScheduleRunRead: (scheduleId, triggerId, intent) => api!.markScheduleRunRead(bucket.profile.id, scheduleId, triggerId, intent),
       markScheduleRunsRead: (scheduleId) => api!.markScheduleRunsRead(bucket.profile.id, scheduleId),
       restartScheduleRun: (scheduleId, triggerId) => api!.restartScheduleRun(bucket.profile.id, scheduleId, triggerId),
       deleteScheduleRun: (scheduleId, triggerId) => api!.deleteScheduleRun(bucket.profile.id, scheduleId, triggerId),

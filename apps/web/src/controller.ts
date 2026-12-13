@@ -269,7 +269,7 @@ export interface MultiDeviceScheduleApi {
   setScheduleEnabled(profileId: string, scheduleId: string, enabled: boolean): Promise<void>;
   saveSchedule(profileId: string, scheduleId: string | undefined, draft: ScheduleDraft): Promise<void>;
   deleteSchedule(profileId: string, scheduleId: string, disposition: ScheduleGeneratedSessionDispositionView): Promise<ScheduleDeletionResultView>;
-  markScheduleRunRead(profileId: string, scheduleId: string, triggerId: string): Promise<void>;
+  markScheduleRunRead(profileId: string, scheduleId: string, triggerId: string, intent?: "viewed" | "explicit"): Promise<void>;
   markScheduleRunsRead(profileId: string, scheduleId: string): Promise<number>;
   markAllScheduleRunsRead(profileId: string): Promise<number>;
   acknowledgeSessionAttention(profileId: string, sessionId: string, cursor: TimelineHistoryCursorView): Promise<void>;
@@ -5065,7 +5065,7 @@ export function useAppController(): AppController {
       setScheduleEnabled: async (profileId, scheduleId, enabled) => resolveGateway(profileId).setScheduleEnabled(scheduleId, enabled),
       saveSchedule: async (profileId, scheduleId, draft) => resolveGateway(profileId).saveSchedule(scheduleId, draft),
       deleteSchedule: async (profileId, scheduleId, disposition) => resolveGateway(profileId).deleteSchedule(scheduleId, disposition),
-      markScheduleRunRead: async (profileId, scheduleId, triggerId) => resolveGateway(profileId).markScheduleRunRead(scheduleId, triggerId),
+      markScheduleRunRead: async (profileId, scheduleId, triggerId, intent) => resolveGateway(profileId).markScheduleRunRead(scheduleId, triggerId, intent),
       markScheduleRunsRead: async (profileId, scheduleId) => resolveGateway(profileId).markScheduleRunsRead(scheduleId),
       markAllScheduleRunsRead: async (profileId) => resolveGateway(profileId).markAllScheduleRunsRead(),
       acknowledgeSessionAttention: async (profileId, sessionId, cursor) => resolveGateway(profileId).acknowledgeSessionAttention(sessionId, cursor),

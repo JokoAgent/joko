@@ -225,6 +225,9 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     await card(first, original.runId).getByText(failure(1), { exact: true }).waitFor();
     await card(first, next.runId).getByText(failure(2), { exact: true }).waitFor();
     await card(first, next.runId).getByRole("button", { name: "Open task", exact: true }).click();
+    const opened = await waitFor(history, rows => rows.some(row => row.triggerId === next.triggerId && row.readAt !== undefined),
+      "opening the task to acknowledge viewing without dismissing the failure", 20_000);
+    expect(opened.find(row => row.triggerId === next.triggerId)?.failureDismissedAt).toBeUndefined();
     await notice(first).getByText(failure(2), { exact: true }).waitFor();
     expect(await notice(first).getByText(failure(1), { exact: true }).count()).toBe(0);
     // A separate browser context pairs independently and cannot receive storage events from the first two pages.
