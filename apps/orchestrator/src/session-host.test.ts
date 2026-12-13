@@ -12627,8 +12627,9 @@ describe("SessionHost", () => {
     expect(await dispatch("next-delivery")).toEqual(receipt);
     expect(attempts).toHaveLength(2);
     expect(f.store.getSession(sessionId).descriptor.archived).toBe(true);
-    expect(f.store.listSessions()).toHaveLength(1);
-    expect(f.store.listRuns({ sessionId })).toHaveLength(1);
+    expect(f.store.listSessions()).toEqual([]);
+    expect(f.store.listSessions({ includeArchived: true, includeDeleted: true }).map(row => row.descriptor.id)).toEqual([sessionId]);
+    expect(f.store.listRuns({ sessionId }).map(row => row.descriptor.id)).toEqual([receipt.run_id]);
     const item = f.store.findQueueItemByRunId(sessionId, receipt.run_id, { includeCleared: true })!;
     expect(JSON.stringify(f.store.getOperation(item.operationId).body)).not.toContain("private-delivery-key");
   });
