@@ -1,11 +1,14 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { withCrossProcessFileLock } from "./cross-process-file-lock.js";
 import {
   EXTENSION_LIBRARY_LIMITS,
   ExtensionLibraryError,
@@ -381,6 +384,47 @@ describe("ExtensionLibraryVault", () => {
     })).rejects.toMatchObject({ code: "CONFLICT" });
     expect(replacedAttempts).toBe(1);
   });
+
+  it("excludes a second process and reloads its committed metadata after the writer exits holding the lock", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-library-vault-process-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const vault = new ExtensionLibraryVault({ root, extensionId: EXTENSION_ID });
+    await vault.open({ create: true });
+    const file = join(root, ".joko-library", "metadata.json"), lock = file + ".lock";
+    const child = (body: string) => promisify(execFile)(process.execPath, [
+      "--import", import.meta.resolve("tsx"), "--input-type=module", "--eval",
+      `const [, root, extensionId, lock, lockModule, vaultModule] = process.argv;
+       const { withCrossProcessFileLock } = await import(lockModule);
+       ${body}`,
+      root, EXTENSION_ID, lock, new URL("./cross-process-file-lock.ts", import.meta.url).href,
+      new URL("./extension-library-vault.ts", import.meta.url).href
+    ], { timeout: 15_000, windowsHide: true });
+    await withCrossProcessFileLock(lock, { label: "parent" }, async status => {
+      expect(status.held).toBe(true);
+      const { stdout } = await child(`
+        const status = await withCrossProcessFileLock(lock, { label: "probe", waitMs: 0 }, async value => value);
+        console.log(JSON.stringify(status));
+      `);
+      expect(JSON.parse(stdout)).toEqual({ held: false, reason: "busy" });
+      expect(JSON.parse(await readFile(lock, "utf8"))).toMatchObject({ pid: process.pid, label: "parent" });
+    });
+    await child(`
+      const { ExtensionLibraryVault } = await import(vaultModule);
+      const writer = new ExtensionLibraryVault({ root, extensionId });
+      await writer.open({ create: false });
+      await writer.markOrphaned("Writer");
+      await withCrossProcessFileLock(lock, { label: "retired-writer" }, async status => process.exit(status.held ? 0 : 1));
+    `);
+    const retired = JSON.parse(await readFile(lock, "utf8"));
+    expect(retired.label).toBe("retired-writer");
+    expect(retired.pid).not.toBe(process.pid);
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ revision: "2", orphaned: { name: "Writer" } });
+    await vault.clearOrphaned();
+    const stored = JSON.parse(await readFile(file, "utf8"));
+    expect(stored.revision).toBe("3");
+    expect(stored.orphaned).toBeUndefined();
+    await expect(lstat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+  }, 40_000);
 
   it("reloads latest metadata revision under cross-process lock when two vault instances update orphaned state", async () => {
     const temporaryPath = await mkdtemp(join(tmpdir(), "joko-library-vault-xproc-"));
