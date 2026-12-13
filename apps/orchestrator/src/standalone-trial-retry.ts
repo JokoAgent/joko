@@ -4,6 +4,7 @@ import { z } from "zod";
 import { standaloneRunUsage } from "./standalone-run-usage.js";
 import { standaloneCliIdentity } from "./standalone-installation.js";
 import { standaloneProfileDerivation } from "./standalone-profile-derivation.js";
+import { standaloneThroughputCap } from "./standalone-deployment.js";
 import { standaloneTurnStallMs } from "./standalone-timeout.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -43,7 +44,7 @@ const attemptSchema = z.object({
   trialAttemptId: id, sessionId: id, profileDigest: digest, profileLockDigest: digest.optional(), trialInputDigest: digest,
   hostInstructionsDigest: digest.optional(), systemPromptDigest: digest.optional(),
   profileDerivation: standaloneProfileDerivation.optional(),
-  backendId: id, providerId: id, cli: standaloneCliIdentity.optional(), planMode: z.boolean().optional(), permissionMode: z.literal("ask").optional(),
+  backendId: id, providerId: id, cli: standaloneCliIdentity.optional(), throughputCap: standaloneThroughputCap.optional(), planMode: z.boolean().optional(), permissionMode: z.literal("ask").optional(),
   retryCount: z.union([z.literal(0), z.literal(1)]), replacesTrialAttemptId: id.optional(), replacesReceiptDigest: digest.optional(), status: id,
   terminationSignal: z.enum(["SIGINT", "SIGTERM"]).optional(),
   turnStallMs: z.int().positive().nullable().optional(),
@@ -92,7 +93,7 @@ function receiptCost(receipt: TrialAttempt) {
 
 type Scope = Pick<TrialAttempt, "manifestDigest" | "cellId" | "variantId" | "modelId" | "taskId" | "repetition"
   | "wireModelId" | "profileDigest" | "profileLockDigest" | "profileDerivation" | "trialInputDigest" | "hostInstructionsDigest" | "systemPromptDigest"
-  | "backendId" | "providerId" | "cli" | "planMode" | "turnStallMs" | "timeoutMs">;
+  | "backendId" | "providerId" | "cli" | "throughputCap" | "planMode" | "turnStallMs" | "timeoutMs">;
 const scopeKeys = ["manifestDigest", "cellId", "variantId", "modelId", "taskId", "repetition",
   "wireModelId", "profileDigest", "trialInputDigest", "systemPromptDigest", "backendId", "providerId"] as const;
 
@@ -191,6 +192,10 @@ function checkReplacedAttempt(source: TrialAttempt, scope: Scope, allowed: numbe
   if (source.profileDerivation?.parentProfile !== scope.profileDerivation?.parentProfile
     || JSON.stringify(source.profileDerivation?.changedDimensions) !== JSON.stringify(scope.profileDerivation?.changedDimensions)) {
     throw new Error("The replacement differs from the original declared profile comparison.");
+  }
+  if (source.throughputCap?.outputTokensPerSecond !== scope.throughputCap?.outputTokensPerSecond
+    || source.throughputCap?.enforcement !== scope.throughputCap?.enforcement) {
+    throw new Error("The replacement differs from the original trial's throughput cap.");
   }
   if (source.planMode !== scope.planMode) throw new Error("The replacement differs from the original trial's Plan mode.");
   if (source.turnStallMs !== undefined && (source.turnStallMs !== scope.turnStallMs || source.timeoutMs !== scope.timeoutMs)) {

@@ -551,6 +551,13 @@ it("replaces only the original infrastructure attempt and counts every actual co
   expect(() => standaloneRetryLineage(derived, { ...scope, profileDerivation: { ...profileDerivation, changedDimensions: ["effort"] } }, 1))
     .toThrow("declared profile comparison");
   expect(() => standaloneRetryLineage(derived, scope, 1)).toThrow("declared profile comparison");
+  const throughputCap = { outputTokensPerSecond: 45, enforcement: "external-proxy" as const };
+  const capped = { ...source, throughputCap }, cappedScope = { ...scope, throughputCap };
+  expect(standaloneRetryLineage(capped, cappedScope, 1).replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
+  expect(() => standaloneRetryLineage(capped, { ...scope, throughputCap: { outputTokensPerSecond: 60, enforcement: "external-proxy" } }, 1))
+    .toThrow("original trial's throughput cap");
+  expect(() => standaloneRetryLineage(capped, scope, 1)).toThrow("original trial's throughput cap");
+  expect(() => standaloneRetryLineage(source, cappedScope, 1)).toThrow("original trial's throughput cap");
   const promptSource = { ...source, systemPromptDigest: promptScope.systemPromptDigest };
   expect(standaloneRetryLineage(promptSource, promptScope, 1).replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
   expect(() => standaloneRetryLineage(promptSource, { ...promptScope, systemPromptDigest: "4".repeat(64) }, 1)).toThrow("task inputs");
@@ -926,4 +933,43 @@ it("keeps the complete reply when an emoji crosses the former 60,000-unit cutoff
   expect(output.turns).toEqual([{ runId: "long", attemptId: "long-attempt", state: "completed", text: answer }]);
   expect(output.trace).toBe("");
   expect(output.traceTruncated).toBe(true);
+});
+
+it("accepts optional external-proxy throughputCap in deployment profiles and includes it in profileDigest", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-throughput-cap-"));
+  const path = join(root, "profile.json");
+  const provider = {
+    providerId: "cap-profile",
+    displayName: "Local model",
+    runtimes: [{
+      backendId: "pi",
+      endpoint: "http://127.0.0.1:1/v1",
+      keyless: true,
+      apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
+      models: [{ modelId: "local", contextWindowTokens: "8192", maximumOutputTokens: "512" }]
+    }]
+  };
+  const read = async (extra: Record<string, unknown> = {}) => {
+    await writeFile(path, JSON.stringify({ schemaVersion: 1, provider, ...extra }));
+    return readStandaloneProfile(path);
+  };
+  try {
+    const baseline = await read();
+    expect(baseline.throughputCap).toBeUndefined();
+    const capped = await read({ throughputCap: { outputTokensPerSecond: 40, enforcement: "external-proxy" } });
+    expect(capped.throughputCap).toEqual({ outputTokensPerSecond: 40, enforcement: "external-proxy" });
+    expect(capped.profileDigest).not.toBe(baseline.profileDigest);
+    const higherCap = await read({ throughputCap: { outputTokensPerSecond: 80, enforcement: "external-proxy" } });
+    expect(higherCap.profileDigest).not.toBe(capped.profileDigest);
+    for (const invalid of [
+      { outputTokensPerSecond: 0, enforcement: "external-proxy" },
+      { outputTokensPerSecond: -10, enforcement: "external-proxy" },
+      { outputTokensPerSecond: 40, enforcement: "local" },
+      { outputTokensPerSecond: 40, enforcement: "external-proxy", extra: true }
+    ]) {
+      await expect(read({ throughputCap: invalid })).rejects.toThrow("standalone deployment profile");
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

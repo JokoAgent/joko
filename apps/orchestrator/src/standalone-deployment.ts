@@ -15,6 +15,12 @@ const inputPolicy = z.strictObject({
   maxFileBytes: z.int().positive().default(defaultInputPolicy.maxFileBytes)
 });
 
+export const standaloneThroughputCap = z.strictObject({
+  outputTokensPerSecond: z.number().finite().positive(),
+  enforcement: z.literal("external-proxy")
+});
+export type StandaloneThroughputCap = z.infer<typeof standaloneThroughputCap>;
+
 export const standaloneDeployment = z.strictObject({
   schemaVersion: z.literal(1),
   ...deploymentDerivationFields,
@@ -25,6 +31,7 @@ export const standaloneDeployment = z.strictObject({
   systemPromptFile: z.string().min(1).optional(),
   expectedSystemPromptDigest: standaloneSha256.optional(),
   compaction: standaloneCompaction.optional(),
+  throughputCap: standaloneThroughputCap.optional(),
   planMode: z.boolean().optional(),
   makerMemory: z.boolean().optional(),
   nativeMemory: z.boolean().optional(),

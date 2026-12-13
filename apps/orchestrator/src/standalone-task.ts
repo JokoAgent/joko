@@ -30,6 +30,7 @@ import { bindStandaloneMcp, provisionStandaloneMcp, standaloneMcpFactory, standa
 import { resolveStandaloneMcpPermission, terminalMcpPrompt, type StandaloneMcpPrompt } from "./standalone-mcp-approval.js";
 import { connectStandaloneTask } from "./standalone-task-connection.js";
 import { applyStandaloneCompaction, type StandaloneCompaction } from "./standalone-compaction.js";
+import type { StandaloneThroughputCap } from "./standalone-deployment.js";
 import { hostInstructionsDigest } from "./answer-delivery-prompt.js";
 import { readStandaloneCliIdentity } from "./standalone-installation.js";
 import { assertStandalonePlanMode, readStandalonePlanReview, type StandalonePlanReview } from "./standalone-plan.js";
@@ -108,7 +109,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   const requestedModel = values.model ?? trial?.cell.modelId;
   const workspace = await realpath(workdir);
   if (!(await stat(workspace)).isDirectory()) throw new Error("Choose an existing working directory.");
-  const { profile, backendId, selectedModelId, wireModelId, profileDigest, profileLockDigest, features, mcpServers = [], expectedAgentVersion, compaction, planMode, systemPrompt, memory, profileDerivation }
+  const { profile, backendId, selectedModelId, wireModelId, profileDigest, profileLockDigest, features, mcpServers = [], expectedAgentVersion, compaction, throughputCap, planMode, systemPrompt, memory, profileDerivation }
     = await readStandaloneProfile(profileFile, requestedModel, `cred_${randomUUID()}`, values.backend, values["bundle-dir"]);
   const model = requireStandaloneSelectedModel(wireModelId);
   const piModelRoute = selectedModelId && selectedModelId !== model ? { modelId: selectedModelId, wireModelId: model } : undefined;
@@ -172,7 +173,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     const askMcp = values.interactive || (process.stdin.isTTY && process.stderr.isTTY) ? terminalMcpPrompt : undefined;
     const outcome = await executeStandaloneTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, ...instructions, piProjectSkills: features.piProjectSkills === true,
       piProjectSkillRoots: features.piProjectSkillRoots,
-      trial, profileDigest, profileLockDigest, piModelRoute, profileDerivation: publicProfileDerivation(profileDerivation, redact), projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, planMode, memory, externalReward,
+      trial, profileDigest, profileLockDigest, piModelRoute, profileDerivation: publicProfileDerivation(profileDerivation, redact), projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, throughputCap, planMode, memory, externalReward,
       openOutput: async () => { outputDirectory = await createOutputDirectory(output); } }, timeout.timeoutMs, stop.signal, encode, connection);
     if (!outputDirectory) throw new Error("The private trial output was not opened.");
     const directory = `/proc/self/fd/${outputDirectory.fd}`;
@@ -229,7 +230,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     planMode?: boolean | undefined;
     externalReward?: number | undefined;
     trial: Awaited<ReturnType<typeof frozenTrial>>; profileDigest: string; profileLockDigest?: string; projectContext: { status: string; digest?: string };
-    agentVersion: string; operatorIdentity?: ReturnType<typeof standaloneOperatorIdentity>; openOutput: () => Promise<void>; compaction?: StandaloneCompaction;
+    agentVersion: string; operatorIdentity?: ReturnType<typeof standaloneOperatorIdentity>; openOutput: () => Promise<void>; compaction?: StandaloneCompaction; throughputCap?: StandaloneThroughputCap;
     mcp?: Awaited<ReturnType<typeof provisionStandaloneMcp>>; askMcp?: StandaloneMcpPrompt; redact?: (text: string) => string },
   timeout: number | null, signal: AbortSignal, encode: (value: unknown) => string, connection = connectStandaloneTask(application, signal)) {
   const { transport, options, submit } = connection;
@@ -289,7 +290,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     const lineage = standaloneRetryLineage(input.trial.previous, { ...input.trial.cell, profileDigest: input.profileDigest, profileLockDigest: input.profileLockDigest,
       profileDerivation: input.profileDerivation,
       wireModelId: piModelRoute?.wireModelId,
-      trialInputDigest, hostInstructionsDigest, systemPromptDigest: input.systemPromptDigest, planMode: input.planMode, turnStallMs, timeoutMs: timeout,
+      trialInputDigest, hostInstructionsDigest, systemPromptDigest: input.systemPromptDigest, throughputCap: input.throughputCap, planMode: input.planMode, turnStallMs, timeoutMs: timeout,
       cli, backendId, providerId: profile.providerId }, input.trial.infrastructureRetries);
     const frozenTurns = identities.map(({ text, attachments }) => ({ textSha256: createHash("sha256").update(text).digest("hex"), attachments }));
     trialReceipt = { trialInputDigest, frozenTurns, ...lineage };
@@ -385,6 +386,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     ...(input.systemPromptDigest && { systemPromptDigest: input.systemPromptDigest }),
     ...(memory && { memory }),
     ...(compaction && { compaction }),
+    ...(input.throughputCap && { throughputCap: input.throughputCap }),
     ...(input.planMode !== undefined && { permissionMode: "ask", planMode: created.value.planMode }),
     ...(input.mcp && { mcpServers: input.mcp.receipts }),
     ...(skillReceipt && { piProjectSkills: { ...skillReceipt, ...(input.piProjectSkillRoots && { roots: input.piProjectSkillRoots }) } }),

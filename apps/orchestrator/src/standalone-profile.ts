@@ -21,7 +21,7 @@ import { assertStandaloneProfileLock, freezeStandaloneProfileLock, readStandalon
 import { readStandaloneProfilePrompt, rebaseStandalonePromptFile } from "./standalone-profile-prompt.js";
 import { publicProfileDerivation, readProfileDerivation } from "./standalone-profile-derivation.js";
 import { standaloneChatModel, standalonePiModelChoices } from "./standalone-pi-model-routes.js";
-import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures } from "./standalone-deployment.js";
+import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures, type StandaloneThroughputCap } from "./standalone-deployment.js";
 import { assertStandalonePlanMode } from "./standalone-plan.js";
 import { standaloneTurnLimit } from "./standalone-input.js";
 import { discoverStandaloneCatalog, standaloneMemoryConstraints, standaloneTransports } from "./standalone-catalog.js";
@@ -113,6 +113,7 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   let expectedHostInstructionsDigest: string | undefined;
   let systemPromptFile: string | undefined, expectedSystemPromptDigest: string | undefined;
   let compaction: StandaloneCompaction | undefined;
+  let throughputCap: StandaloneThroughputCap | undefined;
   let planMode: boolean | undefined;
   let deployment: ReturnType<typeof standaloneDeployment.parse> | undefined;
   try {
@@ -125,6 +126,7 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
       systemPromptFile = settings.systemPromptFile;
       expectedSystemPromptDigest = settings.expectedSystemPromptDigest;
       compaction = settings.compaction;
+      throughputCap = settings.throughputCap;
       planMode = settings.planMode;
       defaults = settings.defaultModels ?? [];
       mcpServers = settings.mcpServers;
@@ -216,13 +218,14 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   if (expectedHostInstructionsDigest !== undefined) hash.update("\0host-instructions\0" + expectedHostInstructionsDigest);
   if (systemPromptFile !== undefined) hash.update("\0system-prompt\0" + JSON.stringify({ systemPromptFile, expectedSystemPromptDigest }));
   if (compaction) hash.update("\0compaction\0" + JSON.stringify(compaction));
+  if (throughputCap) hash.update("\0throughput-cap\0" + JSON.stringify(throughputCap));
   if (planMode !== undefined) hash.update("\0plan-mode\0" + String(planMode));
   if (mcpServers?.length) hash.update("\0mcp-servers\0" + JSON.stringify(mcpServers));
   if (defaults.length) hash.update("\0default-models\0" + JSON.stringify(defaults.sort((a, b) => a.backendId.localeCompare(b.backendId))));
   return { profile, modelIds, defaultModelId, selectedModelId, wireModelId, declaredBackends: input.runtimes.map(runtime => runtime.backendId),
     piModelRoutes: backendId === "pi" ? piModelRoutes : undefined,
     configuredRoute, protocol, backendId, features, mcpServers, profileDerivation,
-    expectedAgentVersion, expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest, compaction, planMode, memory, deployment: deployment !== undefined, profileDigest: hash.digest("hex") } as const;
+    expectedAgentVersion, expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest, compaction, throughputCap, planMode, memory, deployment: deployment !== undefined, profileDigest: hash.digest("hex") } as const;
 }
 
 export function standaloneApiKey(profile: ProviderConfiguration): string | undefined {
@@ -358,7 +361,7 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
       ? { schemaVersion: 1, provider, ...features, defaultModels, ...(piModelRoutes?.length && { piModelRoutes }), mcpServers, expectedAgentVersion: selected.expectedAgentVersion,
         parentProfile: selected.profileDerivation?.parentProfile, changedDimensions: selected.profileDerivation?.changedDimensions,
         expectedHostInstructionsDigest: selected.expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest: selected.expectedSystemPromptDigest,
-        compaction: selected.compaction, planMode: selected.planMode } : provider);
+        compaction: selected.compaction, throughputCap: selected.throughputCap, planMode: selected.planMode } : provider);
     const sourceDigest = packaged ? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") : selected.profileDigest;
     process.stdout.write(JSON.stringify({ ok: true, backendId: selected.backendId, sourceDigest, output: values.output }) + "\n");
     return;
@@ -392,7 +395,7 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
   }
   if (!values.profile || !doctor && values["output-dir"] !== undefined) throw new Error(usage);
   requireStandalonePlatform();
-  const { profile, modelIds, defaultModelId, selectedModelId, wireModelId, piModelRoutes, configuredRoute, profileDigest, profileLockDigest, backendId, protocol, features, mcpServers, expectedAgentVersion, compaction, planMode, systemPrompt, memory, profileDerivation }
+  const { profile, modelIds, defaultModelId, selectedModelId, wireModelId, piModelRoutes, configuredRoute, profileDigest, profileLockDigest, backendId, protocol, features, mcpServers, expectedAgentVersion, compaction, throughputCap, planMode, systemPrompt, memory, profileDerivation }
     = await readStandaloneProfile(values.profile, values.model, "", values.backend, values["bundle-dir"]);
   const key = process.env[profile.runtimes[0]!.apiKeyEnvironment];
   const publicId = (id: string) => redactSecrets(key ? id.replaceAll(key, "[REDACTED]") : id);
@@ -406,6 +409,7 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     requiredCredentialSource: profile.runtimes[0]!.keyless ? "none" : "environment",
     ...(expectedAgentVersion === undefined ? {} : { expectedAgentVersion }),
     ...(compaction && { compaction }),
+    ...(throughputCap && { throughputCap }),
     ...(planMode !== undefined && { permissionMode: "ask", planMode }),
     ...(mcpServers?.length ? { mcpServers: standaloneMcpProfileEvidence(mcpServers) } : {}),
     ...(selectedModelId ? { selectedModelId: publicId(selectedModelId), configuredRoute } : { requiresModelSelection: true }) };
