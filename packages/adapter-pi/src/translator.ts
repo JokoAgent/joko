@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
+  isProviderRefusalError,
+  isProviderRefusalStop,
   redactSecrets,
   NativeResponseIdentities,
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
@@ -25,7 +27,7 @@ import { projectPiSubagentActivity, type ProjectedPiSubagentActivity } from "./s
 
 const INLINE_OUTPUT_LIMIT = 256 * 1024;
 
-type ProviderFailureKind = "context_overflow" | "stream_interrupted" | "upstream_overload" | "tls_certificate_error" | "generic";
+type ProviderFailureKind = "content_policy" | "context_overflow" | "stream_interrupted" | "upstream_overload" | "tls_certificate_error" | "generic";
 
 const COMPACTION_IDENTITY_STATUS_KEY = "joko-compaction-identity/v1";
 
@@ -434,13 +436,10 @@ export class PiEventTranslator {
           const pending = this.#pendingAssistantError;
           this.#pendingAssistantError = undefined;
           this.#lastOutcome = "failed";
-          const finalMessage = redactManagedSecrets(
-            typeof record.finalError === "string" && record.finalError.trim() !== ""
-              ? record.finalError
-              : pending?.message ?? "Pi retry attempts were exhausted",
-            this.#redactValues
-          );
-          const finalKind = classifyProviderFailure(finalMessage);
+          const diagnostic = typeof record.finalError === "string" && record.finalError.trim() !== ""
+            ? record.finalError : pending?.message ?? "Pi retry attempts were exhausted";
+          const finalMessage = redactManagedSecrets(diagnostic, this.#redactValues);
+          const finalKind = classifyProviderFailure(finalMessage, diagnostic);
           terminalFailure = {
             message: finalMessage,
             kind: finalKind === "generic" && pending !== undefined ? pending.kind : finalKind
@@ -595,19 +594,22 @@ export class PiEventTranslator {
       if (record.message.stopReason === "aborted") {
         this.#pendingAssistantError = undefined;
         this.#lastOutcome = "aborted";
-      } else if (record.message.stopReason === "error") {
+      } else if (record.message.stopReason === "error" || isProviderRefusalStop(record.message.stopReason)) {
         // Pi emits message_end(error) before agent_end reveals whether the
         // provider failure will be retried. Keep it provisional until either
         // auto_retry_end(false) or the one true lifecycle terminal,
         // agent_settled. A later successful assistant message proves recovery.
-        const message = redactManagedSecrets(
-            stringValue(record.message.errorMessage, "Pi provider response failed"),
-            this.#redactValues
-          );
+        // The published runtime collapses provider stops into "error", with
+        // the original finish reason on rawStopReason (Responses prefixes it).
+        const raw = record.message.rawStopReason;
+        const diagnostic = stringValue(record.message.errorMessage, "Pi provider response failed");
+        const refusal = isProviderRefusalStop(record.message.stopReason)
+          || isProviderRefusalStop(typeof raw === "string" ? raw.replace(/^incomplete\./u, "") : raw);
+        const message = redactManagedSecrets(diagnostic, this.#redactValues);
         this.#pendingAssistantError = {
           message,
           metadata,
-          kind: classifyProviderFailure(message)
+          kind: refusal ? "content_policy" : classifyProviderFailure(message, diagnostic)
         };
       } else {
         this.#pendingAssistantError = undefined;
@@ -626,7 +628,7 @@ export class PiEventTranslator {
       ? undefined
       : projectMessageGenerationTiming(record.message.duration);
     const identity = new NativeResponseIdentities();
-    if (role === "assistant" && record.message.stopReason !== "error" && record.message.stopReason !== "aborted"
+    if (role === "assistant" && this.#pendingAssistantError === undefined && record.message.stopReason !== "aborted"
       && blocks.some(block => block.kind === "text" && block.text)) {
       const model = record.message.model;
       if (typeof model === "string" && redactManagedSecrets(model, this.#redactValues) === model) identity.observe(model);
@@ -1195,7 +1197,8 @@ export function isTlsCertificateProviderError(message: string): boolean {
 const RESPONSE_STREAM_INTERRUPTED_RE = /Response API in-stream error/iu;
 const UPSTREAM_OVERLOAD_RE = /\bat capacity\b|\boverloaded_error\b|\b529\b/iu;
 
-function classifyProviderFailure(message: string): ProviderFailureKind {
+function classifyProviderFailure(message: string, diagnostic = message): ProviderFailureKind {
+  if (isProviderRefusalError(diagnostic)) return "content_policy";
   if (isContextOverflowProviderError(message)) return "context_overflow";
   if (RESPONSE_STREAM_INTERRUPTED_RE.test(message)) return "stream_interrupted";
   if (UPSTREAM_OVERLOAD_RE.test(message)) return "upstream_overload";
@@ -1370,7 +1373,8 @@ function typedPiMetadata(event: Record<string, unknown>, rpcEventType: string): 
           value: {
             state: retryStateMetadata(rpcEventType, event),
             attemptNumber: metadataUnsigned(event.attempt, 1, 0xffff_ffff),
-            reason: boundedMetadataText(event.reason ?? event.errorMessage ?? event.finalError, "", 1_024),
+            reason: retryError?.code === "CONTENT_POLICY" ? retryError.message
+              : boundedMetadataText(event.reason ?? event.errorMessage ?? event.finalError, "", 1_024),
             ...(retryError === undefined ? {} : { error: retryError })
           }
         }
@@ -1616,6 +1620,9 @@ function classifiedProviderError(
   retryable: boolean,
   genericCode = "PI_PROVIDER_RESPONSE_FAILED"
 ): PublicError {
+  if (kind === "content_policy") {
+    return publicError("CONTENT_POLICY", "The model provider declined this response.", phase, false);
+  }
   const code = kind === "context_overflow"
     ? "CONTEXT_OVERFLOW"
     : kind === "stream_interrupted"

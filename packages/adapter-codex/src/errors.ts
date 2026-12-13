@@ -1,4 +1,4 @@
-import { JokoError, type PublicError } from "@joko/core";
+import { isProviderRefusalError, JokoError, type PublicError } from "@joko/core";
 
 export type CodexFailurePhase = "probe" | "provision" | "dispatch" | "stream" | "interaction" | "shutdown";
 
@@ -53,11 +53,11 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
   // message alone is not evidence: an explicit provider error can copy it.
   const cleanEof = observed === "eof" && info === "other" && noDetails
     && record?.["message"] === "stream disconnected before completion: stream closed before response.completed";
-  const code = tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
+  const code = isCodexPolicyRejection(error) ? "CONTENT_POLICY"
+    : tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
     : tag === "sessionBudgetExceeded" ? "SESSION_BUDGET_EXCEEDED"
     : tag === "contextWindowExceeded" || isCodexContextOverflow(tag, status, record) ? "CONTEXT_OVERFLOW"
     : tag === "badRequest" || status === 400 || status === 413 || status === 422 ? "INVALID_REQUEST"
-    : tag === "cyberPolicy" || info === "misalignmentPolicyViolation" ? "CONTENT_POLICY"
     : tag === "sandboxError" ? "SANDBOX_ERROR"
     : tag === "unauthorized" || status === 401 || status === 403 ? "AUTH_REQUIRED"
     : isCodexCapacityRejection(error) || isCodexStreamOverloaded(tag, networkTag, status, record) || status === 529 ? "UPSTREAM_OVERLOADED"
@@ -101,7 +101,14 @@ export function nativeTurnErrorTag(error: unknown): string | undefined {
   return typeof info === "string" ? info : keys.length === 1 ? keys[0] : undefined;
 }
 
+function isCodexPolicyRejection(error: unknown): boolean {
+  const record = objectRecord(error);
+  return nativeTurnErrorTag(error) === "cyberPolicy" || record?.["codexErrorInfo"] === "misalignmentPolicyViolation"
+    || isProviderRefusalError(record?.["message"]) || isProviderRefusalError(record?.["additionalDetails"]);
+}
+
 export function isCodexCapacityRejection(error: unknown): boolean {
+  if (isCodexPolicyRejection(error)) return false;
   const record = objectRecord(error), tag = nativeTurnErrorTag(error);
   if (tag === "serverOverloaded" || tag === "server_overloaded") return true;
   if (!record || record["codexErrorInfo"] != null && tag !== "other" || typeof record["message"] !== "string") return false;
@@ -192,7 +199,8 @@ export class RpcRemoteFault extends Error {
   readonly accountTokenExpired: boolean;
   readonly acpAccountFailure?: AcpAccountFailure;
 
-  constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string, acpAccountFailure?: AcpAccountFailure) {
+  constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string,
+    acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false) {
     super("The Codex app-server rejected the request.");
     this.name = "RpcRemoteFault";
     this.rpcCode = rpcCode;
@@ -226,7 +234,9 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
     && message === `session ${resumeThreadId} is archived. Run \`codex unarchive ${resumeThreadId}\` to unarchive it first.`;
   const expired = requestMethod === "account/rateLimits/read" && typeof message === "string" && message.length <= 16_384
     && /\b401\b/u.test(message) && /\btoken_expired\b/u.test(message) && !/token_revoked|token_invalidated|refresh_token_reused/u.test(message);
-  return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod, acpAccountFailure(requestMethod, code, data));
+  const refused = requestMethod === "session/prompt" && (isProviderRefusalError(message) || isProviderRefusalError(data));
+  return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod,
+    refused ? undefined : acpAccountFailure(requestMethod, code, data), refused);
 }
 
 export function isAmbiguousDispatchFailure(error: unknown): boolean {

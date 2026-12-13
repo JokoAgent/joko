@@ -4903,6 +4903,38 @@ describe("ClaudeCodeAdapter", () => {
       } finally { await adapter.dispose(); }
     });
 
+  test.each(["filter", "error result", "assistant error", "recovered", "system", "foreign", "ordinary"] as const)(
+    "classifies the final Claude reply from parent provider diagnostics (%s)", async mode => {
+      const runtime = new FakeSdkRuntime({ autoAdmitTurns: true }), adapter = adapterFor(runtime);
+      try {
+        const binding = await adapter.createSession(createInput(), contextFor().context);
+        const turn = contextFor(binding, { operationId: "provider-diagnostic" });
+        await adapter.send(textPrompt("Continue."), turn.context);
+        const query = runtime.queries[0]!, id = binding.nativeSessionId!;
+        const diagnostic = 'API Error: 400 {"error":{"code":"content_filter","message":"private reason"}}';
+        if (mode === "assistant error" || mode === "recovered") {
+          query.push({ ...assistantMessage(id, randomUUID(), [{ type: "text", text: diagnostic }]), error: "api_error" });
+        }
+        if (mode === "system" || mode === "foreign") {
+          query.push({ type: "system", subtype: "model_refusal_no_fallback", uuid: randomUUID(), session_id: id,
+            api_refusal_category: "private category", ...(mode === "foreign" ? { refused_user_message_uuid: randomUUID() } : {}) });
+        }
+        const result = mode === "ordinary" ? "Output blocked by content filtering policy"
+          : mode === "recovered" || mode === "foreign" ? "Completed." : diagnostic;
+        query.push({ ...resultMessage(id, { result, totalCostUsd: 0.02 }),
+          ...(mode === "filter" ? { stop_reason: "content_filter" } : {}),
+          ...(mode === "error result" ? { is_error: true, api_error_status: 400 } : {}) });
+        await eventually(() => turn.events.some(event => event.type === "done"));
+        const success = mode === "ordinary" || mode === "recovered" || mode === "foreign";
+        expect(turn.events.at(-1)).toEqual({ type: "done", outcome: success ? "completed" : "failed" });
+        expect(turn.events.filter(event => event.type === "error")).toEqual(success ? [] : [
+          expect.objectContaining({ terminal: true, error: expect.objectContaining({ code: "CONTENT_POLICY", retryable: false }) })
+        ]);
+        if (success) expect(turn.events).toContainEqual(expect.objectContaining({ type: "message_complete", blocks: [{ kind: "text", text: result }] }));
+        expect(JSON.stringify(turn.events)).not.toContain("private");
+      } finally { await adapter.dispose(); }
+    });
+
   test.each(["child tool", "child agent", "superseded", "category only", "aborted"] as const)(
     "classifies the final Claude reply without treating a %s signal as a parent refusal", async mode => {
       const runtime = new FakeSdkRuntime({ autoAdmitTurns: true }), adapter = adapterFor(runtime);

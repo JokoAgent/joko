@@ -509,6 +509,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         if (failure instanceof RpcRemoteFault && failure.requestMethod === "session/prompt") {
           if (failure.acpAccountFailure && !turn.cancelled) session.owner.account?.cool(failure.acpAccountFailure, model);
           await session.drainNotifications();
+          if (failure.acpPromptRefused && !turn.cancelled) {
+            return this.finishTurn(session, turn, "failed", "The model provider blocked this response under its safety policy.",
+              "refusal", undefined, "CONTENT_POLICY");
+          }
           return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine rejected the prompt.");
         }
         try { await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine lost the prompt connection."); }

@@ -535,6 +535,24 @@ it.each(["result", "error"] as const)("keeps only the ACP plan preceding the pro
   } finally { await f.adapter.dispose(); }
 });
 
+it("classifies an ACP prompt policy rejection without disclosing the upstream diagnostic", async () => {
+  const f = acpLifecycleFixture();
+  try {
+    await f.start();
+    await f.send();
+    const update = { method: "session/update", params: { sessionId: "native", update: {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial." }
+    } } };
+    f.receivePromptChunk(update, { error: { code: -32603, message: "private diagnostic",
+      data: { error: { code: "content_policy_violation" } } } }, update);
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "failed" }));
+    expect(f.emit.mock.calls.map(([event]) => event).filter(event => event.type === "error")).toMatchObject([
+      { terminal: true, error: { code: "CONTENT_POLICY", retryable: false } }
+    ]);
+    expect(JSON.stringify(f.emit.mock.calls)).not.toContain("private diagnostic");
+  } finally { await f.adapter.dispose(); }
+});
+
 it("does not bind a queued idle ACP plan to the next prompt after session/load", async () => {
   const f = acpLifecycleFixture();
   let releaseGate!: () => void;

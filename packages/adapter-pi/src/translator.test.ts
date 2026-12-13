@@ -623,6 +623,40 @@ describe("PiEventTranslator", () => {
     expect(events.at(-1)).toEqual({ type: "done", outcome: outcome === "limit" ? "failed" : outcome === "aborted" ? "aborted" : "completed" });
   });
 
+  it.each([
+    ["direct", "content_filter", ""], ["normalized", "error", "incomplete.content_filter"],
+    ["anthropic", "error", "refusal"], ["vertex", "error", "SAFETY"], ["gateway", "error", ""],
+    ["exhausted", "error", ""], ["recovered", "error", "sensitive"], ["aborted", "error", "refusal"]
+  ])("settles the final Pi provider refusal after native retry and cancellation (%s)", async (mode, stopReason, rawStopReason) => {
+    const events: EventPayload[] = [], metadata: AdapterEventMetadata[] = [];
+    const directory = await mkdtemp(join(tmpdir(), "joko-pi-refusal-"));
+    const translator = new PiEventTranslator({ context: context(directory, events, metadata), artifactDirectory: directory,
+      wasAbortRequested: () => mode === "aborted" });
+    const translate = (event: object) => translator.translate(event as PiRpcEvent);
+    await translate({ type: "agent_start" });
+    const diagnostic = '400 {"error":{"code":"content_policy_violation","message":"private detail"}}';
+    await translate({ type: "message_end", message: { role: "assistant", stopReason, rawStopReason,
+      errorMessage: mode === "gateway" ? diagnostic : "private detail", content: [{ type: "text", text: "Partial." }],
+      usage: { input: 5, output: 2, totalTokens: 7 } } });
+    await translate({ type: "agent_end" });
+    expect(events).toContainEqual(expect.objectContaining({ type: "message_complete", blocks: [{ kind: "text", text: "Partial." }],
+      usage: expect.objectContaining({ totalTokens: 7 }) }));
+    expect(events.some(event => event.type === "error" || event.type === "done")).toBe(false);
+    if (mode === "recovered") {
+      await translate({ type: "message_end", message: { role: "assistant", stopReason: "stop",
+        content: [{ type: "text", text: diagnostic }] } });
+      await translate({ type: "auto_retry_end", success: true, attempt: 1 });
+    }
+    if (mode === "exhausted") await translate({ type: "auto_retry_end", success: false, finalError: diagnostic, attempt: 1 });
+    await translate({ type: "agent_settled" });
+    const outcome = mode === "aborted" ? "aborted" : mode === "recovered" ? "completed" : "failed";
+    expect(events.filter(event => event.type === "error")).toEqual(outcome !== "failed" ? [] : [
+      { type: "error", terminal: true, error: expect.objectContaining({ code: "CONTENT_POLICY", retryable: false, stateMayHaveChanged: true }) }
+    ]);
+    expect(events.at(-1)).toEqual({ type: "done", outcome });
+    if (mode !== "recovered") expect(JSON.stringify({ events, metadata })).not.toContain("private detail");
+  });
+
   it("settles a non-retried provider failure exactly once at agent_settled", async () => {
     const events: EventPayload[] = [];
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-direct-failure-workspace-"));

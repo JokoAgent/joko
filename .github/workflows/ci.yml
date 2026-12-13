@@ -814,7 +814,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'settles the final Pi output limit|classifies the empty final reply|managed MCP complete-output envelope|recording online and after history replay'
+          pnpm --filter @joko/core exec vitest run --reporter=verbose src/provider-refusal.test.ts
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'settles the final Pi output limit|settles the final Pi provider refusal|classifies the empty final reply|managed MCP complete-output envelope|recording online and after history replay'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/native-history.test.ts -t 'immediate omission'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'reconciles protocol-valid native history after service recovery'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-silent-stop.test.ts

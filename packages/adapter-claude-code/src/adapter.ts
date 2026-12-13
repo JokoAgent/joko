@@ -16,6 +16,8 @@ import {
   CapabilityDrivenBackendAdapter,
   HOST_COMPOSED_CAPABILITIES,
   isClaudeMemoryTool,
+  isProviderRefusalError,
+  isProviderRefusalStop,
   isProductSlashCommand,
   JokoError,
   NativeResponseIdentities,
@@ -4806,7 +4808,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }
       return;
     }
-    if (type === "system" && (subtype === "status" || subtype === "api_retry" || subtype === "compact_boundary")) {
+    if (type === "system" && (subtype === "status" || subtype === "api_retry" || subtype === "compact_boundary"
+      || subtype === "model_refusal_no_fallback")) {
       await this.#handleNativeSystem(runtime, turn, envelope);
       return;
     }
@@ -4923,6 +4926,16 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       turn.admission.resolve(undefined);
       await turn.eventsReady.promise;
       if (turn.terminalClaimed || !this.#isTurnCurrent(runtime, turn)) return;
+    }
+    if (subtype === "model_refusal_no_fallback") {
+      if (!turn || turn.awaitingNativeContinuation || envelope["parent_agent_id"] != null
+        || envelope["parent_tool_use_id"] != null) return;
+      const refused = envelope["refused_user_message_uuid"];
+      if (refused != null && refused !== turn.userMessageUuid
+        && !(typeof refused === "string" && turn.steers.get(refused)?.consumed)) return;
+      addBoundedIdentity(runtime.systemFrameUuids, uuid);
+      turn.parentRefusal = true;
+      return;
     }
     if (subtype === "api_retry") {
       if (turn === undefined) return;
@@ -5065,11 +5078,19 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     runtime.modelUsageObserver.observeAssistant(envelope["message"]);
     if (uuid !== undefined) turn.partnerLearningTurn?.observeNativeReply(uuid);
     const error = stringValue(envelope["error"]);
-    if (error !== undefined) {
-      turn.assistantError = error;
-      turn.assistantErrorText = extractClaudeMessageErrorText(envelope["message"]) ?? turn.assistantErrorText;
-    }
     const nativeMessage = record(envelope["message"]);
+    if (envelope["parent_agent_id"] == null && nativeMessage?.["role"] === "assistant") {
+      const stop = nativeMessage["stop_reason"];
+      if (isProviderRefusalStop(stop) || isProviderRefusalError({ stop_details: nativeMessage["stop_details"] })) turn.parentRefusal = true;
+      else if (error === undefined && (stop === "end_turn" || stop === "stop_sequence")) turn.parentRefusal = false;
+    }
+    if (error !== undefined && envelope["parent_agent_id"] == null) {
+      turn.assistantError = error;
+      turn.assistantErrorText = extractClaudeMessageErrorText(envelope["message"]);
+      // SDK API failures can be represented as assistant prose. Keep their
+      // diagnostics private until the final Result confirms or supersedes them.
+      if (turn.parentRefusal || isProviderRefusalError(turn.assistantErrorText)) return;
+    }
     const nativeMessageId = stringValue(nativeMessage?.["id"]);
     const reportedModel = stringValue(nativeMessage?.["model"]);
     if (error === undefined && typeof envelope["parent_agent_id"] !== "string") {
@@ -5099,12 +5120,6 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         return block?.["type"] === "thinking" || block?.["type"] === "redacted_thinking"
           || block?.["type"] === "text" && block["text"] === "";
       });
-    }
-    const parentAgentId = envelope["parent_agent_id"];
-    if ((parentAgentId === undefined || parentAgentId === null) && nativeMessage?.["role"] === "assistant") {
-      const stop = nativeMessage["stop_reason"];
-      if (stop === "refusal" || record(nativeMessage["stop_details"])?.["type"] === "refusal") turn.parentRefusal = true;
-      else if (stop === "end_turn" || stop === "stop_sequence") turn.parentRefusal = false;
     }
     const entryId = uuid !== undefined && uuidPattern().test(uuid) && error === undefined
       && typeof envelope["parent_agent_id"] !== "string" ? uuid.toLowerCase() : undefined;
@@ -5317,14 +5332,21 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     await this.#projectPermissionDenials(runtime, turn, envelope["permission_denials"]);
     if (!this.#isTurnCurrent(runtime, turn) || turn.terminalClaimed) return;
     const parentAgentId = envelope["parent_agent_id"], parentToolUseId = envelope["parent_tool_use_id"];
-    const refusal = (parentAgentId === undefined || parentAgentId === null) && (parentToolUseId === undefined || parentToolUseId === null)
-      && (turn.parentRefusal || envelope["stop_reason"] === "refusal");
+    const nativeOutput = stringValue(envelope["result"])?.trim();
+    const failedResult = envelope["is_error"] === true || envelope["subtype"] !== "success";
+    const provisionalRefusal = turn.assistantError !== undefined && isProviderRefusalError(turn.assistantErrorText);
+    const recovered = provisionalRefusal && !failedResult && !!nativeOutput && !isProviderRefusalError(nativeOutput);
+    const refusal = parentAgentId == null && parentToolUseId == null
+      && (turn.parentRefusal || isProviderRefusalStop(envelope["stop_reason"])
+        || (provisionalRefusal && !recovered)
+        || (failedResult && (isProviderRefusalError(nativeOutput) || isProviderRefusalError(envelope["error"])
+          || (Array.isArray(envelope["errors"]) && envelope["errors"].slice(0, 16).some(isProviderRefusalError)))));
     const ordinaryReply = !stopRequested && !turn.manualCompaction && !turn.sawCompactionBoundary && !refusal && turn.steers.size === 0;
     const apiObserved = turn.parentStreamMessages > 0 || turn.parentAssistantMessages > 0;
     const emptyBody = !turn.visibleParentText && !envelope["result"] && apiObserved && !turn.seenToolStarts.size
       && !turn.parentStreamUsage.totalTokens && envelope["subtype"] === "success" && !envelope["is_error"] && !turn.assistantError;
-    const projected = this.#projection.result(envelope, runtime.nativeUsage.observeResult(envelope, ordinaryReply && emptyBody), turn.assistantError, turn.assistantErrorText);
-    const nativeOutput = stringValue(envelope["result"])?.trim();
+    const projected = this.#projection.result(envelope, runtime.nativeUsage.observeResult(envelope, ordinaryReply && emptyBody),
+      recovered ? undefined : turn.assistantError, recovered ? undefined : turn.assistantErrorText);
     const stoppedManualCompaction = turn.manualCompaction && !turn.manualCompactionBoundary && turn.interruptConfirmation !== undefined
       && (turn.manualCompactionCancellation || nativeOutput === "Compaction canceled."
         || nativeOutput === "<local-command-stdout>Compaction canceled.</local-command-stdout>");
@@ -5340,7 +5362,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const counters = record(envelope["usage"]);
     const explicitlyZero = counters?.["input_tokens"] === 0 && counters["output_tokens"] === 0
       && (counters["cache_read_input_tokens"] ?? 0) === 0 && (counters["cache_creation_input_tokens"] ?? 0) === 0;
-    if (refusal && result.outcome === "completed" && !stopRequested) {
+    if (refusal && result.outcome !== "aborted" && !stopRequested) {
       result = { ...projected, outcome: "failed", error: { code: "CONTENT_POLICY", phase: "stream", retryable: false, stateMayHaveChanged: true,
         message: "The model provider declined this response.", recovery: "Review the provider response before sending a new request." } };
     } else if (canObserveEmptyReply && !visibleParent && emptyBody

@@ -28,6 +28,17 @@ const failures: readonly [string, JsonValue, string][] = [
 ];
 
 describe("native failure signals at the public event boundary", () => {
+  it.each(["message", "additionalDetails"])("keeps a native policy error in %s out of capacity retries", field => {
+    const error = { codexErrorInfo: "serverOverloaded", message: "Selected model is at capacity.",
+      [field]: 'stream disconnected before completion: {"error":{"code":"safety_violation","message":"private"}} (HTTP 400)' };
+    expect(codexRejectedTurnKind(error)).toBeUndefined();
+    const result = new CodexEventTranslator().translate("turn/completed", { threadId: "thread",
+      turn: { id: "turn", status: "failed", items: [], error } }, createTranslatorState("thread"));
+    expect(result).toMatchObject([{ type: "error", terminal: true, error: { code: "CONTENT_POLICY", retryable: false } },
+      { type: "done", outcome: "failed" }]);
+    expect(JSON.stringify(result)).not.toContain("private");
+  });
+
   it("recognizes the legacy native capacity rejection without replaying ambiguous diagnostics", () => {
     const capacity = "Selected model is at capacity. Please try a different model.";
     const legacy: JsonObject[] = [{ message: capacity }, { codexErrorInfo: "other", message: "rate limit exceeded: The engine is currently overloaded" }];
