@@ -84,11 +84,13 @@ describe("OperationalStore", () => {
   it("keeps the cleared draft revision across reopening the original database", () => {
     const f = createFixture(), id = "session-1";
     expect(f.store.writeComposerDraft(id, 0n, "web", Uint8Array.of(1))?.revision).toBe(1n);
-    expect(f.store.writeComposerDraft(id, 1n, "phone")?.revision).toBe(2n);
+    const cleared = f.store.writeComposerDraft(id, 1n, "phone");
+    expect(cleared?.revision).toBe(2n);
+    expect(cleared?.updatedAt).toBeGreaterThan(0);
     const path = f.store.filePath;
     f.store.close();
     f.replaceStore(new OperationalStore(path));
-    expect(f.store.readComposerDraft(id, true)).toEqual({ revision: 2n, writerDeviceId: "phone", digest: "", body: undefined });
+    expect(f.store.readComposerDraft(id, true)).toEqual({ revision: 2n, writerDeviceId: "phone", digest: "", body: undefined, updatedAt: cleared!.updatedAt });
     expect(f.store.writeComposerDraft(id, 1n, "web", Uint8Array.of(2))).toBeUndefined();
   });
 
@@ -100,7 +102,7 @@ describe("OperationalStore", () => {
     f.store.writeComposerDraft(id, 0n, "web", Uint8Array.of(42));
     now += 30 * 24 * 60 * 60 * 1000;
     expect(f.store.writeComposerDraft(id, 1n, "phone", Uint8Array.of(43))).toBeUndefined();
-    expect(f.store.readComposerDraft(id, true)).toEqual({ revision: 2n, writerDeviceId: "", digest: "", body: undefined });
+    expect(f.store.readComposerDraft(id, true)).toEqual({ revision: 2n, writerDeviceId: "", digest: "", body: undefined, updatedAt: now });
   });
 
   it("uses exact SQLite result codes for corruption", () => {
