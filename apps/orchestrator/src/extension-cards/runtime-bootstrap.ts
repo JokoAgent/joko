@@ -19,7 +19,10 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
       hooks.set(name, handler);
     } }) } : {}),
     tools: Object.freeze({ register: (name, handler) => { if (typeof name !== "string" || typeof handler !== "function" || handlers.has(name) || handlers.size >= 64) throw new Error("Invalid tool handler."); handlers.set(name, handler); } }),
-    card: Object.freeze({ update: payload => request({ ...payload, type: "card-update", version: 1 }) }),
+    card: Object.freeze({
+      update: payload => request({ ...payload, type: "card-update", version: 1 }),
+      ack: payload => request({ ...payload, type: "card-action-ack" })
+    }),
     ...(capabilities.taskView ? { taskView: (payload = {}) => request({ type: "task-view-request", payload }) } : {}),
     ...(capabilities.network ? { network: Object.freeze({ fetch: payload => request({ ...payload, type: "fetch-request" }),
       connections: key => request({ type: "connections-list", key }),

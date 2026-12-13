@@ -13,7 +13,12 @@
  * (后者仅 devDependencies),故手写小型 tokenizer。
  */
 
-import { parseExtensionCardForm, readExtensionCardModelClear, readExtensionCardModelValue } from '@joko/contracts';
+import {
+  normalizeExtensionCardPendingLabel,
+  parseExtensionCardForm,
+  readExtensionCardModelClear,
+  readExtensionCardModelValue,
+} from '@joko/contracts';
 import { cardPullRequestUrl } from './pull-requests.js';
 import {
   EXTENSION_CARD_ACTION_ID_RE,
@@ -312,6 +317,10 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     const promptDecl = attrs['data-joko-prompt'];
     if (!modelPicker && typeof promptDecl === 'string' && promptDecl.length <= EXTENSION_CARD_PROMPT_PLACEHOLDER_MAX_LEN) {
       parts.push(` data-joko-prompt="${escapeAttr(promptDecl)}"`);
+    }
+    const pendingLabel = !modelPicker ? normalizeExtensionCardPendingLabel(attrs['data-joko-pending-label']) : undefined;
+    if (pendingLabel !== undefined) {
+      parts.push(` data-joko-pending-label="${escapeAttr(pendingLabel)}"`);
     }
   }
   // 卡内外链(v3):data-joko-link 声明"点击经宿主确认框后 openExternal"。

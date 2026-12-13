@@ -5,7 +5,12 @@ import { WebView } from "react-native-webview";
 import { mailPreviewImages, encodeModelSpeed, supportsModelSpeed, readExtensionCardModelPickers, extensionCardFormValuesToEntries,
   mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensionCardForm, readExtensionCardFormChange, readMailCard,
   trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard } from "@joko/contracts";
-import { resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages } from "@joko/contracts";
+import {
+  EXTENSION_CARD_PENDING_LEGACY_MS, extensionCardPendingFromProto, extensionCardPendingNotice,
+  isExtensionCardPendingLocking, normalizeExtensionCardPendingLabel, resolveExtensionCardBusy, shouldReleaseExtensionCardLocalClick,
+  type ExtensionCardBusyState, type ExtensionCardLocalClick, type ExtensionCardPendingView,
+  resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages,
+} from "@joko/contracts";
 import type { MobileExtensionCardApi } from "./mobile-extension-card-api";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -40,8 +45,10 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const api = useMemo(() => enabled && !restricted ? host.bind(card.sessionId) : undefined, [host, card.sessionId, enabled, restricted]);
   const copy = mobileExtensionCardMessages(locale), lifetime = useRef(new AbortController()), tail = useRef(Promise.resolve(true));
   const [foreground, setForeground] = useState(AppState.currentState === "active"), [attempt, retry] = useState(0), [failed, setFailed] = useState(false), [busy, setBusy] = useState(false), [expanded, setExpanded] = useState(false);
-  const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean }>();
-  const [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string }>();
+  const [localClick, setLocalClick] = useState<ExtensionCardLocalClick | null>(null);
+  const inFlightClick = useRef<ExtensionCardLocalClick | null>(null);
+  const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; pending: ExtensionCardPendingView | null }>();
+  const [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string }>();
   const [retryAttachment, setRetryAttachment] = useState<boolean>();
   const [attachmentFailed, setAttachmentFailed] = useState(false);
   const [media, setMedia] = useState<Record<string, string>>({}), mediaCache = useRef<Record<string, string>>({});
@@ -52,11 +59,32 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   if (JSON.stringify(model.base) !== JSON.stringify(incoming)) setModel({ base: incoming, values: mergeExtensionCardFormValues(model.values, model.base, incoming) });
   const values = useRef(model.values); values.current = model.values;
   const scope = api?.formScope(card.sessionId), mail = useMemo(() => readMailCard(html), [html]), canAct = enabled && foreground && !restricted && Boolean(api && snapshot?.interactive && !snapshot.hostAuthorization), attachmentDeliveryKey = `${card.cardId}:attachment`;
+  const hostPending = snapshot?.pending ?? null;
+  const hostPendingRef = useRef(hostPending); hostPendingRef.current = hostPending;
+  const htmlRef = useRef(html); htmlRef.current = html;
+  const busyState = resolveExtensionCardBusy(localClick, hostPending);
+  const pendingNotice = busyState ? null : extensionCardPendingNotice(hostPending);
+  const locked = busy || busyState !== null;
   const inlineImages = useMemo(() => extensionCardInlineImages([...(mail?.images ?? []), ...mailPreviewImages(model.values)], media), [mail, model.values.attachmentItems, media]);
   const readOnly = !canAct || Boolean(mail && (mail.supersededBy || !["draft", "syncing", "error"].includes(mail.state)));
   const picker = !readOnly && pickedAction?.html === html ? pickers.get(pickedAction.action) : undefined;
   const livePicker = useRef(picker); livePicker.current = picker;
   useEffect(() => { if (!picker) setPickedAction(undefined); }, [picker]);
+  useEffect(() => {
+    if (!localClick) return;
+    const inFlight = inFlightClick.current === localClick;
+    const release = () => {
+      if (shouldReleaseExtensionCardLocalClick(localClick, {
+        revision: htmlRef.current,
+        host: hostPendingRef.current,
+        now: inFlight ? localClick.startedAt : Date.now(),
+      })) setLocalClick(existing => existing === localClick ? null : existing);
+    };
+    release();
+    if (inFlight) return;
+    const timer = setTimeout(release, Math.max(0, localClick.startedAt + EXTENSION_CARD_PENDING_LEGACY_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [localClick, html, hostPending]);
   useEffect(() => { const listener = AppState.addEventListener("change", state => setForeground(state === "active")); return () => listener.remove(); }, []);
   useEffect(() => {
     const abort = new AbortController(); lifetime.current = abort;
@@ -67,7 +95,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     const abort = new AbortController();
     void api.get({ sessionId: card.sessionId, cardId: card.cardId }, { signal: abort.signal }).then(async result => {
       if (!abort.signal.aborted && result.card?.cardId === card.cardId && result.card.sessionId === card.sessionId) {
-        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization }); setFailed(false);
+        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, pending: extensionCardPendingFromProto(result.pending) }); setFailed(false);
         const resolved = await resolveExtensionCardMedia(result.mediaUris ?? [], async uri => (await api.readMedia({ sessionId: card.sessionId, cardId: card.cardId, uri }, { signal: abort.signal })).dataUrl, abort.signal, mediaCache.current);
         if (!abort.signal.aborted) { mediaCache.current = resolved; setMedia(resolved); }
       }
@@ -75,8 +103,9 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     return () => abort.abort();
   }, [api, foreground, card, attempt]);
   useEffect(() => {
-    if (!foreground || !snapshot?.working || !api) return;
-    const timer = setTimeout(() => retry(value => value + 1), 2000); return () => clearTimeout(timer);
+    const pollingPending = isExtensionCardPendingLocking(snapshot?.pending);
+    if (!foreground || (!snapshot?.working && !pollingPending) || !api) return;
+    const timer = setTimeout(() => retry(value => value + 1), pollingPending ? 1000 : 2000); return () => clearTimeout(timer);
   }, [api, foreground, snapshot, attempt]);
   const save = (next: Record<string, string>) => {
     values.current = next; setModel(previous => ({ ...previous, values: next }));
@@ -92,9 +121,20 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     });
     tail.current = delivery; trackExtensionCardFormDelivery(scope, card.cardId, delivery);
   };
-  const act = async (actionId: string, text = "", modelAction?: { selection?: MobileNewTaskSourceSelection; group?: MobileTaskModelGroupChoice }) => {
-    if (!api || !canAct || busy || AppState.currentState !== "active") return;
+  const act = async (actionId: string, text = "", modelAction?: { selection?: MobileNewTaskSourceSelection; group?: MobileTaskModelGroupChoice }, pendingLabel?: string) => {
+    if (!api || !canAct || locked || AppState.currentState !== "active") return;
     setBusy(true);
+    const click: ExtensionCardLocalClick | null = modelAction ? null : {
+      actionId,
+      ...(pendingLabel ? { label: pendingLabel } : {}),
+      startedAt: Date.now(),
+      revision: htmlRef.current,
+      ...(hostPendingRef.current?.clickId ? { seenClickId: hostPendingRef.current.clickId } : {}),
+    };
+    if (click) {
+      inFlightClick.current = click;
+      setLocalClick(click);
+    }
     try {
       if (!await tail.current) throw new Error("Card edits are pending.");
       lifetime.current.signal.throwIfAborted();
@@ -123,8 +163,21 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
       }, { signal: lifetime.current.signal });
       if (!response.accepted) throw new Error("Card action unavailable.");
       if (modelAction && !lifetime.current.signal.aborted) setPickedAction(undefined);
-      if (!lifetime.current.signal.aborted) { setFailed(false); retry(value => value + 1); }
-    } catch { if (!lifetime.current.signal.aborted) setFailed(true); }
+      if (!lifetime.current.signal.aborted) {
+        if (click && inFlightClick.current === click) {
+          inFlightClick.current = null;
+          const delivered = { ...click, startedAt: Date.now() };
+          setLocalClick(existing => existing === click ? delivered : existing);
+        }
+        setFailed(false); retry(value => value + 1);
+      }
+    } catch {
+      if (click && inFlightClick.current === click) inFlightClick.current = null;
+      if (!lifetime.current.signal.aborted) {
+        if (click) setLocalClick(existing => existing === click ? null : existing);
+        setFailed(true);
+      }
+    }
     finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const attach = (inline: boolean) => {
@@ -153,16 +206,25 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     }).catch(() => { if (!lifetime.current.signal.aborted) setFailed(true); });
   } }]);
   const content = <>
-    {fields.length > 0 && <MobileExtensionCardFields fields={fields} values={model.values} colors={colors} copy={copy} disabled={readOnly || busy} onChange={save} foreground={foreground} images={inlineImages} onAttachment={api?.pickAttachment ? attach : undefined} />}
-    {foreground && <Poster html={extensionCardPosterMedia(fields.length ? omitExtensionCardFormPreview(html) : snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} colors={colors} height={card.height} disabled={!canAct || busy} audioLabel={mobileMessage(locale, "preview.mediaPlay")}
-      onAction={(action, placeholder) => { if (!canAct) return; if (pickers.has(action)) setPickedAction({ action, html });
-        else if (placeholder !== undefined) setPrompt({ action, placeholder, value: "" }); else void act(action); }} onLink={url => { if (canAct) openLink(url); }}
+    {fields.length > 0 && <MobileExtensionCardFields fields={fields} values={model.values} colors={colors} copy={copy} disabled={readOnly || locked} onChange={save} foreground={foreground} images={inlineImages} onAttachment={api?.pickAttachment ? attach : undefined} />}
+    {foreground && <Poster html={extensionCardPosterMedia(fields.length ? omitExtensionCardFormPreview(html) : snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} colors={colors} height={card.height} disabled={!canAct || locked} busyState={busyState} audioLabel={mobileMessage(locale, "preview.mediaPlay")}
+      onAction={(action, placeholder, pendingLabel) => { if (!canAct || locked) return; if (pickers.has(action)) setPickedAction({ action, html });
+        else if (placeholder !== undefined) setPrompt({ action, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) }); else void act(action, "", undefined, pendingLabel); }} onLink={url => { if (canAct) openLink(url); }}
       onMedia={uri => { if (!api || !canAct) return; if (/\.(mp3|wav|m4a)$/u.test(uri)) host.playAudio?.(`${card.cardId}:${uri}`); else void api.previewMedia?.(card.cardId, uri).catch(() => setFailed(true)); }} />}
+    {(busyState?.slow || pendingNotice) && (
+      <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: pendingNotice?.kind === "rejected" ? colors.ink : colors.muted }]}>
+        {busyState?.slow
+          ? copy.actionSlow
+          : pendingNotice?.kind === "rejected"
+            ? (pendingNotice.note ?? copy.actionRejected)
+            : copy.actionUnconfirmed}
+      </Text>
+    )}
     {canAct && api?.prepareAudio && extensionCardAudioUris(html).map(uri => host.audioOwner === `${card.cardId}:${uri}` ? <CardAudio key={uri} api={api} cardId={card.cardId} uri={uri} colors={colors} locale={locale} /> : null)}
   </>;
   return <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
     <View style={styles.header}><Text style={[styles.title, { color: colors.muted }]}>{card.extensionName}</Text>
-      {(busy || snapshot?.working) && <ActivityIndicator color={colors.accent} size="small" />}
+      {(locked || snapshot?.working) && <ActivityIndicator color={colors.accent} size="small" />}
       {fields.length > 0 && <Pressable accessibilityRole="button" onPress={() => setExpanded(true)} style={styles.control}><Text style={{ color: colors.muted }}>{copy.expand}</Text></Pressable>}
     </View>
     {!api && <Text style={[styles.notice, { color: colors.muted }]}>{copy.readOnly}</Text>}
@@ -195,19 +257,20 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
         <Pressable accessibilityRole="button" style={styles.control} onPress={() => setPrompt(undefined)}><Text style={{ color: colors.accent }}>{copy.cancel}</Text></Pressable></View>
         <TextInput autoFocus multiline maxLength={2000} accessibilityLabel={copy.prompt} placeholder={prompt?.placeholder} placeholderTextColor={colors.muted}
           value={prompt?.value ?? ""} style={[styles.prompt, { color: colors.ink, borderColor: colors.border }]} onChangeText={value => setPrompt(previous => previous ? { ...previous, value } : previous)} />
-        <Pressable accessibilityRole="button" style={styles.control} onPress={() => { const captured = prompt; setPrompt(undefined); if (captured) void act(captured.action, captured.value); }}><Text style={{ color: colors.accent }}>{copy.confirm}</Text></Pressable>
+        <Pressable accessibilityRole="button" style={styles.control} onPress={() => { const captured = prompt; setPrompt(undefined); if (captured) void act(captured.action, captured.value, undefined, captured.pendingLabel); }}><Text style={{ color: colors.accent }}>{copy.confirm}</Text></Pressable>
       </SafeAreaView>
     </Modal>
   </View>;
 }
 let nextDocument = 0;
-function Poster({ html, colors, height, disabled, onAction, onLink, onMedia, audioLabel }: { html: string; colors: Colors; height: number; disabled: boolean;
-  onAction(action: string, placeholder?: string): void; onLink(url: string): void; onMedia(uri: string): void; audioLabel: string }) {
-  const id = useMemo(() => ++nextDocument, [html, colors.ink, colors.muted, colors.border, colors.surface]), settled = useRef(false), [measured, setMeasured] = useState(height);
+function Poster({ html, colors, height, disabled, busyState, onAction, onLink, onMedia, audioLabel }: { html: string; colors: Colors; height: number; disabled: boolean; busyState: ExtensionCardBusyState | null;
+  onAction(action: string, placeholder?: string, pendingLabel?: string): void; onLink(url: string): void; onMedia(uri: string): void; audioLabel: string }) {
+  const busyKey = busyState ? `${busyState.actionId}\n${busyState.label ?? ""}` : "";
+  const id = useMemo(() => ++nextDocument, [html, busyKey, colors.ink, colors.muted, colors.border, colors.surface]), settled = useRef(false), [measured, setMeasured] = useState(height);
   const alive = useRef(false); useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const source = useMemo(() => ({ baseUrl: "about:blank", html: `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'none'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:transparent;color:${colors.ink};font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}:root{--text:${colors.ink};--text-soft:${colors.muted};--line:${colors.border};--surface:${colors.surface};--accent:${colors.accent};--accent-ink:${colors.dark ? colors.background : colors.ink}}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:44px!important;padding:8px 12px;border:1px solid var(--line);border-radius:${mobileRadius.control}px;background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}</style>${html}` }), [id, colors]);
   const lastSource = useRef(source); if (lastSource.current !== source) { lastSource.current = source; settled.current = false; }
-  const script = `(function(){var id=${JSON.stringify(id)};document.querySelectorAll('div[data-joko-audio]').forEach(function(slot){var b=document.createElement('button');b.type='button';b.textContent=${JSON.stringify(audioLabel)};b.setAttribute('data-joko-media',slot.getAttribute('data-joko-audio'));slot.replaceChildren(b)});document.querySelectorAll('[data-joko-action],[data-joko-link],img[data-joko-image]').forEach(function(el){if(el.tagName!=='BUTTON'){el.tabIndex=0;el.setAttribute('role','button')}});function activate(e){e.preventDefault();if(!e.isTrusted)return;var el=e.target.closest('[data-joko-action],[data-joko-link]');if(el){if(el.hasAttribute('disabled')||el.getAttribute('aria-disabled')==='true')return;window.ReactNativeWebView.postMessage(JSON.stringify({type:'action',id:id,action:el.getAttribute('data-joko-action'),prompt:el.getAttribute('data-joko-prompt'),link:el.getAttribute('data-joko-link')}));return}el=e.target.closest('[data-joko-media],img[data-joko-image]');if(el)window.ReactNativeWebView.postMessage(JSON.stringify({type:'media',id:id,uri:el.getAttribute('data-joko-media')||el.getAttribute('data-joko-model')||el.getAttribute('data-joko-image')}))}document.addEventListener('click',activate);document.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.tagName!=='BUTTON')activate(e)});function fit(){window.ReactNativeWebView.postMessage(JSON.stringify({type:'height',id:id,height:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight)}))}if(window.ResizeObserver)new ResizeObserver(fit).observe(document.body);fit()})();true;`;
+  const script = `(function(){var id=${JSON.stringify(id)};var busy=${JSON.stringify(busyState ? { actionId: busyState.actionId, label: busyState.label ?? "" } : null)};document.querySelectorAll('div[data-joko-audio]').forEach(function(slot){var b=document.createElement('button');b.type='button';b.textContent=${JSON.stringify(audioLabel)};b.setAttribute('data-joko-media',slot.getAttribute('data-joko-audio'));slot.replaceChildren(b)});document.querySelectorAll('[data-joko-action],[data-joko-link],img[data-joko-image]').forEach(function(el){if(el.tagName!=='BUTTON'){el.tabIndex=0;el.setAttribute('role','button')}});if(busy){document.querySelectorAll('[data-joko-action]').forEach(function(el){el.setAttribute('aria-disabled','true');el.style.pointerEvents='none';if(el.getAttribute('data-joko-action')!==busy.actionId){el.style.opacity='0.5';return}el.setAttribute('aria-busy','true');if(busy.label){if(!el.textContent.trim()&&el.hasAttribute('aria-label')){el.setAttribute('aria-label',busy.label)}else{el.textContent=busy.label}}})}function activate(e){e.preventDefault();if(!e.isTrusted)return;var el=e.target.closest('[data-joko-action],[data-joko-link]');if(el){if(el.hasAttribute('disabled')||el.getAttribute('aria-disabled')==='true')return;window.ReactNativeWebView.postMessage(JSON.stringify({type:'action',id:id,action:el.getAttribute('data-joko-action'),prompt:el.getAttribute('data-joko-prompt'),pendingLabel:el.getAttribute('data-joko-pending-label'),link:el.getAttribute('data-joko-link')}));return}el=e.target.closest('[data-joko-media],img[data-joko-image]');if(el)window.ReactNativeWebView.postMessage(JSON.stringify({type:'media',id:id,uri:el.getAttribute('data-joko-media')||el.getAttribute('data-joko-model')||el.getAttribute('data-joko-image')}))}document.addEventListener('click',activate);document.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.tagName!=='BUTTON')activate(e)});function fit(){window.ReactNativeWebView.postMessage(JSON.stringify({type:'height',id:id,height:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight)}))}if(window.ResizeObserver)new ResizeObserver(fit).observe(document.body);fit()})();true;`;
   return <WebView key={id} source={source} originWhitelist={["*"]} style={{ height: Math.min(900, Math.max(44, measured)), backgroundColor: colors.surface }}
     javaScriptEnabled injectedJavaScript={script} onShouldStartLoadWithRequest={request => !settled.current && request.url === "about:blank"}
     onLoadEnd={() => { settled.current = true; }} scrollEnabled={measured >= 900} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
@@ -222,7 +285,13 @@ function Poster({ html, colors, height, disabled, onAction, onLink, onMedia, aud
         if (disabled || AppState.currentState !== "active") return;
         if (data.type === "media" && typeof data.uri === "string" && /^joko-media:\/\/blobs\/[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|glb|mp3|wav|m4a)$/u.test(data.uri)) { onMedia(data.uri); return; }
         if (data.type !== "action") return;
-        if (typeof data.action === "string" && /^[A-Za-z0-9_:-]{1,128}$/u.test(data.action)) onAction(data.action, typeof data.prompt === "string" ? data.prompt.slice(0, 128) : undefined);
+        if (typeof data.action === "string" && /^[A-Za-z0-9_:-]{1,128}$/u.test(data.action)) {
+          onAction(
+            data.action,
+            typeof data.prompt === "string" ? data.prompt.slice(0, 128) : undefined,
+            normalizeExtensionCardPendingLabel(data.pendingLabel),
+          );
+        }
         else if (typeof data.link === "string" && data.link.length <= 2048) onLink(data.link);
       } catch { /* Untrusted or stale documents cannot dispatch. */ }
     }} />;

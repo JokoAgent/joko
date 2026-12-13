@@ -25,7 +25,9 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
         connections.fence(connection);
         const result = required().get(request.sessionId, request.cardId), card = result.card;
         return create(contract.ExtensionCardServiceGetResponseSchema, { animatedHtml: result.animatedHtml, working: result.working,
-          interactive: result.interactive, mediaUris: result.mediaUris, hostAuthorization: result.hostAuthorization, authorizationPhase: result.authorizationPhase, authorizationClientConfigured: result.authorizationClientConfigured, card: { cardId: card.id, sessionId: card.sessionId, extensionId: card.extensionId,
+          interactive: result.interactive, mediaUris: result.mediaUris, hostAuthorization: result.hostAuthorization, authorizationPhase: result.authorizationPhase, authorizationClientConfigured: result.authorizationClientConfigured,
+          ...(result.pending ? { pending: contract.extensionCardPendingToProto(result.pending) } : {}),
+          card: { cardId: card.id, sessionId: card.sessionId, extensionId: card.extensionId,
             extensionName: card.extensionName, toolUseId: card.toolUseId, html: card.html, text: card.text, height: card.height,
             updatedAt: timestampFromMs(card.updatedAt) } });
       });
@@ -54,9 +56,9 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
         }
         // Provider work outlives this delivery acknowledgement. Its retained
         // guard follows the authenticated Connection, not a completed HTTP RPC.
-        const accepted = await required().dispatch({ ...action, formValues, ...(modelSelection ? { modelSelection } : {}) }, () => connections.fence(connection), connection.id);
+        const result = await required().dispatchAction({ ...action, formValues, ...(modelSelection ? { modelSelection } : {}) }, () => connections.fence(connection), connection.id);
         connections.fence(connection); context.signal.throwIfAborted();
-        return create(contract.ExtensionCardServiceDispatchResponseSchema, { accepted });
+        return create(contract.ExtensionCardServiceDispatchResponseSchema, { accepted: result.accepted, ...(result.clickId ? { clickId: result.clickId } : {}) });
       });
     },
     authorizeLink: async (request, context) => {

@@ -213,3 +213,4 @@ export * from "./offline-task-inbox.js";
 export * from "./workspace-file-metadata.js";
 export * from "./workspace-directory-download.js";
 export * from "./conversation-search-query.js";
+export * from "./extension-card-pending.js";

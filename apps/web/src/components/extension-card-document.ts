@@ -1,4 +1,6 @@
-const controlIdentity = ["data-joko-action", "data-joko-prompt", "data-joko-submit", "data-joko-model-clear-action", "data-joko-link", "data-joko-image", "data-joko-model", "data-joko-audio"];
+import type { ExtensionCardBusyState } from "@joko/contracts";
+
+const controlIdentity = ["data-joko-action", "data-joko-pending-label", "data-joko-prompt", "data-joko-submit", "data-joko-model-clear-action", "data-joko-link", "data-joko-image", "data-joko-model", "data-joko-audio"];
 
 function sameNode(previous: Node, next: Node): boolean {
   if (previous.nodeType !== next.nodeType || previous.nodeName !== next.nodeName) return false;
@@ -39,4 +41,46 @@ export function updateExtensionCardDocument(document: Document, html: string): v
     if (control.tagName !== "BUTTON") { control.tabIndex = 0; control.setAttribute("role", "button"); }
   }
   updateChildren(document.body, template.content, document);
+}
+
+const BUSY_STYLE_ID = "joko-card-busy";
+const BUSY_STYLE =
+  "[data-host-busy-spinner]{display:inline-block;box-sizing:border-box;width:0.9em;height:0.9em;" +
+  "margin-inline-end:0.4em;vertical-align:-0.12em;border:1.5px solid currentColor;border-right-color:transparent;" +
+  "border-radius:50%;animation:joko-busy-spin 0.8s linear infinite;order:-1}" +
+  "@keyframes joko-busy-spin{to{transform:rotate(360deg)}}" +
+  "@media (prefers-reduced-motion:reduce){[data-host-busy-spinner]{animation:none}}";
+
+function ensureBusyStyle(document: Document): void {
+  if (!document.head || document.head.querySelector(`style[data-host-style="${BUSY_STYLE_ID}"]`)) return;
+  const style = document.createElement("style");
+  style.setAttribute("data-host-style", BUSY_STYLE_ID);
+  style.textContent = BUSY_STYLE;
+  document.head.appendChild(style);
+}
+
+/** Lock card actions and swap the clicked button label while its action is pending. */
+export function applyExtensionCardBusyVisual(document: Document, busy: ExtensionCardBusyState): void {
+  if (!document.head || !document.body) return;
+  ensureBusyStyle(document);
+  for (const element of document.querySelectorAll<HTMLElement>("[data-joko-action]")) {
+    element.setAttribute("aria-disabled", "true");
+    element.style.pointerEvents = "none";
+    if (element.getAttribute("data-joko-action") !== busy.actionId) {
+      element.style.opacity = "0.5";
+      continue;
+    }
+    element.setAttribute("aria-busy", "true");
+    if (!busy.label || element.getAttribute("data-host-busy") === busy.label) continue;
+    element.setAttribute("data-host-busy", busy.label);
+    const spinner = document.createElement("span");
+    spinner.setAttribute("data-host-busy-spinner", "");
+    spinner.setAttribute("aria-hidden", "true");
+    if (!element.textContent?.trim() && element.hasAttribute("aria-label")) {
+      element.setAttribute("aria-label", busy.label);
+      element.replaceChildren(spinner);
+    } else {
+      element.replaceChildren(spinner, document.createTextNode(busy.label));
+    }
+  }
 }

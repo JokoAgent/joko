@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import type { ExtensionCardProjection } from "@joko/core";
-import { parseExtensionCardFormValues, parseExtensionCardModelSelection, readExtensionCardForm, readExtensionCardModelPickers, readMailCard,
-  type AppDefaultModelRouteValue, type ExtensionCardModelSelection, type TaskModelGroupSelection } from "@joko/contracts";
+import { parseExtensionCardFormValues, parseExtensionCardModelSelection, readExtensionCardForm, readExtensionCardModelPickers, readExtensionCardPendingLabel, readMailCard,
+  type AppDefaultModelRouteValue, type ExtensionCardModelSelection, type ExtensionCardPendingView, type TaskModelGroupSelection } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import type { CredentialVault, EncryptedCredential } from "../credential-vault.js";
 import type { ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
@@ -13,6 +13,7 @@ import { EXTENSION_CARD_ACTION_ID_RE, EXTENSION_CARD_ACTION_PROMPT_MAX_LEN, exte
 import type { ExtensionMailPreview, ExtensionMailPreviewRequest } from "./mail-reader.js";
 import { extensionCardMediaUris, type ExtensionCardMedia, type ExtensionMailAttachment, type ExtensionMailUploadMetadata } from "./media.js";
 import type { ExtensionOAuthCards } from "./oauth-cards.js";
+import { CardActionPendingTracker, type CardActionPendingTrackerDeps } from "./pending-tracker.js";
 
 export interface ExtensionCardAuthority {
   readonly key: string;
@@ -26,6 +27,7 @@ export interface ExtensionCardAction {
   readonly callId: string;
   readonly spawnCallId: string;
   readonly actionId: string;
+  readonly clickId?: string;
   readonly prompt?: string;
   readonly modelSelection?: ExtensionCardModelSelection;
   readonly formValues?: Record<string, string>;
@@ -45,6 +47,7 @@ interface Options {
   readonly previewMail?: (request: ExtensionMailPreviewRequest, signal: AbortSignal, assertCurrent: () => void) => Promise<ExtensionMailPreview>;
   readonly media?: ExtensionCardMedia;
   readonly oauthCards?: () => ExtensionOAuthCards | undefined;
+  readonly pendingDeps?: Partial<CardActionPendingTrackerDeps>;
 }
 const SETTING_OWNER = "extension-card-records";
 
@@ -52,10 +55,12 @@ const SETTING_OWNER = "extension-card-records";
 export class ExtensionCardsManager {
   readonly cards: ExtensionCardService;
   readonly mail: MailCardService;
+  readonly pending: CardActionPendingTracker;
   readonly #transient = new Map<string, ExtensionCardPush>();
   readonly #actions = new Set<string>();
   #closed = false;
   constructor(private readonly options: Options) {
+    this.pending = new CardActionPendingTracker(options.pendingDeps);
     this.cards = new ExtensionCardService({
       available: (scope, hostMail) => {
         try {
@@ -65,11 +70,17 @@ export class ExtensionCardsManager {
         } catch { return false; }
       },
       persist: async row => { this.#write(row); },
-      broadcast: card => this.#remember(card)
+      broadcast: card => {
+        this.#remember(card);
+        this.pending.cardUpdated(card.callId, card.html);
+      }
     });
     this.mail = new MailCardService({ cards: this.cards, read: async id => this.#readAny(id)?.row ?? null,
       list: async sessionId => this.#list(sessionId), persist: async row => { this.#write(row); },
-      broadcast: card => this.#remember(card) });
+      broadcast: card => {
+        this.#remember(card);
+        this.pending.cardUpdated(card.callId, card.html);
+      } });
   }
   #matchesSessionTarget(sessionId: string, currentTargetId: string, candidateTargetId: string): boolean {
     if (currentTargetId === candidateTargetId) return true;
@@ -108,17 +119,23 @@ export class ExtensionCardsManager {
     if (!result.accepted) throw new Error("Plugin authorization card could not be published.");
   }
   oauthCards() { return this.options.oauthCards?.(); }
-  get(sessionId: string, cardId: string): { card: ExtensionCardProjection; animatedHtml: string; working: boolean; interactive: boolean; mediaUris: string[]; hostAuthorization: boolean; authorizationPhase?: import("@joko/contracts").ExtensionAuthorizationPhase; authorizationClientConfigured: boolean } {
+  get(sessionId: string, cardId: string): { card: ExtensionCardProjection; animatedHtml: string; working: boolean; interactive: boolean; mediaUris: string[]; hostAuthorization: boolean; authorizationPhase?: import("@joko/contracts").ExtensionAuthorizationPhase; authorizationClientConfigured: boolean; pending?: ExtensionCardPendingView } {
     const saved = this.#read(sessionId, cardId), source = this.options.authority(saved.row.extensionId);
     const hostAuthorization = isHostAuthorization(saved.row.html), authorization = hostAuthorization ? this.oauthCards()?.view(cardId) : undefined;
     let projectAvailable = true;
     try { this.options.assertProject?.(saved.row.extensionId, sessionId); } catch { projectAvailable = false; }
     const interactive = projectAvailable && (hostAuthorization ? authorization?.interactive === true : source?.key === saved.row.authorityKey) && this.options.store.findSessionRuntimePolicy(sessionId)?.policy !== "review_read_only";
     const transient = interactive ? this.#transient.get(cardId) : undefined;
+    const pending = interactive ? this.pending.view(cardId) ?? undefined : undefined;
     return { card: this.#projection(saved.row, source?.name), mediaUris: extensionCardMediaUris(saved.row.html), hostAuthorization, authorizationClientConfigured: authorization?.clientConfigured === true, ...(authorization ? { authorizationPhase: authorization.phase } : {}),
+      ...(pending ? { pending } : {}),
       animatedHtml: transient?.updatedAt === saved.row.updatedAt ? transient.animatedHtml ?? "" : "",
       working: transient?.updatedAt === saved.row.updatedAt && this.cards.callInfoOf(cardId) !== null
         && (transient.state === "working" || this.cards.inFlightCallInfoOf(cardId) !== null), interactive };
+  }
+  acknowledgeAction(extensionId: string, payload: unknown): boolean {
+    if (this.#closed) return false;
+    return this.pending.acknowledge(extensionId, payload);
   }
   async finalizeCall(callId: string): Promise<boolean> {
     const hasCard = await this.cards.finalizeCall(callId);
@@ -176,22 +193,28 @@ export class ExtensionCardsManager {
   async dispatch(input: { readonly sessionId: string; readonly cardId: string; readonly actionId: string; readonly prompt: string;
     readonly formValues: Readonly<Record<string, string>>; readonly change: boolean; readonly uploadId?: string; readonly modelSelection?: AppDefaultModelRouteValue;
     readonly modelGroup?: TaskModelGroupSelection }, assertCaller: () => void, connectionId = ""): Promise<boolean> {
+    return (await this.dispatchAction(input, assertCaller, connectionId)).accepted;
+  }
+  async dispatchAction(input: { readonly sessionId: string; readonly cardId: string; readonly actionId: string; readonly prompt: string;
+    readonly formValues: Readonly<Record<string, string>>; readonly change: boolean; readonly uploadId?: string; readonly modelSelection?: AppDefaultModelRouteValue;
+    readonly modelGroup?: TaskModelGroupSelection }, assertCaller: () => void, connectionId = ""): Promise<{ readonly accepted: boolean; readonly clickId?: string }> {
     assertCaller();
-    if (!EXTENSION_CARD_ACTION_ID_RE.test(input.actionId) || input.prompt.length > EXTENSION_CARD_ACTION_PROMPT_MAX_LEN || input.prompt.includes("\0")) return false;
+    if (!EXTENSION_CARD_ACTION_ID_RE.test(input.actionId) || input.prompt.length > EXTENSION_CARD_ACTION_PROMPT_MAX_LEN || input.prompt.includes("\0")) return { accepted: false };
     const saved = this.#read(input.sessionId, input.cardId), scope = saved.row;
     // A closed/restarted host setup card never becomes an author event.
-    if (isHostAuthorization(scope.html)) return false;
-    if (this.options.store.findSessionRuntimePolicy(scope.sessionId)?.policy === "review_read_only") return false;
+    if (isHostAuthorization(scope.html)) return { accepted: false };
+    if (this.options.store.findSessionRuntimePolicy(scope.sessionId)?.policy === "review_read_only") return { accepted: false };
     this.assertAuthority(scope);
+    if (!input.change && this.pending.isLocked(scope.callId)) return { accepted: false };
     const form = readExtensionCardForm(scope.html);
     let values = Object.keys(input.formValues).length ? parseExtensionCardFormValues(input.formValues) : {};
-    if (values === null || input.change && !form) return false;
+    if (values === null || input.change && !form) return { accepted: false };
     const hasValues = Object.keys(values).length > 0;
-    if (input.change && !hasValues) return false;
-    if (hasValues && (!form || form.some(field => !Object.hasOwn(values!, field.name)) || Object.keys(values).some(name => !form.some(field => field.name === name)))) return false;
+    if (input.change && !hasValues) return { accepted: false };
+    if (hasValues && (!form || form.some(field => !Object.hasOwn(values!, field.name)) || Object.keys(values).some(name => !form.some(field => field.name === name)))) return { accepted: false };
     if (form && (input.change || hasValues)) {
       const mail = readMailCard(scope.html);
-      if (mail?.supersededBy || mail && !["draft", "syncing", "error"].includes(mail.state) && input.change) return false;
+      if (mail?.supersededBy || mail && !["draft", "syncing", "error"].includes(mail.state) && input.change) return { accepted: false };
     }
     const declarations = cardDeclarations(scope.html);
     const mail = readMailCard(scope.html), attachment = Boolean(!input.change && mail && !mail.supersededBy && ["draft", "syncing", "error"].includes(mail.state)
@@ -202,16 +225,18 @@ export class ExtensionCardsManager {
     const modelAction = picker ?? clear;
     const modelSelection = parseExtensionCardModelSelection(input.modelSelection);
     if (modelSelection?.modelGroup !== undefined || input.modelGroup && (!modelSelection || input.modelGroup.hasImages || !validTaskModelGroupRevision(input.modelGroup.groupId, input.modelGroup.expectedRevision)
-      || !parseExtensionCardModelSelection({ ...modelSelection, modelGroup: input.modelGroup.groupId }))) return false;
-    if (Boolean(picker) !== (input.modelSelection !== undefined)) return false;
-    if (picker && (!modelSelection || !this.options.captureModelSelection || !connectionId)) return false;
-    if (modelAction && (input.change || input.prompt || hasValues || input.uploadId)) return false;
-    if (!(input.change ? declarations.changes : declarations.actions).has(input.actionId) && !attachment && !modelAction) return false;
-    if (Boolean(input.uploadId) !== attachment || attachment && (!this.options.media || !hasValues || !connectionId || input.prompt)) return false;
-    if (input.prompt && !declarations.prompts.has(input.actionId)) return false;
+      || !parseExtensionCardModelSelection({ ...modelSelection, modelGroup: input.modelGroup.groupId }))) return { accepted: false };
+    if (Boolean(picker) !== (input.modelSelection !== undefined)) return { accepted: false };
+    if (picker && (!modelSelection || !this.options.captureModelSelection || !connectionId)) return { accepted: false };
+    if (modelAction && (input.change || input.prompt || hasValues || input.uploadId)) return { accepted: false };
+    if (!(input.change ? declarations.changes : declarations.actions).has(input.actionId) && !attachment && !modelAction) return { accepted: false };
+    if (Boolean(input.uploadId) !== attachment || attachment && (!this.options.media || !hasValues || !connectionId || input.prompt)) return { accepted: false };
+    if (input.prompt && !declarations.prompts.has(input.actionId)) return { accepted: false };
     const actionKey = `${scope.callId}\0${input.actionId}`;
-    if (this.#actions.size >= 32 || this.#actions.has(actionKey)) return false;
+    if (this.#actions.size >= 32 || this.#actions.has(actionKey)) return { accepted: false };
     this.#actions.add(actionKey);
+    let clickId: string | undefined;
+    let delivered = false;
     try {
       const currentModel = modelSelection ? this.options.captureModelSelection!(modelSelection, connectionId, input.modelGroup) : undefined;
       const originalSession = this.options.store.getSession(scope.sessionId).descriptor;
@@ -237,11 +262,11 @@ export class ExtensionCardsManager {
       let mailAttachment: ExtensionMailAttachment | undefined;
       if (attachment) {
         const selection = this.options.media!.selection(scope, connectionId, input.uploadId!), base = readMailCard(selection.scope.html);
-        if (!base || !mail || base.key !== mail.key || selection.inline !== (input.actionId === `mail:image:${mail.key}`) || base.fields.length !== mail.fields.length) return false;
+        if (!base || !mail || base.key !== mail.key || selection.inline !== (input.actionId === `mail:image:${mail.key}`) || base.fields.length !== mail.fields.length) return { accepted: false };
         const rebased: Record<string, string> = {};
         for (const field of mail.fields) {
           const original = base.fields.find(item => item.name === field.name), local = values![field.name]!;
-          if (!original || local !== original.value && field.value !== original.value && local !== field.value) return false;
+          if (!original || local !== original.value && field.value !== original.value && local !== field.value) return { accepted: false };
           rebased[field.name] = local !== original.value ? local : field.value;
         }
         values = rebased;
@@ -251,17 +276,33 @@ export class ExtensionCardsManager {
         });
         assertCurrent();
       }
-      if (!this.cards.reopenForAction(scope.callId, scope)) return false;
+      if (!input.change && this.pending.isLocked(scope.callId)) return { accepted: false };
+      if (!this.cards.reopenForAction(scope.callId, scope)) return { accepted: false };
       const spawnCallId = input.change || readMailCard(scope.html) ? scope.callId : `${extensionCardRootCallId(scope.callId)}::sp${randomUUID().slice(0, 8)}`;
-      if (spawnCallId !== scope.callId && !this.cards.reopenForAction(spawnCallId, { ...scope, toolUseId: null })) return false;
+      if (spawnCallId !== scope.callId && !this.cards.reopenForAction(spawnCallId, { ...scope, toolUseId: null })) return { accepted: false };
       beforeDelivery();
+      if (!input.change) {
+        const pendingLabel = readExtensionCardPendingLabel(scope.html, input.actionId);
+        clickId = this.pending.begin({
+          callId: scope.callId,
+          spawnCallId,
+          extensionId: scope.extensionId,
+          sessionId: scope.sessionId,
+          actionId: input.actionId,
+          ...(pendingLabel ? { label: pendingLabel } : {}),
+        });
+      }
       await this.options.dispatch(scope, { type: "event", name: "card-action", callId: scope.callId, actionId: input.actionId,
-        spawnCallId,
+        spawnCallId, ...(clickId ? { clickId } : {}),
         ...(input.prompt.trim() ? { prompt: input.prompt.trim() } : {}),
         ...(modelSelection ? { modelSelection: input.modelGroup ? { ...modelSelection, modelGroup: input.modelGroup.groupId } : modelSelection } : {}),
         ...(hasValues ? { formValues: values! } : {}), ...(mailAttachment ? { mailAttachment } : {}), change: input.change, ts: Date.now() }, assertCurrent, connectionId, beforeDelivery);
-      assertCurrent(); return true;
-    } finally { this.#actions.delete(actionKey); }
+      delivered = true;
+      assertCurrent(); return { accepted: true, ...(clickId ? { clickId } : {}) };
+    } finally {
+      if (!delivered && clickId !== undefined) this.pending.cancel(scope.callId, clickId);
+      this.#actions.delete(actionKey);
+    }
   }
   authorizeLink(sessionId: string, cardId: string, url: string): boolean {
     const saved = this.#read(sessionId, cardId), source = this.assertAuthority(saved.row);
@@ -269,9 +310,10 @@ export class ExtensionCardsManager {
   }
   revoke(extensionId: string): void {
     this.cards.revoke(extensionId);
+    this.pending.revokeExtension(extensionId);
     for (const [id, card] of this.#transient) if (card.extensionId === extensionId) this.#transient.delete(id);
   }
-  async dispose(): Promise<void> { this.oauthCards()?.dispose(); this.#closed = true; await this.cards.flushWrites(); this.#transient.clear(); }
+  async dispose(): Promise<void> { this.oauthCards()?.dispose(); this.#closed = true; this.pending.clear(); await this.cards.flushWrites(); this.#transient.clear(); }
   #readAny(cardId: string): SavedCard | undefined {
     if (!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/u.test(cardId)) throw new Error("Extension card unavailable.");
     const sealed = this.options.store.findSetting<EncryptedCredential>("service", SETTING_OWNER, cardId)?.value;

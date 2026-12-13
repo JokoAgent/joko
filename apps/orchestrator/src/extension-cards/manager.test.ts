@@ -178,3 +178,49 @@ it("preserves extension card reads, updates, and project enforcement after targe
   expect(manager.get("task", id).interactive).toBe(false);
   await expect(manager.dispatch({ sessionId: "task", cardId: id, actionId: "save", prompt: "", formValues: {}, change: false }, () => {})).rejects.toThrow("disabled");
 });
+
+it("tracks per-click pending state, locks duplicate labeled clicks, enforces ack ownership, and clears on card update", async () => {
+  const f = await fixture();
+  const id = f.manager.registerCall("extension-one", f.source().key, "task", "native-tool");
+  const initialHtml = '<button data-joko-action="merge" data-joko-pending-label="Merging...">Merge PR</button>';
+  expect(await f.manager.cards.handleCardUpdate("extension-one", f.source().key,
+    { type: "card-update", version: 1, callId: id, html: initialHtml }, () => {})).toEqual({ accepted: true });
+  await f.manager.finalizeCall(id);
+
+  const first = await f.manager.dispatchAction({
+    sessionId: "task", cardId: id, actionId: "merge", prompt: "", formValues: {}, change: false
+  }, () => {});
+  expect(first.accepted).toBe(true);
+  expect(first.clickId).toMatch(/^[A-Za-z0-9_-]{8,64}$/u);
+  expect(f.dispatch.mock.calls.at(-1)?.[1]?.clickId).toBe(first.clickId);
+  expect(f.manager.get("task", id).pending).toEqual({
+    clickId: first.clickId,
+    actionId: "merge",
+    label: "Merging...",
+    phase: "pending"
+  });
+
+  // Duplicate click while labeled pending action is locked is rejected.
+  const duplicate = await f.manager.dispatchAction({
+    sessionId: "task", cardId: id, actionId: "merge", prompt: "", formValues: {}, change: false
+  }, () => {});
+  expect(duplicate).toEqual({ accepted: false });
+
+  // Wrong extension cannot ack another extension's clickId.
+  expect(f.manager.acknowledgeAction("extension-other", { clickId: first.clickId, status: "done" })).toBe(false);
+  expect(f.manager.get("task", id).pending?.phase).toBe("pending");
+
+  // Rejected ack unlocks the card and records bounded note.
+  expect(f.manager.acknowledgeAction("extension-one", { clickId: first.clickId, status: "rejected", note: "Checks still running" })).toBe(true);
+  expect(f.manager.get("task", id).pending).toMatchObject({ phase: "rejected", note: "Checks still running" });
+
+  // Card is unlocked after rejection; a second click succeeds and clears when the card removes/disables the button.
+  const second = await f.manager.dispatchAction({
+    sessionId: "task", cardId: id, actionId: "merge", prompt: "", formValues: {}, change: false
+  }, () => {});
+  expect(second.accepted).toBe(true);
+  expect(f.manager.get("task", id).pending?.phase).toBe("pending");
+  expect(await f.manager.cards.handleCardUpdate("extension-one", f.source().key,
+    { type: "card-update", version: 1, callId: id, html: '<p>Merged</p>' }, () => {})).toEqual({ accepted: true });
+  expect(f.manager.get("task", id).pending).toBeUndefined();
+});

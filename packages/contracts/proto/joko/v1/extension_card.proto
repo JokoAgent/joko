@@ -26,6 +26,22 @@ message ExtensionCardServiceGetRequest {
   string session_id = 1;
   string card_id = 2;
 }
+enum ExtensionCardPendingPhase {
+  EXTENSION_CARD_PENDING_PHASE_UNSPECIFIED = 0;
+  EXTENSION_CARD_PENDING_PHASE_PENDING = 1;
+  EXTENSION_CARD_PENDING_PHASE_SLOW = 2;
+  EXTENSION_CARD_PENDING_PHASE_UNCONFIRMED = 3;
+  EXTENSION_CARD_PENDING_PHASE_REJECTED = 4;
+}
+
+message ExtensionCardPendingState {
+  string click_id = 1;
+  string action_id = 2;
+  string label = 3;
+  ExtensionCardPendingPhase phase = 4;
+  string note = 5;
+}
+
 message ExtensionCardServiceGetResponse {
   ExtensionCard card = 1;
   string animated_html = 2;
@@ -36,6 +52,7 @@ message ExtensionCardServiceGetResponse {
   bool host_authorization = 6;
   ExtensionAuthorizationPhase authorization_phase = 7;
   bool authorization_client_configured = 8;
+  optional ExtensionCardPendingState pending = 9;
 }
 message ExtensionCardFormValue {
   string name = 1;
@@ -58,6 +75,8 @@ message ExtensionCardServiceDispatchResponse {
   bool accepted = 1;
   // Opaque flow identity for the trusted native controller, never author code.
   string authorization_flow_id = 2;
+  // Opaque per-click correlation token for pending state and card-action-ack.
+  string click_id = 3;
 }
 message ExtensionCardServiceAuthorizeLinkRequest {
   string session_id = 1;

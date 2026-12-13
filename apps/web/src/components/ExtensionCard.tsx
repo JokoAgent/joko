@@ -3,7 +3,12 @@ import { mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensi
   readMailCard, trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard as Card } from "@joko/contracts";
 import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION, encodeModelSpeed, readExtensionCardModelPickers, selectableTaskModelGroupConfig,
   type AppDefaultModelRouteValue, type ExtensionCardModelPicker, type TaskModelGroupConfig } from "@joko/contracts";
-import { resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages, mailPreviewImages } from "@joko/contracts";
+import {
+  EXTENSION_CARD_PENDING_LABEL_ATTR, EXTENSION_CARD_PENDING_LEGACY_MS, extensionCardPendingFromProto, extensionCardPendingNotice,
+  isExtensionCardPendingLocking, normalizeExtensionCardPendingLabel, resolveExtensionCardBusy, shouldReleaseExtensionCardLocalClick,
+  type ExtensionCardBusyState, type ExtensionCardLocalClick, type ExtensionCardPendingView,
+  resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages, mailPreviewImages,
+} from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ExtensionCardApi, ModelView } from "../model.js";
 import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
@@ -17,7 +22,7 @@ import { ExtensionCardForm } from "./ExtensionCardForm.js";
 import "./extension-card.css";
 import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
 import { ExtensionCardAudioHost } from "./extension-card-audio.js";
-import { updateExtensionCardDocument } from "./extension-card-document.js";
+import { applyExtensionCardBusyVisual, updateExtensionCardDocument } from "./extension-card-document.js";
 import { ExtensionCardMediaPreview } from "./ExtensionCardMediaPreview.js";
 import { extensionCardGalleryImages, type ExtensionCardGalleryImage } from "./extension-card-gallery.js";
 
@@ -68,9 +73,11 @@ export function ExtensionCard({ card, t, readOnly = false }: { readonly card: Ca
 function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api: ExtensionCardApi | undefined; t: Translator }) {
   const root = useRef<HTMLElement>(null), lifetime = useRef(new AbortController()), tail = useRef(Promise.resolve(true));
   const authorizationOperation = useRef<AbortController | undefined>(undefined);
-  const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; authorizationPhase: ExtensionAuthorizationPhase; authorizationClientConfigured: boolean }>();
+  const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; authorizationPhase: ExtensionAuthorizationPhase; authorizationClientConfigured: boolean; pending: ExtensionCardPendingView | null }>();
   const [visible, setVisible] = useState(false), [attempt, retry] = useState(0), [failed, setFailed] = useState(false), [busy, setBusy] = useState(false), [expanded, setExpanded] = useState(false);
-  const [link, setLink] = useState<string>(), [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string }>();
+  const [localClick, setLocalClick] = useState<ExtensionCardLocalClick | null>(null);
+  const inFlightClick = useRef<ExtensionCardLocalClick | null>(null);
+  const [link, setLink] = useState<string>(), [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string }>();
   const [picker, setPicker] = useState<ExtensionCardModelPicker>();
   const [groups, setGroups] = useState<{ picker: ExtensionCardModelPicker; api: TaskModelGroupsApi; config: TaskModelGroupConfig }>();
   const [retryAttachment, setRetryAttachment] = useState<{ file: File; inline: boolean }>();
@@ -86,8 +93,28 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   const current = useRef({ html, fields, api }); current.current = { html, fields, api };
   const scope = api?.formScope(card.sessionId), deliveryKey = card.cardId, attachmentDeliveryKey = `${card.cardId}:attachment`;
   const mail = useMemo(() => readMailCard(html), [html]), canAct = Boolean(api && snapshot?.interactive && !actions.readOnly && (!snapshot.hostAuthorization || api.canAuthorizeAccount));
+  const hostPending = snapshot?.pending ?? null;
+  const hostPendingRef = useRef(hostPending); hostPendingRef.current = hostPending;
+  const busyState = resolveExtensionCardBusy(localClick, hostPending);
+  const pendingNotice = busyState ? null : extensionCardPendingNotice(hostPending);
+  const locked = busy || busyState !== null;
   const inlineImages = useMemo(() => extensionCardInlineImages([...(mail?.images ?? []), ...mailPreviewImages(model.values)], media), [mail, model.values.attachmentItems, media]);
   const readOnly = !canAct || Boolean(mail && (mail.supersededBy || !["draft", "syncing", "error"].includes(mail.state)));
+  useEffect(() => {
+    if (!localClick) return;
+    const inFlight = inFlightClick.current === localClick;
+    const release = () => {
+      if (shouldReleaseExtensionCardLocalClick(localClick, {
+        revision: current.current.html,
+        host: hostPendingRef.current,
+        now: inFlight ? localClick.startedAt : Date.now(),
+      })) setLocalClick(existing => existing === localClick ? null : existing);
+    };
+    release();
+    if (inFlight) return;
+    const timer = setTimeout(release, Math.max(0, localClick.startedAt + EXTENSION_CARD_PENDING_LEGACY_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [localClick, html, hostPending]);
   useEffect(() => {
     const abort = new AbortController(); lifetime.current = abort;
     return () => { abort.abort(); if (scope) { releaseExtensionCardFormDelivery(scope, deliveryKey); releaseExtensionCardFormDelivery(scope, attachmentDeliveryKey); } };
@@ -104,7 +131,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     const abort = new AbortController();
     void api.get({ sessionId: card.sessionId, cardId: card.cardId }, { signal: abort.signal }).then(async result => {
       if (!abort.signal.aborted && result.card?.cardId === card.cardId && result.card.sessionId === card.sessionId) {
-        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, authorizationPhase: result.authorizationPhase, authorizationClientConfigured: result.authorizationClientConfigured }); setFailed(false);
+        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, authorizationPhase: result.authorizationPhase, authorizationClientConfigured: result.authorizationClientConfigured, pending: extensionCardPendingFromProto(result.pending) }); setFailed(false);
         const resolved = await resolveExtensionCardMedia(result.mediaUris ?? [], async uri => (await api.readMedia({ sessionId: card.sessionId, cardId: card.cardId, uri }, { signal: abort.signal })).dataUrl, abort.signal, mediaCache.current);
         if (!abort.signal.aborted) { mediaCache.current = resolved; setMedia(resolved); }
       }
@@ -112,8 +139,9 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     return () => abort.abort();
   }, [api, visible, card, attempt, actions.readOnly]);
   useEffect(() => {
-    if (!visible || !snapshot?.working || !api || actions.readOnly) return;
-    const timer = setTimeout(() => retry(value => value + 1), 2000); return () => clearTimeout(timer);
+    const pollingPending = isExtensionCardPendingLocking(snapshot?.pending);
+    if (!visible || (!snapshot?.working && !pollingPending) || !api || actions.readOnly) return;
+    const timer = setTimeout(() => retry(value => value + 1), pollingPending ? 1000 : 2000); return () => clearTimeout(timer);
   }, [api, visible, snapshot, attempt, actions.readOnly]);
   const save = (next: Record<string, string>): void => {
     values.current = next; setModel(previous => ({ ...previous, values: next }));
@@ -141,9 +169,17 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
       if (!abort.signal.aborted && config) setGroups({ picker: activePicker, api: groupApi, config }); }).catch(() => {});
     return () => abort.abort();
   }, [activePicker, groupApi]);
-  const act = async (actionId: string, promptText = "", choice?: { picker: ExtensionCardModelPicker; model?: AppDefaultModelRouteValue; group?: { groupId: string; expectedRevision: bigint } }): Promise<void> => {
-    if (!api || !canAct || busy) return;
+  const act = async (actionId: string, promptText = "", choice?: { picker: ExtensionCardModelPicker; model?: AppDefaultModelRouteValue; group?: { groupId: string; expectedRevision: bigint } }, pendingLabel?: string): Promise<void> => {
+    if (!api || !canAct || locked) return;
     setBusy(true);
+    const click: ExtensionCardLocalClick | null = snapshot?.hostAuthorization || choice ? null : {
+      actionId,
+      ...(pendingLabel ? { label: pendingLabel } : {}),
+      startedAt: Date.now(),
+      revision: current.current.html,
+      ...(hostPendingRef.current?.clickId ? { seenClickId: hostPendingRef.current.clickId } : {}),
+    };
+    if (click) { inFlightClick.current = click; setLocalClick(click); }
     const operation = new AbortController();
     if (snapshot?.hostAuthorization) authorizationOperation.current = operation;
     try {
@@ -164,8 +200,21 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
           ...encodeModelSpeed(choice.model.fastMode) }, ...(choice.group ? { modelGroup: choice.group } : {}) } : {}),
         ...(!choice && fields.length ? { formValues: extensionCardFormValuesToEntries(values.current) } : {}) }, { signal: AbortSignal.any([lifetime.current.signal, operation.signal]) });
       if (!response.accepted) throw new Error("Card action unavailable.");
-      if (!lifetime.current.signal.aborted) { setFailed(false); retry(value => value + 1); }
-    } catch { if (!lifetime.current.signal.aborted) setFailed(true); }
+      if (!lifetime.current.signal.aborted) {
+        if (click && inFlightClick.current === click) {
+          inFlightClick.current = null;
+          const delivered = { ...click, startedAt: Date.now() };
+          setLocalClick(existing => existing === click ? delivered : existing);
+        }
+        setFailed(false); retry(value => value + 1);
+      }
+    } catch {
+      if (click && inFlightClick.current === click) inFlightClick.current = null;
+      if (!lifetime.current.signal.aborted) {
+        if (click) setLocalClick(existing => existing === click ? null : existing);
+        setFailed(true);
+      }
+    }
     finally { authorizationOperation.current = undefined; if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const commitGroup = async (groupId: string): Promise<void> => {
@@ -209,7 +258,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     tail.current = delivery; trackExtensionCardFormDelivery(scope, attachmentDeliveryKey, delivery);
   };
   const click = (element: HTMLElement): void => {
-    if (!canAct || busy) return;
+    if (!canAct || locked) return;
     const actionId = element.getAttribute("data-joko-action"), url = element.getAttribute("data-joko-link");
     if (actionId) {
       if (element.hasAttribute("data-joko-model-select")) {
@@ -217,23 +266,34 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
         if (declared) setPicker(declared);
         return;
       }
+      const pendingLabel = normalizeExtensionCardPendingLabel(element.getAttribute(EXTENSION_CARD_PENDING_LABEL_ATTR));
       const placeholder = element.getAttribute("data-joko-prompt");
-      if (placeholder !== null) setPrompt({ action: actionId, placeholder, value: "" }); else void act(actionId);
+      if (placeholder !== null) setPrompt({ action: actionId, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) });
+      else void act(actionId, "", undefined, pendingLabel);
     } else if (url) setLink(url);
   };
   const content = <>
-    {fields.length > 0 && <ExtensionCardForm fields={fields} values={model.values} images={inlineImages} onAttachment={attach} disabled={readOnly || busy} expanded={expanded} t={t} onChange={save} />}
+    {fields.length > 0 && <ExtensionCardForm fields={fields} values={model.values} images={inlineImages} onAttachment={attach} disabled={readOnly || locked} expanded={expanded} t={t} onChange={save} />}
     {snapshot?.hostAuthorization ? <div className="extension-card__host-authorization"><p>{t(snapshot.authorizationClientConfigured ? "extensions.oauth.waitingBody" : "extensions.oauth.clientRequired")}</p>
-      {snapshot.authorizationPhase !== ExtensionAuthorizationPhase.COMPLETE && <Button tone="primary" disabled={!canAct || busy || !snapshot.authorizationClientConfigured} onClick={() => { void act(EXTENSION_OAUTH_CARD_ACTION); }}>{t("extensions.oauth.connect")}</Button>}
+      {snapshot.authorizationPhase !== ExtensionAuthorizationPhase.COMPLETE && <Button tone="primary" disabled={!canAct || locked || !snapshot.authorizationClientConfigured} onClick={() => { void act(EXTENSION_OAUTH_CARD_ACTION); }}>{t("extensions.oauth.connect")}</Button>}
     </div> : <Poster html={extensionCardPosterMedia(snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} form={fields.length > 0} height={card.height}
-      title={card.extensionName} disabled={!canAct || busy} onClick={click} api={api} card={card} t={t} onMedia={(uri, gallery, imageIndex) => {
+      title={card.extensionName} disabled={!canAct || locked} busyState={busyState} onClick={click} api={api} card={card} t={t} onMedia={(uri, gallery, imageIndex) => {
         const registered = actions.gallery?.().filter(image => image.sessionId === card.sessionId) ?? [];
         const index = uri.endsWith(".glb") ? -1 : registered.findIndex(image => image.cardId === card.cardId && image.imageIndex === imageIndex);
         setPreview({ uri, gallery: index < 0 ? gallery.map(uri => ({ cardId: card.cardId, uri })) : registered, index: index < 0 ? Math.max(0, imageIndex) : index });
       }} />}
+    {(busyState?.slow || pendingNotice) && (
+      <div role="status" aria-live="polite" className={`extension-card__pending-notice${pendingNotice?.kind === "rejected" ? " is-rejected" : ""}`}>
+        {busyState?.slow
+          ? t("extensionCards.actionSlow")
+          : pendingNotice?.kind === "rejected"
+            ? (pendingNotice.note ?? t("extensionCards.actionRejected"))
+            : t("extensionCards.actionUnconfirmed")}
+      </div>
+    )}
   </>;
-  return <article ref={root} className="extension-result-card" aria-busy={busy || snapshot?.working}>
-    <header><strong>{card.extensionName}</strong>{(busy || snapshot?.working) && <Spinner />}
+  return <article ref={root} className="extension-result-card" aria-busy={locked || snapshot?.working}>
+    <header><strong>{card.extensionName}</strong>{(locked || snapshot?.working) && <Spinner />}
       {fields.length > 0 && <button type="button" onClick={() => setExpanded(true)}>{t("extensionCards.expand")}</button>}
     </header>
     {!api && <p className="extension-card__caption">{actions.readOnly ? t("extensionCards.readOnly") : t("extensionCards.unavailable")}</p>}
@@ -267,7 +327,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
       }}>{t("common.confirm")}</Button></div>
     </Modal>
     <Modal open={Boolean(prompt)} title={t("extensionCards.prompt")} size="small" showClose onClose={() => setPrompt(undefined)}>
-      <form onSubmit={event => { event.preventDefault(); if (!prompt) return; const captured = prompt; setPrompt(undefined); void act(captured.action, captured.value); }}>
+      <form onSubmit={event => { event.preventDefault(); if (!prompt) return; const captured = prompt; setPrompt(undefined); void act(captured.action, captured.value, undefined, captured.pendingLabel); }}>
         <textarea className="extension-card__prompt" autoFocus maxLength={2000} aria-label={t("extensionCards.prompt")} placeholder={prompt?.placeholder} value={prompt?.value ?? ""} onChange={event => setPrompt(previous => previous ? { ...previous, value: event.target.value } : previous)} />
         <div className="modal__actions"><Button onClick={() => setPrompt(undefined)}>{t("common.cancel")}</Button><Button tone="primary" type="submit">{t("common.confirm")}</Button></div>
       </form>
@@ -276,7 +336,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
 }
 const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:var(--text-14,14px)/1.5 var(--app-font-ui,system-ui,sans-serif);overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-bottom:2px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent-edge);outline-offset:1px}[data-joko-action],[data-joko-link]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
 
-function Poster({ html, form, height, title, disabled, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; onClick(element: HTMLElement): void;
+function Poster({ html, form, height, title, disabled, busyState, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; onClick(element: HTMLElement): void;
   api?: ExtensionCardApi; card: Card; t: Translator; onMedia(uri: string, gallery: string[], imageIndex: number): void }) {
   const frame = useRef<HTMLIFrameElement>(null), current = useRef({ disabled, onClick, onMedia }); current.current = { disabled, onClick, onMedia };
   const [document, setDocument] = useState<Document>();
@@ -285,12 +345,14 @@ function Poster({ html, form, height, title, disabled, onClick, api, card, t, on
   useEffect(() => () => audio?.dispose(), [audio]);
   useEffect(() => { if (disabled) audio?.pause(); }, [disabled, audio]);
   const content = useMemo(() => form ? omitExtensionCardFormPreview(html) : html, [html, form]);
+  const busyKey = busyState ? `${busyState.actionId}\n${busyState.label ?? ""}` : "";
   useLayoutEffect(() => {
     if (!document) return;
     updateExtensionCardDocument(document, content);
+    if (busyState) applyExtensionCardBusyVisual(document, busyState);
     const slots = [...document.querySelectorAll<HTMLElement>("div[data-joko-audio]")];
     setAudioSlots(previous => previous.length === slots.length && previous.every((slot, index) => slot === slots[index]) ? previous : slots);
-  }, [document, content]);
+  }, [document, content, busyKey]);
   useLayoutEffect(() => audio?.bind(audioSlots, t), [audio, audioSlots, t]);
   useLayoutEffect(() => {
     document?.querySelectorAll<HTMLButtonElement>("button").forEach(button => { if (disabled) button.setAttribute("data-host-disabled", "true"); else button.removeAttribute("data-host-disabled"); });

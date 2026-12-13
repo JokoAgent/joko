@@ -545,6 +545,10 @@ export class ExtensionCardRuntime {
         const result = await this.options.cards.cards.handleCardUpdate(id, instance.authority.key, request, current);
         return { ok: result.accepted };
       }
+      case "card-action-ack": {
+        current();
+        return { ok: this.options.cards.acknowledgeAction(id, request) };
+      }
       case "mail-draft-update":
         if (!instance.authority.runtime.mail) return { ok: false };
         return this.options.cards.mail.handle(id, instance.authority.key, request, () => { try { current(); return true; } catch { return false; } });

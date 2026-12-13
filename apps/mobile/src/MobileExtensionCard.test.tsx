@@ -2,7 +2,7 @@
 import { act, createElement, StrictMode, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionCardServicePreviewMailResponseSchema, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
+import { ExtensionCardPendingPhase, ExtensionCardPendingStateSchema, ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionCardServicePreviewMailResponseSchema, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MobileExtensionCardApi } from "./mobile-extension-card-api";
 import { mobileMessage } from "./mobile-messages";
@@ -137,4 +137,34 @@ it("releases an owned audio lease when its card leaves the foreground", async ()
   expect(element.querySelector("[data-audio]")).not.toBeNull();
   await act(async () => { native.state = "background"; for (const listener of native.listeners) listener("background"); });
   expect(element.querySelector("[data-audio]")).toBeNull(); expect(release).toHaveBeenCalled();
+});
+it("syncs host pending slow and rejected status on mobile and injects busy visual lock", async () => {
+  vi.useFakeTimers();
+  try {
+    const api = apiFixture();
+    let pendingState = create(ExtensionCardPendingStateSchema, {
+      clickId: "click_mob_01",
+      actionId: "run",
+      label: "Running...",
+      phase: ExtensionCardPendingPhase.SLOW
+    });
+    api.get.mockImplementation(async () => create(ExtensionCardServiceGetResponseSchema, {
+      card: card(),
+      interactive: true,
+      pending: pendingState
+    }));
+    await render(api);
+    expect(element.textContent).toContain("Still working...");
+    expect(poster().props.injectedJavaScript).toContain('"label":"Running..."');
+    pendingState = create(ExtensionCardPendingStateSchema, {
+      clickId: "click_mob_01",
+      actionId: "run",
+      label: "Running...",
+      phase: ExtensionCardPendingPhase.UNCONFIRMED
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(element.textContent).toContain("Action did not confirm");
+  } finally {
+    vi.useRealTimers();
+  }
 });

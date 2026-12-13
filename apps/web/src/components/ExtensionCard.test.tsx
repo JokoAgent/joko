@@ -2,7 +2,7 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionAuthorizationPhase, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
+import { ExtensionCardPendingPhase, ExtensionCardPendingStateSchema, ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionAuthorizationPhase, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import type { ExtensionCardApi } from "../model.js";
@@ -252,4 +252,36 @@ it("retires the original attachment selection before a new connection can dispat
   await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={controller(second, "second")}><ExtensionCard card={mailCard()} t={t} /></ExtensionCardTimelineProvider>));
   expect(signal.aborted).toBe(true); await act(async () => finish("late-receipt"));
   expect(first.dispatch).not.toHaveBeenCalled(); expect(second.dispatch).not.toHaveBeenCalled(); expect(pendingExtensionCardFormDelivery(first.formScope("task"))).toBeUndefined();
+});
+
+it("displays host-synced slow, rejected, and unconfirmed pending states and locks controls while pending", async () => {
+  const f = mount(), api = apiFixture(); vi.useFakeTimers();
+  api.get
+    .mockResolvedValueOnce(create(ExtensionCardServiceGetResponseSchema, {
+      card: card(),
+      interactive: true,
+      pending: create(ExtensionCardPendingStateSchema, {
+        clickId: "click_slow_01",
+        actionId: "send",
+        label: "Sending...",
+        phase: ExtensionCardPendingPhase.SLOW
+      })
+    }))
+    .mockResolvedValueOnce(create(ExtensionCardServiceGetResponseSchema, {
+      card: card(),
+      interactive: true,
+      pending: create(ExtensionCardPendingStateSchema, {
+        clickId: "click_slow_01",
+        actionId: "send",
+        label: "Sending...",
+        phase: ExtensionCardPendingPhase.REJECTED,
+        note: "Mailbox quota reached"
+      })
+    }));
+  await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={controller(api)}><ExtensionCard card={card()} t={t} /></ExtensionCardTimelineProvider>));
+  expect(f.element.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
+  expect(f.element.querySelector(".extension-card__pending-notice")?.textContent).toBe("Still working...");
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(f.element.querySelector("article")?.getAttribute("aria-busy")).toBe("false");
+  expect(f.element.querySelector(".extension-card__pending-notice")?.textContent).toBe("Mailbox quota reached");
 });
