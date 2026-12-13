@@ -20,6 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   AdapterContext,
   ApprovedDirectory,
@@ -269,6 +270,7 @@ const DEFAULT_RUN_SILENCE_TIMEOUT_MS = 45 * 60_000;
 const DEFAULT_BACKEND_RETIREMENT_TIMEOUT_MS = 10_000;
 // The original native workspace lookup and deletion share this cleanup claim.
 const NATIVE_DERIVATION_CLEANUP_TIMEOUT_MS = 10_000;
+const REWIND_CATALOG_WAIT_MS = 2_000;
 const RUN_SILENCE_WATCHDOG_SLICE_MS = 60_000;
 const RUN_SILENCE_SUSPEND_GAP_MS = 30_000;
 const SESSION_RUNTIME_USAGE_SOURCE_ID = "session-runtime";
@@ -371,6 +373,7 @@ interface BackendSideEffectAdmissionAllowance {
   readonly sessionReset?: boolean;
   readonly messageDeletion?: boolean;
   readonly lifecycleOperationId?: string;
+  readonly composerCatalog?: true;
 }
 
 interface NativeSessionCatalogFlight {
@@ -1272,7 +1275,7 @@ export class SessionHost {
   readonly #inflightEmissions = new Map<string, Set<Promise<void>>>();
   readonly #reaping = new Map<string, Promise<void>>();
   readonly #activeEffects = new Map<string, number>();
-  readonly #activeEffectFlights = new Map<string, Set<Promise<void>>>();
+  readonly #activeEffectFlights = new Map<string, Map<Promise<void>, boolean>>();
   readonly #backendSideEffectFlights = new Map<string, Set<Promise<void>>>();
   readonly #nativeDerivationCleanupCalls = new Map<string, Set<AbortController>>();
   readonly #nativeDerivationAdoptionFlights = new Map<string, Promise<void>>();
@@ -6720,7 +6723,7 @@ export class SessionHost {
       if (!this.#userShellRequests.has(sessionId) && !this.#userShells.has(sessionId)) break;
     }
     for (;;) {
-      const activeEffects = [...(this.#activeEffectFlights.get(sessionId) ?? [])];
+      const activeEffects = [...(this.#activeEffectFlights.get(sessionId)?.keys() ?? [])];
       if (activeEffects.length === 0) break;
       await Promise.allSettled(activeEffects);
     }
@@ -11702,7 +11705,8 @@ export class SessionHost {
     let prepared: ReturnType<typeof messageRewindPlan> | undefined;
     let replacement: NativeSessionBinding | undefined;
     let restoreRuntimeHandoff = false;
-    const assertCurrent = (store: OperationalStore): void => {
+    let catalogReads: readonly Promise<void>[] | undefined;
+    const assertCurrent = (store: OperationalStore, admittedCatalogReads = 0): void => {
       this.#assertOpen();
       store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
       input.precondition(store);
@@ -11710,7 +11714,7 @@ export class SessionHost {
       this.assertHistoryRewindOwner(currentSession, lifecycleOperationId);
       const session = currentSession.descriptor;
       if (session.binding.generation !== input.source.generation) throw new StoreError("Dialogue rewind requires the current Session generation.");
-      this.assertMessageDeletionIdle(sessionId, store);
+      this.assertMessageDeletionIdle(sessionId, store, admittedCatalogReads);
       const handoff = this.#runtimeHandoffs.read(sessionId);
       if (this.#sessionRuntimeMutationMustDefer(sessionId) || this.getSessionRuntimeControl(sessionId).pending
         || handoff?.pending || handoff?.injection?.queueItemId !== undefined || store.findPendingContextRebuild(sessionId)) {
@@ -11735,8 +11739,18 @@ export class SessionHost {
         kind: editedInput === undefined ? "navigateSessionBranch" : "sendInput",
         body: input.body,
         ...(editedInput === undefined ? {} : { sessionLifecycleFenceId: sessionId }),
-        precondition: assertCurrent,
+        precondition: store => {
+          catalogReads ??= [...(this.#activeEffectFlights.get(sessionId) ?? [])].flatMap(([flight, catalog]) => catalog ? [flight] : []);
+          assertCurrent(store, catalogReads.length);
+        },
         effect: async () => {
+          if (catalogReads?.length) {
+            // Opening the composer observes commands and resources on the current runtime.
+            // The rewind fence blocks new reads while this original set settles.
+            await Promise.race([Promise.all(catalogReads), delay(REWIND_CATALOG_WAIT_MS, undefined, { ref: false })]);
+            catalogReads = [];
+            assertCurrent(this.#store);
+          }
           const adapter = this.assertMessageDeletionSupported(sessionId, lifecycleOperationId);
           const backendGeneration = this.requireAdapterGeneration(this.#store.getSession(sessionId).descriptor.backendId, adapter);
           this.#clearSessionRuntimeRecovery(sessionId);
@@ -12085,7 +12099,7 @@ export class SessionHost {
     this.assertSessionProviderAuthenticationAvailable(this.#store.getSession(sessionId));
     // This RPC is an explicit live observation. Adapter failures are surfaced
     // to the caller, while the last durable truth remains untouched.
-    const lease = this.beginActiveBackendSideEffect(sessionId, active);
+    const lease = this.beginActiveBackendSideEffect(sessionId, active, undefined, { composerCatalog: true });
     try {
       const commands = await this.refreshRuntimeCommands(sessionId, active);
       this.assertSessionProviderAuthenticationAvailable(this.#store.getSession(sessionId));
@@ -12122,7 +12136,7 @@ export class SessionHost {
       this.#store.getSession(sessionId),
       providerAuthenticationRouteId
     );
-    const lease = this.beginActiveBackendSideEffect(sessionId, active);
+    const lease = this.beginActiveBackendSideEffect(sessionId, active, undefined, { composerCatalog: true });
     try {
       if (!this.activeResourceCatalogIsCurrent(active)) {
         this.#activeResourceCatalogs.delete(sessionId);
@@ -12528,7 +12542,7 @@ export class SessionHost {
     allowance: BackendSideEffectAdmissionAllowance = {}
   ): ActiveBackendSideEffectLease {
     const initial = this.assertActiveBackendSideEffectOwner(sessionId, active, undefined, true, allowance);
-    const release = this.registerBackendSideEffectFlight(initial.descriptor.backendId, sessionId);
+    const release = this.registerBackendSideEffectFlight(initial.descriptor.backendId, sessionId, allowance.composerCatalog);
     try {
       const stored = this.assertActiveBackendSideEffectOwner(
         sessionId,
@@ -12611,15 +12625,15 @@ export class SessionHost {
     return stored;
   }
 
-  private registerBackendSideEffectFlight(backendId: string, sessionId?: string): () => void {
+  private registerBackendSideEffectFlight(backendId: string, sessionId?: string, composerCatalog = false): () => void {
     let settle!: () => void;
     const flight = new Promise<void>((resolve) => { settle = resolve; });
     const backendFlights = this.#backendSideEffectFlights.get(backendId) ?? new Set<Promise<void>>();
     backendFlights.add(flight);
     this.#backendSideEffectFlights.set(backendId, backendFlights);
     if (sessionId !== undefined) {
-      const sessionFlights = this.#activeEffectFlights.get(sessionId) ?? new Set<Promise<void>>();
-      sessionFlights.add(flight);
+      const sessionFlights = this.#activeEffectFlights.get(sessionId) ?? new Map<Promise<void>, boolean>();
+      sessionFlights.set(flight, composerCatalog);
       this.#activeEffectFlights.set(sessionId, sessionFlights);
       this.#activeEffects.set(sessionId, (this.#activeEffects.get(sessionId) ?? 0) + 1);
     }
@@ -12738,7 +12752,7 @@ export class SessionHost {
     );
   }
 
-  private assertMessageDeletionIdle(sessionId: string, store: OperationalStore): void {
+  private assertMessageDeletionIdle(sessionId: string, store: OperationalStore, admittedCatalogReads = 0): void {
     store.getSession(sessionId);
     const liveRuns = listAllRuns(store, { sessionId, activeOnly: true });
     const queued = store.listQueueItems({
@@ -12754,7 +12768,7 @@ export class SessionHost {
       this.#runtimeRestartFences.has(sessionId) ||
       this.#activating.has(sessionId) ||
       this.#reaping.has(sessionId) ||
-      (this.#activeEffects.get(sessionId) ?? 0) > 0 ||
+      (this.#activeEffects.get(sessionId) ?? 0) > admittedCatalogReads ||
       this.#nativeCompactions.has(sessionId) ||
       this.#explicitCompactionFlights.has(sessionId) ||
       this.#compactionEffects.has(sessionId) ||
@@ -21756,7 +21770,7 @@ export class SessionHost {
   ): Promise<readonly RuntimeCommand[]> {
     let lease: ActiveBackendSideEffectLease;
     try {
-      lease = this.beginActiveBackendSideEffect(sessionId, active, undefined, allowance);
+      lease = this.beginActiveBackendSideEffect(sessionId, active, undefined, { ...allowance, composerCatalog: true });
     } catch (error) {
       return Promise.reject(error);
     }

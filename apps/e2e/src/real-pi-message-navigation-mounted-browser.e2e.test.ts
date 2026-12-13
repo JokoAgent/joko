@@ -157,6 +157,9 @@ mountedIt("confirms dialogue-only rewind of a retained real Pi row without alter
       const alert = await confirmation.getByRole("alert").allTextContents();
       throw new Error("The confirmed dialogue rewind did not close. " + JSON.stringify({
         requests: requests.length, state: receipt?.state, code: receipt?.error?.code,
+        idleCheck: receipt?.error?.code === "SESSION_MESSAGE_DELETE_NOT_IDLE"
+          ? receipt.error.message.startsWith("The native task") ? "native" : "service"
+          : undefined,
         replacement: binding().generation !== before.generation, alert: alert.length > 0,
         stale: alert.some(text => text.includes("no longer idle")),
         checkOnly: await confirmation.getByRole("button", { name: /check/iu }).count() > 0

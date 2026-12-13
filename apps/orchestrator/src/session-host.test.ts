@@ -1351,9 +1351,33 @@ describe("SessionHost", () => {
     await expect(rewind("history-not-user", before.generation, "history-answer")).rejects.toThrow();
     await expect(rewind("history-not-public", before.generation, "history-private")).rejects.toThrow();
     expect(rebuild).not.toHaveBeenCalled();
+    let enterCatalog!: () => void, releaseCatalog!: () => void;
+    const entered = new Promise<void>(resolve => { enterCatalog = resolve; });
+    const held = new Promise<void>(resolve => { releaseCatalog = resolve; });
+    vi.spyOn(second, "getResources").mockImplementationOnce(async () => { enterCatalog(); await held; return []; });
+    const catalog = f.host.getResources(sessionId);
+    await entered;
+    let enterTree!: () => void, releaseTree!: () => void;
+    const enteredTree = new Promise<void>(resolve => { enterTree = resolve; });
+    const heldTree = new Promise<void>(resolve => { releaseTree = resolve; });
+    vi.spyOn(second, "getTree").mockImplementationOnce(async () => { enterTree(); await heldTree; return { roots: [] }; });
+    const tree = f.host.getTree(sessionId);
+    await enteredTree;
+    try {
+      await expect(rewind("history-with-other-native-effect", before.generation))
+        .rejects.toMatchObject({ publicError: { code: "SESSION_MESSAGE_DELETE_NOT_IDLE" } });
+    } finally { releaseTree(); }
+    await tree;
     const operationId = "history-confirmed";
     const pending = rewind(operationId, before.generation);
-    await expect(rewind("history-concurrent", before.generation)).rejects.toMatchObject({ publicError: { code: "SESSION_MESSAGE_DELETE_IN_PROGRESS" } });
+    void pending.catch(() => undefined);
+    try {
+      expect(f.store.getOperation(operationId).status).toBe("started");
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(f.store.getSession(sessionId).descriptor.binding).toEqual(before);
+      await expect(rewind("history-concurrent", before.generation)).rejects.toMatchObject({ publicError: { code: "SESSION_MESSAGE_DELETE_IN_PROGRESS" } });
+    } finally { releaseCatalog(); }
+    await catalog;
     const receipt = await pending;
     expect(rebuild).toHaveBeenCalledOnce();
     const [context] = rebuild.mock.calls[0]!;
