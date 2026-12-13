@@ -324,7 +324,7 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
   ),
   { ...tool(
     "interactive_card",
-    "Create or update one Feishu or Lark status card in the current scheduled run's approved conversation. Use only for requested cards or progress. Use a distinct operationId per change and the returned cardId with revision plus one for edits. For streaming, create with streaming=true and send the full text for each stream or close. Never retry an uncertain delivery.",
+    "Create or update Feishu or Lark status cards in the current scheduled run's approved conversation. Use only for requested cards or progress. Use a distinct operationId for each change across all cards and the returned cardId with revision plus one for edits. For streaming, create with streaming=true and send the full text for each stream or close. Never retry an uncertain delivery.",
     objectSchema({
       op: { type: "string", enum: ["create", "update", "stream", "close"] },
       operationId: { type: "string", minLength: 1, maxLength: 128 },

@@ -3537,7 +3537,7 @@ describe("MessagingManager", () => {
     return { fixture, transport, adapter, enabled };
   }
 
-  it.each(["failed", "uncertain", "revoked"] as const)("fences a scheduled Feishu task card across recovery and a %s terminal update", async outcome => {
+  it.each(["failed", "uncertain", "revoked", "multiple", "mixed"] as const)("fences a scheduled Feishu task card across recovery and a %s terminal update", async outcome => {
     const { fixture, transport } = await connectedFeishuTopic();
     const { store, manager } = fixture;
     const conversation = store.listMessagingConversations({ targetId: "target-one", statuses: ["active"] })
@@ -3575,13 +3575,28 @@ describe("MessagingManager", () => {
     await expect(send({ ...start, card: { markdown: "Changed" } })).rejects.toMatchObject({ code: "CONFLICT" });
     const stream = { op: "stream", operationId: "progress", revision: 2, cardId: first.cardId, text: "Preparing" };
     await expect(send({ ...stream, revision: 3 })).rejects.toMatchObject({ code: "STALE_CARD_REVISION" });
-    if (outcome === "uncertain") {
+    const multiple = outcome === "multiple" || outcome === "mixed";
+    const uncertain = outcome === "uncertain" || outcome === "mixed";
+    if (multiple) {
+      const another = { op: "create", operationId: "another", card: { title: "Next report" } };
+      const second = await send(another);
+      expect(second.cardId).not.toBe(first.cardId);
+      delivery = service();
+      await expect(send(another)).resolves.toEqual(second);
+      await expect(send(start)).resolves.toEqual(first);
+      const edit = { op: "update", operationId: "edit", cardId: second.cardId, revision: 2, card: { markdown: "Done" } };
+      await expect(send(edit)).resolves.toEqual({ cardId: second.cardId, revision: 2 });
+      await expect(send({ ...stream, operationId: "edit" })).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(send({ ...stream, cardId: second.cardId })).rejects.toMatchObject({ code: "STALE_CARD_REVISION" });
+    }
+    if (uncertain) {
       transport.cardUnknown = true;
       await expect(send(stream)).rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
       transport.cardUnknown = false;
       delivery = service();
       await expect(send(stream)).rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
       await expect(send({ ...stream, operationId: "replace" })).rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
+      await expect(send({ ...start, operationId: "replace" })).rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
     } else await expect(send(stream)).resolves.toEqual({ cardId: first.cardId, revision: 2 });
     if (outcome === "revoked") delivery.configure("desktop", schedule, { groupKey: "", channelKey: "" });
     store.updateRunState({ runId, state: "failed", endedAt: Date.now(), traceId: runId,
@@ -3591,11 +3606,17 @@ describe("MessagingManager", () => {
     await vi.waitFor(() => {
       delivery.drain();
       expect(store.findScheduleRunByRunId(runId)?.detail).toMatchObject({ resultDelivery: {
-        card: { state: outcome === "failed" ? "sent" : outcome === "revoked" ? "blocked" : "unknown" }, channel: { state: "skipped" }
+        card: { state: uncertain ? "unknown" : outcome === "revoked" ? "blocked" : "sent" }, channel: { state: "skipped" }
       } });
     });
     service().drain();
-    expect(transport.taskCards.map(change => change.op)).toEqual(outcome === "failed" ? ["create", "stream", "close"] : ["create", "stream"]);
+    if (multiple) {
+      expect(transport.taskCards.map(change => [change.op, change.entityId, change.revision])).toEqual([
+        ["create", undefined, 1], ["create", undefined, 1], ["update", "card_2", 2], ["stream", "card_1", 2],
+        ["update", "card_2", 3], ...(uncertain ? [] : [["close", "card_1", 3]])
+      ]);
+      expect(new Set(transport.taskCards.map(change => change.operationId)).size).toBe(transport.taskCards.length);
+    } else expect(transport.taskCards.map(change => change.op)).toEqual(outcome === "failed" ? ["create", "stream", "close"] : ["create", "stream"]);
     if (outcome === "failed") expect(transport.taskCards.at(-1)).toMatchObject({ text: expect.stringContaining("Schedule failed"), revision: 3 });
     expect(JSON.stringify([transport.taskCards, transport.sentText])).not.toContain("Private failure details");
   });
@@ -5117,7 +5138,8 @@ class FakeFeishuTransport {
     expect(address).toMatchObject({ providerConversationId: "oc_group", providerThreadId: "omt_topic" });
     this.taskCards.push(change);
     if (this.cardUnknown) throw new MessagingTransportError("provider_rejected", "Connection dropped", { retryable: false, effect: "unknown" });
-    return { entityId: "card_approved", ...(change.op === "create" ? { messageId: "om_card" } : {}) };
+    return change.op === "create" ? { entityId: "card_" + this.taskCards.length, messageId: "om_card_" + this.taskCards.length }
+      : { entityId: change.entityId! };
   }
   readonly channel = "feishu" as const;
   readonly sentText: Array<{

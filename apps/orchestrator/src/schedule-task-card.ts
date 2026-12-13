@@ -64,10 +64,14 @@ export function parseScheduleCard(args: Readonly<Record<string, unknown>>): Sche
     ...(typeof expiresAt === "number" ? { expiresAt } : {}) };
 }
 
-export function prepareScheduleCard(runId: string, saved: ScheduleCardRecord | undefined, input: ScheduleCardInput,
+export function prepareScheduleCard(runId: string, cards: readonly ScheduleCardRecord[], input: ScheduleCardInput,
   now: number, terminal: boolean) {
-  const key = operationBodyHash([runId, terminal, input.operationId]);
+  // Caller operation IDs are unique across the run, including across cards.
+  // The host closes each card independently after the turn ends.
+  const key = operationBodyHash(terminal ? [runId, true, input.cardId, input.operationId] : [runId, false, input.operationId]);
   const digest = operationBodyHash(input);
+  const saved = cards.find(card => card.operations.some(operation => operation.key === key))
+    ?? cards.find(card => card.id === input.cardId);
   const prior = saved?.operations.find(operation => operation.key === key);
   if (prior) {
     if (prior.digest !== digest) throw new ScheduleCardError("CONFLICT", "The card operation changed.");
@@ -75,10 +79,10 @@ export function prepareScheduleCard(runId: string, saved: ScheduleCardRecord | u
     throw new ScheduleCardError(prior.state === "unknown" ? "CARD_DELIVERY_UNKNOWN" : "CARD_UPDATE_REFUSED",
       "The original card operation has no confirmed result. Do not retry it.");
   }
-  if (saved?.operations.some(operation => operation.state === "unknown")) {
+  if ((input.op === "create" ? cards : saved ? [saved] : []).some(card => card.operations.some(operation => operation.state === "unknown"))) {
     throw new ScheduleCardError("CARD_DELIVERY_UNKNOWN", "The card may have changed. Do not retry or replace it.");
   }
-  if (saved?.terminal || !terminal && (saved?.operations.length ?? 0) >= 128) {
+  if (saved?.terminal || !terminal && cards.reduce((sum, card) => sum + card.operations.length, 0) >= 128) {
     throw new ScheduleCardError("CARD_UNAVAILABLE", "This run cannot issue more card updates.");
   }
   if (input.op === "create" ? saved !== undefined : !saved || !saved.entityId || saved.id !== input.cardId
