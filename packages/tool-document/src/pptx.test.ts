@@ -40,6 +40,14 @@ it("renders all six editable slide layouts with notes and a bounded in-task imag
     expect(presentation).toContain("<p:notesMasterIdLst>");
     expect(presentation.indexOf("<p:notesMasterIdLst>")).toBeLessThan(presentation.indexOf("<p:sldIdLst"));
     const contentTypes = await zip.file("[Content_Types].xml")!.async("string");
+    const slideTheme = await zip.file("ppt/slideMasters/_rels/slideMaster1.xml.rels")!.async("string");
+    const notesTheme = await zip.file("ppt/notesMasters/_rels/notesMaster1.xml.rels")!.async("string");
+    expect(slideTheme).toContain('Target="../theme/theme1.xml"');
+    expect(notesTheme).toContain('Target="../theme/theme2.xml"');
+    expect(notesTheme).not.toContain('Target="../theme/theme1.xml"');
+    expect(contentTypes).toContain('PartName="/ppt/theme/theme2.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"');
+    expect(await zip.file("ppt/theme/theme2.xml")!.async("nodebuffer")).toEqual(await zip.file("ppt/theme/theme1.xml")!.async("nodebuffer"));
+    expect(await repairPptxPackage(result.buffer)).toBe(result.buffer);
     for (const match of contentTypes.matchAll(/<Override\b[^>]*\bPartName="\/([^"]+)"[^>]*\/>/g)) {
       expect(zip.file(match[1]!)).not.toBeNull();
     }
@@ -70,6 +78,24 @@ it("renders all six editable slide layouts with notes and a bounded in-task imag
     await rm(root, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
   }
+});
+
+it("preserves existing themes when allocating the notes master copy", async () => {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", '<Types><Override PartName="/ppt/theme/theme2.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>');
+  zip.file("ppt/presentation.xml", "<p:presentation/>");
+  zip.file("ppt/theme/theme1.xml", "shared");
+  zip.file("ppt/theme/theme2.xml", "independent");
+  const rels = '<Relationships><Relationship Target="../theme/theme1.xml" Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"/></Relationships>';
+  zip.file("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels);
+  zip.file("ppt/notesMasters/_rels/notesMaster1.xml.rels", rels);
+  const result = await repairPptxPackage(await zip.generateAsync({ type: "nodebuffer" }));
+  const fixed = await JSZip.loadAsync(result);
+  expect(await fixed.file("ppt/theme/theme2.xml")!.async("string")).toBe("independent");
+  expect(await fixed.file("ppt/theme/theme3.xml")!.async("string")).toBe("shared");
+  expect(await fixed.file("ppt/notesMasters/_rels/notesMaster1.xml.rels")!.async("string")).toBe(rels.replace("theme1.xml", "theme3.xml"));
+  expect(await fixed.file("ppt/slideMasters/_rels/slideMaster1.xml.rels")!.async("string")).toBe(rels);
+  expect(await repairPptxPackage(result)).toBe(result);
 });
 
 it("repairs orphan Content_Types overrides and out-of-order notesMasterIdLst in OOXML packages", async () => {

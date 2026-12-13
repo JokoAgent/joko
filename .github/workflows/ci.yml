@@ -835,11 +835,11 @@ jobs:
         run: |
           pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts src/provider-proxy.test.ts src/proxy-request-gate.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts
-      - name: Check spreadsheet bounds, LSP detection and realtime transcripts
+      - name: Check spreadsheet bounds, presentation packages, LSP detection and realtime transcripts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/xlsx.test.ts
+          pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/xlsx.test.ts src/pptx.test.ts
           pnpm --filter @joko/tool-lsp exec vitest run --reporter=verbose src/detection.test.ts src/provider.test.ts src/safety.test.ts src/gitignore.test.ts
           pnpm --filter @joko/adapter-transcription-realtime exec vitest run --reporter=verbose src/provider.test.ts
           pnpm --filter @joko/adapter-transcription-sauc exec vitest run --reporter=verbose src/provider.test.ts -t 'allocates PCM|fences late provider results'

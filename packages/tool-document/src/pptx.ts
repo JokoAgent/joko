@@ -781,11 +781,35 @@ export async function createPptxBuffer(
     } };
 }
 
+// PowerPoint rejects pptxgenjs decks whose slide and notes masters own the
+// same theme part, even though the XML itself passes schema validation.
+async function separateNotesTheme(zip: JSZip, contentTypes: string): Promise<string> {
+  const notesPath = 'ppt/notesMasters/_rels/notesMaster1.xml.rels';
+  const notes = zip.file(notesPath);
+  const master = zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels');
+  const theme = zip.file('ppt/theme/theme1.xml');
+  if (!notes || !master || !theme || !contentTypes.includes('</Types>')) return contentTypes;
+
+  const target = 'Target="../theme/theme1.xml"';
+  const referencesTheme = /<Relationship\b(?=[^>]*\bType="[^"]+\/relationships\/theme")(?=[^>]*\bTarget="\.\.\/theme\/theme1\.xml")[^>]*\/>/u;
+  const notesXml = await notes.async('string');
+  if (!referencesTheme.test(notesXml) || !referencesTheme.test(await master.async('string'))) return contentTypes;
+
+  let index = 2;
+  while (zip.file('ppt/theme/theme' + index + '.xml')) index++;
+  const part = 'theme/theme' + index + '.xml';
+  zip.file('ppt/' + part, await theme.async('nodebuffer'));
+  zip.file(notesPath, notesXml.replace(referencesTheme, relation => relation.replace(target, 'Target="../' + part + '"')));
+  const override = '<Override PartName="/ppt/' + part + '" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>';
+  return contentTypes.replace('</Types>', override + '</Types>');
+}
+
 /**
  * Repair known pptxgenjs OOXML package defects before saving:
  * 1. Strip `[Content_Types].xml` `<Override>` entries referencing missing ZIP parts.
  * 2. Move `<p:notesMasterIdLst>` immediately after `</p:sldMasterIdLst>` when emitted
  *    after `<p:sldIdLst>` in `ppt/presentation.xml` (per ECMA-376 CT_Presentation order).
+ * 3. Give the notes master a separate copy of the slide theme.
  */
 export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
   const zip = await JSZip.loadAsync(buffer);
@@ -794,11 +818,12 @@ export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
   if (!contentTypesFile || !presentationFile) return buffer;
 
   const contentTypes = await contentTypesFile.async('string');
-  const fixedContentTypes = contentTypes.replace(
+  const validContentTypes = contentTypes.replace(
     /<Override\b[^>]*\bPartName="\/([^"]+)"[^>]*\/>/g,
     (override, part: string) => (zip.file(part) ? override : ''),
   );
 
+  const fixedContentTypes = await separateNotesTheme(zip, validContentTypes);
   const presentation = await presentationFile.async('string');
   let fixedPresentation = presentation;
   const notesMasters = /<p:notesMasterIdLst>[\s\S]*?<\/p:notesMasterIdLst>/.exec(presentation)?.[0];
