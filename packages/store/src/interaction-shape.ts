@@ -5,7 +5,7 @@ import type {
   InteractionQuestionAnswer,
   InteractionQuestionField
 } from "@joko/core";
-import { containsRecognizedCredential, MAXIMUM_EDITABLE_PLAN_LENGTH } from "@joko/core";
+import { containsRecognizedCredential, GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MAXIMUM_EDITABLE_PLAN_LENGTH } from "@joko/core";
 
 import { StoreError } from "./errors.js";
 
@@ -36,12 +36,22 @@ export function parseCurrentInteractionPayload(value: unknown): InteractionPaylo
   const payload = recordWithKeys(value, ["id", "kind"]);
   requireNonBlankString(payload["id"]);
   switch (payload["kind"]) {
-    case "permission":
-      requireExactKeys(payload, ["id", "kind", "title", "toolName", "summary", "risk", "choices"]);
+    case "permission": {
+      requireExactKeys(payload, ["id", "kind", "title", "toolName", "summary", "risk", "choices"], ["guestMemory"]);
       requireStrings(payload, ["title", "toolName", "summary"]);
       requireEnum(payload["risk"], ["low", "medium", "high"] as const);
-      requireStringArray(payload["choices"]);
+      const choices = requireStringArray(payload["choices"]);
+      if (payload["guestMemory"] !== undefined) {
+        requireNonBlankString(payload["toolName"]);
+        if (!payload["id"].startsWith(GUEST_MEMORY_APPROVAL_PREFIX) || !payload["toolName"].startsWith(MAKER_MEMORY_PROVIDER_ID + "/memory_")
+          || choices.length !== 2 || !choices.includes("allow_once") || !choices.includes("deny_once")) invalidShape();
+        const guest = exactRecord(payload["guestMemory"], ["displayName", "scopes"]);
+        requireNonBlankString(guest["displayName"]);
+        const scopes = requireEnumArray(guest["scopes"], ["user", "project"]);
+        if (!scopes.length || new Set(scopes).size !== scopes.length || containsRecognizedCredential(guest["displayName"])) invalidShape();
+      }
       return payload as unknown as InteractionPayload;
+    }
     case "question": {
       requireExactKeys(payload, ["id", "kind", "title", "prompt", "fields"]);
       requireStrings(payload, ["title", "prompt"]);

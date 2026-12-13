@@ -668,6 +668,9 @@ export type InteractionQuestionField = {
   | { readonly kind: "boolean"; readonly defaultValue: boolean }
 );
 
+export const GUEST_MEMORY_APPROVAL_PREFIX = "shared-memory-permission-";
+export const MAKER_MEMORY_PROVIDER_ID = "joko_memory";
+
 export type InteractionPayload =
   | {
       readonly id: InteractionId;

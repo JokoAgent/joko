@@ -5042,6 +5042,30 @@ describe("OperationalStore", () => {
     )).toThrow(OperationPreviouslyFailedError);
   });
 
+  it("round-trips the guest memory approval label and rejects widened or reusable permissions", () => {
+    const { store } = createFixture();
+    const guestMemory = { displayName: "Reader", scopes: ["user", "project"] } as const;
+    const payload = { kind: "permission", id: "shared-memory-permission-read", title: "Allow this guest request?",
+      toolName: "joko_memory/memory_read", risk: "medium", summary: "Read a note",
+      choices: ["allow_once", "deny_once"], guestMemory } as const;
+    const request = { sessionId: "session-1", generation: 0, traceId: "guest-read", payload };
+    const before = store.health().revision;
+    for (const change of [
+      { toolName: "another/memory_read" }, { id: "regular-permission" }, { choices: ["allow_session", "deny_once"] },
+      { guestMemory: { ...guestMemory, body: "A private note" } }, { guestMemory: { ...guestMemory, displayName: " " } },
+      ...[[], ["project", "project"], ["other"]].map(scopes => ({ guestMemory: { ...guestMemory, scopes } }))
+    ]) {
+      expect(() => store.openInteraction({ ...request, payload: { ...payload, ...change } as never })).toThrow(/current-v1 durable/u);
+    }
+    expect(store.health().revision).toBe(before);
+    expect(store.countInteractions()).toBe(0);
+    expect(store.openInteraction(request).payload).toEqual(payload);
+    expect(store.getInteraction(payload.id).payload).toEqual(payload);
+    const decision = { kind: "permission", decision: "allow_once" } as const;
+    store.resolveInteraction(payload.id, 0, decision, "owner-approval");
+    expect(store.getInteraction(payload.id).decision).toEqual(decision);
+  });
+
   it("fails closed on old Interaction JSON and round-trips the exact typed current decision", () => {
     const fixture = createFixture();
     const beforeOldRequest = fixture.store.health().revision;

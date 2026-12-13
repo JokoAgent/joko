@@ -281,6 +281,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-host.test.ts -t 'confirms only the original paired native run|previously denied open|inference receipts|carries native admission rejection|keeps an uncertain startup'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-source-native.test.ts -t 'tries another authorized group computer'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'guest memory approval label|fails closed on old Interaction JSON'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'imports portable media only after receiving bytes are readable|uses both memory scopes on ordinary turns|retires the original private index'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/artifact-store.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/task-share-store.test.ts src/partner-network-plans.test.ts src/partner-network-store.test.ts

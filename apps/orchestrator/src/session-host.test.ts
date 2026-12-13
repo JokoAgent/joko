@@ -805,9 +805,12 @@ describe("SessionHost", () => {
       await eventually(() => store.getQueueItem(guest.queueItemId).state === "backend_accepted");
       await expect(second.call("memory_scopes")).rejects.toThrow("Only an owner");
       await expect(second.call("memory_list", { project: "other-project" })).rejects.toThrow("Only an owner");
-      const pendingCard = async (scopes: string) => {
+      const pendingCard = async (scopes: string, effect: Promise<unknown>) => {
         const opened = () => store.listInteractions({ sessionId: second.sessionId, status: "open" });
-        await eventually(() => opened().length === 1);
+        await Promise.race([
+          eventually(() => opened().length === 1),
+          effect.then(() => { throw new Error("The guest request settled before owner approval."); })
+        ]);
         const card = opened()[0]!;
         expect(card).toMatchObject({ runId: guest.runId, attemptId: guest.attemptId });
         expect(isSharedInteractionVisible(store, author, card)).toBe(false);
@@ -820,7 +823,7 @@ describe("SessionHost", () => {
         return card;
       };
       const read = second.call("memory_read", { entry_id: personalId });
-      const card = await pendingCard("user, project");
+      const card = await pendingCard("user, project", read);
       expect(JSON.stringify(card.payload)).not.toContain(preference.body);
       const allow = { kind: "permission", decision: "allow_once" } as const;
       expect(() => host.resolveInteraction(card.id, card.generation, allow, "guest-self-approval")).toThrow("paired owner");
@@ -830,13 +833,13 @@ describe("SessionHost", () => {
       } } });
 
       const projectRead = second.call("memory_read", { entry_id: projectId, scope: "project" });
-      const guestProjectCard = await pendingCard("project");
+      const guestProjectCard = await pendingCard("project", projectRead);
       host.resolveInteraction(guestProjectCard.id, guestProjectCard.generation, allow, randomUUID(), undefined, connection.id);
       await expect(projectRead).resolves.toMatchObject({ isError: true });
 
       const update = { ...preference, scope: "user", mode: "update", body: "Reply in Italian." };
       const denied = expect(second.call("memory_write", update)).rejects.toThrow("not approved");
-      const denyCard = await pendingCard("user");
+      const denyCard = await pendingCard("user", denied);
       expect(memory.personal.list()[0]?.body).toBe(preference.body);
       host.resolveInteraction(denyCard.id, denyCard.generation, { kind: "permission", decision: "deny_once" },
         "owner-denied-write", undefined, connection.id);
@@ -844,18 +847,18 @@ describe("SessionHost", () => {
       expect(memory.personal.list()[0]?.body).toBe(preference.body);
 
       const write = second.call("memory_write", update);
-      const writeCard = await pendingCard("user");
+      const writeCard = await pendingCard("user", write);
       host.resolveInteraction(writeCard.id, writeCard.generation, allow, "owner-approved-write", undefined, connection.id);
       await expect(write).resolves.toMatchObject({ isError: false });
       expect(memory.personal.list()[0]?.body).toBe(update.body);
       for (const type of ["user", "project"]) {
         const deniedCreate = expect(second.call("memory_write", { ...preference, type, name: "unapproved" })).rejects.toThrow("not approved");
-        const createCard = await pendingCard(type);
+        const createCard = await pendingCard(type, deniedCreate);
         host.resolveInteraction(createCard.id, createCard.generation, { kind: "permission", decision: "deny_once" }, randomUUID(), undefined, connection.id);
         await deniedCreate;
       }
       const retired = expect(second.call("memory_write", { ...update, body: "Retired" })).rejects.toThrow("membership changed");
-      const lateCard = await pendingCard("user");
+      const lateCard = await pendingCard("user", retired);
       shares.remove(share.shareId, member.memberId);
       host.resolveInteraction(lateCard.id, lateCard.generation, allow, randomUUID(), undefined, connection.id);
       await retired;

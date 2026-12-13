@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mapWithConcurrency } from "@joko/worktree";
-import { JokoError, redactSecrets, type BackendDescriptor } from "@joko/core";
+import { JokoError, MAKER_MEMORY_PROVIDER_ID, redactSecrets, type BackendDescriptor } from "@joko/core";
 import { normalizeMakerMemoryFields, NotFoundError, OperationInProgressError, OperationPreviouslyFailedError } from "@joko/store";
 import { MEMORY_SAVE_REQUEST_PREFIXES } from "./i18n/orchestration-language.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, resolveRepositoryMemory, savedMemoryProjects, type RepositoryMemoryScope } from "./memory-projects.js";
@@ -26,11 +26,10 @@ import type {
   McpToolDescriptor
 } from "./mcp-router.js";
 
-export const MAKER_MEMORY_PROVIDER_ID = "joko_memory";
+export { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID } from "@joko/core";
 export const MAKER_MEMORY_SETTING_KEY = "settings.memory";
 export const MEMORY_REVIEW_TOOL = "memory_review";
 export const MEMORY_CONSOLIDATE_TOOL = "memory_consolidate";
-export const GUEST_MEMORY_APPROVAL_PREFIX = "shared-memory-permission-";
 
 const CURATED_KINDS = ["user", "feedback", "project", "reference"] as const;
 const MEMORY_SCAN_PAGE_SIZE = 1_000;
