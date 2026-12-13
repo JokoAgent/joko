@@ -214,6 +214,7 @@ export class PartnerNetworkHost {
   settle(request: contract.SettlePartnerNetworkRequest, actorId: string): contract.PartnerNetworkExecution {
     return networkExecution(this.storage.settle({ roomId: request.roomId, ownerId: actorId, executionId: request.executionId, lease: networkInteger(request.lease), action: request.action,
       text: request.text, failureCode: request.failureCode, completionId: request.completionId, seenNoteIds: request.seenNoteIds,
+      ...(request.capabilityNoticeCode ? { capabilityNoticeCode: request.capabilityNoticeCode } : {}),
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })),
       ...(request.decision ? { decision: { needsPlan: request.decision.needsPlan, steps: request.decision.steps.map(step => ({ actorId: step.actorId, task: step.task })) } } : {}) }));
   }

@@ -13,6 +13,10 @@ const STOP_SCOPE = "partner-group-runtime";
 interface StopReceipt { readonly version: 1; readonly operationId: string; readonly phase: "holding" | "stopped"; readonly queuePauseRevision?: string; }
 interface ReadOnlyGroupTargetMetadata { readonly kind: "partner_group_ro"; readonly groupId: string; readonly partnerId: string; readonly projectDir: string; }
 
+export class ReadOnlyProjectEngineUnsupported extends Error {
+  constructor() { super("READ_ONLY_ENGINE_UNSUPPORTED"); }
+}
+
 function readOnlyGroupTargetMetadata(metadata: unknown): ReadOnlyGroupTargetMetadata | undefined {
   if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
   const record = metadata as Record<string, unknown>;
@@ -119,7 +123,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     const primary = partner.capabilities.modelChain[0]!;
     if (readOnlyProject !== undefined) {
       if (plan !== undefined) throw unavailable();
-      if (!this.#supportsReadOnlyBackend(primary.backendId)) throw new Error("READ_ONLY_ENGINE_UNSUPPORTED");
+      if (!this.#supportsReadOnlyBackend(primary.backendId)) throw new ReadOnlyProjectEngineUnsupported();
     }
     const effectivePermissionMode = readOnlyProject !== undefined ? "ask" : partner.capabilities.permissionMode;
     const effectivePlanMode = readOnlyProject !== undefined ? false : partner.capabilities.planMode;

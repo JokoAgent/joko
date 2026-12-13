@@ -728,17 +728,28 @@ describe("Built-in conversation authority and execution", () => {
     expect(f.host.storage.messages(f.room.id).filter(message => message.authorId === actor.id)).toHaveLength(1);
   }, 15_000);
 
-  it("rejects ACP or remote backends for read-only-project guest access with READ_ONLY_ENGINE_UNSUPPORTED", async () => {
+  it("settles an unsupported read-only guest reply without dispatch and publishes one capability notice", async () => {
     const f = await fixture({ adapterKind: ACP_ENGINE_KIND, withPlanWorkspaces: true }), actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
     const projectDir = await realpath(await mkdtemp(join(f.root, "ro-acp-project-")));
     await f.planWorkspaces!.configure(f.room, projectDir, () => {});
     await f.manage("set-access", actor.id, "read-only-project");
     const source = await f.foreignSend("Try reading on ACP");
     await f.network.tick(); await finished(f);
-    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)).toMatchObject({
-      status: "failed", failureCode: "READ_ONLY_ENGINE_UNSUPPORTED"
-    });
+    const execution = f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)!;
+    expect(execution).toMatchObject({ status: "completed", failureCode: "" });
     expect(f.laneStore.lanes()).toEqual([]);
+    expect(f.adapter.infer).not.toHaveBeenCalled();
+    const readNotices = async () => (await f.owner.getPartnerNetwork({ roomId: f.room.id })).snapshot?.messages
+      .filter(message => message.kind === "capability-notice");
+    const notices = await readNotices();
+    expect(notices).toMatchObject([{ authorId: actor.id, capabilityNoticeCode: "READ_ONLY_ENGINE_UNSUPPORTED", threadRootId: source.threadRootId }]);
+    expect(contract.partnerNetworkMessageBody(notices![0]!, "zh-CN")).toContain("仅聊天");
+    expect(f.host.storage.messages(f.room.id).filter(message => message.authorId === actor.id && message.kind === "message")).toEqual([]);
+    const receipt = create(contract.SettlePartnerNetworkRequestSchema, { roomId: f.room.id, executionId: execution.id,
+      lease: BigInt(execution.lease), action: "complete", text: "NO_REPLY", completionId: "capability-notice",
+      capabilityNoticeCode: "READ_ONLY_ENGINE_UNSUPPORTED" });
+    expect(f.host.settle(receipt, actor.ownerId).status).toBe("completed");
+    expect(await readNotices()).toEqual(notices);
   });
 
   it("delivers reply text and valid images while omitting a single invalid outbound image and scrubbing private local paths", async () => {

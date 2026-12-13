@@ -81,6 +81,8 @@ message PartnerNetworkMessage {
   PartnerNetworkThreadPreview thread_preview = 18;
   PartnerNetworkTaskCard task = 19;
   string plan_id = 20;
+  // Host-validated public notice for the original conversation execution.
+  string capability_notice_code = 21;
 }
 message PartnerNetworkRoom {
   string id = 1;
@@ -213,6 +215,7 @@ message SettlePartnerNetworkRequest {
   repeated PartnerNetworkAttachment attachments = 8;
   repeated string seen_note_ids = 9;
   string completion_id = 10;
+  string capability_notice_code = 11;
 }
 message SettlePartnerNetworkResponse { PartnerNetworkExecution execution = 1; }
 message PublishPartnerNetworkActorRequest { string room_id = 1; string actor_id = 2; string operation_id = 3; string text = 4; repeated PartnerNetworkAttachment attachments = 5; PartnerNetworkTaskCard task = 6; }

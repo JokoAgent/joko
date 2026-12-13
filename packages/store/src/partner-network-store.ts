@@ -25,7 +25,8 @@ export interface NetworkMessage {
   id: string; sequence: number; authorId: string; authorName: string; text: string; mentions: string[];
   threadRootId: string; quoteId: string; createdAt: number; deleted: boolean;
   reactions: { emoji: string; actorIds: string[] }[]; attachments: NetworkAttachment[];
-  kind?: "message" | "member-joined" | "thread-share" | "task" | "plan"; eventActorId?: string; threadShareId?: string; task?: NetworkTaskCard;
+  kind?: "message" | "member-joined" | "thread-share" | "task" | "plan" | "capability-notice";
+  eventActorId?: string; threadShareId?: string; task?: NetworkTaskCard; capabilityNoticeCode?: string;
   planId?: string; mentionAll?: boolean;
 }
 export interface NetworkLink { id: string; roomId: string; state: "active" | "revoked" | "consumed"; digest: string; expiresAt: number | null; reusable: boolean; }
@@ -485,6 +486,20 @@ export class PartnerNetworkStore {
         if (receipt?.inputHash !== networkHash(input)) throw new PartnerNetworkStoreError("changed"); return old;
       }
       const { room, actor, job } = this.validateExecution(input.roomId, input.executionId, input.lease, input.ownerId);
+      if (input.capabilityNoticeCode !== undefined) {
+        const code = "READ_ONLY_ENGINE_UNSUPPORTED";
+        const planStep = job.kind === "plan-step";
+        if (input.capabilityNoticeCode !== code || job.accessMode !== "read-only-project" || job.kind === "plan-decision"
+          || input.decision || input.attachments?.length
+          || (planStep ? input.action !== "fail" || input.failureCode !== code || input.text !== ""
+            : input.action !== "complete" || input.failureCode !== "" || input.text !== "NO_REPLY")) {
+          throw new PartnerNetworkStoreError("invalid");
+        }
+        const source = this.message(room.id, job.sourceMessageId);
+        this.#append(room, { kind: "capability-notice", capabilityNoticeCode: code, authorId: actor.id,
+          authorName: actor.nickname || actor.name, eventActorId: actor.id, threadRootId: source.threadRootId,
+          text: "Read-only project access requires a supported local engine.", mentions: [], quoteId: "", attachments: [] });
+      }
       if (input.action === "renew") return this.#put(room.id, `execution:${job.id}`, { ...job, leaseExpiresAt: this.now() + 30_000 });
       if (!["complete", "fail"].includes(input.action)) throw new PartnerNetworkStoreError("invalid");
       const text = networkText(input.text, 24_000, true);

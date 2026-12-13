@@ -152,4 +152,30 @@ describe("server-owned interactive work plans", () => {
       action: "set-access", targetId: f.a, value: "none", throughSequence: 0 });
     expect(() => f.store.plans.action({ operationId: "escalation", roomId: f.room.id, actorId: guest, planId: f.current().id, expectedRevision: f.current().revision, action: "reassign", position: 0, targetId: f.a, sourceMessageId: "" })).toThrow();
   });
+
+  it("keeps an unsupported read-only plan step failed and appends its notice exactly once", () => {
+    const f = fixture(), digest = networkHash("read-only-plan");
+    f.store.invite({ operationId: "invite", roomId: f.room.id, actorId: f.ownerId, expectedRevision: f.store.get(f.room.id).revision,
+      digest, reusable: false, lifetimeMs: 60_000 });
+    const guest = f.store.accept({ operationId: "join", linkDigest: digest, homeServerId: "foreign", displayName: "Guest", credentialDigest: networkHash("membership") }).memberId;
+    f.store.manage({ operationId: "enable-read-only", roomId: f.room.id, actorId: f.ownerId, expectedRevision: f.store.get(f.room.id).revision,
+      action: "set-access", targetId: f.a, value: "read-only-project", throughSequence: 0 });
+    f.send("Read the project", { actorId: guest, forcePlan: true });
+    f.settle(f.a, { decision: { needsPlan: true, steps: [{ actorId: f.a, task: "Read the project" }] } });
+    const plan = f.current();
+    f.store.plans.action({ operationId: "start", roomId: f.room.id, actorId: guest, planId: plan.id, expectedRevision: plan.revision,
+      action: "start", position: 0, targetId: "", sourceMessageId: "" });
+    const job = f.store.claim(f.room.id, f.ownerId, f.a)!;
+    expect(job).toMatchObject({ kind: "plan-step", accessMode: "read-only-project" });
+    const code = "READ_ONLY_ENGINE_UNSUPPORTED";
+    const request = { roomId: f.room.id, ownerId: f.ownerId, executionId: job.id, lease: job.lease,
+      action: "fail", text: "", failureCode: code, completionId: "failure", capabilityNoticeCode: code };
+    expect(() => f.store.settle({ ...request, action: "complete", failureCode: "", text: "NO_REPLY" })).toThrow();
+    expect(f.store.messages(f.room.id).filter(message => message.kind === "capability-notice")).toEqual([]);
+    expect(f.store.settle(request)).toMatchObject({ status: "failed", failureCode: code });
+    expect(f.store.settle(request)).toMatchObject({ status: "failed", failureCode: code });
+    expect(f.current()).toMatchObject({ status: "waiting", steps: [{ status: "failed", failureCode: code }] });
+    expect(f.store.messages(f.room.id).filter(message => message.kind === "capability-notice"))
+      .toMatchObject([{ authorId: f.a, capabilityNoticeCode: code }]);
+  });
 });

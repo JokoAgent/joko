@@ -444,7 +444,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {item.attachments.map(attachment => <View key={attachment.id}>{button(attachment.name, () => { void media(attachment); }, busy)}</View>)}
           {!thread && !item.deleted && (!item.kind || item.kind === "message") && button(item.threadPreview
             ? `${item.threadPreview.replyCount} ${m.replies} · ${item.threadPreview.text}` : m.thread, () => selectRoom(room, item.id))}
-          {!item.deleted && item.kind !== "member-joined" && <View>
+          {!item.deleted && item.kind !== "member-joined" && item.kind !== "capability-notice" && <View>
             <View style={styles.actions}>{reactions.view(item).map(row => <Pressable key={row.emoji} accessibilityRole="button"
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
               disabled={!canSend} onPress={() => { void react(item, row.emoji); }} style={[styles.button, { borderColor: colors.border }]}>

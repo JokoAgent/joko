@@ -9,7 +9,7 @@ import { backendRoutingEnabled, modelRoutingEnabled } from "./backend-model-acce
 import { requestConversationInference, type ModelRouteCatalog } from "./personalization-inference.js";
 import type { PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
-import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
+import { PartnerGroupSessionRuntime, ReadOnlyProjectEngineUnsupported } from "./partner-group-runtime.js";
 import type { PartnerGroupSession } from "./partner-group-manager.js";
 import { buildPlanStepBrief, type PlanDecision, type PlanDecisionInput } from "./partner-group-division.js";
 import type { PartnerNetworkAuthority } from "./partner-network-host.js";
@@ -327,8 +327,14 @@ export class PartnerNetworkRuntime {
     } catch (error) {
       if (!completionPrepared && (!signal.aborted || timeout.signal.aborted)) try {
         this.#assert(work);
-        const request = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease, action: "fail", completionId: "failure",
-          failureCode: timeout.signal.aborted ? "RUNTIME_TIMEOUT" : error instanceof Error && error.message === "input-unavailable" ? "input-unavailable" : partnerNetworkRuntimeFailureCode(error) });
+        const capabilityNoticeCode = !signal.aborted && work.job.accessMode === "read-only-project" && error instanceof ReadOnlyProjectEngineUnsupported
+          ? "READ_ONLY_ENGINE_UNSUPPORTED" : "";
+        const skipReply = capabilityNoticeCode !== "" && work.job.kind !== "plan-step";
+        const failureCode = skipReply ? "" : timeout.signal.aborted ? "RUNTIME_TIMEOUT"
+          : error instanceof Error && error.message === "input-unavailable" ? "input-unavailable" : partnerNetworkRuntimeFailureCode(error);
+        const request = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id,
+          lease: work.job.lease, action: skipReply ? "complete" : "fail", text: skipReply ? "NO_REPLY" : "",
+          completionId: skipReply ? "capability-notice" : "failure", failureCode, capabilityNoticeCode });
         const key = `completion:${networkHash([work.snapshot.room!.hostServerId, work.job.roomId, work.job.id, work.job.lease.toString(), request.completionId])}`;
         const completion: Completion = { version: 1, joinId: work.joinId, hostServerId: work.snapshot.room!.hostServerId, roomId: work.job.roomId, ownerId: work.snapshot.room!.selfId,
           request: toJsonString(contract.SettlePartnerNetworkRequestSchema, request), status: "ready" };

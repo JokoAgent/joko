@@ -1,5 +1,6 @@
 import type { PartnerNetworkActor, PartnerNetworkMessage, PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.js";
+import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
 
 export function orderPartnerNetworkMembers(members: readonly PartnerNetworkActor[], selfId: string): PartnerNetworkActor[] {
   const tier = (member: PartnerNetworkActor) => {
@@ -21,6 +22,9 @@ export function partnerNetworkTaskStatus(status: string, locale: string): string
     "timed-out": m.taskTimedOut, cancelled: m.taskCancelled } as Record<string, string>)[status] ?? m.taskRunning;
 }
 export function partnerNetworkMessageBody(message: PartnerNetworkMessage, locale: string): string {
+  if (!message.deleted && message.kind === "capability-notice" && message.capabilityNoticeCode === "READ_ONLY_ENGINE_UNSUPPORTED") {
+    return partnerNetworkFailureMessage(message.capabilityNoticeCode, locale);
+  }
   return message.task && message.text === `${message.task.title} — ${partnerNetworkTaskStatus(message.task.status, locale)}` ? "" : message.text;
 }
 export function mergePartnerNetworkPlans(plans: readonly PartnerNetworkPlan[]): PartnerNetworkPlan[] {

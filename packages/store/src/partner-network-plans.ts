@@ -22,6 +22,7 @@ export interface NetworkPlanAction {
 export interface NetworkExecutionSettlement {
   roomId: string; ownerId: string; executionId: string; lease: number; action: string; text: string; failureCode: string;
   decision?: NetworkPlanDecision; attachments?: readonly NetworkAttachment[]; seenNoteIds?: readonly string[]; completionId?: string;
+  capabilityNoticeCode?: string;
 }
 interface Port {
   store: OperationalStore; now(): number; room(id: string): NetworkRoom; save(room: NetworkRoom): void;
