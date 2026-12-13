@@ -56,7 +56,7 @@ export interface MachineSessionCacheView {
 }
 
 export type InboxTaskView = Pick<SessionView, "id" | "name" | "generation" | "backendId" | "targetId" | "updatedAt"
-  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed">;
+  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "partnerSnoozeAllowed">;
 
 export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly session: T;
@@ -1597,6 +1597,7 @@ export interface SessionView {
   readonly historyRewindAllowed?: boolean;
   readonly localAppToolPolicy?: "native" | "client-only";
   readonly inboxSnoozeAllowed?: boolean;
+  readonly partnerSnoozeAllowed?: boolean;
   readonly snooze?: { readonly setAt: number; readonly until?: number };
   readonly provisionalDraftId?: string;
   readonly localWorkspace?: { readonly workspaceId: string; readonly path: string };

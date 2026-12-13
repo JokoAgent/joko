@@ -3,7 +3,7 @@ import { act, createElement, forwardRef, useEffect, useImperativeHandle, useRef,
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
-import { SessionSchema, SessionState, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
+import { SessionSchema, SessionState, SessionSnoozeSchema, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
   SessionAttentionKind, SessionAttentionSchema, SessionTitleSuggestionStatus, SuggestSessionTitleResponseSchema, TaskTagColor, TaskTagSchema,
   ScheduleRunOutcome, ScheduleSchema, ScheduleState, SessionAutomationOriginSchema,
@@ -79,6 +79,7 @@ let showTaskTimelineRows: (() => void) | undefined;
 const setSessionPinned = vi.fn(async () => true);
 const acknowledgeSessionAttention = vi.fn<MobileClient["acknowledgeSessionAttention"]>(async () => true);
 const completeRetainedInboxTask = vi.fn<MobileClient["completeRetainedInboxTask"]>(async () => true);
+const setSessionSnooze = vi.fn<MobileClient["setSessionSnooze"]>(async () => true);
 const canQueueOfflineInbox = vi.fn(() => false);
 const queueOfflineInbox = vi.fn<MobileClient["queueOfflineInbox"]>(async () => true);
 const setSessionArchived = vi.fn(async (_sessionId: string, _archived: boolean, _archiveConfirmation?: string) => true);
@@ -179,7 +180,7 @@ const client = new Proxy({
   get state() { return state; }, select, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer, send: sendTask,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
   partnerRosterSources: () => empty,
-  completeRetainedInboxTask, canQueueOfflineInbox, queueOfflineInbox, offlineInboxProjection: () => state.owner,
+  completeRetainedInboxTask, setSessionSnooze, canQueueOfflineInbox, queueOfflineInbox, offlineInboxProjection: () => state.owner,
   canOpenCachedTaskWhileConnecting: (sessionId: string) => sessionId === cachedConnectingTaskId,
   taskQueueItems: () => empty, taskRetryableQueueItems: () => empty, taskInteractions: () => empty, taskTimelineRows: () => empty,
   subscribe: () => () => {}, taskForeground: () => true, taskQueueCapabilities: () => ({}), taskPendingImagePasteCount: () => 0,
@@ -445,6 +446,7 @@ beforeEach(async () => {
   homeHeaderBounds.clear();
   acknowledgeSessionAttention.mockClear();
   completeRetainedInboxTask.mockClear();
+  setSessionSnooze.mockClear();
   canQueueOfflineInbox.mockReturnValue(false);
   queueOfflineInbox.mockClear();
   showTaskTimelineRows = undefined;
@@ -526,6 +528,26 @@ it("shows unread task attention and sends the menu action for its original curso
   expect(acknowledgeSessionAttention).toHaveBeenCalledExactlyOnceWith("profile/1", "current", expect.objectContaining({
     kind: SessionAttentionKind.DONE, cursor: expect.objectContaining(attentionCursor)
   }), { kind: "manual" });
+});
+
+it("wakes a Partner conversation online without offering ordinary completion or an offline change", async () => {
+  const { owner } = unreadTaskProjection();
+  const session = owner.sessions.find(item => item.sessionId === "current")!;
+  session.inboxSnoozeAllowed = false; session.partnerSnoozeAllowed = true;
+  session.nativeBinding = create(NativeSessionBindingSchema, { runtimeGeneration: 7n });
+  session.snooze = create(SessionSnoozeSchema, { setAt: { seconds: 1n } });
+  owner.sessions = [session];
+  await render({ state: { ...state, owner }, viewState: { ...viewState, taskInbox: true } });
+  const hasAction = (label: string) => Array.from(host.querySelectorAll("button")).some(button =>
+    button.getAttribute("aria-label") === label || button.textContent === label);
+  expect(hasAction(message("taskInbox.done"))).toBe(false);
+  await option(message("taskInbox.wake"));
+  expect(setSessionSnooze).toHaveBeenCalledExactlyOnceWith("current", "wake");
+  canQueueOfflineInbox.mockReturnValue(true);
+  await render({ state: { ...state, status: "offline" } });
+  await press(mobileMessage("en", "home.optionsFor", { name: "Alpha" }));
+  expect(hasAction(message("taskInbox.wake"))).toBe(false);
+  expect(queueOfflineInbox).not.toHaveBeenCalled();
 });
 
 it("shows the inbox clearing acknowledgement only after the final Done succeeds in the same foreground view", async () => {

@@ -2,7 +2,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
-import { PartnerDraftSchema, PartnerLifecycle, PermissionMode, RoutineRunStatus, RunState } from "@joko/contracts";
+import { EntityKind, OperationMutationSchema, OperationState, PartnerDraftSchema, PartnerLifecycle, PermissionMode,
+  RoutineRunStatus, RunState, SnapshotScopeSchema } from "@joko/contracts";
+import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { PartnerRoutineStore } from "@joko/store";
 import { afterEach, expect, it } from "vitest";
 import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, type CapturedProviderRequest } from "./real-pi-fixture.js";
@@ -11,6 +13,45 @@ import { queueRunIdFrom, sendInputMutation, submit } from "./operations.js";
 
 let fixture: RealPiSystemFixture | undefined;
 afterEach(async () => { await fixture?.close({ removeRoot: true }); fixture = undefined; });
+it("snoozes the original Partner conversation online and wakes it on the next public Pi reply", async () => {
+  const system = fixture = await RealPiSystemFixture.start({ holdProviderResponses: true });
+  const desktop = await system.pair("Partner desktop"), phone = await system.pair("Partner phone");
+  const directory = await desktop.clients.partner.getPartnerDirectory({});
+  const { partner } = await desktop.clients.partner.createPartner({ requestId: "canonical-inbox-partner", expectedDirectoryRevision: directory.directory!.revision,
+    draft: create(PartnerDraftSchema, { displayName: "Inbox reviewer", avatar: { value: { case: "presetId", value: "orbit" } },
+      identitySource: "You review changes in this home.", templateId: "general", usesDirectoryDefaults: false,
+      capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
+        permissionMode: PermissionMode.AUTO, planMode: false } }) });
+  const sessionId = partner!.canonicalSessionId!, scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
+  const read = async () => (await phone.clients.event.getSnapshot({ scope })).snapshot!.sessions.find(task => task.sessionId === sessionId)!;
+  const original = await read();
+  expect(original).toMatchObject({ partnerSnoozeAllowed: true, inboxSnoozeAllowed: false });
+  const runId = queueRunIdFrom(await submit(desktop.clients.operation, desktop.connectionId,
+    sendInputMutation(sessionId, original.nativeBinding!.runtimeGeneration, "Tell me when the review is complete.")));
+  await waitFor(async () => system.providerRequests.length, count => count > 0, "the Partner's pending reply", 45_000);
+  const current = await read();
+  const snooze = create(OperationMutationSchema, {
+    preconditions: [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedRevision: current.version!.revision }],
+    payload: { case: "setSessionSnooze", value: { sessionId, choice: { case: "indefinitely", value: true } } }
+  });
+  expect((await submit(phone.clients.operation, phone.connectionId, snooze)).state).toBe(OperationState.SUCCEEDED);
+  const sleeping = await read();
+  expect(sleeping.snooze?.setAt).toBeDefined();
+  expect(sleeping.inboxSnoozeAllowed).toBe(false);
+  const offline = create(OperationMutationSchema, { payload: { case: "applyOfflineInboxIntent", value: {
+    sessionId, backendId: current.backendId, targetId: current.targetId, runtimeGeneration: current.nativeBinding!.runtimeGeneration,
+    basedOnActivityAt: sleeping.lastActivityAt, basedOnUserInputAt: sleeping.lastUserInputAt, choice: { case: "wake", value: true }
+  } } });
+  await expect(submit(phone.clients.operation, phone.connectionId, offline).then(operation => operation.state,
+    (error: unknown) => (error as { code?: Code }).code === Code.FailedPrecondition ? OperationState.FAILED : Promise.reject(error)))
+    .resolves.toBe(OperationState.FAILED);
+  expect((await read()).snooze).toEqual(sleeping.snooze);
+  await waitFor(async () => Date.now(), now => now > timestampMs(sleeping.snooze!.setAt!), "a later public reply");
+  system.releaseProviderResponses();
+  await waitFor(() => desktop.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "the completed reply", 45_000);
+  expect((await read()).snooze).toBeUndefined();
+}, 120_000);
+
 it("reopens a paused Partner through authenticated HTTP, retains its files and manual preferences and resumes the existing native history", async () => {
   fixture = await RealPiSystemFixture.start({ keepRoot: true });
   const root = fixture.rootDirectory; const port = Number(new URL(fixture.baseUrl).port);

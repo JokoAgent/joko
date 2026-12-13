@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance, type GetPartnerGlanceResponse,
   partnerGlanceWorkspace, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRow, type PartnerGlanceSection } from "@joko/contracts";
 import { liveInboxSources } from "../task-inbox-sources.js";
+import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import { CodeHostPullRequestSummary } from "./CodeHostPullRequestSummary.js";
 import { PartnerGlanceContents } from "./PartnerGlanceContents.js";
 import type { Translator } from "./types.js";
@@ -16,7 +17,8 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
   const m = partnerAutonomyMessages(locale), element = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(false), [expanded, setExpanded] = useState<Partial<Record<PartnerGlanceSection, boolean>>>({});
   const [page, setPage] = useState<{ api: PartnerAutonomyApi; partnerId: string; value: GetPartnerGlanceResponse }>(), [failed, setFailed] = useState(false);
-  const [now, setNow] = useState(Date.now), opening = useRef<AbortController | undefined>(undefined);
+  const now = useTaskSnoozeClock(open ? snapshot?.sessions ?? [] : [], element.current?.ownerDocument);
+  const opening = useRef<AbortController | undefined>(undefined);
   const [linkFailed, setLinkFailed] = useState(false), [refresh, setRefresh] = useState(0);
   useEffect(() => {
     if (!open) return;
@@ -48,13 +50,6 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
       subscribed: source.subscribed, awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
       teammate: source.teammate, unread: source.unread, unreadDone: task.attention?.kind === "done" && task.attention.unread };
   }, now);
-  const nextWake = grouped.snoozed[0]?.deadline;
-  useEffect(() => { if (open) setNow(Date.now()); }, [open, page, snapshot]);
-  useEffect(() => {
-    if (!open || nextWake === undefined || !Number.isFinite(nextWake)) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(1, Math.min(nextWake - Date.now(), 2_147_483_647)));
-    return () => clearTimeout(timer);
-  }, [open, nextWake, now]);
   const openTask = async (row: PartnerGlanceRow) => {
     const request = new AbortController(); opening.current?.abort(); opening.current = request;
     try {

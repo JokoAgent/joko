@@ -2291,6 +2291,8 @@ export async function createOrchestratorApplication(
       const link = partnerStore.getSessionLink(sessionId);
       const profile = link?.role === 'routine' ? partnerStore.getPartner(link.partnerId) : partnerStore.findPartnerByCanonicalSession(sessionId);
       return profile === undefined ? undefined : {
+        ...(link?.role === "canonical" && link.partnerId === profile.id && profile.lifecycle === "active"
+          && profile.canonicalSessionId === sessionId && !profile.pauseCleanupPending ? { snoozeTargetId: profile.homeTargetId } : {}),
         identity: JSON.stringify([profile.id, profile.homeTargetId, profile.canonicalSessionId, profile.profileVersion, profile.capabilities.permissionMode]),
         status: profile.initializationState, modelChain: profile.capabilities.modelChain
       };

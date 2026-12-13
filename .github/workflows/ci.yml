@@ -271,7 +271,10 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-autonomy.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-workbench-manager.test.ts -t 'observes only bound project labels|projects owned routines'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerAutonomyPanel.test.tsx src/components/PartnerGlanceComputers.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx -t 'sidebar inbox dot|online Partner snooze|snooze action'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerGlanceSheet.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'wakes a Partner conversation online'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/partner-lifecycle.e2e.test.ts -t 'snoozes the original Partner'
       - name: Verify scoped Worker reads and reports to the owning Lead
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

@@ -3299,7 +3299,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope();
     const session = this.#rawSnapshot?.sessions.find(candidate => candidate.sessionId === sessionId);
     const revision = session?.version?.revision;
-    if (session?.inboxSnoozeAllowed !== true || revision === undefined || revision.value < 1n) {
+    if (!(session?.inboxSnoozeAllowed || session?.partnerSnoozeAllowed) || revision === undefined || revision.value < 1n) {
       throw new GatewayError("A current task is required to change its snooze.");
     }
     await this.submit({ case: "setSessionSnooze", value: { sessionId, choice: typeof choice === "number"
@@ -17295,6 +17295,7 @@ function mapSession(
     ...(sessionModels === undefined ? {} : { modelOptions: sessionModels.map(model => mapModel(model,
       providers.get(providerKey(session.backendId, model.key?.providerId ?? "")))) }),
     ...(session.inboxSnoozeAllowed === undefined ? {} : { inboxSnoozeAllowed: session.inboxSnoozeAllowed }),
+    ...(session.partnerSnoozeAllowed ? { partnerSnoozeAllowed: true } : {}),
     ...(session.composerDraftSync === true ? { composerDraftSync: true } : {}),
     ...(session.snooze?.setAt === undefined ? {} : { snooze: { setAt: timestampMs(session.snooze.setAt),
       ...(session.snooze.until === undefined ? {} : { until: timestampMs(session.snooze.until) }) } }),

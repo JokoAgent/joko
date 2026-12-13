@@ -17071,7 +17071,7 @@ export class MobileClient {
   }
 
   async setSessionSnooze(sessionId: string, choice: TaskSnoozeChoice): Promise<boolean> {
-    if (!this.#state.owner?.sessions.some(session => session.sessionId === sessionId && session.inboxSnoozeAllowed)) {
+    if (this.#joinedTask || !this.#state.owner?.sessions.some(session => session.sessionId === sessionId && (session.inboxSnoozeAllowed || session.partnerSnoozeAllowed))) {
       throw new Error("A current task is required to change its snooze.");
     }
     return this.#mutateSession(sessionId, "snooze", {

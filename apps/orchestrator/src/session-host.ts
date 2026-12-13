@@ -352,6 +352,7 @@ function samePolicyBinding(left: NativeSessionBinding, right: NativeSessionBindi
 }
 
 export interface PartnerSessionPolicyObservation {
+  readonly snoozeTargetId?: string;
   readonly identity: string;
   readonly status: "pending" | "ready" | "error";
   readonly modelChain?: readonly Pick<SessionRuntimeProfile, "backendId" | "providerId" | "modelId">[];
@@ -13816,6 +13817,15 @@ export class SessionHost {
       && this.#store.findPendingSessionLifecycleCleanup(id) === undefined;
   }
 
+  canSnoozePartnerConversation(stored: StoredSession): boolean {
+    const { id, targetId, hidden, archived, deletedAt } = stored.descriptor;
+    if (hidden || archived || deletedAt !== undefined) return false;
+    const policy = this.#partnerSessionPolicy(id);
+    return policy?.status === "ready" && policy.snoozeTargetId === targetId && this.#store.sessionCreationServiceKind(id) === "partner"
+      && !this.#partnerSessionRetiring(id) && !this.#partnerSessionPaused(id) && !this.#partnerSessionRestarting(id)
+      && this.#store.findPendingSessionLifecycleCleanup(id) === undefined;
+  }
+
   isProjectArchiveMember(stored: StoredSession): boolean {
     const session = stored.descriptor;
     return this.isOrdinarySession(stored, false, true) && session.remoteWorkspace === undefined
@@ -19657,6 +19667,10 @@ export class SessionHost {
                 ...(durableMetadata.pi === undefined ? {} : { pi: durableMetadata.pi })
               })
               });
+              if (session.descriptor.snooze && durablePayload.type === "message_complete" && durablePayload.role === "assistant"
+                && durablePayload.partnerPrivateOrigin === undefined && this.canSnoozePartnerConversation(session)) {
+                store.wakeSessionAfterAcceptedInput(sessionId, event.emittedAt);
+              }
               if (learningTurn !== undefined && durablePayload.type === "message_complete" && durablePayload.role === "assistant") {
                 learningTurn.assistantEventId = event.id;
                 const nativeBoundaryId = nativeHistoryEventContext(durablePayload)?.identity?.entryId;

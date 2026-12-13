@@ -1817,6 +1817,9 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   };
   const changeSnooze = (session: Session, choice: TaskSnoozeChoice): void => {
     setSnoozeTask(undefined);
+    const current = client.state.owner?.sessions.find(row => row.sessionId === session.sessionId);
+    if (session.partnerSnoozeAllowed && (offlineInboxAvailable || !current?.partnerSnoozeAllowed || current.targetId !== session.targetId
+      || current.nativeBinding?.runtimeGeneration !== session.nativeBinding?.runtimeGeneration)) return;
     if (mobileHomeSourceKey(client.state) === homeScopeKey) runMutation(() => offlineInboxAvailable
       ? client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, choice) : choice === "wake" ? client.setSessionSnooze(session.sessionId, choice)
         : inboxDisposition(session, () => client.setSessionSnooze(session.sessionId, choice)), true);
@@ -1845,7 +1848,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       markSessionRead(session);
     } else if (action === "snooze") {
       const current = (offlineInboxAvailable ? client.offlineInboxProjection() : state.owner)?.sessions.find(task => task.sessionId === session.sessionId);
-      if (!current?.inboxSnoozeAllowed || current.archived) return;
+      if (!current || current.archived || !(current.inboxSnoozeAllowed || current.partnerSnoozeAllowed && !offlineInboxAvailable)
+        || current.targetId !== session.targetId || current.nativeBinding?.runtimeGeneration !== session.nativeBinding?.runtimeGeneration) return;
       if (taskSnoozeDeadline(mobileTaskSnooze(current)) > Date.now()) changeSnooze(current, "wake");
       else setSnoozeTask(current);
     } else if (action === "tags") {
@@ -2151,7 +2155,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           {mobileSessionAttention(state.owner, optionsSession) !== undefined && <MenuRow
             label={mobileMessage(locale, "home.markTaskRead")} onPress={() => scheduleOption("mark-read")} colors={colors}
             disabled={attentionOwnerKey === undefined} />}
-          {optionsSession?.inboxSnoozeAllowed && !optionsSession.archived && <MenuRow colors={colors} disabled={state.status !== "connected" && !offlineInboxAvailable}
+          {optionsSession && (optionsSession.inboxSnoozeAllowed || optionsSession.partnerSnoozeAllowed && state.status === "connected")
+            && !optionsSession.archived && <MenuRow colors={colors} disabled={state.status !== "connected" && !offlineInboxAvailable}
             label={mobileMessage(locale, taskSnoozeDeadline(mobileTaskSnooze(optionsSession)) > filterNow ? "taskInbox.wake" : "taskInbox.snooze")}
             onPress={() => scheduleOption("snooze")} />}
           <MobileTaskTagQuickChoices tags={state.owner?.taskTagCatalog?.taskTags ?? []} selected={optionsSession?.taskTags ?? []}
@@ -2171,7 +2176,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         </SafeAreaView>
       </View>
     </Modal>
-    {snoozeTask && (state.status === "connected" || offlineInboxAvailable) && <MobileTaskSnoozeSheet
+    {snoozeTask && (state.status === "connected" || offlineInboxAvailable && snoozeTask.inboxSnoozeAllowed) && <MobileTaskSnoozeSheet
       key={snoozeTask.sessionId} colors={colors} locale={locale} onClose={() => setSnoozeTask(undefined)}
       onChoose={choice => changeSnooze(snoozeTask, choice)} />}
     <Modal visible={state.status === "connected" && renameSession !== undefined} transparent animationType="fade"

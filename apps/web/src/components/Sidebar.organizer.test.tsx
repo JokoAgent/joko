@@ -1498,6 +1498,36 @@ describe("Sidebar organizer display controls", () => {
     expect(resizedMenu.isConnected).toBe(false);
   });
 
+  it("wakes the sidebar inbox dot on a deadline and on focus without another snapshot", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-08-25T12:00:00Z");
+    vi.setSystemTime(now);
+    const task = { ...session(), inboxSnoozeAllowed: true, attention: attention("done", 1n), snooze: { setAt: now, until: now + 1_000 } };
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot: scheduleSnapshot([task]) });
+    const dot = () => buttonWithText(view.container, "inbox.title").querySelector(".notification-dot");
+    expect(dot()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(1_000));
+    expect(dot()).not.toBeNull();
+    await view.rerenderSnapshot(scheduleSnapshot([{ ...task, snooze: { setAt: now, until: now + 2_000 } }]));
+    expect(dot()).toBeNull();
+    vi.setSystemTime(now + 3_000);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(dot()).not.toBeNull();
+    await view.rerenderSnapshot(scheduleSnapshot([{ ...task, snooze: { setAt: now } }]));
+    expect(dot()).toBeNull();
+  });
+
+  it("exposes the online Partner snooze action without ordinary inbox permissions", async () => {
+    const task = { ...session(), inboxSnoozeAllowed: false, partnerSnoozeAllowed: true };
+    const onSnooze = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot: scheduleSnapshot([task]), onSnooze });
+    const row = required(view.container.querySelector<HTMLElement>("[data-session-id='session']"));
+    await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 82, clientY: 90 })));
+    const menu = required(document.body.querySelector<HTMLElement>(".session-menu-popover"));
+    await act(async () => buttonWithText(menu, "inbox.snooze").click());
+    expect(onSnooze).toHaveBeenCalledExactlyOnceWith(task);
+  });
+
   it("keeps the original focused snooze action open and flips its label exactly at the task deadline", async () => {
     vi.useFakeTimers();
     const now = Date.parse("2026-08-25T12:00:00Z");

@@ -390,6 +390,7 @@ export interface SessionMappingContext {
   readonly historyRewindAllowed?: boolean;
   readonly localAppToolPolicy?: "native" | "client-only";
   readonly inboxSnoozeAllowed?: boolean;
+  readonly partnerSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
   readonly provisionalDraftId?: string;
   readonly localWorkspace?: { readonly workspaceId: string; readonly path: string };
@@ -754,8 +755,9 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
     archived: session.archived,
     hidden: session.hidden === true,
     inboxSnoozeAllowed: context.inboxSnoozeAllowed,
+    partnerSnoozeAllowed: context.partnerSnoozeAllowed || undefined,
     composerDraftSync: context.composerDraftSync,
-    snooze: session.snooze === undefined || context.inboxSnoozeAllowed !== true ? undefined
+    snooze: session.snooze === undefined || !(context.inboxSnoozeAllowed || context.partnerSnoozeAllowed) ? undefined
       : message<contract.SessionSnooze>("joko.v1.SessionSnooze", {
         setAt: toProtoTimestamp(session.snooze.setAt),
         until: session.snooze.until === undefined ? undefined : toProtoTimestamp(session.snooze.until)

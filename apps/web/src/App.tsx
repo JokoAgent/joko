@@ -2772,9 +2772,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const applySnooze = (sessionId: string, generation: bigint, choice: TaskSnoozeChoice, owner: string): void => {
     if (inboxOwner !== owner) return;
     setSnoozeRequest(undefined);
+    const task = controllerRef.current.state.snapshot.sessions.find(row => row.id === sessionId && row.generation === generation);
+    if (!task || !(task.inboxSnoozeAllowed || task.partnerSnoozeAllowed && !offlineInbox.offline)) return;
     if (offlineInbox.offline) {
-      const task = controllerRef.current.state.snapshot.sessions.find(row => row.id === sessionId && row.generation === generation);
-      if (task) runAction(`snooze:${sessionId}`, () => offlineInbox.queue(task, choice));
+      runAction(`snooze:${sessionId}`, () => offlineInbox.queue(task, choice));
       return;
     }
     if (authenticatedConnectionKey(controllerRef.current.state) !== owner) return;
@@ -2783,12 +2784,14 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const requestSessionSnooze = (session: SessionView): void => {
     if (!inboxOwner || !offlineInbox.offline && authenticatedConnectionKey(controllerRef.current.state) !== inboxOwner) return;
     const current = controllerRef.current.state.snapshot.sessions.find(task => task.id === session.id);
-    if (current?.inboxSnoozeAllowed !== true) return;
+    if (!current || current.generation !== session.generation || current.targetId !== session.targetId
+      || !(current.inboxSnoozeAllowed || current.partnerSnoozeAllowed && !offlineInbox.offline)) return;
     if (taskSnoozeDeadline(offlineInbox.project(current).snooze) > Date.now()) applySnooze(current.id, current.generation, "wake", inboxOwner);
     else setSnoozeRequest({ owner: inboxOwner, sessionId: current.id, generation: current.generation });
   };
   const snoozeSession = snoozeRequest?.owner === inboxOwner
-    && state.snapshot.sessions.find(task => task.id === snoozeRequest?.sessionId && task.generation === snoozeRequest?.generation && task.inboxSnoozeAllowed);
+    && state.snapshot.sessions.find(task => task.id === snoozeRequest?.sessionId && task.generation === snoozeRequest?.generation
+      && (task.inboxSnoozeAllowed || task.partnerSnoozeAllowed && !offlineInbox.offline));
   const completeInboxTask = (session: SessionView, subscribed: boolean, observedAt: number): void => {
     if (offlineInbox.offline) {
       if (!session.archived) runAction(`inbox-complete:${session.id}`, () => offlineInbox.queue(session, "complete"));

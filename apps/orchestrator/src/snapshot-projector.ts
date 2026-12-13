@@ -112,6 +112,7 @@ export interface SnapshotProjectorOptions {
   readonly resolveLocalAppToolPolicy?: (session: StoredSession) => SessionMappingContext["localAppToolPolicy"];
   readonly resolveSideChatSourceAllowed?: (sessionId: string) => boolean;
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
+  readonly resolvePartnerSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
   readonly canRetryFailedQueueInput?: (item: QueueItemRecord) => boolean;
@@ -149,6 +150,7 @@ export interface SessionProjectionContextOptions {
   readonly localAppToolPolicy?: SessionMappingContext["localAppToolPolicy"];
   readonly sideChatSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
+  readonly partnerSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
   readonly activeRun?: StoredRun;
   readonly runtimeAttached?: boolean;
@@ -206,6 +208,7 @@ export function sessionProjectionContext(
     taskSource: readSessionTaskSource(store, session.descriptor.id),
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
+    partnerSnoozeAllowed: options.partnerSnoozeAllowed,
     composerDraftSync: options.composerDraftSync,
     ...(session.descriptor.deletedAt !== undefined ? {} : { provisionalDraftId: readProvisionalSession(store, session.descriptor.id)?.draftId }),
     ...(localWorkspace === undefined ? {} : { localWorkspace: { workspaceId: localWorkspace.workspaceId, path: localWorkspace.path } }),
@@ -689,6 +692,7 @@ export class SnapshotProjector {
         historyRewindAllowed: this.options.resolveHistoryRewindAllowed?.(session),
         localAppToolPolicy: this.options.resolveLocalAppToolPolicy?.(session),
         inboxSnoozeAllowed: this.options.resolveInboxSnoozeAllowed?.(session),
+        partnerSnoozeAllowed: this.options.resolvePartnerSnoozeAllowed?.(session),
         composerDraftSync: this.options.resolveComposerDraftSync?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),
         ...(activeRun === undefined ? {} : { activeRun }),

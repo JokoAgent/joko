@@ -439,6 +439,9 @@ message Session {
   // Session's tool permissions. Manual permission changes are rejected until
   // the local application closes or the user takes over the task.
   LocalAppToolPolicy local_app_tool_policy = 42;
+  // Online owner-only snooze for a Partner's canonical conversation. This
+  // does not allow ordinary task completion, archive or offline mutations.
+  optional bool partner_snooze_allowed = 43;
 }
 
 enum LocalAppToolPolicy {

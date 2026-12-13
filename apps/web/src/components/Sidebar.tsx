@@ -4,7 +4,9 @@ import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout
 import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskSnoozeDeadline, type GetProjectArchivePreviewResponse } from "@joko/contracts";
+import { classifyTaskInbox, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskSnoozeDeadline, type GetProjectArchivePreviewResponse } from "@joko/contracts";
+import { liveInboxSources } from "../task-inbox-sources.js";
+import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import {
   AlignJustify,
   Activity,
@@ -483,6 +485,12 @@ export function Sidebar(props: SidebarProps): JSX.Element {
 
 function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecovery; readonly createTask: () => void }): JSX.Element {
   const { snapshot, route, activeSessionId, t } = props;
+  const inboxNow = useTaskSnoozeClock(snapshot.sessions);
+  const unreadInbox = useMemo(() => liveInboxSources(snapshot).some(({ session, unread, awaiting, subscribed, teammate }) =>
+    unread && !awaiting && !teammate && session.state !== "running" && session.state !== "retrying"
+    && classifyTaskInbox({ archived: session.archived, pinned: session.pinned, snooze: session.snooze, unread, awaiting,
+      subscribed, teammate, running: false }, inboxNow) === "inbox"),
+  [snapshot.sessions, snapshot.schedules, snapshot.interactions, snapshot.inputHandoffs, inboxNow]);
   const activeCollaborationLeadSessionIds = useActiveCollaborationLeads();
   const visibleTargets = useMemo(() => snapshot.targets.filter((target) => !target.archived), [snapshot.targets]);
   const sidebarExtensions = useMemo(() => snapshot.extensions.filter((extension) => extension.installed
@@ -2436,7 +2444,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         </nav>
 
         <nav className="sidebar__utility" aria-label={t("a11y.productNavigation")}>
-        <button type="button" className={cx(route.kind === "taskInbox" && "is-active")} aria-current={route.kind === "taskInbox" ? "page" : undefined} onClick={() => navigateAndClose({ kind: "taskInbox" })}><Inbox aria-hidden="true" /><span>{t("inbox.title")}</span></button>
+        <button type="button" className={cx(route.kind === "taskInbox" && "is-active")} aria-current={route.kind === "taskInbox" ? "page" : undefined} onClick={() => navigateAndClose({ kind: "taskInbox" })}><Inbox aria-hidden="true" /><span>{t("inbox.title")}</span>{unreadInbox && <span className="notification-dot" />}</button>
         <button type="button" className={cx(route.kind === "projects" && "is-active")} onClick={() => navigateAndClose({ kind: "projects" })}><FolderKanban aria-hidden="true" /><span>{t("nav.projects")}</span><span className="nav-count">{snapshot.targets.filter((target) => !target.archived).length}</span></button>
         <button type="button" className={cx(route.kind === "partners" && "is-active")} onClick={() => navigateAndClose({ kind: "partners" })}><Bot aria-hidden="true" /><span>{t("nav.partners")}</span></button>
         <button type="button" className={cx(route.kind === "schedules" && "is-active")} onClick={() => navigateAndClose({ kind: "schedules" })}><CalendarClock aria-hidden="true" /><span>{t("nav.schedules")}</span><span className="nav-count">{snapshot.schedules.filter((schedule) => schedule.enabled).length}</span></button>
@@ -2545,7 +2553,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           </SidebarErrorBoundary>
         </nav>
         <nav className="sidebar__rail-utility" aria-label={t("a11y.productNavigation")}>
-          <IconButton className={cx(route.kind === "taskInbox" && "is-active")} label={t("inbox.title")} onClick={() => navigateAndClose({ kind: "taskInbox" })}><Inbox aria-hidden="true" /></IconButton>
+          <IconButton className={cx(route.kind === "taskInbox" && "is-active")} label={t("inbox.title")} onClick={() => navigateAndClose({ kind: "taskInbox" })}><Inbox aria-hidden="true" />{unreadInbox && <span className="notification-dot" />}</IconButton>
           {activeSession !== undefined && activeTarget !== undefined && browsableTargetIds.has(activeTarget.id) && <IconButton
             label={t("workspace.browseFiles", { name: activeTarget.name })}
             onClick={() => callbacks.onBrowseFiles(activeSession)}
@@ -6784,7 +6792,7 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
         {!remoteMode && !session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "bottom"); }}><Rows2 aria-hidden="true" />{t("session.splitDown")}</button>}
         {(remoteMode || !session.archived) && <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onOpenSessionWindow)}><ExternalLink aria-hidden="true" /><span>{t("session.openNewWindow")}</span><kbd className="session-menu__shortcut" aria-hidden="true">{shortcutHint}</kbd></button>}
         <div className="menu-separator" role="separator" />
-        {!remoteMode && onSnooze && session.inboxSnoozeAllowed && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
+        {!remoteMode && onSnooze && (session.inboxSnoozeAllowed || session.partnerSnoozeAllowed && !writeActionsDisabled) && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
           <Clock aria-hidden="true" /><SessionSnoozeLabel deadline={taskSnoozeDeadline(session.snooze)} ownerDocument={ownerDocument} t={t} />
         </button>}
         {!remoteMode && !session.archived && session.projectId !== undefined && session.remoteWorkspace === undefined && onOpenProjectSettings !== undefined && <>

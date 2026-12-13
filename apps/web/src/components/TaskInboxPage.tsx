@@ -4,6 +4,7 @@ import { classifyTaskInbox, parseLocalTaskSnoozeTime, taskInboxSections, taskSno
   type TaskInboxSection, type TaskSnoozeChoice } from "@joko/contracts";
 import type { AppSnapshot, InboxTaskSource, InboxTaskView, SessionView } from "../model.js";
 import { liveInboxSources } from "../task-inbox-sources.js";
+import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal } from "./ui.js";
 
@@ -50,20 +51,10 @@ export function ColdTaskInboxPage({ sources, onQueue, ...props }: Pick<InboxProp
 function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, offline, pendingEntries = [], onCancel, navigationOpen,
   onOpenNavigation, onBack, onOpen, onSnooze, onDone }: InboxProps<T> & { readonly sources: readonly InboxTaskSource<T>[] }): JSX.Element {
   const sectionsId = useId();
-  const [now, setNow] = useState(Date.now);
+  const now = useTaskSnoozeClock(sources.map(source => source.session));
   const [frozen, setFrozen] = useState<readonly InboxRow<T>[]>();
   const [finished, setFinished] = useState<string>();
   const heldAction = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => setNow(Date.now()), [sources]);
-  useEffect(() => {
-    const next = sources.reduce((earliest, { session }) => {
-      const until = session.snooze?.until ?? 0;
-      return until > now ? Math.min(earliest, until) : earliest;
-    }, Number.POSITIVE_INFINITY);
-    if (!Number.isFinite(next)) return;
-    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(1, Math.min(2_147_483_647, next - Date.now())));
-    return () => window.clearTimeout(timer);
-  }, [sources, now]);
 
   const rows = sources.flatMap((source): InboxRow<T>[] => {
     const { session, subscribed, awaiting, unread, teammate } = source;
@@ -107,7 +98,7 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
               <div className="task-inbox-actions">
                 {pendingEntries.filter(item => item.sessionId === session.id && item.generation === session.generation.toString()).map(item =>
                   <span key={item.operationId}>{t("inbox.offlinePending")} {!item.sent && <Button onClick={() => onCancel?.(item.operationId)}>{t("common.cancel")}</Button>}</span>)}
-                {session.inboxSnoozeAllowed && !session.archived && <Button disabled={!editable} onClick={() => onSnooze(session)}>
+                {(session.inboxSnoozeAllowed || session.partnerSnoozeAllowed && !offline) && !session.archived && <Button disabled={!editable} onClick={() => onSnooze(session)}>
                   {t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
                 </Button>}
                 {(session.archived || session.inboxSnoozeAllowed) && !(subscribed && section === "working") && <Button

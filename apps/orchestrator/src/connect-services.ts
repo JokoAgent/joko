@@ -2156,6 +2156,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveHistoryRewindAllowed: session => dependencies.sessionHost.historyRewindAllowed?.(session) === true,
         resolveLocalAppToolPolicy: session => dependencies.sessionHost.localAppToolPolicy?.(session.descriptor.id),
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
+        resolvePartnerSnoozeAllowed: session => dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
@@ -9181,6 +9182,7 @@ function eventContext(
         historyRewindAllowed: sharedTask ? undefined : dependencies.sessionHost.historyRewindAllowed?.(session) === true,
         localAppToolPolicy: sharedTask ? undefined : dependencies.sessionHost.localAppToolPolicy?.(session.descriptor.id),
         inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
+        partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
@@ -9358,6 +9360,7 @@ export function mapSession(
     historyRewindAllowed: dependencies.sessionHost.historyRewindAllowed?.(session) === true,
     localAppToolPolicy: dependencies.sessionHost.localAppToolPolicy?.(session.descriptor.id),
     inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
+    partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
     composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
@@ -19975,8 +19978,12 @@ async function dispatchMutation(
             if (decision === "unchanged" || decision === "superseded") return { accepted: true, resultCase: "session", entityId: sessionId } satisfies OperationOutcome;
             if (decision !== "apply") throw new ConnectError("The original offline task is unavailable.", Code.FailedPrecondition);
           }
-          if (!host.canSnoozeSession(store.getSession(sessionId))) {
-            throw new ConnectError("This task cannot be snoozed.", Code.FailedPrecondition);
+          const current = store.getSession(sessionId);
+          if (!host.canSnoozeSession(current)) {
+            if (offline || !host.canSnoozePartnerConversation(current)) {
+              throw new ConnectError("This task cannot be snoozed.", Code.FailedPrecondition);
+            }
+            requireEntityVersionPrecondition(mutation, contract.EntityKind.SESSION, sessionId, "partner snooze");
           }
           store.setSessionSnooze(sessionId, selected);
           return { accepted: true, resultCase: "session", entityId: sessionId } satisfies OperationOutcome;
