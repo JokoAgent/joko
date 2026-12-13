@@ -63,7 +63,7 @@ function stubApplication(overrides: Record<string, unknown>): OrchestratorApplic
   return {
     config: { publicOrigin: "https://orchestrator.example.test" },
     store: {},
-    connections: { authenticate: () => connection, fence: () => undefined },
+    connections: { authenticate: () => connection, fence: () => undefined, onRevoked: () => () => undefined },
     artifacts: {},
     blobTransfers: {},
     artifactRepository: {},
@@ -1776,6 +1776,7 @@ describe("Connect typed feature boundaries", () => {
   });
 
   it("routes cross-generation edited input through history rebuild under one sendInput receipt", async () => {
+    const takeOverLocalAgentVisibleSession = vi.fn(async (_sessionId: string) => {});
     let receipt: OperationRecord<unknown> | undefined;
     const store = {
       findOperation: (id: string) => receipt?.id === id ? receipt : undefined,
@@ -1791,7 +1792,7 @@ describe("Connect typed feature boundaries", () => {
     });
     const services = createConnectServices(stubApplication({
       store,
-      sessionHost: immediateHost(store, { navigateTree, rewindMessageHistory, drainQueuedInput })
+      sessionHost: immediateHost(store, { navigateTree, rewindMessageHistory, drainQueuedInput, takeOverLocalAgentVisibleSession })
     }));
     const sendEdit = (
       operationId: string,
@@ -1842,10 +1843,12 @@ describe("Connect typed feature boundaries", () => {
       rewindBefore: create(contract.NativeNavigationTargetSchema, { kind: { case: "sessionStart", value: {} } })
     })).rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(rewindMessageHistory).not.toHaveBeenCalled();
+    expect(takeOverLocalAgentVisibleSession).not.toHaveBeenCalled();
 
     await sendEdit("history-edit-op");
     await sendEdit("history-edit-op");
     await expect(sendEdit("history-edit-op", { sourceEventId: "other-event" })).rejects.toThrow();
+    expect(takeOverLocalAgentVisibleSession).toHaveBeenCalledExactlyOnceWith("history");
     expect(rewindMessageHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       operationId: "history-edit-op",
       source: { sessionId: "history", generation: 5, messageId: "old-user", eventId: "old-event" },

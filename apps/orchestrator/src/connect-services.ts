@@ -20738,7 +20738,6 @@ async function dispatchMutation(
       if (overrides?.permissionMode !== undefined && host.hasLocalAgentVisibleRuntime(payload.value.sessionId)) {
         throw new ConnectError("The local application controls permissions for this task.", Code.FailedPrecondition);
       }
-      await host.takeOverLocalAgentVisibleSession(payload.value.sessionId);
       const starterEventId = payload.value.partnerStarterEventId === undefined ? undefined
         : strictDerivationIdentity(payload.value.partnerStarterEventId, "send_input.partner_starter_event_id");
       if (starterEventId !== undefined && (disposition !== "prompt" || payload.value.messageEdit !== undefined
@@ -20767,6 +20766,7 @@ async function dispatchMutation(
           if (edit.rewindBefore !== undefined || mutation.preconditions.length !== 1) {
             throw invalidArgument("Editing a message via history rebuild requires the exact source message and current generation only.");
           }
+          await host.takeOverLocalAgentVisibleSession(payload.value.sessionId);
           return finish(await host.rewindMessageHistory({
             connection, operationId, body: mutation, precondition: store => validatePreconditions(store, mutation),
             source: { sessionId: payload.value.sessionId, generation: Number(generation), messageId, eventId },
@@ -20776,6 +20776,7 @@ async function dispatchMutation(
         let target: import("@joko/core").NativeNavigationTarget;
         try { target = fromProtoNativeNavigationTarget(edit.rewindBefore); }
         catch { throw invalidArgument("send_input.message_edit.rewind_before is invalid"); }
+        await host.takeOverLocalAgentVisibleSession(payload.value.sessionId);
         return finish(await host.navigateTree(payload.value.sessionId, target, false, undefined, Number(generation), {
           connection, operationId,
           sourceMessage: { messageId, eventId, requireLatestUser: true },
@@ -20783,6 +20784,7 @@ async function dispatchMutation(
           protocol: { kind: "connect", body: mutation, precondition: store => validatePreconditions(store, mutation) }
         }));
       }
+      await host.takeOverLocalAgentVisibleSession(payload.value.sessionId);
       const sendingSession = dependencies.store.getSession(payload.value.sessionId).descriptor;
       const worktree = sendingSession.worktree;
       // An interrupted unarchive can leave an active SSH checkout on an archived
