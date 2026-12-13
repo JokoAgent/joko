@@ -15,26 +15,64 @@ done`;
 const WINDOWS_SHELL_DISCOVERY = String.raw`
 const { realpathSync, statSync } = require('node:fs');
 const path = require('node:path').win32;
-const absolute = value => /^[A-Za-z]:[\\/]/u.test(value);
+const absolute = value => typeof value === 'string' && /^[A-Za-z]:[\\/]/u.test(value);
 const workspace = realpathSync.native(process.cwd());
-const directories = (process.env.PATH ?? '').split(path.delimiter).filter(absolute);
-const programFiles = process.env.ProgramFiles ?? '';
-const systemRoot = process.env.SystemRoot ?? '';
-const shellDirectories = [
-  ['pwsh.exe', absolute(programFiles) ? path.join(programFiles, 'PowerShell', '7') : ''],
-  ['powershell.exe', absolute(systemRoot) ? path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0') : ''],
-  ['cmd.exe', absolute(systemRoot) ? path.join(systemRoot, 'System32') : '']
-];
+const env = key => {
+  const found = Object.keys(process.env).find(k => k.toLowerCase() === key.toLowerCase());
+  return found ? process.env[found] : '';
+};
+const directories = env('PATH').split(path.delimiter).filter(absolute);
+const programFiles = env('ProgramFiles');
+const programFilesX86 = env('ProgramFiles(x86)');
+const localAppData = env('LocalAppData');
+const systemRoot = env('SystemRoot') || env('WINDIR');
+const comspec = env('COMSPEC');
 const selected = new Set();
-for (const [name, installedDirectory] of shellDirectories) {
-  for (const directory of [installedDirectory, ...directories].filter(absolute)) {
-    try {
-      const executable = realpathSync.native(path.join(directory, name));
-      const relative = path.relative(workspace, executable);
-      const outside = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
-      if (absolute(executable) && outside && path.basename(executable).toLowerCase() === name && statSync(executable).isFile()) selected.add(executable);
-    } catch { /* Missing or inaccessible installation. */ }
+const accept = (candidate, expectedName) => {
+  if (!absolute(candidate)) return false;
+  try {
+    const executable = realpathSync.native(candidate);
+    const relative = path.relative(workspace, executable);
+    const outside = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
+    if (absolute(executable) && outside && path.basename(executable).toLowerCase() === expectedName && statSync(executable).isFile()) {
+      selected.add(executable);
+      return true;
+    }
+  } catch { /* Missing or inaccessible installation. */ }
+  return false;
+};
+for (const [name, installedDirs] of [
+  ['pwsh.exe', [absolute(programFiles) ? path.join(programFiles, 'PowerShell', '7') : '']],
+  ['powershell.exe', [absolute(systemRoot) ? path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0') : '']],
+  ['cmd.exe', [absolute(comspec) ? path.dirname(comspec) : '', absolute(systemRoot) ? path.join(systemRoot, 'System32') : '']]
+]) {
+  for (const directory of [...installedDirs, ...directories].filter(absolute)) {
+    accept(path.join(directory, name), name);
   }
+}
+const gitCandidates = [];
+for (const directory of directories) {
+  try {
+    const gitExe = realpathSync.native(path.join(directory, 'git.exe'));
+    if (absolute(gitExe) && statSync(gitExe).isFile()) {
+      gitCandidates.push(path.join(path.dirname(gitExe), 'bash.exe'));
+      gitCandidates.push(path.join(path.dirname(path.dirname(gitExe)), 'bin', 'bash.exe'));
+      break;
+    }
+  } catch { /* Missing git.exe in this PATH entry. */ }
+}
+for (const root of [programFiles, programFilesX86].filter(absolute)) {
+  gitCandidates.push(path.join(root, 'Git', 'bin', 'bash.exe'));
+}
+if (absolute(localAppData)) {
+  gitCandidates.push(path.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'));
+  gitCandidates.push(path.join(localAppData, 'Git', 'bin', 'bash.exe'));
+}
+for (const candidate of gitCandidates) {
+  if (accept(candidate, 'bash.exe')) break;
+}
+for (const directory of [absolute(systemRoot) ? path.join(systemRoot, 'System32') : '', ...directories].filter(absolute)) {
+  if (accept(path.join(directory, 'wsl.exe'), 'wsl.exe')) break;
 }
 process.stdout.write([...selected].join('\n'));
 `;
@@ -151,13 +189,26 @@ async function discoverShells(
     lifetime.throwIfAborted();
     const executables = [...new Set(output.split(/\r?\n/u).map((value) => value.trim()).filter((value) => value !== ""))];
     if (executables.length > 32 || executables.some((path) => !paths.isAbsolute(path) || path.length > 1024 || /[\u0000-\u001f\u007f]/u.test(path))) throw unavailable();
+    if (paths === win32) {
+      const seenIds = new Set<string>();
+      const shells: TerminalShell[] = [];
+      for (const executable of executables) {
+        const mapped = mapRemoteWindowsShell(executable);
+        if (seenIds.has(mapped.id)) continue;
+        seenIds.add(mapped.id);
+        shells.push({
+          ...mapped,
+          executable,
+          isDefault: shells.length === 0
+        });
+      }
+      return shells;
+    }
     return executables.map((executable, index) => ({
       id: executable,
       label: paths.basename(executable),
       executable,
-      args: paths === win32
-        ? (paths.basename(executable).toLowerCase() === "cmd.exe" ? ["/Q"] : ["-NoLogo"])
-        : ["-i"],
+      args: ["-i"],
       isDefault: index === 0
     }));
   } catch (error) {
@@ -229,6 +280,24 @@ function stopProbe(process: RemoteProcessHandle): Promise<void> {
 
 function probeUnknown(): TerminalError {
   return new TerminalError("CLEANUP_UNKNOWN", "The remote shell discovery process exit could not be confirmed.", true);
+}
+
+function mapRemoteWindowsShell(executable: string): Pick<TerminalShell, "id" | "label" | "args"> {
+  const name = win32.basename(executable).toLowerCase();
+  switch (name) {
+  case "pwsh.exe":
+    return { id: "pwsh", label: "PowerShell", args: ["-NoLogo"] };
+  case "powershell.exe":
+    return { id: "powershell", label: "Windows PowerShell", args: ["-NoLogo"] };
+  case "cmd.exe":
+    return { id: "cmd", label: "Command Prompt", args: ["/d"] };
+  case "bash.exe":
+    return { id: "gitbash", label: "Git Bash", args: ["--login", "-i"] };
+  case "wsl.exe":
+    return { id: "wsl", label: "WSL", args: [] };
+  default:
+    return { id: executable, label: win32.basename(executable), args: [] };
+  }
 }
 
 function unavailable(): TerminalError {

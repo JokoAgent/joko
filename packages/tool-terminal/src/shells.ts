@@ -59,8 +59,13 @@ export async function discoverTerminalShells(
   const search = (file: string) => pathDirectories.map((directory) => pathApi.join(directory, file));
   if (platform === "win32") {
     const windows = environment.SystemRoot ?? environment.WINDIR;
-    const programFilesKey = Object.keys(source).find((candidate) => candidate.toLowerCase() === "programfiles");
-    const programFiles = programFilesKey === undefined ? undefined : source[programFilesKey];
+    const envCaseInsensitive = (target: string): string | undefined => {
+      const key = Object.keys(source).find((candidate) => candidate.toLowerCase() === target.toLowerCase());
+      const value = key === undefined ? undefined : source[key];
+      return typeof value === "string" && !value.includes("\0") ? value : undefined;
+    };
+    const programFiles = envCaseInsensitive("ProgramFiles");
+    const programFilesX86 = envCaseInsensitive("ProgramFiles(x86)");
     const localAppData = environment.LOCALAPPDATA;
     const gitExecutable = await firstExecutable(search("git.exe"), platform, hooks);
     const pwshPathCandidates = search("pwsh.exe");
@@ -80,7 +85,23 @@ export async function discoverTerminalShells(
       },
       { id: "powershell", label: "Windows PowerShell", candidates: [...search("powershell.exe"), ...(windows === undefined ? [] : [win32.join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")])], args: ["-NoLogo"] },
       { id: "cmd", label: "Command Prompt", candidates: [...(environment.COMSPEC === undefined ? [] : [environment.COMSPEC]), ...(windows === undefined ? [] : [win32.join(windows, "System32", "cmd.exe")]), ...search("cmd.exe")], args: ["/d"] },
-      { id: "gitbash", label: "Git Bash", candidates: [...(programFiles === undefined ? [] : [win32.join(programFiles, "Git", "bin", "bash.exe")]), ...(gitExecutable === undefined ? [] : [win32.join(win32.dirname(gitExecutable.executable), "bash.exe"), win32.join(win32.dirname(win32.dirname(gitExecutable.executable)), "bin", "bash.exe")])], args: ["--login", "-i"] },
+      {
+        id: "gitbash",
+        label: "Git Bash",
+        candidates: [
+          ...(gitExecutable === undefined ? [] : [
+            win32.join(win32.dirname(gitExecutable.executable), "bash.exe"),
+            win32.join(win32.dirname(win32.dirname(gitExecutable.executable)), "bin", "bash.exe")
+          ]),
+          ...(programFiles === undefined ? [] : [win32.join(programFiles, "Git", "bin", "bash.exe")]),
+          ...(programFilesX86 === undefined ? [] : [win32.join(programFilesX86, "Git", "bin", "bash.exe")]),
+          ...(localAppData === undefined ? [] : [
+            win32.join(localAppData, "Programs", "Git", "bin", "bash.exe"),
+            win32.join(localAppData, "Git", "bin", "bash.exe")
+          ])
+        ],
+        args: ["--login", "-i"]
+      },
       { id: "wsl", label: "WSL", candidates: [...search("wsl.exe"), ...(windows === undefined ? [] : [win32.join(windows, "System32", "wsl.exe")])], args: [] }
     );
   } else {

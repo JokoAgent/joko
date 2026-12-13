@@ -137,6 +137,32 @@ describe("TerminalProvider", () => {
     ]);
   });
 
+  test.each([
+    ["ProgramFiles(x86)", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"],
+    ["LocalAppData Programs", "C:\\Users\\fixture\\AppData\\Local\\Programs\\Git\\bin\\bash.exe"],
+    ["LocalAppData Git", "C:\\Users\\fixture\\AppData\\Local\\Git\\bin\\bash.exe"]
+  ])("discovers Git Bash from %s without git.exe on PATH", async (_label, bashPath) => {
+    const files = new Set([bashPath]);
+    const shells = await discoverTerminalShells(
+      {
+        PATH: "",
+        "ProgramFiles(x86)": "C:\\Program Files (x86)",
+        LOCALAPPDATA: "C:\\Users\\fixture\\AppData\\Local"
+      },
+      {
+        platform: "win32",
+        resolveRealpath: async (candidate) => {
+          if (!files.has(candidate)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          return candidate;
+        },
+        isRegularFile: async (candidate) => files.has(candidate)
+      }
+    );
+    expect(shells).toEqual([
+      { id: "gitbash", label: "Git Bash", executable: bashPath, args: ["--login", "-i"], isDefault: true }
+    ]);
+  });
+
   test("uses one remote runtime for POSIX shell discovery, canonical cwd and spawn without touching local facilities", async () => {
     const fixture = remoteSetup();
     try {

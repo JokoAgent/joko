@@ -32,16 +32,24 @@ describe("remote terminal connection and workspace authority", () => {
     const f = fixture("win32");
     const workspaceRoot = "C:\\work\\project";
     const remoteWorkspace = { kind: "device_peer" as const, controllerDeviceId: "controller", targetDeviceId: "peer", workspaceRoot };
-    const executable = "C:\\Windows\\System32\\cmd.exe";
-    f.setOutput(executable + "\n");
+    const pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+    const cmd = "C:\\Windows\\System32\\cmd.exe";
+    const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    const wsl = "C:\\Windows\\System32\\wsl.exe";
+    f.setOutput([cmd, pwsh, gitBash, wsl].join("\n") + "\n");
     const runtime = await f.resolver.resolve({ ...scope, workspaceRoot, remoteWorkspace });
     const shells = await runtime.discoverShells();
-    expect(shells).toEqual([{ id: executable, label: "cmd.exe", executable, args: ["/Q"], isDefault: true }]);
+    expect(shells).toEqual([
+      { id: "cmd", label: "Command Prompt", executable: cmd, args: ["/d"], isDefault: true },
+      { id: "pwsh", label: "PowerShell", executable: pwsh, args: ["-NoLogo"], isDefault: false },
+      { id: "gitbash", label: "Git Bash", executable: gitBash, args: ["--login", "-i"], isDefault: false },
+      { id: "wsl", label: "WSL", executable: wsl, args: [], isDefault: false }
+    ]);
     expect(f.openProcess).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ executable: DEVICE_PEER_RUNTIME_EXECUTABLES.node,
       args: ["-e", expect.any(String)], cwd: workspaceRoot, env: { NODE_OPTIONS: "" } }));
     expect(f.openTerminal).not.toHaveBeenCalled();
     await runtime.spawn(shells[0]!, { cwd: workspaceRoot, cols: 80, rows: 24 });
-    expect(f.openTerminal).toHaveBeenCalledExactlyOnceWith({ executable, args: ["/Q"], cwd: workspaceRoot, cols: 80, rows: 24 });
+    expect(f.openTerminal).toHaveBeenCalledExactlyOnceWith({ executable: cmd, args: ["/d"], cwd: workspaceRoot, cols: 80, rows: 24 });
   });
 
   it("rejects missing capability, escaped directories and symlinked workspace roots before a PTY can start", async () => {
