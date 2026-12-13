@@ -5,6 +5,7 @@ import IOKit.graphics
 import Security
 import Darwin
 import Vision
+import LocalAuthentication
 
 guard let inputCaller = DesktopInputCaller.authenticate() else { exit(77) }
 
@@ -182,21 +183,39 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-state
   exit(0)
 }
 
-let idleLock = CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--lock-if-idle"
-if idleLock || (CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-screen") {
-  guard let state = ownedConsoleSession(), inputCaller.code() != nil else { exit(2) }
-  if state["CGSSessionScreenIsLocked"] as? Bool == true { print("locked"); exit(0) }
-  guard AXIsProcessTrusted(), unlockedSession() else { exit(2) }
-  if idleLock {
-    guard #available(macOS 14.0, *), let threshold = Int32(CommandLine.arguments[2]), threshold > 0,
-      let anyInput = CGEventType(rawValue: UInt32.max) else { exit(2) }
-    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)
-    guard idle.isFinite, idle >= 0 else { exit(2) }
-    if idle < Double(threshold) {
-      print("wait \(Int(ceil(Double(threshold) - idle)))")
-      exit(0)
-    }
+enum SessionLockFailure: String {
+  case session
+  case caller
+  case permission
+  case timeout
+}
+
+func systemLockScreen() -> (@convention(c) () -> Int32)? {
+  guard let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
+    let symbol = dlsym(handle, "SACLockScreenImmediate") else { return nil }
+  return unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)
+}
+
+func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
+  func awaitLock(_ seconds: TimeInterval) -> SessionLockFailure? {
+    let deadline = Date().addingTimeInterval(seconds)
+    repeat {
+      guard let current = ownedConsoleSession() else { return .session }
+      guard !requireCaller || inputCaller.code() != nil else { return .caller }
+      if current["CGSSessionScreenIsLocked"] as? Bool == true { return nil }
+      usleep(50_000)
+    } while Date() < deadline
+    return .timeout
   }
+  let initial = awaitLock(0)
+  if initial != .timeout { return initial }
+  let system = systemLockScreen()
+  if let lockNow = system {
+    _ = lockNow()
+    let failure = awaitLock(1.5)
+    if failure != .timeout { return failure }
+  }
+  guard AXIsProcessTrusted() else { return system == nil ? .permission : .timeout }
   let lockSource = CGEventSource(stateID: .privateState)
   var pressed = Set<CGKeyCode>()
   func lockKey(_ code: CGKeyCode, _ down: Bool) {
@@ -209,16 +228,45 @@ if idleLock || (CommandLine.arguments.count == 2 && CommandLine.arguments[1] == 
     event.post(tap: .cghidEventTap)
     usleep(8_000)
   }
-  // Fixed system lock shortcut, followed by positive owned-session proof.
   lockKey(59, true); lockKey(55, true); lockKey(12, true)
   lockKey(12, false); lockKey(55, false); lockKey(59, false)
-  let deadline = Date().addingTimeInterval(3)
-  while Date() < deadline {
-    guard let current = ownedConsoleSession(), inputCaller.code() != nil else { exit(2) }
-    if current["CGSSessionScreenIsLocked"] as? Bool == true { print("locked"); exit(0) }
-    usleep(50_000)
+  return awaitLock(3)
+}
+
+if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--verify-owner" {
+  guard inputCaller.code() != nil, ownedConsoleSession() != nil else { print("unavailable"); exit(2) }
+  let context = LAContext()
+  var problem: NSError?
+  guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
+    print("unavailable"); exit(0)
   }
+  let reason = String(CommandLine.arguments[2].prefix(200))
+  context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
+    print(success ? "verified" : "denied"); fflush(stdout); exit(0)
+  }
+  RunLoop.main.run()
   exit(2)
+}
+
+let idleLock = CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--lock-if-idle"
+if idleLock || (CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-screen") {
+  guard let state = ownedConsoleSession(), inputCaller.code() != nil else { exit(2) }
+  if state["CGSSessionScreenIsLocked"] as? Bool == true { print("locked"); exit(0) }
+  if idleLock {
+    guard AXIsProcessTrusted(), unlockedSession() else { exit(2) }
+    guard #available(macOS 14.0, *), let threshold = Int32(CommandLine.arguments[2]), threshold > 0,
+      let anyInput = CGEventType(rawValue: UInt32.max) else { exit(2) }
+    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)
+    guard idle.isFinite, idle >= 0 else { exit(2) }
+    if idle < Double(threshold) {
+      print("wait \(Int(ceil(Double(threshold) - idle)))")
+      exit(0)
+    }
+  }
+  if let failure = lockOwnedSession(requireCaller: true) {
+    print("lock-failed \(failure.rawValue)"); exit(2)
+  }
+  print("locked"); exit(0)
 }
 
 let inputArguments = Array(CommandLine.arguments.dropFirst())
@@ -229,7 +277,7 @@ if inputArguments.first == "--window" {
     let pid = Int32(inputArguments[2]), pid > 0 else { exit(2) }
   windowScope = HandoffConfine(window: window, pid: pid)
 } else {
-  guard inputArguments.isEmpty || ["--privacy-input", "--handoff", "--handoff-qr", "--request-permission"]
+  guard inputArguments.isEmpty || ["--privacy-input", "--away-guard", "--handoff", "--handoff-qr", "--request-permission"]
     .contains(where: { inputArguments == [$0] }) else { exit(2) }
   windowScope = nil
 }
@@ -260,6 +308,58 @@ struct PrivacyInputGate {
     return (false, false)
   }
 }
+struct AwayInputGate {
+  static let scrollPoints = 30.0
+  private var scrollSum = 0.0
+  private var scrollStart = -Double.infinity
+  mutating func isPresence(_ type: CGEventType, flags: CGEventFlags, scroll: Double, now: Double) -> Bool {
+    switch type {
+    case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
+      return true
+    case .flagsChanged:
+      return !flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate]).isEmpty
+    case .scrollWheel:
+      if now - scrollStart > 1 { scrollStart = now; scrollSum = 0 }
+      scrollSum += abs(scroll)
+      return scrollSum >= Self.scrollPoints
+    default:
+      return false
+    }
+  }
+}
+
+struct AwayPointerNotice {
+  private var lastNotice = -Double.infinity
+  static func isMove(_ type: CGEventType) -> Bool {
+    return type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged
+  }
+  mutating func due(_ now: Double) -> Bool {
+    guard now - lastNotice >= 2.0 else { return false }
+    lastNotice = now
+    return true
+  }
+}
+
+final class AwayGuard {
+  var tap: CFMachPort?
+  var gate = AwayInputGate()
+  var pointer = AwayPointerNotice()
+  private(set) var ended = false
+  private let lockSession: () -> SessionLockFailure?
+  init(lockSession: @escaping () -> SessionLockFailure?) { self.lockSession = lockSession }
+  func finish(lock: Bool, reason: String) {
+    if ended { return }
+    ended = true
+    if lock { print("reason \(reason)"); fflush(stdout) }
+    DispatchQueue.global().async {
+      if !lock { print("released"); fflush(stdout); exit(0) }
+      if let failure = self.lockSession() { print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3) }
+      DispatchQueue.main.sync { if let tap = self.tap { CGEvent.tapEnable(tap: tap, enable: false) } }
+      print("locked"); fflush(stdout); exit(0)
+    }
+  }
+}
+
 // MARK: - Input handoff (代输入)
 // One JSON request on stdin, one JSON reply on stdout. Owner values arrive only
 // on stdin and are never printed. Text fields only report whether they contain
@@ -918,6 +1018,86 @@ if inputArguments == ["--privacy-input"] {
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
     if Date().timeIntervalSince(heartbeat) > 5 || inputCaller.code() == nil || !AXIsProcessTrusted() || !unlockedSession() { exit(2) }
+  }
+  timer.resume()
+  CFRunLoopRun()
+  exit(0)
+}
+if inputArguments == ["--away-guard"] {
+  let away = AwayGuard(lockSession: { lockOwnedSession(requireCaller: false) })
+  signal(SIGPIPE, SIG_IGN)
+  var terminations: [DispatchSourceSignal] = []
+  for number in [SIGTERM, SIGHUP, SIGINT] {
+    signal(number, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    source.setEventHandler { away.finish(lock: true, reason: "terminated") }
+    source.resume()
+    terminations.append(source)
+  }
+  let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
+    .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
+    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
+  let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+    | (CGEventMask(1) << 14) // NSSystemDefined media/brightness keys
+  guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+    options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
+      let away = Unmanaged<AwayGuard>.fromOpaque(info!).takeUnretainedValue()
+      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if away.ended { return Unmanaged.passUnretained(event) }
+        if let tap = away.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
+        away.finish(lock: true, reason: "tap-disabled")
+        return Unmanaged.passUnretained(event)
+      }
+      let physical = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
+        && event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+      if !physical { return Unmanaged.passUnretained(event) }
+      if type.rawValue == 14 {
+        if let nsEvent = NSEvent(cgEvent: event), nsEvent.subtype.rawValue == 8 {
+          let keyState = (nsEvent.data1 & 0xFF00) >> 8
+          if keyState == 0x0A {
+            away.finish(lock: true, reason: "key")
+          }
+          return nil
+        }
+        return Unmanaged.passUnretained(event)
+      }
+      let scroll = Double(abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
+        + abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)))
+      let now = ProcessInfo.processInfo.systemUptime
+      if AwayPointerNotice.isMove(type) && away.pointer.due(now) { print("pointer"); fflush(stdout) }
+      if away.gate.isPresence(type, flags: event.flags, scroll: scroll, now: now) {
+        let reason = type == .scrollWheel ? "scroll" : type == .flagsChanged ? "modifier"
+          : type == .keyDown ? "key" : "click"
+        away.finish(lock: true, reason: reason)
+      }
+      return nil
+    }, userInfo: Unmanaged.passUnretained(away).toOpaque()), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+      print("error"); fflush(stdout); exit(2)
+    }
+  away.tap = tap
+  CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
+  CGEvent.tapEnable(tap: tap, enable: true)
+  print("ready"); fflush(stdout)
+  DispatchQueue.global().async {
+    while let command = readLine() {
+      DispatchQueue.main.async {
+        switch command {
+        case "ping": break
+        case "release": away.finish(lock: false, reason: "")
+        case "lock": away.finish(lock: true, reason: "requested")
+        default: away.finish(lock: true, reason: "command")
+        }
+      }
+    }
+    DispatchQueue.main.async { away.finish(lock: true, reason: "main-closed") }
+  }
+  let timer = DispatchSource.makeTimerSource(queue: .main)
+  timer.schedule(deadline: .now() + 1, repeating: 1)
+  timer.setEventHandler {
+    if inputCaller.code() == nil { away.finish(lock: true, reason: "main-gone") }
   }
   timer.resume()
   CFRunLoopRun()

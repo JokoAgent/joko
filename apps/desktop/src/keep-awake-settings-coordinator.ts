@@ -58,7 +58,8 @@ export function createDesktopKeepAwakeSettingsCoordinator(
   };
 
   const assertNativeProjection = (enabled: boolean): void => {
-    if (controller.isActive() !== enabled) {
+    const expected = enabled || (controller.isPrivacyScreenActive?.() === true);
+    if (controller.isActive() !== expected) {
       throw new Error("Desktop keep-awake native state did not match the durable setting.");
     }
   };

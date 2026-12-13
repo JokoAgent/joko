@@ -90,4 +90,22 @@ describe("Desktop keep-awake controller", () => {
     expect(() => controller.apply(true)).not.toThrow();
     expect(blocker.start).toHaveBeenCalledOnce();
   });
+
+  it("keeps prevent-app-suspension active while Away Guard privacy screen is enabled", () => {
+    const { blocker, controller } = fixture();
+    controller.setPrivacyScreen(true);
+    expect(controller.isPrivacyScreenActive()).toBe(true);
+    expect(controller.isActive()).toBe(true);
+
+    // Disabling user keep-awake does not tear down the privacy screen blocker
+    controller.apply(false);
+    expect(controller.isActive()).toBe(true);
+    expect(blocker.stop).not.toHaveBeenCalled();
+
+    // Turning privacy screen off releases the blocker when user keep-awake is off
+    controller.setPrivacyScreen(false);
+    expect(controller.isPrivacyScreenActive()).toBe(false);
+    expect(controller.isActive()).toBe(false);
+    expect(blocker.stop).toHaveBeenCalledOnce();
+  });
 });

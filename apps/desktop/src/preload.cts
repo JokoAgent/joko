@@ -202,6 +202,12 @@ const DESKTOP_CHANNELS = {
   keepAwakeGet: "joko:power:keep-awake:get",
   keepAwakeSet: "joko:power:keep-awake:set",
   keepAwakeChanged: "joko:power:keep-awake:changed",
+  awayGuardGet: "joko:away-guard:get",
+  awayGuardSetEnabled: "joko:away-guard:set-enabled",
+  awayGuardSetDelay: "joko:away-guard:set-delay",
+  awayGuardPreview: "joko:away-guard:preview",
+  awayGuardShortcutConfigure: "joko:away-guard:shortcut:configure",
+  awayGuardChanged: "joko:away-guard:changed",
   loginItemGet: "joko:login-item:get",
   loginItemSet: "joko:login-item:set",
   menuBarGet: "joko:menu-bar:get",
@@ -412,6 +418,7 @@ const desktopCapabilities = Object.freeze([
   ...(nativeTaskStatusSupported ? ["native.taskStatus" as const] : []),
   ...(process.platform === "darwin" ? ["native.menuBar" as const] : []),
   "power.keepAwake",
+  ...(mainDocumentOccurrence !== undefined && process.platform === "darwin" ? ["away.guard" as const] : []),
   ...((process.platform === "win32" || process.platform === "darwin") ? ["window.loginItem" as const] : []),
   "selection.quote.contextMenu",
   "runtime.desktopProcessUsage",
@@ -470,6 +477,39 @@ const desktopApi = Object.freeze({
       };
       ipcRenderer.on("joko:region-capture:attachment", receive);
       return () => { ipcRenderer.removeListener("joko:region-capture:attachment", receive); };
+    }
+  }) } : {}),
+  ...(mainDocumentOccurrence !== undefined && process.platform === "darwin" ? { awayGuard: Object.freeze({
+    get: (): Promise<{
+      readonly available: boolean;
+      readonly enabled: boolean;
+      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
+      readonly permission: "granted" | "missing" | "unknown";
+      readonly permissionAppPath?: string;
+      readonly backgroundFailure?: "permission" | "unavailable";
+    }> => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardGet),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetEnabled, enabled),
+    setDelay: (delaySeconds: 30 | 60 | 120 | 300 | null) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetDelay, delaySeconds),
+    preview: (): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }> =>
+      ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardPreview),
+    configureShortcut: (accelerator: string | null): Promise<boolean> =>
+      ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardShortcutConfigure, mainDocumentOccurrence, accelerator).then(parseDesktopBoolean),
+    onChanged: (listener: (state: {
+      readonly available: boolean;
+      readonly enabled: boolean;
+      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
+      readonly permission: "granted" | "missing" | "unknown";
+      readonly permissionAppPath?: string;
+      readonly backgroundFailure?: "permission" | "unavailable";
+    }) => void): (() => void) => {
+      if (typeof listener !== "function") throw new TypeError("Expected an Away Guard state listener.");
+      const receive = (_event: unknown, value: unknown): void => {
+        if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+          listener(value as Parameters<typeof listener>[0]);
+        }
+      };
+      ipcRenderer.on(DESKTOP_CHANNELS.awayGuardChanged, receive);
+      return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.awayGuardChanged, receive); };
     }
   }) } : {}),
   ...(formDocument === undefined ? {} : { extensionForms: Object.freeze({

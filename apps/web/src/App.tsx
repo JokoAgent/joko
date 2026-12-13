@@ -1952,6 +1952,13 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (!capture || !state.ready || auxiliaryApplicationWindow) return;
     void capture.configure(connectionOwner ?? null, regionCaptureAccelerator).catch(() => undefined);
   }, [state.ready, auxiliaryApplicationWindow, connectionOwner, regionCaptureAccelerator]);
+  const awayGuardCombo = effectiveAppShortcutCombos("away-guard", shortcutOverrides, regionCapturePlatform)[0];
+  const awayGuardAccelerator = awayGuardCombo === undefined ? null : comboToElectronAccelerator(awayGuardCombo, regionCapturePlatform);
+  useEffect(() => {
+    const awayGuard = window.jokoDesktop?.awayGuard;
+    if (!awayGuard || !state.ready || auxiliaryApplicationWindow) return;
+    void awayGuard.configureShortcut(awayGuardAccelerator).catch(() => undefined);
+  }, [state.ready, auxiliaryApplicationWindow, awayGuardAccelerator]);
 
   // Subscribe before the initial full accelerator sync. Main holds menu
   // commands behind that sync, so no cold-start click can outrun this listener.

@@ -130,7 +130,7 @@ export function buildNativeRemoteDesktop({
         inputEntry,
         "-O", "-target", target.triple,
         "-framework", "ApplicationServices", "-framework", "AppKit", "-framework", "Security",
-        "-framework", "IOKit",
+        "-framework", "IOKit", "-framework", "LocalAuthentication",
         "-o", inputBinary
       ], "The Remote Desktop input helper requires the macOS Swift command-line developer tools.");
       assertMachOArchitecture(readFileSync(inputBinary), architecture);

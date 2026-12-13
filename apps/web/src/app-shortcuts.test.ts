@@ -29,10 +29,11 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(39);
+    expect(APP_SHORTCUT_IDS).toHaveLength(40);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
+    expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("away-guard");
     expect(effectiveAppShortcutCombos("copy-conversation-markdown", {}, "win32")).toEqual([]);
     expect(SWITCH_SESSION_SHORTCUT_IDS).toHaveLength(9);
   });
@@ -229,6 +230,12 @@ describe("application shortcut registry", () => {
     expect(isAppShortcutAvailableOnPlatform("open-settings", "win32")).toBe(false);
     expect(isAppShortcutAvailableOnPlatform("capture-region", "win32")).toBe(true);
     expect(isAppShortcutAvailableOnPlatform("capture-region", "linux")).toBe(false);
+    expect(isAppShortcutAvailableOnPlatform("away-guard", "darwin")).toBe(true);
+    expect(isAppShortcutAvailableOnPlatform("away-guard", "win32")).toBe(false);
+    expect(isAppShortcutAvailableOnPlatform("away-guard", "linux")).toBe(false);
+    expect(effectiveAppShortcutCombos("away-guard", {}, "darwin")).toEqual([
+      { code: "KeyL", meta: false, ctrl: true, alt: false, shift: true }
+    ]);
     expect(isAppShortcutAvailableOnPlatform("zoom-in", "darwin")).toBe(false);
     expect(isAppShortcutAvailableOnPlatform("zoom-in", "linux")).toBe(true);
     expect(effectiveAppShortcutCombos("open-settings", {}, "darwin")).toEqual([
@@ -287,6 +294,7 @@ describe("application shortcut registry", () => {
       "open-task-new-window",
       "focus-composer",
       "capture-region",
+      "away-guard",
       "command-palette",
       "command-palette-commands",
       "shortcut-cheatsheet",

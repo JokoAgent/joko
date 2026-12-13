@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight, Pencil, RotateCcw, Search, Trash2 } from "lu
 import {
   SWITCH_SESSION_SHORTCUT_IDS,
   appShortcutCombosEqual,
+  comboToElectronAccelerator,
   createAppShortcutComboFromEvent,
   currentAppShortcutPlatform,
   effectiveAppShortcutCombos,
@@ -75,6 +76,7 @@ export function ShortcutComboKeycaps({
 
 export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
   if (id === "capture-region") return window.jokoDesktop?.regionCapture !== undefined;
+  if (id === "away-guard") return window.jokoDesktop?.awayGuard !== undefined;
   if (id === "open-task-new-window" || id === "copy-session-link" || id === "rename-task" || id === "focus-composer") {
     const desktop = window.jokoDesktop;
     if (!desktop || isSessionApplicationWindow(window.location) || isExtensionApplicationWindow(window.location)
@@ -100,12 +102,14 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   readonly platform?: AppShortcutPlatform;
 }): JSX.Element {
   const capture = window.jokoDesktop?.regionCapture;
+  const awayGuard = window.jokoDesktop?.awayGuard;
   const definitions = visibleAppShortcutDefinitions(platform).filter(item => shortcutAvailableInWindow(item.id));
   const quickSwitchDefinitions = SWITCH_SESSION_SHORTCUT_IDS
     .map((id) => getAppShortcutDefinition(id))
     .filter((item) => isAppShortcutAvailableOnPlatform(item.id, platform));
 
   const [recordingId, setRecordingId] = useState<AppShortcutId | null>(null);
+  const [awayGuardRegistrationFailed, setAwayGuardRegistrationFailed] = useState(false);
   const [savingId, setSavingId] = useState<AppShortcutId | "all" | null>(null);
   const [error, setError] = useState<RecordingError | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -125,6 +129,23 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   useEffect(() => {
     if (!hasAnyOverride && confirmingResetAll) setConfirmingResetAll(false);
   }, [confirmingResetAll, hasAnyOverride]);
+
+  const awayGuardCombo = effectiveAppShortcutCombos("away-guard", overrides, platform)[0];
+  const awayGuardAccelerator = awayGuardCombo === undefined ? null : comboToElectronAccelerator(awayGuardCombo, platform);
+  useEffect(() => {
+    if (!awayGuard) return;
+    let cancelled = false;
+    if (recordingId !== null) {
+      void awayGuard.configureShortcut(null).catch(() => undefined);
+      return () => { cancelled = true; };
+    }
+    void awayGuard.configureShortcut(awayGuardAccelerator).then((ok) => {
+      if (!cancelled) setAwayGuardRegistrationFailed(awayGuardAccelerator !== null && !ok);
+    }).catch(() => {
+      if (!cancelled) setAwayGuardRegistrationFailed(awayGuardAccelerator !== null);
+    });
+    return () => { cancelled = true; };
+  }, [awayGuard, awayGuardAccelerator, recordingId]);
 
   const beginShortcutAction = useCallback((): number => {
     const requestId = ++mutationRequestIdRef.current;
@@ -405,7 +426,11 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
           const isRecording = recordingId === definition.id;
           const customized = Object.prototype.hasOwnProperty.call(overrides, definition.id);
           const combos = effectiveAppShortcutCombos(definition.id, overrides, platform);
-          const rowError = error?.id === definition.id ? error.message : null;
+          const rowError = error?.id === definition.id
+            ? error.message
+            : definition.id === "away-guard" && awayGuardRegistrationFailed
+              ? t("settings.shortcuts.errors.globalRegistrationFailed")
+              : null;
           return (
             <div className="shortcut-settings__row" key={definition.id} id={`settings-shortcut-${definition.id}`} data-shortcut-id={definition.id}>
               <div className="shortcut-settings__copy">

@@ -1,0 +1,172 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  AWAY_GUARD_PREVIEW_MS,
+  AWAY_GUARD_RETRY_MS,
+  AwayGuardController,
+  awayGuardFailure,
+  consoleSessionLocked,
+  isAwayGuardDelaySeconds,
+  isAwayGuardSupportedPlatform,
+  parseWindowsDisplayOffMs,
+  type AwayGuardDeps
+} from "./away-guard.js";
+
+function createController(overrides: Partial<AwayGuardDeps> = {}) {
+  let now = 100_000;
+  let enabled = true;
+  let screenLocked = false;
+  let idleMs: number | null = 0;
+  let awayAfterMs = 30_000;
+  const keepDisplayAwake = vi.fn();
+  const showMasks = vi.fn(async () => undefined);
+  const coverNewDisplays = vi.fn(async () => undefined);
+  const lockAndHideMasks = vi.fn(async () => undefined);
+  const hideMasks = vi.fn();
+  const notifyFailure = vi.fn();
+  const log = vi.fn();
+  const deps: AwayGuardDeps = {
+    enabled: () => enabled,
+    screenLocked: () => screenLocked,
+    msSinceOwnerInput: () => idleMs,
+    awayAfterMs: () => awayAfterMs,
+    keepDisplayAwake,
+    showMasks,
+    coverNewDisplays,
+    lockAndHideMasks,
+    hideMasks,
+    notifyFailure,
+    now: () => now,
+    log,
+    ...overrides
+  };
+  const controller = new AwayGuardController(deps);
+  return {
+    controller,
+    keepDisplayAwake,
+    showMasks,
+    coverNewDisplays,
+    lockAndHideMasks,
+    hideMasks,
+    notifyFailure,
+    advance: (ms: number) => { now += ms; },
+    setEnabled: (v: boolean) => { enabled = v; },
+    setScreenLocked: (v: boolean) => { screenLocked = v; },
+    setIdleMs: (v: number | null) => { idleMs = v; },
+    setAwayAfterMs: (v: number) => { awayAfterMs = v; }
+  };
+}
+
+describe("AwayGuardController", () => {
+  it("covers displays once owner idle exceeds delay, extends onto newly added displays, and stands down on OS lock", async () => {
+    const f = createController();
+    await f.controller.tick();
+    expect(f.showMasks).not.toHaveBeenCalled();
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(true);
+
+    f.advance(29_999);
+    f.setIdleMs(29_999);
+    await f.controller.tick();
+    expect(f.showMasks).not.toHaveBeenCalled();
+
+    f.advance(1);
+    f.setIdleMs(30_000);
+    await f.controller.tick();
+    expect(f.showMasks).toHaveBeenCalledOnce();
+    expect(f.controller.inputShielded).toBe(true);
+
+    await f.controller.displaysChanged();
+    expect(f.coverNewDisplays).toHaveBeenCalledOnce();
+
+    f.setScreenLocked(true);
+    f.controller.screenLockedNow();
+    expect(f.hideMasks).toHaveBeenCalledOnce();
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+    expect(f.controller.masked).toBe(false);
+  });
+
+  it("locks and ends masks if dynamically covering a newly added display fails", async () => {
+    const f = createController();
+    f.advance(30_000);
+    f.setIdleMs(30_000);
+    await f.controller.tick();
+    expect(f.controller.inputShielded).toBe(true);
+
+    f.coverNewDisplays.mockRejectedValueOnce(new Error("display bounds missing"));
+    await f.controller.displaysChanged();
+    expect(f.lockAndHideMasks).toHaveBeenCalledOnce();
+    expect(f.controller.masked).toBe(false);
+  });
+
+  it("runs a 2-minute preview and releases without locking when preview expires", async () => {
+    const f = createController();
+    f.setEnabled(false);
+    expect(await f.controller.preview()).toBe(true);
+    expect(f.controller.inputShielded).toBe(true);
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(true);
+
+    f.advance(AWAY_GUARD_PREVIEW_MS - 1);
+    await f.controller.tick();
+    expect(f.controller.inputShielded).toBe(true);
+
+    f.advance(1);
+    await f.controller.tick();
+    expect(f.hideMasks).toHaveBeenCalledOnce();
+    expect(f.lockAndHideMasks).not.toHaveBeenCalled();
+    expect(f.controller.masked).toBe(false);
+  });
+
+  it("activates manually via global shortcut without forcing display awake when auto-guard is disabled", async () => {
+    const f = createController();
+    f.setEnabled(false);
+    await f.controller.activate();
+    expect(f.controller.inputShielded).toBe(true);
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+
+    await f.controller.tick();
+    expect(f.controller.inputShielded).toBe(true);
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+  });
+
+  it("deduplicates failure notifications and backs off retries for 60s", async () => {
+    const f = createController();
+    f.showMasks.mockRejectedValue(new Error("DESKTOP_ACCESSIBILITY_REQUIRED"));
+    f.advance(30_000);
+    f.setIdleMs(30_000);
+    await f.controller.tick();
+    expect(f.notifyFailure).toHaveBeenCalledExactlyOnceWith("permission");
+    expect(f.controller.backgroundFailure).toBe("permission");
+
+    // Within 60s retry window, does not re-attempt
+    f.advance(AWAY_GUARD_RETRY_MS - 1);
+    f.setIdleMs(90_000);
+    await f.controller.tick();
+    expect(f.showMasks).toHaveBeenCalledTimes(1);
+
+    // After 60s, retries once but does not re-toast same failure reason
+    f.advance(1);
+    f.setIdleMs(90_001);
+    await f.controller.tick();
+    expect(f.showMasks).toHaveBeenCalledTimes(2);
+    expect(f.notifyFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("parses platform support, delay options, ioreg console lock, and Windows display sleep", () => {
+    expect(isAwayGuardSupportedPlatform("darwin", "23.0.0")).toBe(true);
+    expect(isAwayGuardSupportedPlatform("darwin", "22.6.0")).toBe(false);
+    expect(isAwayGuardSupportedPlatform("linux", "6.8.0")).toBe(false);
+    expect(isAwayGuardDelaySeconds(60)).toBe(true);
+    expect(isAwayGuardDelaySeconds(45)).toBe(false);
+    expect(awayGuardFailure(new Error("DESKTOP_ACCESSIBILITY_REQUIRED"))).toBe("permission");
+    expect(awayGuardFailure(new Error("other"))).toBe("unavailable");
+
+    const unlocked = '{"kCGSSessionUserIDKey"=501,"kCGSSessionOnConsoleKey"=Yes,"CGSSessionScreenIsLocked"=No}';
+    const locked = '{"kCGSSessionUserIDKey"=501,"kCGSSessionOnConsoleKey"=Yes,"CGSSessionScreenIsLocked"=Yes}';
+    expect(consoleSessionLocked(unlocked, 501)).toBe(false);
+    expect(consoleSessionLocked(locked, 501)).toBe(true);
+    expect(consoleSessionLocked(locked, 502)).toBeNull();
+
+    const powercfg = "Current AC Power Setting Index: 0x0000012c\nCurrent DC Power Setting Index: 0x00000078\n";
+    expect(parseWindowsDisplayOffMs(powercfg, false)).toBe(300_000);
+    expect(parseWindowsDisplayOffMs(powercfg, true)).toBe(120_000);
+  });
+});

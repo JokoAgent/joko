@@ -1148,6 +1148,98 @@ function useDesktopActivationClickSetting(
   };
 }
 
+type AwayGuardUiPreviewState = "idle" | "starting" | "permission" | "unavailable" | "checkFailed";
+
+function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, available: boolean) {
+  const api = available ? desktop?.awayGuard : undefined;
+  const [state, setState] = useState<Awaited<ReturnType<NonNullable<JokoDesktopApi["awayGuard"]>["get"]>> | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [preview, setPreview] = useState<AwayGuardUiPreviewState>("idle");
+  const activeRef = useRef(true);
+
+  const refresh = useCallback(async () => {
+    if (!api) return;
+    try {
+      const next = await api.get();
+      if (!activeRef.current) return;
+      setState(next);
+      setReadFailed(false);
+    } catch {
+      if (activeRef.current) setReadFailed(true);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    activeRef.current = true;
+    if (!api) {
+      setState(undefined);
+      setReadFailed(false);
+      setPreview("idle");
+      return;
+    }
+    void refresh();
+    const unsubscribe = api.onChanged((next) => {
+      if (!activeRef.current) return;
+      setState(next);
+      setReadFailed(false);
+    });
+    return () => {
+      activeRef.current = false;
+      unsubscribe();
+    };
+  }, [api, refresh]);
+
+  const setEnabled = useCallback(async (enabled: boolean) => {
+    if (!api || busy) return;
+    setBusy(true);
+    setPreview("idle");
+    try {
+      const next = await api.setEnabled(enabled);
+      if (activeRef.current) {
+        setState(next);
+        setReadFailed(false);
+      }
+    } catch {
+      if (activeRef.current) setReadFailed(true);
+    } finally {
+      if (activeRef.current) setBusy(false);
+    }
+  }, [api, busy]);
+
+  const setDelay = useCallback(async (delaySeconds: 30 | 60 | 120 | 300 | null) => {
+    if (!api || busy) return;
+    setBusy(true);
+    try {
+      const next = await api.setDelay(delaySeconds);
+      if (activeRef.current) {
+        setState(next);
+        setReadFailed(false);
+      }
+    } catch {
+      if (activeRef.current) setReadFailed(true);
+    } finally {
+      if (activeRef.current) setBusy(false);
+    }
+  }, [api, busy]);
+
+  const startPreview = useCallback(async () => {
+    if (!api || preview === "starting") return;
+    setPreview("starting");
+    try {
+      const result = await api.preview();
+      if (!activeRef.current) return;
+      if (result.ok) setPreview("idle");
+      else setPreview(result.reason);
+      await refresh();
+    } catch {
+      if (activeRef.current) setPreview("unavailable");
+    }
+  }, [api, preview, refresh]);
+
+  return { state, busy, readFailed, preview, refresh, setEnabled, setDelay, startPreview };
+}
+
 export function GeneralSettings({ controller, snapshot, runAction, onSuccess, showHeading = true, t }: {
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
@@ -1159,9 +1251,12 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
   const desktop = typeof window === "undefined" ? undefined : window.jokoDesktop;
   const notificationAvailable = desktop?.capabilities.includes("notifications.session") === true;
   const powerAvailable = desktop?.capabilities.includes("power.keepAwake") === true;
+  const awayGuardAvailable = desktop?.capabilities.includes("away.guard") === true && desktop?.awayGuard !== undefined;
   const activationClickAvailable = desktop?.capabilities.includes("window.activationClick") === true &&
     (desktop.platform === "win32" || desktop.platform === "darwin");
   const keepAwake = useDesktopKeepAwakeSetting(desktop, powerAvailable);
+  const awayGuard = useDesktopAwayGuardSetting(desktop, awayGuardAvailable);
+  const awayGuardActive = awayGuard.state?.available === true && awayGuard.state.enabled === true;
   const activationClick = useDesktopActivationClickSetting(desktop, activationClickAvailable);
   const notificationControllerAction = controller.setSessionNotificationsEnabled;
   const notificationOwner = useMemo(() => ({ action: notificationControllerAction }), [notificationControllerAction]);
@@ -1430,17 +1525,93 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
       <div className="setting-row">
         <div>
           <strong><Power aria-hidden="true" />{t("settings.keepAwake")}</strong>
-          <span>{powerAvailable ? t("settings.keepAwakeBody") : t("settings.desktopOnly")}</span>
+          <span>{powerAvailable ? t(awayGuardActive ? "settings.keepAwakeIncludedByAwayGuard" : "settings.keepAwakeBody") : t("settings.desktopOnly")}</span>
           {keepAwake.busy && <span role="status">{t("common.working")}</span>}
         </div>
         <SwitchControl
-            checked={keepAwake.enabled === true}
-            disabled={!powerAvailable || keepAwake.enabled === undefined || keepAwake.busy}
+            checked={keepAwake.enabled === true || awayGuardActive}
+            disabled={!powerAvailable || awayGuardActive || keepAwake.enabled === undefined || keepAwake.busy}
             aria-busy={keepAwake.busy}
             aria-label={t("settings.keepAwake")}
             onChange={(event) => keepAwake.change(event.target.checked)}
           />
       </div>
+      {(awayGuard.state?.available === true || awayGuard.readFailed) && (
+        <>
+          <div className="setting-row">
+            <div>
+              <strong><Shield aria-hidden="true" />{t("settings.awayGuard.title")}</strong>
+              <span>{t("settings.awayGuard.body")}</span>
+              {(awayGuard.preview === "permission" || (awayGuard.preview === "idle" && !awayGuard.readFailed && awayGuardActive && awayGuard.state?.permission === "missing")) && (
+                <div className="setting-row-actions" role="alert">
+                  <span>{t("settings.awayGuard.permissionMissing")}</span>
+                  {awayGuard.state?.permissionAppPath && <code>{awayGuard.state.permissionAppPath}</code>}
+                  {desktop?.globalVoice?.openAccessibility && (
+                    <Button type="button" tone="ghost" onClick={() => { void desktop.globalVoice?.openAccessibility().finally(() => void awayGuard.refresh()); }}>
+                      {t("settings.awayGuard.openAccessibility")}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {(awayGuard.preview === "checkFailed" || (awayGuard.preview === "idle" && (awayGuard.readFailed || (awayGuardActive && awayGuard.state?.permission === "unknown")))) && (
+                <div className="setting-row-actions" role="alert">
+                  <span>{t("settings.awayGuard.checkFailed")}</span>
+                  <Button type="button" tone="ghost" onClick={() => void awayGuard.refresh()}>
+                    {t("settings.awayGuard.recheck")}
+                  </Button>
+                </div>
+              )}
+              {(awayGuard.preview === "unavailable" || (awayGuard.preview === "idle" && awayGuard.state?.backgroundFailure !== undefined)) && (
+                <span role="alert">{t("settings.awayGuard.unavailable")}</span>
+              )}
+              <div className="setting-row-actions" aria-live="polite">
+                <Button
+                  type="button"
+                  tone="ghost"
+                  disabled={awayGuard.preview === "starting" || awayGuard.state?.available !== true}
+                  onClick={() => void awayGuard.startPreview()}
+                >
+                  {t("settings.awayGuard.preview")}
+                </Button>
+                {awayGuard.preview === "starting" && <span>{t("settings.awayGuard.previewStarting")}</span>}
+              </div>
+            </div>
+            <SwitchControl
+              checked={awayGuardActive}
+              disabled={awayGuard.busy || awayGuard.state?.available !== true}
+              aria-busy={awayGuard.busy}
+              aria-label={t("settings.awayGuard.title")}
+              onChange={(event) => void awayGuard.setEnabled(event.target.checked)}
+            />
+          </div>
+          {awayGuardActive && awayGuard.state && (
+            <div className="setting-row">
+              <div>
+                <strong>{t("settings.awayGuard.delay")}</strong>
+                <span>{t("settings.awayGuard.delayBody")}</span>
+              </div>
+              <SelectControl
+                value={awayGuard.state.delaySeconds === null ? "system" : String(awayGuard.state.delaySeconds)}
+                disabled={awayGuard.busy}
+                aria-label={t("settings.awayGuard.delay")}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  const parsed = value === "system" ? null : Number(value);
+                  void awayGuard.setDelay(
+                    parsed === 30 || parsed === 60 || parsed === 120 || parsed === 300 ? parsed : null
+                  );
+                }}
+              >
+                <option value="system">{t("settings.awayGuard.delaySystem")}</option>
+                <option value="30">{t("settings.awayGuard.delay30")}</option>
+                <option value="60">{t("settings.awayGuard.delay60")}</option>
+                <option value="120">{t("settings.awayGuard.delay120")}</option>
+                <option value="300">{t("settings.awayGuard.delay300")}</option>
+              </SelectControl>
+            </div>
+          )}
+        </>
+      )}
       <DesktopMainWindowCloseSetting t={t} />
       <DesktopLoginItemSetting t={t} />
       <DesktopMenuBarSetting t={t} />

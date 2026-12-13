@@ -296,6 +296,7 @@ type JokoDesktopCapability =
   | "notifications.session"
   | "page.search"
   | "power.keepAwake"
+  | "away.guard"
   | "window.loginItem"
   | "native.menuBar"
   | "provider.modelCatalogLifecycle"
@@ -563,6 +564,42 @@ interface JokoDesktopApi {
     start(): Promise<void>;
     onAttachment(listener: (attachment: { id: string; owner: string; name: string; bytes: Uint8Array;
       action: "attach" | "translate" | "explain" | "extract"; language: string }) => void): () => void;
+  };
+  readonly awayGuard?: {
+    get(): Promise<{
+      readonly available: boolean;
+      readonly enabled: boolean;
+      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
+      readonly permission: "granted" | "missing" | "unknown";
+      readonly permissionAppPath?: string;
+      readonly backgroundFailure?: "permission" | "unavailable";
+    }>;
+    setEnabled(enabled: boolean): Promise<{
+      readonly available: boolean;
+      readonly enabled: boolean;
+      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
+      readonly permission: "granted" | "missing" | "unknown";
+      readonly permissionAppPath?: string;
+      readonly backgroundFailure?: "permission" | "unavailable";
+    }>;
+    setDelay(delaySeconds: 30 | 60 | 120 | 300 | null): Promise<{
+      readonly available: boolean;
+      readonly enabled: boolean;
+      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
+      readonly permission: "granted" | "missing" | "unknown";
+      readonly permissionAppPath?: string;
+      readonly backgroundFailure?: "permission" | "unavailable";
+    }>;
+    preview(): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }>;
+    configureShortcut(accelerator: string | null): Promise<boolean>;
+    onChanged(listener: (state: {
+      readonly available: boolean;
+      readonly enabled: boolean;
+      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
+      readonly permission: "granted" | "missing" | "unknown";
+      readonly permissionAppPath?: string;
+      readonly backgroundFailure?: "permission" | "unavailable";
+    }) => void): () => void;
   };
   readonly wallpaper?: {
     get(): Promise<JokoDesktopWallpaperSettings>;

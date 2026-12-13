@@ -1,0 +1,620 @@
+import { execFile } from "node:child_process";
+import { release as osRelease } from "node:os";
+import { promisify } from "node:util";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  powerMonitor,
+  powerSaveBlocker,
+  screen,
+  type MenuItemConstructorOptions
+} from "electron";
+import { readDesktopSettingsJson, writeDesktopSettingsJson } from "./desktop-setup-files.js";
+import {
+  AWAY_GUARD_DELAY_OPTIONS,
+  AWAY_GUARD_PREVIEW_DELAY_MS,
+  AwayGuardController,
+  awayGuardFailure,
+  consoleSessionLocked,
+  isAwayGuardDelaySeconds,
+  isAwayGuardSupportedPlatform,
+  type AwayGuardDelaySeconds,
+  type AwayGuardFailure,
+  type AwayGuardPreviewResult,
+  type AwayGuardState
+} from "./away-guard.js";
+import { buildAwayGuardPrivacyHtml, DesktopAwayGuardOverlay } from "./away-guard-overlay.js";
+import {
+  lockDesktopRemoteDesktopScreen,
+  readDesktopRemoteDesktopInputPermission,
+  requestDesktopRemoteDesktopInputPermission,
+  resolveDesktopRemoteDesktopInputBinary,
+  verifyDesktopRemoteDesktopOwner
+} from "./remote-desktop-input.js";
+import { watchDesktopAwayGuardInput, type AwayGuardInputMonitor } from "./remote-desktop-privacy-input.js";
+
+const exec = promisify(execFile);
+const TICK_MS = 2_000;
+const DEFAULT_AWAY_MS = 10 * 60_000;
+const DISPLAY_SLEEP_REFRESH_MS = 60_000;
+const LOCK_SCREEN_SETTLE_MS = 1_500;
+
+export interface AwayGuardStoredSettings {
+  readonly enabled: boolean;
+  readonly delaySeconds: AwayGuardDelaySeconds | null;
+}
+
+export interface DesktopAwayGuardServiceOptions {
+  readonly settingsPath: string;
+  readonly locale: () => string;
+  readonly onMenuChanged: () => void;
+  readonly onStateChanged: (state: AwayGuardState) => void;
+  readonly setPrivacyKeepAwake: (enabled: boolean) => void;
+  readonly onExcludedWindows?: (ids: readonly number[]) => void;
+}
+
+export interface DesktopAwayGuardService {
+  readonly getState: () => Promise<AwayGuardState>;
+  readonly setEnabled: (enabled: boolean) => Promise<AwayGuardState>;
+  readonly setDelay: (delaySeconds: AwayGuardDelaySeconds | null) => Promise<AwayGuardState>;
+  readonly preview: () => Promise<AwayGuardPreviewResult>;
+  readonly activateNow: () => Promise<void>;
+  readonly coverRemoteExit: () => Promise<void>;
+  readonly isEnabled: () => boolean;
+  readonly isCoverUp: () => boolean;
+  readonly configureShortcut: (accelerator: string | null) => boolean;
+  readonly menuItem: () => MenuItemConstructorOptions;
+  readonly dispose: () => void;
+}
+
+function parseStoredSettings(raw: unknown): AwayGuardStoredSettings {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { enabled: false, delaySeconds: null };
+  }
+  const record = raw as Record<string, unknown>;
+  if (typeof record["enabled"] === "boolean") {
+    const delay = isAwayGuardDelaySeconds(record["delaySeconds"]) ? record["delaySeconds"] : null;
+    return { enabled: record["enabled"], delaySeconds: delay };
+  }
+  // Backward compatibility with legacy mac-screen-guard `{ idleDelay }` records
+  if ("idleDelay" in record) {
+    const legacy = record["idleDelay"];
+    if (legacy === "system") return { enabled: true, delaySeconds: null };
+    if (isAwayGuardDelaySeconds(legacy)) return { enabled: true, delaySeconds: legacy };
+  }
+  return { enabled: false, delaySeconds: null };
+}
+
+function macPermissionAppPath(platform: string, execPath: string): string | undefined {
+  if (platform !== "darwin") return undefined;
+  const marker = ".app/";
+  const idx = execPath.indexOf(marker);
+  return idx >= 0 ? execPath.slice(0, idx + 4) : execPath;
+}
+
+export async function createDesktopAwayGuardService(
+  options: DesktopAwayGuardServiceOptions
+): Promise<DesktopAwayGuardService> {
+  const supported = isAwayGuardSupportedPlatform(process.platform, osRelease());
+  const saved = await readDesktopSettingsJson(options.settingsPath).catch(() => undefined);
+  let settings: AwayGuardStoredSettings = supported
+    ? parseStoredSettings(saved)
+    : { enabled: false, delaySeconds: null };
+  let stopped = false;
+  let screenLocked = false;
+  let displayAwake: number | null = null;
+  let awayAfterMs = DEFAULT_AWAY_MS;
+  let displaySleepReadAt = 0;
+  let lockTransition = 0;
+  let coverLockTransition = 0;
+  let lockScreenUp = false;
+  let heldUntilLocked = false;
+  let verifying = false;
+  let helperLocked = false;
+  let monitor: AwayGuardInputMonitor | null = null;
+  let restoreWindow: BrowserWindow | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let shortcutTimer: ReturnType<typeof setTimeout> | null = null;
+  let registeredShortcut: string | null = null;
+  let shortcutStarting = false;
+  let writeTail = Promise.resolve();
+
+  const zh = (): boolean => options.locale().toLowerCase().startsWith("zh");
+
+  const copy = () => zh() ? {
+    status: "隐私屏已开启，本机任务仍在后台继续运行。",
+    hint: "按下任意键、点击或滚动将立即锁定此 Mac。",
+    lockFailedStatus: "无法自动锁定此 Mac，隐私屏将继续遮挡屏幕。",
+    lockFailedHint: "请通过触控 ID 或密码验证身份，或使用系统快捷键手动锁屏。",
+    verifyReason: "验证身份以关闭 Joko 隐私屏",
+    permissionFailure: "需要 macOS 辅助功能权限才能启用离座隐私屏。",
+    unavailableFailure: "离座隐私屏暂时不可用，请检查辅助功能权限与系统锁屏设置。"
+  } : {
+    status: "Privacy screen is active while local tasks continue running.",
+    hint: "Press a key, click, or scroll to lock this Mac immediately.",
+    lockFailedStatus: "Could not lock this Mac automatically; keeping the screen covered.",
+    lockFailedHint: "Verify with Touch ID or password, or lock the screen manually.",
+    verifyReason: "Verify your identity to dismiss the Joko privacy screen",
+    permissionFailure: "macOS Accessibility permission is required for the Away Guard privacy screen.",
+    unavailableFailure: "Away Guard privacy screen is currently unavailable."
+  };
+
+  const restoreFront = (): void => {
+    const window = restoreWindow;
+    restoreWindow = null;
+    if (!window || window.isDestroyed() || screenLocked) return;
+    window.show();
+    window.focus();
+    app.focus({ steal: true });
+  };
+
+  const stopMasksUnderLockScreen = (): void => {
+    if (settleTimer) return;
+    settleTimer = setTimeout(() => {
+      settleTimer = null;
+      overlay.stop();
+    }, LOCK_SCREEN_SETTLE_MS);
+    settleTimer.unref?.();
+  };
+
+  const lockNow = async (): Promise<boolean> => {
+    if (screenLocked) return true;
+    try {
+      await lockDesktopRemoteDesktopScreen(() => !stopped, AbortSignal.timeout(9_000));
+      return true;
+    } catch {
+      return screenLocked;
+    }
+  };
+
+  const releaseHeld = (): void => {
+    lockTransition++;
+    if (!heldUntilLocked) return;
+    heldUntilLocked = false;
+    stopMasksUnderLockScreen();
+  };
+
+  const verifyOwnerOrRetry = async (): Promise<void> => {
+    if (verifying || !heldUntilLocked) return;
+    verifying = true;
+    try {
+      await overlay.releaseInput();
+      overlay.lowerForSystemPrompt(true);
+      const result = await verifyDesktopRemoteDesktopOwner(copy().verifyReason);
+      overlay.lowerForSystemPrompt(false);
+      if (!heldUntilLocked) return;
+      if (result === "verified") {
+        heldUntilLocked = false;
+        overlay.stop();
+        controller?.masksEnded();
+        restoreFront();
+        return;
+      }
+      await overlay.rearmInput().catch(() => undefined);
+    } finally {
+      verifying = false;
+    }
+  };
+
+  const holdUntilLocked = (): void => {
+    heldUntilLocked = true;
+    overlay.holdInput();
+    const labels = copy();
+    void overlay
+      .replacePage(buildAwayGuardPrivacyHtml(labels.lockFailedStatus, labels.lockFailedHint))
+      .catch(() => undefined);
+    void verifyOwnerOrRetry();
+  };
+
+  const overlay = new DesktopAwayGuardOverlay({
+    html: () => {
+      const labels = copy();
+      return buildAwayGuardPrivacyHtml(labels.status, labels.hint);
+    },
+    excluded: options.onExcludedWindows,
+    watchInput: async (ended, pointer) => {
+      helperLocked = false;
+      const watched = await watchDesktopAwayGuardInput(
+        (locked, failure) => {
+          helperLocked = locked;
+          if (monitor === watched) monitor = null;
+          ended(locked, failure);
+        },
+        () => undefined,
+        pointer
+      );
+      monitor = watched;
+      return watched;
+    },
+    onEnded: async (): Promise<false | void> => {
+      const transition = coverLockTransition;
+      const locked = helperLocked || transition !== lockTransition || (await lockNow());
+      controller?.masksEnded();
+      if (transition !== lockTransition && !lockScreenUp) return;
+      if (locked) {
+        stopMasksUnderLockScreen();
+        return false;
+      }
+      holdUntilLocked();
+      return false;
+    },
+    onHeldInput: () => {
+      if (verifying || !heldUntilLocked) return;
+      verifying = true;
+      void lockNow().then((locked) => {
+        verifying = false;
+        if (!heldUntilLocked) return;
+        if (locked) releaseHeld();
+        else void verifyOwnerOrRetry();
+      });
+    }
+  });
+
+  const refreshDisplaySleep = (): void => {
+    if (!supported || Date.now() - displaySleepReadAt < DISPLAY_SLEEP_REFRESH_MS) return;
+    displaySleepReadAt = Date.now();
+    void Promise.all([
+      exec("/usr/bin/pmset", ["-g"], { timeout: 5_000, maxBuffer: 64 * 1024 })
+        .then(({ stdout }) => Number(/^\s*displaysleep\s+(\d+)/m.exec(stdout)?.[1]) * 60_000)
+        .catch(() => 0),
+      exec("/usr/bin/defaults", ["-currentHost", "read", "com.apple.screensaver", "idleTime"], {
+        timeout: 5_000,
+        maxBuffer: 1024
+      })
+        .then(({ stdout }) => Number(stdout.trim()) * 1_000)
+        .catch(() => 0)
+    ]).then((values) => {
+      const valid = values.filter((value) => Number.isFinite(value) && value > 0);
+      awayAfterMs = valid.length > 0 ? Math.min(...valid) : DEFAULT_AWAY_MS;
+    });
+  };
+
+  const currentAwayAfterMs = (): number => {
+    if (settings.delaySeconds !== null) return settings.delaySeconds * 1_000;
+    refreshDisplaySleep();
+    return awayAfterMs;
+  };
+
+  const notifyFailure = (reason: AwayGuardFailure): void => {
+    if (stopped) return;
+    const labels = copy();
+    void dialog.showMessageBox({
+      type: "warning",
+      title: "Joko",
+      message: reason === "permission" ? labels.permissionFailure : labels.unavailableFailure
+    }).catch(() => undefined);
+    void emitState();
+  };
+
+  const setDisplayAwake = (requested: boolean): void => {
+    const awake = requested && !heldUntilLocked && !stopped;
+    if (awake && displayAwake === null) {
+      displayAwake = powerSaveBlocker.start("prevent-display-sleep");
+    } else if (!awake && displayAwake !== null) {
+      try { powerSaveBlocker.stop(displayAwake); } catch { /* ignore */ }
+      displayAwake = null;
+    }
+  };
+
+  let showGeneration = 0;
+  const controller = supported ? new AwayGuardController({
+    enabled: () => settings.enabled && !stopped,
+    screenLocked: () => screenLocked,
+    msSinceOwnerInput: () => {
+      try {
+        const idleSeconds = powerMonitor.getSystemIdleTime();
+        return Number.isFinite(idleSeconds) && idleSeconds >= 0 ? idleSeconds * 1_000 : null;
+      } catch {
+        return null;
+      }
+    },
+    awayAfterMs: currentAwayAfterMs,
+    keepDisplayAwake: setDisplayAwake,
+    showMasks: async () => {
+      if (heldUntilLocked) {
+        if (!screenLocked) throw new Error("DESKTOP_LOCK_PENDING");
+        releaseHeld();
+      }
+      const current = ++showGeneration;
+      coverLockTransition = lockTransition;
+      restoreWindow = BrowserWindow.getFocusedWindow();
+      try {
+        await overlay.show(() => !stopped && current === showGeneration);
+      } catch (error) {
+        restoreFront();
+        throw error;
+      }
+    },
+    coverNewDisplays: () => overlay.extend(),
+    lockAndHideMasks: async () => {
+      showGeneration++;
+      const transition = coverLockTransition;
+      const locked =
+        transition !== lockTransition
+        || (monitor ? await monitor.lock() : false)
+        || transition !== lockTransition
+        || (await lockNow());
+      if (!locked && transition === lockTransition) {
+        holdUntilLocked();
+        throw new Error("DESKTOP_LOCK_FAILED");
+      }
+      if (transition !== lockTransition && !lockScreenUp) {
+        overlay.stop();
+        return;
+      }
+      stopMasksUnderLockScreen();
+    },
+    hideMasks: () => {
+      showGeneration++;
+      if (lockScreenUp || screenLocked) {
+        stopMasksUnderLockScreen();
+        return;
+      }
+      overlay.stop();
+      restoreFront();
+    },
+    notifyFailure,
+    now: Date.now,
+    log: () => undefined
+  }) : null;
+
+  const readState = async (
+    knownPermission?: "granted" | "missing" | "unknown" | "notRequired"
+  ): Promise<AwayGuardState> => {
+    if (!supported) {
+      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" };
+    }
+    const status = knownPermission ?? await readDesktopRemoteDesktopInputPermission(
+      () => resolveDesktopRemoteDesktopInputBinary(false)
+    );
+    return {
+      available: true,
+      enabled: settings.enabled,
+      delaySeconds: settings.delaySeconds,
+      permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
+      ...(settings.enabled && controller?.backgroundFailure !== undefined
+        ? { backgroundFailure: controller.backgroundFailure }
+        : {}),
+      permission:
+        status === "granted" || status === "notRequired"
+          ? "granted"
+          : status === "missing"
+            ? "missing"
+            : "unknown"
+    };
+  };
+
+  const emitState = async (
+    knownPermission?: "granted" | "missing" | "unknown" | "notRequired"
+  ): Promise<AwayGuardState> => {
+    const state = await readState(knownPermission);
+    if (!stopped) {
+      options.onStateChanged(state);
+      options.onMenuChanged();
+    }
+    return state;
+  };
+
+  const preparePermission = async () => {
+    const status = await readDesktopRemoteDesktopInputPermission();
+    if (status !== "missing") return status;
+    await requestDesktopRemoteDesktopInputPermission(() => !stopped, AbortSignal.timeout(6_000))
+      .catch(() => undefined);
+    return readDesktopRemoteDesktopInputPermission();
+  };
+
+  const persistSettings = (next: AwayGuardStoredSettings): Promise<void> => {
+    writeTail = writeTail.then(async () => {
+      if (stopped) return;
+      await writeDesktopSettingsJson(options.settingsPath, {
+        enabled: next.enabled,
+        delaySeconds: next.delaySeconds
+      });
+    }).catch(() => undefined);
+    return writeTail;
+  };
+
+  const onLockScreen = (): void => {
+    screenLocked = true;
+    lockScreenUp = true;
+    releaseHeld();
+    controller?.screenLockedNow();
+  };
+
+  const onUnlockScreen = (): void => {
+    screenLocked = false;
+    lockScreenUp = false;
+    releaseHeld();
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+      overlay.stop();
+    }
+    restoreFront();
+  };
+
+  const onDisplayAdded = (): void => {
+    void controller?.displaysChanged();
+  };
+
+  let tickTimer: ReturnType<typeof setInterval> | undefined;
+  if (supported) {
+    options.setPrivacyKeepAwake(settings.enabled);
+    void exec("/usr/sbin/ioreg", ["-n", "Root", "-d1"], { timeout: 5_000, maxBuffer: 1024 * 1024 })
+      .then(({ stdout }) => {
+        const locked = consoleSessionLocked(stdout, process.getuid?.());
+        if (locked !== null) screenLocked = locked;
+      })
+      .catch(() => undefined);
+    powerMonitor.on("lock-screen", onLockScreen);
+    powerMonitor.on("unlock-screen", onUnlockScreen);
+    screen.on("display-added", onDisplayAdded);
+    tickTimer = setInterval(() => void controller?.tick(), TICK_MS);
+    tickTimer.unref?.();
+  }
+
+  const activateNow = async (): Promise<void> => {
+    if (!supported || !controller || stopped) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    if (controller.masked || screenLocked) return;
+    await preparePermission();
+    const permission = await readDesktopRemoteDesktopInputPermission();
+    if (permission !== "granted" && permission !== "notRequired") {
+      notifyFailure("permission");
+      throw new Error("DESKTOP_ACCESSIBILITY_REQUIRED");
+    }
+    await controller.activate();
+  };
+
+  const scheduleManualCover = async (): Promise<void> => {
+    if (!supported || !controller || stopped || shortcutTimer || controller.masked || screenLocked) return;
+    await preparePermission();
+    const permission = await readDesktopRemoteDesktopInputPermission();
+    if (permission !== "granted" && permission !== "notRequired") {
+      notifyFailure("permission");
+      return;
+    }
+    shortcutTimer = setTimeout(() => {
+      shortcutTimer = null;
+      void controller.activate().catch((error) => {
+        notifyFailure(awayGuardFailure(error));
+      });
+    }, AWAY_GUARD_PREVIEW_DELAY_MS);
+    shortcutTimer.unref?.();
+  };
+
+  const unregisterShortcut = (): void => {
+    if (registeredShortcut !== null) {
+      try { globalShortcut.unregister(registeredShortcut); } catch { /* ignore */ }
+      registeredShortcut = null;
+    }
+  };
+
+  const configureShortcut = (accelerator: string | null): boolean => {
+    if (!supported || stopped) {
+      unregisterShortcut();
+      return accelerator === null;
+    }
+    if (accelerator !== null && accelerator === registeredShortcut) return true;
+    unregisterShortcut();
+    if (accelerator === null) return true;
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        if (shortcutStarting) return;
+        shortcutStarting = true;
+        void scheduleManualCover()
+          .catch(() => undefined)
+          .finally(() => { shortcutStarting = false; });
+      });
+      if (ok) {
+        registeredShortcut = accelerator;
+        return true;
+      }
+    } catch {
+      // Fall through to returning false so Settings can display conflict feedback.
+    }
+    return false;
+  };
+
+  const setEnabled = async (enabled: boolean): Promise<AwayGuardState> => {
+    if (!supported || stopped) return readState();
+    const permission = enabled ? await preparePermission() : undefined;
+    settings = { ...settings, enabled };
+    await persistSettings(settings);
+    options.setPrivacyKeepAwake(enabled);
+    void controller?.tick();
+    return emitState(permission);
+  };
+
+  const setDelay = async (delaySeconds: AwayGuardDelaySeconds | null): Promise<AwayGuardState> => {
+    if (!supported || stopped) return readState();
+    settings = { ...settings, delaySeconds };
+    await persistSettings(settings);
+    return emitState();
+  };
+
+  const preview = async (): Promise<AwayGuardPreviewResult> => {
+    if (!supported || !controller || stopped) return { ok: false, reason: "unavailable" };
+    const permission = await preparePermission();
+    if (permission === "missing") return { ok: false, reason: "permission" };
+    if (permission === "unknown") return { ok: false, reason: "checkFailed" };
+    await new Promise<void>((resolve) => setTimeout(resolve, AWAY_GUARD_PREVIEW_DELAY_MS));
+    if (stopped) return { ok: false, reason: "unavailable" };
+    try {
+      return (await controller.preview()) ? { ok: true } : { ok: false, reason: "unavailable" };
+    } catch (error) {
+      return { ok: false, reason: awayGuardFailure(error) };
+    }
+  };
+
+  const menuItem = (): MenuItemConstructorOptions => {
+    const chinese = zh();
+    const delayLabel = (value: AwayGuardDelaySeconds | null): string => {
+      if (value === null) return chinese ? "系统延时（未设置时为 10 分钟）" : "System Delay (10 Minutes if Unset)";
+      return chinese ? `${value} 秒` : `${value} seconds`;
+    };
+    return {
+      label: chinese ? "离座保护" : "Away Guard",
+      submenu: [
+        {
+          label: chinese ? "立即开启隐私屏" : "Activate Privacy Screen Now",
+          click: () => { void scheduleManualCover(); }
+        },
+        {
+          label: chinese ? "立即锁定此 Mac" : "Lock This Mac Now",
+          click: () => { void lockNow(); }
+        },
+        { type: "separator" },
+        {
+          type: "checkbox",
+          label: chinese ? "闲置时用隐私屏代替锁屏" : "Use Privacy Screen When Away",
+          checked: settings.enabled,
+          click: () => { void setEnabled(!settings.enabled); }
+        },
+        {
+          label: chinese ? "离座延时" : "Away Delay",
+          submenu: ([null, ...AWAY_GUARD_DELAY_OPTIONS] as const).map((value) => ({
+            type: "radio" as const,
+            label: delayLabel(value),
+            checked: settings.delaySeconds === value,
+            click: () => { void setDelay(value); }
+          }))
+        }
+      ]
+    };
+  };
+
+  const dispose = (): void => {
+    if (stopped) return;
+    stopped = true;
+    unregisterShortcut();
+    if (shortcutTimer) { clearTimeout(shortcutTimer); shortcutTimer = null; }
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = undefined; }
+    powerMonitor.removeListener("lock-screen", onLockScreen);
+    powerMonitor.removeListener("unlock-screen", onUnlockScreen);
+    screen.removeListener("display-added", onDisplayAdded);
+    setDisplayAwake(false);
+    options.setPrivacyKeepAwake(false);
+    monitor?.lockOnExit();
+    overlay.stop();
+  };
+
+  return {
+    getState: () => readState(),
+    setEnabled,
+    setDelay,
+    preview,
+    activateNow,
+    coverRemoteExit: async () => {
+      if (!controller) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      await controller.coverRemoteExit();
+    },
+    isEnabled: () => supported && settings.enabled,
+    isCoverUp: () => controller?.inputShielded === true,
+    configureShortcut,
+    menuItem,
+    dispose
+  };
+}

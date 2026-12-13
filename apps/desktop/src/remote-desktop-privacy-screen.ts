@@ -7,6 +7,8 @@ interface MaskOwner {
   readonly current: () => boolean;
   readonly signal: AbortSignal;
   readonly windows: BrowserWindow[];
+  readonly coveredDisplayIds: Set<number>;
+  displayAddedListener?: () => void;
   monitor?: PrivacyInputMonitor;
   starting?: Promise<PrivacyInputMonitor>;
   confirming: boolean;
@@ -103,7 +105,7 @@ export class DesktopRemoteDesktopPrivacyScreen {
       if (this.#owner.token === token) return;
       throw new Error("REMOTE_DESKTOP_PRIVACY_FAILED");
     }
-    const owner: MaskOwner = { token, current, signal, windows: [], confirming: false, ready: false, localPending: false, generation: 1 };
+    const owner: MaskOwner = { token, current, signal, windows: [], coveredDisplayIds: new Set(), confirming: false, ready: false, localPending: false, generation: 1 };
     this.#owner = owner;
     const generation = owner.generation;
     const partition = session.fromPartition("joko-remote-desktop-privacy", { cache: false });
@@ -113,43 +115,53 @@ export class DesktopRemoteDesktopPrivacyScreen {
       partition.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith("data:") }));
       this.#partitionConfigured = true;
     }
+    const nonActivating = process.platform === "darwin";
+    const createDisplayMask = async (display: Electron.Display): Promise<BrowserWindow> => {
+      const window = new BrowserWindow({
+        ...display.bounds, show: false, frame: false, roundedCorners: false,
+        enableLargerThanScreen: true, acceptFirstMouse: true, focusable: false,
+        resizable: false, movable: false, minimizable: false, maximizable: false,
+        fullscreenable: false, skipTaskbar: true, hasShadow: false, backgroundColor: "#000000",
+        ...(nonActivating ? { type: "panel" as const, opacity: 0.99 } : {}),
+        webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
+          nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webSecurity: true,
+          allowRunningInsecureContent: false, experimentalFeatures: false, plugins: false,
+          navigateOnDragDrop: false, devTools: false }
+      });
+      owner.windows.push(window);
+      owner.coveredDisplayIds.add(display.id);
+      const relayout = (_event: unknown, changed: Electron.Display): void => {
+        if (window.isDestroyed() || changed.id !== display.id) return;
+        try { window.setBounds(changed.bounds, false); }
+        catch { void this.#disconnect(owner, generation); }
+      };
+      screen.on("display-metrics-changed", relayout);
+      window.on("closed", () => {
+        screen.removeListener("display-metrics-changed", relayout);
+        void this.#disconnect(owner, generation);
+      });
+      window.setMenuBarVisibility(false);
+      const labels = privacyLabels(app.getLocale());
+      await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(privacyHtml(labels.status, labels.hint))}`);
+      if (!this.#valid(owner, generation)) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
+      window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      window.webContents.on("will-navigate", (event) => event.preventDefault());
+      window.webContents.on("render-process-gone", () => { void this.#disconnect(owner, generation); });
+      window.setContentProtection(true);
+      window.setIgnoreMouseEvents(true);
+      window.setVisibleOnAllWorkspaces(true, {
+        visibleOnFullScreen: true,
+        ...(nonActivating ? { skipTransformProcessType: true } : {})
+      });
+      window.setAlwaysOnTop(true, "screen-saver", 1);
+      return window;
+    };
     const displays = screen.getAllDisplays();
     const abort = () => { void this.release(token); };
     signal.addEventListener("abort", abort, { once: true });
     try {
       for (const display of displays) {
-        const window = new BrowserWindow({
-          ...display.bounds, show: false, frame: false, roundedCorners: false,
-          enableLargerThanScreen: true, acceptFirstMouse: true, focusable: false,
-          resizable: false, movable: false, minimizable: false, maximizable: false,
-          fullscreenable: false, skipTaskbar: true, hasShadow: false, backgroundColor: "#000000",
-          webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
-            nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webSecurity: true,
-            allowRunningInsecureContent: false, experimentalFeatures: false, plugins: false,
-            navigateOnDragDrop: false, devTools: false }
-        });
-        owner.windows.push(window);
-        const relayout = (_event: unknown, changed: Electron.Display): void => {
-          if (window.isDestroyed() || changed.id !== display.id) return;
-          try { window.setBounds(changed.bounds, false); }
-          catch { void this.#disconnect(owner, generation); }
-        };
-        screen.on("display-metrics-changed", relayout);
-        window.on("closed", () => {
-          screen.removeListener("display-metrics-changed", relayout);
-          void this.#disconnect(owner, generation);
-        });
-        window.setMenuBarVisibility(false);
-        const labels = privacyLabels(app.getLocale());
-        await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(privacyHtml(labels.status, labels.hint))}`);
-        if (!this.#valid(owner, generation)) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
-        window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-        window.webContents.on("will-navigate", (event) => event.preventDefault());
-        window.webContents.on("render-process-gone", () => { void this.#disconnect(owner, generation); });
-        window.setContentProtection(true);
-        window.setIgnoreMouseEvents(true);
-        window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-        window.setAlwaysOnTop(true, "screen-saver", 1);
+        await createDisplayMask(display);
       }
       if (!this.#valid(owner, generation)) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
       const ids = owner.windows.map((window) => Number(window.getMediaSourceId().split(":")[1]));
@@ -172,6 +184,35 @@ export class DesktopRemoteDesktopPrivacyScreen {
         window.showInactive();
         window.setBounds(target, false);
       }
+      const onDisplayAdded = (): void => {
+        if (!this.#valid(owner, generation)) return;
+        const missing = screen.getAllDisplays().filter((display) => !owner.coveredDisplayIds.has(display.id));
+        if (missing.length === 0) return;
+        void (async () => {
+          try {
+            for (const display of missing) {
+              if (!this.#valid(owner, generation)) return;
+              const added = await createDisplayMask(display);
+              if (!this.#valid(owner, generation)) return;
+              const bounds = screen.getAllDisplays().find((d) => d.id === display.id)?.bounds;
+              if (bounds === undefined) throw new Error("REMOTE_DESKTOP_PRIVACY_FAILED");
+              added.showInactive();
+              added.setBounds(bounds, false);
+            }
+            const nextIds = owner.windows
+              .filter((w) => !w.isDestroyed())
+              .map((w) => Number(w.getMediaSourceId().split(":")[1]))
+              .filter((id) => Number.isSafeInteger(id) && id > 0);
+            if (nextIds.length > 0 && this.#valid(owner, generation)) {
+              this.#dependencies.excluded(token, nextIds);
+            }
+          } catch {
+            void this.#disconnect(owner, generation);
+          }
+        })();
+      };
+      owner.displayAddedListener = onDisplayAdded;
+      screen.on("display-added", onDisplayAdded);
       await this.#dependencies.prepare(token, displayId, () => this.#valid(owner, generation), signal);
       if (!this.#valid(owner, generation)) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
       owner.ready = true;
@@ -190,6 +231,7 @@ export class DesktopRemoteDesktopPrivacyScreen {
     owner.generation += 1;
     this.#owner = undefined;
     const restore = (async () => {
+      if (owner.displayAddedListener) screen.removeListener("display-added", owner.displayAddedListener);
       const monitor = owner.monitor ?? await owner.starting?.catch(() => undefined);
       await monitor?.stop();
       for (const window of owner.windows) if (!window.isDestroyed()) window.destroy();

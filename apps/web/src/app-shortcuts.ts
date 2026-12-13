@@ -26,6 +26,7 @@ export const APP_SHORTCUT_IDS = [
   "open-task-new-window",
   "focus-composer",
   "capture-region",
+  "away-guard",
   "open-settings",
   "command-palette",
   "command-palette-commands",
@@ -133,6 +134,10 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   definition("focus-composer", "app", platform => [modCombo("KeyJ", platform)], { yieldsToUserBindings: true }),
   definition("capture-region", "app", (platform) => [combo("KeyA", platform === "darwin"
     ? { ctrl: true, shift: true } : { alt: true, shift: true })], { menuBacked: true, platforms: ["darwin", "win32"] }),
+  definition("away-guard", "app", () => [combo("KeyL", { ctrl: true, shift: true })], {
+    platforms: ["darwin"],
+    yieldsToUserBindings: true
+  }),
   definition("open-settings", "app", () => [combo("Comma", { meta: true })], {
     hiddenInSettings: true,
     menuBacked: true,

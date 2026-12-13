@@ -461,6 +461,63 @@ export async function readDesktopRemoteDesktopInputPermission(
   }
 }
 
+export async function requestDesktopRemoteDesktopInputPermission(
+  current: () => boolean,
+  signal: AbortSignal,
+  resolveBinary: (prepare?: boolean) => Promise<string> = resolveDesktopRemoteDesktopInputBinary
+): Promise<"granted" | "missing" | "unknown" | "notRequired"> {
+  if (process.platform !== "darwin") return "notRequired";
+  if (signal.aborted || !current()) return "unknown";
+  try {
+    const binary = await resolveBinary();
+    if (signal.aborted || !current()) return "unknown";
+    const { stdout } = await exec(binary, ["--request-permission"], {
+      timeout: 6_000,
+      maxBuffer: 1_024,
+      windowsHide: true,
+      signal
+    });
+    const value = stdout.trim();
+    return value === "ready" ? "granted" : value === "permission" ? "missing" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+export type DesktopOwnerVerificationResult = "verified" | "denied" | "unavailable";
+
+export async function verifyDesktopRemoteDesktopOwner(
+  reason: string,
+  signal?: AbortSignal,
+  runtime: {
+    readonly platform: NodeJS.Platform;
+    resolveBinary(): Promise<string>;
+    execute(binary: string, args: readonly string[], signal?: AbortSignal): Promise<{ readonly stdout: string }>;
+  } = {
+    platform: process.platform,
+    resolveBinary: resolveDesktopRemoteDesktopInputBinary,
+    execute: (binary, args, cancellation) => exec(binary, args, {
+      timeout: 60_000,
+      maxBuffer: 1_024,
+      windowsHide: true,
+      ...(cancellation ? { signal: cancellation } : {})
+    })
+  }
+): Promise<DesktopOwnerVerificationResult> {
+  if (runtime.platform !== "darwin") return "unavailable";
+  if (signal?.aborted) return "unavailable";
+  try {
+    const binary = await runtime.resolveBinary();
+    if (signal?.aborted) return "unavailable";
+    const clippedReason = reason.slice(0, 200);
+    const { stdout } = await runtime.execute(binary, ["--verify-owner", clippedReason], signal);
+    const value = stdout.trim();
+    return value === "verified" || value === "denied" ? value : "unavailable";
+  } catch {
+    return "unavailable";
+  }
+}
+
 export interface DesktopRemoteDesktopLockRuntime {
   readonly platform: NodeJS.Platform;
   resolveBinary(): Promise<string>;
@@ -941,7 +998,7 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
           await writeFile(windowOwnership, macSources.windowOwnership, { mode: 0o600 });
           await exec("xcrun", ["--sdk", "macosx", "swiftc", "-D", "REMOTE_DESKTOP_INPUT_DEVELOPMENT",
             windowOwnership, main, "-O", "-framework", "ApplicationServices", "-framework", "AppKit", "-framework", "Security",
-            "-framework", "IOKit",
+            "-framework", "IOKit", "-framework", "LocalAuthentication",
             "-o", temporary], { timeout: 120_000, windowsHide: true });
         } finally {
           await rm(buildDirectory, { recursive: true, force: true });

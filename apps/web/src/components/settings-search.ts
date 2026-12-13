@@ -73,6 +73,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.gitSafety.title", "settings.gitSafety.autoSnapshotTitle", "settings.languageTools.title"
   ], { aliases: ["notification", "awake", "concurrency", "worker", "git", "lsp", "通知", "休眠", "并发"] }),
   ...group("general", "settings.applicationBehavior", ["settings.activationClick"], { capability: "window.activationClick" }),
+  ...group("general", "settings.applicationBehavior", ["settings.awayGuard.title", "settings.awayGuard.delay"], { capability: "away.guard", aliases: ["away", "privacy", "lock", "离座", "隐私屏", "锁屏"] }),
   ...group("general", "settings.applicationBehavior", ["desktopClose.title"], { capability: "window.mainCloseBehavior" }),
   ...group("general", "settings.policy", [
     "settings.policy", "settings.requireTrust", "settings.redactCredentials", "settings.stripCredentials", "settings.projectTrust"

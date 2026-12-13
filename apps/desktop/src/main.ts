@@ -414,7 +414,8 @@ import {
   createDesktopRemoteDesktopSettingsStore,
   type DesktopRemoteDesktopSettingsStore
 } from "./remote-desktop-settings.js";
-import { installMacScreenGuard } from "./mac-screen-guard.js";
+import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
+import { isAwayGuardDelaySeconds, type AwayGuardState } from "./away-guard.js";
 import {
   atomicWritePrivateFile,
   atomicWriteUserSelectedFile,
@@ -1005,6 +1006,7 @@ const requestWindowsTrayQuit = createWindowsTrayQuitAction({
 let desktopDevicePeerAgentLifecycle: DesktopDevicePeerAgentLifecycle | undefined;
 let desktopRemoteDesktopSettings: DesktopRemoteDesktopSettingsStore | undefined;
 let macScreenGuardMenu: (() => Electron.MenuItemConstructorOptions) | undefined;
+let desktopAwayGuard: DesktopAwayGuardService | undefined;
 let desktopRemoteDesktopHost: DesktopRemoteDesktopHost | undefined;
 const capturedDesktopRemoteDesktopHosts = new Set<DesktopRemoteDesktopHost>();
 let desktopRemoteDesktopBroadcastGeneration = 0;
@@ -1363,11 +1365,25 @@ if (!app.requestSingleInstanceLock()) {
     );
     await desktopRemoteDesktopSettings.initialize();
     if (process.platform === "darwin" && Number(operatingSystemRelease().split(".")[0]) >= 23) {
-      macScreenGuardMenu = await installMacScreenGuard(join(app.getPath("userData"), "away-guard.json"),
-        () => applicationMenuLocale, () => {
+      desktopAwayGuard = await createDesktopAwayGuardService({
+        settingsPath: join(app.getPath("userData"), "away-guard.json"),
+        locale: () => applicationMenuLocale,
+        onMenuChanged: () => {
           installDesktopApplicationMenu();
           refreshTrayContextMenu();
-        });
+        },
+        onStateChanged: (state: AwayGuardState) => {
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
+            try { window.webContents.send(DESKTOP_CHANNELS.awayGuardChanged, state); } catch { /* ignore */ }
+          }
+        },
+        setPrivacyKeepAwake: (enabled: boolean) => {
+          desktopKeepAwakeController?.setPrivacyScreen(enabled);
+        }
+      });
+      macScreenGuardMenu = desktopAwayGuard.menuItem;
+      app.once("will-quit", () => { desktopAwayGuard?.dispose(); });
     }
     await desktopRemoteDesktopViewerPreferences.initialize();
     registerIpc();
@@ -10074,6 +10090,50 @@ function registerIpc(): void {
     }
     const result = await requireDesktopKeepAwakeCoordinator().setEnabled(parameters[0]);
     return result.settings;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardGet, async (event, ...parameters: unknown[]) => {
+    assertTrustedIpcSender(event);
+    if (parameters.length !== 0) throw new TypeError("Away Guard get does not accept parameters.");
+    if (desktopAwayGuard === undefined) {
+      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" as const };
+    }
+    return desktopAwayGuard.getState();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetEnabled, async (event, ...parameters: unknown[]) => {
+    assertTrustedIpcSender(event);
+    if (parameters.length !== 1 || typeof parameters[0] !== "boolean") {
+      throw new TypeError("Away Guard set-enabled requires one boolean.");
+    }
+    if (desktopAwayGuard === undefined) {
+      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" as const };
+    }
+    return desktopAwayGuard.setEnabled(parameters[0]);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetDelay, async (event, ...parameters: unknown[]) => {
+    assertTrustedIpcSender(event);
+    if (parameters.length !== 1 || (parameters[0] !== null && !isAwayGuardDelaySeconds(parameters[0]))) {
+      throw new TypeError("Away Guard set-delay requires a valid delay or null.");
+    }
+    if (desktopAwayGuard === undefined) {
+      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" as const };
+    }
+    return desktopAwayGuard.setDelay(parameters[0]);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardPreview, async (event, ...parameters: unknown[]) => {
+    assertTrustedIpcSender(event);
+    if (parameters.length !== 0) throw new TypeError("Away Guard preview does not accept parameters.");
+    if (desktopAwayGuard === undefined) return { ok: false as const, reason: "unavailable" as const };
+    return desktopAwayGuard.preview();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardShortcutConfigure, (event, occurrence: unknown, accelerator: unknown) => {
+    if (quitting
+      || !(accelerator === null || (typeof accelerator === "string" && accelerator.length <= 96
+        && /^(?:(?:Ctrl|Control|Alt|Command|CommandOrControl|Super|Meta|Shift)\+){1,4}[\x20-\x7e]+$/u.test(accelerator)))) {
+      throw new Error("Away Guard shortcut configuration is invalid.");
+    }
+    assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (desktopAwayGuard === undefined) return accelerator === null;
+    return desktopAwayGuard.configureShortcut(accelerator);
   });
   ipcMain.handle(DESKTOP_CHANNELS.microphoneGetPermission, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
