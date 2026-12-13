@@ -245,7 +245,7 @@ describe("packaged Desktop Pi compaction", () => {
     }).jokoDesktop?.managedOrchestrator?.getStatus());
     expect(managed?.state).toBe("ready");
 
-    const connection = await page.evaluate(async () => {
+    const connection = await waitFor(() => page.evaluate(async () => {
       const bridge = (window as Window & { jokoDesktop?: {
         managedOrchestrator?: { getConnection: () => Promise<{
           profileId: string; origin: string; serverId: string; deviceId: string
@@ -253,10 +253,17 @@ describe("packaged Desktop Pi compaction", () => {
         credentials?: { get: (profileId: string) => Promise<string | undefined> };
       } }).jokoDesktop;
       const current = await bridge?.managedOrchestrator?.getConnection();
-      const authKey = current === undefined ? undefined : await bridge?.credentials?.get(current.profileId);
-      return current === undefined || authKey === undefined ? undefined : { ...current, authKey };
-    });
+      if (current === undefined) return undefined;
+      const authKey = await bridge?.credentials?.get(current.profileId);
+      // The Web activation can be visible while its credential write retires concurrent reads.
+      // Only use a fresh key whose native connection identity stayed current through that read.
+      const confirmed = await bridge?.managedOrchestrator?.getConnection();
+      if (!authKey || !confirmed || confirmed.profileId !== current.profileId || confirmed.serverId !== current.serverId
+        || confirmed.deviceId !== current.deviceId || confirmed.origin !== current.origin) return undefined;
+      return { ...current, authKey };
+    }), current => current !== undefined, "the active managed Desktop test connection and its committed credential", 15_000);
     if (connection === undefined) throw new Error("Managed Desktop did not expose its current test connection.");
+    recordLifecycle("local-connection-receipt");
     return { page, connection, clients: createE2eClients(connection.origin, connection.authKey), piSettingsFile };
   };
 
