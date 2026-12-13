@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { LocalBackendRuntimeSetup } from "./LocalBackendRuntimeSetup.js";
 import { SetupMigrationSettings } from "./SetupMigrationSettings.js";
@@ -1540,6 +1540,7 @@ interface NativeImportBatch {
   readonly scan: NativeImportScan;
   readonly selection: ReadonlySet<string>;
   readonly items: readonly NativeImportItem[];
+  readonly retryKey?: string;
   readonly hiddenCount: number;
   readonly size: NativeImportSize;
   readonly increased?: boolean;
@@ -1548,7 +1549,7 @@ interface NativeImportBatch {
 
 type NativeImportIssue = "scanSourceFailed" | "changed" | "item.workspace" | "item.move"
   | "item.conflict" | "item.unavailable" | "item.error";
-type NativeImportOutcome = "success" | { readonly issue: NativeImportIssue };
+type NativeImportOutcome = "success" | { readonly issue: NativeImportIssue; readonly canRetryPreflight?: () => boolean };
 
 // Only public catalog codes from task creation identify a native failure.
 // Text (including transport errors) can contain private paths and references.
@@ -1802,6 +1803,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     readonly expanded?: boolean;
   }>();
   const batchGeneration = useRef(0);
+  const importFlight = useRef<NativeImportBatch | undefined>(undefined);
   const scanGeneration = useRef(0);
 
   const runScan = useCallback(async (force: boolean): Promise<void> => {
@@ -1925,8 +1927,10 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     return entries.sort((left, right) => right.modifiedAt - left.modifiedAt);
   }, [visibleItems]);
   const canSelect = (item: NativeImportItem): boolean => itemStates.get(item.key) !== "success" && nativeImportItemSelectable(item);
-  const itemState = (item: NativeImportItem): "importing" | NativeImportOutcome | undefined =>
-    itemStates.get(item.key) ?? (importing && selected.has(item.key) ? "importing" : undefined);
+  const canRetry = (item: NativeImportItem): boolean => {
+    const outcome = itemStates.get(item.key);
+    return typeof outcome === "object" && outcome.canRetryPreflight?.() === true && nativeImportItemSelectable(item);
+  };
   const selectableVisibleItems = visibleItems.filter(canSelect);
   const recentVisibleItems = selectableVisibleItems.filter((item) => item.candidate.modifiedAt >= recentCutoff);
   const selectedItems = currentItems.filter((item) => selected.has(item.key) && canSelect(item));
@@ -1944,13 +1948,17 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
       return next;
     });
   };
-  const importSelected = (): void => {
-    if (selectedItems.length === 0 || importing || scanning || !scan || review) return;
+  const requestImport = (retry?: NativeImportItem): void => {
+    if (importFlight.current || importing || scanning || !scan || review) return;
+    if (retry && (!canRetry(retry) || scanRef.current !== scan || !visibleItems.includes(retry)
+      || currentItems.filter((item) => item.key === retry.key).length !== 1)) return;
+    const items = retry ? [retry] : selectedItems;
+    if (items.length === 0) return;
     const batchController = controllerRef.current;
     const authenticated = authenticatedConnectionKey(batchController.state) !== undefined;
     const batchConnectionGeneration = batchController.state.connectionGeneration;
     const batchConnectionState = batchController.state.connectionState;
-    const batchBackendGenerations = new Map(selectedItems.map((item) => [
+    const batchBackendGenerations = new Map(items.map((item) => [
       item.backendId,
       snapshotRef.current.backends.find((backend) => backend.id === item.backendId)?.instanceGeneration
     ] as const));
@@ -1969,14 +1977,17 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         });
     };
     const batch: NativeImportBatch = {
-      controller: batchController, scan, selection: selected, items: selectedItems,
-      hiddenCount: hiddenSelectedCount, size: selectedSize, isCurrentOwner: isCurrentBatchOwner
+      controller: batchController, scan, selection: selected, items, isCurrentOwner: isCurrentBatchOwner,
+      ...(retry ? { retryKey: retry.key, hiddenCount: 0, size: nativeImportSize([retry.candidate.sourceSizeBytes]) }
+        : { hiddenCount: hiddenSelectedCount, size: selectedSize })
     };
     if (needsNativeImportReview(batch.size)) setReview(batch);
     else startImport(batch);
   };
   const startImport = (batch: NativeImportBatch): void => {
-    if (importing || scanning || batch.scan !== scan || batch.selection !== selected || !batch.isCurrentOwner()) return;
+    if (importFlight.current || importing || scanning || batch.scan !== scan || batch.selection !== selected || !batch.isCurrentOwner()) return;
+    // Both the row action and the batch footer can fire before React commits the busy state.
+    importFlight.current = batch;
     const { controller: batchController, items: batchItems, isCurrentOwner: isCurrentBatchOwner } = batch;
     const scanVersion = scanGeneration.current;
     const assertBatchOwner = (): void => {
@@ -2022,8 +2033,11 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
           setReview({ ...batch, size, increased: true });
           return;
         }
+        const previous = batch.retryKey !== undefined && results?.scope === scanCacheKey && results.isCurrentOwner()
+          ? results : undefined;
         const generation = ++batchGeneration.current;
-        setResults(undefined);
+        const isCurrentResultOwner = (): boolean => batchGeneration.current === generation && isCurrentBatchOwner();
+        setResults(previous && { ...previous, isCurrentOwner: isCurrentResultOwner });
         // A preflight can still require another review. Start counting only the admitted batch.
         const settled = new Set<NativeImportItem>();
         setActiveImport({ ...active, settled: 0 });
@@ -2039,9 +2053,11 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
           setItemStates((current) => new Map(current).set(item.key, outcome));
           setActiveImport({ ...active, settled: settled.size });
         };
-        const fail = (item: NativeImportItem, issue: NativeImportIssue): void => {
+        const fail = (item: NativeImportItem, issue: NativeImportIssue, preflightOnly = false): void => {
           failures.set(item.key, issue);
-          settle(item, { issue });
+          // A later failed scan cannot turn an uncertain write into a safe one-click retry.
+          const retryable = preflightOnly && (!itemStates.has(item.key) || canRetry(item));
+          settle(item, retryable ? { issue, canRetryPreflight: isCurrentBatchOwner } : { issue });
         };
         let cleanupFailed = false;
         let importedCount = 0;
@@ -2082,11 +2098,11 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
             if (next === undefined) return;
             const { item, candidate, preflight } = next;
             if (preflight === undefined) {
-              fail(item, "scanSourceFailed");
+              fail(item, "scanSourceFailed", true);
               continue;
             }
             if (candidate === undefined) {
-              fail(item, "changed");
+              fail(item, "changed", true);
               continue;
             }
             let createdSessionId: string | undefined;
@@ -2200,14 +2216,13 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
           refreshFailed = true;
         }
         assertBatchOwner();
-        setSelected((current) => new Set([...current].filter((key) => failures.has(key))));
+        setSelected((current) => new Set([...current].filter((key) =>
+          failures.has(key) || (batch.retryKey !== undefined && key !== batch.retryKey))));
         if (importedCount > 0 || updatedCount > 0) {
           if (authenticatedConnectionKey(controllerRef.current.state) !== undefined) {
             const receipts = batchItems.flatMap((item) => completed.get(item.key) ?? []);
-            setResults({
-              scope: scanCacheKey, receipts,
-              isCurrentOwner: () => batchGeneration.current === generation && isCurrentBatchOwner()
-            });
+            setResults({ ...previous, scope: scanCacheKey, receipts: [...(previous?.receipts ?? []), ...receipts],
+              isCurrentOwner: isCurrentResultOwner });
           }
           onSuccess(tRef.current("settings.sessionImport.importComplete", { imported: importedCount, updated: updatedCount }));
         }
@@ -2221,6 +2236,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
           throw new Error(`${summary} ${details.join(" ")}`);
         }
       } finally {
+        if (importFlight.current === batch) importFlight.current = undefined;
         setActiveImport((current) => current?.batch === batch ? undefined : current);
         setAdoptionRefresh((value) => value + 1);
       }
@@ -2248,6 +2264,14 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   const dialogueCount = currentItems.length - projectCount;
   const failedWithoutResults = scan?.items.length === 0 && scan.failedSources.size === sources.length;
   const emptyCatalog = !project && scan?.items.length === 0 && scan.failedSources.size === 0;
+  const renderItem = (item: NativeImportItem, direct = false): JSX.Element => {
+    const retryKey = activeImport?.batch.retryKey;
+    const pending = importing && (retryKey === undefined ? selected.has(item.key) : retryKey === item.key);
+    return <NativeImportRow key={item.key} direct={direct} busy={importing} item={item}
+      checked={canSelect(item) && selected.has(item.key)} state={itemStates.get(item.key) ?? (pending ? "importing" : undefined)}
+      locale={controller.state.effectiveLocale} onChange={() => toggleSelection([item.key])}
+      onRetry={!importing && !scanning && !review && canRetry(item) ? () => requestImport(item) : undefined} t={t} />;
+  };
   return <div className="task-import-workbench">
     <header className="task-import-header">
       <SettingsHeading title={project ? t("settings.sessionImport.projectTitle", { name: project.name }) : t("settings.sessionImport.title")}
@@ -2329,7 +2353,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                   {t("settings.sessionImport.rescan")}
                 </Button>}
               </div> : listEntries.map((entry) => {
-                if (entry.kind === "dialogue") return <NativeImportRow key={entry.key} direct busy={importing} item={entry.item} checked={canSelect(entry.item) && selected.has(entry.item.key)} state={itemState(entry.item)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([entry.item.key])} t={t} />;
+                if (entry.kind === "dialogue") return renderItem(entry.item, true);
                 const group = entry;
                 const open = keyword === "" ? expandedGroups.has(group.key) : !collapsedMatches.has(group.key);
                 const toggleGroup = (): void => {
@@ -2355,7 +2379,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                     {selectedCount > 0 && <span className="task-import-group__selected">{selectedCount}/{group.items.length}</span>}
                     <time dateTime={new Date(group.modifiedAt).toISOString()} title={new Date(group.modifiedAt).toLocaleString(controller.state.effectiveLocale === "zh-CN" ? "zh-CN" : "en-US")}>{formatRelativeTime(group.modifiedAt, controller.state.effectiveLocale)}</time>
                   </div>
-                  {open && <div className="task-import-group__items">{group.items.map((item) => <NativeImportRow key={item.key} busy={importing} item={item} checked={canSelect(item) && selected.has(item.key)} state={itemState(item)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([item.key])} t={t} />)}</div>}
+                  {open && <div className="task-import-group__items">{group.items.map((item) => renderItem(item))}</div>}
                 </section>;
               })}
             </div>
@@ -2369,7 +2393,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                 {hiddenSelectedCount > 0 && ` · ${t("settings.sessionImport.selectedOutsideFilter", { count: hiddenSelectedCount })}`}
                 {selectedItems.length > 0 && ` · ${nativeImportSizeLabel(selectedSize, controller.state.effectiveLocale, t)}`}
               </p>}
-              <Button tone="primary" disabled={selectedItems.length === 0 || importing || scanning} onClick={importSelected}>
+              <Button tone="primary" disabled={selectedItems.length === 0 || importing || scanning} onClick={() => requestImport()}>
                 <Check aria-hidden="true" />{importing ? t("settings.sessionImport.importing") : t("settings.sessionImport.importSelected")}
               </Button>
             </footer>
@@ -2442,7 +2466,7 @@ function ImportSummaryCell({ label, hint, value }: { readonly label: string; rea
   return <div><strong>{value}</strong><span>{label}</span><small>{hint}</small></div>;
 }
 
-function NativeImportRow({ item, checked, direct = false, busy, state, locale, onChange, t }: {
+function NativeImportRow({ item, checked, direct = false, busy, state, locale, onChange, onRetry, t }: {
   readonly item: NativeImportItem;
   readonly checked: boolean;
   readonly direct?: boolean;
@@ -2450,8 +2474,11 @@ function NativeImportRow({ item, checked, direct = false, busy, state, locale, o
   readonly state?: "importing" | NativeImportOutcome;
   readonly locale: Locale;
   readonly onChange: () => void;
+  readonly onRetry?: () => void;
   readonly t: Translator;
 }): JSX.Element {
+  const checkboxId = useId();
+  const Row = onRetry ? "div" : "label";
   const selectable = nativeImportItemSelectable(item);
   const disabled = busy || !selectable || state === "importing" || state === "success";
   const status = !item.importEnabled
@@ -2462,12 +2489,13 @@ function NativeImportRow({ item, checked, direct = false, busy, state, locale, o
       : state === undefined ? undefined : t(`settings.sessionImport.item.${state}`);
   const title = item.candidate.title?.trim() || t("settings.sessionImport.untitled");
   const absoluteTime = new Date(item.candidate.modifiedAt).toLocaleString(locale === "zh-CN" ? "zh-CN" : "en-US");
-  return <label className={cx("task-import-row", direct && "task-import-row--direct", disabled && "is-disabled",
+  return <Row className={cx("task-import-row", direct && "task-import-row--direct", disabled && "is-disabled",
     typeof state === "object" ? "is-error" : state !== undefined && `is-${state}`)}>
-    <CheckboxControl checked={checked} disabled={disabled} onChange={onChange} />
-    <span><strong>{title}</strong><span className="task-import-row__badges"><b>{item.backendName}</b>{item.candidate.archived && <b>{t("settings.sessionImport.archived")}</b>}{item.candidate.placement === "dialogue" && <b>{t("settings.sessionImport.dialogueBadge")}</b>}</span><small title={item.candidate.workingDirectory || undefined}>{item.candidate.workingDirectory || t("settings.sessionImport.noWorkspace")}</small><small><time dateTime={new Date(item.candidate.modifiedAt).toISOString()} title={absoluteTime}>{formatRelativeTime(item.candidate.modifiedAt, locale)}</time></small></span>
+    <CheckboxControl id={checkboxId} checked={checked} disabled={disabled} onChange={onChange} />
+    <span><strong>{onRetry ? <label htmlFor={checkboxId}>{title}</label> : title}</strong><span className="task-import-row__badges"><b>{item.backendName}</b>{item.candidate.archived && <b>{t("settings.sessionImport.archived")}</b>}{item.candidate.placement === "dialogue" && <b>{t("settings.sessionImport.dialogueBadge")}</b>}</span><small title={item.candidate.workingDirectory || undefined}>{item.candidate.workingDirectory || t("settings.sessionImport.noWorkspace")}</small><small><time dateTime={new Date(item.candidate.modifiedAt).toISOString()} title={absoluteTime}>{formatRelativeTime(item.candidate.modifiedAt, locale)}</time></small></span>
+    {onRetry && <Button aria-label={`${t("common.retry")}: ${title}`} onClick={onRetry}>{t("common.retry")}</Button>}
     {status !== undefined && <em>{status}</em>}
-  </label>;
+  </Row>;
 }
 
 function AboutSettings({ controller, snapshot, t }: { readonly controller?: AppController; readonly snapshot: AppSnapshot; readonly t: Translator }): JSX.Element {

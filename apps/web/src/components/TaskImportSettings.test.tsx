@@ -775,6 +775,7 @@ describe("TaskImportSettings", () => {
       "changed", "changed", "item.conflict", "item.unavailable", "item.error", "item.move", "item.workspace", "item.success"
     ].map((key) => `settings.sessionImport.${key}`));
     expect(rows.filter((row) => row.matches(".is-error"))).toHaveLength(7);
+    expect(host.querySelector(".task-import-group__items")?.textContent).not.toContain("common.retry");
     expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:7");
     await render("pear");
     await render("orchard");
@@ -842,6 +843,67 @@ describe("TaskImportSettings", () => {
     expect(current.moveSessionProject).toHaveBeenCalledOnce();
   });
 
+  it("retries only the unsubmitted row with a fresh size review, retaining hidden failures and previous receipts", async () => {
+    const [first, retry, other] = batchEntries(3);
+    const enlarged = catalog([{ ...retry!, sourceSizeBytes: 1_073_741_825n }, other!]);
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>()
+      .mockResolvedValueOnce(catalog([first!, retry!, other!]))
+      .mockResolvedValueOnce(catalog([first!]))
+      .mockResolvedValueOnce(catalog([retry!, other!]))
+      .mockResolvedValueOnce({ ...enlarged, snapshotToken: "before-review" })
+      .mockResolvedValueOnce({ ...enlarged, snapshotToken: "after-review" })
+      .mockResolvedValue(catalog([other!]));
+    const createSession = vi.fn<AppController["createSession"]>(async (draft) => ({
+      sessionId: draft.name === first!.title ? "original" : "retried", generation: 1n
+    }));
+    const snapshot: AppSnapshot = {
+      ...makeSnapshot([backend("receipts", true, "Runtime")]),
+      sessions: [importedSession("original", "First receipt"), importedSession("retried", "Retry receipt")]
+    };
+    const base = controller({ scanNativeSessionCatalog, createSession });
+    const current: AppController = { ...base, state: {
+      ...base.state, snapshot, connectionState: "connected", connectionGeneration: 1,
+      activeProfile: { id: "row-retry", serverId: "node", deviceId: "browser", name: "Retry", origin: "https://retry.test" }
+    } };
+    let actionPromise: Promise<void> | undefined;
+    const host = await renderSettings(current, snapshot, (_key, action) => {
+      actionPromise = action();
+      void actionPromise.catch(() => undefined);
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')!.click());
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    await act(async () => { await expect(actionPromise).rejects.toThrow("settings.sessionImport.importFailed:2"); });
+    expect(host.querySelector(".task-import-results")?.textContent).toContain("First receipt");
+    await searchCatalog(host, retry!.title!);
+    await act(async () => {
+      const retryButton = buttonWithText(host, "common.retry");
+      retryButton.click();
+      retryButton.click();
+    });
+    await act(async () => { await actionPromise; });
+    expect(scanNativeSessionCatalog).toHaveBeenCalledTimes(4);
+    const review = document.querySelector('[role="alertdialog"]')!;
+    expect(review.textContent).toContain("settings.sessionImport.reviewOneTitle");
+    expect(review.textContent).toContain("settings.sessionImport.reviewGrowth");
+    expect(review.textContent).not.toContain("settings.sessionImport.reviewHidden");
+    expect(createSession).toHaveBeenCalledOnce();
+    await act(async () => {
+      const confirm = buttonWithText(review, "settings.sessionImport.reviewOneConfirm");
+      confirm.click();
+      confirm.click();
+    });
+    await act(async () => { await actionPromise; });
+    expect(createSession.mock.calls.map(([draft]) => draft.name)).toEqual([first!.title, retry!.title]);
+    expect(createSession.mock.calls[1]![0].catalogImport?.snapshotToken).toBe("after-review");
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selectedOutsideFilter:1");
+    expect([...host.querySelectorAll(".task-import-results button:not([aria-expanded])")].map((row) => row.textContent))
+      .toEqual(["First receipt", "Retry receipt"]);
+    await searchCatalog(host, other!.title!);
+    expect(host.querySelector('.task-import-row [role="checkbox"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector(".task-import-row.is-error em")?.textContent).toBe("settings.sessionImport.changed");
+    expect(scanNativeSessionCatalog.mock.calls.map(([, options]) => options?.force)).toEqual([false, true, true, true, true, true]);
+  });
+
   it("reports a failed preflight on its original row without submitting or exposing the source error", async () => {
     const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => catalog([
       entry({ id: "broken", reference: "native://broken", title: "Broken task", placement: "dialogue" })
@@ -873,6 +935,15 @@ describe("TaskImportSettings", () => {
     expect(current.createTarget).not.toHaveBeenCalled();
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:1");
     expect(container.querySelector(".task-import-row--direct.is-error em")?.textContent).toBe("settings.sessionImport.scanSourceFailed");
+    const changed = catalog([entry({ id: "broken", reference: "native://broken", title: "Broken task", placement: "dialogue",
+      existingSessionId: "another-session" })]);
+    scanNativeSessionCatalog.mockResolvedValueOnce(changed).mockResolvedValueOnce(changed);
+    await act(async () => buttonWithText(container, "common.retry").click());
+    await act(async () => { await expect(actionPromise).rejects.toThrow("settings.sessionImport.changed"); });
+    expect(current.createTarget).not.toHaveBeenCalled();
+    expect(current.createSession).not.toHaveBeenCalled();
+    expect(current.moveSessionProject).not.toHaveBeenCalled();
+    expect(container.querySelector(".task-import-row--direct")?.textContent).not.toContain("common.retry");
   });
 
   it("keeps partial import results when refresh fails and retries only failed tasks", async () => {

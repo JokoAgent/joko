@@ -104,14 +104,14 @@ mountedIt("imports only the recent filtered project task through the mounted Set
   let releaseBinding!: () => void;
   const bindingGate = new Promise<void>((resolve) => { releaseBinding = resolve; });
   let directory = "";
-  let omitOlderOnce = false;
+  let omitOnce: string | undefined;
   let recentBytes = 1_073_741_824;
   let scansAfterBinding = 0;
   class CatalogAdapter extends InstrumentedFakeAdapter {
     async scanNativeSessionCatalog(): Promise<NativeSessionCatalogResult> {
       if (bound.length > 0) scansAfterBinding += 1;
-      const omitOlder = omitOlderOnce;
-      omitOlderOnce = false;
+      const omitted = omitOnce;
+      omitOnce = undefined;
       const row = (id: string, title: string, age: number, placement: "project" | "dialogue"): NativeSessionCatalogEntry => ({
         // After adoption, surface the active identity and let the real host exclude the same placement.
         nativeReference: bound.includes(`fake://catalog/${id}`) ? `fake://active/${id}` : `fake://catalog/${id}`,
@@ -126,7 +126,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
           row("older", "Quartz notes", 12, "project"),
           row("dialogue", "Unrelated dialogue", 1, "dialogue"),
           ...Array.from({ length: 48 }, (_, index) => row(`archive-${index}`, `Archive ${index}`, 40, "project"))
-        ].filter((entry) => !(omitOlder && entry.nativeSessionId === "older")),
+        ].filter((entry) => entry.nativeSessionId !== omitted),
         rejectedCount: 0
       };
     }
@@ -209,7 +209,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await search.fill("Quartz");
     const older = catalog.locator(".task-import-row").filter({ hasText: "Quartz notes" });
     await older.getByRole("checkbox").click();
-    omitOlderOnce = true;
+    omitOnce = "older";
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
     await older.getByText("The task or its destination changed. Review the latest scan.", { exact: true }).waitFor();
     await catalog.getByRole("button", { name: "Import selected", exact: true }).waitFor();
@@ -218,8 +218,17 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     expect(bound).toEqual([]);
     await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();
     await expect.poll(() => footer.textContent()).toBe("1 selected · Source size: 1,073,741,824 B");
-    recentBytes += 1;
+    const recent = catalog.locator(".task-import-row").filter({ hasText: "Quartz draft" });
+    omitOnce = "recent";
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
+    const retryRecent = recent.getByRole("button", { name: "Retry: Quartz draft", exact: true });
+    await retryRecent.waitFor();
+    expect(await older.getByRole("checkbox").isChecked()).toBe(false);
+    expect(bindingStarted).toBe(false);
+    await recent.getByRole("checkbox").click();
+    await expect.poll(() => footer.textContent()).toBe("0 selected");
+    recentBytes += 1;
+    await retryRecent.click();
     const updated = page.getByRole("alertdialog", { name: "Import this task?" });
     await updated.getByText("Source size: 1,073,741,825 B", { exact: true }).waitFor();
     await updated.getByText("The selected source files exceed 1 GiB.", { exact: true }).waitFor();
@@ -245,6 +254,8 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     expect(await progress.count()).toBe(0);
     await expect.poll(() => titles.allTextContents(), { timeout: 20_000 }).toEqual(["Quartz notes"]);
     expect(await older.locator("em").textContent()).toBe("The task or its destination changed. Review the latest scan.");
+    expect(await older.getByRole("checkbox").isChecked()).toBe(false);
+    await older.getByRole("button", { name: "Retry: Quartz notes", exact: true }).waitFor();
     expect(bound).toEqual(["fake://catalog/recent"]);
     const imported = sessions();
     expect(imported).toMatchObject([{ projectId: targetId, binding: { nativeSessionId: "recent" } }]);
