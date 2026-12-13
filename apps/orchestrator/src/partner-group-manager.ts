@@ -208,14 +208,18 @@ export class PartnerGroupManager {
       if (reply) { lastReplyAt = reply.createdAt; lastReplySequence = reply.sequence; break; }
       if (page.length < 100) break; before = page[0]!.sequence;
     }
-    const openPlan = this.options.storage.openPlan(group.id), members = this.#members(group).map(({ profile: _profile, ...member }) => member);
-    return { id: group.id, revision: group.revision, lifecycle: group.lifecycle, name: group.name, replyMode: group.replyMode,
+    const openPlan = this.options.storage.openPlan(group.id), roster = this.#members(group);
+    const members = roster.map(({ profile: _profile, ...member }) => member);
+    const readThrough = this.options.storage.readThrough(group.id, deviceId);
+    const summary: PartnerGroupSummary = { id: group.id, revision: group.revision, lifecycle: group.lifecycle, name: group.name, replyMode: group.replyMode,
       speakingMode: group.speakingMode, organizerPartnerId: this.#organizer(group)?.partnerId ?? null,
       projectDir: controller ? null : group.projectDir, projectDirName: group.projectDir === null ? null : basename(group.projectDir), members,
       lastMessage: last ? { authorKind: last.authorKind, authorName: last.authorName, content: clampGroupText(last.content, 80), createdAt: last.createdAt } : null,
-      lastReplyAt, unread: lastReplySequence > this.options.storage.readThrough(group.id, deviceId),
+      lastReplyAt, unread: lastReplySequence > readThrough,
       planningPartnerId: this.#states.get(group.id)?.planning?.partnerId ?? null, speakers: this.#speakers(group.id),
       openPlan: openPlan ? this.#planView(openPlan, controller) : null, createdAt: group.createdAt, updatedAt: group.updatedAt };
+    const avatars = roster.map(({ profile }) => profile?.avatar ?? null);
+    return { ...summary, projectionDigest: operationBodyHash([summary, avatars, last?.sequence ?? 0, lastReplySequence, readThrough]).slice("sha256:".length) };
   }
   list(deviceId: string, controller = false): { readonly revision: number; readonly groups: readonly PartnerGroupSummary[] } {
     this.#assertStarted(); return { revision: this.options.storage.directoryRevision(), groups: this.options.storage.list()
@@ -608,6 +612,12 @@ export class PartnerGroupManager {
       if (current.phase !== "archived") this.options.storage.updateLane(current, { phase: "archived", sessionId: current.sessionId, profileVersion: current.profileVersion });
     }
     await this.options.work.trashGroup(groupId); this.options.storage.finishDelete(groupId); this.#states.delete(groupId); this.#emit(groupId, "deleted");
+  }
+  memberPresentationChanged(partnerId: string): void {
+    if (!this.#started || this.#closed) return;
+    for (const group of this.options.storage.list()) {
+      if (group.lifecycle === "active" && group.memberIds.includes(partnerId)) this.#emit(group.id, "projection");
+    }
   }
   async partnerLifecycle(partnerId: string, lifecycle: "active" | "paused" | "archived" | "deleted"): Promise<void> {
     if (!this.#started) return;

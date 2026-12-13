@@ -88,6 +88,7 @@ export class MobilePartnerGroupRoster {
   #epoch = 0;
   #flights = new Map<string, AbortController>();
   #transports = new Map<string, { readonly abort: AbortController; readonly value: MobilePartnerGroupSourceTransport }>();
+  #cursors = new Map<string, { owner: string; sequence: bigint }>();
   #writes = new Map<string, Promise<void>>();
   #cacheEpoch = new Map<string, number>();
   #recoveries = new Map<string, ReturnType<typeof createMobileDirectoryReadRecovery>>();
@@ -123,6 +124,7 @@ export class MobilePartnerGroupRoster {
     }
     const old = new Map(this.#snapshot.map(shard => [shard.source.key, shard]));
     for (const key of old.keys()) if (!keys.has(key)) {
+      this.#cursors.delete(key);
       this.#cacheEpoch.set(key, (this.#cacheEpoch.get(key) ?? 0) + 1);
       this.#flights.get(key)?.abort(); this.#flights.delete(key); this.#queue.delete(key);
       this.#transports.get(key)?.abort.abort(); this.#transports.delete(key);
@@ -185,6 +187,11 @@ export class MobilePartnerGroupRoster {
       }).then(({ transport, catalog }) => {
         if (!current()) return;
         if (!transport.isCurrent()) throw new Error("The group directory owner changed.");
+        const cursor = this.#cursors.get(key);
+        if (cursor?.owner === transport.ownerKey && catalog.changeSequence < cursor.sequence) {
+          throw new Error("The group directory is older than its last confirmed state.");
+        }
+        this.#cursors.set(key, { owner: transport.ownerKey, sequence: catalog.changeSequence });
         recovery.succeeded();
         this.#transports.set(key, { abort, value: transport });
         const rows = display(catalog), savedAt = this.now();

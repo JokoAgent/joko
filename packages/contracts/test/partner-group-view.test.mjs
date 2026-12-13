@@ -51,6 +51,26 @@ test("background retirement rejects late effects and the same current view can r
 });
 
 async function settle() { for (let index = 0; index < 20; index++) await Promise.resolve(); }
+test("refreshes a changed group projection at a stable cursor and never orders digests as revisions", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const source = api(), view = new PartnerGroupViewController(source);
+  let name = "First", digest = "f", sequence = 8n, detailSequence = 8n, reads = 0;
+  const projected = () => ({ ...group, name, projectionDigest: digest.repeat(64) });
+  source.list = async () => create(ListPartnerGroupsResponseSchema, { revision: { value: 1n }, groups: [projected()], changeSequence: sequence });
+  source.get = async () => { reads++; return create(GetPartnerGroupResponseSchema, { detail: { group: projected() }, changeSequence: detailSequence }); };
+  view.select(group.id); view.setActive(true); await settle();
+  assert.equal(view.group().name, "First");
+  name = "Renamed"; digest = "a";
+  context.mock.timers.tick(1000); await settle();
+  assert.equal(view.group().name, "Renamed"); assert.equal(reads, 2);
+  context.mock.timers.tick(1000); await settle(); assert.equal(reads, 2);
+  sequence = 7n; name = "Old"; digest = "e"; context.mock.timers.tick(1000); await settle();
+  assert.equal(view.state.catalog.groups[0].name, "Renamed"); assert.equal(reads, 2);
+  sequence = 9n; detailSequence = 7n; context.mock.timers.tick(1000); await settle();
+  assert.equal(view.group().name, "Renamed");
+  name = "Current"; detailSequence = 9n; context.mock.timers.tick(1000); await settle();
+  assert.equal(view.group().name, "Current"); view.dispose();
+});
 test("finite observation discovers a later group from an empty directory without opening a change stream", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const source = api(); let groups = [], sequence = 0n, lists = 0, streams = 0;

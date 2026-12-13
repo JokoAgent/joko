@@ -44,6 +44,7 @@ export function createPartnerGroupApi(input: { readonly rpc: PartnerGroupRpc; re
   const invoke = async <T>(signal: AbortSignal, action: () => Promise<T>): Promise<T> => { check(signal); const result = await action(); check(signal); return result; };
   const group = (value: PartnerGroupSummary | undefined, expected?: string) => {
     if (!value || !value.id || expected !== undefined && value.id !== expected || !value.revision || value.revision.value < 1n
+      || value.projectionDigest !== undefined && !/^[0-9a-f]{64}$/u.test(value.projectionDigest)
       || new Set(value.members.map(member => member.partnerId)).size !== value.members.length) throw new Error("The group response owner is invalid."); return value;
   };
   const planOwner = (groupId: string, plan: PartnerGroupPlan) => { if (!plan.id || plan.groupId !== groupId || !plan.revision || plan.revision.value < 1n) throw new Error("The plan response owner is invalid."); };

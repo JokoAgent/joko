@@ -154,6 +154,7 @@ export interface PartnerManagerOptions {
   readonly resumeIndependentReturns?: (partnerId: string) => Promise<void>;
   readonly pauseGoal?: (sessionId: string, operationId: string) => Promise<void>;
   readonly onRoutineLifecycle?: (partnerId: string, state: PartnerLifecycle) => Promise<void>;
+  readonly onGroupMemberPresentationChanged?: (partnerId: string) => void;
   readonly routineModel?: (partnerId: string, key: string) => PartnerModelRouteRecord | undefined;
   readonly prepareImportDeletion?: (partnerId: string) => Promise<void>;
   readonly isSavedPackageMissingDefault?: (profile: PartnerProfileRecord, assertCurrent: () => void) => Promise<boolean>;
@@ -224,6 +225,7 @@ export class PartnerManager {
   readonly #resumeIndependentReturns: PartnerManagerOptions["resumeIndependentReturns"];
   readonly #pauseGoal: PartnerManagerOptions["pauseGoal"];
   readonly #routineLifecycle: PartnerManagerOptions["onRoutineLifecycle"];
+  readonly #onGroupMemberPresentationChanged: PartnerManagerOptions["onGroupMemberPresentationChanged"];
   readonly #routineModel: PartnerManagerOptions["routineModel"];
   readonly #locks = new Map<string, Promise<void>>();
   readonly #pauseFlights = new Map<string, Promise<void>>();
@@ -245,6 +247,7 @@ export class PartnerManager {
     this.#resumeIndependentReturns = options.resumeIndependentReturns;
     this.#pauseGoal = options.pauseGoal;
     this.#routineLifecycle = options.onRoutineLifecycle;
+    this.#onGroupMemberPresentationChanged = options.onGroupMemberPresentationChanged;
     this.#routineModel = options.routineModel;
     this.#prepareImportDeletion = options.prepareImportDeletion;
     this.#isSavedPackageMissingDefault = options.isSavedPackageMissingDefault;
@@ -940,7 +943,16 @@ export class PartnerManager {
       }
       assertCurrent?.();
       const updated = this.#store.updatePartner(partnerId, expectedRevision, patch, usesDefaults ? capabilities : undefined);
-      return this.#initializeCurrent(updated.id);
+      try { return await this.#initializeCurrent(updated.id); }
+      finally {
+        if (this.#onGroupMemberPresentationChanged) {
+          try {
+            const latest = this.#store.getPartner(partnerId);
+            if (latest.displayName !== current.displayName || JSON.stringify(latest.avatar) !== JSON.stringify(current.avatar)
+              || latest.initializationState !== current.initializationState) this.#onGroupMemberPresentationChanged(partnerId);
+          } catch { /* A committed profile remains authoritative. Directory reads recompute its projection. */ }
+        }
+      }
     });
   }
 

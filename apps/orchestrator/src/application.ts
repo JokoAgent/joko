@@ -2690,6 +2690,7 @@ export async function createOrchestratorApplication(
     routineModel: (partnerId, key) => partnerRoutines?.engine.list(partnerId).find(routine =>
       key === `routine:${routine.id}` || key.startsWith(`routine:${routine.id}:`))?.modelOverride ?? undefined,
     onRoutineLifecycle: async (partnerId, state) => { await partnerRoutines?.lifecycle(partnerId, state); await partnerGroups?.partnerLifecycle(partnerId, state); await partnerMessaging?.lifecycle(partnerId, state); },
+    onGroupMemberPresentationChanged: partnerId => partnerGroups?.memberPresentationChanged(partnerId),
     prepareImportDeletion: async partnerId => { await partnerImports?.prepareDeletion(partnerId); await startupPartnerImportRuntime?.close();
       partnerMemoryPreferences.remove(partnerStore.getPartner(partnerId).homeTargetId);
       partnerConnectionPreferences.remove(partnerStore.getPartner(partnerId).homeTargetId); },

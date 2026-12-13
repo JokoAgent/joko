@@ -44,7 +44,7 @@ class OwnerProbeAdapter extends FakeBackendAdapter {
     return super.createSession(input, context);
   }
 }
-async function fixture() {
+async function fixture(onGroupMemberPresentationChanged?: (partnerId: string) => void) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-runtime-"));
   const store = new OperationalStore(join(root, "operations.db")), profiles = new PartnerStore(join(root, "profiles.db")), groups = new PartnerGroupStore(join(root, "groups.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
@@ -57,7 +57,7 @@ async function fixture() {
     workerMemoryHome: (...args) => collaborationPartners.admitWorkerHome(...args) });
   runtime = new PartnerGroupSessionRuntime(groups, profiles, store, host, workspaces); await host.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host, workspaceService: workspaces, homesRoot: join(root, "homes"),
-    ownedIndependentSessions: id => runtime.ownedSessions(id) });
+    onGroupMemberPresentationChanged, ownedIndependentSessions: id => runtime.ownedSessions(id) });
   cleanups.push(async () => { await host.dispose(); profiles.close(); groups.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const members: PartnerProfileRecord[] = [];
   for (const name of ["Author", "Editor"]) members.push(await partners.createPartner({ requestId: `group-profile-${name}`, expectedDirectoryRevision: profiles.directoryState().revision,
@@ -352,10 +352,12 @@ describe("Hidden Partner group native execution", () => {
     expect(current.operationId).not.toBe(original.operationId); expect(current).toMatchObject({ phase: "ready", sessionId: resumed.sessionId }); expect(f.adapter.privateOwners).toEqual([f.members[0]!.id]);
   });
   it("authenticates the generated group HTTP service and controls its real Host conversation independently of ordinary sessions", async () => {
-    const f = await fixture(), directories = new PartnerGroupWorkspaces(f.store, f.root); await directories.initialize();
+    let activeGroups: PartnerGroupManager | undefined;
+    const f = await fixture(id => activeGroups?.memberPresentationChanged(id)), directories = new PartnerGroupWorkspaces(f.store, f.root); await directories.initialize();
     const groups = new PartnerGroupManager({ storage: f.groups, partners: f.partners, runtime: f.runtime, work: directories,
       attachments: new PartnerGroupAttachments(f.artifacts), decidePlan: async () => ({ needsPlan: false }),
       changed: (groupId, change) => { f.groups.appendChange(groupId, change); }, notifyStep: async () => undefined }); await groups.start();
+    activeGroups = groups;
     const connections = new ConnectionManager(f.store), challenge = connections.issuePairing("Group observer"), paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Group observer" });
     const server = await createPublicServer({ config: { publicOrigin: "http://127.0.0.1", allowInsecureLoopback: true, allowInsecureLan: false,
       corsOrigins: [], webDirectory: join(f.root, "no-web"), dataDirectory: f.root }, store: f.store, connections, artifacts: f.artifacts, blobTransfers: {},
@@ -367,10 +369,34 @@ describe("Hidden Partner group native execution", () => {
       const client = createClient(contract.PartnerGroupService, transport), catalog = await client.listPartnerGroups({});
       const created = await client.createPartnerGroup({ requestId: "formal-group-create", expectedDirectoryRevision: catalog.revision, name: "Working group", memberIds: f.members.map(member => member.id) });
       expect(created.group?.members).toHaveLength(2); const groupId = created.group!.id;
+      const readGroup = async () => (await client.listPartnerGroups({})).groups.find(row => row.id === groupId)!;
+      const original = await readGroup(), epoch = f.groups.configurationChangeSequence(groupId);
+      expect(original.projectionDigest).toMatch(/^[a-f0-9]{64}$/u);
+      expect(original.projectionDigest).toBe(created.group!.projectionDigest);
+      const cursor = f.groups.latestChangeSequence();
+      const member = f.partners.getPartner(f.members[0]!.id);
+      const renamed = await f.partners.updatePartner(member.id, member.revision, { displayName: "Revised author" });
+      const changed = await readGroup();
+      expect(changed.members.some(item => item.name === "Revised author")).toBe(true);
+      expect(changed.projectionDigest).not.toBe(original.projectionDigest);
+      expect(f.groups.changes(cursor)).toContainEqual(expect.objectContaining({ groupId, change: "projection" }));
+      await f.partners.updatePartner(renamed.id, renamed.revision, { avatar: "leaf" });
+      const avatar = await readGroup();
+      expect(avatar.projectionDigest).not.toBe(changed.projectionDigest);
+      expect(avatar.revision).toEqual(original.revision);
+      expect(f.groups.configurationChangeSequence(groupId)).toBe(epoch);
       await client.sendPartnerGroupMessage({ groupId, expectedRevision: created.group!.revision, clientId: "formal-group-message", text: "Inspect the result" });
       await vi.waitFor(() => expect(groups.detail(groupId, paired.connection.deviceId).round.canContinue).toBe(true), { timeout: 5_000 });
       const detail = await client.getPartnerGroup({ groupId }); expect(detail.detail?.messages.filter(message => message.authorKind === contract.PartnerGroupAuthorKind.PARTNER).length).toBeGreaterThan(0);
-      await client.markPartnerGroupRead({ groupId, throughSequence: detail.detail!.messages.at(-1)!.sequence }); expect((await client.listPartnerGroups({})).groups.find(group => group.id === groupId)?.unread).toBe(false);
+      expect(detail.detail!.group!.projectionDigest).not.toBe(avatar.projectionDigest);
+      expect(detail.changeSequence).toBeGreaterThan(BigInt(cursor));
+      const beforeRead = await readGroup();
+      expect(beforeRead.unread).toBe(true);
+      await client.markPartnerGroupRead({ groupId, throughSequence: detail.detail!.messages.at(-1)!.sequence });
+      const read = await readGroup();
+      expect(read.unread).toBe(false);
+      expect(read.projectionDigest).not.toBe(beforeRead.projectionDigest);
+      expect((await client.getPartnerGroup({ groupId })).detail?.group?.projectionDigest).toBe(read.projectionDigest);
       await client.continuePartnerGroup({ groupId }); await client.stopPartnerGroup({ groupId });
       const current = await client.getPartnerGroup({ groupId }); await client.deletePartnerGroup({ groupId, expectedRevision: current.detail!.group!.revision });
       expect((await client.getPartnerGroupCreation({ requestId: "formal-group-create" })).retired).toBe(true);

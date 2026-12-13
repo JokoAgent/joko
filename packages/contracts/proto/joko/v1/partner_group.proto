@@ -88,6 +88,7 @@ enum PartnerGroupChangeKind {
   PARTNER_GROUP_CHANGE_KIND_ROUND = 5;
   PARTNER_GROUP_CHANGE_KIND_PLAN = 6;
   PARTNER_GROUP_CHANGE_KIND_READ = 7;
+  PARTNER_GROUP_CHANGE_KIND_PROJECTION = 8;
 }
 enum PartnerGroupPlanAction {
   PARTNER_GROUP_PLAN_ACTION_UNSPECIFIED = 0;
@@ -178,6 +179,8 @@ message PartnerGroupSummary {
   google.protobuf.Timestamp created_at = 16;
   google.protobuf.Timestamp updated_at = 17;
   bool deleting = 18;
+  // Equality of this reader's visible summary, never a mutation precondition.
+  optional string projection_digest = 19;
 }
 message PartnerGroupDetail {
   PartnerGroupSummary group = 1;
@@ -209,7 +212,11 @@ message ListPartnerGroupsResponse { Revision revision = 1; repeated PartnerGroup
 message CreatePartnerGroupRequest { string request_id = 1; Revision expected_directory_revision = 2; string name = 3; repeated string member_ids = 4; }
 message CreatePartnerGroupResponse { PartnerGroupSummary group = 1; }
 message GetPartnerGroupRequest { string group_id = 1; optional uint64 before_sequence = 2; }
-message GetPartnerGroupResponse { PartnerGroupDetail detail = 1; repeated PartnerGroupInteraction interactions = 2; }
+message GetPartnerGroupResponse {
+  PartnerGroupDetail detail = 1;
+  repeated PartnerGroupInteraction interactions = 2;
+  optional uint64 change_sequence = 3;
+}
 message UpdatePartnerGroupRequest {
   string group_id = 1;
   Revision expected_revision = 2;

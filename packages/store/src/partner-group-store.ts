@@ -91,7 +91,7 @@ export class PartnerGroupStore {
   appendChange(groupId: string, change: PartnerGroupChange): PartnerGroupChangeNotice {
     return this.#write(() => {
       const group = this.find(identity(groupId)), revision = group?.revision ?? 0, directoryRevision = this.directoryRevision() + 1, createdAt = this.#time();
-      const kind = choice(change, ["created", "updated", "deleted", "messages", "round", "plan", "read"]);
+      const kind = choice(change, ["created", "updated", "deleted", "messages", "round", "plan", "read", "projection"]);
       const inserted = this.#db.prepare("INSERT INTO group_changes(group_id,group_revision,directory_revision,change,created_at) VALUES (?,?,?,?,?)")
         .run(groupId, revision, directoryRevision, kind, createdAt);
       const notice = { sequence: integer(Number(inserted.lastInsertRowid), 1), groupId, groupRevision: revision, directoryRevision, change: kind, createdAt };
@@ -388,7 +388,7 @@ export class PartnerGroupStore {
   }
   #change(row: Row): PartnerGroupChangeNotice {
     return { sequence: integer(row["sequence"], 1), groupId: identity(row["group_id"]), groupRevision: integer(row["group_revision"], 0),
-      directoryRevision: integer(row["directory_revision"], 1), change: choice(row["change"], ["created", "updated", "deleted", "messages", "round", "plan", "read"]), createdAt: integer(row["created_at"], 0) };
+      directoryRevision: integer(row["directory_revision"], 1), change: choice(row["change"], ["created", "updated", "deleted", "messages", "round", "plan", "read", "projection"]), createdAt: integer(row["created_at"], 0) };
   }
   #group(row: Row): PartnerGroupRecord {
     const id = identity(row["id"]);

@@ -28,6 +28,22 @@ function model(storage: ReturnType<typeof store>, resolve: ConstructorParameters
   const result = new MobilePartnerGroupRoster(storage, resolve, () => 1234); models.push(result); return result;
 }
 describe("paired group directory display ownership", () => {
+  it("keeps the original source cursor while accepting presentation changes at the same sequence", async () => {
+    vi.useFakeTimers();
+    let name = "Current", sequence = 6n;
+    const roster = model(store(), async (id, signal) => transport(id, async () => {
+      const value = catalog(name); value.changeSequence = sequence; return value;
+    }, signal));
+    roster.setSources([source("a")]); roster.setActive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    name = "Renamed"; roster.refresh(); await vi.advanceTimersByTimeAsync(0);
+    expect(roster.snapshot[0]?.display[0]?.name).toBe("Renamed");
+    name = "Stale"; sequence = 5n; roster.refresh(); await vi.advanceTimersByTimeAsync(0);
+    expect(roster.snapshot[0]?.display[0]?.name).toBe("Renamed");
+    expect(roster.transport(source("a").key)).toBeUndefined();
+    name = "Recovered"; sequence = 7n; roster.refresh(); await vi.advanceTimersByTimeAsync(0);
+    expect(roster.snapshot[0]?.display[0]?.name).toBe("Recovered");
+  });
   it("recovers a transient source and ends a stalled cold read without waiting indefinitely", async () => {
     vi.useFakeTimers();
     let offline = true;

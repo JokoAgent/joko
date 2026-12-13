@@ -22,7 +22,7 @@ export type PartnerGroupMemberStatus = "active" | "paused" | "error" | "archived
 export type PartnerGroupPlanStatus = "proposed" | "running" | "waiting" | "done" | "stopped" | "dismissed" | "superseded";
 export type PartnerGroupPlanStepStatus = "pending" | "running" | "done" | "failed";
 export type PartnerGroupSpeakerActivity = "reply" | "planning" | "step";
-export type PartnerGroupChange = "created" | "updated" | "deleted" | "messages" | "round" | "plan" | "read";
+export type PartnerGroupChange = "created" | "updated" | "deleted" | "messages" | "round" | "plan" | "read" | "projection";
 export interface PartnerGroupChangeNotice {
   readonly sequence: number;
   readonly groupId: string;
@@ -145,6 +145,7 @@ export interface PartnerGroupRound {
 }
 
 export interface PartnerGroupSummary {
+  readonly projectionDigest?: string;
   readonly id: string;
   readonly revision: number;
   readonly lifecycle: "active" | "deleting";

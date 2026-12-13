@@ -14,7 +14,7 @@ const messageKinds = ["message", "round-end", "notice", "plan", "plan-end"] as c
 const notices = ["member-failed", "member-timeout", "member-unavailable", "plan-failed", "plan-stopped", "workdir-unavailable"] as const;
 const categories = ["image", "pdf", "text", "office", "file"] as const, planStates = ["proposed", "running", "waiting", "done", "stopped", "dismissed", "superseded"] as const;
 const stepStates = ["pending", "running", "done", "failed"] as const, activities = ["reply", "planning", "step"] as const;
-const changes = ["created", "updated", "deleted", "messages", "round", "plan", "read"] as const;
+const changes = ["created", "updated", "deleted", "messages", "round", "plan", "read", "projection"] as const;
 const planActions = ["start", "dismiss", "continue", "retry"] as const, editActions = ["reassign", "remove"] as const;
 
 export function createPartnerGroupConnectService(manager: PartnerGroupManager | undefined, store: OperationalStore,
@@ -52,7 +52,8 @@ export function createPartnerGroupConnectService(manager: PartnerGroupManager | 
         return [create(wire.PartnerGroupInteractionSchema, { partnerId: lane.partnerId, sessionId: session.id, backendId: session.backendId, targetId: session.targetId,
           generation: BigInt(session.binding.generation), interactions: pending.map(item => toProtoInteraction(item, { backendId: session.backendId, targetId: session.targetId })) })];
       });
-      return create(wire.GetPartnerGroupResponseSchema, { detail: toDetail(result), interactions });
+      return create(wire.GetPartnerGroupResponseSchema, { detail: toDetail(result), interactions,
+        changeSequence: BigInt(owner().options.storage.latestChangeSequence()) });
     }),
     updatePartnerGroup: (request, context) => invoke(context, async value => {
       value.visible(request.groupId);
@@ -150,6 +151,7 @@ function fromAttachment(value: wire.PartnerGroupAttachment): PartnerGroupAttachm
 function toAttachment(value: PartnerGroupAttachment) { return create(wire.PartnerGroupAttachmentSchema, { id: value.id, name: value.name, category: enumValue(value.category, categories), blob: toProtoBlobRef(value.blob), annotated: value.annotated }); }
 export function toGroup(value: PartnerGroupSummary) {
   return create(wire.PartnerGroupSummarySchema, { id: value.id, revision: revision(value.revision), name: value.name, deleting: value.lifecycle === "deleting",
+    projectionDigest: value.projectionDigest,
     replyMode: enumValue(value.replyMode, replyModes), speakingMode: enumValue(value.speakingMode, speakingModes), organizerPartnerId: value.organizerPartnerId ?? undefined,
     projectDir: value.projectDir ?? undefined, projectDirName: value.projectDirName ?? undefined,
     members: value.members.map(member => create(wire.PartnerGroupMemberSchema, { partnerId: member.partnerId, name: member.name, status: enumValue(member.status, memberStates) })),

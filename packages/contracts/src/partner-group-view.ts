@@ -77,14 +77,19 @@ export class PartnerGroupViewController {
           const catalog = await boundedGroupRead(signal, current => this.api.list(current));
           if (!this.#current(epoch, signal)) return;
           if (catalogRead !== this.#catalogReadEpoch) { refresh.again = true; continue; }
+          if (catalog.changeSequence < (previousSequence ?? 0n)
+            || catalog.changeSequence < (this.#state.detail?.changeSequence ?? 0n)) continue;
           this.#update({ catalog, status: "ready", error: undefined });
-          let needsDetail = refresh.forceDetail || previousSequence !== catalog.changeSequence;
+          let needsDetail = refresh.forceDetail || previousSequence !== catalog.changeSequence
+            || this.#state.detail?.changeSequence !== undefined && this.#state.detail.changeSequence < catalog.changeSequence;
           refresh.forceDetail = false;
           while (this.#current(epoch, signal)) {
             const selectedId = this.#state.selectedId;
             if (!selectedId) break;
-            if (!catalog.groups.some(group => group.id === selectedId)) { this.#update({ selectedId: undefined, detail: undefined }); break; }
-            if (!needsDetail && this.#state.detail?.detail?.group?.id === selectedId) break;
+            const listed = catalog.groups.find(group => group.id === selectedId);
+            if (!listed) { this.#update({ selectedId: undefined, detail: undefined }); break; }
+            const displayed = this.#state.detail?.detail?.group;
+            if (!needsDetail && displayed?.id === selectedId && listed.projectionDigest === displayed.projectionDigest) break;
             await this.#detail(selectedId, signal);
             if (!this.#current(epoch, signal)) return;
             if (this.#state.selectedId === selectedId && this.#state.detail?.detail?.group?.id === selectedId && !refresh.forceDetail) break;
@@ -108,8 +113,14 @@ export class PartnerGroupViewController {
   async #detail(groupId: string, signal: AbortSignal): Promise<void> {
     const epoch = this.#epoch, read = ++this.#readEpoch, response = await boundedGroupRead(signal, current => this.api.get(groupId, undefined, current));
     if (!this.#current(epoch, signal) || read !== this.#readEpoch || this.#state.selectedId !== groupId) return;
+    if (this.#stale(response)) throw new Error("The group changed during refresh.");
     const previous = this.#state.detail?.detail, incoming = response.detail!;
     this.#update({ detail: { ...response, detail: mergeDetail(previous, incoming) } });
+  }
+  #stale(response: GetPartnerGroupResponse): boolean {
+    const sequence = response.changeSequence;
+    return sequence !== undefined && (sequence < (this.#state.catalog?.changeSequence ?? 0n)
+      || sequence < (this.#state.detail?.changeSequence ?? 0n));
   }
   async older(): Promise<void> {
     const selectedId = this.#state.selectedId, previous = this.#state.detail, signal = this.#abort?.signal;
@@ -117,7 +128,7 @@ export class PartnerGroupViewController {
     const epoch = this.#epoch;
     await this.action(async current => {
       const response = await boundedGroupRead(current, signal => this.api.get(selectedId, first.sequence, signal));
-      if (!this.#current(epoch, current) || this.#state.selectedId !== selectedId) return;
+      if (!this.#current(epoch, current) || this.#state.selectedId !== selectedId || this.#stale(response)) return;
       const latest = this.#state.detail;
       if (latest?.detail) this.#update({ detail: { ...latest, detail: { ...latest.detail, messages: mergeMessages(response.detail!.messages, latest.detail.messages),
         plans: mergePlans(response.detail!.plans, latest.detail.plans), hasMoreBefore: response.detail!.hasMoreBefore } } });
