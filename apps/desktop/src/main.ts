@@ -2012,6 +2012,7 @@ function createWindow(): void {
         } else {
           if (nativeTaskStatusSupported) await verifyPackagedSmokeNativeTaskStatus(window);
           if (packagedSmokeScope === "full") {
+            if (process.platform === "win32") await verifyPackagedSmokeCredentialReads();
             await verifyPackagedSmokeRuntimeProcessMonitor(window);
             if (process.platform === "win32" || process.platform === "darwin") await verifyPackagedSmokeFullscreen(window);
             await verifyPackagedSmokeSessionWindow(window);
@@ -2060,6 +2061,32 @@ function createWindow(): void {
   } else {
     beginMainUiLoadRecovery();
   }
+}
+
+async function verifyPackagedSmokeCredentialReads(): Promise<void> {
+  if (!secureStorageAvailable()) throw new Error("Windows secure storage is unavailable.");
+  const profileId = `smoke-${randomUUID()}`;
+  const readings: { calls: number; synchronousMs: number }[] = [];
+  const readsPerRevision = 16;
+  try {
+    for (let revision = 0; revision < 2; revision++) {
+      const secret = randomUUID();
+      await storeCredential(profileId, secret);
+      const timing = { calls: 0, synchronousMs: 0 };
+      for (let i = 0; i < readsPerRevision; i++) {
+        if (await readCredential(profileId, timing) !== secret) {
+          throw new Error("The current Windows credential was not returned.");
+        }
+      }
+      if (timing.calls !== 1) throw new Error("Windows must decrypt once per credential revision.");
+      readings.push(timing);
+    }
+  } finally {
+    await deleteCredential(profileId);
+  }
+  if (await readCredential(profileId) !== undefined) throw new Error("The deleted Windows credential remained readable.");
+  process.stdout.write(`JOKO_DESKTOP_CREDENTIAL_READS ${JSON.stringify({ readsPerRevision, readings })}\n`);
+  recordPackagedSmokeProgress("windows_credential_reads_verified");
 }
 
 async function verifyPackagedSmokeDedicatedHardwareState(window: BrowserWindow): Promise<void> {
@@ -11298,7 +11325,7 @@ function managedOrchestratorRecovery(
   return { state: "recoveryRequired", reason };
 }
 
-async function readCredential(profileId: string): Promise<string | undefined> {
+async function readCredential(profileId: string, timing?: { calls: number; synchronousMs: number }): Promise<string | undefined> {
   validateProfileId(profileId);
   const volatile = volatileCredentials.get(profileId);
   if (volatile !== undefined) return volatile;
@@ -11307,7 +11334,14 @@ async function readCredential(profileId: string): Promise<string | undefined> {
     profileId,
     credentialPath(profileId),
     readPrivateFile,
-    ciphertext => safeStorage.decryptString(ciphertext)
+    ciphertext => {
+      if (!timing) return safeStorage.decryptString(ciphertext);
+      const start = performance.now();
+      const plaintext = safeStorage.decryptString(ciphertext);
+      timing.synchronousMs += performance.now() - start;
+      timing.calls++;
+      return plaintext;
+    }
   );
 }
 

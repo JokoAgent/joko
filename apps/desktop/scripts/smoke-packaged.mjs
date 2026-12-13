@@ -253,6 +253,7 @@ async function runSmokeJourney() {
     "new_task_draft_recovered_after_renderer_crash",
     "inspector_lifecycle_verified",
     ...(process.platform === "win32" ? [
+      "windows_credential_reads_verified",
       "timeline_generation_completed",
       "timeline_code_system_clipboard_verified",
       "timeline_mermaid_system_clipboard_verified",
