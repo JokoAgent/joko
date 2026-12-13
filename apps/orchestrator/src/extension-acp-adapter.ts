@@ -95,6 +95,7 @@ interface AcpTurn extends AcpReply {
   dispatched: boolean;
   cancelled: boolean;
   responseReceived?: boolean;
+  textMessageId?: string;
   plan?: { readonly callId: string; readonly input: string };
 }
 
@@ -851,6 +852,20 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       if (reply.totalCharacters + text.length > MAXIMUM_REPLY_CHARS) throw acpError("ACP_REPLY_OVERSIZED", "The task engine reply exceeded the supported size.");
       reply.totalCharacters += text.length;
       const blockKind = kind === "agent_message_chunk" ? "text" : "thinking";
+      const ownedText = blockKind === "text" && turn !== undefined && turn === promptOwner && !turn.context.signal.aborted
+        && turn.context.runtimePolicy === undefined && turn.context.inputQueueItemId && turn.context.inputAttemptId;
+      if (turn && ownedText) {
+        // An optional native ID is a segment boundary, not a durable identity.
+        // Omitted IDs continue the current text; only two known IDs can differ.
+        const messageId = safeIdentifier(update["messageId"]);
+        if (messageId !== undefined && turn.textMessageId !== undefined && messageId !== turn.textMessageId) {
+          await this.flushTurnSegment(turn);
+          if (session.turn !== turn || turn.cancelled || turn.context.signal.aborted || session.closing !== undefined
+            || this.sessions.get(session.id) !== session) return;
+          try { session.owner.assertCurrent(); } catch { return; }
+        }
+        if (messageId !== undefined) turn.textMessageId = messageId;
+      } else if (turn) turn.textMessageId = undefined;
       const previous = reply.blocks.at(-1);
       const nextText = previous?.kind === blockKind ? previous.text + text : text;
       const block = blockKind === "text" ? { kind: "text" as const, text: nextText }
@@ -859,8 +874,6 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       else reply.blocks.push(block);
       // Only text observed on the admitted prompt is replaced by its same-attempt completion.
       // The namespace is local, never an engine-supplied message ID.
-      const ownedText = blockKind === "text" && turn !== undefined && turn === promptOwner && !turn.context.signal.aborted
-        && turn.context.runtimePolicy === undefined && turn.context.inputQueueItemId && turn.context.inputAttemptId;
       const blockId = ownedText ? `assistant-${reply.blockId}-1-${reply.blocks.length - 1}` : `${reply.blockId}-${reply.blocks.length}`;
       const event = { type: blockKind === "text" ? "text_delta" as const : "thinking_delta" as const,
         blockId, delta: text, nativeHistory: {} };
@@ -885,6 +898,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
   }
 
+  private async flushTurnSegment(turn: AcpTurn): Promise<void> {
+    if (turn.blocks.length === 0) return;
+    const blocks = turn.blocks.splice(0);
+    turn.blockId = randomUUID();
+    turn.textMessageId = undefined;
+    await turn.context.emit({ type: "message_complete", role: "assistant", blocks, nativeHistory: {} });
+  }
+
   private async trackAgentContext(session: AcpLiveSession, turn: AcpTurn | undefined, used: number, compacted: boolean): Promise<void> {
     const reading = Math.floor(used);
     const latest = session.latestCompactedContext;
@@ -901,16 +922,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (latest === null && before > 0 && session.closing === undefined && this.sessions.get(session.id) === session) {
       const tokensBefore = reading === 0 || dropped ? before : undefined;
       const tokensAfter = dropped ? reading : undefined;
-      if (turn) {
-        if (turn.blocks.length > 0) {
-          const flushed = [...turn.blocks];
-          turn.blocks.length = 0;
-          turn.blockId = randomUUID();
-          await turn.context.emit({ type: "message_complete", role: "assistant", blocks: flushed, nativeHistory: {} });
-        }
-      } else {
-        await this.flushBackgroundReply(session);
-      }
+      if (turn) await this.flushTurnSegment(turn);
+      else await this.flushBackgroundReply(session);
       const boundary: Extract<EventPayload, { type: "compaction" }> = {
         type: "compaction",
         compactionId: `acp.compaction:${randomUUID()}`,

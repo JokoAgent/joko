@@ -89,6 +89,20 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
       expect(await timeline.getByText("new: " + prompt, { exact: true }).count()).toBe(1);
     };
     await expectOneReply();
+    const segmentsRun = queueRunIdFrom(await submit(clients.operation, connectionId,
+      sendInputMutation(sessionId, initial.version!.generation, "segmented ACP response")));
+    await waitFor(() => clients.run.getRun({ runId: segmentsRun }), result => result.run?.state === RunState.SUCCEEDED, "the segmented ACP reply");
+    const segments = (await clients.session.listSessionTimeline({ sessionId, limit: 100 })).events.flatMap(event =>
+      event.identity?.runId === segmentsRun && event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT
+        ? [event.payload.kind.value.messageId] : []);
+    expect(segments).toHaveLength(2);
+    const expectSegments = async () => {
+      for (const [index, text] of ["ACP progress report.", "ACP final answer."].entries()) {
+        await timeline.locator(`[data-timeline-item-ids~="${segments[index]}"]`).getByText(text, { exact: true }).waitFor();
+        expect(await timeline.getByText(text, { exact: true }).count()).toBe(1);
+      }
+    };
+    await expectSegments();
     await observer.page.getByRole("button", { name: "Task account", exact: true }).click();
     const task = observer.page.getByRole("dialog", { name: "Task account" });
     await task.getByText("Independent identity", { exact: true }).waitFor();
@@ -117,6 +131,7 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
         .getByRole("button", { name: "Connect", exact: true }).click();
     }
     await expectOneReply();
+    await expectSegments();
     await taskAccount.click();
     await task.getByText(/Signed out/).waitFor();
     expect(await task.getByText("Independent identity", { exact: true }).count()).toBe(1);

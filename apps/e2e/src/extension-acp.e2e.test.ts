@@ -212,6 +212,28 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(unmetered.run?.usage?.tokensComplete).not.toBe(true);
       expect((await clients.backend.getUsageReport({ group: UsageReportGroup.MODEL, backendId, sessionId })).summary?.usage)
         .toMatchObject({ inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 0n, cacheWriteTokens: 2n, totalTokens: 16n });
+      const segmented = await send("segmented ACP response");
+      const { run: segmentedRun } = await terminalRun(segmented);
+      expect(segmentedRun?.state).toBe(RunState.SUCCEEDED);
+      const inputOwner = store.findQueueItemByRunId(sessionId, segmented)!;
+      const events = (await timeline()).filter(event => event.identity?.runId === segmented);
+      const replies = events.flatMap(event => event.payload?.kind.case === "messageCompleted"
+        && event.payload.kind.value.role === MessageRole.ASSISTANT ? [event.payload.kind.value] : []);
+      expect(replies).toMatchObject([
+        { stopReason: "", blocks: [{ content: { case: "text", value: "ACP progress report." } }] },
+        { stopReason: "end_turn", blocks: [{ content: { case: "text", value: "ACP final answer." } }] }
+      ]);
+      expect(replies[0]!.usage).toBeUndefined();
+      expect(replies[0]!.turnUsage).toBeUndefined();
+      expect(replies[0]!.messageId).not.toBe(replies[1]!.messageId);
+      expect(segmentedRun?.usage).toMatchObject({ messageId: replies[1]!.messageId, usage: { inputTokens: 10n, outputTokens: 4n, totalTokens: 14n } });
+      const output = events.filter(event => event.payload?.kind.case === "textDelta"
+        || event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT);
+      expect(output.map(event => event.payload?.kind.case)).toEqual([
+        "textDelta", "textDelta", "textDelta", "messageCompleted", "textDelta", "textDelta", "messageCompleted"
+      ]);
+      for (const event of output) expect(event.identity).toMatchObject({ attemptId: inputOwner.attemptId, operationId: inputOwner.operationId });
+      expect(events.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
       for (const input of ["invalid-result", "rpc-error"]) {
         const { run } = await terminalRun(await send(input));
         expect(run?.state).toBe(RunState.FAILED);
@@ -528,6 +550,15 @@ input.on("line", line => {
     if (prompt === "rpc-error") return send({ id, error: { code: -32603, message: "Fixture rejected the prompt." } });
     if (prompt === "fixture-account-limit") return send({ id, error: { code: -32603, message: "private-native-text",
       data: { _meta: { joko: { kind: "usage-limit", resetsAt: Date.now() + 120000 } }, token: "never-public" } } });
+    if (prompt === "segmented ACP response") {
+      const text = (messageId, text) => update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
+      text("segment-a", "ACP progress");
+      text(undefined, " ");
+      text("segment-a", "report.");
+      text("segment-b", "ACP final");
+      text("segment-b", " answer.");
+      return respond(id, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 } });
+    }
     if (prompt === "partial-cache" || prompt === "bad-input-count") {
       return complete(id, prompt, "end_turn", { inputTokens: prompt === "partial-cache" ? 10 : "unknown", outputTokens: 4,
         cachedReadTokens: "unavailable", cachedWriteTokens: 2, totalTokens: 16 });

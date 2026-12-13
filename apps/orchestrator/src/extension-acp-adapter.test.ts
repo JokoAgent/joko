@@ -273,6 +273,65 @@ it("marks only an admitted ACP prompt's own text segments for completion replace
   } finally { await f.adapter.dispose(); }
 });
 
+it("closes only distinct known ACP message IDs before the one prompt settlement", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const chunk = (text: string, messageId?: unknown, sessionId = "native") => ({ method: "session/update", params: {
+    sessionId, update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } }
+  } });
+  try {
+    await f.start();
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" });
+    f.receive(chunk("First", "engine-first"));
+    f.receive(chunk(" ", "engine-first"));
+    f.receive(chunk("re"));
+    f.receive(chunk("ply", "invalid\nidentifier"));
+    f.receive(chunk(".", { id: "fake" }));
+    f.receive(chunk("Ignored", "wrong", "foreign"));
+    f.receivePromptChunk(chunk("Second.", "engine-last"),
+      { result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 4 } } }, chunk("Ignored", "after", "foreign"));
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const ids = events.flatMap(event => event.type === "text_delta" ? [event.blockId] : []);
+    expect(new Set(ids.slice(0, 5)).size).toBe(1);
+    expect(ids[5]).not.toBe(ids[0]);
+    expect(ids.every(isAssistantStreamBlock)).toBe(true);
+    expect(events.map(event => event.type)).toEqual([
+      "text_delta", "text_delta", "text_delta", "text_delta", "text_delta", "message_complete",
+      "text_delta", "usage", "message_complete", "done"
+    ]);
+    expect(events[5]).toEqual({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "First reply." }], nativeHistory: {} });
+    expect(events[8]).toMatchObject({ blocks: [{ kind: "text", text: "Second." }], stopReason: "end_turn",
+      usage: { totalTokens: 14, nativeAccounting: { sourceId: "acp-prompt:attempt-1" } } });
+    expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { await f.adapter.dispose(); }
+});
+
+it("does not publish another ACP message after cancellation during a segment flush", async () => {
+  const f = acpLifecycleFixture(undefined, "local"), gate = holdProjection();
+  const chunk = (text: string) => f.receive({ method: "session/update", params: { sessionId: "native",
+    update: { sessionUpdate: "agent_message_chunk", messageId: text, content: { type: "text", text } } } });
+  try {
+    await f.start();
+    const context = { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" };
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] }, context);
+    chunk("First");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledOnce());
+    f.emit.mockImplementationOnce(() => gate.pending);
+    chunk("Second");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "message_complete" })));
+    await f.adapter.abort(context);
+    f.finish("cancelled");
+    gate.release();
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "aborted" }));
+    expect(f.emit.mock.calls.map(([event]) => event)).toMatchObject([
+      { type: "text_delta", delta: "First" }, { type: "message_complete", blocks: [{ kind: "text", text: "First" }] },
+      { type: "done", outcome: "aborted" }
+    ]);
+    expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { gate.release(); await f.adapter.dispose(); }
+});
+
 it("replaces one bound ACP plan per prompt without admitting foreign, malformed, duplicate or late snapshots", async () => {
   const f = acpLifecycleFixture();
   const update = (body: object, sessionId = "native") => f.receive({ method: "session/update", params: { sessionId, update: body } });
