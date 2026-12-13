@@ -83,15 +83,20 @@ describe("bundled mobile pdf.js browser runtime", () => {
 
       if (protectedFile) {
         const password = page.getByLabel("PDF password", { exact: true });
+        await password.waitFor({ state: "visible" });
+        expect(await password.evaluate(input => input.ownerDocument.activeElement === input)).toBe(true);
         await password.fill("wrong-password");
         await page.getByRole("button", { name: "Open", exact: true }).click();
         await page.getByText("Incorrect password. Try again.", { exact: true }).waitFor();
         expect(await password.inputValue()).toBe("");
+        expect(await password.evaluate(input => input.ownerDocument.activeElement === input)).toBe(true);
         await password.fill("reader-demo"); await password.press("Enter");
       }
       const text = page.locator("#page-1 .page-text > span").filter({ hasText: "Quartz River" });
       await text.waitFor({ state: "visible", timeout: 12_000 });
       if (protectedFile) {
+        expect(await page.locator("#password-form").isHidden()).toBe(true);
+        expect(await page.locator("#password-text").inputValue()).toBe("");
         await page.evaluate(data => window.dispatchEvent(new MessageEvent("message", { data })),
           buildMobilePdfViewerCommand(instanceId, { command: "find" }));
         const query = page.getByRole("searchbox", { name: "Find in PDF" });

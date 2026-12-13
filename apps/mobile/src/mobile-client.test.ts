@@ -16619,7 +16619,9 @@ describe("native current-task Files ownership", () => {
   it.each([
     { size: 30 * 1024 * 1024, inline: true, share: true },
     { size: 30 * 1024 * 1024 + 1, inline: false, share: true },
+    { size: 32 * 1024 * 1024 - 1, inline: false, share: true },
     { size: 32 * 1024 * 1024, inline: false, share: true },
+    { size: 32 * 1024 * 1024 + 1, inline: false, share: true },
     { size: 256 * 1024 * 1024, inline: false, share: true },
     { size: 256 * 1024 * 1024 + 1, inline: false, share: false }
   ])("separates inline Workspace PDF admission from sharing the exact original at $size bytes", async ({ size, inline, share }) => {
