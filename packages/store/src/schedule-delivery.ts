@@ -2,6 +2,7 @@ import { operationBodyHash } from "./serialization.js";
 import type { ScheduleRecord } from "./types.js";
 
 export const scheduleDeliveryKinds = ["group", "channel"] as const;
+export const scheduleGithubJournalPrefix = "schedule.script.github-journal.v1.";
 export type ScheduleDeliveryKind = typeof scheduleDeliveryKinds[number];
 export type ScheduleDeliveryState = "pending" | "sent" | "unknown" | "blocked" | "skipped" | "failed" | "partial";
 

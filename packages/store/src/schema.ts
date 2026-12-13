@@ -29,6 +29,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "schedule-script-capabilities:github-read-v1",
   "schedule-script-capabilities:feishu-read-v1",
   "schedule-delivery:recipient-session+owner-turn+card-operations-and-receipts-v1",
+  "schedule-script-github:sealed-change-journal-v1",
   "native-derivation-remote-worktree-plan:exact-v1",
   "native-derivation-worktree:optional-remote-owner-exact-v1",
   "task-tag-catalog-event:exact-v1",

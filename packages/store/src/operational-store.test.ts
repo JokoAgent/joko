@@ -26,6 +26,7 @@ import {
   ensureSideChatHistoryBoundary,
   readSideChatHistoryBoundary,
   RevisionConflictError,
+  scheduleGithubJournalPrefix,
   SCHEMA_BASELINE_ID,
   SCHEMA_VERSION,
   SessionRuntimeHandoffStore,
@@ -5714,6 +5715,34 @@ describe("OperationalStore", () => {
       running.runId,
       skipped.runId
     ]);
+  });
+
+  it("retains GitHub change journals across ticks and clears only this Schedule on script or owner changes and deletion", () => {
+    const { store, prompt } = createFixture();
+    const spec = {
+      id: "script-history", backendId: "pi", targetId: "target-1", sessionMode: "bound", sessionId: "session-1",
+      name: "Check changes", kind: "interval", anchorAt: 1_234, expression: "10000", timezone: "UTC", enabled: true, prompt,
+      executionSnapshot: { command: "node check.mjs", capabilities: ["github.read"] },
+      overlapPolicy: "queue", misfirePolicy: "run_once", nextRunAt: 11_234
+    } as const;
+    const created = store.upsertSchedule(spec);
+    const key = scheduleGithubJournalPrefix + "scope";
+    store.setSetting("service", created.id, key, "sealed");
+    store.setSetting("service", "unrelated", key, "other");
+    store.setSetting("service", created.id, "unrelated", "retain");
+    const tick = store.upsertSchedule({ ...spec, expectedRevision: created.revision, nextRunAt: 21_234, lastRunAt: 11_234 });
+    expect(store.findSetting("service", created.id, key)?.value).toBe("sealed");
+    const changed = store.upsertSchedule({ ...spec, expectedRevision: tick.revision, executionSnapshot: { command: "node changed.mjs" } });
+    expect(store.findSetting("service", created.id, key)).toBeUndefined();
+    store.setSetting("service", created.id, key, "updated");
+    const { sessionId: _sessionId, ...unbound } = spec;
+    const fresh = store.upsertSchedule({ ...unbound, sessionMode: "fresh", expectedRevision: changed.revision, executionSnapshot: changed.executionSnapshot });
+    expect(store.findSetting("service", created.id, key)).toBeUndefined();
+    store.setSetting("service", created.id, key, "new");
+    store.deleteSchedule(fresh.id, fresh.revision);
+    expect(store.findSetting("service", created.id, key)).toBeUndefined();
+    expect(store.findSetting("service", "unrelated", key)?.value).toBe("other");
+    expect(store.findSetting("service", created.id, "unrelated")?.value).toBe("retain");
   });
 
   it("persists an interval anchor across scheduler-style updates and process restart", () => {

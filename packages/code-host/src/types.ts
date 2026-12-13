@@ -69,6 +69,8 @@ export interface CodeHostProviderResult {
 export type CodeHostScriptDetailKind = "checks" | "threads" | "comments" | "reviews" | "rules";
 export type CodeHostScriptFact = Readonly<Record<string, string | number | boolean>> & { readonly id: string };
 export interface CodeHostScriptObservation {
+  /** Host-only scope for encrypted change history. Never part of a public snapshot. */
+  readonly journalScope?: () => string;
   readonly baseBranch?: string;
   readonly details: Partial<Record<CodeHostScriptDetailKind, { readonly items: readonly CodeHostScriptFact[]; readonly partial: boolean }>>;
   readonly generation: number;

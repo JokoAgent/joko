@@ -7,7 +7,8 @@ import {
   type CodeHostScriptDetailKind, type CodeHostScriptFact, type CodeHostSessionAuthorizationPort
 } from "@joko/code-host";
 import { redactSecrets } from "@joko/core";
-import type { OperationalStore } from "@joko/store";
+import { operationBodyHash, scheduleGithubJournalPrefix, type OperationalStore } from "@joko/store";
+import type { CredentialVault, EncryptedCredential } from "./credential-vault.js";
 import type { ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
 import type { SessionHost } from "./session-host.js";
 
@@ -18,7 +19,8 @@ export const githubMethods = [
 ].map(entry => ({ ...entry, capability: "github.read" as const, params: "{pr:{url}|{repo,number},freshness?,kind?,after?,limit?,item?}" }));
 
 interface GithubOptions {
-  readonly store: Pick<OperationalStore, "findSession" | "scheduleMatchesSession">;
+  readonly store: Pick<OperationalStore, "findSession" | "scheduleMatchesSession" | "findSetting" | "transaction">;
+  readonly vault?: Pick<CredentialVault, "seal" | "open">;
   readonly host: Pick<SessionHost, "canFollowPullRequestInTask">;
   readonly authorization: CodeHostSessionAuthorizationPort;
   readonly providers: readonly CodeHostProvider[];
@@ -65,6 +67,7 @@ interface Journal {
 }
 type Observation = { result: CodeHostProviderResult; at: number; refreshAt: number; provider: CodeHostProvider };
 type Cache = { observation?: Observation; retryAt?: number; journal?: Journal; account?: number };
+type StoredJournal = Omit<Journal, "signatures"> & { format: 1; observedAt: number; signatures: [string, string][] };
 const maxPageBytes = 180 * 1024;
 function page<T>(items: readonly T[], limit: number) {
   const output: T[] = [];
@@ -100,7 +103,8 @@ export class ScheduleScriptGithub {
       return this.options.authorization.authorize(owner, reference);
     };
     const authorization = authorize();
-    const scope = hash([schedule.id, schedule.createdAt, schedule.targetId, schedule.backendId, owner, reference.key, !!authorization]);
+    const scope = hash([schedule.id, schedule.createdAt, schedule.targetId, schedule.backendId, owner, reference.key,
+      authorization?.associationRevision ?? authorization?.ownerRevision ?? null, operationBodyHash(schedule.executionSnapshot)]);
     const guard = () => {
       signal.throwIfAborted();
       context.assertCurrent();
@@ -115,7 +119,39 @@ export class ScheduleScriptGithub {
       const observation = await this.#observe(cache, reference, authorization?.sessionOwnerId, signal, guard, args.refresh);
       guard();
       if (!observation) return { ok: false, errorCode: "GITHUB_UNAVAILABLE", source_device: "local" };
-      observation.result.scriptObservation?.assertCurrent();
+      const source = observation.result.scriptObservation;
+      source?.assertCurrent();
+      if (method === "github.get_pr_changes" && authorization && this.options.vault && source?.journalScope) {
+        const key = scheduleGithubJournalPrefix + scope;
+        const aad = JSON.stringify([key, source.journalScope()]);
+        // Confirm live GitHub access first. Only the local vault can reopen a
+        // journal for this exact task, script, association and credential.
+        const saved = this.#restore(schedule.id, key, aad, this.options.vault);
+        if (saved && saved.observedAt > observation.at) {
+          delete cache.observation;
+          return { ok: false, errorCode: "GITHUB_OBSERVATION_INCOMPLETE", source_device: "local" };
+        }
+        const reading: Cache = saved
+          ? { journal: { generation: saved.generation, sequence: saved.sequence, signatures: new Map(saved.signatures), events: saved.events } }
+          : {};
+        const reply = present(method, scope, args, observation, reading, this.options.now());
+        guard();
+        source.assertCurrent();
+        const current = reading.journal;
+        if (current && (!saved || saved.generation !== current.generation || saved.sequence !== current.sequence)) {
+          const value: StoredJournal = { format: 1, generation: current.generation, sequence: current.sequence,
+            signatures: [...current.signatures], events: current.events, observedAt: observation.at };
+          const sealed = this.options.vault.seal(JSON.stringify(value), aad);
+          this.options.store.transaction(store => {
+            store.setSetting("service", schedule.id, key, sealed);
+            const previous = store.listSettings("service", schedule.id)
+              .filter(entry => entry.key !== key && entry.key.startsWith(scheduleGithubJournalPrefix))
+              .sort((left, right) => right.updatedAt - left.updatedAt);
+            for (const entry of previous.slice(7)) store.deleteSetting("service", schedule.id, entry.key);
+          });
+        }
+        return reply;
+      }
       return present(method, scope, args, observation, cache, this.options.now());
     };
     const operation = (this.#reads.get(scope) ?? Promise.resolve()).then(read);
@@ -126,6 +162,17 @@ export class ScheduleScriptGithub {
       guard();
       throw Object.assign(new Error("The GitHub observation is no longer available."), { code: "GITHUB_UNAVAILABLE" });
     } finally { if (this.#reads.get(scope) === tail) this.#reads.delete(scope); }
+  }
+
+  #restore(scheduleId: string, key: string, aad: string, vault: Pick<CredentialVault, "open">): StoredJournal | undefined {
+    const saved = this.options.store.findSetting<EncryptedCredential>("service", scheduleId, key);
+    if (!saved) return undefined;
+    try {
+      const value = JSON.parse(vault.open(saved.value, aad)) as StoredJournal;
+      if (value.format === 1 && Number.isSafeInteger(value.observedAt) && Number.isSafeInteger(value.sequence)
+        && typeof value.generation === "string" && Array.isArray(value.signatures) && Array.isArray(value.events)) return value;
+    } catch { /* An account change or damaged ciphertext requires a new baseline. */ }
+    return undefined;
   }
 
   async #observe(cache: Cache, reference: CodeHostPullRequestReference, owner: string | undefined,

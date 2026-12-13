@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import {
   CODE_HOST_PULL_REQUEST_CAPABILITY,
   CodeHostProviderRetryableError,
@@ -73,6 +74,7 @@ export interface CodeHostSessionAuthorization {
   readonly sessionOwnerId: string;
   readonly referenceKey: string;
   readonly ownerRevision: string;
+  readonly associationRevision?: string;
 }
 
 /** Orchestrator-owned port that fences a reference to its current durable Session owner. */
@@ -235,8 +237,17 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       ...(unresolvedReviewThreadCount === undefined ? {} : { unresolvedReviewThreadCount }),
       ...(hasConflicts === undefined ? {} : { hasConflicts }),
       ...(checks?.summary === undefined ? {} : { checks: checks.summary }),
-      ...(options.scriptObservation ? { scriptObservation: githubScriptObservation(raw, currentReview, observedCredential.generation,
-        () => this.#assertFences(authorization, observedCredential, reference)) } : {}),
+      ...(options.scriptObservation ? { scriptObservation: {
+        ...githubScriptObservation(raw, currentReview, observedCredential.generation,
+          () => this.#assertFences(authorization, observedCredential, reference)),
+        journalScope: () => {
+          this.#assertFences(authorization, observedCredential, reference);
+          // A renewed lease may have a new generation for the same credential.
+          // Use only as associated data for this caller and PR, never as a stored key.
+          return createHmac("sha256", observedCredential.token)
+            .update(JSON.stringify(["schedule-github-v1", authorization.sessionOwnerId, reference.key])).digest("hex");
+        }
+      } } : {}),
       ...(follow ? { activity: {
         ...activity,
         ...githubGraphQlActivity(currentReview),

@@ -131,7 +131,7 @@ import {
   serializeJson
 } from "./serialization.js";
 import {
-  scheduleDeliveryDefinition, scheduleDeliveryGrantKey, scheduleDeliveryKinds,
+  scheduleDeliveryDefinition, scheduleDeliveryGrantKey, scheduleDeliveryKinds, scheduleGithubJournalPrefix,
   type ScheduleDeliveryKind, type ScheduleDeliveryState
 } from "./schedule-delivery.js";
 import {
@@ -17661,6 +17661,11 @@ export class OperationalStore {
       if (existing !== undefined) {
         const consumed = occurrence === "consume_one_shot" && saved.kind === "one_shot"
           && !saved.enabled && saved.nextRunAt === undefined;
+        if (existing.sessionMode !== saved.sessionMode || existing.sessionId !== saved.sessionId
+          || existing.targetId !== saved.targetId || existing.backendId !== saved.backendId
+          || operationBodyHash(existing.executionSnapshot) !== operationBodyHash(saved.executionSnapshot)) {
+          this.clearScheduleGithubJournals(saved.id);
+        }
         for (const kind of scheduleDeliveryKinds) {
           const key = scheduleDeliveryGrantKey(kind);
           const grant = this.findSetting<{ definition: string }>("service", saved.id, key);
@@ -17676,6 +17681,12 @@ export class OperationalStore {
       }
       return saved;
     });
+  }
+
+  private clearScheduleGithubJournals(scheduleId: string): void {
+    for (const row of this.listSettings("service", scheduleId)) {
+      if (row.key.startsWith(scheduleGithubJournalPrefix)) this.deleteSetting("service", scheduleId, row.key);
+    }
   }
 
   bindPersistentScheduleSession(
@@ -17837,6 +17848,7 @@ export class OperationalStore {
         throw new RevisionConflictError("Schedule", id, current.revision, this.findSchedule(id)?.revision ?? 0n);
       }
       this.deleteSetting("service", id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY);
+      this.clearScheduleGithubJournals(id);
       for (const kind of scheduleDeliveryKinds) this.deleteSetting("service", id, scheduleDeliveryGrantKey(kind));
       this.deleteSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, id);
       const linkedSessions = (this.database.prepare(`

@@ -15,7 +15,7 @@ import {
   type CodeHostSessionProjection,
   type CodeHostSessionReferenceProjection
 } from "@joko/code-host";
-import type { OperationalStore, PersistedEvent, StoredSession } from "@joko/store";
+import { operationBodyHash, type OperationalStore, type PersistedEvent, type StoredSession } from "@joko/store";
 import { cardPullRequestUrls } from "./extension-cards/pull-requests.js";
 
 export const SESSION_CODE_HOST_PROJECTION_SETTING_KEY = "codeHost.pullRequests.v1";
@@ -93,6 +93,8 @@ export class OperationalCodeHostSessionAuthorization implements CodeHostSessionA
     return Object.freeze({
       sessionOwnerId,
       referenceKey: reference.key,
+      associationRevision: operationBodyHash([session.descriptor.createdAt, session.descriptor.backendId,
+        session.descriptor.targetId, associations?.revision.toString(10) ?? null]),
       ownerRevision: associations === undefined ? session.revision.toString(10) : `${session.revision}:${associations.revision}`
     });
   }

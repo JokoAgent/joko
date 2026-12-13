@@ -1,12 +1,17 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CODE_HOST_PULL_REQUEST_CAPABILITY, type CodeHostProvider, type CodeHostScriptFact } from "@joko/code-host";
-import type { OperationalStore, ScheduleRecord } from "@joko/store";
+import { OperationalStore, type ScheduleRecord } from "@joko/store";
 import { describe, expect, it, vi } from "vitest";
+import { CredentialVault } from "./credential-vault.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { ScheduleScriptGithub } from "./schedule-script-github.js";
 import type { SessionHost } from "./session-host.js";
 
-function fixture() {
+function fixture(persistent?: { store: OperationalStore; vault: CredentialVault }) {
   let now = 1_000, revision = "owner-1", generation = 1;
+  let credential = "original-observation-scope";
   let comments: readonly CodeHostScriptFact[] = [{ id: "c1", body: "First" }, { id: "c2", body: "Second" }];
   let partial = false;
   const capabilities = ["github.read"];
@@ -14,6 +19,8 @@ function fixture() {
     createdAt: 123, executionSnapshot: { scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "script",
       scriptConfig: { command: "node probe.mjs", capabilities } } } } as unknown as ScheduleRecord;
   const store = {
+    transaction: persistent?.store.transaction.bind(persistent.store),
+    findSetting: persistent?.store.findSetting.bind(persistent.store),
     findSchedule: () => schedule, getSchedule: () => schedule,
     getTarget: () => ({ descriptor: { trusted: true } }),
     findSession: () => ({ descriptor: { id: "task" } }), scheduleMatchesSession: () => true
@@ -25,7 +32,7 @@ function fixture() {
     return {
       state: "open" as const, draft: false, title: "Bound PR", headBranch: "topic",
       checks: { total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 }, unresolvedReviewThreadCount: 0,
-      activity: { headSha: "a".repeat(40) }, scriptObservation: { generation, baseBranch: "main",
+      activity: { headSha: "a".repeat(40) }, scriptObservation: { generation, baseBranch: "main", journalScope: () => credential,
         details: { comments: { items: comments, partial }, threads: complete, reviews: complete, checks: complete },
         assertCurrent() { if (original !== generation) throw new Error("Rotated"); } }
     };
@@ -38,6 +45,7 @@ function fixture() {
     capability: CODE_HOST_PULL_REQUEST_CAPABILITY, minimumTimeToLiveMs: 100, supports: () => true, getPullRequest
   });
   const reader = new ScheduleScriptGithub({
+    ...(persistent && { vault: persistent.vault }),
     store, host, now: () => now, providers: [provider(authorized)], publicProviders: [provider(anonymous)],
     authorization: {
       authorize: (sessionOwnerId, reference) => reference.key === "github.com/acme/project#7" && sessionOwnerId === "task" ?
@@ -52,11 +60,57 @@ function fixture() {
     schedule, signal: new AbortController().signal, runId: "run", assertCurrent() {}
   }) as Promise<{ next_cursor: string }>;
   return { call, anonymous, authorized, result, capabilities, advance: () => { now += 1_000; },
+    switchAccount: () => { credential = "another-observation-scope"; generation++; },
     rotate: () => { generation++; }, reassociate: () => { revision = "next"; },
     replace: (items: readonly CodeHostScriptFact[], incomplete = false) => { comments = items; partial = incomplete; } };
 }
 
 describe("GitHub script observations", () => {
+  it("replays encrypted changes after reopening the store and renewing a lease, but fences a different credential", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-pr-journal-"));
+    const db = join(root, "store.db"), key = join(root, "master.key");
+    let store = new OperationalStore(db);
+    try {
+      const first = fixture({ store, vault: await CredentialVault.open(key) });
+      const start = await first.call("changes");
+      const request = { after: start.next_cursor, freshness: "refresh" };
+      first.advance();
+      first.replace([{ id: "c2", body: "Confidential review edit" }]);
+      const change = await first.call("changes", request);
+      expect(change).toMatchObject({ events: [
+        { item_id: "c2", fact: { body: "Confidential review edit" } },
+        { item_id: "c1", fact: { deleted: true } }
+      ] });
+      const values = store.listSettings("service", "schedule").map(row => row.value);
+      expect(values).toEqual([expect.objectContaining({ algorithm: "aes-256-gcm" })]);
+      expect(JSON.stringify(values)).not.toMatch(/Confidential review edit|original-observation-scope|acme\/project/iu);
+      store.close();
+      store = new OperationalStore(db);
+      const next = fixture({ store, vault: await CredentialVault.open(key) });
+      next.advance();
+      next.replace([{ id: "c2", body: "Confidential review edit" }]);
+      expect(await next.call("changes", request)).toEqual(change);
+      next.rotate();
+      expect(await next.call("changes", request)).toEqual(change);
+      next.advance();
+      next.replace([], true);
+      expect(await next.call("changes", request)).toMatchObject({ errorCode: "GITHUB_OBSERVATION_INCOMPLETE" });
+      next.advance();
+      next.replace([{ id: "c1", body: "First" }, { id: "c2", body: "Confidential review edit" }]);
+      expect(await next.call("changes", { ...request, after: change.next_cursor })).toMatchObject({
+        events: [{ item_id: "c1", fact: { body: "First" } }]
+      });
+      next.switchAccount();
+      const reset = await next.call("changes", request);
+      expect(reset).toMatchObject({ errorCode: "RESYNC_REQUIRED" });
+      expect(reset).not.toHaveProperty("events");
+      expect(await next.call("changes", { after: reset.next_cursor })).toMatchObject({ events: [] });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses credentials only for the exact associated task and rejects mixed or remote selectors", async () => {
     const { call, anonymous, authorized } = fixture();
     await expect(call("status", {}, false)).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });

@@ -53,10 +53,14 @@ describe("authenticated code-host Provider", () => {
       checks: { items: [], partial: false }, rules: { items: [{ id: "rule", requiresApprovingReviews: true }], partial: true }
     } });
     expect(JSON.stringify(value)).not.toMatch(/private-token|private-email|gho_script_memory_only/u);
+    const scope = value.scriptObservation!.journalScope!();
+    expect(scope).toMatch(/^[a-f0-9]{64}$/u);
+    expect(JSON.stringify(value)).not.toContain(scope);
     reviewSha = "b".repeat(40);
     expect((await provider.getPullRequest(reference, options)).scriptObservation?.details).toEqual({});
     active = false;
     expect(() => value.scriptObservation!.assertCurrent()).toThrow();
+    expect(() => value.scriptObservation!.journalScope!()).toThrow();
   });
 
   it("reads a private pull request with an owner-fenced credential and exact GraphQL thread count", async () => {

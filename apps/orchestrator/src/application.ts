@@ -3117,7 +3117,7 @@ export async function createOrchestratorApplication(
     scriptUsage: providerGroups.scriptUsage,
     scriptMessaging: messaging,
     scriptGithub: new ScheduleScriptGithub({
-      store, host: sessionHost, authorization: new OperationalCodeHostSessionAuthorization(store),
+      store, vault: credentialVault, host: sessionHost, authorization: new OperationalCodeHostSessionAuthorization(store),
       providers: codeHostProviders, publicProviders: composeCodeHostProviders(dependencies.codeHostProviders), now: Date.now
     }),
     hookResources: piResources,
