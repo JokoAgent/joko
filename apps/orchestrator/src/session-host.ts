@@ -91,6 +91,7 @@ import {
   OperationPreviouslyFailedError,
   NotFoundError,
   RevisionConflictError,
+  SESSION_RUNTIME_HANDOFF_SCOPE,
   StoreError,
   SessionRuntimeHandoffStore,
   StaleGenerationError
@@ -17168,23 +17169,19 @@ export class SessionHost {
     try {
       let state: NativeSessionState;
       let reprovisionedBlank = false;
-      try {
-        state = await adapter.resumeSession(previousBinding, context);
-        this.assertSessionProviderAuthenticationAvailable(
-          this.#store.getSession(sessionId),
-          providerAuthenticationRouteId
-        );
-      } catch (error) {
-        if (originalPairedWorker || ownPersonalBinding || !blankContinuityGapWithoutSideEffects(error)
-          || !this.#store.nativeBlankRecoveryEligible(sessionId)) throw error;
-        const recovered = await this.reprovisionBlankNativeSession(
-          stored,
-          adapter,
-          backendInstanceGeneration
-        );
-        stored = recovered.stored;
-        state = recovered.state;
+      if (previousBinding.opaqueRef === `import:${sessionId}` && previousBinding.nativeSessionId === undefined) {
+        ({ stored, state } = await this.provisionFreshNativeBinding(stored, adapter, backendInstanceGeneration, true));
         reprovisionedBlank = true;
+      } else {
+        try {
+          state = await adapter.resumeSession(previousBinding, context);
+          this.assertSessionProviderAuthenticationAvailable(this.#store.getSession(sessionId), providerAuthenticationRouteId);
+        } catch (error) {
+          if (originalPairedWorker || ownPersonalBinding || !blankContinuityGapWithoutSideEffects(error)
+            || !this.#store.nativeBlankRecoveryEligible(sessionId)) throw error;
+          ({ stored, state } = await this.provisionFreshNativeBinding(stored, adapter, backendInstanceGeneration));
+          reprovisionedBlank = true;
+        }
       }
       if (originalPairedWorker && (state.binding.opaqueRef !== previousBinding.opaqueRef || state.binding.nativeSessionId !== previousBinding.nativeSessionId)) {
         throw new StoreError("The original Worker native Session could not be resumed.");
@@ -17325,19 +17322,38 @@ export class SessionHost {
     }
   }
 
-  private async reprovisionBlankNativeSession(
+  private async provisionFreshNativeBinding(
     expected: StoredSession,
     adapter: BackendAdapter,
-    backendInstanceGeneration: number
+    backendInstanceGeneration: number,
+    importedHistory = false
   ): Promise<{ readonly stored: StoredSession; readonly state: NativeSessionState }> {
     this.assertSessionProviderAuthenticationAvailable(expected);
-    if (!this.#store.nativeBlankRecoveryEligible(expected.descriptor.id)) {
+    const { id: sessionId, binding: originalBinding } = expected.descriptor;
+    const importedHandoff = importedHistory ? this.#runtimeHandoffs.read(sessionId) : undefined;
+    const injection = importedHandoff?.injection;
+    if (importedHistory && (importedHandoff?.pending || !injection || injection.queueItemId !== undefined
+      || injection.binding.opaqueRef !== originalBinding.opaqueRef || injection.binding.nativeSessionId !== undefined)) {
+      throw new StoreError("The imported transcript no longer owns its original context handoff.");
+    }
+    if (!importedHistory && !this.#store.nativeBlankRecoveryEligible(sessionId)) {
       throw new StoreError("The native Session is no longer eligible for blank-runtime recovery.");
     }
-    const generation = expected.descriptor.binding.generation + 1;
+    const generation = originalBinding.generation + 1;
     const target = this.targetForSession(expected);
+    const targetRevision = this.#store.getTarget(target.id).revision;
+    const handoffRevision = importedHistory ? this.#store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId)?.revision : undefined;
+    const assertImportCurrent = (): void => {
+      this.#assertOpen();
+      this.assertCurrentAdapterGeneration(expected.descriptor.backendId, adapter, backendInstanceGeneration);
+      if (!target.trusted || target.remoteWorkspace !== undefined || this.#store.getTarget(target.id).revision !== targetRevision
+        || this.#store.getSession(sessionId).revision !== expected.revision
+        || this.#store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId)?.revision !== handoffRevision) {
+        throw new StoreError("The original imported task or workspace changed before its native runtime was ready.");
+      }
+    };
     const context = this.provisionalContext(
-      expected.descriptor.id,
+      sessionId,
       target,
       generation,
       undefined,
@@ -17347,6 +17363,7 @@ export class SessionHost {
     );
     let createdBinding: NativeSessionBinding | undefined;
     try {
+      if (importedHistory) assertImportCurrent();
       createdBinding = await adapter.createSession({
         target,
         name: expected.descriptor.title,
@@ -17358,7 +17375,8 @@ export class SessionHost {
         ...(expected.descriptor.appendSystemPrompt === undefined
           ? {}
           : { appendSystemPrompt: expected.descriptor.appendSystemPrompt }),
-        nativeStart: { kind: "new" }
+        nativeStart: { kind: "new" },
+        ...(importedHistory ? { assertNativeCreationCurrent: assertImportCurrent } : {})
       }, context);
       this.assertSessionProviderAuthenticationAvailable(this.#store.getSession(expected.descriptor.id));
       if (
@@ -17376,12 +17394,16 @@ export class SessionHost {
         adapter,
         backendInstanceGeneration
       );
-      const stored = this.#store.rebindNativeBlankSession({
-        sessionId: expected.descriptor.id,
-        expectedRevision: expected.revision,
-        expectedBinding: expected.descriptor.binding,
-        binding: createdBinding
-      });
+      const replacement = createdBinding;
+      const stored = importedHandoff && injection
+        ? this.#store.transaction((store) => {
+            assertImportCurrent();
+            const rebound = store.updateSession(sessionId, { binding: replacement }, expected.revision);
+            this.#runtimeHandoffs.save(sessionId, { ...importedHandoff, generation: Math.max(importedHandoff.generation, generation),
+              injection: { ...injection, binding: replacement, generation } });
+            return rebound;
+          })
+        : this.#store.rebindNativeBlankSession({ sessionId, expectedRevision: expected.revision, expectedBinding: originalBinding, binding: replacement });
       createdBinding = undefined;
       return { stored, state };
     } catch (error) {

@@ -11160,6 +11160,42 @@ describe("SessionHost", () => {
     });
   });
 
+  it("provisions an imported history handoff once on its original task and sends its context only on the first input", async () => {
+    const adapter = new BlankNativeRecoveryFakeAdapter();
+    adapter.failResumeWithoutSideEffects = true;
+    const resume = vi.spyOn(adapter, "resumeSession"), send = vi.spyOn(adapter, "send");
+    const { host, store, connection } = await createFixture(adapter);
+    const sessionId = "imported-history-task";
+    const binding = { generation: 1, opaqueRef: `import:${sessionId}` };
+    const now = Date.now();
+    store.createSession({ id: sessionId, backendId: adapter.id, targetId: "target-one", title: "Imported discussion",
+      binding, providerId: "test", modelId: "text", permissionMode: "ask", pinned: false, archived: false,
+      planMode: false, fastMode: false, createdAt: now, updatedAt: now });
+    store.appendEvent({ id: "original-imported-message", backendId: adapter.id, targetId: "target-one", sessionId,
+      generation: 1, traceId: "test:import", payload: { type: "message_complete", role: "assistant",
+        blocks: [{ kind: "text", text: "Retain the original transcript." }] } });
+    const handoffs = new SessionRuntimeHandoffStore(store);
+    const text = "Imported conversation context: the first report was complete.";
+    handoffs.save(sessionId, { format: 1, generation: 1, parked: [], injection: { generation: 1, binding, text } });
+
+    const prompt = async (operationId: string, text: string) => {
+      const { runId, queueItemId } = host.enqueueInput({ operationId, connection, sessionId,
+        prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => store.getRun(runId).descriptor.state === "completed");
+      expect(store.getQueueItem(queueItemId).body.text).toBe(text);
+    };
+    await prompt("continue-import-first", "Continue the discussion.");
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(adapter.createdBindings[0]);
+    expect(store.listEvents({ sessionId, activeNativeTimeline: true }).some(event => event.id === "original-imported-message")).toBe(true);
+    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
+    await prompt("continue-import-second", "Summarize the result.");
+    expect(adapter.createInputs).toHaveLength(1);
+    expect(resume).not.toHaveBeenCalled();
+    expect(send.mock.calls.map(([input]) => input.text)).toEqual([
+      `${text}\n\nContinue the discussion.`, "Summarize the result."
+    ]);
+  });
+
   it("never grants blank recovery to a native task created from a parent", async () => {
     const adapter = new BlankNativeRecoveryFakeAdapter();
     const fixture = await createFixture(adapter);
