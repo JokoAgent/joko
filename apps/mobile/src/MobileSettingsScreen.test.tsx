@@ -76,7 +76,7 @@ vi.mock("react-native", async () => {
     accessible: _accessible, pointerEvents: _pointerEvents, testID,
     onPress, disabled,
     selectable: _selectable, contentContainerStyle: _contentContainerStyle, keyboardShouldPersistTaps: _keyboardShouldPersistTaps,
-    accessibilityLiveRegion: _accessibilityLiveRegion, ...props }: Record<string, unknown> & {
+    accessibilityLiveRegion: _accessibilityLiveRegion, automaticallyAdjustKeyboardInsets: _adjustKeyboard, ...props }: Record<string, unknown> & {
       children?: React.ReactNode;
       accessibilityLabel?: string;
       accessibilityRole?: string;
@@ -163,17 +163,19 @@ vi.mock("react-native", async () => {
     }),
     StyleSheet: { create: <T,>(value: T) => value },
     Text: element("span"),
-    TextInput: ({ accessibilityLabel, value, onChangeText, editable = true, ...props }: {
+    TextInput: ({ accessibilityLabel, value, onChangeText, editable = true, multiline, placeholderTextColor: _placeholderColor, ...props }: {
       accessibilityLabel?: string;
       value?: string;
       onChangeText?: (value: string) => void;
       editable?: boolean;
-    }) => React.createElement("input", {
+      multiline?: boolean;
+      placeholderTextColor?: string;
+    }) => React.createElement(multiline ? "textarea" : "input", {
       ...props,
       "aria-label": accessibilityLabel,
       value,
       disabled: !editable,
-      onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.target.value),
+      onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChangeText?.(event.target.value),
       style: undefined
     }),
     View: element("div")
@@ -473,8 +475,9 @@ function input(container: HTMLElement, label: string): HTMLInputElement {
   return match;
 }
 
-function changeInput(element: HTMLInputElement, value: string): void {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
+function changeInput(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(element, value);
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
@@ -559,10 +562,13 @@ describe("MobileSettingsScreen", () => {
     await press(note.title);
     expect(container.textContent).toContain("Original");
     await press("Edit");
-    await act(async () => { changeInput(input(container, "Content"), "Revised"); });
+    const body = "Revised\n\n- 保留两段\n- Keep this line";
+    const editor = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Content"]')!;
+    expect(editor.value).toBe("Original");
+    await act(async () => { changeInput(editor, body); });
     expect(api.change).not.toHaveBeenCalled();
     await press("Save");
-    expect(api.change).toHaveBeenCalledWith(project, note, { title: note.title, body: "Revised" }, expect.any(AbortSignal));
+    expect(api.change).toHaveBeenCalledWith(project, note, { title: note.title, body }, expect.any(AbortSignal));
     await press("Back");
     expect(container.textContent).toContain("Revised");
     await press("Delete memory");
