@@ -509,7 +509,7 @@ import {
   showWindowFromTray,
   type DesktopMainWindowCloseController
 } from "./window-lifecycle.js";
-import { installWindowsMainWindowMaximizeRecovery } from "./window-maximize-recovery.js";
+import { installWindowsMainWindowMaximizeRecovery, planMainWindowStartup } from "./window-maximize-recovery.js";
 import {
   loadDesktopWindowWithRecovery,
   recoverDesktopWindowAfterFailure,
@@ -1437,19 +1437,18 @@ function createWindow(): void {
   const savedMaximized = process.platform === "win32"
     && readPersistedMainWindowMaximization(join(app.getPath("userData"), MAIN_WINDOW_STATE_FILE));
   const mainWindowState = windowStateKeeper({
-    defaultWidth: 1280,
-    defaultHeight: 800,
+    defaultWidth: MAIN_WINDOW_DEFAULT_GEOMETRY.width,
+    defaultHeight: MAIN_WINDOW_DEFAULT_GEOMETRY.height,
     file: MAIN_WINDOW_STATE_FILE
   });
   managedMainWindowState = mainWindowState;
+  const startup = planMainWindowStartup(mainWindowState, {
+    platform: process.platform, savedMaximized, defaults: MAIN_WINDOW_DEFAULT_GEOMETRY,
+    workArea: bounds => screen.getDisplayMatching(bounds).workArea
+  });
   const appearance = ordinaryWindowStartupAppearance();
   const window = new BrowserWindow({
-    x: mainWindowState.x,
-    y: mainWindowState.y,
-    width: mainWindowState.width,
-    height: mainWindowState.height,
-    minWidth: 800,
-    minHeight: 600,
+    ...startup.bounds,
     backgroundColor: appearance.backgroundColor,
     title: "Joko",
     autoHideMenuBar: true,
@@ -1569,11 +1568,9 @@ function createWindow(): void {
   window.on("restore", () => refreshDedicatedHardwarePrimaryVisibility(window, true));
   window.on("hide", () => refreshDedicatedHardwarePrimaryVisibility(window));
   window.on("minimize", () => refreshDedicatedHardwarePrimaryVisibility(window));
-  const restoreMaximized = savedMaximized && !mainWindowState.isMaximized;
   const geometry = new MainInspectorGeometry(window, bounds => screen.getDisplayMatching(bounds).workArea);
   inspectorGeometry.set(window, geometry);
-  mainWindowState.manage(geometry.persistenceView);
-  if (restoreMaximized && !window.isMaximized() && !window.isFullScreen()) window.maximize();
+  startup.manage(geometry.persistenceView);
   if (process.platform === "win32") noteMainWindowRestore = installWindowsMainWindowMaximizeRecovery(window, screen);
   window.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
     if (isDesktopMainDocumentReplacementNavigation(isMainFrame, isInPlace)) {

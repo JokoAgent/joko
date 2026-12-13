@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
+import type { BrowserWindow, Rectangle } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { installWindowsMainWindowMaximizeRecovery } from "./window-maximize-recovery.js";
+import { MainInspectorGeometry } from "./main-inspector-geometry.js";
+import { installWindowsMainWindowMaximizeRecovery, planMainWindowStartup } from "./window-maximize-recovery.js";
 
 class NativeWindowFixture extends EventEmitter {
   readonly webContents = new EventEmitter();
@@ -109,4 +111,111 @@ it("keeps ordinary restored windows, non-visible windows and retired windows out
     expect(window.maximize).not.toHaveBeenCalled();
   }
   expect(screen.eventNames()).toEqual([]);
+});
+
+const workArea = { x: -1536, y: 19, width: 1536, height: 845 };
+const defaults = { width: 1280, height: 800 };
+
+function startupFixture(options: {
+  area?: Rectangle;
+  saved?: Partial<Rectangle & { isMaximized: boolean; isFullScreen: boolean }>;
+  platform?: NodeJS.Platform;
+  savedMaximized?: boolean;
+} = {}) {
+  const area = options.area ?? workArea;
+  const match = vi.fn((_bounds: Rectangle) => area);
+  const saved = { ...area, isMaximized: false, isFullScreen: false, ...options.saved };
+  const native = new NativeWindowFixture();
+  native.maximized = false;
+  const manage = vi.fn((window: BrowserWindow) => {
+    if (saved.isMaximized) window.maximize();
+    if (saved.isFullScreen) native.fullscreen = true;
+  });
+  const saveState = vi.fn((window: BrowserWindow) => {
+    if (!window.isMaximized() && !window.isFullScreen() && !window.isMinimized()) Object.assign(saved, window.getBounds());
+  });
+  const startup = planMainWindowStartup(Object.assign(saved, { manage, saveState }), {
+    platform: options.platform ?? "win32", savedMaximized: options.savedMaximized ?? false, defaults, workArea: match
+  });
+  const { x, y, width, height } = startup.bounds;
+  const live = { x, y, width, height };
+  const window = Object.assign(native, { getBounds: () => ({ ...live }), getNormalBounds: () => ({ ...live }) });
+  const geometry = new MainInspectorGeometry(window as unknown as BrowserWindow, match);
+  return { live, native, match, manage, saveState, saved, startup, view: geometry.persistenceView };
+}
+
+it("repairs a Windows main window startup on the matched display through the real Inspector persistence view", () => {
+  const old = { x: -1534, y: 17, width: 1537, height: 846 };
+  const app = startupFixture({ saved: old });
+  expect(app.match).toHaveBeenCalledExactlyOnceWith(old);
+  expect(app.startup.bounds).toEqual({ x: -1534, y: 19, ...defaults, minWidth: 800, minHeight: 600 });
+  app.startup.manage(app.view);
+  expect(app.manage).toHaveBeenCalledExactlyOnceWith(app.view);
+  expect(app.saveState).toHaveBeenCalledExactlyOnceWith(app.view);
+  expect(app.manage).toHaveBeenCalledBefore(app.saveState);
+  expect(app.saveState).toHaveBeenCalledBefore(app.native.maximize);
+  expect(app.native.maximize).toHaveBeenCalledOnce();
+  expect(app.saved).toMatchObject(app.live);
+});
+
+it("fits the Windows main window startup on a short display without repeating after a manual restore", () => {
+  const area = { x: 120, y: 40, width: 1280, height: 680 };
+  const first = startupFixture({ area });
+  first.startup.manage(first.view);
+  expect(first.live).toEqual({ x: 120, y: 40, width: 1277, height: 677 });
+  expect(first.native.maximize).toHaveBeenCalledOnce();
+  const next = startupFixture({ area, saved: first.live });
+  next.startup.manage(next.view);
+  expect(next.live).toEqual(first.live);
+  expect(next.saveState).not.toHaveBeenCalled();
+  expect(next.native.maximize).not.toHaveBeenCalled();
+});
+
+it("leaves a half snap, other platforms, disconnected defaults and each out-of-tolerance startup component alone", () => {
+  for (const app of [
+    startupFixture({ saved: { width: 768 } }),
+    startupFixture({ platform: "darwin" }), startupFixture({ platform: "linux" }),
+    startupFixture({ saved: { isMaximized: undefined, isFullScreen: undefined } }),
+    startupFixture({ saved: { x: NaN } }),
+    startupFixture({ area: { ...workArea, height: 590 } }),
+    startupFixture({ area: { ...workArea, width: 800, height: 600 } }),
+    ...(["x", "y", "width", "height"] as const).map(key => startupFixture({ saved: { [key]: workArea[key] - 3 } }))
+  ]) {
+    app.startup.manage(app.view);
+    expect(app.saved).toMatchObject(app.live);
+    expect(app.saveState).not.toHaveBeenCalled();
+    expect(app.native.maximize).not.toHaveBeenCalled();
+  }
+});
+
+it("leaves explicit maximize and fullscreen to the keeper and preserves the Windows fallback", () => {
+  for (const savedMaximized of [true, false]) {
+    const app = startupFixture({ savedMaximized, saved: { isMaximized: !savedMaximized } });
+    app.startup.manage(app.view);
+    expect(app.match).not.toHaveBeenCalled();
+    expect(app.saveState).not.toHaveBeenCalled();
+    expect(app.native.maximize).toHaveBeenCalledOnce();
+  }
+  const fullscreen = startupFixture({ saved: { isFullScreen: true } });
+  fullscreen.startup.manage(fullscreen.view);
+  expect(fullscreen.native.fullscreen).toBe(true);
+  expect(fullscreen.native.maximize).not.toHaveBeenCalled();
+  expect(fullscreen.saveState).not.toHaveBeenCalled();
+});
+
+it("does not maximize a rejected placement, unchanged keeper state or retired startup window", () => {
+  const moved = startupFixture();
+  moved.live.x = 0;
+  const ignored = startupFixture();
+  ignored.saveState.mockImplementation(() => undefined);
+  const failed = startupFixture();
+  failed.saveState.mockImplementation(() => { throw new Error("Cannot save"); });
+  const retired = startupFixture();
+  retired.native.destroyed = true;
+  for (const app of [moved, ignored, failed, retired]) {
+    app.startup.manage(app.view);
+    expect(app.native.maximize).not.toHaveBeenCalled();
+  }
+  expect(moved.saveState).not.toHaveBeenCalled();
+  expect(retired.saveState).not.toHaveBeenCalled();
 });

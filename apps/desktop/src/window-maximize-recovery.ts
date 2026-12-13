@@ -1,4 +1,75 @@
-import type { BrowserWindow, Screen } from "electron";
+import type { BrowserWindow, Rectangle, Screen } from "electron";
+import type windowStateKeeper from "electron-window-state";
+import type { WindowGeometryDefaults } from "./window-layout-reset.js";
+
+const mainMinimum = { minWidth: 800, minHeight: 600 };
+const fillTolerance = 2;
+
+function validBounds(bounds: Rectangle): boolean {
+  return [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isSafeInteger)
+    && bounds.width > 0 && bounds.height > 0;
+}
+
+function fillsWorkArea(bounds: Rectangle, area: Rectangle): boolean {
+  return Math.abs(bounds.x - area.x) <= fillTolerance && Math.abs(bounds.y - area.y) <= fillTolerance
+    && Math.abs(bounds.width - area.width) <= fillTolerance && Math.abs(bounds.height - area.height) <= fillTolerance;
+}
+
+function usableRestoreBounds(bounds: Rectangle, area: Rectangle): boolean {
+  return validBounds(bounds) && bounds.width >= mainMinimum.minWidth && bounds.height >= mainMinimum.minHeight
+    && bounds.x >= area.x && bounds.y >= area.y && bounds.x + bounds.width <= area.x + area.width
+    && bounds.y + bounds.height <= area.y + area.height && !fillsWorkArea(bounds, area);
+}
+
+/** Some older Windows sessions saved the whole work area as the ordinary restore rectangle. */
+export function planMainWindowStartup(
+  state: Pick<windowStateKeeper.State, "x" | "y" | "width" | "height" | "isMaximized" | "isFullScreen" | "manage" | "saveState">,
+  options: {
+    readonly platform: NodeJS.Platform;
+    readonly savedMaximized: boolean;
+    readonly defaults: WindowGeometryDefaults;
+    readonly workArea: (bounds: Rectangle) => Rectangle;
+  }
+) {
+  const { x, y, width, height } = state;
+  const saved = { x, y, width, height };
+  const explicitRestore = options.platform === "win32" && options.savedMaximized && !state.isMaximized;
+  const replacement = (): { bounds: Rectangle; area: Rectangle } | undefined => {
+    // Missing flags can be the keeper's first-run or disconnected-display defaults.
+    if (options.platform !== "win32" || options.savedMaximized || state.isMaximized !== false
+      || state.isFullScreen !== false || !validBounds(saved)) return;
+    let area: Rectangle;
+    try { area = options.workArea(saved); } catch { return; }
+    if (!validBounds(area) || !fillsWorkArea(saved, area)) return;
+    // A user restoring this frame and quitting must not trigger the same repair again.
+    const w = Math.max(mainMinimum.minWidth, Math.min(options.defaults.width, area.width - fillTolerance - 1));
+    const h = Math.max(mainMinimum.minHeight, Math.min(options.defaults.height, area.height - fillTolerance - 1));
+    const bounds = {
+      x: Math.max(area.x, Math.min(x, area.x + area.width - w)),
+      y: Math.max(area.y, Math.min(y, area.y + area.height - h)),
+      width: w, height: h
+    };
+    return usableRestoreBounds(bounds, area) ? { bounds, area } : undefined;
+  };
+  const repair = replacement();
+  return {
+    bounds: { ...(repair?.bounds ?? saved), ...mainMinimum },
+    manage(view: BrowserWindow): void {
+      state.manage(view);
+      if ((!explicitRestore && !repair) || view.isDestroyed() || view.isMaximized() || view.isFullScreen() || view.isMinimized()) return;
+      if (repair) {
+        // The keeper only updates its normal rectangle before maximize. Use the same
+        // Inspector-aware view for both operations, and reject a failed native placement.
+        try {
+          if (!usableRestoreBounds(view.getBounds(), repair.area)) return;
+          state.saveState(view);
+          if (!usableRestoreBounds(state, repair.area)) return;
+        } catch { return; }
+      }
+      view.maximize();
+    }
+  };
+}
 
 const displaySettleMs = 300;
 const displayTransitionMs = 2_000;
