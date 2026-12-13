@@ -38,6 +38,8 @@ export function partnerNetworkQueueWindow(steps: readonly { readonly status: str
 }
 export function partnerNetworkMessages(locale: string) {
   return locale === "zh-CN" ? {
+    hiddenGroups: "已隐藏的群聊", hiddenEmpty: "没有已隐藏的群聊", restoreList: "恢复到列表",
+    restoreChanged: "群聊已变更，请核对后重试。", restoreUnknown: "尚未确认恢复结果，请刷新群聊列表。",
     sendRejected: "发送被拒绝", discardSend: "丢弃", discardUnknownSend: "发送结果尚未确认。丢弃本机记录后，将无法从这里重试这条消息。确定丢弃？",
     searchMembers: "搜索成员姓名或拼音", noMatchingMembers: "没有匹配的成员", moreReactions: "更多表情",
     allPartners: "所有伙伴", allowMentionAllPartners: "允许点名所有伙伴", partnerBroadcastDisabled: "群主尚未允许点名所有伙伴。",
@@ -47,6 +49,8 @@ export function partnerNetworkMessages(locale: string) {
     settings: "群设置", back: "返回群聊", archived: "已归档", dissolved: "群聊已解散", archive: "归档群聊", restore: "取消归档", dissolve: "解散群聊", leave: "退出群聊", removeList: "从我的列表移除", showArchived: "显示已归档与历史群聊", search: "搜索群聊或成员", confirm: "确认", cancel: "取消", save: "保存", rename: "修改群名", transfer: "转让群主", admin: "管理员", member: "成员", owner: "群主", remove: "移除成员", nickname: "群内昵称",
     addPartner: "邀请我的伙伴", removePartner: "带走我的伙伴", access: "伙伴群授权", accessNone: "仅主人使用", accessChat: "仅聊天", accessTools: "使用已有工具与私人资料", accessWarning: "本群成员可使用这个伙伴已有的工具与私人资料，结果对全群可见。原有审批仍有效，已经完成的外部操作无法撤销。", revoke: "撤销此链接", linkRevoked: "邀请链接已撤销", expires: "到期时间", reusable: "允许多次加入", oneDay: "一天", thirtyDays: "30 天", permanent: "有效期", stopped: "已停止", stop: "停止", continue: "继续讨论", quote: "引用回复", thread: "创建话题", replies: "话题", copy: "复制", reaction: "表情回应", attachment: "附件", upload: "添加附件", download: "下载", clearQuote: "取消引用", everyone: "所有人", mentions: "点名成员", replyMode: "回复方式", all: "大家都可以接话", mentioned: "只回复被点名的消息", speakingMode: "发言方式", auto: "同时想", sequential: "轮流说", executionFailed: "伙伴未能完成回复，可重新发消息或继续讨论。", destructive: "此操作会停止相关执行。历史按成员权限保留。", removed: "已退出", privateContext: "只有伙伴的主人能修改它的群授权。", joining: "加入结果待确认，请使用原邀请与同一次请求重试。"
   } : {
+    hiddenGroups: "Hidden groups", hiddenEmpty: "No hidden groups", restoreList: "Restore to list",
+    restoreChanged: "The group changed. Review it before retrying.", restoreUnknown: "Restore unconfirmed. Refresh the group list.",
     sendRejected: "Send rejected", discardSend: "Discard", discardUnknownSend: "Delivery is unconfirmed. Discarding the local record removes the option to retry this send here. Discard it?",
     searchMembers: "Search members by name or pinyin", noMatchingMembers: "No matching members", moreReactions: "More reactions",
     allPartners: "All companions", allowMentionAllPartners: "Allow mentioning all companions", partnerBroadcastDisabled: "The group owner has not enabled mentions for all companions.",

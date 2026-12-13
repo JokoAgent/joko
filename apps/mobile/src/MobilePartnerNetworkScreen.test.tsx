@@ -60,6 +60,46 @@ async function mount(f: ReturnType<typeof fixture>, api = f.api) { const contain
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
 async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
+it("refreshes hidden mobile groups on conflict and restores the selected revision without opening or reading the room", async () => {
+  const f = fixture();
+  const hidden = create(contract.PartnerNetworkRoomSchema, { ...f.room, availability: "available", joinId: "home", removedFromList: true, unread: true });
+  let current = hidden;
+  const list = async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: [
+    current, { ...hidden, id: "left", name: "No access", availability: "denied" },
+    { ...hidden, id: "archived", name: "Old room", state: "archived" }
+  ] });
+  const manage = vi.fn(async (request: Partial<contract.ManagePartnerNetworkRequest>) => {
+    if (request.expectedRevision === 1n) {
+      current = create(contract.PartnerNetworkRoomSchema, { ...hidden, revision: 3n, name: "Renamed" });
+      throw new ConnectError("changed", Code.Aborted);
+    }
+    current = create(contract.PartnerNetworkRoomSchema, { ...current, removedFromList: false, revision: 4n });
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: current });
+  });
+  const read = vi.fn(f.api.getPartnerNetwork);
+  await mount(f, { ...f.api, listPartnerNetwork: list, managePartnerNetwork: manage, getPartnerNetwork: read });
+  expect(document.body.textContent).not.toContain("Shared room");
+  await click("Hidden groups");
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Shared room");
+  expect(dialog.textContent).not.toContain("No access");
+  expect(dialog.textContent).not.toContain("Old room");
+  await click("Restore to list", dialog);
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("The group changed");
+  expect(dialog.textContent).toContain("Renamed");
+  expect(manage).toHaveBeenCalledTimes(1);
+  await click("Restore to list", dialog);
+  const [first, second] = manage.mock.calls.map(([request]) => request);
+  expect(first).toMatchObject({ roomId: "room", joinId: "home", actorId: "owner", action: "restore-list", expectedRevision: 1n });
+  expect(second).toMatchObject({ expectedRevision: 3n, action: "restore-list" });
+  expect(second!.operationId).not.toBe(first!.operationId);
+  expect(dialog.textContent).toContain("No hidden groups");
+  await click("Close", dialog);
+  expect(document.body.textContent).toContain("Renamed · Unread");
+  expect(read).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
 it("opens a native topic, preserves both drafts and uses the topic read cursor, follow receipt and send target", async () => {
   const f = fixture();
   const root = { id: "topic", sequence: 1n, authorId: "owner", text: "Planning", kind: "message" };

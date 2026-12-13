@@ -93,6 +93,7 @@ export * from "./gen/joko/v1/partner_home_pb.js";
 export * from "./gen/joko/v1/partner_network_pb.js";
 export * from "./gen/joko/v1/partner_network_plan_pb.js";
 export * from "./partner-network.js";
+export * from "./partner-network-hidden.js";
 export * from "./partner-network-mentions.js";
 export * from "./partner-network-reactions.js";
 export * from "./partner-network-outbox.js";

@@ -24,6 +24,43 @@ import { mobileRadius } from "./mobile-surface-style";
 type MobileNetworkDraft = { text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
 
+function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
+  api: MobilePartnerNetworkApi; colors: MobilePartnersColors; m: ReturnType<typeof contract.partnerNetworkMessages>;
+  refresh(): void; foreground: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [, update] = useState(0);
+  const groups = useMemo(() => new contract.HiddenPartnerNetworkGroups(api, randomUUID, () => update(value => value + 1), refresh), [api.ownerKey]);
+  useLayoutEffect(() => {
+    if (open && foreground) return groups.start();
+  }, [open, foreground, groups]);
+  const action = (label: string, press: () => void, disabled = false, name = label) =>
+    <Pressable accessibilityRole="button" accessibilityLabel={name} accessibilityState={{ disabled }} disabled={disabled}
+      style={[styles.button, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]} onPress={press}>
+      <Text style={{ color: colors.ink }}>{label}</Text>
+    </Pressable>;
+  return <>
+    {action(m.hiddenGroups, () => setOpen(true), !foreground)}
+    <Modal visible={open && foreground} animationType="slide" onRequestClose={() => setOpen(false)}>
+      <SafeAreaView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
+        <View style={styles.header}>
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{m.hiddenGroups}</Text>
+          {action(m.refresh, () => void groups.run(), groups.busy)}
+          {action(m.close, () => setOpen(false))}
+        </View>
+        {groups.error && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{m[groups.error]}</Text>}
+        {groups.busy && <ActivityIndicator accessibilityLabel={m.loading} color={colors.accent} />}
+        <FlatList data={groups.rooms} keyExtractor={federatedPartnerNetworkPinId}
+          ListEmptyComponent={!groups.busy && !groups.error ? <Text style={[styles.notice, { color: colors.muted }]}>{m.hiddenEmpty}</Text> : null}
+          renderItem={({ item }) => <View style={[styles.row, styles.roomRow, { borderColor: colors.border }]}>
+            <Text style={[styles.title, { color: colors.ink }]}>{item.name}</Text>
+            {action(m.restoreList, () => void groups.run(item), groups.busy, m.restoreList + " · " + item.name)}
+          </View>} />
+      </SafeAreaView>
+    </Modal>
+  </>;
+}
+
 export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage, onBack }: {
   api?: MobilePartnerNetworkApi; colors: MobilePartnersColors; locale: MobileSupportedLocale; foreground: boolean;
   directory?: MobilePartnerDirectoryTransport; storage: contract.PartnerNetworkOutboxStorage; onBack(): void;
@@ -299,7 +336,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     {error && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{error}</Text>}
     {failures.error && !error && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!api && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
-    {!selected ? <><View style={styles.header}>{button(m.showArchived, () => setHistory(value => !value))}</View><FlatList data={visibleRooms} keyExtractor={item => `${item.hostServerId}:${item.id}`} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={{ color: colors.muted }}>{m.empty}</Text>}
+    {!selected ? <><View style={[styles.header, styles.actions]}>{button(m.showArchived, () => setHistory(value => !value))}
+      {api && !denied && <MobileHiddenGroups key={api.ownerKey} api={api} colors={colors} m={m} foreground={foreground} refresh={() => void load()} />}
+    </View><FlatList data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={{ color: colors.muted }}>{m.empty}</Text>}
       renderItem={({ item }) => {
         const pinId = federatedPartnerNetworkPinId(item);
         const pinned = pins.has(pinId);

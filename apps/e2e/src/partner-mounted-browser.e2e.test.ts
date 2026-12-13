@@ -16,6 +16,7 @@ import {
   CancelPartnerDelegationResponseSchema,
   CreatePartnerNetworkRequestSchema,
   JoinPartnerNetworkResponseSchema,
+  ManagePartnerNetworkRequestSchema,
   PreviewPartnerNetworkResponseSchema,
   SendPartnerNetworkRequestSchema,
   SendPartnerNetworkResponseSchema,
@@ -279,6 +280,46 @@ describe("mounted Partner collaboration product chain", () => {
       } finally { release(); }
     });
   }
+
+  mountedIt("restores a hidden group from the mounted directory only after reviewing a concurrent rename", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const owner = (await fixture.pair("Group owner")).clients.partnerNetwork;
+    const room = required((await owner.createPartnerNetwork({
+      operationId: crypto.randomUUID(), name: "Original group", displayName: "Owner"
+    })).room, "group");
+    const manage = async (action: string, expectedRevision: bigint, value = "") => required((await owner.managePartnerNetwork({
+      operationId: crypto.randomUUID(), roomId: room.id, expectedRevision, action, value
+    })).room, "managed group");
+    const hidden = await manage("remove-list", room.revision);
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    const requests: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/ManagePartnerNetwork")) {
+        const row = fromBinary(ManagePartnerNetworkRequestSchema, request.postDataBuffer()!);
+        requests.push([row.action, row.roomId, row.actorId, row.expectedRevision].join("/"));
+      }
+    });
+    await pairPartnerBrowser(page, fixture, "Group recovery");
+    const directory = page.locator(".partner-network-section");
+    await directory.getByRole("button", { name: "Hidden groups", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Hidden groups", exact: true });
+    const restore = (name: string) => dialog.getByRole("button", { name: "Restore to list · " + name, exact: true });
+    await restore(room.name).waitFor();
+    const renamed = await manage("rename", hidden.revision, "Current group");
+    await restore(room.name).click();
+    await dialog.getByRole("alert").filter({ hasText: /group changed/i }).waitFor();
+    await restore(renamed.name).waitFor();
+    expect((await owner.listPartnerNetwork({})).rooms[0]?.removedFromList).toBe(true);
+    await restore(renamed.name).click();
+    await dialog.getByText("No hidden groups", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await directory.locator(".partner-group-directory-row").filter({ hasText: renamed.name }).waitFor();
+    expect(requests).toEqual([hidden, renamed].map(row => ["restore-list", room.id, room.selfId, row.revision].join("/")));
+    expect((await owner.listPartnerNetwork({})).rooms).toMatchObject([
+      { id: room.id, name: renamed.name, revision: renamed.revision + 1n, removedFromList: false, readSequence: hidden.readSequence }
+    ]);
+  });
 
   mountedIt("opens the same group in both windows when its creation confirmations arrive in reverse order", { timeout: 120_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });

@@ -1,4 +1,6 @@
 .partner-network-section > header > div { display: flex; gap: 12px; flex-wrap: wrap; }
+.partner-network-hidden-list { display: grid; gap: 8px; max-height: 55vh; overflow: auto; }
+.partner-network-hidden-list .partner-group-pin-row { gap: 12px; overflow-wrap: anywhere; }
 .partner-network-section .partner-group-directory .partner-group-pin-row { gap: 6px; }
 .partner-network-section > input { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
 .partner-network-page time { font-size: var(--text-11); color: var(--text-faint); margin-left: auto; }

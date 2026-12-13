@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as wire from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
-import { PartnerNetworkPage, PartnerNetworkSection } from "./PartnerNetwork.js";
+import { PartnerNetworkNavigation, PartnerNetworkPage, PartnerNetworkSection } from "./PartnerNetwork.js";
 import type { Translator } from "./types.js";
 import * as imageAttachments from "../image-attachment.js";
 
@@ -43,6 +43,67 @@ function button(text: string, parent: ParentNode = document.body) { const value 
 async function fill(input: HTMLTextAreaElement | HTMLInputElement, value: string) { await act(async () => { const type = input.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement; Object.getOwnPropertyDescriptor(type.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); await settle(); }); }
 
 describe("Shared conversation UI receipts", () => {
+  it("restores only the hidden human membership at its observed revision and keeps the original request on a lost reply", async () => {
+    const f = setup();
+    const controller = { ...f.controller, state: { ...f.controller.state, connectionState: "connected" as const } };
+    const hidden = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "home", removedFromList: true, unread: true });
+    const excluded = [
+      { state: "archived" }, { state: "dissolved" }, { selfId: "partner" }, { selfId: "missing" },
+      { availability: "denied" }, { availability: "unavailable" }, { revision: 0n },
+      { members: [{ id: hidden.selfId, kind: "human", state: "left" }] }
+    ].map((patch, i) => create(wire.PartnerNetworkRoomSchema, { ...hidden, id: "other-" + i, name: "Excluded " + i, ...patch }));
+    let current = hidden;
+    f.api.listPartnerNetwork.mockImplementation(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [current, ...excluded] }));
+    f.api.managePartnerNetwork.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable)).mockImplementationOnce(async () => {
+      current = create(wire.PartnerNetworkRoomSchema, { ...hidden, removedFromList: false, revision: 2n });
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: current });
+    });
+    const view = await mount(<PartnerNetworkSection controller={controller} partners={[]} />);
+    expect(view.element.textContent).not.toContain(hidden.name);
+    await act(async () => button("Hidden groups", view.element).click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).not.toContain("Excluded");
+    const restore = () => button("Restore to list · Shared room", dialog);
+    await act(async () => { const row = restore(); row.click(); row.click(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledTimes(1);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Restore unconfirmed");
+    const request = f.api.managePartnerNetwork.mock.calls[0]![0];
+    expect(request).toMatchObject({ roomId: "room", actorId: "human", joinId: "home",
+      action: "restore-list", operationId: expect.any(String), expectedRevision: 1n });
+    await act(async () => restore().click());
+    expect(f.api.managePartnerNetwork.mock.calls[1]![0]).toEqual(request);
+    expect(dialog.textContent).toContain("No hidden groups");
+    expect(view.element.querySelector(".partner-group-directory-row strong")?.textContent).toBe(hidden.name);
+    expect(view.element.querySelector(".partner-group-unread")).not.toBeNull();
+    expect(f.controller.navigate).not.toHaveBeenCalled();
+    expect(f.api.getPartnerNetwork).not.toHaveBeenCalled();
+    expect(f.api.joinPartnerNetwork).not.toHaveBeenCalled();
+  });
+
+  it("keeps the sidebar recovery action when every room is hidden and retires it with the original API", async () => {
+    const f = setup();
+    const hidden = create(wire.PartnerNetworkRoomSchema, { ...room, removedFromList: true });
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [hidden] }));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    f.api.managePartnerNetwork.mockImplementationOnce(async () => {
+      await gate;
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room, revision: 2n } });
+    });
+    const render = (source: AppController) => <PartnerNetworkNavigation controller={{ ...source,
+      state: { ...source.state, connectionState: "connected" } }} onClose={vi.fn()} />;
+    const view = await mount(render(f.controller));
+    await act(async () => button("Hidden groups", view.element).click());
+    await act(async () => button("Restore to list · Shared room").click());
+    const replacement = setup();
+    await act(async () => view.root.render(render(replacement.controller)));
+    await act(async () => { release(); await gate; });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(replacement.api.managePartnerNetwork).not.toHaveBeenCalled();
+    expect(replacement.api.listPartnerNetwork).toHaveBeenCalledOnce();
+    expect(f.api.listPartnerNetwork).toHaveBeenCalledTimes(2);
+  });
+
   it("opens an HTML attachment on this desktop and closes its exact window when membership changes", async () => {
     const f = setup(), file = create(wire.PartnerNetworkAttachmentSchema, { id: "media:html", name: "result.HTM", sizeBytes: 4n, mediaType: "text/html" });
     const bytes = new TextEncoder().encode("test"), viewer = { open: vi.fn(async (_input: Parameters<wire.PartnerNetworkHtmlPreview["open"]>[0]) => true), renew: vi.fn(async () => true), close: vi.fn(async () => {}) };

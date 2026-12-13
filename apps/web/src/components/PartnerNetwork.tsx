@@ -1,5 +1,5 @@
 import { randomUuid } from "../web-crypto.js";
-import { useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { create, equals } from "@bufbuild/protobuf";
 import * as wire from "@joko/contracts";
@@ -53,12 +53,15 @@ function useDirectory(api: PartnerNetworkApi | undefined) {
   return { rooms: result?.api === api ? result?.rooms : undefined, error, refresh: () => setRefresh(value => value + 1) };
 }
 export function PartnerNetworkNavigation({ controller, onClose }: { controller: AppController; onClose(): void }): JSX.Element | null {
-  const api = controller.partnerNetwork, { rooms } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
+  const api = controller.partnerNetwork, { rooms, refresh, error } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
   const pins = useGroupPins(controller.state.activeProfile);
-  if (!api || !rooms?.some(room => !room.removedFromList && room.state === "active")) return null;
+  const hidden = error === undefined && rooms?.some(wire.isHiddenPartnerNetworkGroup);
+  if (!api || !rooms || !hidden && !rooms.some(room => !room.removedFromList && room.state === "active")) return null;
   const profile = controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
   const dragHint = translate(controller.state.effectiveLocale, "session.openNewWindow");
-  return <section className="partner-groups-navigation" aria-label={m.title}>{orderedGroups(rooms.filter(room => !room.removedFromList && room.state === "active"), pins, networkPinId).map(room =>
+  return <section className="partner-groups-navigation" aria-label={m.title}>
+    {profile && <HiddenGroupsAction api={api} m={m} refresh={refresh} visible={hidden} />}
+    {orderedGroups(rooms.filter(room => !room.removedFromList && room.state === "active"), pins, networkPinId).map(room =>
     <div className="partner-group-pin-row" key={networkPinId(room)}><button type="button" className="partner-group-directory-row"
       {...partnerConversationDragProps(profile, "group", partnerNetworkRoute(room), room.name, dragHint)}
       onClick={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
@@ -79,7 +82,9 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
   const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
   const rooms = filteredRooms === undefined ? undefined : orderedGroups(filteredRooms, pins, networkPinId);
   return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
-    <header><h2><Users aria-hidden="true" />{m.title}</h2><div><Button onClick={() => setDialog("create")}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog("join")}>{m.join}</Button></div></header>
+    <header><h2><Users aria-hidden="true" />{m.title}</h2><div>
+      {profile && <HiddenGroupsAction api={api} m={m} refresh={directory.refresh} visible />}
+      <Button onClick={() => setDialog("create")}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog("join")}>{m.join}</Button></div></header>
     <input aria-label={m.search} placeholder={m.search} value={search} onChange={event => setSearch(event.target.value)} />
     <label className="partner-group-check"><input type="checkbox" checked={history} onChange={event => setHistory(event.target.checked)} />{m.showArchived}</label>
     {directory.error !== undefined && <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>}
@@ -96,6 +101,33 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
     </div>)}</div>
     {dialog && <NetworkEntry api={api} m={m} kind={dialog} partners={partners} owner={JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId])} onClose={() => setDialog(undefined)} onJoined={room => { setDialog(undefined); directory.refresh(); controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); }} />}
   </section>;
+}
+function HiddenGroupsAction({ api, m, refresh, visible }: {
+  api: PartnerNetworkApi; m: Copy; refresh(): void; visible?: boolean;
+}) {
+  const [owner, setOwner] = useState<PartnerNetworkApi>();
+  const [, update] = useState(0);
+  const groups = useMemo(() => new wire.HiddenPartnerNetworkGroups(api, randomUuid, () => update(value => value + 1), refresh), [api]);
+  const open = owner === api;
+  useLayoutEffect(() => {
+    if (open) return groups.start();
+    setOwner(undefined);
+  }, [open, groups]);
+  return <>
+    {visible && <Button tone="ghost" onClick={() => setOwner(api)}>{m.hiddenGroups}</Button>}
+    {open && <Modal open showClose closeLabel={m.close} title={m.hiddenGroups} onClose={() => setOwner(undefined)}>
+      <div className="partner-group-form">
+        {groups.error && <p role="alert">{m[groups.error]}</p>}
+        {groups.busy ? <p role="status">{m.loading}</p> : !groups.error && !groups.rooms.length && <p>{m.hiddenEmpty}</p>}
+        <div className="partner-network-hidden-list">{groups.rooms.map(room =>
+          <div className="partner-group-pin-row" key={networkPinId(room)}>
+            <span>{room.name}</span>
+            <Button aria-label={m.restoreList + " · " + room.name} disabled={groups.busy} onClick={() => void groups.run(room)}>{m.restoreList}</Button>
+          </div>)}</div>
+        <Button disabled={groups.busy} onClick={() => void groups.run()}>{m.refresh}</Button>
+      </div>
+    </Modal>}
+  </>;
 }
 function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { api: PartnerNetworkApi; m: Copy; kind: "create" | "join"; partners: readonly PartnerProfileView[]; owner: string; onClose(): void; onJoined(room: wire.PartnerNetworkRoom): void }) {
   const [name, setName] = useState(""), [displayName, setDisplayName] = useState(""), [selected, setSelected] = useState<string[]>([]), [invitation, setInvitation] = useState(""), [preview, setPreview] = useState<wire.PreviewPartnerNetworkResponse>(), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
