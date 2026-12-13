@@ -47,6 +47,7 @@ import { partnerMemoryMessages, type PartnerMemoryEditor } from "@joko/contracts
 import { partnerGroupMessages, type PartnerGroupApi, type PartnerGroupSummary, type RoutineReceiptStorage } from "@joko/contracts";
 import { MobileGroupAction, MobilePartnerGroupChat, MobilePartnerGroupCreateSheet, MobilePartnerGroupRow, useMobilePartnerGroups } from "./MobilePartnerGroups";
 import type { MobileGroupAttachmentTransport } from "./mobile-partner-groups";
+import type { MobileComposerDraftStore } from "./composer-draft-store";
 import { MobileActionSheet } from "./MobileActionSheet";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupRosterShard, MobilePartnerGroupDisplay, MobilePartnerGroupSelection } from "./mobile-partner-group-roster";
 import type { MobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
@@ -70,6 +71,7 @@ export interface MobilePartnerDirectoryScreenProps {
   readonly memoryFactory?: (partner: MobilePartnerDirectoryProfile) => PartnerMemoryEditor | undefined;
   readonly groupApi?: PartnerGroupApi;
   readonly groupAttachments?: MobileGroupAttachmentTransport;
+  readonly incomingDraftStore?: Pick<MobileComposerDraftStore, "read" | "clear">;
   readonly groupCreationStorage?: RoutineReceiptStorage;
   readonly groupReceiptScope?: string;
   readonly groupSourceKey?: string;
@@ -210,7 +212,7 @@ export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, re
 const PartnerRow = MobilePartnerDirectoryRow;
 
 export function MobilePartnerDirectoryScreen({ colors, locale, transport, observation, workingTransport, initializationTransport, creationTransport, importFactory, deletionTransport, restartTransport, resumeFactory, memoryFactory,
-  groupApi, groupAttachments, groupCreationStorage, groupReceiptScope, groupSourceKey, initialGroupSelection, groupRoster, groupSourceClaimCurrent, groupSourceClaimRetained, onOpenGroupSource, onGroupOpened, onOpenConversations, onOpenIdentities, onBack, onOpenTask,
+  groupApi, groupAttachments, incomingDraftStore, groupCreationStorage, groupReceiptScope, groupSourceKey, initialGroupSelection, groupRoster, groupSourceClaimCurrent, groupSourceClaimRetained, onOpenGroupSource, onGroupOpened, onOpenConversations, onOpenIdentities, onBack, onOpenTask,
   roster, rosterActive = true, onOpenSource, onOpenSourceInitialization, readOfflineConversation, initialHomeEntry, onHomeEntryConsumed }:
   MobilePartnerDirectoryScreenProps) {
   const shards = useSyncExternalStore(roster?.subscribe ?? noSubscription, () => roster?.snapshot ?? NO_SHARDS);
@@ -488,6 +490,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     onBack={() => setOfflineConversation(undefined)} />;
   if (selectedGroupId && groups.view) return <MobilePartnerGroupChat key={`${groupReceiptScope}:${selectedGroupId}`} view={groups.view} partners={catalog?.partners ?? []} colors={colors} locale={locale}
     attachments={groupAttachments?.ownerKey === groups.view.api.ownerKey ? groupAttachments : undefined}
+    incomingDraftStore={incomingDraftStore}
     onDeleted={deletedGroupId => {
       void setMobileGroupPinned(groupCreationStorage, groupReceiptScope, localPartnerGroupPinId(deletedGroupId), false).catch(() => undefined);
     }}

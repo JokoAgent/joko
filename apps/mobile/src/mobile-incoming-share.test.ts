@@ -12,9 +12,12 @@ vi.mock("expo-crypto", () => ({
 import {
   MobileIncomingShareInbox,
   commitMobileIncomingShare,
+  mobileIncomingShareClaimMatches,
   mobileIncomingShareProfileRetired,
   mobileIncomingSharePolicyKey,
   mobileIncomingShareTesting,
+  mobilePartnerGroupDraftSessionId,
+  mobilePartnerGroupIncomingShareControls,
   planMobileIncomingShare,
   type MobileIncomingShareDestination,
   type MobileIncomingShareNativeDriver,
@@ -653,6 +656,72 @@ describe("mobile incoming-share plan and durable commit", () => {
     })).rejects.toThrow(/could not be confirmed/u);
     expect(store.store.readSync({ profileId })?.input.attachments).toHaveLength(1);
     expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it("claims, durably commits, and acknowledges an incoming share targeting an authorized Partner group without leaking across profiles", async () => {
+    const groupId = "group-design-1";
+    const groupControls = mobilePartnerGroupIncomingShareControls(profileId, groupId, "owner-group-1");
+    const driver = nativeDriver([{
+      ...rawBatch(batchOne),
+      items: [readyItem(itemOne, 0), textItem(itemTwo, 1, "Review mockups", "text")]
+    }]);
+    const inbox = new MobileIncomingShareInbox(driver);
+    await inbox.refresh();
+    await inbox.bind(batchOne, profileId);
+    const readyBatch = inbox.snapshot.batch as MobileIncomingShareReadyBatch;
+    const plan = planMobileIncomingShare(readyBatch, [], groupControls.policy, []);
+    expect(plan.accepted).toHaveLength(2);
+
+    const destination = { kind: "partner_group" as const, targetId: groupId, groupId };
+    const claimed = await inbox.claim(batchOne, profileId, destination, groupControls, plan);
+    expect(claimed.claim?.destinationKind).toBe("partner_group");
+    expect(claimed.claim?.sessionId).toBe(groupId);
+    expect(mobileIncomingShareClaimMatches(claimed, destination, groupControls, plan)).toBe(true);
+
+    const composerStore = composerStoreBoundary();
+    const files = attachmentFiles();
+    const newTaskStore = await draftStore();
+    await expect(commitMobileIncomingShare({
+      batch: claimed,
+      profileId: "other-profile",
+      destination,
+      controls: groupControls,
+      newTaskDraftStore: storeBoundary(newTaskStore),
+      composerDraftStore: composerStore,
+      attachmentFiles: files,
+      validateAuthority: vi.fn(async () => groupControls),
+      acknowledge: vi.fn(async () => undefined),
+      allowFreshClaim: true
+    })).rejects.toThrow(/not bound/u);
+    expect(files.stageCandidates).not.toHaveBeenCalled();
+
+    const committed = await commitMobileIncomingShare({
+      batch: claimed,
+      profileId,
+      destination,
+      controls: groupControls,
+      newTaskDraftStore: storeBoundary(newTaskStore),
+      composerDraftStore: composerStore,
+      attachmentFiles: files,
+      validateAuthority: vi.fn(async () => groupControls),
+      acknowledge: () => inbox.acknowledge(batchOne, profileId, claimed.claim!.claimId),
+      allowFreshClaim: true
+    });
+    expect(committed.destinationKind).toBe("partner_group");
+    if (committed.destinationKind === "partner_group") {
+      expect(committed.groupId).toBe(groupId);
+      const expanded = mobileComposerInput({ ...committed.draft, attachments: [] }).parts
+        .flatMap(part => part.content.case === "text" ? [part.content.value] : []).join("");
+      expect(expanded).toContain("Review mockups");
+      expect(committed.draft.attachments).toHaveLength(1);
+    }
+    const persisted = await composerStore.read({ profileId, sessionId: mobilePartnerGroupDraftSessionId(groupId) });
+    expect(persisted).not.toBeNull();
+    const persistedText = mobileComposerInput({ ...persisted!, attachments: [] }).parts
+      .flatMap(part => part.content.case === "text" ? [part.content.value] : []).join("");
+    expect(persistedText).toContain("Review mockups");
+    expect(persisted?.attachments).toHaveLength(1);
+    expect(inbox.snapshot.batch).toBeUndefined();
   });
 });
 

@@ -30,7 +30,8 @@ import {
   type MobileNewTaskDraftStore,
   type MobileNewTaskEditableDraft
 } from "./new-task-draft-store";
-import { mobileIncomingShareStorageId } from "./mobile-incoming-share-order";
+import { mobileIncomingShareStorageId, mobilePartnerGroupDraftSessionId } from "./mobile-incoming-share-order";
+export { mobilePartnerGroupDraftSessionId };
 
 export interface MobileIncomingShareReadyFileItem {
   readonly state: "ready";
@@ -75,7 +76,7 @@ interface MobileIncomingShareBatchBase {
 
 export interface MobileIncomingShareClaim {
   readonly claimId: string;
-  readonly destinationKind: "new_task" | "existing_task";
+  readonly destinationKind: "new_task" | "existing_task" | "partner_group";
   readonly sessionId?: string;
   readonly targetId: string;
   readonly surfaceOwnerKey: string;
@@ -90,7 +91,29 @@ export type MobileIncomingShareItemProof =
 
 export type MobileIncomingShareDestination =
   | { readonly kind: "new_task"; readonly targetId: string }
-  | { readonly kind: "existing_task"; readonly targetId: string; readonly sessionId: string };
+  | { readonly kind: "existing_task"; readonly targetId: string; readonly sessionId: string }
+  | { readonly kind: "partner_group"; readonly targetId: string; readonly groupId: string };
+
+export function mobilePartnerGroupIncomingShareControls(
+  profileId: string,
+  groupId: string,
+  groupApiOwnerKey: string
+): MobileAttachmentControls {
+  assertProfileId(profileId);
+  assertProfileId(groupId);
+  return {
+    profileId,
+    surfaceOwnerKey: `${groupApiOwnerKey}\u001fpartner_group\u001f${groupId}`,
+    policy: {
+      images: true,
+      files: true,
+      maximumItems: 20,
+      maximumBytes: 30 * 1024 * 1024,
+      imageMediaTypes: [],
+      fileMediaTypes: []
+    }
+  };
+}
 
 export interface MobileIncomingShareReadyBatch extends MobileIncomingShareBatchBase {
   readonly status: "ready";
@@ -260,7 +283,7 @@ export class MobileIncomingShareInbox {
         batchId,
         profileId,
         destination.kind,
-        destination.kind === "existing_task" ? destination.sessionId : null,
+        destination.kind === "existing_task" ? destination.sessionId : destination.kind === "partner_group" ? destination.groupId : null,
         destination.targetId,
         controls.surfaceOwnerKey,
         policyKey,
@@ -454,8 +477,13 @@ export function mobileIncomingShareClaimMatches(
   plan: MobileIncomingSharePlan
 ): boolean {
   const claim = batch.claim;
+  const expectedSessionId = destination.kind === "existing_task"
+    ? destination.sessionId
+    : destination.kind === "partner_group"
+      ? destination.groupId
+      : undefined;
   return claim !== undefined && claim.destinationKind === destination.kind
-    && claim.sessionId === (destination.kind === "existing_task" ? destination.sessionId : undefined)
+    && claim.sessionId === expectedSessionId
     && claim.targetId === destination.targetId
     && claim.surfaceOwnerKey === controls.surfaceOwnerKey
     && claim.policyKey === mobileIncomingSharePolicyKey(controls.policy)
@@ -485,6 +513,7 @@ interface MobileIncomingShareCommitResultBase {
 export type MobileIncomingShareCommitResult = MobileIncomingShareCommitResultBase & (
   | { readonly destinationKind: "new_task"; readonly draft: MobileNewTaskEditableDraft }
   | { readonly destinationKind: "existing_task"; readonly draft: MobileComposerDraft }
+  | { readonly destinationKind: "partner_group"; readonly groupId: string; readonly draft: MobileComposerDraft }
 );
 
 export async function commitMobileIncomingShare(
@@ -501,7 +530,9 @@ export async function commitMobileIncomingShare(
   const newTaskIdentity = { profileId } satisfies MobileNewTaskDraftIdentity;
   const composerIdentity = destination.kind === "existing_task"
     ? { profileId, sessionId: destination.sessionId }
-    : undefined;
+    : destination.kind === "partner_group"
+      ? { profileId, sessionId: mobilePartnerGroupDraftSessionId(destination.groupId) }
+      : undefined;
   const snapshot = destination.kind === "new_task"
     ? await request.newTaskDraftStore.readSnapshot(newTaskIdentity)
     : await request.composerDraftStore.readSnapshot(composerIdentity!);
@@ -548,7 +579,9 @@ export async function commitMobileIncomingShare(
     await request.acknowledge();
     return destination.kind === "new_task"
       ? { destinationKind: "new_task", draft: editableMobileNewTaskDraft(durableNewTask!), plan, replayed: true }
-      : { destinationKind: "existing_task", draft: durable, plan, replayed: true };
+      : destination.kind === "partner_group"
+        ? { destinationKind: "partner_group", groupId: destination.groupId, draft: durable, plan, replayed: true }
+        : { destinationKind: "existing_task", draft: durable, plan, replayed: true };
   }
   if (existing === "partial-or-mismatch") {
     throw new Error("The retained draft contains an inconsistent prior import of this share.");
@@ -558,7 +591,9 @@ export async function commitMobileIncomingShare(
     await request.acknowledge();
     return destination.kind === "new_task"
       ? { destinationKind: "new_task", draft: newTaskDraft!, plan, replayed: false }
-      : { destinationKind: "existing_task", draft: draftInput, plan, replayed: false };
+      : destination.kind === "partner_group"
+        ? { destinationKind: "partner_group", groupId: destination.groupId, draft: draftInput, plan, replayed: false }
+        : { destinationKind: "existing_task", draft: draftInput, plan, replayed: false };
   }
   if (!request.allowFreshClaim) {
     throw new Error("The prior shared-content write is uncertain; discard this claimed share before sharing again.");
@@ -639,7 +674,9 @@ export async function commitMobileIncomingShare(
     await request.acknowledge();
     return destination.kind === "new_task"
       ? { destinationKind: "new_task", draft: editableMobileNewTaskDraft(retained as MobileNewTaskDraft), plan, replayed: false }
-      : { destinationKind: "existing_task", draft: durable, plan, replayed: false };
+      : destination.kind === "partner_group"
+        ? { destinationKind: "partner_group", groupId: destination.groupId, draft: durable, plan, replayed: false }
+        : { destinationKind: "existing_task", draft: durable, plan, replayed: false };
   } catch (failure) {
     if (!draftCommitted) {
       const cleanupFailures = await cleanupStagedAttachments(attachmentFiles, profileId, staged);
@@ -710,6 +747,7 @@ async function verifyIncomingShareText(item: MobileIncomingShareAcceptedTextItem
 function assertDestination(destination: MobileIncomingShareDestination): void {
   assertProfileId(destination.targetId);
   if (destination.kind === "existing_task") assertProfileId(destination.sessionId);
+  else if (destination.kind === "partner_group") mobilePartnerGroupDraftSessionId(destination.groupId);
 }
 
 function itemProof(item: MobileIncomingShareReadyItem | MobileIncomingShareAcceptedItem): MobileIncomingShareItemProof {
@@ -865,11 +903,11 @@ function normalizeClaim(raw: unknown, items: readonly MobileIncomingShareItem[])
   const claimId = textField(value, "claimId", 36);
   assertUuid(claimId, "incoming-share claim");
   const destinationKind = value.destinationKind;
-  if (destinationKind !== "new_task" && destinationKind !== "existing_task") {
+  if (destinationKind !== "new_task" && destinationKind !== "existing_task" && destinationKind !== "partner_group") {
     throw new Error("The native incoming-share destination kind is invalid.");
   }
   const sessionId = optionalTextField(value, "sessionId", 128);
-  if (destinationKind === "existing_task" && sessionId === undefined
+  if ((destinationKind === "existing_task" || destinationKind === "partner_group") && sessionId === undefined
     || destinationKind === "new_task" && sessionId !== undefined) {
     throw new Error("The native incoming-share task destination is invalid.");
   }

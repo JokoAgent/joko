@@ -725,9 +725,9 @@ private func assertDestination(_ kind: String, sessionId: String?) throws {
     }
     return
   }
-  guard kind == "existing_task", let sessionId,
+  guard (kind == "existing_task" || kind == "partner_group"), let sessionId,
         sessionId.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else {
-    throw incomingShareError("The incoming share existing-task destination is invalid.")
+    throw incomingShareError("The incoming share destination is invalid.")
   }
 }
 

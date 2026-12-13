@@ -35,3 +35,14 @@ export function copiedMobileIncomingShareStorageId(sourceId: string, itemId: str
 function assertIncomingShareUuid(value: string, name: string): void {
   if (!incomingShareUuidPattern.test(value)) throw new Error(`The ${name} identity is invalid.`);
 }
+
+const PARTNER_GROUP_DRAFT_PREFIX = "partner_group__";
+
+export function mobilePartnerGroupDraftSessionId(groupId: string): string {
+  if (!/^[A-Za-z0-9_-]{1,128}$/u.test(groupId)) {
+    throw new Error("The Joko connection profile identity is invalid.");
+  }
+  const key = `${PARTNER_GROUP_DRAFT_PREFIX}${groupId}`;
+  if (key.length > 128) throw new Error("The Partner group draft identity is invalid.");
+  return key;
+}

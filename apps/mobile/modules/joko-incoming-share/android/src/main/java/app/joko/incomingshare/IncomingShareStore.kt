@@ -1327,7 +1327,7 @@ internal object IncomingShareStore {
   }
 
   private fun assertDestination(destinationKind: String, sessionId: String?) {
-    require(destinationKind == "new_task" || destinationKind == "existing_task") {
+    require(destinationKind == "new_task" || destinationKind == "existing_task" || destinationKind == "partner_group") {
       "The incoming share destination kind is invalid."
     }
     if (destinationKind == "new_task") require(sessionId == null) {
