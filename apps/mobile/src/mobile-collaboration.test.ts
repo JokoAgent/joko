@@ -1,4 +1,4 @@
-import { clone, create } from "@bufbuild/protobuf";
+import { clone, create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationWorkerStatus, PermissionMode, encodeModelSpeed, type CollaborationService } from "@joko/contracts";
 import type { Client } from "@connectrpc/connect";
 import { describe, expect, it, vi } from "vitest";
@@ -33,11 +33,19 @@ describe("mobile collaboration contract and local recovery", () => {
     const stopping = mobilePairedOperation(stop, { deviceId: "phone", profileId: "saved", connectionId: "conn",
       serverId: "lead-node", origin: "https://lead.local" });
     expect(validPairedOperation(stopping)).toBe(true);
-    const receipt = create(GetPairedWorkerOperationResponseSchema, { operationId: "stop-operation", workerId: "paired",
+    const schema = GetPairedWorkerOperationResponseSchema;
+    const response = create(schema, { operationId: "stop-operation", workerId: "paired",
       state: PairedWorkerOperationState.APPLIED, interruptReceipt: { operationId: "stop-operation",
         stopOutcome: CollaborationInterruptStopOutcome.STOPPED } });
+    const receipt = fromBinary(schema, toBinary(schema, response));
+    expect(receipt.queueItemId).toBeUndefined();
+    expect(receipt.interruptReceipt?.queueItemId).toBe("");
     expect(mobilePairedOutcome(receipt, "stop-operation", stopping)).toBe("applied");
+    const explicitQueue = fromBinary(schema, toBinary(schema, { ...response, queueItemId: "" }));
+    expect(() => mobilePairedOutcome(explicitQueue, "stop-operation", stopping)).toThrow("did not confirm");
     expect(() => mobilePairedOutcome({ ...receipt, queueItemId: "replacement" }, "stop-operation", stopping)).toThrow("did not confirm");
+    expect(() => mobilePairedOutcome({ ...receipt, interruptReceipt: { ...receipt.interruptReceipt!, queueItemId: "replacement" } },
+      "stop-operation", stopping)).toThrow("did not confirm");
     expect(() => mobilePairedOutcome({ ...receipt, interruptReceipt: undefined }, "stop-operation", stopping)).toThrow("did not confirm");
     const state = { ...worker, state: "sending" };
     expect(mobilePairedActions(state)).toContain("retry");
