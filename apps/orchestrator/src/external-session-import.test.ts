@@ -2,9 +2,10 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import { defaultClassifyEnv, type NormalizedMessage, type SourceAdapter } from "@joko/agent-import";
-import { ExternalSessionImportService } from "@joko/contracts";
+import { EventSchema, ExternalSessionImportService } from "@joko/contracts";
 import { OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -12,6 +13,7 @@ import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { ExternalSessionImportManager, createExternalSessionImportService } from "./external-session-import.js";
+import { fromProtoEvent, toProtoEvent } from "./proto-mapper.js";
 import { WorkspaceService } from "./workspace-service.js";
 
 const tempDirs: string[] = [];
@@ -217,7 +219,18 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       expect(imported).toMatchObject({ status: "ready", messagesWritten: 2 });
       const sessionId = imported.sessionId!;
       expect(store.getSession(sessionId).descriptor).toMatchObject({ archived, targetId: "known-project" });
-      const message = store.listEvents({ sessionId }).find(event => event.payload.type === "message_complete" && event.payload.role === "user");
+      const history = store.listEvents({ sessionId, activeNativeTimeline: true });
+      expect(history.map(event => event.payload.type)).toEqual([
+        "external_history_import_boundary", "message_complete", "message_complete", "external_history_import_boundary"
+      ]);
+      expect(history.map(event => event.emittedAt)).toEqual([999, 1_000, 1_500, 1_501]);
+      expect(history[0]?.payload).toMatchObject({ sourceLabel: "Claude Code", finished: false, nativeSession: true });
+      expect(history.at(-1)?.payload).toMatchObject({ sourceLabel: "Claude Code", finished: true, nativeSession: true });
+      for (const boundary of [history[0]!, history.at(-1)!]) {
+        const decoded = fromBinary(EventSchema, toBinary(EventSchema, toProtoEvent(boundary)));
+        expect(fromProtoEvent(decoded).payload).toEqual(boundary.payload);
+      }
+      const message = history.find(event => event.payload.type === "message_complete" && event.payload.role === "user");
       if (message?.payload.type !== "message_complete") throw new Error("The imported image-only message is missing.");
       const images = message.payload.blocks.filter(block => block.kind === "image");
       expect(message.payload.blocks).toEqual(images);

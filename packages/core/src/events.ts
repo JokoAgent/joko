@@ -339,6 +339,7 @@ export type EventPayload =
     }
   | { readonly type: "usage"; readonly usage: UsageSnapshot }
   | { readonly type: "context_cleared" }
+  | { readonly type: "external_history_import_boundary"; readonly sourceLabel: string; readonly finished: boolean; readonly nativeSession: boolean }
   | {
       /** Internal same-Backend native boundary, projected only as a system card. */
       readonly type: "context_rebuild";

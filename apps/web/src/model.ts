@@ -1880,6 +1880,7 @@ export interface TimelineItemView {
   readonly compaction?: TimelineCompactionView;
   /** Hidden same-Backend native-context replacement, rendered only as a system boundary. */
   readonly contextRebuild?: TimelineContextRebuildView;
+  readonly externalHistoryImportBoundary?: import("@joko/contracts").ExternalHistoryImportBoundaryEvent;
   readonly runtimeHandoff?: { readonly fromBackendId: string; readonly toBackendId: string; readonly modelId: string; readonly resumed: boolean };
   /** Durable interrupted-turn recovery lifecycle. */
   readonly runtimeRecovery?: TimelineRuntimeRecoveryView;

@@ -23,6 +23,20 @@ function completed(blocks: any[], role = MessageRole.ASSISTANT) {
     } } }
   });
 }
+it("keeps both history-import markers around the original message and out of message sharing", () => {
+  const boundary = (finished: boolean, sequence: bigint) => create(EventSchema, {
+    eventId: finished ? "import-end" : "import-start", identity: { sessionId: "session" }, cursor: { generation: 1n, sequence },
+    payload: { kind: { case: "externalHistoryImportBoundary", value: { sourceLabel: "Cursor", finished, nativeSession: false } } }
+  });
+  const rows = timelineRows([boundary(true, 2n), completed([{ content: { case: "text", value: "Imported answer" } }]), boundary(false, 0n)]);
+  expect(rows).toMatchObject([
+    { kind: "system", externalHistoryImportBoundary: { sourceLabel: "Cursor", finished: false, nativeSession: false } },
+    { kind: "assistant", text: "Imported answer" },
+    { kind: "system", externalHistoryImportBoundary: { sourceLabel: "Cursor", finished: true, nativeSession: false } }
+  ]);
+  expect(rows.filter(mobileMessageShareable).map(row => row.text)).toEqual(["Imported answer"]);
+});
+
 it.each([false, true])("keeps completed Claude prose around its only tool row (native reload=%s)", hydrated => {
   const identity = { sessionId: "session", backendId: "claude", targetId: "workspace", generation: 5n, runId: "run", attemptId: "attempt" };
   const toolName = "mcp__joko_0123456789abcdef01234567__read_report";

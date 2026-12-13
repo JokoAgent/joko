@@ -36,6 +36,7 @@ import {
 } from "@joko/contracts";
 import type { PartnerLearningSettingsDestination } from "@joko/contracts";
 import { inboxCompletionTime, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
+import { sessionHandoffMessages as handoffMessages, sessionImportBoundaryCopy } from "@joko/contracts";
 import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
 import { mobileEntrySupported, mobileEntryIrohMode } from './mobile-entry-capabilities';
@@ -8196,6 +8197,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     </View>;
         const delegatedCards = delegatedAffinity.byEventId.get(item.eventId) ?? [];
         const taskReceipt = item.partnerTaskReceipt;
+        const importBoundary = item.externalHistoryImportBoundary && sessionImportBoundaryCopy(locale, item.externalHistoryImportBoundary);
         const receiptChild = taskReceipt?.taskSessionId;
         const taskSource = item.taskMessageOrigin;
         const sourceName = taskSource?.senderPartnerName?.trim() || taskSource?.senderSessionTitle?.trim();
@@ -8239,7 +8241,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           <Text style={[styles.caption, { color: colors.muted }]}>{item.objectiveLifecycle
             ? mobileMessage(locale, item.objectiveLifecycle.status ? `objective.${item.objectiveLifecycle.status}` : "objective.clear")
             : taskReceipt ? `${partnerSessionTaskReceiptLabel(locale, taskReceipt.status)} · #${taskReceipt.execution}`
-            : item.runtimeHandoff ? handoffMessages(locale).changed : item.label}{item.runtimeHandoff?.resumed ? ` · ${handoffMessages(locale).resumed}` : ""}{item.optimistic
+            : item.runtimeHandoff ? handoffMessages(locale).changed : importBoundary?.title ?? item.label}{item.runtimeHandoff?.resumed ? ` · ${handoffMessages(locale).resumed}` : ""}{item.optimistic
             ? ` · ${mobileMessage(locale, "common.sending")}` : ""}</Text>
           {item.optimistic && <ActivityIndicator size="small" color={colors.accent} />}
           {conversationShare.active && mobileMessageShareable(item) && <Pressable accessibilityRole="checkbox"
@@ -8336,7 +8338,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "objective.progress", {
               turns: item.objectiveLifecycle.turns, tokens: formatMobileObjectiveTokens(item.objectiveLifecycle.tokens)
             })}</Text>
-          </View> : <Text selectable={!item.optimistic} style={[styles.body, { color: colors.ink }]}>{partnerIdentity.partner && item.runStopped
+          </View> : importBoundary ? importBoundary.detail && <Text style={[styles.caption, { color: colors.muted }]}>{importBoundary.detail}</Text>
+          : <Text selectable={!item.optimistic} style={[styles.body, { color: colors.ink }]}>{partnerIdentity.partner && item.runStopped
             ? mobileMessage(locale, "partnerConversation.stopped") : item.text}</Text>}
         {item.samplingInterrupted && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.samplingInterrupted")}</Text>}
         {!conversationShare.active && <MobileMessageRunFacts row={item} locale={locale} colors={colors} />}
@@ -10753,4 +10756,3 @@ const styles = StyleSheet.create({
   textPreviewContainer: { paddingHorizontal: 16, paddingBottom: 36 },
   textPreview: { fontSize: 13, lineHeight: 20, fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }) }
 });
-import { sessionHandoffMessages as handoffMessages } from "@joko/contracts";

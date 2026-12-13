@@ -1041,13 +1041,18 @@ export class ExternalSessionImportManager {
           createdAt,
           updatedAt
         }, { importedHistoryArtifacts: stagedImages.map(image => image.blob) });
+        const eventOwner = { backendId: route.backend.descriptor.id, targetId: target.descriptor.id, sessionId, generation: binding.generation };
+        const appendBoundary = (finished: boolean) => store.appendEventIfAbsent({
+          ...eventOwner, id: `imp-${sessionId}-${finished ? "end" : "start"}`,
+          emittedAt: finished ? payloads.at(-1)!.emittedAt + 1 : Math.max(1, payloads[0]!.emittedAt - 1),
+          traceId: `external-import:${job.view.requestId}`,
+          payload: { type: "external_history_import_boundary", sourceLabel: adapter.label, finished, nativeSession: mode === "native" }
+        });
+        appendBoundary(false);
         for (const [index, entry] of payloads.entries()) {
           store.appendEventIfAbsent({
+            ...eventOwner,
             id: `imp-${sessionId}-${index}`,
-            backendId: route.backend.descriptor.id,
-            targetId: target.descriptor.id,
-            sessionId,
-            generation: binding.generation,
             emittedAt: entry.emittedAt,
             traceId: `external-import:${job.view.requestId}:${index}`,
             payload: entry.payload,
@@ -1062,6 +1067,7 @@ export class ExternalSessionImportManager {
             }
           });
         }
+        appendBoundary(true);
         if (mode === "handoff" && handoffText.trim().length > 0) {
           store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, {
             format: 1,

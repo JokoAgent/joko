@@ -14676,6 +14676,7 @@ export function projectSnapshotEvent(
     case "imageProduced":
     case "recoverableError":
     case "contextRebuilt":
+    case "externalHistoryImportBoundary":
     case "runtimeHandoff":
     case "browserActivity":
     case "objectiveLifecycle":
@@ -14828,6 +14829,7 @@ function isTimelineEvent(kind: NonNullable<NonNullable<Event["payload"]>["kind"]
     || kind === "retryChanged"
     || kind === "compactionChanged"
     || kind === "contextRebuilt"
+    || kind === "externalHistoryImportBoundary"
     || kind === "runtimeHandoff"
     || kind === "runDone"
     || kind === "runAborted"
@@ -15441,6 +15443,12 @@ function projectTimelineEvent(
       if (!handoff.fromBackendId.trim() || !handoff.toBackendId.trim() || !handoff.modelId.trim()) { changed = false; break; }
       replaceOrAppend({ id: event.eventId, sequence, kind: "runtimeHandoff", createdAt, runtimeHandoff: {
         fromBackendId: handoff.fromBackendId, toBackendId: handoff.toBackendId, modelId: handoff.modelId, resumed: handoff.resumed } });
+      break;
+    }
+    case "externalHistoryImportBoundary": {
+      if (!kind.value.sourceLabel.trim()) { changed = false; break; }
+      replaceOrAppend({ id: event.eventId, sequence, kind: "status", createdAt, title: kind.value.sourceLabel,
+        externalHistoryImportBoundary: kind.value });
       break;
     }
     case "contextRebuilt": {

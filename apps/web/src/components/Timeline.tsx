@@ -1,7 +1,7 @@
 import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, CSSProperties, JSX, ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { sessionHandoffMessages as handoffMessages } from "@joko/contracts";
+import { sessionHandoffMessages as handoffMessages, sessionImportBoundaryCopy } from "@joko/contracts";
 import { partnerSessionTaskMessages, partnerSessionTaskReceiptLabel, type PartnerSessionTaskReceiptView } from "@joko/contracts";
 import { richAnswerText, splitRichAnswer } from "@joko/contracts";
 import { RichAnswer } from "./RichAnswer.js";
@@ -1668,6 +1668,10 @@ function TimelineBlock({ sessionId, sessionName, item, planAnimated = false, ret
   if (item.mcpApp !== undefined) return <McpAppCard card={item.mcpApp} locale={locale} t={t} />;
   if (item.extensionCard !== undefined) return <ExtensionCard card={item.extensionCard} t={t} />;
   if (item.partnerTaskReceipt !== undefined) return <PartnerTaskReceiptCard receipt={item.partnerTaskReceipt} createdAt={item.createdAt} locale={locale} />;
+  if (item.externalHistoryImportBoundary !== undefined) {
+    const copy = sessionImportBoundaryCopy(locale, item.externalHistoryImportBoundary);
+    return <NoticeBlock item={item} icon={<FileOutput />} title={copy.title} detail={copy.detail} locale={locale} />;
+  }
   if (item.inlinePlan !== undefined) return <InlinePlanCard plan={item.inlinePlan} animated={planAnimated} t={t} />;
   if (item.documentFiles !== undefined && item.kind !== "diff") return <GeneratedFilesCard documents={item.documentFiles} t={t}
     workspaceId={workspaceId} onDownload={onArtifactDownload} connectionOwner={onArtifactUrl}

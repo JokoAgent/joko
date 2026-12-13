@@ -1041,6 +1041,25 @@ describe("incremental event projection", () => {
     }]);
   });
 
+  it("keeps both history-import markers around the transcript during a live timeline update", () => {
+    const identity = { sessionId: "imported-session" };
+    const boundary = (finished: boolean, sequence: bigint) => create(EventSchema, {
+      eventId: finished ? "import-end" : "import-start", identity, cursor: { generation: 1n, sequence },
+      payload: { kind: { case: "externalHistoryImportBoundary", value: { sourceLabel: "Codex", finished, nativeSession: true } } }
+    });
+    const message = create(EventSchema, { eventId: "original-request", identity, cursor: { generation: 1n, sequence: 2n },
+      payload: { kind: { case: "messageStarted", value: { messageId: "original-request", role: MessageRole.USER,
+        userInput: { parts: [{ content: { case: "text", value: "Keep the original request." } }] } } } } });
+    const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 2n }, timeline: [boundary(false, 1n), message] });
+    const projected = projectSnapshotEvent(raw, mapSnapshot(raw), boundary(true, 3n));
+    expect(projected.refresh).toBe("none");
+    expect(projected.snapshot.timelineBySession.get(identity.sessionId)).toMatchObject([
+      { kind: "status", externalHistoryImportBoundary: { sourceLabel: "Codex", finished: false, nativeSession: true } },
+      { kind: "user", text: "Keep the original request." },
+      { kind: "status", externalHistoryImportBoundary: { sourceLabel: "Codex", finished: true, nativeSession: true } }
+    ]);
+  });
+
   it("eagerly hides only the cleared task and requests its authoritative empty generation", () => {
     const timelineEvent = (sessionId: string, sequence: bigint): Event => create(EventSchema, {
       eventId: `status-${sessionId}`,

@@ -102,7 +102,15 @@ message EventPayload {
     ExtensionCardChangedEvent extension_card_changed = 80;
     PartnerSessionTaskReceiptEvent partner_session_task_receipt = 81;
     AssistantMessagePresentationChangedEvent assistant_message_presentation_changed = 82;
+    ExternalHistoryImportBoundaryEvent external_history_import_boundary = 83;
   }
+}
+
+// Bookends the immutable transcript committed by the import, without authoring messages.
+message ExternalHistoryImportBoundaryEvent {
+  string source_label = 1;
+  bool finished = 2;
+  bool native_session = 3;
 }
 
 // Owner-authorized presentation of one committed assistant completion.

@@ -47,6 +47,7 @@ export interface TimelineRow {
   readonly learning?: PartnerLearningFeedbackView;
   readonly assistantBodyPresent?: boolean;
   readonly runtimeHandoff?: { readonly fromBackendId: string; readonly toBackendId: string; readonly modelId: string; readonly resumed: boolean };
+  readonly externalHistoryImportBoundary?: import("@joko/contracts").ExternalHistoryImportBoundaryEvent;
   readonly id: string;
   readonly label: string;
   readonly text: string;
@@ -386,6 +387,11 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
         if (kind.value.fromBackendId && kind.value.toBackendId && kind.value.modelId) byId.set(event.eventId, {
           id: event.eventId, label: "Execution changed", text: `${kind.value.fromBackendId} → ${kind.value.toBackendId} · ${kind.value.modelId}`,
           sequence, eventId: event.eventId, kind: "system", completed: true, runtimeHandoff: kind.value });
+        break;
+      case "externalHistoryImportBoundary":
+        if (kind.value.sourceLabel.trim()) byId.set(event.eventId, {
+          id: event.eventId, label: kind.value.sourceLabel, text: "", sequence, eventId: event.eventId,
+          kind: "system", completed: true, externalHistoryImportBoundary: kind.value });
         break;
       case "statusStream": {
         const interruptedId = codexSamplingInterruptedMessageId(kind.value);

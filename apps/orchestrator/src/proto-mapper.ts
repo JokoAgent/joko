@@ -3452,6 +3452,10 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
       return protoPayload("contextUsageChanged", message<ContextUsageChangedEvent>("joko.v1.ContextUsageChangedEvent", {
         context: undefined
       }));
+    case "external_history_import_boundary":
+      return protoPayload("externalHistoryImportBoundary", message<contract.ExternalHistoryImportBoundaryEvent>("joko.v1.ExternalHistoryImportBoundaryEvent", {
+        sourceLabel: payload.sourceLabel, finished: payload.finished, nativeSession: payload.nativeSession
+      }));
     case "context_rebuild":
       return protoPayload("contextRebuilt", message<ContextRebuiltEvent>("joko.v1.ContextRebuiltEvent", {
         productSessionId: event.sessionId,
@@ -4067,6 +4071,10 @@ function fromProtoEventPayload(
       if (usage === undefined) return { type: "context_cleared" };
       return { type: "usage", usage: fromProtoUsage(usage, payload.kind.value.context) };
     }
+    case "externalHistoryImportBoundary":
+      return { type: "external_history_import_boundary",
+        sourceLabel: requireText(payload.kind.value.sourceLabel, "event.payload.external_history_import_boundary.source_label"),
+        finished: payload.kind.value.finished, nativeSession: payload.kind.value.nativeSession };
     case "runtimeHandoff":
       return { type: "runtime_handoff", fromBackendId: requireText(payload.kind.value.fromBackendId, "event.payload.runtime_handoff.from_backend_id"),
         toBackendId: requireText(payload.kind.value.toBackendId, "event.payload.runtime_handoff.to_backend_id"),
