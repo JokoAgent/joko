@@ -31,6 +31,9 @@ export function PartnerConversationHeader({ session, navigationOpen, onOpenNavig
     </div>
     <div className="session-header__actions">
       {conversation.autonomyApi && partner && <PartnerAutonomyPanel key={JSON.stringify([conversation.ownerKey, partner.id])} api={conversation.autonomyApi} partnerId={partner.id}
+        workspaceOwner={session.id === partner.canonicalSessionId && session.targetId === partner.homeTargetId
+          ? { partnerId: partner.id, profileVersion: partner.profileVersion, sessionId: session.id, sessionGeneration: session.generation, targetId: session.targetId } : undefined}
+        onOpenWorkbench={conversation.workbenchAvailable && editable ? conversation.openWorkbench : undefined}
         snapshot={conversation.observedSnapshot} locale={conversation.locale} t={t} onOpenPullRequest={conversation.openObservedPullRequest}
         onOpenTask={conversation.openObservedTask ?? (() => undefined)} />}
       {conversation.toggleReplyQuotes && <button type="button" aria-pressed={conversation.showReplyQuotes} onClick={conversation.toggleReplyQuotes}>{zh ? '显示引用' : 'Show reply quotes'}</button>}

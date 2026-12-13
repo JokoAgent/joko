@@ -4,6 +4,7 @@ package joko.v1;
 
 import "google/protobuf/timestamp.proto";
 import "joko/v1/common.proto";
+import "joko/v1/partner_workbench.proto";
 
 // Observation responsibility does not authorize answering or changing a task.
 message PartnerAutonomySettings {
@@ -59,6 +60,24 @@ message GetPartnerGlanceRequest {
   string partner_id = 1;
   string snapshot_token = 2;
   uint32 offset = 3;
+  bool include_workspace = 4;
+}
+// Observation only. Project labels do not grant directory access, and no
+// automation instructions, run output or backing schedules are included.
+message PartnerGlanceAutomation {
+  oneof source {
+    string routine_id = 1;
+    string schedule_id = 2;
+  }
+  string title = 3;
+  bool enabled = 4;
+  PartnerWorkbenchTaskState state = 5;
+  google.protobuf.Timestamp next_run_at = 6;
+}
+message PartnerGlanceWorkspace {
+  PartnerWorkbenchOwner owner = 1;
+  repeated string project_names = 2;
+  repeated PartnerGlanceAutomation automations = 3;
 }
 message GetPartnerGlanceResponse {
   string partner_id = 1;
@@ -71,4 +90,6 @@ message GetPartnerGlanceResponse {
   uint32 working_count = 8;
   uint32 done_today = 9;
   google.protobuf.Timestamp observed_at = 10;
+  PartnerGlanceWorkspace workspace = 11;
+  bool workspace_unavailable = 12;
 }

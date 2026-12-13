@@ -5,12 +5,12 @@ import type { PartnerNightlyLearningApi } from "./partner-nightly-learning.js";
 export const PARTNER_TODO_CHECK_CREATION_REQUEST_ID = "builtin-todo-check-v1";
 export interface PartnerAutonomyApi {
   readonly ownerKey: string;
-  glance(partnerId: string, signal: AbortSignal, page?: { readonly token: string; readonly offset: number }): Promise<GetPartnerGlanceResponse>;
+  glance(partnerId: string, signal: AbortSignal, page?: { readonly token: string; readonly offset: number }, includeWorkspace?: boolean): Promise<GetPartnerGlanceResponse>;
   outputs(partnerId: string, signal: AbortSignal): Promise<readonly PartnerTaskOutput[]>;
   nightlyLearning?(partnerId: string): PartnerNightlyLearningApi;
 }
 interface AutonomyRpc {
-  getPartnerGlance(request: { partnerId: string; snapshotToken: string; offset: number }, options: { signal: AbortSignal }): Promise<GetPartnerGlanceResponse>;
+  getPartnerGlance(request: { partnerId: string; snapshotToken: string; offset: number; includeWorkspace: boolean }, options: { signal: AbortSignal }): Promise<GetPartnerGlanceResponse>;
   listPartnerTaskOutputs(request: { partnerId: string }, options: { signal: AbortSignal }): Promise<ListPartnerTaskOutputsResponse>;
 }
 /** Web and Mobile share generated payloads and the same connection retirement fence. */
@@ -21,8 +21,9 @@ export function createPartnerAutonomyApi(input: { readonly rpc: AutonomyRpc; rea
   const invoke = async <T>(signal: AbortSignal, action: () => Promise<T>): Promise<T> => { check(signal); const value = await action(); check(signal); return value; };
   return { ownerKey: input.ownerKey,
     ...(input.nightlyLearning === undefined ? {} : { nightlyLearning: input.nightlyLearning }),
-    glance: (partnerId, signal, page) => invoke(signal, async () => {
-      const value = await input.rpc.getPartnerGlance({ partnerId, snapshotToken: page?.token ?? "", offset: page?.offset ?? 0 }, { signal });
+    glance: (partnerId, signal, page, includeWorkspace = false) => invoke(signal, async () => {
+      const value = await input.rpc.getPartnerGlance({ partnerId, snapshotToken: page?.token ?? "", offset: page?.offset ?? 0,
+        includeWorkspace: !page && includeWorkspace }, { signal });
       if (value.partnerId !== partnerId || !value.partnerRevision || !value.snapshotToken || value.rows.length > 50
         || page && value.snapshotToken !== page.token || value.nextOffset !== undefined && value.nextOffset !== (page?.offset ?? 0) + 50
         || new Set(value.rows.map(row => row.sessionId)).size !== value.rows.length
@@ -39,11 +40,15 @@ export function createPartnerAutonomyApi(input: { readonly rpc: AutonomyRpc; rea
 }
 
 const english = {
+  projects: "Linked projects", automations: "Routines and schedules", running: "Running", queued: "Queued", disabled: "Disabled",
+  enabled: "Enabled", workspaceFailed: "The workspace could not refresh.", openWorkspace: "Open workbench",
   glance: "At a glance", close: "Close", refresh: "Refresh", failed: "Recent activity could not refresh.", loading: "Loading…",
   recent: "Recent tasks", more: "Show more", less: "Show less", unread: "Unread", requests: "Pull requests", openFailed: "The pull request could not be opened.",
   computers: "Computer", outputs: "Outputs", here: "Home computer", online: "Online", offline: "Offline", offlineCount: "{count} offline computers", computersFailed: "Computers could not refresh. Retry."
 };
 const chinese: typeof english = {
+  projects: "绑定项目", automations: "例行与定时任务", running: "进行中", queued: "排队中", disabled: "已停用",
+  enabled: "已启用", workspaceFailed: "工作台刷新失败。", openWorkspace: "打开工作台",
   glance: "近况", close: "关闭", refresh: "刷新", failed: "近期活动刷新失败。", loading: "加载中…",
   recent: "近期任务", more: "查看更多", less: "收起", unread: "未读", requests: "合并请求", openFailed: "无法打开合并请求。",
   computers: "电脑", outputs: "输出内容", here: "主力电脑", online: "在线", offline: "离线", offlineCount: "{count} 台电脑离线", computersFailed: "无法读取电脑，请重试。"

@@ -3,9 +3,11 @@ import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@conn
 import * as contract from "@joko/contracts";
 import { toProtoRevision, toProtoTimestamp } from "./proto-mapper.js";
 import type { PartnerAutonomyManager, PartnerObservedTask } from "./partner-autonomy.js";
+import type { PartnerWorkbenchManager } from "./partner-workbench-manager.js";
+import { toProtoGlanceWorkspace } from "./partner-workbench-connect-service.js";
 
 export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyManager | undefined,
-  authenticate: (context: HandlerContext) => unknown): Pick<ServiceImpl<typeof contract.PartnerService>,
+  authenticate: (context: HandlerContext) => unknown, workbench?: Pick<PartnerWorkbenchManager, "readGlance">): Pick<ServiceImpl<typeof contract.PartnerService>,
     "getPartnerAutonomySettings" | "updatePartnerAutonomySettings" | "getPartnerGlance"> {
   const owner = () => { if (!manager) throw new ConnectError("Partner task observation is unavailable.", Code.Unimplemented); return manager; };
   const current = (context: HandlerContext) => { context.signal.throwIfAborted(); authenticate(context); };
@@ -16,11 +18,17 @@ export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyMana
   return {
     getPartnerAutonomySettings: retired,
     updatePartnerAutonomySettings: retired,
-    getPartnerGlance: (request, context) => {
+    getPartnerGlance: async (request, context) => {
       current(context);
-      const result = owner().glance(request.partnerId, request.snapshotToken, request.offset);
+      const observer = owner();
+      const include = request.includeWorkspace && !request.offset && !request.snapshotToken;
+      const workspace = include && workbench
+        ? await workbench.readGlance(request.partnerId).then(toProtoGlanceWorkspace).catch(() => undefined) : undefined;
+      current(context);
+      const result = observer.glance(request.partnerId, request.snapshotToken, request.offset);
       current(context);
       return create(contract.GetPartnerGlanceResponseSchema, { partnerId: result.partnerId, partnerRevision: toProtoRevision(result.partnerRevision),
+        workspace, workspaceUnavailable: include && !workspace,
         snapshotToken: result.snapshotToken, nextOffset: result.nextOffset, waitingCount: result.waitingCount, workingCount: result.workingCount,
         observedAt: toProtoTimestamp(result.observedAt), rows: result.rows.map(row => ({ sessionId: row.sessionId,
           generation: BigInt(row.generation), targetId: row.targetId, title: row.title, phase: phase(row.phase),

@@ -19,6 +19,8 @@ import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { PartnerWorkbenchManager, type PartnerWorkbenchStateView } from "./partner-workbench-manager.js";
 import { PartnerWorkbenchToolProvider } from "./partner-workbench-tool-provider.js";
 import { createPartnerWorkbenchConnectMethods } from "./partner-workbench-connect-service.js";
+import { createPartnerAutonomyConnectMethods } from "./partner-autonomy-connect-service.js";
+import { PartnerAutonomyManager } from "./partner-autonomy.js";
 import { SessionHost } from "./session-host.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { createPublicServer } from "./server.js";
@@ -266,6 +268,33 @@ describe("Partner workbench service and Queue ownership", () => {
     expect(anonymousRequests).toBe(1);
   });
 
+  it("observes only bound project labels and original routines without scanning, granting or disclosing prompts", async () => {
+    const f = await fixture();
+    const observer = new PartnerAutonomyManager({ store: f.store, profiles: f.partnerStore, partners: f.partners, tasks: f.sessionTasks });
+    const routine = await f.routines.save({ partnerId: f.partner.id, partnerRevision: f.partner.revision, requestId: "glance-routine",
+      definition: { name: "Evening review", prompt: "Private review instructions", enabled: true, silentWhenIdle: true,
+        triggers: [{ id: "time", kind: "interval", intervalMs: 3_600_000, anchorMs: Date.now() + 86_400_000 }] } });
+    await f.workbenches.addProject(f.partner.id, 1n, f.project);
+    const scan = vi.spyOn(f.host, "scanNativeSessionPreviews"), grant = vi.spyOn(f.host, "refreshTargetExtraDirectories");
+    const read = vi.spyOn(f.workbenches, "read");
+    const methods = createPartnerAutonomyConnectMethods(observer, () => ({ id: "owner" }), f.workbench);
+    const context = { signal: new AbortController().signal } as HandlerContext;
+    const glance = async (includeWorkspace: boolean) => create(contract.GetPartnerGlanceResponseSchema, await methods.getPartnerGlance(
+      create(contract.GetPartnerGlanceRequestSchema, { partnerId: f.partner.id, includeWorkspace }), context));
+    expect((await glance(false)).workspace).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    const result = await glance(true);
+    expect(result.workspace).toMatchObject({ owner: { partnerId: f.partner.id, sessionId: f.partner.canonicalSessionId },
+      projectNames: ["project"], automations: [{ source: { case: "routineId", value: routine.id }, title: "Evening review", enabled: true }] });
+    const serialized = JSON.stringify(result.workspace, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value);
+    expect(serialized).not.toContain("Private review instructions");
+    expect(serialized).not.toContain(JSON.stringify(f.project).slice(1, -1));
+    expect(scan).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+    read.mockRejectedValueOnce(new Error("Unavailable file"));
+    expect(await glance(true)).toMatchObject({ workspaceUnavailable: true, partnerId: f.partner.id });
+  });
+
   it("projects owned routines from their definition, activity and history without exposing backing schedules", async () => {
     const f = await fixture();
     const definition = { name: "Standing review", prompt: "Review changes.", enabled: true, silentWhenIdle: true,
@@ -284,6 +313,10 @@ describe("Partner workbench service and Queue ownership", () => {
       prompt: { text: "Check", images: [], files: [], mentions: [], disposition: "prompt" as const }, executionSnapshot: {}, overlapPolicy: "skip" as const, misfirePolicy: "skip" as const };
     f.store.upsertSchedule({ ...schedule, id: "ordinary" });
     f.store.upsertSchedule({ ...schedule, id: "private-backing", executionSnapshot: { partnerRoutine: { partnerId: f.partner.id, routineId: items[0]!.id } } });
+    const summary = await f.workbench.readGlance(f.partner.id);
+    expect(summary.automations.filter(item => item.source === "scheduleId")).toMatchObject([{ id: "ordinary", state: "stopped" }]);
+    expect(summary.automations.find(item => item.id === items[0]!.id)?.state).toBe("running");
+    expect(summary.automations.find(item => item.id === items[1]!.id)?.state).toBe("queued");
     const view = await f.workbench.readState(f.partner.id);
     expect(view.projects).toEqual([]);
     expect(view.tasks.filter(task => task.routine !== undefined)).toHaveLength(items.length);

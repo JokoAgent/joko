@@ -3,7 +3,8 @@ import { AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, 
 import { SafeAreaView } from "react-native-safe-area-context";
 import { PartnerTaskOutputReadiness, SessionAttentionKind, SessionState, TaskCompletionNotification,
   confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance,
-  type PartnerAutonomyApi, type PartnerGlanceRow, type PartnerGlanceSection, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
+  partnerGlanceWorkspace, type GetPartnerGlanceResponse, type PartnerAutonomyApi, type PartnerGlanceOwner,
+  type PartnerGlanceRow, type PartnerGlanceSection, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { mobileTaskFollowsActiveAutomation, mobileTaskSnooze } from "./home-navigation";
 import { mobileMessage } from "./mobile-messages";
 import { mobileSessionAttention } from "./mobile-session-attention";
@@ -12,15 +13,16 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, colors, locale, onClose, onOpenTask, onHomeSettings }: {
+export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, workspaceOwner, colors, locale, onClose, onOpenTask, onHomeSettings }: {
   readonly api: PartnerAutonomyApi; readonly partnerId: string; readonly name: string; readonly visible: boolean; readonly snapshot?: Snapshot;
   readonly homeApi?: PartnerHomeApi;
+  readonly workspaceOwner?: PartnerGlanceOwner;
   readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly onClose: () => void;
   readonly onOpenTask: (sessionId: string) => void; readonly onHomeSettings: () => void;
 }) {
   const m = partnerAutonomyMessages(locale), alive = useRef(true), flights = useRef(new Set<AbortController>());
   const [foreground, setForeground] = useState(AppState.currentState === "active");
-  const [page, setPage] = useState<{ api: PartnerAutonomyApi; partnerId: string; rows: readonly PartnerGlanceRow[] }>();
+  const [page, setPage] = useState<{ api: PartnerAutonomyApi; partnerId: string; value: GetPartnerGlanceResponse }>();
   const [failed, setFailed] = useState(false), [linkFailed, setLinkFailed] = useState(false);
   const [expanded, setExpanded] = useState<Partial<Record<PartnerGlanceSection, boolean>>>({});
   const [taskNow, setTaskNow] = useState(Date.now);
@@ -57,7 +59,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       reading = true;
       try {
         const value = await readPartnerGlance(api, partnerId, abort.signal);
-        if (!abort.signal.aborted) { setPage({ api, partnerId, rows: value.rows }); setFailed(false); }
+        if (!abort.signal.aborted) { setPage({ api, partnerId, value }); setFailed(false); }
       } catch { if (!abort.signal.aborted) { setPage(undefined); setFailed(true); } }
       finally { reading = false; }
     };
@@ -81,7 +83,9 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   }, [visible, foreground]);
   const action = (label: string, onPress: () => void, disabled = false) => <Pressable accessibilityRole="button" accessibilityLabel={label}
     disabled={disabled} onPress={onPress} style={[styles.action, { borderColor: colors.border }, disabled && { opacity: .45 }]}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
-  const rows = page?.api === api && page.partnerId === partnerId ? page.rows : [];
+  const observation = page?.api === api && page.partnerId === partnerId ? page.value : undefined;
+  const rows = observation?.rows ?? [];
+  const workspace = partnerGlanceWorkspace(observation, workspaceOwner, locale);
   const { grouped, matched } = partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
     if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat) return;
     const attention = mobileSessionAttention(snapshot, task);
@@ -154,6 +158,14 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
           {homeFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.computersFailed}</Text>}{homeFailed && action(m.refresh, () => setRefresh(value => value + 1))}
           {home?.home?.available && action(partnerHomeMessages(locale).change, () => afterClose(() => current.current.onHomeSettings()))}
           {failed && <View><Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.failed}</Text>{action(m.refresh, () => setRefresh(value => value + 1))}</View>}
+          {workspaceOwner && (observation?.workspaceUnavailable || observation?.workspace && !workspace) && <View>
+            <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.workspaceFailed}</Text>
+            {action(m.refresh, () => setRefresh(value => value + 1))}</View>}
+          {!!workspace?.projects.length && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.projects}</Text>
+            {workspace.projects.map((project, index) => <Text key={index} style={{ color: colors.ink }}>{project}</Text>)}</View>}
+          {!!workspace?.automations.length && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.automations}</Text>
+            {workspace.automations.map(item => <View key={item.key}><Text style={{ color: colors.ink }}>{item.title}</Text>
+              <Text style={{ color: colors.muted }}>{item.status}</Text></View>)}</View>}
           {partnerGlanceSections.map(section => {
             const tasks = grouped[section];
             if (!tasks.length) return null;

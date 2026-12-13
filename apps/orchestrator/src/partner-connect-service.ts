@@ -74,7 +74,7 @@ export function createPartnerConnectService(
     if (context.signal.aborted) throw new ConnectError("The Partner permission request was canceled.", Code.Canceled);
   };
   return {
-    ...createPartnerAutonomyConnectMethods(autonomy, authenticate),
+    ...createPartnerAutonomyConnectMethods(autonomy, authenticate, workbench),
     ...createPartnerTodoConnectMethods(todos, authenticate),
     ...createPartnerWorkbenchConnectMethods(workbench, authenticate),
     ...createPartnerMemoryConnectMethods(memory, authenticate),

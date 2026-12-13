@@ -61,6 +61,17 @@ const VERDICTS = { unfinished: contract.PartnerWorkbenchVerdict.UNFINISHED, idea
 const KINDS = { session: contract.PartnerWorkbenchTaskKind.SESSION, external: contract.PartnerWorkbenchTaskKind.EXTERNAL, item: contract.PartnerWorkbenchTaskKind.ITEM, automation: contract.PartnerWorkbenchTaskKind.AUTOMATION } as const;
 const STATES = { running: contract.PartnerWorkbenchTaskState.RUNNING, waiting: contract.PartnerWorkbenchTaskState.WAITING, queued: contract.PartnerWorkbenchTaskState.QUEUED,
   stopped: contract.PartnerWorkbenchTaskState.STOPPED, automation: contract.PartnerWorkbenchTaskState.AUTOMATION, done: contract.PartnerWorkbenchTaskState.DONE } as const;
+export function toProtoGlanceWorkspace(view: Awaited<ReturnType<PartnerWorkbenchManager["readGlance"]>>) {
+  return create(contract.PartnerGlanceWorkspaceSchema, {
+    owner: { ...view.owner, profileVersion: BigInt(view.owner.profileVersion), sessionGeneration: BigInt(view.owner.sessionGeneration) },
+    projectNames: view.projectNames,
+    automations: view.automations.map(item => ({
+      source: item.source === "routineId" ? { case: "routineId" as const, value: item.id } : { case: "scheduleId" as const, value: item.id },
+      title: item.title, enabled: item.enabled, state: STATES[item.state],
+      ...(item.nextRunAt === undefined ? {} : { nextRunAt: toProtoTimestamp(item.nextRunAt) })
+    }))
+  });
+}
 const GROUPS = { waiting: contract.PartnerWorkbenchGroup.WAITING, running: contract.PartnerWorkbenchGroup.RUNNING, todo: contract.PartnerWorkbenchGroup.TODO, done: contract.PartnerWorkbenchGroup.DONE } as const;
 function fromProtoVerdict(value: contract.PartnerWorkbenchVerdict): PartnerWorkbenchJudgment["verdict"] {
   for (const [key, enumValue] of Object.entries(VERDICTS)) if (enumValue === value) return key as PartnerWorkbenchJudgment["verdict"];

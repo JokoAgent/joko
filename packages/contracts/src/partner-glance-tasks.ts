@@ -1,5 +1,7 @@
-import { PartnerGlancePhase, type PartnerGlanceRow } from "./gen/joko/v1/partner_autonomy_pb.js";
-import type { PartnerAutonomyApi } from "./partner-autonomy.js";
+import { timestampMs } from "@bufbuild/protobuf/wkt";
+import { PartnerGlancePhase, type PartnerGlanceRow, type GetPartnerGlanceResponse } from "./gen/joko/v1/partner_autonomy_pb.js";
+import { PartnerWorkbenchTaskState, type PartnerWorkbenchOwner } from "./gen/joko/v1/partner_workbench_pb.js";
+import { partnerAutonomyMessages, type PartnerAutonomyApi } from "./partner-autonomy.js";
 import { classifyTaskInbox, taskInboxSections, taskSnoozeDeadline } from "./task-inbox.js";
 
 export const partnerGlanceSections = [...taskInboxSections, "recent"] as const;
@@ -45,8 +47,8 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
 
 // A stale continuation must invalidate the entire observation. Mixing pages
 // would let an old owner's task survive a change of profile or home device.
-export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: string, signal: AbortSignal) {
-  const first = await api.glance(partnerId, signal);
+export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: string, signal: AbortSignal, includeWorkspace = true) {
+  const first = await api.glance(partnerId, signal, undefined, includeWorkspace);
   signal.throwIfAborted();
   const rows = [...first.rows];
   let next = first.nextOffset;
@@ -64,7 +66,7 @@ export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: stri
 }
 
 export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerId: string, row: PartnerGlanceRow, signal: AbortSignal) {
-  const page = await readPartnerGlance(api, partnerId, signal);
+  const page = await readPartnerGlance(api, partnerId, signal, false);
   const tasks = page.rows.filter(task => task.sessionId === row.sessionId);
   const current = tasks[0];
   if (!row.online || !current?.online || tasks.length !== 1 || current.targetId !== row.targetId || current.generation !== row.generation
@@ -72,4 +74,24 @@ export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerI
     throw new Error("The observed task changed. Refresh the Partner activity.");
   }
   return current.sessionId;
+}
+
+export type PartnerGlanceOwner = Pick<PartnerWorkbenchOwner, "partnerId" | "profileVersion" | "sessionId" | "sessionGeneration" | "targetId">;
+
+export function partnerGlanceWorkspace(page: GetPartnerGlanceResponse | undefined, expected: PartnerGlanceOwner | undefined, locale?: string) {
+  const view = page?.workspace, owner = view?.owner;
+  if (!page || !expected || !view || !owner || page.workspaceUnavailable || expected.partnerId !== page.partnerId
+    || owner.partnerId !== expected.partnerId || owner.profileVersion !== expected.profileVersion
+    || owner.sessionId !== expected.sessionId || owner.sessionGeneration !== expected.sessionGeneration || owner.targetId !== expected.targetId
+    || !owner.sessionId || !owner.targetId || owner.sessionGeneration < 1n || owner.profileVersion < 1n) return;
+  const m = partnerAutonomyMessages(locale);
+  const automations = view.automations.flatMap(item => {
+    if (!item.source.case || !item.source.value || !item.title) return [];
+    const status = item.state === PartnerWorkbenchTaskState.RUNNING ? m.running
+      : item.state === PartnerWorkbenchTaskState.QUEUED ? m.queued : item.enabled ? m.enabled : m.disabled;
+    const next = item.enabled && item.nextRunAt ? new Date(timestampMs(item.nextRunAt)) : undefined;
+    const time = next && Number.isFinite(next.getTime()) ? next.toLocaleString(locale === "zh-CN" ? "zh-CN" : "en") : undefined;
+    return [{ key: `${item.source.case}:${item.source.value}`, title: item.title, status: time ? `${status} · ${time}` : status }];
+  });
+  return { projects: view.projectNames, automations };
 }

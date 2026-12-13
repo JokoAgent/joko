@@ -33,6 +33,7 @@ async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly Partne
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
     colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00", brandBackground: "#ffe" }} locale="en"
+    workspaceOwner={{ partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId: "original" }}
     onClose={close} onOpenTask={openTask} onHomeSettings={homeSettings} />); }); };
   await render(); return { api, close, openTask, render, homeSettings };
 }
@@ -47,6 +48,21 @@ function section(title: string) {
   return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
 }
 describe("native Partner glance", () => {
+  it.each(["original", "retired"])("shows projects and routine status only for the %s home", async targetId => {
+    await fixture(undefined, [], create(GetPartnerGlanceResponseSchema, { partnerId: "partner", workspace: {
+      owner: { partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId },
+      projectNames: ["Project Alpha"], automations: [{ source: { case: "routineId", value: "routine" }, title: "Review Alpha", enabled: false }]
+    } }));
+    if (targetId === "original") {
+      expect(document.body.textContent).toContain("Project Alpha");
+      expect(document.body.textContent).toContain("Review Alpha");
+      expect(document.body.textContent).toContain("Disabled");
+    } else {
+      expect(document.body.textContent).not.toContain("Alpha");
+      expect(document.body.textContent).toContain("workspace could not refresh");
+    }
+  });
+
   it("shows all current tasks and folds snoozed and archived observations separately without fetching more", async () => {
     const six = (prefix: string, phase: PartnerGlancePhase) => Array.from({ length: 6 }, (_, index) =>
       observed(prefix + index, phase, prefix !== "past" || index !== 0));

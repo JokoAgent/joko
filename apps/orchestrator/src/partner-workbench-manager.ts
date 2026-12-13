@@ -226,6 +226,42 @@ export class PartnerWorkbenchManager {
     return (await this.#view(owner.stamp, state)).view;
   }
 
+  /** Periodic observation must not install grants, enumerate native sessions,
+   * resolve files, reconcile work, or disclose automation prompts. */
+  async readGlance(partnerId: string) {
+    const { stamp } = this.#owner(partnerId);
+    const state = await this.#workbenches.read(partnerId);
+    this.#assertOwner(stamp);
+    const remote = this.#remote(stamp);
+    const projectNames = state.projects.map(project => remote
+      ? this.#remoteProjects!.paths(remote).basename(project.path) : basename(project.path)).filter(Boolean);
+    const routines = this.#routines();
+    const automations = (routines?.list(partnerId) ?? []).map(routine => {
+      if (routine.partnerId !== partnerId) throw invalid("The routine belongs to another partner.");
+      return { source: "routineId" as const, id: routine.id, title: routine.name, enabled: routine.enabled,
+        state: derivePartnerWorkbenchAutomationState({ enabled: routine.enabled,
+          running: routine.activity === "running", queued: routine.activity === "queued" }),
+        nextRunAt: routine.enabled ? routines?.nextRunAt(partnerId, routine.id) : undefined };
+    });
+    const schedules = this.#store.listSchedules().flatMap(schedule => {
+      if (isPartnerRoutineSchedule(schedule) || schedule.targetId !== stamp.targetId
+        || schedule.sessionId !== undefined && schedule.sessionId !== stamp.sessionId) return [];
+      const { taskState } = this.#scheduleActivity(schedule);
+      return [{ source: "scheduleId" as const, id: schedule.id, title: schedule.name, enabled: schedule.enabled,
+        state: taskState, nextRunAt: schedule.enabled ? schedule.nextRunAt : undefined }];
+    });
+    return { owner: stamp, projectNames, automations: [...automations, ...schedules].sort((a, b) => a.title.localeCompare(b.title)) };
+  }
+
+  #scheduleActivity(schedule: { readonly id: string; readonly enabled: boolean }) {
+    const occurrences = this.#store.listScheduleRuns(schedule.id, 20);
+    const liveRuns = occurrences.flatMap(item => this.#store.findRun(item.runId)?.descriptor ?? []);
+    const taskState = derivePartnerWorkbenchAutomationState({ enabled: schedule.enabled,
+      running: liveRuns.some(run => ["running", "waiting", "retrying"].includes(run.state)),
+      queued: liveRuns.some(run => run.state === "queued") });
+    return { occurrences, taskState };
+  }
+
   async addProject(owner: PartnerWorkbenchOwner, expectedRevision: bigint, rawPath: string): Promise<PartnerWorkbenchStateView & { readonly acceptedProject: string }> {
     this.#assertOwner(owner);
     const local = this.#remote(owner) ? undefined : await inspectPartnerWorkbenchProject(rawPath, this.#environment);
@@ -853,9 +889,7 @@ export class PartnerWorkbenchManager {
       const project = this.#projectFor(owner, target.workspaceRoot, available)
         ?? (schedule.sessionId === owner.sessionId || schedule.targetId === owner.targetId ? "" : undefined);
       if (project === undefined) continue;
-      const occurrences = this.#store.listScheduleRuns(schedule.id, 20);
-      const liveRuns = occurrences.flatMap((item) => { try { return [this.#store.getRun(item.runId).descriptor]; } catch { return []; } });
-      const taskState = derivePartnerWorkbenchAutomationState({ enabled: schedule.enabled, running: liveRuns.some((run) => ["running", "waiting", "retrying"].includes(run.state)), queued: liveRuns.some((run) => run.state === "queued") });
+      const { occurrences, taskState } = this.#scheduleActivity(schedule);
       const id = `schedule:${schedule.id}`;
       candidates.push({ id, kind: "automation", project, title: schedule.name, state: taskState, group: partnerWorkbenchGroup(taskState, "automation"),
         updatedAt: schedule.lastRunAt ?? schedule.updatedAt, scheduleId: schedule.id, sourceLabel: "Automation", ownedBackground: false,

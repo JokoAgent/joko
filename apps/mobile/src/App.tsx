@@ -9271,6 +9271,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         void client.refresh().then(() => client.select(sessionId)).then(() => setPartnerHome(undefined)).catch(() => setLocalError(mobileMessage(locale, "partnerProfile.failed")));
       }} />}
     {partnerGlanceApi && partnerIdentity.partner && <MobilePartnerGlanceSheet key={JSON.stringify([partnerGlanceApi.ownerKey, partnerIdentity.partner.partnerId])} api={partnerGlanceApi} partnerId={partnerIdentity.partner.partnerId}
+      workspaceOwner={session && session.sessionId === partnerIdentity.partner.canonicalSessionId && session.targetId === partnerIdentity.partner.homeTargetId
+        && session.nativeBinding?.runtimeGeneration ? { partnerId: partnerIdentity.partner.partnerId, profileVersion: partnerIdentity.partner.profileVersion,
+          sessionId: session.sessionId, sessionGeneration: session.nativeBinding.runtimeGeneration, targetId: session.targetId } : undefined}
       homeApi={partnerGlanceHomeApi}
       name={partnerIdentity.partner.displayName} visible={partnerGlanceOwner === partnerConversationTransport?.ownerKey} snapshot={state.owner}
       colors={colors} locale={locale} onClose={() => setPartnerGlanceOwner(undefined)}

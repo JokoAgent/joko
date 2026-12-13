@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance, type GetPartnerGlanceResponse,
-  type PartnerAutonomyApi, type PartnerGlanceRow, type PartnerGlanceSection } from "@joko/contracts";
+  partnerGlanceWorkspace, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRow, type PartnerGlanceSection } from "@joko/contracts";
 import { liveInboxSources } from "../task-inbox-sources.js";
 import { CodeHostPullRequestSummary } from "./CodeHostPullRequestSummary.js";
 import { PartnerGlanceContents } from "./PartnerGlanceContents.js";
 import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
 
-export function PartnerAutonomyPanel({ api, partnerId, snapshot, locale, t, onOpenTask, onOpenPullRequest }: {
+export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner, locale, t, onOpenTask, onOpenPullRequest, onOpenWorkbench }: {
   readonly api: PartnerAutonomyApi; readonly partnerId: string; readonly locale?: string; readonly t: Translator;
   readonly snapshot?: Parameters<typeof liveInboxSources>[0]; readonly onOpenTask: (sessionId: string) => void;
+  readonly workspaceOwner?: PartnerGlanceOwner; readonly onOpenWorkbench?: () => void;
   readonly onOpenPullRequest?: (sessionId: string, url: string) => Promise<void>;
 }): JSX.Element {
   const m = partnerAutonomyMessages(locale), element = useRef<HTMLDetailsElement>(null);
@@ -36,7 +37,9 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, locale, t, onOp
   }, [open, api, partnerId, refresh]);
 
   const close = () => { if (element.current) element.current.open = false; };
-  const rows = open && page?.api === api && page.partnerId === partnerId ? page.value.rows : [];
+  const observation = open && page?.api === api && page.partnerId === partnerId ? page.value : undefined;
+  const rows = observation?.rows ?? [];
+  const workspace = partnerGlanceWorkspace(observation, workspaceOwner, locale);
   const sources = new Map((snapshot && rows.length ? liveInboxSources(snapshot) : []).map(source => [source.session, source]));
   const { grouped, matched } = partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.id, task => {
     const source = sources.get(task);
@@ -70,6 +73,13 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, locale, t, onOp
     <div className="partner-glance__content" aria-label={m.glance}>
       <PartnerGlanceContents api={api} partnerId={partnerId} locale={locale} enabled={open} close={close} />
       {failed && <p role="alert">{m.failed} <Button onClick={() => setRefresh(value => value + 1)}>{m.refresh}</Button></p>}
+      {workspaceOwner && (observation?.workspaceUnavailable || observation?.workspace && !workspace) && <p role="alert">{m.workspaceFailed}
+        <Button onClick={() => setRefresh(value => value + 1)}>{m.refresh}</Button></p>}
+      {!!workspace?.projects.length && <section><h3>{m.projects}</h3><ul>{workspace.projects.map((name, index) =>
+        <li key={index}>{name}</li>)}</ul></section>}
+      {!!workspace?.automations.length && <section><h3>{m.automations}</h3><ul>{workspace.automations.map(item =>
+        <li key={item.key}><span>{item.title}</span> <small>{item.status}</small></li>)}</ul></section>}
+      {workspace && onOpenWorkbench && <Button onClick={() => { close(); onOpenWorkbench(); }}>{m.openWorkspace}</Button>}
       {partnerGlanceSections.map(section => {
         const tasks = grouped[section];
         if (!tasks.length) return null;

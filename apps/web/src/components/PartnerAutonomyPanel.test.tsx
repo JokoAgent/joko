@@ -27,6 +27,28 @@ describe("Partner glance", () => {
     await expect(readPartnerGlance(api, "partner", signal)).rejects.toThrow("Invalid task observation");
   });
 
+  it("opens the workbench for the original home only and drops its labels after a generation change", async () => {
+    const owner = { partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId: "original" };
+    const response = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", workspace: { owner, projectNames: ["Project A"],
+      automations: [{ source: { case: "routineId", value: "routine" }, title: "Weekly review" }] } });
+    const api: PartnerAutonomyApi = { ownerKey: "original", glance: vi.fn(async () => response), outputs: async () => [] };
+    const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    const workbench = vi.fn();
+    const render = (sessionGeneration: bigint) => act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner"
+      workspaceOwner={{ ...owner, sessionGeneration }} t={key => key} onOpenTask={vi.fn()} onOpenWorkbench={workbench} />));
+    await render(3n);
+    const details = host.querySelector("details")!;
+    await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    expect(host.textContent).toContain("Project A");
+    expect(host.textContent).toContain("Weekly review");
+    await render(4n);
+    expect(host.textContent).not.toMatch(/Weekly review|Project A|Open workbench/u);
+    await render(3n);
+    await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Open workbench")!.click());
+    expect(workbench).toHaveBeenCalledOnce();
+    expect(details.open).toBe(false);
+  });
+
   it("loads on open, retries a failed read, and opens the selected original task", async () => {
     const response = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", targetId: "target", generation: 1n, title: "Review the work", online: true }] });
     const glance = vi.fn<PartnerAutonomyApi["glance"]>().mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue(response);
