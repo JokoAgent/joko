@@ -4,6 +4,7 @@ import { standaloneMcpServers } from "./standalone-mcp-config.js";
 import { standaloneCompaction } from "./standalone-compaction.js";
 import { deploymentDerivationFields } from "./standalone-profile-derivation.js";
 import { standalonePiModelRoutes } from "./standalone-pi-model-routes.js";
+import { standaloneThroughputCap } from "./standalone-throughput.js";
 
 export { standaloneBackendFeatures } from "./standalone-catalog.js";
 export const defaultInputPolicy = { attachments: false, workspaceOnly: true, maxFiles: 16, maxFileBytes: 25 * 1024 * 1024 } as const;
@@ -15,11 +16,7 @@ const inputPolicy = z.strictObject({
   maxFileBytes: z.int().positive().default(defaultInputPolicy.maxFileBytes)
 });
 
-export const standaloneThroughputCap = z.strictObject({
-  outputTokensPerSecond: z.number().finite().positive(),
-  enforcement: z.literal("external-proxy")
-});
-export type StandaloneThroughputCap = z.infer<typeof standaloneThroughputCap>;
+export { standaloneThroughputCap, type StandaloneThroughputCap } from "./standalone-throughput.js";
 
 export const standaloneDeployment = z.strictObject({
   schemaVersion: z.literal(1),

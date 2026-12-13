@@ -642,6 +642,9 @@ standaloneIt("plans and reports paired standalone trials from frozen inputs", { 
   const save = (name: string, value: unknown) => writeFile(join(root, name), JSON.stringify(value));
   const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   try {
+    // The distributed evaluator also runs directly under Node without a source loader.
+    const help = await promisify(execFile)(process.execPath, [evaluator, "--help"], options);
+    expect(help.stdout).toContain("joko-eval freeze-hard-30 --historical FILE");
     const historical = Array.from({ length: 31 }, (_, i) => ({ taskId: "task-" + String(i).padStart(2, "0"), solveRate: i / 30 }));
     await save("history.json", [...historical].reverse());
     const frozen = await evaluate("freeze-hard-30", "--historical", "history.json");

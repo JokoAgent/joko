@@ -4,7 +4,7 @@ import { z } from "zod";
 import { standaloneRunUsage } from "./standalone-run-usage.js";
 import { standaloneCliIdentity } from "./standalone-installation.js";
 import { standaloneProfileDerivation } from "./standalone-profile-derivation.js";
-import { standaloneThroughputCap } from "./standalone-deployment.js";
+import { standaloneThroughputCap } from "./standalone-throughput.js";
 import { standaloneTurnStallMs } from "./standalone-timeout.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);

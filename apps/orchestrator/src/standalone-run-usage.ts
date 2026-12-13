@@ -1,5 +1,5 @@
 import { fromJson, type JsonValue } from "@bufbuild/protobuf";
-import { RunUsageSummarySchema } from "@joko/contracts";
+import { RunUsageSummarySchema } from "@joko/contracts/gen/joko/v1/runtime_pb";
 
 export function standaloneRunUsage(runs: readonly { usage?: JsonValue }[], status: string) {
   const observed = runs.flatMap(run => run.usage ? [fromJson(RunUsageSummarySchema, run.usage)] : []).filter(summary => summary.usage);
