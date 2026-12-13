@@ -2729,11 +2729,11 @@ describe("MessagingManager", () => {
     const transport = new FakeTelegramTransport(directMessageBatch());
     const adapter = new AttachmentFakeAdapter();
     const fixture = await createFixture(() => transport, () => adapter);
-    const first = await fixture.artifacts.ingestBytes(new Uint8Array([1, 2, 3]), {
+    const first = await fixture.artifacts.ingestBytes(pngBytes(), {
       fileName: "one.png",
       mimeType: "image/png"
     });
-    const second = await fixture.artifacts.ingestBytes(new Uint8Array([4, 5, 6]), {
+    const second = await fixture.artifacts.ingestBytes(pngBytes(), {
       fileName: "two.png",
       mimeType: "image/png"
     });
@@ -2767,7 +2767,8 @@ describe("MessagingManager", () => {
     expect(fileDeliveries).toHaveLength(2);
     expect(fileDeliveries.every((delivery) => delivery.status === "sent")).toBe(true);
     const durableText = JSON.stringify(fileDeliveries, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value);
-    expect(durableText).not.toContain("1,2,3");
+    expect(durableText).not.toContain(Array.from(pngBytes().slice(0, 8)).join(","));
+    expect(durableText).not.toContain(Buffer.from(pngBytes()).toString("base64"));
     expect(durableText).not.toContain("private-document-body");
   });
 
