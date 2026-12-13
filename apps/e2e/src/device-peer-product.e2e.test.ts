@@ -290,15 +290,29 @@ it("runs a durable two-Device project through public Connect and the shared Node
     const piSessionId = sessions.get("pi")!;
     const terminalCapabilities = await controller.clients.terminal.getTerminalCapabilities({ sessionId: piSessionId });
     expect(terminalCapabilities.support).toBe(CapabilitySupport.SUPPORTED);
+    const windows = process.platform === "win32";
+    if (windows) {
+      expect(terminalCapabilities.shells.map(shell => shell.id)).toContain("cmd");
+      if (process.env.GITHUB_ACTIONS === "true") expect(terminalCapabilities.shells.map(shell => shell.id)).toContain("gitbash");
+      const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+      if (systemRoot && await stat(win32.join(systemRoot, "System32", "wsl.exe")).then(file => file.isFile(), () => false)) {
+        expect(terminalCapabilities.shells.map(shell => shell.id)).toContain("wsl");
+      }
+    }
     const createdTerminal = await controller.clients.terminal.createTerminal({
       sessionId: piSessionId,
       requestId: randomUUID(),
+      ...(windows ? { shellId: "cmd" } : {}),
       columns: 90,
       rows: 30,
       initialPalette: PALETTE
     });
     expect(createdTerminal.terminal).toMatchObject({ status: TerminalStatus.RUNNING, cwd: await realpath(createdProject) });
     const terminal = createdTerminal.terminal!;
+    if (windows) {
+      expect(terminal.shellId).toBe("cmd");
+      expect(agent.observation().terminal.lastCommand).toEqual({ executable: "cmd.exe", args: ["/d"] });
+    }
     const appearance = { viewId: randomUUID(), viewRevision: 1n, palette: PALETTE };
     const watchAbort = new AbortController();
     const watch = controller.clients.terminal.watchTerminal({
@@ -310,7 +324,7 @@ it("runs a durable two-Device project through public Connect and the shared Node
     const shellName = terminal.shellId.split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
     const terminalObservation = {
       phase: "checkpoint", status: terminal.status,
-      shell: ["pwsh.exe", "powershell.exe", "cmd.exe", "bash", "zsh", "sh", "fish"].includes(shellName) ? shellName : "other",
+      shell: ["pwsh", "powershell", "cmd", "gitbash", "wsl", "bash", "zsh", "sh", "fish"].includes(shellName) ? shellName : "other",
       serializedBytes: 0, focusModeOnly: false, inputAcknowledged: false, reads: 0
     };
     let terminalFailed = false;
@@ -334,7 +348,7 @@ it("runs a durable two-Device project through public Connect and the shared Node
         generation: terminal.generation,
         writerId: appearance.viewId,
         inputSequence: 1n,
-        data: `echo PEER_TERMINAL${process.platform === "win32" ? "\r\n" : "\n"}`
+        data: windows ? "echo PEER_^TERMINAL\r\n" : "printf '%s%s\\n' PEER_ TERMINAL\n"
       });
       terminalObservation.inputAcknowledged = written.nextInputSequence === 2n;
       terminalObservation.phase = "output";
@@ -745,6 +759,7 @@ interface PeerRouteObservation {
 
 interface PeerTerminalObservation {
   opened: number;
+  lastCommand?: { readonly executable: string; readonly args: readonly string[] };
   outputEvents: number;
   outputBytes: number;
   writes: number;
@@ -1038,6 +1053,8 @@ function terminalPort(observation: PeerTerminalObservation): DevicePeerTerminalT
       env: environment
       }, request.signal);
       observation.opened += 1;
+      observation.lastCommand = { executable: (process.platform === "win32" ? win32 : posix).basename(request.executable).toLowerCase(),
+        args: [...request.args] };
       let queryTail = "";
       return {
         pid: terminal.pid,
