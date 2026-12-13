@@ -111,7 +111,7 @@ export async function createDesktopAwayGuardService(
   let coverLockTransition = 0;
   let lockScreenUp = false;
   let heldUntilLocked = false;
-  let verifying = false;
+  let verification: AbortController | undefined;
   let helperLocked = false;
   let monitor: AwayGuardInputMonitor | null = null;
   let restoreWindow: BrowserWindow | null = null;
@@ -171,20 +171,25 @@ export async function createDesktopAwayGuardService(
 
   const releaseHeld = (): void => {
     lockTransition++;
+    verification?.abort();
+    verification = undefined;
     if (!heldUntilLocked) return;
     heldUntilLocked = false;
     stopMasksUnderLockScreen();
   };
 
   const verifyOwnerOrRetry = async (): Promise<void> => {
-    if (verifying || !heldUntilLocked) return;
-    verifying = true;
+    if (verification || !heldUntilLocked || stopped) return;
+    const attempt = new AbortController();
+    verification = attempt;
     try {
       await overlay.releaseInput();
+      if (attempt.signal.aborted) return;
       overlay.lowerForSystemPrompt(true);
-      const result = await verifyDesktopRemoteDesktopOwner(copy().verifyReason);
+      const result = await verifyDesktopRemoteDesktopOwner(copy().verifyReason, attempt.signal);
+      // The OS may have locked, unlocked and shown a new cover during authentication.
+      if (attempt.signal.aborted) return;
       overlay.lowerForSystemPrompt(false);
-      if (!heldUntilLocked) return;
       if (result === "verified") {
         heldUntilLocked = false;
         overlay.stop();
@@ -194,7 +199,7 @@ export async function createDesktopAwayGuardService(
       }
       await overlay.rearmInput().catch(() => undefined);
     } finally {
-      verifying = false;
+      if (verification === attempt) verification = undefined;
     }
   };
 
@@ -229,8 +234,10 @@ export async function createDesktopAwayGuardService(
       return watched;
     },
     onEnded: async (): Promise<false | void> => {
+      const generation = showGeneration;
       const transition = coverLockTransition;
       const locked = helperLocked || transition !== lockTransition || (await lockNow());
+      if (stopped || generation !== showGeneration) return false;
       controller?.masksEnded();
       if (transition !== lockTransition && !lockScreenUp) return;
       if (locked) {
@@ -241,11 +248,12 @@ export async function createDesktopAwayGuardService(
       return false;
     },
     onHeldInput: () => {
-      if (verifying || !heldUntilLocked) return;
-      verifying = true;
+      if (verification || !heldUntilLocked || stopped) return;
+      const attempt = new AbortController();
+      verification = attempt;
       void lockNow().then((locked) => {
-        verifying = false;
-        if (!heldUntilLocked) return;
+        if (attempt.signal.aborted) return;
+        verification = undefined;
         if (locked) releaseHeld();
         else void verifyOwnerOrRetry();
       });
@@ -436,6 +444,14 @@ export async function createDesktopAwayGuardService(
   };
 
   const onDisplayAdded = (): void => {
+    if (heldUntilLocked) {
+      const transition = lockTransition;
+      void overlay.extend().catch(async () => {
+        if (!heldUntilLocked || stopped || transition !== lockTransition) return;
+        if (await lockNow() && heldUntilLocked && transition === lockTransition) releaseHeld();
+      });
+      return;
+    }
     void controller?.displaysChanged();
   };
 
@@ -588,6 +604,9 @@ export async function createDesktopAwayGuardService(
   const dispose = (): void => {
     if (stopped) return;
     stopped = true;
+    verification?.abort();
+    verification = undefined;
+    heldUntilLocked = false;
     unregisterShortcut();
     if (shortcutTimer) { clearTimeout(shortcutTimer); shortcutTimer = null; }
     if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
@@ -612,7 +631,7 @@ export async function createDesktopAwayGuardService(
       await controller.coverRemoteExit();
     },
     isEnabled: () => supported && settings.enabled,
-    isCoverUp: () => controller?.inputShielded === true,
+    isCoverUp: () => !stopped && (heldUntilLocked || controller?.inputShielded === true),
     configureShortcut,
     menuItem,
     dispose
