@@ -51,7 +51,29 @@ function nativeController(): {
   return { controller: createDesktopKeepAwakeController(blocker), blocker };
 }
 
+function failingStartController(): DesktopKeepAwakeController {
+  const { controller, blocker } = nativeController();
+  vi.mocked(blocker.start).mockImplementation(() => { throw new Error("native start failed"); });
+  return controller;
+}
+
 describe("Desktop keep-awake settings coordinator", () => {
+  it("keeps the privacy screen blocker when the persisted preference is disabled", async () => {
+    const store = memoryStore(true);
+    const { controller, blocker } = nativeController();
+    const coordinator = createDesktopKeepAwakeSettingsCoordinator(store, controller);
+    await coordinator.initialize();
+    controller.setPrivacyScreen(true);
+    await expect(coordinator.setEnabled(false)).resolves.toEqual({ settings: { enabled: false }, changed: true });
+    expect(store.writes).toEqual([false]);
+    expect(controller.isActive()).toBe(true);
+    expect(blocker.start).toHaveBeenCalledOnce();
+    expect(blocker.stop).not.toHaveBeenCalled();
+    controller.setPrivacyScreen(false);
+    expect(controller.isActive()).toBe(false);
+    expect(blocker.stop).toHaveBeenCalledOnce();
+  });
+
   it("applies a reviewed keep-awake setting through the native blocker and replays its receipt after a newer local change", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-keep-awake-setup-")), path = join(root, "keep-awake-settings.json");
     try {
@@ -154,12 +176,7 @@ describe("Desktop keep-awake settings coordinator", () => {
         return settings;
       }
     };
-    let active = false;
-    const controller: DesktopKeepAwakeController = {
-      apply: (enabled) => { active = enabled; },
-      release: () => { active = false; },
-      isActive: () => active
-    };
+    const { controller } = nativeController();
     const changed = vi.fn();
     const coordinator = createDesktopKeepAwakeSettingsCoordinator(store, controller, changed);
     await coordinator.initialize();
@@ -178,15 +195,7 @@ describe("Desktop keep-awake settings coordinator", () => {
 
   it("restores the previous durable and native state when native application fails", async () => {
     const store = memoryStore();
-    let active = false;
-    const controller: DesktopKeepAwakeController = {
-      apply: vi.fn((enabled) => {
-        if (enabled) throw new Error("native start failed");
-        active = false;
-      }),
-      release: vi.fn(),
-      isActive: () => active
-    };
+    const controller = failingStartController();
     const changed = vi.fn();
     const coordinator = createDesktopKeepAwakeSettingsCoordinator(store, controller, changed);
     await coordinator.initialize();
@@ -194,7 +203,7 @@ describe("Desktop keep-awake settings coordinator", () => {
     await expect(coordinator.setEnabled(true)).rejects.toThrow("previous durable and native state was restored");
     await expect(coordinator.get()).resolves.toEqual({ enabled: false });
     expect(store.writes).toEqual([true, false]);
-    expect(active).toBe(false);
+    expect(controller.isActive()).toBe(false);
     expect(changed).not.toHaveBeenCalled();
   });
 
@@ -257,15 +266,7 @@ describe("Desktop keep-awake settings coordinator", () => {
         return settings;
       }
     };
-    let active = false;
-    const controller: DesktopKeepAwakeController = {
-      apply: (enabled) => {
-        if (enabled) throw new Error("native start failed");
-        active = false;
-      },
-      release: () => undefined,
-      isActive: () => active
-    };
+    const controller = failingStartController();
     const coordinator = createDesktopKeepAwakeSettingsCoordinator(store, controller);
     await coordinator.initialize();
 
@@ -292,13 +293,7 @@ describe("Desktop keep-awake settings coordinator", () => {
         return durable.setEnabled(enabled);
       })
     };
-    const controller: DesktopKeepAwakeController = {
-      apply: vi.fn((enabled) => {
-        if (enabled) throw new Error("native start failed");
-      }),
-      release: vi.fn(),
-      isActive: () => false
-    };
+    const controller = failingStartController();
     const coordinator = createDesktopKeepAwakeSettingsCoordinator(store, controller);
     await coordinator.initialize();
 
