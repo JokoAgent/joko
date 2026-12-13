@@ -675,6 +675,8 @@ export type InteractionPayload =
       readonly title: string;
       readonly toolName: string;
       readonly summary: string;
+      /** Owner-facing context for this guest turn. Never use these display fields as authority. */
+      readonly guestMemory?: { readonly displayName: string; readonly scopes: readonly ("user" | "project")[] };
       readonly risk: "low" | "medium" | "high";
       readonly choices: readonly string[];
     }

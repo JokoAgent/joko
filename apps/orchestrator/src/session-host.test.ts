@@ -115,7 +115,7 @@ import { SessionHost, type InteractionDecisionSubmission, type WorkspaceRunCaptu
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
-import { toProtoEvent } from "./proto-mapper.js";
+import { toProtoEvent, toProtoInteraction } from "./proto-mapper.js";
 import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, projectNativeHistory } from "./native-history.js";
 import {
   materializedNativeStateObservation,
@@ -763,16 +763,23 @@ describe("SessionHost", () => {
       await eventually(() => store.getQueueItem(guest.queueItemId).state === "backend_accepted");
       await expect(second.call("memory_scopes")).rejects.toThrow("Only an owner");
       await expect(second.call("memory_list", { project: "other-project" })).rejects.toThrow("Only an owner");
-      const pendingCard = async () => {
+      const pendingCard = async (scopes: string) => {
         const opened = () => store.listInteractions({ sessionId: second.sessionId, status: "open" });
         await eventually(() => opened().length === 1);
         const card = opened()[0]!;
         expect(card).toMatchObject({ runId: guest.runId, attemptId: guest.attemptId });
         expect(isSharedInteractionVisible(store, author, card)).toBe(false);
+        const request = toProtoInteraction(card, { backendId: target.backendId, targetId: "target-two" }).request;
+        expect(request).toMatchObject({ case: "permission", value: { subject: { kind: { case: "customTool", value: {
+          arguments: [{ fieldPath: "guest.displayName", value: { case: "text", value: "Reader" } },
+            { fieldPath: "scope", value: { case: "text", value: scopes } }]
+        } } } } });
+        expect(JSON.stringify(card.payload)).not.toContain(member.credentialSha256Hex);
         return card;
       };
       const read = second.call("memory_read", { entry_id: personalId });
-      const card = await pendingCard();
+      const card = await pendingCard("user, project");
+      expect(JSON.stringify(card.payload)).not.toContain(preference.body);
       const allow = { kind: "permission", decision: "allow_once" } as const;
       expect(() => host.resolveInteraction(card.id, card.generation, allow, "guest-self-approval")).toThrow("paired owner");
       host.resolveInteraction(card.id, card.generation, allow, "owner-approved-read", undefined, connection.id);
@@ -781,13 +788,13 @@ describe("SessionHost", () => {
       } } });
 
       const projectRead = second.call("memory_read", { entry_id: projectId, scope: "project" });
-      const guestProjectCard = await pendingCard();
+      const guestProjectCard = await pendingCard("project");
       host.resolveInteraction(guestProjectCard.id, guestProjectCard.generation, allow, randomUUID(), undefined, connection.id);
       await expect(projectRead).resolves.toMatchObject({ isError: true });
 
       const update = { ...preference, scope: "user", mode: "update", body: "Reply in Italian." };
       const denied = expect(second.call("memory_write", update)).rejects.toThrow("not approved");
-      const denyCard = await pendingCard();
+      const denyCard = await pendingCard("user");
       expect(memory.personal.list()[0]?.body).toBe(preference.body);
       host.resolveInteraction(denyCard.id, denyCard.generation, { kind: "permission", decision: "deny_once" },
         "owner-denied-write", undefined, connection.id);
@@ -795,9 +802,21 @@ describe("SessionHost", () => {
       expect(memory.personal.list()[0]?.body).toBe(preference.body);
 
       const write = second.call("memory_write", update);
-      const writeCard = await pendingCard();
+      const writeCard = await pendingCard("user");
       host.resolveInteraction(writeCard.id, writeCard.generation, allow, "owner-approved-write", undefined, connection.id);
       await expect(write).resolves.toMatchObject({ isError: false });
+      expect(memory.personal.list()[0]?.body).toBe(update.body);
+      for (const type of ["user", "project"]) {
+        const deniedCreate = expect(second.call("memory_write", { ...preference, type, name: "unapproved" })).rejects.toThrow("not approved");
+        const createCard = await pendingCard(type);
+        host.resolveInteraction(createCard.id, createCard.generation, { kind: "permission", decision: "deny_once" }, randomUUID(), undefined, connection.id);
+        await deniedCreate;
+      }
+      const retired = expect(second.call("memory_write", { ...update, body: "Retired" })).rejects.toThrow("membership changed");
+      const lateCard = await pendingCard("user");
+      shares.remove(share.shareId, member.memberId);
+      host.resolveInteraction(lateCard.id, lateCard.generation, allow, randomUUID(), undefined, connection.id);
+      await retired;
       expect(memory.personal.list()[0]?.body).toBe(update.body);
       await host.abort(second.sessionId, guest.runId);
       await ownerTurn(second.sessionId);
@@ -808,7 +827,7 @@ describe("SessionHost", () => {
       const independent = await task("target-independent");
       await ownerTurn(independent.sessionId);
       await expect(independent.call("memory_read", { entry_id: projectId })).resolves.toMatchObject({ isError: true });
-      expect(store.listInteractions({ sessionId: second.sessionId })).toHaveLength(4);
+      expect(store.listInteractions({ sessionId: second.sessionId })).toHaveLength(7);
 
       const directoryResult = await second.call("memory_scopes");
       expect(directoryResult).toMatchObject({ isError: false, details: { mcpStructuredContent: { scopes: [

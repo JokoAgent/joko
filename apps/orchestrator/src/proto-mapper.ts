@@ -4338,13 +4338,19 @@ function fromProtoEventPayload(
 function toProtoInteractionRequest(payload: InteractionPayload): ProtoInteraction["request"] {
   switch (payload.kind) {
     case "permission": {
+      const textArgument = (fieldPath: string, value: string) => message<DisplayArgument>("joko.v1.DisplayArgument", {
+        fieldPath, value: { case: "text", value }, redacted: false, redactedPlaceholder: ""
+      });
       const subject = message<PermissionSubject>("joko.v1.PermissionSubject", {
         kind: {
           case: "customTool",
           value: message<CustomToolPermissionSubject>("joko.v1.CustomToolPermissionSubject", {
             toolId: payload.toolName,
             displayName: payload.toolName,
-            arguments: []
+            arguments: payload.guestMemory === undefined ? [] : [
+              textArgument("guest.displayName", payload.guestMemory.displayName),
+              textArgument("scope", payload.guestMemory.scopes.join(", "))
+            ]
           })
         }
       });

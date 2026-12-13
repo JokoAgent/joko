@@ -309,6 +309,17 @@ type RunAbortOptions = { readonly beforeAbort: () => void } | {
   readonly completeBeforeDispatch?: CompleteOperationInTransaction;
 };
 
+function guestMemoryScopes(tool: string, args: Readonly<Record<string, unknown>>, personal: boolean): readonly ("user" | "project")[] {
+  if (!personal || args["scope"] === "project") return ["project"];
+  if (args["scope"] === "user") return ["user"];
+  if (tool === "memory_search" && args["type"] === "digest") return ["project"];
+  if (tool === "memory_write" && (args["mode"] === undefined || args["mode"] === "create")) {
+    return [args["type"] === "user" ? "user" : "project"];
+  }
+  // An unqualified ID or slug can refer to either collection. Do not look it up before approval.
+  return ["user", "project"];
+}
+
 function samePolicyBinding(left: NativeSessionBinding, right: NativeSessionBinding): boolean {
   return left.nativeSessionId === right.nativeSessionId && left.generation === right.generation && left.opaqueRef === right.opaqueRef;
 }
@@ -19803,6 +19814,7 @@ export class SessionHost {
         approvalQueue?.runId, approvalQueue?.attemptId, approvalQueue?.operationId);
       const answer = await context.requestInteraction({ id: `${guestMemory || selectedProject ? GUEST_MEMORY_APPROVAL_PREFIX : "mcp-app-permission-"}${randomUUID()}`, kind: "permission",
         title: selectedProject ? `Allow ${toolName} in ${selectedProject.descriptor.displayName}?` : guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
+        ...(guest ? { guestMemory: { displayName: redactSecrets(guest.displayName), scopes: guestMemoryScopes(toolName, args, personalMemory) } } : {}),
         summary: memoryMaintenance !== undefined && memoryReview
           ? `Send ${personalMemory ? "personal and authorized project memories" : "this workspace's curated memory"} to the configured auxiliary model for a review. Provider usage may apply.`
           : scopedMerge
