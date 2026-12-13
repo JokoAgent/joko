@@ -31,7 +31,7 @@ export function PartnerConversationHeader({ session, navigationOpen, onOpenNavig
     </div>
     <div className="session-header__actions">
       {conversation.autonomyApi && partner && <PartnerAutonomyPanel key={JSON.stringify([conversation.ownerKey, partner.id])} api={conversation.autonomyApi} partnerId={partner.id}
-        sessions={conversation.observedSessions ?? []} locale={conversation.locale} t={t} onOpenPullRequest={conversation.openObservedPullRequest}
+        snapshot={conversation.observedSnapshot} locale={conversation.locale} t={t} onOpenPullRequest={conversation.openObservedPullRequest}
         onOpenTask={conversation.openObservedTask ?? (() => undefined)} />}
       {conversation.toggleReplyQuotes && <button type="button" aria-pressed={conversation.showReplyQuotes} onClick={conversation.toggleReplyQuotes}>{zh ? '显示引用' : 'Show reply quotes'}</button>}
       {conversation.quoteSettingFailed && <span role="alert">{zh ? '显示设置保存失败，请重试。' : 'The display setting could not be saved. Retry.'}</span>}

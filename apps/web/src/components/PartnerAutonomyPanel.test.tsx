@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, type PartnerAutonomyApi } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlancePhase, type PartnerAutonomyApi } from "@joko/contracts";
+import type { SessionView } from "../model.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PartnerAutonomyPanel } from "./PartnerAutonomyPanel.js";
 
@@ -11,12 +12,12 @@ beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); Object.defin
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("Partner glance", () => {
   it("loads on open, retries a failed read, and opens the selected original task", async () => {
-    const response = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Review the work", online: true }] });
+    const response = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", targetId: "target", generation: 1n, title: "Review the work", online: true }] });
     const glance = vi.fn<PartnerAutonomyApi["glance"]>().mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue(response);
     const api: PartnerAutonomyApi = { ownerKey: "original-node", glance, outputs: vi.fn(async () => []) };
     const select = vi.fn();
     const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-    await act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner" sessions={[]} t={key => key} onOpenTask={select} />));
+    await act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner" t={key => key} onOpenTask={select} />));
     expect(glance).not.toHaveBeenCalled();
     const details = host.querySelector("details")!;
     await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
@@ -27,5 +28,46 @@ describe("Partner glance", () => {
     await act(async () => task.click());
     expect(select).toHaveBeenCalledExactlyOnceWith("task-1");
     expect(details.open).toBe(false);
+  });
+
+  it("groups current observations, folds history separately and never opens a replaced task", async () => {
+    const six = (prefix: string) => Array.from({ length: 6 }, (_, index) => prefix + index);
+    const ids = [...six("live"), ...six("past"), ...six("later"), "waiting", "moved", "old", "duplicate"];
+    const response = create(GetPartnerGlanceResponseSchema, { rows: ids.map(sessionId => ({
+      sessionId, title: sessionId, generation: 7n, targetId: "original", online: true,
+      phase: sessionId === "waiting" ? PartnerGlancePhase.WAITING_PERMISSION : PartnerGlancePhase.RUNNING
+    })) });
+    const sessions = [...ids, "duplicate"].map((id): SessionView => ({
+      id, backendId: "native", targetId: id === "moved" ? "other" : "original", name: "Snapshot only", state: "idle",
+      pinned: false, archived: id.startsWith("past"), generation: id === "old" ? 9n : 7n,
+      fastMode: false, permissionMode: "ask", planMode: false, updatedAt: 1, inboxSnoozeAllowed: false,
+      snooze: id.startsWith("later") ? { setAt: Date.now(), until: Date.now() + (6 - Number(id.at(-1))) * 60_000 } : undefined,
+      codeHostPullRequests: ["moved", "old", "duplicate"].includes(id) ? [{ key: id, host: "github.com", repositoryOwner: "other",
+        repositoryName: "private", number: 1, webUrl: "https://github.com/other/private/pull/1" }] : []
+    }));
+    const glance = vi.fn<PartnerAutonomyApi["glance"]>().mockResolvedValue(response), select = vi.fn();
+    const api: PartnerAutonomyApi = { ownerKey: "original", glance, outputs: async () => [] };
+    const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner"
+      snapshot={{ sessions, schedules: [], interactions: [] }} t={key => key} onOpenTask={select} />));
+    const details = host.querySelector("details")!;
+    await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    const buttons = (title: string) => [...host.querySelectorAll("h3")].find(node => node.textContent === title)!.parentElement!.querySelectorAll("button");
+    const labels = (title: string) => [...buttons(title)].map(button => button.textContent);
+    expect(labels("inbox.section.working")).toEqual(six("live"));
+    expect(labels("inbox.section.inbox")).toEqual(["waiting"]);
+    expect(labels("inbox.section.snoozed")).toEqual(["later5", "later4", "later3", "later2", "later1", "Show more"]);
+    expect(labels("inbox.section.archived")).not.toContain("past5");
+    await act(async () => buttons("inbox.section.archived")[5]!.click());
+    expect(labels("inbox.section.archived")).toContain("past5");
+    expect(labels("inbox.section.snoozed")).not.toContain("later0");
+    expect(labels("Recent tasks")).toEqual(["moved", "old", "duplicate"]);
+    expect([...buttons("Recent tasks")].every(button => button.disabled)).toBe(true);
+    expect(host.textContent).not.toMatch(/Snapshot only|private|Pull requests/u);
+    glance.mockResolvedValue(create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "live5", targetId: "original", generation: 8n, online: true }] }));
+    await act(async () => buttons("inbox.section.working")[5]!.click());
+    expect(select).not.toHaveBeenCalled();
+    expect(details.open).toBe(true);
+    expect(host.querySelector("[role=alert]")).toBeTruthy();
   });
 });

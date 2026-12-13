@@ -59,7 +59,7 @@ export interface PartnerConversationView {
   readonly toggleReplyQuotes?: () => void;
   readonly quoteSettingFailed?: boolean;
   readonly autonomyApi?: import("@joko/contracts").PartnerAutonomyApi;
-  readonly observedSessions?: readonly SessionView[];
+  readonly observedSnapshot?: import("../model.js").AppSnapshot;
   readonly openObservedPullRequest?: (sessionId: string, url: string) => Promise<void>;
   readonly openObservedTask?: (sessionId: string) => void;
   readonly openOutputFile?: (sessionId: string, path: string) => void;
@@ -354,7 +354,7 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
         .catch(() => { if (conversationOwnerRef.current === conversationOwner) setQuoteSettingFailed(true); }); } : undefined,
     quoteSettingFailed,
     autonomyApi: partnerIdentity && !partnerIdentity.topic ? autonomyApi : undefined,
-    observedSessions: controller.state.snapshot.sessions,
+    observedSnapshot: controller.state.snapshot,
     openObservedPullRequest: async (sessionId, url) => {
       const current = controllerRef.current;
       if (conversationOwnerRef.current !== conversationOwner || !editable || !current.state.snapshot.sessions

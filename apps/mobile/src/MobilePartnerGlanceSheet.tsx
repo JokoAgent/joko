@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { PartnerGlancePhase, PartnerTaskOutputReadiness, SessionAttentionKind, SessionState, TaskCompletionNotification,
-  classifyTaskInbox, isValidCodeHostPullRequestReference, partnerAutonomyMessages, taskInboxSections, taskSnoozeDeadline,
-  type PartnerAutonomyApi, type PartnerGlanceRow, type PartnerTaskOutput, type Session, type Snapshot } from "@joko/contracts";
+import { PartnerTaskOutputReadiness, SessionAttentionKind, SessionState, TaskCompletionNotification,
+  confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks,
+  type PartnerAutonomyApi, type PartnerGlanceRow, type PartnerGlanceSection, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { mobileTaskFollowsActiveAutomation, mobileTaskSnooze } from "./home-navigation";
 import { mobileMessage } from "./mobile-messages";
 import { mobileSessionAttention } from "./mobile-session-attention";
@@ -11,38 +11,6 @@ import { partnerHomeMessages, type PartnerHomeApi, type ListPartnerHomeTargetsRe
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileRadius } from "./mobile-surface-style";
-
-const taskSections = [...taskInboxSections, "recent"] as const;
-type GlanceSection = typeof taskSections[number];
-type GlanceTask = { row: PartnerGlanceRow; unread: boolean; deadline: number };
-
-// The observation owns membership, titles and opening. Only a matching snapshot may add local inbox facts.
-function glanceTasks(rows: readonly PartnerGlanceRow[], sessions: ReadonlyMap<string, Session | undefined>,
-  snapshot: Snapshot | undefined, now: number) {
-  const grouped: Record<GlanceSection, GlanceTask[]> = { inbox: [], working: [], snoozed: [], archived: [], recent: [] };
-  for (const row of rows) {
-    const task = sessions.get(row.sessionId);
-    if (!row.sessionId || !row.targetId || row.generation < 1n || !task || task.targetId !== row.targetId
-      || task.nativeBinding?.runtimeGeneration !== row.generation || task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat) {
-      grouped.recent.push({ row, unread: false, deadline: 0 });
-      continue;
-    }
-    const snooze = mobileTaskSnooze(task);
-    const attention = mobileSessionAttention(snapshot, task);
-    const section = classifyTaskInbox({
-      archived: task.archived, pinned: task.pinned, snooze,
-      awaiting: row.phase === PartnerGlancePhase.WAITING_PERMISSION || row.phase === PartnerGlancePhase.WAITING_ANSWER
-        || row.phase === PartnerGlancePhase.ERRORED || task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
-      running: row.online && (row.phase === PartnerGlancePhase.RUNNING || row.phase === PartnerGlancePhase.USAGE_LIMIT
-        || task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING),
-      unread: attention !== undefined, subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
-      teammate: task.inboxSnoozeAllowed === false || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE
-    }, now);
-    grouped[section ?? "recent"].push({ row, unread: attention?.kind === SessionAttentionKind.DONE, deadline: taskSnoozeDeadline(snooze) });
-  }
-  grouped.snoozed.sort((a, b) => a.deadline - b.deadline);
-  return grouped;
-}
 
 export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, colors, locale, onClose, onOpenTask, onHomeSettings }: {
   readonly api: PartnerAutonomyApi; readonly partnerId: string; readonly name: string; readonly visible: boolean; readonly snapshot?: Snapshot;
@@ -54,11 +22,12 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [page, setPage] = useState<{ api: PartnerAutonomyApi; partnerId: string; rows: readonly PartnerGlanceRow[] }>();
   const [failed, setFailed] = useState(false), [linkFailed, setLinkFailed] = useState(false);
-  const [expanded, setExpanded] = useState<Partial<Record<GlanceSection, boolean>>>({});
+  const [expanded, setExpanded] = useState<Partial<Record<PartnerGlanceSection, boolean>>>({});
   const [taskNow, setTaskNow] = useState(Date.now);
   const [all, setAll] = useState(false), [outputs, setOutputs] = useState<readonly PartnerTaskOutput[]>([]);
   const [outputFailed, setOutputFailed] = useState(false), [refresh, setRefresh] = useState(0);
   const [home, setHome] = useState<ListPartnerHomeTargetsResponse>(), [homeFailed, setHomeFailed] = useState(false);
+  const taskFlight = useRef<AbortController | undefined>(undefined);
   const pending = useRef<(() => void) | undefined>(undefined), current = useRef({ visible, api, onOpenTask, onHomeSettings });
   current.current = { visible, api, onOpenTask, onHomeSettings };
   const deliver = () => { const action = pending.current; pending.current = undefined; if (action && alive.current && !current.current.visible
@@ -103,11 +72,21 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const action = (label: string, onPress: () => void, disabled = false) => <Pressable accessibilityRole="button" accessibilityLabel={label}
     disabled={disabled} onPress={onPress} style={[styles.action, { borderColor: colors.border }, disabled && { opacity: .45 }]}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
   const rows = page?.api === api && page.partnerId === partnerId ? page.rows : [];
-  const byId = new Map<string, Session | undefined>();
-  for (const session of snapshot?.sessions ?? []) byId.set(session.sessionId, byId.has(session.sessionId) ? undefined : session);
-  const grouped = glanceTasks(rows, byId, snapshot, taskNow);
+  const { grouped, matched } = partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
+    if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat) return;
+    const attention = mobileSessionAttention(snapshot, task);
+    return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, archived: task.archived, pinned: task.pinned,
+      snooze: mobileTaskSnooze(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
+      awaiting: task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
+      running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,
+      teammate: task.inboxSnoozeAllowed === false || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
+      unread: attention !== undefined, unreadDone: attention?.kind === SessionAttentionKind.DONE };
+  }, taskNow);
   const nextWake = grouped.snoozed[0]?.deadline;
-  useEffect(() => { setExpanded({}); }, [visible, foreground, api, partnerId]);
+  useEffect(() => {
+    setExpanded({});
+    return () => taskFlight.current?.abort();
+  }, [visible, foreground, api, partnerId]);
   useEffect(() => { if (visible && foreground) setTaskNow(Date.now()); }, [visible, foreground, page, snapshot]);
   useEffect(() => {
     if (!visible || !foreground || nextWake === undefined || !Number.isFinite(nextWake)) return;
@@ -117,14 +96,23 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const headings = { inbox: mobileMessage(locale, "taskInbox.inbox"), working: mobileMessage(locale, "taskInbox.working"),
     snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived"), recent: m.recent };
   const references = rows.flatMap(row => {
-    const session = byId.get(row.sessionId);
-    if (!session || session.nativeBinding?.runtimeGeneration !== row.generation) return [];
+    const session = matched.get(row);
+    if (!session) return [];
     return session.codeHostPullRequests.flatMap(projection => {
       const ref = projection.reference;
       return ref && isValidCodeHostPullRequestReference(ref) ? [{ ref, title: projection.observed ? projection.title : "" }] : [];
     });
   });
   const unique = new Map(references.map(item => [item.ref.referenceKey, item]));
+  const openTask = async (row: PartnerGlanceRow) => {
+    const request = new AbortController(); taskFlight.current?.abort(); taskFlight.current = request;
+    try {
+      const sessionId = await confirmPartnerGlanceTask(api, partnerId, row, request.signal);
+      if (!request.signal.aborted && alive.current && current.current.api === api && current.current.visible && AppState.currentState === "active") {
+        afterClose(() => current.current.onOpenTask(sessionId));
+      }
+    } catch { if (!request.signal.aborted && alive.current && current.current.api === api && current.current.visible) setFailed(true); }
+  };
   const files = outputs.filter(output => output.readiness === PartnerTaskOutputReadiness.READY).flatMap(output => output.files.map(file => ({ output, file })));
   const openOutput = async (source: PartnerTaskOutput, path: string) => {
     try {
@@ -156,15 +144,15 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
           {homeFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.computersFailed}</Text>}{homeFailed && action(m.refresh, () => setRefresh(value => value + 1))}
           {home?.home?.available && action(partnerHomeMessages(locale).change, () => afterClose(() => current.current.onHomeSettings()))}
           {failed && <View><Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.failed}</Text>{action(m.refresh, () => setRefresh(value => value + 1))}</View>}
-          {taskSections.map(section => {
+          {partnerGlanceSections.map(section => {
             const tasks = grouped[section];
             if (!tasks.length) return null;
             const foldable = section !== "inbox" && section !== "working" && tasks.length > 5;
             const open = expanded[section] === true;
             const toggle = open ? m.less : m.more;
             return <View key={section} style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{headings[section]}</Text>
-              {(foldable && !open ? tasks.slice(0, 5) : tasks).map(({ row, unread }) =>
-                <View key={row.sessionId}>{action(row.title, () => afterClose(() => current.current.onOpenTask(row.sessionId)), !row.online)}
+              {(foldable && !open ? tasks.slice(0, 5) : tasks).map(({ row, unread, canOpen }) =>
+                <View key={row.sessionId}>{action(row.title, () => void openTask(row), !canOpen)}
                   {unread && <Text style={{ color: colors.muted }}>{m.unread}</Text>}</View>)}
               {foldable && <Pressable accessibilityRole="button" accessibilityLabel={`${headings[section]} · ${toggle}`} accessibilityState={{ expanded: open }}
                 onPress={() => setExpanded(current => ({ ...current, [section]: !current[section] }))}

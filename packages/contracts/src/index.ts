@@ -130,6 +130,7 @@ export * from "./partner-nightly-learning.js";
 export * from "./gen/joko/v1/partner_autonomy_pb.js";
 export * from "./gen/joko/v1/partner_todo_pb.js";
 export * from "./partner-autonomy.js";
+export * from "./partner-glance-tasks.js";
 export * from "./code-host-reference.js";
 export * from './partner-messaging.js';
 export * from "./well-known.js";

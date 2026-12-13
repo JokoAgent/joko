@@ -1,7 +1,7 @@
 import type { AppSnapshot, ConnectionProfile, InboxTaskSource, MachineCacheView, SessionView } from "./model.js";
 import { liveAwaitingSessionIds } from "./sidebar-layout.js";
 
-export function liveInboxSources(snapshot: AppSnapshot): InboxTaskSource<SessionView>[] {
+export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "schedules" | "interactions" | "inputHandoffs">): InboxTaskSource<SessionView>[] {
   const enabled = snapshot.schedules.filter(schedule => schedule.enabled);
   const followed = new Set(enabled.flatMap(schedule => schedule.sessionId === undefined ? [] : [schedule.sessionId]));
   const enabledIds = new Set(enabled.map(schedule => schedule.id));

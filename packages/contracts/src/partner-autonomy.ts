@@ -25,6 +25,7 @@ export function createPartnerAutonomyApi(input: { readonly rpc: AutonomyRpc; rea
       const value = await input.rpc.getPartnerGlance({ partnerId, snapshotToken: page?.token ?? "", offset: page?.offset ?? 0 }, { signal });
       if (value.partnerId !== partnerId || !value.partnerRevision || !value.snapshotToken || value.rows.length > 50
         || page && value.snapshotToken !== page.token || value.nextOffset !== undefined && value.nextOffset !== (page?.offset ?? 0) + 50
+        || new Set(value.rows.map(row => row.sessionId)).size !== value.rows.length
         || value.rows.some(row => !row.sessionId || !row.targetId || row.generation < 1n || !row.phaseSince)) {
         throw new Error("The task observation page is invalid.");
       }

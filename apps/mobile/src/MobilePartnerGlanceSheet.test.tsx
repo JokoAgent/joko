@@ -28,7 +28,7 @@ let root: Root | undefined;
 beforeEach(() => { native.state = "active"; native.alert.mockReset(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; native.listeners.clear(); native.dismiss = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = [],
-  page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", online: true }] }), snapshot?: Snapshot) {
+  page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] }), snapshot?: Snapshot) {
   const api: PartnerAutonomyApi = { ownerKey: "original-owner", glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
@@ -94,6 +94,7 @@ describe("native Partner glance", () => {
         nativeBinding: { runtimeGeneration: sessionId === "old" ? 8n : 7n }, archived: true })) });
     const f = await fixture(undefined, [], page, snapshot);
     expect(section("Recent tasks")).toEqual(page.rows.slice(0, 4).map(row => row.title));
+    for (const id of ["moved", "old", "duplicate"]) expect(button("Observed " + id).disabled).toBe(true);
     expect(section("Archived")).toEqual(["Observed current"]);
     expect(document.body.textContent).not.toContain("Snapshot only");
     await act(async () => button("Observed current").click());
@@ -109,6 +110,17 @@ describe("native Partner glance", () => {
     await f.render(false, next);
     await act(async () => native.dismiss?.());
     expect(f.openTask).not.toHaveBeenCalled();
+  });
+
+  it("checks the original generation again before leaving the sheet", async () => {
+    const f = await fixture();
+    vi.mocked(f.api.glance).mockResolvedValue(create(GetPartnerGlanceResponseSchema, {
+      rows: [{ sessionId: "task-1", targetId: "original", generation: 8n, online: true }]
+    }));
+    await act(async () => button("Original review").click());
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.openTask).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("could not refresh");
   });
 
   it("moves an expired snooze back to its observed phase without changing the receipt or refreshing", async () => {
