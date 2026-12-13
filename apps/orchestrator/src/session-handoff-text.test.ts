@@ -86,6 +86,16 @@ describe("work ledger in Session handoff", () => {
     const ledger = workLedger(history);
     expect(ledger.length).toBeLessThan(4000);
     expect(ledger).toContain("(ledger shortened)");
+    const note = buildSessionHandoffText([{ role: "assistant", content: "Latest result", createdAt: 25 }], {
+      ...handoffOptions, mode: "full", targetContextWindow: 4_000, workStateMessages: sessionHandoffMessages(history)
+    });
+    const section = note.split("\n\n").find(part => part.startsWith("== Work ledger"));
+    expect(section).toContain("(ledger shortened)");
+    // 30% of the window, at 2.5 ASCII characters per token, with a quarter reserved for the ledger.
+    expect(section!.length).toBeLessThanOrEqual(750);
+    expect(note).toContain("Latest result");
+    const units = [...note].reduce((sum, char) => sum + (char.codePointAt(0)! < 128 ? 4 : char.length * 10), 0);
+    expect(units).toBeLessThanOrEqual(12_000);
   });
 });
 
