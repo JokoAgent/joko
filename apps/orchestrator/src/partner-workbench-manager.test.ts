@@ -271,7 +271,7 @@ describe("Partner workbench service and Queue ownership", () => {
   it("observes only bound project labels and original routines without scanning, granting or disclosing prompts", async () => {
     const f = await fixture();
     const observer = new PartnerAutonomyManager({ store: f.store, profiles: f.partnerStore, partners: f.partners, tasks: f.sessionTasks });
-    const routine = await f.routines.save({ partnerId: f.partner.id, partnerRevision: f.partner.revision, requestId: "glance-routine",
+    const routine = await f.routines.save({ partnerId: f.partner.id, partnerRevision: f.partner.revision, requestId: "workbench-glance-routine",
       definition: { name: "Evening review", prompt: "Private review instructions", enabled: true, silentWhenIdle: true,
         triggers: [{ id: "time", kind: "interval", intervalMs: 3_600_000, anchorMs: Date.now() + 86_400_000 }] } });
     await f.workbenches.addProject(f.partner.id, 1n, f.project);
