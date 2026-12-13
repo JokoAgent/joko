@@ -20508,6 +20508,12 @@ export class OperationalStore {
     return new Map(rows.map(row => [stringValue(row["target_id"]), numberValue(row["count"])]));
   }
 
+  hasRepositoryMemory(targetId: string): boolean {
+    this.assertOpen();
+    return this.database.prepare(`SELECT 1 FROM maker_memory_entries e
+      JOIN maker_memory_repository_entries r ON r.entry_id = e.id WHERE e.target_id = ? LIMIT 1`).get(targetId) !== undefined;
+  }
+
   curatedMemoryRepositoryCounts(): { targetId: string; key: string; count: number }[] {
     this.assertOpen();
     return this.database.prepare(`SELECT e.target_id, r.repository_key, count(*) AS count

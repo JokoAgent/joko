@@ -257,6 +257,13 @@ export class MakerMemoryController {
     includePeers, signal, capture);
   }
 
+  async localMemoryScope(targetId: string, tool: string, signal?: AbortSignal): Promise<RepositoryMemoryScope> {
+    // A legacy or guest request can address this Target, but its path may now
+    // point at a different checkout. A missing proof excludes all pinned rows.
+    const proof = this.#store.hasRepositoryMemory(targetId) ? await this.repositoryScope(targetId, tool, false, signal) : undefined;
+    return { key: proof?.key, peers: [], targetOnly: true, assertCurrent: () => proof?.assertCurrent() };
+  }
+
   async projectDirectory(forSettings: boolean, currentId?: string, signal?: AbortSignal) {
     const projects = forSettings ? savedMemoryProjects(this.#store) : this.toolMemoryProjects();
     const counts = this.#store.curatedMemoryRepositoryCounts();
@@ -573,7 +580,7 @@ export class MakerMemoryController {
       const prior = this.#namedEntry(targetId, input.kind, input.name, repository);
       const entry = store.putMakerMemoryEntry({
         targetId: prior?.targetId ?? targetId,
-        repositoryKey: prior ? repository && store.makerMemoryRepositoryKey(prior.id) : repository?.key,
+        repositoryKey: prior ? store.makerMemoryRepositoryKey(prior.id) : repository?.targetOnly ? undefined : repository?.key,
         kind: input.kind,
         slug: input.name,
         title: input.title,
@@ -592,7 +599,7 @@ export class MakerMemoryController {
   }
 
   consolidate(context: BridgeToolCallContext, sources: readonly string[], target: MemoryWriteInput, signal?: AbortSignal,
-    scope?: { readonly destination: "user" | "project"; readonly repository: RepositoryMemoryScope;
+    scope?: { readonly destination?: "user" | "project"; readonly repository: RepositoryMemoryScope;
       readonly targetId: string; readonly personal?: PersonalMakerMemory }) {
     const targetId = scope?.targetId ?? context.targetId;
     const repository = scope?.repository, personal = scope?.personal;
@@ -652,7 +659,7 @@ export class MakerMemoryController {
         kind: "memory", entryId: entry.id, title: entry.title, action: current.destination === undefined ? "created" : "updated"
       });
       const warningDetail = this.writeWarning(entry);
-      return { entryId: entry.id, deletedSources, ...(scope && { scope: scope.destination }),
+      return { entryId: entry.id, deletedSources, ...(scope?.destination && { scope: scope.destination }),
         ...(retainedSources.length ? { retainedSources } : {}),
         ...(warningDetail === undefined ? {} : { warning: warningDetail.kind, warningDetail }) };
     }, () => { before = snapshot(); });
@@ -926,8 +933,10 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
     const personal = (scope !== "project" || scopedMerge && !selected) && context.personalMemory && context.localProductScope && this.#memory.available
       ? this.#memory.personal : undefined;
     if (scope === "user" && !personal) throw new Error("Personal memory is unavailable for this input.");
-    const repository = !home && context.repositoryMemory && context.localProductScope && (scope !== "user" || scopedMerge)
+    const projectAccess = !home && context.localProductScope && (scope !== "user" || scopedMerge);
+    const authorized = projectAccess && context.repositoryMemory
       ? await this.#memory.repositoryScope(targetId, name, !(scopedMerge && selected), signal) : undefined;
+    const repository = projectAccess ? authorized ?? await this.#memory.localMemoryScope(targetId, name, signal) : undefined;
     context.assertCurrent?.();
     switch (name) {
       case "memory_scopes": {
@@ -1027,8 +1036,12 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
           throw new Error("Memory consolidation requires source entry IDs and one target entry.");
         }
         const ids = sources.map(id => requiredString({ entry_id: id }, "entry_id", 512));
-        if (scope === undefined) return privateResult(await this.#memory.consolidate(context, ids, memoryWriteFields(target), signal));
-        if (!repository || (!selected && !personal) || context.partnerLearningSave) {
+        if (scope === undefined) {
+          const local = repository?.targetOnly ? repository : await this.#memory.localMemoryScope(targetId, name, signal);
+          return privateResult(await this.#memory.consolidate(context, ids, memoryWriteFields(target), signal,
+            { targetId, repository: local }));
+        }
+        if (!repository || repository.targetOnly || (!selected && !personal) || context.partnerLearningSave) {
           throw new Error("Scoped consolidation requires an authorized private owner input.");
         }
         return privateResult(await this.#memory.consolidate(context, ids, memoryWriteFields(target), signal,

@@ -226,6 +226,59 @@ describe("MakerMemoryController", () => {
     } });
   });
 
+  it("rechecks the original checkout for local-only consolidation, reads and edits even at the same path", async () => {
+    const { memory, store, directory } = createFixture();
+    const root = path.join(directory, "current"), other = path.join(directory, "other"), retired = path.join(directory, "retired");
+    for (const checkout of [root, other]) {
+      await mkdir(checkout);
+      const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { windowsHide: true, stdio: "pipe" });
+      git("init");
+      git("-c", "user.name=Owner", "-c", "user.email=owner@example.test", "commit", "--allow-empty", "-m", "root");
+    }
+    const targetId = "target-a";
+    store.upsertTarget({ ...store.getTarget(targetId).descriptor, workspaceRoot: root });
+    const provider = new MakerMemoryBridgeProvider(memory);
+    const local = { targetId, generation: 1, sessionId: "session-a", localProductScope: true } as const;
+    const input = { name: "original", type: "project", title: "Original", description: "Local release", body: "cobalt" };
+    const write = async (name: string) => {
+      await provider.callTool("memory_write", { ...input, name }, undefined, { ...local, repositoryMemory: true });
+      return store.findMakerMemoryEntry(targetId, "project", name)!;
+    };
+    const source = await write("source"), destination = await write(input.name);
+    const key = store.makerMemoryRepositoryKey(destination.id);
+    expect(key).toMatch(/^sha256:/u);
+    expect(store.hasRepositoryMemory(targetId)).toBe(true);
+    expect(store.hasRepositoryMemory("target-b")).toBe(false);
+    const approve = vi.fn(async () => { await rename(root, retired); await rename(other, root); });
+    const merge = (id: string, authorize?: () => Promise<void>) => provider.callTool("memory_consolidate", {
+      sources: [source.id], target: { ...input, body: "merged" }
+    }, undefined, { ...local, ...maintenanceContext(id), memoryMaintenance: { sourceOperationId: "send-input-a", authorize } });
+    await expect(merge("changed-checkout", approve)).rejects.toThrow("changed");
+    expect(approve).toHaveBeenCalledOnce();
+    expect(memory.read(targetId, source.id)).toEqual(source);
+    expect(memory.read(targetId, destination.id)).toEqual(destination);
+    expect(store.getOperation("mcp-memory:changed-checkout").status).toBe("failed");
+    await expect(provider.callTool("memory_list", {}, undefined, local)).resolves.toMatchObject({ structuredContent: { entries: [] } });
+    await expect(provider.callTool("memory_search", { query: "cobalt" }, undefined, local)).resolves.toMatchObject({ structuredContent: { hits: [] } });
+    for (const name of ["memory_read", "memory_delete"]) {
+      await expect(provider.callTool(name, { entry_id: source.id }, undefined, local)).rejects.toThrow("outside");
+    }
+    await expect(provider.callTool("memory_write", { ...input, mode: "update" }, undefined, local)).rejects.toThrow("another workspace");
+    await expect(merge("other-checkout")).rejects.toThrow("another workspace");
+    await rename(root, other); await rename(retired, root);
+    await expect(merge("changed-checkout", approve)).rejects.toThrow("changed");
+    expect(approve).toHaveBeenCalledOnce();
+    const success = await merge("original-checkout");
+    expect(success.structuredContent).toEqual({ entryId: destination.id, deletedSources: [source.id], operation_id: "mcp-memory:original-checkout" });
+    expect(store.makerMemoryRepositoryKey(destination.id)).toBe(key);
+    expect(memory.read(targetId, destination.id).body).toBe("merged");
+    await expect(merge("original-checkout")).resolves.toEqual(success);
+    await provider.callTool("memory_write", { ...input, name: "local-only" }, undefined, local);
+    const unshared = store.findMakerMemoryEntry(targetId, "project", "local-only")!;
+    expect(store.makerMemoryRepositoryKey(unshared.id)).toBeUndefined();
+    memory.dispose();
+  }, 30_000);
+
   it("promotes authorized worktree notes and keeps sources edited during approval on the original receipt", async () => {
     const { memory, store, directory } = createFixture();
     const main = path.join(directory, "main"), linked = path.join(directory, "linked");

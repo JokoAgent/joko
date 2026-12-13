@@ -28,6 +28,8 @@ export function savedMemoryProjects(store: OperationalStore) {
 export interface RepositoryMemoryScope {
   key?: string;
   peers: readonly string[];
+  /** Verify existing notes only. A local grant cannot publish a new note to peer worktrees. */
+  readonly targetOnly?: true;
   assertCurrent(): void;
 }
 
