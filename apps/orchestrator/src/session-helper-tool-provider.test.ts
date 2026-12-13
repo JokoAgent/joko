@@ -858,6 +858,20 @@ describe("SessionHelperToolBridgeProvider", () => {
       expect(askReceipt.questions).toHaveLength(3);
 
       const [firstQ, steerQ, secondQ] = askReceipt.questions;
+      const revoke = () => { throw new Error("Question tool authority retired."); };
+      for (const retired of [
+        { ...claudeRootCtx, assertCurrent: revoke },
+        { ...claudeRootCtx, assertNativeRoot: revoke },
+        { ...claudeRootCtx, generation: claudeRootCtx.generation - 1 }
+      ]) {
+        expect((await provider.callTool("ask_user_question_async", {
+          questions: [{ question: "Stale question" }]
+        }, undefined, retired)).isError).toBe(true);
+        expect((await provider.callTool("manage_user_questions", {
+          action: "withdraw", request_ids: [firstQ!.request_id], reason: "Stale withdrawal"
+        }, undefined, retired)).isError).toBe(true);
+        expect(store.getInteraction(firstQ!.request_id).status).toBe("open");
+      }
       const listedBefore = resultData(await provider.callTool("manage_user_questions", {
         action: "list"
       }, undefined, claudeRootCtx)) as { readonly questions: readonly { readonly request_id: string; readonly question: string; readonly status: string }[] };

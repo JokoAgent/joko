@@ -942,6 +942,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (context.assertNativeRoot === undefined) {
       throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to relay the question.");
     }
+    context.assertCurrent?.();
     context.assertNativeRoot();
     assertKeys(arguments_, ["questions"]);
     const rawQuestions = arguments_["questions"];
@@ -1003,6 +1004,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (context.assertNativeRoot === undefined) {
       throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage its questions.");
     }
+    context.assertCurrent?.();
     context.assertNativeRoot();
     assertKeys(arguments_, ["action", "request_ids", "reason"]);
     const action = arguments_["action"];
