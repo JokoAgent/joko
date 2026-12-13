@@ -31,6 +31,7 @@ type SerializeAddon = import("@xterm/addon-serialize").SerializeAddon;
 
 export const TERMINAL_LIMITS = Object.freeze({
   maximumTerminals: 16,
+  maximumSettledTerminals: 100,
   maximumInputBytes: 64 * 1024,
   maximumColumns: 500,
   maximumRows: 200,
@@ -75,6 +76,7 @@ export interface TerminalProviderOptions {
   readonly now?: () => number;
   readonly onActivity?: () => void;
   readonly maximumTerminals?: number;
+  readonly maximumSettledTerminals?: number;
   readonly maximumOutputBytes?: number;
   readonly maximumOutputFrames?: number;
   readonly scrollbackLines?: number;
@@ -143,14 +145,17 @@ export class TerminalProvider {
   readonly #now: () => number;
   readonly #onActivity: (() => void) | undefined;
   readonly #maximumTerminals: number;
+  readonly #maximumSettledTerminals: number;
   readonly #maximumOutputBytes: number;
   readonly #maximumOutputFrames: number;
   readonly #scrollbackLines: number;
   readonly #records = new Map<string, TerminalRecord>();
+  readonly #settledOrder = new Map<string, number>();
   readonly #creating = new Map<string, PendingCreation>();
   readonly #restarting = new Map<string, PendingCreation>();
   readonly #uncertainScopes = new Map<string, TerminalScope>();
   readonly #closedReferences = new Map<string, TerminalReference>();
+  #settledSequence = 0;
   #generation = randomInt(1, 2 ** 48);
   #disposed = false;
 
@@ -162,6 +167,7 @@ export class TerminalProvider {
     this.#now = options.now ?? Date.now;
     this.#onActivity = options.onActivity;
     this.#maximumTerminals = integer(options.maximumTerminals ?? TERMINAL_LIMITS.maximumTerminals, 1, 64, "Terminal capacity");
+    this.#maximumSettledTerminals = integer(options.maximumSettledTerminals ?? TERMINAL_LIMITS.maximumSettledTerminals, 0, 1000, "Retained terminal history capacity");
     this.#maximumOutputBytes = integer(options.maximumOutputBytes ?? TERMINAL_LIMITS.maximumOutputBytes, 1024, 16 * 1024 * 1024, "Output capacity");
     this.#maximumOutputFrames = integer(options.maximumOutputFrames ?? TERMINAL_LIMITS.maximumOutputFrames, 2, 8192, "Output frame capacity");
     this.#scrollbackLines = integer(options.scrollbackLines ?? TERMINAL_LIMITS.scrollbackLines, 0, 10_000, "Scrollback capacity");
@@ -178,7 +184,43 @@ export class TerminalProvider {
   }
 
   hasActiveTerminals(): boolean {
-    return this.#creating.size > 0 || this.#restarting.size > 0 || this.#uncertainScopes.size > 0 || [...this.#records.values()].some((record) => !record.processExitConfirmed || record.restarting);
+    return this.#activeTerminalCount() > 0;
+  }
+
+  #isActiveRecord(record: TerminalRecord): boolean {
+    return !record.processExitConfirmed || record.restarting;
+  }
+
+  #activeTerminalCount(): number {
+    let active = this.#creating.size + this.#uncertainScopes.size;
+    for (const record of this.#records.values()) {
+      if (this.#isActiveRecord(record)) active += 1;
+    }
+    return active;
+  }
+
+  #recordSettled(record: TerminalRecord): void {
+    if (!this.#current(record) || this.#isActiveRecord(record)) return;
+    this.#settledOrder.delete(record.descriptor.id);
+    this.#settledOrder.set(record.descriptor.id, ++this.#settledSequence);
+    while (this.#settledOrder.size > this.#maximumSettledTerminals) {
+      let victimId: string | undefined;
+      for (const candidateId of this.#settledOrder.keys()) {
+        const candidate = this.#records.get(candidateId);
+        if (candidate === undefined || candidate.streams === 0) {
+          victimId = candidateId;
+          break;
+        }
+      }
+      victimId ??= this.#settledOrder.keys().next().value;
+      if (victimId === undefined) break;
+      this.#settledOrder.delete(victimId);
+      const victim = this.#records.get(victimId);
+      if (victim === undefined || this.#isActiveRecord(victim)) continue;
+      this.#removeRecord(victim, true);
+      this.#closedReferences.set(victim.descriptor.id, this.#reference(victim));
+      while (this.#closedReferences.size > 1024) this.#closedReferences.delete(this.#closedReferences.keys().next().value!);
+    }
   }
 
   async create(input: TerminalCreateInput, signal?: AbortSignal, beforeSpawn?: () => void): Promise<TerminalDescriptor> {
@@ -212,8 +254,8 @@ export class TerminalProvider {
         return { ...result };
       } catch (error) { throw cancelledStart(error, signal); }
     }
-    if (this.#records.size + this.#creating.size + this.#uncertainScopes.size >= this.#maximumTerminals) {
-      throw new TerminalError("TERMINAL_LIMIT", "Close an existing terminal before creating another.");
+    if (this.#activeTerminalCount() >= this.#maximumTerminals) {
+      throw new TerminalError("TERMINAL_LIMIT", "Active terminal limit reached. Close or stop an active terminal before starting another.");
     }
     const abort = new AbortController();
     const combined = signal === undefined ? abort.signal : AbortSignal.any([signal, abort.signal]);
@@ -346,6 +388,7 @@ export class TerminalProvider {
       record.descriptor = { ...record.descriptor, status: "closed", updatedAt: this.#timestamp() };
       this.#state(record);
       this.#disposeSubscriptions(record);
+      if (record.processExitConfirmed && !record.restarting) this.#recordSettled(record);
       return { ...record.descriptor };
     });
   }
@@ -355,6 +398,10 @@ export class TerminalProvider {
     if (old.acceptingInput || old.descriptor.status === "running" || old.restarting) {
       throw new TerminalError("TERMINAL_BUSY", "Stop the terminal before restarting it.");
     }
+    if (!this.#isActiveRecord(old) && this.#activeTerminalCount() >= this.#maximumTerminals) {
+      throw new TerminalError("TERMINAL_LIMIT", "Active terminal limit reached. Close or stop an active terminal before restarting another.");
+    }
+    this.#settledOrder.delete(old.descriptor.id);
     old.restarting = true;
     this.#activity();
     const abort = new AbortController();
@@ -368,7 +415,9 @@ export class TerminalProvider {
     }
     finally {
       if (this.#restarting.get(reference.id)?.result === result) this.#restarting.delete(reference.id);
-      old.restarting = false; this.#activity();
+      old.restarting = false;
+      if (this.#current(old) && old.processExitConfirmed) this.#recordSettled(old);
+      this.#activity();
     }
   }
 
@@ -580,7 +629,10 @@ export class TerminalProvider {
             ...(failureCode === undefined ? {} : { failureCode }), ...(signal === undefined ? {} : { exitSignal: signal }) } : {}),
           exitConfirmed: record.processExitConfirmed, updatedAt: this.#timestamp() };
         this.#state(record);
-        if (record.processExitConfirmed) this.#disposeSubscriptions(record);
+        if (record.processExitConfirmed) {
+          this.#disposeSubscriptions(record);
+          if (!record.restarting) this.#recordSettled(record);
+        }
       }).catch(() => undefined);
     }));
     this.#state(record);
@@ -771,6 +823,7 @@ export class TerminalProvider {
   #removeRecord(record: TerminalRecord, removeMapEntry: boolean): void {
     record.removed = true;
     record.acceptingInput = false;
+    this.#settledOrder.delete(record.descriptor.id);
     record.lifetime.abort();
     this.#disposeSubscriptions(record);
     record.screen.dispose();

@@ -1,3 +1,4 @@
+import { Code, ConnectError } from "@connectrpc/connect";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -484,7 +485,16 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
       await latest.current.controller.restartTerminal(sessionId, terminalId, attempt.generation, attempt.id);
       if (!isCurrentAttempt()) return;
       reconnect();
-    } catch (failure) { if (isCurrentAttempt()) { focusAfterConnectRef.current = undefined; setError(failure instanceof Error ? failure.message : String(failure)); } }
+    } catch (failure) {
+      if (isCurrentAttempt()) {
+        focusAfterConnectRef.current = undefined;
+        const message = (failure instanceof ConnectError && failure.code === Code.ResourceExhausted)
+          || /TERMINAL_LIMIT|active terminal limit|close an existing terminal/iu.test(failure instanceof Error ? failure.message : String(failure))
+          ? latest.current.t("terminal.capacityReached")
+          : failure instanceof Error ? failure.message : String(failure);
+        setError(message);
+      }
+    }
     finally { attempt.pending = false; if (isCurrentAttempt()) setRestarting(false); }
   };
   return <section className="interactive-terminal" aria-label={t("terminal.title")}>

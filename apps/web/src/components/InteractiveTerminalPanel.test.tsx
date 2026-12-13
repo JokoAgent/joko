@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Code, ConnectError } from "@connectrpc/connect";
 import { act } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -592,4 +593,42 @@ it("owns the emulator, ordered input and recovery while hidden, reattached or re
   root = undefined;
   expect(watches.at(-1)!.signal.aborted).toBe(true);
   expect(methods.closeTerminal).not.toHaveBeenCalled();
+});
+
+it("maps ResourceExhausted restart failures to the actionable capacity recovery message", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(window, "getComputedStyle").mockReturnValue({
+    getPropertyValue: () => "#123456", fontFamily: "monospace", fontSize: "14px"
+  } as unknown as CSSStyleDeclaration);
+  const exited: TerminalView = { ...initial, status: "exited", exitConfirmed: true, exitCode: 0 };
+  let publishFrame!: (frame: TerminalUpdateView) => void | Promise<void>;
+  const watchTerminal = vi.fn<AppController["watchTerminal"]>(async (_session, _id, _generation, _appearance, update, _after, signal) => {
+    publishFrame = update;
+    if (signal === undefined || signal.aborted) return;
+    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const restartTerminal = vi.fn<AppController["restartTerminal"]>(async () => {
+    throw new ConnectError("TERMINAL_LIMIT", Code.ResourceExhausted);
+  });
+  const controller = {
+    state: { connectionState: "connected" },
+    watchTerminal,
+    getTerminal: async () => exited,
+    writeTerminal: async () => undefined,
+    resizeTerminal: async () => undefined,
+    restartTerminal,
+    updateTerminalAppearance: vi.fn(async (_s, _i, _g, appearance) => ({
+      accepted: true, acceptedViewRevision: appearance.viewRevision, appearanceRevision: 1n, ownsDefaults: true
+    }))
+  } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(<InteractiveTerminalPanel active controller={controller} sessionId={exited.sessionId}
+    terminalId={exited.id} capabilities={capabilities} t={t} onState={vi.fn()} />));
+  await act(async () => publishFrame({ kind: "reset", terminal: exited, appearanceRevision: 1n, sequence: 1n, data: "done" }));
+  const restartButton = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes(t("terminal.restart")));
+  expect(restartButton).toBeDefined();
+  await act(async () => { restartButton!.click(); });
+  expect(restartTerminal).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain(t("terminal.capacityReached"));
 });

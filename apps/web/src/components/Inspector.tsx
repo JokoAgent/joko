@@ -1,3 +1,4 @@
+import { Code, ConnectError } from "@connectrpc/connect";
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { canRestoreRewindFiles, RewindFilePaths } from "./RewindFilePaths.js";
 import { delimitedSeparatorForPath, isXlsxSpreadsheetPath } from "@joko/contracts";
@@ -384,6 +385,17 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
     return () => { request.abort(); clearListChanges(); };
   }, [controller.state.connectionState, controller.getTerminalCapabilities, session.id, terminalOwner, terminalRefresh]);
 
+  const activeTerminalTabCount = bucket.tabs.filter((tab) => {
+    if (tab.kind !== "terminal") return false;
+    const record = terminalRecords[tab.id];
+    return record === undefined || record.status === "running" || !record.exitConfirmed;
+  }).length;
+  const terminalCapacityError = (error: unknown): string =>
+    (error instanceof ConnectError && error.code === Code.ResourceExhausted)
+      || /TERMINAL_LIMIT|active terminal limit|close an existing terminal/iu.test(messageOf(error))
+      ? t("terminal.capacityReached")
+      : messageOf(error);
+
   const openTerminal = (preferExisting: boolean): void => {
     if (terminalPendingRef.current) return;
     const existing = preferExisting ? bucket.tabs.find((tab) => tab.kind === "terminal") : undefined;
@@ -401,7 +413,10 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
       return;
     }
     if (!canTerminal || controller.state.connectionState !== "connected") return;
-    if (bucket.tabs.filter((tab) => tab.kind === "terminal").length >= terminalCapabilities.maximumTerminals) return;
+    if (activeTerminalTabCount >= terminalCapabilities.maximumTerminals) {
+      setTerminalError(t("terminal.capacityReached"));
+      return;
+    }
     const preferredShellId = readTerminalShellPreference();
     const shellId = terminalCapabilities.shells.some((shell) => shell.id === preferredShellId) ? preferredShellId : "auto";
     let creation = terminalCreationRef.current?.owner === terminalOwner ? terminalCreationRef.current : undefined;
@@ -427,7 +442,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
       setMenu(undefined);
       await inspectorControllerRef.current.setInspectorOpen(true);
       activeDetachedHost?.window.focus();
-    })().catch((error) => { if (terminalOwnerRef.current === creation.owner) setTerminalError(messageOf(error)); }).finally(() => {
+    })().catch((error) => { if (terminalOwnerRef.current === creation.owner) setTerminalError(terminalCapacityError(error)); }).finally(() => {
       if (terminalOwnerRef.current === creation.owner) { terminalPendingRef.current = false; setTerminalPending(false); }
     });
   };
@@ -924,7 +939,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
         return;
       }
       if (!bucket.tabs.some((tab) => tab.kind === "terminal")
-        && bucket.tabs.filter((tab) => tab.kind === "terminal").length >= (terminalCapabilities?.maximumTerminals ?? 0)) {
+        && activeTerminalTabCount >= (terminalCapabilities?.maximumTerminals ?? 0)) {
         runAction(`gamepad-terminal:${session.id}`, async () => { throw new Error(t("settings.gamepad.terminalLimit")); });
         return;
       }
@@ -1161,7 +1176,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
       onActivate: () => activateTab(tab.id), onClose: () => closeTabs([tab.id]) }))}
     actions={addableKinds.map(kind => ({ id: kind, label: kind === "terminal" ? t("terminal.new") : inspectorTabLabel(kind, t),
       disabled: kind === "terminal" && (!canTerminal || terminalPending || controller.state.connectionState !== "connected"
-        || bucket.tabs.filter(candidate => candidate.kind === "terminal").length >= (terminalCapabilities?.maximumTerminals ?? 0)),
+        || activeTerminalTabCount >= (terminalCapabilities?.maximumTerminals ?? 0)),
       run: () => { if (kind === "terminal") openTerminal(false); else setSessionBucket(addInspectorTab(storedBucketRef.current, kind)); } }))}
     render={(key, active, ownerDocument) => {
       const tab = bucket.tabs.find(candidate => inspectorSessionTabKey(session.id, session.generation, candidate.id) === key);
@@ -1217,7 +1232,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
         <div className="inspector-menu">
           <IconButton buttonRef={addMenuTriggerRef} label={t("inspector.addTab")} aria-haspopup="menu" aria-expanded={menu === "add"} disabled={terminalPending || addableKinds.length === 0} onClick={() => setMenu((current) => current === "add" ? undefined : "add")}><Plus aria-hidden="true" /></IconButton>
           {menu === "add" && <div ref={menuPopoverRef} className="inspector-menu__popover" role="menu" aria-label={t("inspector.addTab")}>
-            {addableKinds.map((kind) => <button key={kind} type="button" role="menuitem" title={kind === "terminal" && !canTerminal ? terminalCapabilities?.reason ?? t("terminal.unavailable") : undefined} disabled={kind === "terminal" && (!canTerminal || terminalPending || controller.state.connectionState !== "connected" || bucket.tabs.filter((tab) => tab.kind === "terminal").length >= (terminalCapabilities?.maximumTerminals ?? 0))} onClick={() => { if (kind === "terminal") openTerminal(false); else { setSessionBucket(addInspectorTab(storedBucket, kind)); setMenu(undefined); } }}>{inspectorTabIcon(kind)}<span>{kind === "terminal" ? t("terminal.new") : inspectorTabLabel(kind, t)}</span></button>)}
+            {addableKinds.map((kind) => <button key={kind} type="button" role="menuitem" title={kind === "terminal" && !canTerminal ? terminalCapabilities?.reason ?? t("terminal.unavailable") : undefined} disabled={kind === "terminal" && (!canTerminal || terminalPending || controller.state.connectionState !== "connected" || activeTerminalTabCount >= (terminalCapabilities?.maximumTerminals ?? 0))} onClick={() => { if (kind === "terminal") openTerminal(false); else { setSessionBucket(addInspectorTab(storedBucket, kind)); setMenu(undefined); } }}>{inspectorTabIcon(kind)}<span>{kind === "terminal" ? t("terminal.new") : inspectorTabLabel(kind, t)}</span></button>)}
           </div>}
         </div>
         <div className="inspector-menu">

@@ -760,6 +760,62 @@ describe("TerminalProvider", () => {
       catch (error) { expect(error).toMatchObject({ code: "CLEANUP_UNKNOWN" }); await rm(fixture.scope.workspaceRoot, { recursive: true, force: true }); }
     }
   });
+
+  test("excludes confirmed exited history from active concurrency capacity while guarding active, unconfirmed, restarting, and bounded settled records", async () => {
+    const fixture = await setup({ maximumTerminals: 2, maximumSettledTerminals: 2 });
+    try {
+      const first = await fixture.provider.create({ ...fixture.scope, id: "t-1" });
+      const second = await fixture.provider.create({ ...fixture.scope, id: "t-2" });
+      await expect(fixture.provider.create({ ...fixture.scope, id: "t-3" }))
+        .rejects.toMatchObject({ code: "TERMINAL_LIMIT" });
+
+      // Confirmed exit frees an active concurrency slot while keeping retained history readable.
+      fixture.ptys[0]!.output("first output\r\n");
+      fixture.ptys[0]!.exit(0);
+      const firstExited = (await fixture.provider.snapshot(ref(fixture.scope, first))).terminal;
+      expect(firstExited).toMatchObject({ status: "exited", exitConfirmed: true });
+
+      const third = await fixture.provider.create({ ...fixture.scope, id: "t-3" });
+      expect(third.status).toBe("running");
+      expect(fixture.provider.list(fixture.scope).map((item) => item.id).sort()).toEqual(["t-1", "t-2", "t-3"]);
+
+      // Restarting a retained exited terminal is rejected while active slots (t-2, t-3) are full.
+      await expect(fixture.provider.restart(ref(fixture.scope, firstExited)))
+        .rejects.toMatchObject({ code: "TERMINAL_LIMIT" });
+
+      // Unconfirmed exit MUST continue occupying its active slot.
+      for (const listener of fixture.ptys[1]!.exitListeners) {
+        listener({ exitCode: -1, failureCode: "HOST_EXITED", processExitConfirmed: false });
+      }
+      expect((await fixture.provider.snapshot(ref(fixture.scope, second))).terminal).toMatchObject({
+        status: "failed",
+        exitConfirmed: false
+      });
+      await expect(fixture.provider.create({ ...fixture.scope, id: "t-4" }))
+        .rejects.toMatchObject({ code: "TERMINAL_LIMIT" });
+
+      // Confirmed exit of t-3 frees a slot so restarting t-1 now succeeds.
+      fixture.ptys[2]!.exit(0);
+      await fixture.provider.snapshot(ref(fixture.scope, third));
+      const restarted = await fixture.provider.restart(ref(fixture.scope, firstExited));
+      expect(restarted.status).toBe("running");
+
+      // Bounded settled retention evicts the oldest settled terminal (t-3) once > maximumSettledTerminals (2).
+      fixture.ptys[3]!.exit(0);
+      await fixture.provider.snapshot(ref(fixture.scope, restarted));
+      const fourth = await fixture.provider.create({ ...fixture.scope, id: "t-4" });
+      fixture.ptys[4]!.exit(0);
+      await fixture.provider.snapshot(ref(fixture.scope, fourth));
+      expect(fixture.provider.list(fixture.scope).map((item) => item.id).sort()).toEqual(["t-1", "t-2", "t-4"]);
+
+      // Confirm t-2 exit so fixture.dispose() cleans up without CLEANUP_UNKNOWN.
+      for (const listener of fixture.ptys[1]!.exitListeners) {
+        listener({ exitCode: 0, processExitConfirmed: true });
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  });
 });
 
 class FakePty implements TerminalPty {

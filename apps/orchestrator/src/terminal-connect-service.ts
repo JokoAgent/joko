@@ -489,7 +489,7 @@ function publicError(error: unknown): ConnectError {
     if (error.code === "TERMINAL_NOT_FOUND") return new ConnectError("The terminal no longer exists.", Code.NotFound);
     if (error.code === "RUNTIME_UNAVAILABLE") return new ConnectError("Connect the task host and ensure an interactive shell is available.", Code.Unimplemented);
     if (["INVALID_ARGUMENT", "INPUT_LIMIT", "WORKSPACE_PATH_DENIED"].includes(error.code)) return new ConnectError("Terminal request parameters are invalid.", Code.InvalidArgument);
-    if (error.code === "TERMINAL_LIMIT") return new ConnectError("Close an existing terminal before creating another.", Code.ResourceExhausted);
+    if (error.code === "TERMINAL_LIMIT") return new ConnectError("Active terminal limit reached. Close or stop an active terminal before starting another.", Code.ResourceExhausted);
     if (error.stateMayHaveChanged) return new ConnectError("The terminal operation outcome is unknown. Refresh its current state before continuing.", Code.FailedPrecondition);
     return new ConnectError("The terminal cannot perform this operation in its current state.", Code.FailedPrecondition);
   }
