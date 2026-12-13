@@ -5034,10 +5034,11 @@ describe("mobile Partner private authority", () => {
     await expect(api.setEnabled(false, signal)).rejects.toThrow(/cannot be changed/u);
     const receipt = create(OperationSchema, { operationId: pending.operationId, connectionId: credential.connectionId,
       state: OperationState.SUCCEEDED, mutation });
+    const opposite = create(OperationMutationSchema, { payload: { case: "updateMemorySettings",
+      value: { patch: { makerEnabled: true }, restoreDefaults: false } } });
     vi.mocked(network.getOperation)
       .mockResolvedValueOnce(create(OperationSchema, { ...receipt, connectionId: "someone-else" }))
-      .mockResolvedValueOnce(create(OperationSchema, { ...receipt,
-        mutation: { payload: { case: "updateMemorySettings", value: { patch: { makerEnabled: true } } } } }))
+      .mockResolvedValueOnce(create(OperationSchema, { ...receipt, mutation: opposite }))
       .mockResolvedValueOnce(receipt);
     await app.reconcile(); expect(saved.pending()).toEqual([pending]);
     await app.reconcile(); expect(saved.pending()).toEqual([pending]);
