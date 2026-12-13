@@ -1860,6 +1860,20 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
       }];
     });
   }, [scan?.items, sources, project?.id, project?.directory]);
+  const sourceOptions = useMemo(() => {
+    if (!scan || project) return [];
+    // Count the listed catalog, not just selectable rows or matches of the current search.
+    const options = sources.flatMap(({ backend }) => {
+      const count = scan.sourceResults.get(backend.id)?.items.length;
+      if (!count && sourceFilter !== backend.id) return [];
+      const label = count === undefined || (count === 0 && scan.failedSources.has(backend.id))
+        ? backend.name : `${backend.name} (${count})`;
+      return [{ value: backend.id, label, count: count ?? 0 }];
+    }).sort((left, right) => right.count - left.count);
+    const all = t("settings.sessionImport.all");
+    const label = currentItems.length === 0 && scan.failedSources.size > 0 ? all : `${all} (${currentItems.length})`;
+    return [{ value: "all", label }, ...options];
+  }, [currentItems.length, project, scan, sourceFilter, sources, t]);
   const keyword = query.trim().toLowerCase();
   const { visibleItems, recentCutoff } = useMemo(() => {
     const now = Date.now();
@@ -2248,7 +2262,10 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
               </div>}
               <div className="task-import-filters">
                 {!project && <>
-                  <div className="task-import-filter"><span>{t("settings.sessionImport.source")}</span><SegmentedControl label={t("settings.sessionImport.source")} value={sourceFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, ...sources.map(({ backend }) => ({ value: backend.id, label: backend.name }))]} onChange={setSourceFilter} /></div>
+                  <div className="task-import-filter">
+                    <span>{t("settings.sessionImport.source")}</span>
+                    <SegmentedControl label={t("settings.sessionImport.source")} value={sourceFilter} options={sourceOptions} onChange={setSourceFilter} />
+                  </div>
                   <div className="task-import-filter"><span>{t("settings.sessionImport.placement")}</span><SegmentedControl label={t("settings.sessionImport.placement")} value={placementFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, { value: "project", label: t("settings.sessionImport.projects") }, { value: "dialogue", label: t("settings.sessionImport.dialogues") }]} onChange={setPlacementFilter} /></div>
                 </>}
                 <div className="task-import-filter">

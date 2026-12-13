@@ -46,18 +46,23 @@ mountedIt("retries a failed mounted Settings catalog, distinguishes empty and fi
     await page.goto(`${fixture.baseUrl}/#/settings/import`);
     await pairMountedNode(page, fixture, "Catalog retry");
     const catalog = page.locator("#settings-panel-import");
+    const sources = catalog.getByRole("radiogroup", { name: "Source", exact: true });
     const empty = catalog.locator(".task-import-list__empty");
     const retry = empty.getByRole("button", { name: "Scan again", exact: true });
     await empty.getByText("None of the task sources could be scanned.", { exact: true }).waitFor();
+    expect(await sources.getByRole("radio").allTextContents()).toEqual(["All"]);
     expect(await catalog.textContent()).not.toContain("native://private-catalog");
     state = "empty";
     await retry.click();
     await empty.getByText("No importable tasks were found in the scanned sources.", { exact: true }).waitFor();
+    expect(await sources.getByRole("radio").allTextContents()).toEqual(["All (0)"]);
     expect(await catalog.locator(".task-import-source-errors").count()).toBe(0);
     state = "available";
     await retry.click();
     const row = catalog.locator(".task-import-row").filter({ hasText: "Available dialogue" });
     await row.getByRole("checkbox").click();
+    const activeSource = sources.getByRole("radio", { name: `${profile.displayName} (1)`, exact: true });
+    await activeSource.click();
     const search = catalog.getByRole("searchbox", { name: "Search by title, project, or path" });
     const beforeFilter = scans.length;
     await search.fill("missing");
@@ -69,9 +74,16 @@ mountedIt("retries a failed mounted Settings catalog, distinguishes empty and fi
     await catalog.getByRole("button", { name: "Scan", exact: true }).click();
     await catalog.locator(".task-import-source-errors").waitFor();
     expect(await empty.textContent()).toBe("No importable tasks under the current filters.");
+    expect(await sources.getByRole("radio").allTextContents()).toEqual(["All (1)", `${profile.displayName} (1)`]);
+    expect(await activeSource.getAttribute("aria-checked")).toBe("true");
     await search.fill("");
     await row.getByRole("checkbox", { checked: true }).waitFor();
     expect(await catalog.textContent()).not.toContain("native://private-catalog");
+    state = "empty";
+    await catalog.getByRole("button", { name: "Scan", exact: true }).click();
+    await sources.getByRole("radio", { name: `${profile.displayName} (0)`, exact: true, checked: true }).waitFor();
+    await sources.getByRole("radio", { name: "All (0)", exact: true }).click();
+    await expect.poll(() => sources.getByRole("radio").allTextContents()).toEqual(["All (0)"]);
     expect(bindings).toBe(0);
     expect(fixture.application.store.listSessions({ includeDeleted: true })).toHaveLength(0);
   } finally {
@@ -154,6 +166,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
       await catalog.getByText("Import tasks for Orchard", { exact: true }).waitFor();
       expect(new URL(page.url()).hash).toBe(`#/settings/import?project=${targetId}`);
       await expect.poll(() => catalog.locator(".task-import-select-all").textContent()).toContain("(50 tasks)");
+      expect(await catalog.getByRole("radiogroup", { name: "Source", exact: true }).count()).toBe(0);
       expect(await catalog.locator(".task-import-row--direct").count()).toBe(0);
     };
     await openProjectImport();

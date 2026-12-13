@@ -64,6 +64,7 @@ describe("TaskImportSettings", () => {
     expect(container.textContent).not.toContain("Unsupported Runtime");
     expect(container.textContent).not.toContain("Unrelated Runtime");
     expect([...container.querySelectorAll(".task-import-summary strong")].map((node) => node.textContent)).toEqual(["3", "2", "1", "7"]);
+    expect(sourceLabels(container)).toEqual(["settings.sessionImport.all (3)", "Runtime Alpha (2)", "Runtime Beta (1)"]);
     expect(container.querySelector(".task-import-source-errors")?.textContent).toBe("Runtime Gamma: settings.sessionImport.scanSourceFailed");
     expect(container.textContent).not.toContain("profile is unreadable");
     expect(container.querySelector(".task-import-list")?.firstElementChild?.classList.contains("task-import-row--direct")).toBe(true);
@@ -96,7 +97,7 @@ describe("TaskImportSettings", () => {
     await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:3");
 
-    await clickRadio(container, "Filter Alpha");
+    await clickRadio(container, "Filter Alpha (2)");
     await clickRadio(container, "settings.sessionImport.dialogues");
     expect(container.querySelectorAll(".task-import-row--direct")).toHaveLength(1);
     expect(container.querySelectorAll(".task-import-group")).toHaveLength(0);
@@ -105,6 +106,41 @@ describe("TaskImportSettings", () => {
     await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:2");
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selectedOutsideFilter:2");
+  });
+
+  it("counts listed tasks before filtering and retains a selected source when a rescan leaves it empty", async () => {
+    const now = Date.now();
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async (id, options) => {
+      if (id === "backend-fewer") return catalog([entry({ title: "Match elsewhere", modifiedAt: now })]);
+      if (options?.force) return catalog([]);
+      return catalog([
+        entry({ title: "Match here", modifiedAt: now }),
+        entry({ id: "older", reference: "native://older", title: "Match older", modifiedAt: 1 }),
+        entry({ id: "missing", reference: "native://missing", title: "Ineligible", workingDirectory: undefined })
+      ], 4, 2);
+    });
+    const host = await renderSettings(controller({ scanNativeSessionCatalog }), makeSnapshot([
+      backend("fewer", true, "Fewer"), backend("more", true, "More")
+    ]));
+    const labels = ["settings.sessionImport.all (4)", "More (3)", "Fewer (1)"];
+    expect(sourceLabels(host)).toEqual(labels);
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')!.click());
+    await clickRadio(host, "More (3)");
+    await searchCatalog(host, "match");
+    await clickRadio(host, "settings.sessionImport.last7Days");
+    expect(sourceLabels(host)).toEqual(labels);
+    expect(host.querySelector(".task-import-select-all")?.textContent).toBe("settings.sessionImport.selectAll:1");
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selectedOutsideFilter:2");
+    expect(scanNativeSessionCatalog).toHaveBeenCalledTimes(2);
+    await act(async () => buttonWithText(host, "settings.sessionImport.scan").click());
+    expect(sourceLabels(host)).toEqual(["settings.sessionImport.all (1)", "Fewer (1)", "More (0)"]);
+    expect(buttonWithText(host, "More (0)").getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector(".task-import-list__empty")?.textContent).toBe("settings.sessionImport.noCandidates");
+    await clickRadio(host, "settings.sessionImport.all (1)");
+    expect(sourceLabels(host)).toEqual(["settings.sessionImport.all (1)", "Fewer (1)"]);
+    expect(host.querySelector(".task-import-row strong")?.textContent).toBe("Match elsewhere");
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:1");
+    expect(scanNativeSessionCatalog).toHaveBeenCalledTimes(4);
   });
 
   it("filters by title and visible paths across inclusive rolling ranges without rescanning or losing group state", async () => {
@@ -163,7 +199,7 @@ describe("TaskImportSettings", () => {
     ]), (_key, action) => { actionPromise = action(); });
     await waitFor(() => container.querySelector(".task-import-group") !== null);
     await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
-    await clickRadio(container, "First source");
+    await clickRadio(container, "First source (5)");
     await clickRadio(container, "settings.sessionImport.projects");
     await searchCatalog(container, "review");
     expect(container.querySelector(".task-import-select-all")?.textContent).toContain("settings.sessionImport.selectAll:2");
@@ -197,6 +233,7 @@ describe("TaskImportSettings", () => {
     await render("orchard");
     const selectAll = () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')!;
     expect(host.querySelector(".task-import-select-all")?.textContent).toBe("settings.sessionImport.selectAll:51");
+    expect(sourceLabels(host)).toEqual([]);
     expect(host.querySelector(".task-import-row--direct")).toBeNull();
     await act(async () => selectAll().click());
     await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
@@ -380,7 +417,7 @@ describe("TaskImportSettings", () => {
     const container = await renderSettings(connected, snapshot, runAction);
     await waitFor(() => container.querySelector(".task-import-group") !== null);
     await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
-    await clickRadio(container, "One source");
+    await clickRadio(container, "One source (50)");
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
     const review = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
     expect(review.textContent).toContain("settings.sessionImport.reviewTitle:51");
@@ -1070,6 +1107,11 @@ async function searchCatalog(container: ParentNode, value: string): Promise<void
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+}
+
+function sourceLabels(container: ParentNode): (string | null)[] {
+  return [...container.querySelectorAll('[role="radiogroup"][aria-label="settings.sessionImport.source"] [role="radio"]')]
+    .map((option) => option.textContent);
 }
 
 async function clickRadio(container: ParentNode, text: string): Promise<void> {
