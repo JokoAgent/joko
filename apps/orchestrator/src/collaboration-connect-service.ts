@@ -49,6 +49,13 @@ export function createCollaborationConnectService<Actor>(
     manage?: (actor: Actor, request: contract.ManagePairedWorkerRequest, signal: AbortSignal, assertCaller: () => void) => Promise<contract.ManagePairedWorkerResponse>;
     readOperation?: (actor: Actor, request: contract.GetPairedWorkerOperationRequest) => contract.GetPairedWorkerOperationResponse;
     forward?: (actor: Actor, request: contract.ForwardPairedWorkerToolRequest, signal: AbortSignal) => contract.ForwardPairedWorkerToolResponse | Promise<contract.ForwardPairedWorkerToolResponse>;
+    retireGoal?: (actor: Actor, input: {
+      readonly operationId: string;
+      readonly goalId: string;
+      readonly callerLeadSessionId: string;
+      readonly stopBeforeArchive: boolean;
+      readonly signal?: AbortSignal;
+    }, assertCaller?: () => void) => Promise<void>;
   },
   callerAuthority?: {
     readonly assertCurrent: (actor: Actor) => void;
@@ -161,14 +168,17 @@ export function createCollaborationConnectService<Actor>(
       }));
     },
     setCollaborationGoalStatus: async (request, context) => {
-      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller, signal) => create(contract.SetCollaborationGoalStatusResponseSchema, {
+      return collaborationRpc(() => withCaller(context, async (actor, assertCaller, signal) => create(contract.SetCollaborationGoalStatusResponseSchema, {
         tree: toProtoTree(await owner().setGoalStatus({
           operationId: request.operationId,
           goalId: request.goalId,
           callerLeadSessionId: request.callerLeadSessionId,
           expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"),
           status: fromProtoGoalTerminalStatus(request.status),
-          signal
+          signal,
+          ...(paired?.retireGoal === undefined ? {} : {
+            retirePairedWorkers: (options, checkCaller) => paired.retireGoal!(actor, options, checkCaller)
+          })
         }, assertCaller))
       })));
     },

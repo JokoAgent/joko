@@ -319,7 +319,11 @@ export function CollaborationGoalPanel({
       try {
         const next = await manage(saved.goal, saved.id, saved.original, signal);
         rejected = action.kind === "open" && next.openingRejected === true;
-        if (next.interruptOutcome) notice = t(next.interruptOutcome === "notRunning" ? "collaboration.pairedInterruptIdle" : `collaboration.interruptOutcome.${next.interruptOutcome}`);
+        if (next.interruptOutcome) {
+          notice = action.kind === "stop"
+            ? t(`collaboration.stopOutcome.${next.interruptOutcome}`)
+            : t(next.interruptOutcome === "notRunning" ? "collaboration.pairedInterruptIdle" : `collaboration.interruptOutcome.${next.interruptOutcome}`);
+        }
         return next;
       } catch (error) {
         if (error instanceof ConnectError && error.findDetails(ErrorInfoSchema).some(detail => detail.code === PAIRED_WORKER_SELECTION_CHANGED_CODE)) {

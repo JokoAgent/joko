@@ -39,6 +39,7 @@ interface ExecutionInterruptReceipt { commandHash: string; queueItemId: string; 
 export const pairedWorkerCommand = z.discriminatedUnion("kind", [open,
   z.strictObject({ ...owner, kind: z.literal("send"), sessionId: id, message: text }),
   z.strictObject({ ...owner, kind: z.literal("interrupt"), sessionId: id, message: text, plan: pairedWorkerInterruptPlan }),
+  z.strictObject({ ...owner, kind: z.literal("stop"), sessionId: id, plan: pairedWorkerInterruptPlan }),
   z.strictObject({ ...owner, kind: z.literal("release"), sessionId: id }),
   z.strictObject({ ...owner, kind: z.literal("archive"), sessionId: id })]);
 export const pairedWorkerReceipt = z.strictObject({ workerId: id, sessionId: id, operationId: id,
@@ -305,6 +306,12 @@ export class PairedWorkerExecution {
     }
     this.#assertAuthority(binding, true);
     if (binding.state !== "ready" || command.kind === "open" && operationBodyHash(binding.open) !== operationBodyHash(command)) return null;
+    if (command.kind === "stop") {
+      const saved = store.findSetting<ExecutionInterruptReceipt>("service", sessionId, interruptKey(command.operationId))?.value;
+      if (!saved) return null;
+      if (saved.queueItemId !== "" || saved.commandHash !== operationBodyHash(command)) throw new Error("The original Worker stop receipt changed.");
+      return { ...base, state: "ready", stopOutcome: saved.stopOutcome };
+    }
     const message = command.kind === "open" ? command.initialTask : command.message;
     if (!message) return { ...base, state: "ready" };
     const operationId = pairedWorkerId("paired-input", controllerServerId, controllerDeviceId, command.workerId, command.operationId);
@@ -668,6 +675,37 @@ export class PairedWorkerExecution {
       this.#assertConfiguration(now);
     };
     current();
+    if (input.kind === "stop") {
+      const previous = this.commandReceipt(controllerServerId, controllerDeviceId, input, desktopDeviceId);
+      if (previous) return previous;
+      const commandHash = operationBodyHash(input);
+      const target = input.plan.target;
+      store.setSetting("service", sessionId, interruptKey(input.operationId), {
+        commandHash, queueItemId: "", stopOutcome: target ? "unconfirmed" : "not_running"
+      } satisfies ExecutionInterruptReceipt);
+      if (target && this.host.abort) {
+        const assertTarget = () => {
+          current();
+          this.assertExecution(read()!);
+          const observed = this.interruptPlan(controllerServerId, controllerDeviceId, { ...base, kind: "interrupt_target", goalId: input.goalId,
+            leadSessionId: input.leadSessionId, executionServerId: input.executionServerId }, desktopDeviceId);
+          if (operationBodyHash(observed) !== operationBodyHash(input.plan)) throw new Error("The original assigned Attempt is no longer current.");
+        };
+        try {
+          assertTarget();
+          await this.host.abort(sessionId, target.runId, assertTarget);
+          const run = store.getRun(target.runId).descriptor;
+          store.setSetting("service", sessionId, interruptKey(input.operationId), {
+            commandHash, queueItemId: "",
+            stopOutcome: run.activeAttemptId === target.attemptId && run.state === "aborted" ? "stopped" : "requested"
+          } satisfies ExecutionInterruptReceipt);
+        } catch { /* Never repeat an unconfirmed native stop; preserve the original stop receipt. */ }
+      }
+      current();
+      const receipt = this.commandReceipt(controllerServerId, controllerDeviceId, input, desktopDeviceId);
+      if (!receipt) throw new Error("The Worker stop command has no original receipt.");
+      return receipt;
+    }
     const message = input.kind === "open" ? input.initialTask : input.message;
     if (!message) return { ...base, state: "ready" };
     const interrupt = input.kind === "interrupt" ? input : undefined;

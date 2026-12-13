@@ -69,6 +69,7 @@ message PairedWorkerAction {
     bool archive = 5;
     bool retry = 6;
     string interrupt = 7;
+    bool stop = 8;
   }
 }
 

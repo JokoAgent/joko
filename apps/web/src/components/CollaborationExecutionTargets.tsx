@@ -106,7 +106,9 @@ export function PairedWorkerRow({ worker, run, disabled, t }: { worker: PairedWo
       worker.permissionMode && t(worker.permissionMode === "bypassPermissions" ? "permission.full" : worker.permissionMode === "auto" ? "permission.auto" : "permission.ask")
     ].filter(Boolean).join(" · ")}</p>}
     {worker.lastQueueItemId && <p>{t("collaboration.pairedQueueReceipt")} <code>{worker.lastQueueItemId}</code></p>}
-    {worker.lastInterrupt && worker.lastInterrupt.queueItemId === worker.lastQueueItemId &&
+    {worker.lastInterrupt && worker.lastInterrupt.queueItemId === "" &&
+      <p>{t(`collaboration.stopOutcome.${worker.lastInterrupt.stopOutcome}`)}</p>}
+    {worker.lastInterrupt && worker.lastInterrupt.queueItemId !== "" && worker.lastInterrupt.queueItemId === worker.lastQueueItemId &&
       <p>{t(worker.lastInterrupt.stopOutcome === "notRunning" ? "collaboration.pairedInterruptIdle" : `collaboration.interruptOutcome.${worker.lastInterrupt.stopOutcome}`)}</p>}
     {worker.state === "ready" && <form onSubmit={event => {
       event.preventDefault(); if (message.trim()) void run({ kind: "send", worker, message: message.trim() })
@@ -116,6 +118,8 @@ export function PairedWorkerRow({ worker, run, disabled, t }: { worker: PairedWo
       {worker.executionDeviceReachable && worker.executionTurnRunning !== undefined && <Button type="button" disabled={disabled || !message.trim()}
         onClick={() => void run({ kind: "interrupt", worker, message: message.trim() })
           .then(ok => { if (ok) setMessage(current => current === message ? "" : current); })}>{t("collaboration.interrupt")}</Button>}
+      {worker.executionDeviceReachable && worker.executionTurnRunning === true && <Button type="button" disabled={disabled}
+        onClick={() => void run({ kind: "stop", worker })}>{t("collaboration.stopTurn")}</Button>}
     </form>}
     {worker.state === "released" && <p className="muted">{t("collaboration.pairedReleaseNotice")}</p>}
     {!terminal && <div>

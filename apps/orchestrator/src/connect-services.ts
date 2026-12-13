@@ -1837,7 +1837,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
         manage: (actor, request, signal, assertCaller) => pairedWorkers.manage(actor, request, signal, assertCaller),
         readOperation: (actor, request) => pairedWorkers.readOperation(actor, request),
         forward: (actor, request, signal) => pairedWorkers.forward(actor, request, signal, application.sessionHost,
-          (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, application.sessionHost.isSessionActive(leadId)))
+          (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, application.sessionHost.isSessionActive(leadId))),
+        retireGoal: (actor, input, assertCaller) => pairedWorkers.retireGoalWorkers(actor, input, assertCaller)
       })
     },
     { assertCurrent: fenceConnection, onRevoked: (connection, listener) => dependencies.connections.onRevoked(connection.id, listener) }

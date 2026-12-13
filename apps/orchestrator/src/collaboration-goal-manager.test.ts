@@ -304,6 +304,114 @@ describe("CollaborationGoalManager", () => {
     expect(activePairedWorkerCount(a.store, goal.id)).toBe(0);
   });
 
+  it("supports stop-only cross-machine Worker commands and ordered Goal end retirement", async () => {
+    const bAdapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const a = await createFixture(), b = await createFixture(DEFAULT_COLLABORATION_SETTINGS, bAdapter);
+    const { goal } = a.manager.createGoal({ operationId: "paired-stop-goal", leadSessionId: a.leadSessionId, expectedSessionGeneration: a.leadGeneration,
+      title: "Stop Team", objective: "Verify stop-only command and Goal end retirement." });
+    const pair = (deviceId: string) => a.store.createConnection({ id: deviceId, deviceId, name: deviceId, authKeyDigest: deviceId,
+      device: { defaultName: deviceId, kind: "service", platform: process.platform } });
+    const controller = pair("owner-stop-device"), agent = pair("exec-stop-device"), foreign = pair("foreign-stop-device");
+    a.store.setDeviceRemoteControlEnabled(agent.deviceId, true);
+    const peers = new DevicePeerOwner({ store: a.store }), settings = new HostedAgentSettings(b.store);
+    const target = b.store.getTarget("target-one"), backend = b.store.getBackend(target.descriptor.backendId).descriptor, model = backend.models[0]!;
+    let updated = settings.update({ kind: "remote_control", enabled: true }, 0n);
+    updated = settings.update({ kind: "provider", backendId: backend.id, providerId: model.providerId, enabled: true }, updated.revision);
+    settings.update({ kind: "model_access", backendId: backend.id, providerId: model.providerId, modelIds: [model.modelId] }, updated.revision);
+    const nodeId = "lead-stop-node", executionId = "exec-stop-node";
+    const owner = new PairedWorkerController(a.store, peers, a.manager, () => DEFAULT_COLLABORATION_SETTINGS, nodeId, a.host);
+    cleanups.push(async () => { await owner.close(); peers.shutdown(); });
+    const signal = () => AbortSignal.timeout(10_000);
+    const execution = new PairedWorkerExecution(executionId, settings, b.host);
+    execution.recoverAfterBackendStartup();
+    const port = withCollaborationWorkerCatalog({ invoke: async () => { throw Error("Unexpected catalog"); }, retire: async () => {} },
+      executionId, settings, { owner: execution, controllerServerId: nodeId });
+    const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(target.descriptor.workspaceRoot, "recent.json"), nativeAgents: port });
+    const harness = createInProcessDevicePeerHarness({ targetDeviceId: agent.deviceId, capabilities: ["files", "process", "native_agents", "collaboration_workers"],
+      agent: { async handle(frame, active) {
+        let value: contract.DevicePeerAgentResult["payload"] | undefined;
+        await executor.execute(frame.payload as contract.DevicePeerCommand, active, async result => {
+          if (result.phase === contract.DevicePeerResponsePhase.COMPLETED) value = result.payload;
+        });
+        return { outcome: "completed", value };
+      }, retire: () => executor.retire() } });
+    peers.registerRoute(agent, harness.transport);
+
+    const listed = await listCollaborationExecutionTargets(peers, controller, create(contract.ListCollaborationExecutionTargetsRequestSchema,
+      { goalId: goal.id, callerLeadSessionId: a.leadSessionId }), signal(), () => {});
+    const opened = await owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, {
+      goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "open-stop-worker",
+      command: { case: "open", value: { expectedGoalRevision: { value: goal.revision }, device: listed.devices[0]!.route, label: "Builder", role: "developer", initialTask: "",
+        project: { serverId: executionId, targetId: target.descriptor.id, targetRevision: { value: target.revision }, backendId: backend.id,
+          backendGeneration: BigInt(backend.instanceGeneration), providerId: model.providerId, modelId: model.modelId } } }
+    }), signal());
+    const worker = opened.worker!;
+    expect(worker.state).toBe("ready");
+
+    // Stop while idle returns NOT_RUNNING without enqueuing a replacement message
+    const idleStopReq = create(contract.ManagePairedWorkerRequestSchema, {
+      goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "stop-when-idle",
+      command: { case: "update", value: { workerId: worker.workerId, expectedRevision: worker.revision, action: { case: "stop", value: true } } }
+    });
+    const idleStop = await owner.manage(controller, idleStopReq, signal());
+    expect(idleStop.interruptReceipt).toMatchObject({
+      operationId: "stop-when-idle",
+      queueItemId: "",
+      stopOutcome: contract.CollaborationInterruptStopOutcome.NOT_RUNNING
+    });
+    expect(b.store.listQueueItems({ sessionId: worker.sessionId })).toHaveLength(0);
+    // Replay returns the exact original stop receipt
+    expect((await owner.manage(controller, idleStopReq, signal())).interruptReceipt).toEqual(idleStop.interruptReceipt);
+
+    // Start an in-flight turn on the remote Worker and stop only the active turn
+    vi.spyOn(bAdapter, "send").mockResolvedValueOnce(undefined);
+    const sent = await owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, {
+      goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "send-blocking-turn",
+      command: { case: "update", value: { workerId: worker.workerId, expectedRevision: idleStop.worker!.revision, action: { case: "send", value: "Hold this turn" } } }
+    }), signal());
+    const runningItem = b.store.getQueueItem(sent.worker!.lastQueueItemId);
+    await vi.waitFor(() => expect(b.store.getQueueItem(runningItem.id).state).toBe("backend_accepted"));
+
+    const activeStop = await owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, {
+      goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "stop-active-turn",
+      command: { case: "update", value: { workerId: worker.workerId, expectedRevision: sent.worker!.revision, action: { case: "stop", value: true } } }
+    }), signal());
+    expect(activeStop.interruptReceipt).toMatchObject({
+      operationId: "stop-active-turn",
+      queueItemId: ""
+    });
+    expect([contract.CollaborationInterruptStopOutcome.STOPPED, contract.CollaborationInterruptStopOutcome.REQUESTED])
+      .toContain(activeStop.interruptReceipt?.stopOutcome);
+    expect(b.store.listQueueItems({ sessionId: worker.sessionId })).toHaveLength(1);
+    await vi.waitFor(() => expect(["aborted", "failed"]).toContain(b.store.getRun(runningItem.runId).descriptor.state));
+
+    // Foreign controller device cannot retire another device's paired Worker when ending Goal
+    const currentGoalRev = a.store.getCollaborationGoal(goal.id).revision;
+    await expect(a.manager.setGoalStatus({
+      operationId: "foreign-end-goal",
+      goalId: goal.id,
+      callerLeadSessionId: a.leadSessionId,
+      expectedRevision: currentGoalRev,
+      status: "stopped",
+      retirePairedWorkers: (options, check) => owner.retireGoalWorkers(foreign, options, check)
+    })).rejects.toThrow("Release or archive the paired Workers");
+    expect(a.store.getCollaborationGoal(goal.id).status).toBe("active");
+
+    // Owning controller device retires paired Worker in stop -> archive order and ends Goal
+    const ended = await a.manager.setGoalStatus({
+      operationId: "owner-end-goal",
+      goalId: goal.id,
+      callerLeadSessionId: a.leadSessionId,
+      expectedRevision: currentGoalRev,
+      status: "stopped",
+      retirePairedWorkers: (options, check) => owner.retireGoalWorkers(controller, options, check)
+    });
+    expect(ended.goal.status).toBe("stopped");
+    expect(activePairedWorkerCount(a.store, goal.id)).toBe(0);
+    expect(incomingPairedWorker(b.store, worker.sessionId)?.state).toBe("archived");
+    expect(b.host.isSessionActive(worker.sessionId)).toBe(false);
+  });
+
   it("binds execution computer discovery to the active Lead and its trusted project revision", async () => {
     const { manager, store, leadSessionId, leadGeneration } = await createFixture();
     const { goal } = manager.createGoal({ operationId: "catalog-goal", leadSessionId, expectedSessionGeneration: leadGeneration,

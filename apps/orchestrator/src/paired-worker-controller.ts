@@ -289,7 +289,8 @@ export class PairedWorkerController {
         throw new CollaborationGoalManagerError(contract.PAIRED_WORKER_SELECTION_CHANGED_CODE, "The selected execution project cannot confirm this directory choice.");
       }
     }
-    const intent = !receipt && request.command.case === "update" && request.command.value.action.case === "interrupt"
+    const intent = !receipt && request.command.case === "update"
+      && (request.command.value.action.case === "interrupt" || request.command.value.action.case === "stop")
       ? await this.#interruptPlan(actor, request, request.command.value, signal) : undefined;
     const workerId = this.store.transaction(() => {
       assertCurrent();
@@ -700,8 +701,9 @@ export class PairedWorkerController {
       ack = pairedWorkerReceipt.parse(value);
     }
     const rejectedOpening = command.kind === "open" && ack.state === "released" && ack.queueItemId === undefined;
+    const expectsStopOutcome = command.kind === "interrupt" || command.kind === "stop";
     if (ack.workerId !== workerId || ack.operationId !== command.operationId || worker.sessionId && ack.sessionId !== worker.sessionId
-      || (command.kind === "interrupt") !== (ack.stopOutcome !== undefined)
+      || expectsStopOutcome !== (ack.stopOutcome !== undefined)
       || !rejectedOpening && (ack.state !== (command.kind === "release" ? "released" : command.kind === "archive" ? "archived" : "ready")
         || (command.kind === "send" || command.kind === "interrupt" || command.kind === "open" && command.initialTask) && !ack.queueItemId)) throw new StoreError("The executing Worker returned a different receipt.");
     const openedProfile = await this.#openingProfile(authority, command, ack, combined);
@@ -711,8 +713,8 @@ export class PairedWorkerController {
       const current = this.store.getSetting<OutgoingPairedWorker>("service", roster, workerId);
       if (current.revision !== row.revision) throw new StoreError("The pending Worker command changed during delivery.");
       const { pending: _pending, ...confirmed } = current.value;
-      const interrupt: InterruptReceipt | undefined = ack.stopOutcome && ack.queueItemId
-        ? { operationId: command.operationId, queueItemId: ack.queueItemId, stopOutcome: ack.stopOutcome } : undefined;
+      const interrupt: InterruptReceipt | undefined = ack.stopOutcome && (ack.queueItemId || command.kind === "stop")
+        ? { operationId: command.operationId, queueItemId: ack.queueItemId ?? "", stopOutcome: ack.stopOutcome } : undefined;
       const saved = this.store.getSetting<CommandReceipt>("service", receipts, command.operationId).value;
       this.store.setSetting("service", receipts, command.operationId, { ...saved, outcome: rejectedOpening ? "rejected" : "applied",
         ...(ack.queueItemId && { queueItemId: ack.queueItemId }), ...(interrupt && { interrupt }) });
@@ -727,5 +729,84 @@ export class PairedWorkerController {
       }
     });
     this.#scheduleReports();
+  }
+
+  /**
+   * Retires active paired Workers owned by `actor` when ending a Goal:
+   * first confirms any pending in-flight operation (preserving original receipts),
+   * stops running turns in order (`stop`), then archives each Worker so remote
+   * runtimes close cleanly. Fails closed on peer offline, revocation, foreign
+   * controller ownership, or unconfirmed shutdown without erasing receipts.
+   */
+  async retireGoalWorkers(
+    actor: ConnectionRecord,
+    input: {
+      readonly operationId: string;
+      readonly goalId: string;
+      readonly callerLeadSessionId: string;
+      readonly stopBeforeArchive: boolean;
+      readonly signal?: AbortSignal;
+    },
+    assertCaller?: () => void
+  ): Promise<void> {
+    const signal = input.signal ? AbortSignal.any([input.signal, this.#lifetime.signal]) : this.#lifetime.signal;
+    const active = pairedWorkers(this.store, input.goalId)
+      .filter(({ worker }) => worker.state !== "released" && worker.state !== "archived")
+      .sort((a, b) => a.worker.workerId.localeCompare(b.worker.workerId, "en"));
+    for (const { worker } of active) {
+      if (worker.controllerDeviceId !== actor.deviceId || worker.leadSessionId !== input.callerLeadSessionId) {
+        throw new StoreError("Release or archive the paired Workers before ending their Goal.");
+      }
+    }
+    for (const initial of active) {
+      signal.throwIfAborted();
+      assertCaller?.();
+      let row = this.store.getSetting<OutgoingPairedWorker>("service", roster, initial.worker.workerId);
+      if (row.value.state === "released" || row.value.state === "archived") continue;
+      if (row.value.pending) {
+        await this.deliver(row.value.workerId, signal, true, assertCaller);
+        row = this.store.getSetting<OutgoingPairedWorker>("service", roster, initial.worker.workerId);
+        if (row.value.state === "released" || row.value.state === "archived") continue;
+        if (row.value.pending || row.value.state !== "ready") {
+          throw new StoreError("Confirm the pending paired Worker command before ending the Goal.");
+        }
+      }
+      if (input.stopBeforeArchive && row.value.state === "ready") {
+        const stopOpId = pairedWorkerId("goal-stop-paired", input.operationId, row.value.workerId);
+        await this.manage(actor, create(contract.ManagePairedWorkerRequestSchema, {
+          goalId: input.goalId,
+          callerLeadSessionId: input.callerLeadSessionId,
+          operationId: stopOpId,
+          command: {
+            case: "update",
+            value: {
+              workerId: row.value.workerId,
+              expectedRevision: { value: row.revision },
+              action: { case: "stop", value: true }
+            }
+          }
+        }), signal, assertCaller);
+        row = this.store.getSetting<OutgoingPairedWorker>("service", roster, initial.worker.workerId);
+      }
+      if (row.value.state !== "released" && row.value.state !== "archived") {
+        const archiveOpId = pairedWorkerId("goal-archive-paired", input.operationId, row.value.workerId);
+        const archived = await this.manage(actor, create(contract.ManagePairedWorkerRequestSchema, {
+          goalId: input.goalId,
+          callerLeadSessionId: input.callerLeadSessionId,
+          operationId: archiveOpId,
+          command: {
+            case: "update",
+            value: {
+              workerId: row.value.workerId,
+              expectedRevision: { value: row.revision },
+              action: { case: "archive", value: true }
+            }
+          }
+        }), signal, assertCaller);
+        if (archived.worker?.state !== "archived") {
+          throw new StoreError("The paired Worker could not confirm shutdown before ending the Goal.");
+        }
+      }
+    }
   }
 }

@@ -12,7 +12,7 @@ export interface MobileWorkerPlacement {
   readonly serverId: string; readonly backendId: string; readonly backendGeneration: string; readonly targetRevision: string;
   readonly supportsWorkingDirectory?: true;
 }
-export type MobilePairedAction = { readonly kind: "send" | "interrupt"; readonly message: string } | { readonly kind: "archive" | "release" | "retry" };
+export type MobilePairedAction = { readonly kind: "send" | "interrupt"; readonly message: string } | { readonly kind: "stop" | "archive" | "release" | "retry" };
 export interface MobilePairedOperation {
   readonly goalId: string; readonly requestDigest: string; readonly workerId: string; readonly ownerDigest: string;
   readonly action: "open" | MobilePairedAction["kind"];
@@ -35,7 +35,7 @@ export function validPairedOperation(value: unknown): value is MobilePairedOpera
   const record = value as MobilePairedOperation | undefined;
   return !!record && Object.keys(record).every(key => ["goalId", "requestDigest", "action", "workerId", "ownerDigest"].includes(key))
     && id(record.goalId) && [record.requestDigest, record.ownerDigest].every(value => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value))
-    && ["open", "send", "interrupt", "archive", "release", "retry"].includes(record.action)
+    && ["open", "send", "interrupt", "stop", "archive", "release", "retry"].includes(record.action)
     && id(record.workerId);
 }
 export function placementRoute(place: MobileWorkerPlacement): DevicePeerRouteIdentity {
@@ -115,6 +115,9 @@ export function mobilePairedActions(worker: PairedWorker): readonly MobilePaired
   if (worker.executionDeviceReachable === undefined || worker.state === "released" || worker.state === "archived") return [];
   if (worker.state === "archiving" || worker.state === "releasing") return ["retry"];
   if (worker.state !== "ready") return ["retry", "release", "archive"];
+  if (worker.executionDeviceReachable && worker.executionTurnRunning === true) {
+    return ["send", "interrupt", "stop", "release", "archive"];
+  }
   return worker.executionDeviceReachable && worker.executionTurnRunning !== undefined ? ["send", "interrupt", "release", "archive"] : ["send", "release", "archive"];
 }
 const sha = (value: unknown) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value))));
@@ -142,7 +145,8 @@ export function mobilePairedOutcome(result: GetPairedWorkerOperationResponse, op
   if (result.state === PairedWorkerOperationState.PENDING) return "pending";
   if (result.state === PairedWorkerOperationState.REJECTED && record.action === "open") return "rejected";
   if (result.state !== PairedWorkerOperationState.APPLIED || (record.action === "send" || record.action === "interrupt") && !id(result.queueItemId)
-    || record.action === "interrupt" && (result.interruptReceipt?.operationId !== operationId || result.interruptReceipt.queueItemId !== result.queueItemId
+    || (record.action === "interrupt" || record.action === "stop") && (result.interruptReceipt?.operationId !== operationId
+      || (record.action === "interrupt" ? result.interruptReceipt.queueItemId !== result.queueItemId : result.interruptReceipt.queueItemId !== "")
       || ![CollaborationInterruptStopOutcome.STOPPED, CollaborationInterruptStopOutcome.NOT_RUNNING, CollaborationInterruptStopOutcome.REQUESTED,
         CollaborationInterruptStopOutcome.UNCONFIRMED].includes(result.interruptReceipt.stopOutcome))) throw new Error("The execution computer did not confirm the original Worker effect.");
   return "applied";

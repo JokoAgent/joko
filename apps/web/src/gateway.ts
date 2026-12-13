@@ -11172,6 +11172,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         effort: action.effort, ...encodeModelSpeed(action.fastMode ?? false), permissionMode: action.permissionMode && pairedWorkerPermissionModes[action.permissionMode] }
     }, action.workingDirectory) : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
       action: action.kind === "send" || action.kind === "interrupt" ? { case: action.kind, value: action.message ?? "" } :
+        action.kind === "stop" ? { case: "stop" as const, value: true } :
         action.kind === "archive" ? { case: "archive" as const, value: true } :
         action.kind === "release" ? { case: "release" as const, value: true } : { case: "retry" as const, value: true } } };
     const result = await client.managePairedWorker({ operationId, goalId: goal.id, callerLeadSessionId: goal.leadSessionId, command }, { signal: scope.signal });
@@ -11179,6 +11180,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (!result.worker || action.kind !== "open" && result.worker.workerId !== action.worker.id) throw new GatewayError("The Worker receipt belongs to a different task.");
     if (action.kind === "interrupt" && (result.interruptReceipt?.operationId !== operationId || !result.interruptReceipt.queueItemId)) {
       throw new GatewayError("The executing Worker has not confirmed the replacement assignment yet.");
+    }
+    if (action.kind === "stop" && result.interruptReceipt?.operationId !== operationId) {
+      throw new GatewayError("The executing Worker has not confirmed the stop request yet.");
     }
     const response = await client.getCollaborationGoal({ goalId: goal.id, viewerSessionId: goal.leadSessionId }, { signal: scope.signal });
     scope.signal.throwIfAborted();

@@ -363,6 +363,13 @@ export class CollaborationGoalManager {
     readonly expectedRevision: bigint;
     readonly status: Exclude<CollaborationGoalStatus, "active">;
     readonly signal?: AbortSignal;
+    readonly retirePairedWorkers?: (options: {
+      readonly operationId: string;
+      readonly goalId: string;
+      readonly callerLeadSessionId: string;
+      readonly stopBeforeArchive: boolean;
+      readonly signal?: AbortSignal;
+    }, assertCaller?: () => void) => Promise<void>;
   }, assertCaller?: () => void): Promise<CollaborationGoalTreeView> {
     return this.#withLock(`goal:${input.goalId}`, async () => {
       this.#assertOpen();
@@ -404,7 +411,18 @@ export class CollaborationGoalManager {
         throw new StoreError(`A collaboration Goal cannot transition from ${current.status} to ${input.status}.`);
       }
       if (current.status !== input.status && activePairedWorkerCount(this.#store, current.id)) {
-        throw new StoreError("Release or archive the paired Workers before ending their Goal.");
+        if (input.retirePairedWorkers !== undefined) {
+          await input.retirePairedWorkers({
+            operationId: input.operationId,
+            goalId: input.goalId,
+            callerLeadSessionId: input.callerLeadSessionId,
+            stopBeforeArchive: input.status !== "archived",
+            ...(input.signal === undefined ? {} : { signal: input.signal })
+          }, assertCaller);
+        }
+        if (activePairedWorkerCount(this.#store, current.id)) {
+          throw new StoreError("Release or archive the paired Workers before ending their Goal.");
+        }
       }
       input.signal?.throwIfAborted();
       if (current.status !== input.status && input.status === "stopped") {

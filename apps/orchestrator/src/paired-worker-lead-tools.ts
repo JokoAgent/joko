@@ -18,7 +18,7 @@ const open = z.strictObject({ device, project, expected_goal_revision: counter, 
   role: z.string().trim().min(1).max(128), assignment: z.string().trim().max(32_000).optional(),
   working_directory: z.string().min(1).max(4096).optional().describe("An absolute directory within the selected project on the execution computer, when supported."),
   effort: id.optional(), speed: z.enum(["standard", "fast", "ultrafast"]).optional() });
-const update = z.strictObject({ worker_id: id, expected_revision: counter, action: z.enum(["send", "interrupt", "retry", "release", "archive"]),
+const update = z.strictObject({ worker_id: id, expected_revision: counter, action: z.enum(["send", "interrupt", "stop", "retry", "release", "archive"]),
   message: z.string().trim().min(1).max(32_000).optional() });
 
 export function pairedLeadTools(serverId: string): readonly McpToolDescriptor[] {
@@ -29,7 +29,7 @@ export function pairedLeadTools(serverId: string): readonly McpToolDescriptor[] 
     tool("list_execution_targets", catalog, "List computers authorized by the device that sent the current Lead input, including its bound Workers' reachability and live turns when available. Pass a returned device to read its trusted projects and permitted native models.", false),
     tool("get_paired_worker_queue_status", queueStatus, "Read an original paired Worker's reachability and live turn state. Queue depth fields are null when the remote queue snapshot is unavailable rather than reported as empty.", false),
     tool("create_paired_worker", open, "Create a Worker on the selected computer. Use the exact device and project from list_execution_targets and the current Goal revision.", true),
-    tool("manage_paired_worker", update, "Send an assignment, interrupt the original assigned turn with a replacement message, retry the original operation, release the binding (detaches the Lead without stopping the remote runtime), or archive an idle Worker after confirming runtime shutdown. Use its last reported revision.", true)
+    tool("manage_paired_worker", update, "Send an assignment, interrupt the original assigned turn with a replacement message, stop the current assigned turn without queuing a replacement message, retry the original operation, release the binding (detaches the Lead without stopping the remote runtime), or archive an idle Worker after confirming runtime shutdown. Use its last reported revision.", true)
   ];
 }
 

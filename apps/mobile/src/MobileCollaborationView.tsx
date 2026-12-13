@@ -85,7 +85,7 @@ export function mobilePairedStatus(worker: PairedWorker, locale: MobileSupported
 }
 export function mobilePairedActionLabel(kind: MobilePairedAction["kind"], locale: MobileSupportedLocale): string {
   const copy = mobileCollaborationCopy(locale);
-  return { send: copy.pairedSend, interrupt: copy.interruptWorker, retry: copy.retryWorker, release: copy.releaseWorker, archive: copy.archive }[kind];
+  return { send: copy.pairedSend, interrupt: copy.interruptWorker, stop: copy.stopWorker, retry: copy.retryWorker, release: copy.releaseWorker, archive: copy.archive }[kind];
 }
 export function MobileCollaborationViewContent(props: MobileCollaborationViewProps) {
   const { colors, locale, view, form } = props, copy = mobileCollaborationCopy(locale), disabled = props.busy || props.disabled;

@@ -1051,7 +1051,7 @@ export type PairedWorkerActionView = {
   readonly project: NonNullable<CollaborationExecutionView["catalog"]>["targets"][number];
   readonly providerId: string; readonly modelId: string; readonly label: string; readonly role: string; readonly initialTask: string;
   readonly effort?: string; readonly fastMode?: boolean | "ultrafast"; readonly permissionMode?: import("@joko/contracts").PairedWorkerPermission;
-} | { readonly kind: "send" | "interrupt" | "release" | "archive" | "retry"; readonly worker: PairedWorkerView; readonly message?: string };
+} | { readonly kind: "send" | "interrupt" | "stop" | "release" | "archive" | "retry"; readonly worker: PairedWorkerView; readonly message?: string };
 
 export interface CollaborationWorkerDraftView {
   readonly partner?: CollaborationPartnerView;
