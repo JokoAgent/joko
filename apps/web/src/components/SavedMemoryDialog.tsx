@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { timestampDate } from "@bufbuild/protobuf/wkt";
 import remarkGfm from "remark-gfm";
-import { partnerMemoryMessages, type SavedMemoryEntry, type SavedMemoryScope } from "@joko/contracts";
+import { partnerMemoryMessages, SavedMemoryEditor, validMemoryDraft, type SavedMemoryEntry, type SavedMemoryScope } from "@joko/contracts";
 import type { SavedMemoryApi } from "../saved-memory.js";
 import { Button, Modal } from "./ui.js";
 import { TimelineMarkdownDocument } from "./TimelineMarkdownDocument.js";
@@ -10,6 +10,8 @@ const memoryKinds = ["user", "feedback", "project", "reference"] as const;
 const markdownPlugins = [remarkGfm];
 const safeUrl = (url: string) => /^(?:https?:\/\/|mailto:|#)/iu.test(url) ? url : "";
 const components = { img: ({ alt }: { alt?: string }) => <span>{alt}</span> };
+const idle = () => undefined;
+const unselected = () => idle;
 
 interface SavedMemoryDialogProps { api: SavedMemoryApi; zh: boolean; enabled?: boolean; onClose(): void }
 
@@ -34,10 +36,12 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProp
     scope: SavedMemoryScope; query: string; entries: readonly SavedMemoryEntry[];
   }>();
   const [selected, setSelected] = useState<SavedMemoryEntry>();
-  const [editing, setEditing] = useState(false), [confirmDelete, setConfirmDelete] = useState(false);
+  const [editor, setEditor] = useState<SavedMemoryEditor>(), [confirmDelete, setConfirmDelete] = useState(false);
+  const editing = useSyncExternalStore<ReturnType<SavedMemoryEditor["snapshot"]> | undefined>(editor?.subscribe ?? unselected, editor?.snapshot ?? idle);
+  useLayoutEffect(() => editor?.activate(), [editor]);
   const detailTitle = useRef<HTMLHeadingElement>(null);
-  const [title, setTitle] = useState(""), [body, setBody] = useState("");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
+  const [contentVersion, setContentVersion] = useState(0);
   const request = useRef<AbortController | undefined>(undefined);
   const field = useRef<HTMLInputElement>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
@@ -47,8 +51,6 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProp
   const entries = loaded && loaded.scope === scope && loaded.query === query ? loaded.entries : undefined;
   const groups = memoryKinds.map(kind => ({ kind, items: entries?.filter(entry => entry.kind === kind) ?? [] }))
     .filter(group => group.items.length > 0);
-  const dirty = selected && (title !== selected.title || body !== selected.body);
-  const discard = () => !dirty || window.confirm(zh ? "放弃未保存的编辑？" : "Discard unsaved edits?");
   const describe = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
   useEffect(() => {
     const abort = new AbortController();
@@ -66,24 +68,24 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProp
       if (!abort.signal.aborted) setLoaded({ scope, query, entries: result });
     }).catch(failure => { if (!abort.signal.aborted) setError(describe(failure)); });
     return () => abort.abort();
-  }, [api, scope, query]);
+  }, [api, scope, query, contentVersion]);
   useLayoutEffect(() => () => request.current?.abort(), []);
   useLayoutEffect(() => {
     if (busy) return;
     const origin = previous.current;
     previous.current = selected;
     if (selected) {
-      if (editing) field.current?.focus();
+      if (editor) field.current?.focus();
       else detailTitle.current?.focus();
       return;
     }
     if (!origin) return;
     const row = origin && rows.current.get(origin.entryId);
     (row ?? field.current)?.focus();
-  }, [busy, selected, editing]);
+  }, [busy, selected, editor]);
 
   const reload = () => {
-    setSelected(undefined); setEditing(false); setConfirmDelete(false); setLoaded(undefined); setScopes(undefined); setError(""); setRefresh(value => value + 1);
+    setSelected(undefined); setEditor(undefined); setConfirmDelete(false); setLoaded(undefined); setScopes(undefined); setError(""); setRefresh(value => value + 1);
   };
 
   const act = async (effect: (scope: SavedMemoryScope, signal: AbortSignal) => Promise<void>) => {
@@ -97,23 +99,35 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProp
   const open = (id: string) => void act(async (current, signal) => {
     const [entry] = await api.browse(current, { case: "entryId", value: id }, signal);
     if (signal.aborted || !entry) return;
-    setSelected(entry); setTitle(entry.title); setBody(entry.body ?? ""); setEditing(false); setConfirmDelete(false);
+    setSelected(entry); setEditor(undefined); setConfirmDelete(false);
   });
-  const change = (remove: boolean) => {
-    if (!selected || remove && !confirmDelete) return;
+  const remove = () => {
+    if (!selected || !confirmDelete || editor) return;
     void act(async (current, signal) => {
-      await api.change(current, selected, remove ? undefined : { title, body }, signal);
+      await api.change(current, selected, undefined, signal);
       if (!signal.aborted) reload();
     });
   };
-  return <Modal open showClose closeLabel={labels.close} title={zh ? "已保存的记忆" : "Saved memories"} onClose={() => { if (!busy && discard()) onClose(); }}>
+  const leave = async (close: boolean) => {
+    if (busy || editing?.composing) return;
+    if (editor) {
+      const saved = await editor.save();
+      if (!editor.active || editor.snapshot().composing || !saved && !window.confirm(labels.discardBody)) return;
+      const next = editor.snapshot().latest ?? editor.snapshot().entry;
+      if (next.revision !== selected?.revision) setContentVersion(version => version + 1);
+      setSelected(next); setEditor(undefined); setError("");
+    }
+    if (close) onClose();
+  };
+  const composition = {
+    onCompositionStart: () => editor?.compose(true),
+    onCompositionEnd: () => editor?.compose(false)
+  };
+  return <Modal open showClose closeLabel={labels.close} title={zh ? "已保存的记忆" : "Saved memories"} onClose={() => { void leave(true); }}>
     <div className="partner-memory">
       {enabled === false && <p className="memory-settings__notice">{labels.disabled}</p>}
       {scope?.projectPath && <p className="saved-memory__path" dir="auto">{scope.projectPath}</p>}
-      {error && <div role="alert">{error} <Button disabled={busy} onClick={() => {
-        if (!discard()) return;
-        reload();
-      }}>{zh ? "重新载入" : "Reload"}</Button></div>}
+      {error && !editor && <div role="alert">{error} <Button disabled={busy} onClick={reload}>{zh ? "重新载入" : "Reload"}</Button></div>}
       {selected && !editing ? <>
         <h3 ref={detailTitle} tabIndex={-1}>{selected.title}</h3>
         <div className="saved-memory__meta">{memoryKinds.filter(kind => kind === selected.kind).map(kind => labels[kind])} {updated(selected)}</div>
@@ -123,21 +137,35 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProp
           <p>{zh ? `删除“${selected.title}”？` : `Delete “${selected.title}”?`}</p>
           <div className="partner-memory__actions">
             <Button autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>{labels.cancel}</Button>
-            <Button tone="danger" disabled={busy} onClick={() => change(true)}>{labels.confirm}</Button>
+            <Button tone="danger" disabled={busy} onClick={remove}>{labels.confirm}</Button>
           </div>
         </div> : <div className="partner-memory__actions">
-          <Button disabled={busy} onClick={() => setEditing(true)}>{labels.edit}</Button>
+          <Button disabled={busy || !scope} onClick={() => { if (scope) setEditor(new SavedMemoryEditor(api, scope, selected)); }}>{labels.edit}</Button>
           <Button disabled={busy} onClick={() => { setSelected(undefined); setError(""); }}>{labels.back}</Button>
           <Button disabled={busy} tone="danger" onClick={() => setConfirmDelete(true)}>{labels.remove}</Button>
         </div>}
-      </> : selected ? <>
-        <label>{zh ? "标题" : "Title"}<input ref={field} maxLength={100} disabled={busy} value={title} onChange={event => setTitle(event.target.value)} /></label>
-        <label>{zh ? "内容" : "Memory"}<textarea rows={10} disabled={busy} value={body} onChange={event => setBody(event.target.value)} /></label>
+      </> : editor && editing ? <>
+        {editing.latest && <div role="alert">
+          <p>{labels.changed}</p>
+          <strong>{editing.latest.title}</strong> {updated(editing.latest)}
+          <pre className="partner-memory__body">{editing.latest.body}</pre>
+          <div className="partner-memory__actions">
+            <Button disabled={editing.saving || editing.composing} onClick={() => editor.useLatest()}>{labels.useLatest}</Button>
+            <Button disabled={editing.saving || editing.composing || !validMemoryDraft(editing.draft)}
+              onClick={() => void editor.keepMine()}>{labels.keepMine}</Button>
+          </div>
+        </div>}
+        <label>{labels.titleField}<input ref={field} maxLength={100} {...composition}
+          value={editing.draft.title} onChange={event => editor.change({ title: event.target.value })} /></label>
+        <label>{labels.bodyField}<textarea rows={10} {...composition}
+          value={editing.draft.body} onChange={event => editor.change({ body: event.target.value })} /></label>
+        {!editing.composing && !validMemoryDraft(editing.draft) && <p role="alert">{labels.invalid}</p>}
+        {editing.failure !== undefined && <p role="alert">{describe(editing.failure)}</p>}
+        {editing.saving ? <p role="status">{zh ? "正在保存…" : "Saving…"}</p> : editing.saved && <p role="status">{labels.saved}</p>}
         <div className="partner-memory__actions">
-          <Button disabled={busy || !dirty || !title.trim() || !body.trim()} onClick={() => change(false)}>{zh ? "保存" : "Save"}</Button>
-          <Button disabled={busy} onClick={() => { if (discard()) {
-            setEditing(false); setTitle(selected.title); setBody(selected.body ?? ""); setError("");
-          } }}>{labels.back}</Button>
+          <Button disabled={editing.saving || editing.composing || !!editing.latest || !editor.dirty || !validMemoryDraft(editing.draft)}
+            onClick={() => void editor.save()}>{zh ? "保存" : "Save"}</Button>
+          <Button disabled={editing.composing || editing.saving} onClick={() => void leave(false)}>{labels.back}</Button>
         </div>
       </> : scopes?.length === 0 ? <p role="status">{labels.empty}</p> : <>
         <label>{zh ? "记忆范围" : "Memory scope"}<select disabled={busy} value={targetId} onChange={event => {

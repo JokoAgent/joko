@@ -144,6 +144,7 @@ export * from "./partner-deletion.js";
 export * from "./partner-restart.js";
 export * from "./partner-resume.js";
 export * from "./partner-memory.js";
+export * from "./saved-memory-editor.js";
 export * from "./partner-memory-messages.js";
 export * from "./partner-connections.js";
 export * from "./partner-task-model-messages.js";
