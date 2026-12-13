@@ -67,6 +67,7 @@ import {
   type WeComMessagingConfiguration
 } from "./messaging-manager.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
+import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import { SessionHost } from "./session-host.js";
 import { PartnerManager } from "./partner-manager.js";
 import { PartnerMessagingRuntime } from "./partner-messaging.js";
@@ -3445,7 +3446,7 @@ describe("MessagingManager", () => {
     expect(current.ownerProviderUserId).toBe("ding-owner");
   });
 
-  it("claims a Feishu owner, isolates topic history, and applies the configured group permission to the durable task", async () => {
+  async function connectedFeishuTopic() {
     const transport = new FakeFeishuTransport(feishuInitialBatch());
     const adapter = new CaptureFakeAdapter();
     const fixture = await createFixture(undefined, () => adapter, undefined, undefined, () => transport);
@@ -3475,6 +3476,86 @@ describe("MessagingManager", () => {
       expect(fixture.store.listMessagingInboundRequests()).toHaveLength(1);
       expect(adapter.inputs).toHaveLength(1);
     }, { timeout: 5_000 });
+    return { fixture, transport, adapter, enabled };
+  }
+
+  it.each(["fresh", "persistent", "bound"] as const)("delivers a %s Schedule to the approved Feishu topic only while both tasks remain authorized", async sessionMode => {
+    const { fixture, transport } = await connectedFeishuTopic();
+    const { store, manager } = fixture;
+    const conversation = store.listMessagingConversations({ targetId: "target-one", statuses: ["active"] })
+      .find(row => row.providerThreadId === "omt_topic")!;
+    const recipient = store.getSession(conversation.sessionId!).descriptor;
+    await vi.waitFor(() => fixture.host.assertSessionLifecycleIdle(recipient.id));
+    const { targetId, backendId } = recipient;
+    store.upsertTarget({ ...store.getTarget(targetId).descriptor, id: "another-project",
+      workspaceRoot: join(fixture.root, "another-project") });
+    let active = true;
+    const service = () => new ScheduleResultDelivery(store, () => undefined, manager, id => active && id === "desktop"
+      ? { id, deviceId: "device", name: "Desktop", authKeyDigest: "fixture-digest", state: "active", pairedAt: 1, revision: 1n } : undefined);
+    let delivery = service();
+    manager.setScheduleResultGuard(row => delivery.canSend(row));
+    const bound = sessionMode === "bound" ? recipient.id : "";
+    const schedule = store.upsertSchedule({
+      id: "topic-delivery", backendId, targetId, sessionMode, ...(bound ? { sessionId: bound } : {}),
+      name: "Topic report", kind: "manual", timezone: "UTC", enabled: true,
+      prompt: { text: "Report", images: [], files: [], mentions: [], disposition: "prompt" },
+      executionSnapshot: { scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "agent" } },
+      overlapPolicy: "queue", misfirePolicy: "skip"
+    });
+    expect(delivery.options("peer", targetId, bound, schedule.id).channels).toEqual([]);
+    expect(delivery.options("desktop", "another-project", "", "").channels).toEqual([]);
+    expect(delivery.options("desktop", targetId, "unrelated-task", "").channels).toEqual([]);
+    const [option] = delivery.options("desktop", targetId, bound, schedule.id).channels;
+    expect(option).toMatchObject({ destination: expect.stringContaining("oc_group / omt_topic"), sender: "cli_app" });
+    const selection = { groupKey: "", channelKey: option!.key };
+    const otherScope = delivery.options("desktop", targetId, bound ? "" : recipient.id, "").channels[0]!;
+    expect(() => delivery.configure("desktop", schedule, { ...selection, channelKey: otherScope.key })).toThrow(/destination|sender/);
+    expect(() => delivery.configure("peer", schedule, selection)).toThrow(/owner/i);
+    delivery.configure("desktop", schedule, selection);
+    const report = (runId: string) => {
+      const current = store.getSchedule(schedule.id), admit = delivery.capture(current, runId)!;
+      const sessionId = current.sessionId ?? `execution-${runId}`;
+      const now = Date.now();
+      if (!current.sessionId) {
+        store.createSession({ id: sessionId, backendId, targetId, binding: { opaqueRef: `task-${runId}`, generation: 1 },
+          automationOrigin: { kind: "scheduler", scheduleId: current.id, runId }, title: "Report task", fastMode: false,
+          permissionMode: "ask", planMode: false, archived: false, pinned: false, createdAt: now, updatedAt: now });
+        if (sessionMode === "persistent") store.bindPersistentScheduleSession(current.id, sessionId, current.revision);
+      }
+      store.transaction(() => {
+        store.createRun({ id: runId, sessionId, source: "schedule", state: "running", createdAt: now });
+        store.recordScheduleRun(current.id, runId, "running", undefined, now);
+        admit(sessionId);
+      });
+      store.appendEvent({ id: `event-${runId}`, backendId, targetId, sessionId, runId, traceId: runId,
+        generation: store.getSession(sessionId).descriptor.binding.generation, emittedAt: now + 1,
+        payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: `Report ${runId}` }] } });
+      store.updateRunState({ runId, state: "completed", endedAt: now + 2, traceId: runId });
+      return sessionId;
+    };
+    const receipt = (runId: string, state: string) => expect(store.findScheduleRunByRunId(runId)?.detail)
+      .toMatchObject({ resultDelivery: { channel: { state, destinationId: conversation.id } } });
+    const task = report("accepted");
+    expect(task === recipient.id).toBe(sessionMode === "bound");
+    receipt("accepted", "pending");
+    delivery = service();
+    await vi.waitFor(() => { delivery.drain(); receipt("accepted", "sent"); });
+    delivery = service();
+    delivery.drain();
+    expect(report("revoked") === task).toBe(sessionMode !== "fresh");
+    const wake = manager.wakeDeliveries.bind(manager);
+    vi.spyOn(manager, "wakeDeliveries").mockImplementationOnce(id => { active = false; wake(id); });
+    delivery.drain();
+    await vi.waitFor(() => { delivery.drain(); receipt("revoked", "blocked"); });
+    active = true;
+    delivery.drain();
+    expect(transport.sentText.filter(row => row.text.startsWith("Report "))).toMatchObject([
+      { address: { providerConversationId: "oc_group", providerThreadId: "omt_topic" }, text: "Report accepted" }
+    ]);
+  });
+
+  it("claims a Feishu owner, isolates topic history, and applies the configured group permission to the durable task", async () => {
+    const { fixture, transport, adapter, enabled } = await connectedFeishuTopic();
 
     const groupPrompt = adapter.inputs.find((input) => input.text.includes("Help the approved topic"));
     expect(groupPrompt?.text).toContain("release status is green");

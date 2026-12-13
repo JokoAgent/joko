@@ -19,6 +19,8 @@ export interface ScheduleResultRoute {
   readonly key: string;
   readonly destination: string;
   readonly sender: string;
+  /** The approved conversation's task when the automation runs in a separate task. */
+  readonly recipientSessionId?: string;
 }
 
 interface Selection { readonly groupKey: string; readonly channelKey: string }
@@ -96,16 +98,31 @@ export class ScheduleResultDelivery {
     return this.store.findSetting<Grant>("service", scheduleId, scheduleDeliveryGrantKey(kind));
   }
 
-  #routes(kind: ScheduleDeliveryKind, boundSessionId: string, id?: string): ScheduleResultRoute[] {
+  #routes(kind: ScheduleDeliveryKind, targetId: string, boundSessionId: string, id?: string): ScheduleResultRoute[] {
     if (kind === "group") return this.groups()?.scheduleResultTargets(id) ?? [];
-    return boundSessionId ? this.channels?.scheduleResultTargets(boundSessionId, id) ?? [] : [];
+    const channels = this.channels;
+    if (!channels) return [];
+    if (boundSessionId) return channels.scheduleResultTargets(boundSessionId, id);
+
+    // Fresh and persistent executions do not inherit channel authority. The
+    // local owner may select a separate, active conversation in this project.
+    const target = this.store.getTarget(targetId).descriptor;
+    const conversations = id === undefined ? this.store.listMessagingConversations({ targetId, statuses: ["active"] })
+      : [this.store.findMessagingConversation(id)];
+    return conversations.flatMap(conversation => {
+      if (!conversation?.sessionId || conversation.status !== "active" || conversation.partnerId !== undefined
+        || conversation.targetId !== targetId || conversation.backendId !== target.backendId
+        || !this.#binding(conversation.sessionId)) return [];
+      const recipientSessionId = conversation.sessionId;
+      return channels.scheduleResultTargets(recipientSessionId, conversation.id).map(route => ({ ...route, recipientSessionId }));
+    });
   }
 
   options(ownerId: string, targetId: string, boundSessionId: string, scheduleId: string) {
     const owner = this.#ownerStamp(ownerId);
     if (!owner) return { groups: [], channels: [] };
     const scope = this.#scope(targetId, boundSessionId);
-    const targets = (kind: ScheduleDeliveryKind) => scope === undefined ? [] : this.#routes(kind, boundSessionId).map(route => ({
+    const targets = (kind: ScheduleDeliveryKind) => scope === undefined ? [] : this.#routes(kind, targetId, boundSessionId).map(route => ({
       key: scopedChoice(route, scope, owner), destination: route.destination, sender: route.sender
     }));
     return {
@@ -135,7 +152,7 @@ export class ScheduleResultDelivery {
           || !isProjectScheduleTargetTrusted(store, schedule.executionSnapshot, schedule.targetId)) {
           throw new StoreError("Schedule result delivery requires an available agent automation.");
         }
-        const route = this.#routes(kind, bound).find(candidate => scopedChoice(candidate, scope, ownerStamp) === choice);
+        const route = this.#routes(kind, schedule.targetId, bound).find(candidate => scopedChoice(candidate, scope, ownerStamp) === choice);
         if (!route) throw new StoreError("The Schedule destination or sender changed. Select it again.");
         const grant: Grant = { ownerId, ownerStamp, scope, choice, route, definition: scheduleDeliveryDefinition(schedule),
           ...(pinnedBinding === undefined ? {} : { pinnedBinding }) };
@@ -155,7 +172,8 @@ export class ScheduleResultDelivery {
         || this.#scope(schedule.targetId, bound) !== grant.scope
         || grant.pinnedBinding !== undefined && (!schedule.sessionId || this.#binding(schedule.sessionId) !== grant.pinnedBinding)
         || !isProjectScheduleTargetTrusted(this.store, schedule.executionSnapshot, schedule.targetId)) return false;
-      return this.#routes(kind, bound, grant.route.id).some(route => route.key === grant.route.key && route.senderId === grant.route.senderId);
+      return this.#routes(kind, schedule.targetId, bound, grant.route.id).some(route =>
+        route.key === grant.route.key && route.senderId === grant.route.senderId && route.recipientSessionId === grant.route.recipientSessionId);
     } catch { return false; }
   }
 
@@ -318,7 +336,8 @@ export class ScheduleResultDelivery {
       const channels = this.channels;
       if (!channels) { this.#finish(job, "blocked"); return; }
       const queued = this.store.transaction(() => {
-        const part = channels.enqueueScheduleResultPart(job.route, job.sessionId, job.runId, text, index);
+        const recipient = job.route.recipientSessionId ?? job.sessionId;
+        const part = channels.enqueueScheduleResultPart(job.route, recipient, job.runId, text, index);
         if (!part) { this.#finish(job, "skipped"); return false; }
         const next = { ...prepared, part, attempts: 0 };
         this.#save(next);

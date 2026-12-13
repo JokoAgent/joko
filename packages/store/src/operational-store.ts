@@ -6702,6 +6702,7 @@ export class OperationalStore {
   listMessagingConversations(input: {
     readonly connectionId?: string;
     readonly sessionId?: string;
+    readonly targetId?: string;
     readonly statuses?: readonly MessagingConversationRecord["status"][];
   } = {}): MessagingConversationRecord[] {
     this.assertOpen();
@@ -6714,6 +6715,10 @@ export class OperationalStore {
     if (input.sessionId !== undefined) {
       clauses.push("session_id = ?");
       params.push(input.sessionId);
+    }
+    if (input.targetId !== undefined) {
+      clauses.push("target_id = ?");
+      params.push(input.targetId);
     }
     if (input.statuses !== undefined && input.statuses.length > 0) {
       const statuses = [...new Set(input.statuses.map(messagingConversationStatus))];

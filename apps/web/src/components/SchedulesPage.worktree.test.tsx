@@ -33,7 +33,8 @@ it("saves an installed plugin event, its field conditions and the selected group
     listScheduleEventSources: async () => [{ id: "extension:calendar", name: "Team calendar", status: 1,
       events: [{ type: "change", name: "Changed", fields: ["room"] }, { type: "delete", name: "Deleted", fields: ["room"] }] }],
     listScheduleDeliveryTargets: async () => ({ groups: [{ key: "chosen-group-and-sender", destination: "Calendar team", sender: "Morgan" }],
-      channels: [], selected: { groupKey: "", channelKey: "" } }),
+      channels: [{ key: "chosen-topic", destination: "Feishu · Project / Release", sender: "Reports" }],
+      selected: { groupKey: "", channelKey: "" } }),
     saveSchedule
   } as unknown as AppController;
   const { container } = await render(controller);
@@ -42,6 +43,9 @@ it("saves an installed plugin event, its field conditions and the selected group
   const destination = findSelectByLabel(container, "Group result delivery");
   expect(destination.textContent).toContain("Calendar team as Morgan");
   await act(async () => setValue(destination, "chosen-group-and-sender", "change"));
+  const topic = findSelectByLabel(container, "Messaging result delivery");
+  expect(topic.textContent).toContain("Feishu · Project / Release as Reports");
+  await act(async () => setValue(topic, "chosen-topic", "change"));
   await act(async () => findInputByLabel(container, "Deleted").click());
   await act(async () => findButton(container, "Add condition").click());
   await act(async () => setValue(findSelectByLabel(container, "Field"), "room", "change"));
@@ -51,7 +55,7 @@ it("saves an installed plugin event, its field conditions and the selected group
   await act(async () => setValue(container.querySelector<HTMLTextAreaElement>("textarea")!, "Review these changes", "input"));
   await act(async () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
   expect(saveSchedule).toHaveBeenCalledWith(undefined, expect.objectContaining({
-    resultDelivery: { groupKey: "chosen-group-and-sender", channelKey: "" }, pluginEventSources: [{
+    resultDelivery: { groupKey: "chosen-group-and-sender", channelKey: "chosen-topic" }, pluginEventSources: [{
     sourceId: "extension:calendar", events: ["change"], filters: [{ field: "room", operator: "contains", value: "design" }]
   }] }));
 });

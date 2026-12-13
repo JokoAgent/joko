@@ -1192,6 +1192,7 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
   const projectOwned = schedule?.source === "project";
   const boundSessionId = draft.sessionMode === "bound" ? draft.sessionId : "";
   const deliveryOwner = open && allowResultDelivery && draft.executionMode === "agent" && draft.targetId
+    && (draft.sessionMode !== "bound" || boundSessionId)
     ? JSON.stringify([authenticatedConnectionKey(controller.state), schedule?.id, draft.targetId, draft.sessionMode, boundSessionId]) : "";
   const [deliveryOptions, setDeliveryOptions] = useState<{
     owner: string; response: Awaited<ReturnType<AppController["listScheduleDeliveryTargets"]>>; groupKey: string; channelKey: string
