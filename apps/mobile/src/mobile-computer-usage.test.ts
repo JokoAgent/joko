@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
-import { AuthenticationState, CapabilitySupport, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, ProviderSharingInsightsSchema,
-  ProviderSharingReceivedSchema, UsageHistorySchema, capabilityNames, type ProviderSharingReceived } from "@joko/contracts";
+import { AuthenticationState, CapabilitySupport, ModelUsageHistoryDaySchema, ModelUsageHistorySummarySchema,
+  ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, ProviderSharingInsightsSchema, ProviderSharingReceivedSchema,
+  UsageHistorySchema, capabilityNames, type ProviderSharingReceived } from "@joko/contracts";
 import { describe, expect, it } from "vitest";
 import { mobileComputerUsage, mobileUsageTokenCard, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
 
@@ -58,9 +59,8 @@ describe("Mobile computer usage snapshots", () => {
     expect(mobileComputerUsage(computers, cache, now, "missing")).toEqual({ history: [], tokenCard: undefined, quotas: [] });
   });
 
-  const modelRow = (modelId: string, totalTokens: bigint, backendId = "native", providerId = "provider") => ({
-    day: "2026-03-16", backendId, model: { providerId, modelId }, usage: { totalTokens }
-  });
+  const modelRow = (modelId: string, totalTokens: bigint, backendId = "native", providerId = "provider") =>
+    create(ModelUsageHistoryDaySchema, { day: "2026-03-16", backendId, model: { providerId, modelId }, usage: { totalTokens } });
   it("keeps the selected computer's entire daily breakdown, separate lookalikes and exact combined tail", () => {
     const large = 9_007_199_254_740_993n;
     const ledger = create(UsageHistorySchema, { ...history(now - 1000, large + 13n), modelDaily: [
@@ -99,7 +99,9 @@ describe("Mobile computer usage snapshots", () => {
     { reason: "mixed days", rows: [modelRow("model", 10n)] }
   ])("retains just the exact day's total with $reason model facts", ({ reason, rows }) => {
     const ledger = create(UsageHistorySchema, { ...history(now, 10n), modelDaily: rows,
-      models: [{ backendId: "native", model: { providerId: "provider", modelId: "undated" }, usage: { totalTokens: 10n } }] });
+      models: [create(ModelUsageHistorySummarySchema, {
+        backendId: "native", model: { providerId: "provider", modelId: "undated" }, usage: { totalTokens: 10n }
+      })] });
     if (reason === "mixed days") ledger.days.push(...history(now - 86_400_000, 42n).days);
     const result = mobileComputerUsage([computer("a")], new Map([["a", snapshot("a", { history: ledger })]]), now);
     expect(result.tokenCard).toEqual({ profileId: "a", day: "2026-03-16", generatedAt: now, receivedAt: now, totalTokens: 10n });
