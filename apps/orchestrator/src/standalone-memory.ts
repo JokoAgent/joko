@@ -1,4 +1,6 @@
-import { BackendMemoryKind, CapabilitySupport, type MemorySettings } from "@joko/contracts";
+import { setTimeout as delay } from "node:timers/promises";
+import { BackendMemoryKind, CapabilitySupport, type MemorySettings, type SettingsSnapshot } from "@joko/contracts";
+import { NATIVE_MEMORY_CONFIRMATION_PENDING } from "./maker-memory.js";
 import { standaloneUsesOneMemoryOwner } from "./standalone-catalog.js";
 import type { StandaloneTaskConnection } from "./standalone-task-connection.js";
 
@@ -21,6 +23,33 @@ export async function saveStandaloneMemory(input: StandaloneMemory, backendId: s
   if (!confirmed) {
     throw new Error("The private standalone service did not confirm the requested memory settings.");
   }
+}
+
+export async function readStandaloneSettings(
+  read: (signal: AbortSignal) => Promise<SettingsSnapshot | undefined>,
+  signal: AbortSignal,
+  memoryBackendId?: string
+): Promise<SettingsSnapshot | undefined> {
+  let settings = await read(signal);
+  if (!memoryBackendId) return settings;
+
+  // The settings mutation can settle while the native Backend is still restarting.
+  const deadline = AbortSignal.timeout(10_000);
+  const confirmation = AbortSignal.any([signal, deadline]);
+  while (settings?.memory?.backends.some(backend => backend.backendId === memoryBackendId
+    && backend.kind === BackendMemoryKind.NATIVE_AUTO_MEMORY && backend.support === CapabilitySupport.SUPPORTED
+    && backend.reason === NATIVE_MEMORY_CONFIRMATION_PENDING)) {
+    try {
+      await delay(100, undefined, { signal: confirmation });
+      settings = await read(confirmation);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (deadline.aborted) return settings;
+      throw error;
+    }
+  }
+  signal.throwIfAborted();
+  return settings;
 }
 
 export function standaloneMemoryReceipt(input: StandaloneMemory, backendId: string, settings: MemorySettings | undefined) {

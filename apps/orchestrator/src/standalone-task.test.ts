@@ -7,7 +7,7 @@ import { create, toJson } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { publicNativeTurnError } from "@joko/adapter-codex";
 import { BackendMemoryKind, CapabilitySupport, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema,
-  RunSchema, RunState, RunUsageSummarySchema, SessionService, type Event } from "@joko/contracts";
+  RunSchema, RunState, RunUsageSummarySchema, SessionService, SettingsSnapshotSchema, type Event } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
 import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
@@ -19,7 +19,8 @@ import { discoverStandaloneCatalog, standaloneTransports } from "./standalone-ca
 import { generateFromPackage } from "./standalone-generate.js";
 import { readStandaloneProfile, requireStandaloneSelectedModel, verifyStandaloneRuntime } from "./standalone-profile.js";
 import { rebaseStandalonePromptFile, standaloneSessionInstructions } from "./standalone-profile-prompt.js";
-import { standaloneMemoryReceipt } from "./standalone-memory.js";
+import { NATIVE_MEMORY_CONFIRMATION_PENDING } from "./maker-memory.js";
+import { readStandaloneSettings, standaloneMemoryReceipt } from "./standalone-memory.js";
 import { readStandalonePlanReview } from "./standalone-plan.js";
 import { InteractionKind, InteractionSchema, InteractionService, InteractionState, PlanReviewDecisionKind, type Run } from "@joko/contracts";
 import { resolvePiSkillRoots } from "./project-skill-roots.js";
@@ -253,6 +254,33 @@ it("retains old memory defaults and selects only a memory owner declared by the 
     expect(() => standaloneMemoryReceipt(native, "codex", snapshot("claude-code", false, true, BackendMemoryKind.NATIVE_AUTO_MEMORY))).toThrow("did not confirm");
     expect(() => standaloneMemoryReceipt(native, "codex", snapshot("codex", false, true, BackendMemoryKind.NATIVE_AUTO_MEMORY, "Live confirmation pending"))).toThrow("did not confirm");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("waits for the selected native memory owner to confirm its live policy", async () => {
+  const snapshot = (backendId: string, reason: string, enabled: boolean) => create(SettingsSnapshotSchema, { memory: {
+    makerEnabled: false, makerSupport: CapabilitySupport.SUPPORTED, backends: [{ backendId, enabled, reason,
+      kind: BackendMemoryKind.NATIVE_AUTO_MEMORY, support: CapabilitySupport.SUPPORTED }]
+  } });
+  const requested = { makerMemory: false, nativeMemory: true };
+  const pending = snapshot("codex", NATIVE_MEMORY_CONFIRMATION_PENDING, false);
+  const confirmed = snapshot("codex", "", true);
+  const read = vi.fn().mockResolvedValueOnce(pending).mockResolvedValueOnce(confirmed);
+  const signal = new AbortController().signal;
+  const settings = await readStandaloneSettings(read, signal, "codex");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(standaloneMemoryReceipt(requested, "codex", settings?.memory)).toMatchObject({ effectiveBackendMemory: true });
+
+  for (const response of [snapshot("claude-code", NATIVE_MEMORY_CONFIRMATION_PENDING, false), snapshot("codex", "Unavailable", false)]) {
+    const readUnconfirmed = vi.fn().mockResolvedValue(response);
+    const unconfirmed = await readStandaloneSettings(readUnconfirmed, signal, "codex");
+    expect(readUnconfirmed).toHaveBeenCalledTimes(1);
+    expect(() => standaloneMemoryReceipt(requested, "codex", unconfirmed?.memory)).toThrow("did not confirm");
+  }
+
+  const controller = new AbortController();
+  const readCanceled = vi.fn(async () => { controller.abort(new Error("Task canceled")); return pending; });
+  await expect(readStandaloneSettings(readCanceled, controller.signal, "codex")).rejects.toThrow("Task canceled");
+  expect(readCanceled).toHaveBeenCalledTimes(1);
 });
 
 it("keeps the previous deployment default and binds explicit Plan mode to its native Backend", async () => {

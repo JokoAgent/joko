@@ -496,6 +496,7 @@ import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-brid
 import {
   backendMemoryRole,
   MAKER_MEMORY_SETTING_KEY,
+  NATIVE_MEMORY_CONFIRMATION_PENDING,
   type MakerMemoryBackendRole,
   type MakerMemoryController
 } from "./maker-memory.js";
@@ -16666,7 +16667,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
             : contract.CapabilitySupport.SUPPORTED,
           reason: dependencies.makerMemory === undefined
             ? "Memory storage is unavailable on this Orchestrator node."
-            : awaitingConfirmation ? "Live native memory confirmation is pending." : "",
+            : awaitingConfirmation ? NATIVE_MEMORY_CONFIRMATION_PENDING : "",
           ...(entryCount === undefined ? {} : { entryCount: BigInt(entryCount) }),
           kind: role === "native_auto_memory"
             ? contract.BackendMemoryKind.NATIVE_AUTO_MEMORY

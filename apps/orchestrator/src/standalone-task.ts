@@ -36,7 +36,7 @@ import { readStandaloneCliIdentity } from "./standalone-installation.js";
 import { assertStandalonePlanMode, readStandalonePlanReview, type StandalonePlanReview } from "./standalone-plan.js";
 import { standaloneTimeout } from "./standalone-timeout.js";
 import { standaloneSessionInstructions } from "./standalone-profile-prompt.js";
-import { saveStandaloneMemory, standaloneMemoryReceipt, type StandaloneMemory } from "./standalone-memory.js";
+import { readStandaloneSettings, saveStandaloneMemory, standaloneMemoryReceipt, type StandaloneMemory } from "./standalone-memory.js";
 import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS } from "./maker-memory.js";
 import { createInternalServer } from "./server.js";
 
@@ -253,7 +253,9 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   }
   await submit({ payload: { case: "upsertProvider", value: { provider: profile } } });
   if (input.memory) await saveStandaloneMemory(input.memory, backendId, connection);
-  const { settings } = await createClient(contract.SettingsService, transport).getSettings({}, { ...options, signal });
+  const settingsService = createClient(contract.SettingsService, transport);
+  const settings = await readStandaloneSettings(async readSignal => (await settingsService.getSettings({}, { ...options, signal: readSignal })).settings,
+    signal, input.memory ? backendId : undefined);
   const memory = input.memory && standaloneMemoryReceipt(input.memory, backendId, settings?.memory);
   const savedProvider = settings?.providers.find(provider => provider.providerId === profile.providerId);
   const savedRuntime = savedProvider && providerEntryFromProto(savedProvider).runtimes.find(candidate => candidate.backendId === backendId);

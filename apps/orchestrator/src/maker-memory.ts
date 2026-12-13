@@ -28,6 +28,7 @@ import type {
 
 export { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID } from "@joko/core";
 export const MAKER_MEMORY_SETTING_KEY = "settings.memory";
+export const NATIVE_MEMORY_CONFIRMATION_PENDING = "Live native memory confirmation is pending.";
 export const MEMORY_REVIEW_TOOL = "memory_review";
 export const MEMORY_CONSOLIDATE_TOOL = "memory_consolidate";
 
