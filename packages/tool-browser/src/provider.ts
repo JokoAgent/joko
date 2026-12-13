@@ -16,6 +16,7 @@ import { isWithin } from "@joko/core/policy";
 import { installHtmlSnapshot, isWorkspaceHtmlPreviewUrl, validateHtmlSnapshot, type BrowserHtmlSnapshot } from "./html-preview.js";
 import { BrowserProxyRequestGate, type BrowserProxyRequestGateHandle } from "./proxy-request-gate.js";
 import { compileBrowserRead, readVisiblePage } from "./read-expression.js";
+import { cdpCommandIssue, executeBrowserCdpCommands, type BrowserCdpCommand, type BrowserCdpStepResult } from "./cdp.js";
 import { isPublicBrowserHostname, requestPublicBrowserResource } from "./public-network.js";
 import { prepareBrowserUploadRoot, removeBrowserUploadSelection, stageBrowserUploadSelection,
   type BrowserUploadFileIdentity } from "./upload-staging.js";
@@ -384,7 +385,25 @@ export interface BrowserResourceSnapshot {
 export type BrowserAutomationAction =
   | "doctor" | "status" | "setBackend" | "start" | "stop" | "profiles" | "tabs" | "open" | "focus" | "close"
   | "snapshot" | "screenshot" | "navigate" | "console" | "pdf" | "upload" | "dialog" | "act"
-  | "requests" | "responseBody" | "extract" | "recipe" | "siteguide" | "saveRecipe" | "readResult" | "recipeHelp";
+  | "requests" | "responseBody" | "extract" | "recipe" | "siteguide" | "saveRecipe" | "readResult" | "recipeHelp"
+  | "batch" | "cdp" | "read";
+
+export interface BrowserPageTextSpec {
+  readonly selector?: string;
+  readonly offset?: number;
+  readonly maxChars?: number;
+}
+
+export interface BrowserPageText {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly url: string;
+  readonly title: string;
+  readonly readyState: string;
+  readonly found: boolean;
+  readonly length: number;
+  readonly text: string;
+}
 
 export type BrowserAutomationActKind =
   | "click" | "clickCoords" | "type" | "press" | "hover" | "drag" | "select" | "fill" | "resize"
@@ -2134,6 +2153,82 @@ export class BrowserProvider {
       assertBrowserPageContentReadable(page);
       const value = await withTimeout(page.evaluate(readVisiblePage, plan), safeTimeout, "Browser evaluate timed out.");
       return boundedModelValue(value);
+    });
+  }
+
+  /** Executes only a function sourced from the immutable bundled recipe catalog. */
+  readPageText(
+    pageId: string,
+    lease: BrowserLeaseFence,
+    spec: BrowserPageTextSpec = {},
+    timeoutMs = 10_000
+  ): Promise<BrowserPageText> {
+    const fence = copyAgentFence(lease);
+    const safePageId = validatePublicPageId(pageId);
+    const safeSelector = spec.selector === undefined ? undefined : validateSelector(spec.selector);
+    const safeOffset = spec.offset === undefined ? 0 : validateIntegerInRange(spec.offset, "Browser read offset", 0, 2_000_000);
+    const safeMaxChars = spec.maxChars === undefined ? 8_000 : validateIntegerInRange(spec.maxChars, "Browser read maxChars", 1, 100_000);
+    const safeTimeout = validateIntegerInRange(timeoutMs, "Browser read timeout", 1, MAXIMUM_WAIT_MILLISECONDS);
+    return this.withAgentControl(fence, async () => {
+      const page = this.requirePageNow(safePageId);
+      assertBrowserPageContentReadable(page);
+      const value = await withTimeout(page.evaluate((input: { selector: string | null; offset: number; maxChars: number }) => {
+        const state = { url: location.href, title: document.title, readyState: document.readyState };
+        let root: Element | null = document.body;
+        if (input.selector !== null) {
+          try {
+            root = document.querySelector(input.selector);
+          } catch {
+            return { ok: false, error: `invalid CSS selector: ${input.selector}`, ...state, found: false, length: 0, text: "" };
+          }
+        }
+        const raw = root ? (typeof (root as HTMLElement).innerText === "string" ? (root as HTMLElement).innerText : (root.textContent ?? "")) : "";
+        const text = raw.replace(/[ \t\u00a0]+\n/gu, "\n").replace(/\n{3,}/gu, "\n\n").trim();
+        return {
+          ok: true,
+          ...state,
+          found: root !== null,
+          length: text.length,
+          text: text.slice(input.offset, input.offset + input.maxChars)
+        };
+      }, { selector: safeSelector ?? null, offset: safeOffset, maxChars: safeMaxChars }), safeTimeout, "Browser page read timed out.");
+      return value;
+    });
+  }
+
+  runCdpCommands(
+    pageId: string,
+    lease: BrowserLeaseFence,
+    commands: readonly BrowserCdpCommand[],
+    options: { readonly maxChars?: number; readonly timeoutMs?: number } = {}
+  ): Promise<{ readonly ok: boolean; readonly targetId: string; readonly results: readonly BrowserCdpStepResult[] }> {
+    const fence = copyAgentFence(lease);
+    const safePageId = validatePublicPageId(pageId);
+    const issue = cdpCommandIssue(commands);
+    if (issue !== undefined) return Promise.reject(new Error(issue));
+    const safeMaxChars = options.maxChars === undefined ? undefined : validateIntegerInRange(options.maxChars, "Browser cdp maxChars", 500, 20_000);
+    const safeTimeout = validateIntegerInRange(options.timeoutMs ?? 15_000, "Browser cdp timeout", 1, MAXIMUM_WAIT_MILLISECONDS);
+    return this.withAgentControl(fence, async () => {
+      const page = this.requirePageNow(safePageId);
+      assertBrowserPageContentReadable(page);
+      const session = await page.context().newCDPSession(page);
+      try {
+        const run = await withTimeout(
+          executeBrowserCdpCommands(
+            (method, params) => (session.send as (m: string, p?: Record<string, unknown>) => Promise<Record<string, unknown>>)(
+              method,
+              params ? { ...params } : undefined
+            ),
+            commands,
+            safeMaxChars === undefined ? {} : { maxChars: safeMaxChars }
+          ),
+          safeTimeout,
+          "Browser CDP command sequence timed out."
+        );
+        return { ...run, targetId: safePageId };
+      } finally {
+        await session.detach().catch(() => undefined);
+      }
     });
   }
 

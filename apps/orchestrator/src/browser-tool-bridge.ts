@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { BrowserTransferState, type BrowserTransfer } from "@joko/contracts";
 import {
   BrowserPageGuardError,
+  cdpCommandIssue,
   sanitizeBrowserFileName,
   sanitizeBrowserUrlForDisplay,
   validateBrowserEvaluateSource,
@@ -12,8 +13,11 @@ import {
   parseBrowserProxyServer,
   type BrowserAutomationAction,
   type BrowserAutomationActKind,
+  type BrowserCdpCommand,
   type BrowserElementQuery,
   type BrowserExtractSpec,
+  type BrowserPageText,
+  type BrowserPageTextSpec,
   type BrowserConsoleMessageSnapshot,
   type BrowserHttpRequestSummary,
   type BrowserKeyModifier,
@@ -96,8 +100,40 @@ interface RemoteBrowserDirectoryScope {
 const unifiedActions = [
   "doctor", "status", "setBackend", "start", "stop", "profiles", "tabs", "open", "focus", "close",
   "snapshot", "screenshot", "navigate", "console", "pdf", "upload", "dialog", "act",
-  "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp"
+  "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp",
+  "batch", "cdp", "read"
 ] as const;
+
+const BATCH_ACTIONS = new Set<string>([
+  "open", "navigate", "snapshot", "screenshot", "act", "extract", "requests", "responseBody",
+  "tabs", "focus", "close", "dialog", "console", "cdp", "read"
+]);
+const BATCH_TAB_ACTIONS = new Set<string>([...BATCH_ACTIONS].filter(action => action !== "open" && action !== "tabs"));
+const BATCH_MAX_STEPS = 12;
+const BATCH_MAX_IMAGES = 3;
+const READ_MAX_PAGES = 8;
+const READ_DEFAULT_CHARS = 8_000;
+const READ_MAX_CHARS = 20_000;
+const AFTER_SNAPSHOT_DEFAULT_MAX_CHARS = 4_000;
+const AFTER_SNAPSHOT_ACTIONS = new Set<string>(["act", "open", "navigate", "upload", "cdp"]);
+
+const cdpCommandSchema = objectSchema({
+  method: { type: "string", minLength: 1, maxLength: 128 },
+  params: { type: "object", additionalProperties: true }
+}, ["method"]);
+
+const afterSnapshotSchema = objectSchema({
+  selector: selectorProperty,
+  frame: { type: "string", minLength: 1, maxLength: 4_096 },
+  interactive: { type: "boolean" },
+  compact: { type: "boolean" },
+  depth: { type: "integer", minimum: 0, maximum: 64 },
+  labels: { type: "boolean" },
+  urls: { type: "boolean" },
+  fullPage: { type: "boolean" },
+  maxChars: { type: "integer", minimum: 200, maximum: 200_000 },
+  timeoutMs: { type: "integer", minimum: 1, maximum: MAXIMUM_WAIT_MILLISECONDS }
+});
 
 const actKinds = [
   "click", "clickCoords", "type", "press", "hover", "drag", "select", "fill", "resize",
@@ -210,7 +246,12 @@ const unifiedSchema = objectSchema({
   deferValidation: { type: "boolean" },
   recipeDraft: { type: "object", additionalProperties: true },
   siteGuideDraft: { type: "object", additionalProperties: true },
-  request: actRequestSchema
+  request: actRequestSchema,
+  steps: { type: "array", items: { type: "object", additionalProperties: true }, minItems: 1, maxItems: BATCH_MAX_STEPS },
+  commands: { type: "array", items: cdpCommandSchema, minItems: 1, maxItems: 20 },
+  pages: { type: "array", items: { type: "string", minLength: 1, maxLength: 8_192 }, minItems: 1, maxItems: READ_MAX_PAGES },
+  keep: { type: "boolean" },
+  afterSnapshot: afterSnapshotSchema
 }, ["action"]);
 
 interface BrowserRecipeStep {
@@ -847,6 +888,17 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     const action = requiredEnum(input, "action", unifiedActions);
     if (input["deferValidation"] !== undefined && action !== "saveRecipe") throw new Error("deferValidation is only accepted by saveRecipe.");
     if (input["backend"] !== undefined && action !== "setBackend") throw new Error("backend is only accepted by action=setBackend.");
+    if (input["steps"] !== undefined && action !== "batch") throw new Error("steps is only accepted by action=batch.");
+    if (input["commands"] !== undefined && action !== "cdp") throw new Error("commands is only accepted by action=cdp.");
+    if ((input["pages"] !== undefined || input["keep"] !== undefined) && action !== "read") throw new Error("pages and keep are only accepted by action=read.");
+    const afterSnapshot = optionalRecord(input, "afterSnapshot");
+    if (afterSnapshot !== undefined) {
+      const request = optionalRecord(input, "request");
+      if (!AFTER_SNAPSHOT_ACTIONS.has(action) || (action === "act" && request?.["kind"] === "close")) {
+        throw new Error("afterSnapshot is only accepted by act (excluding close), open, navigate, upload, and cdp.");
+      }
+      assertObjectArguments(afterSnapshot, afterSnapshotSchema, "Browser afterSnapshot");
+    }
     const hasProxy = input["proxyServer"] !== undefined || input["proxyAllowedHostnames"] !== undefined;
     if (hasProxy && action !== "start") throw new Error("Proxy options are only accepted by action=start.");
     if (hasProxy) parseBrowserProxyServer(input["proxyServer"], input["proxyAllowedHostnames"]);
@@ -854,6 +906,22 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     const assertCurrent = () => { signal?.throwIfAborted(); this.#assertSessionContext(); };
     if (input["target"] === "node") return this.#executeRemote(action, input, signal);
     assertUnifiedRoute(input, this.#browser.targetMode);
+    const primary = await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads);
+    if (afterSnapshot === undefined || primary.isError || primary.structuredContent?.["ok"] !== true) {
+      return primary;
+    }
+    return this.#attachAfterSnapshot(action, input, primary, afterSnapshot, signal);
+  }
+
+  async #executeUnifiedPrimary(
+    action: BrowserAutomationAction,
+    input: Readonly<Record<string, unknown>>,
+    hasProxy: boolean,
+    assertCurrent: () => void,
+    signal: AbortSignal | undefined,
+    directoryPages?: ReadonlySet<string>,
+    captureClickDownloads = false
+  ): Promise<BridgeToolCallResult> {
     switch (action) {
       case "readResult": {
         const id = requiredString(input, "resultId", 128), owner = this.#resultOwner();
@@ -1105,7 +1173,351 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         try { if (site !== undefined) observations = await this.#userKnowledge?.listExperiences?.(site) ?? []; } catch { /* Optional observations cannot block help. */ }
         assertCurrent(); return this.#result(action, { rules: BROWSER_RECIPE_AUTHOR_RULES, observations });
       }
+      case "batch":
+        return this.#executeBatch(input, signal, directoryPages, captureClickDownloads);
+      case "cdp":
+        return this.#executeCdp(input, signal);
+      case "read":
+        return this.#executeRead(input, signal);
     }
+  }
+
+  async #attachAfterSnapshot(
+    action: BrowserAutomationAction,
+    input: Readonly<Record<string, unknown>>,
+    primary: BridgeToolCallResult,
+    options: Readonly<Record<string, unknown>>,
+    signal: AbortSignal | undefined
+  ): Promise<BridgeToolCallResult> {
+    const payload = primary.structuredContent;
+    const data = isRecord(payload?.["data"]) ? payload["data"] : undefined;
+    if (isRecord(data?.["barrier"])) return primary;
+    const pageId = extractResultTargetId(data)
+      ?? optionalString(optionalRecord(input, "request") ?? {}, "targetId", 512)
+      ?? optionalString(input, "targetId", 512);
+    if (pageId === undefined) return primary;
+    const maxChars = options["maxChars"] === undefined
+      ? AFTER_SNAPSHOT_DEFAULT_MAX_CHARS
+      : requiredInteger(options, "maxChars", 200, 200_000);
+    let afterSnapshot: Record<string, unknown>;
+    try {
+      signal?.throwIfAborted();
+      this.#assertPageContext(pageId);
+      const snapshot = await this.#withLease(lease => this.#browser.snapshot(pageId, lease, {
+        compact: options["compact"] === undefined ? true : requiredBoolean(options, "compact"),
+        maxChars,
+        ...(options["fullPage"] === undefined ? {} : { fullPage: requiredBoolean(options, "fullPage") }),
+        ...(options["selector"] === undefined ? {} : { selector: requiredString(options, "selector", 4_096) }),
+        ...(options["interactive"] === undefined ? {} : { interactive: requiredBoolean(options, "interactive") }),
+        ...(options["depth"] === undefined ? {} : { depth: requiredInteger(options, "depth", 0, 64) }),
+        ...(options["labels"] === undefined ? {} : { labels: requiredBoolean(options, "labels") }),
+        ...(options["urls"] === undefined ? {} : { urls: requiredBoolean(options, "urls") }),
+        ...(options["timeoutMs"] === undefined ? {} : { timeoutMs: requiredInteger(options, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS) }),
+        ...(options["frame"] === undefined ? {} : { frame: requiredString(options, "frame", 4_096) })
+      }));
+      const trimmed = trimSnapshotText(snapshot.aria, maxChars);
+      afterSnapshot = {
+        ok: true,
+        page: publicPage(snapshot.page),
+        snapshot: trimmed.text,
+        ...(trimmed.truncated ? {
+          truncated: true,
+          originalChars: trimmed.originalChars,
+          hint: "Snapshot truncated; narrow selector or call snapshot directly without repeating the completed action."
+        } : {})
+      };
+    } catch (error) {
+      afterSnapshot = {
+        ok: false,
+        errorCode: "BROWSER_RUNTIME_ACTION_FAILED",
+        message: error instanceof Error ? error.message : String(error)
+      };
+    }
+    const mergedData = { ...(data ?? {}), afterSnapshot };
+    const extraContent = primary.content.filter(item => !(isRecord(item) && item["type"] === "text"));
+    const merged = extraContent.length > 0
+      ? this.#mixedResult(action, mergedData, extraContent)
+      : this.#result(action, mergedData);
+    return primary.hostArtifacts === undefined ? merged : { ...merged, hostArtifacts: primary.hostArtifacts };
+  }
+
+  async #executeCdp(
+    input: Readonly<Record<string, unknown>>,
+    signal: AbortSignal | undefined
+  ): Promise<BridgeToolCallResult> {
+    const commands = parseCdpCommands(input["commands"]);
+    const issue = cdpCommandIssue(commands);
+    if (issue !== undefined) throw new Error(issue);
+    const pageId = this.#unifiedPageId(input);
+    const maxChars = input["maxChars"] === undefined ? undefined : requiredInteger(input, "maxChars", 500, 20_000);
+    const timeoutMs = input["timeoutMs"] === undefined ? undefined : requiredInteger(input, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS);
+    const ran = await this.#withPageReadLease(pageId, async lease => {
+      signal?.throwIfAborted();
+      return this.#browser.runCdpCommands(pageId, lease, commands, {
+        ...(maxChars === undefined ? {} : { maxChars }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs })
+      });
+    });
+    if (!ran.ok) {
+      return browserError("cdp", {
+        targetId: ran.targetId,
+        results: ran.results,
+        message: "A CDP command failed and remaining commands were skipped. Inspect the current page before retrying."
+      });
+    }
+    return this.#result("cdp", { targetId: ran.targetId, results: ran.results });
+  }
+
+  async #executeRead(
+    input: Readonly<Record<string, unknown>>,
+    signal: AbortSignal | undefined
+  ): Promise<BridgeToolCallResult> {
+    if (input["url"] !== undefined && input["pages"] !== undefined) {
+      throw new Error("read accepts either url or pages, not both.");
+    }
+    if (input["frame"] !== undefined) {
+      throw new Error("read only inspects the main document text; use snapshot with frame for embedded frames.");
+    }
+    const addresses = input["pages"] !== undefined
+      ? requiredStringArray(input, "pages", READ_MAX_PAGES, 8_192).map(agentUrl)
+      : input["url"] !== undefined
+        ? [agentUrl(requiredString(input, "url", 8_192))]
+        : [];
+    const keep = input["keep"] === undefined ? false : requiredBoolean(input, "keep");
+    const label = optionalString(input, "label", 256);
+    if (addresses.length === 0 && input["targetId"] === undefined) {
+      throw new Error("read requires url, pages, or targetId.");
+    }
+    if (addresses.length === 0 && (input["keep"] !== undefined || label !== undefined)) {
+      throw new Error("keep and label are only valid when read is given url or pages.");
+    }
+    if (label !== undefined && addresses.length > 1) {
+      throw new Error("label can only be combined with a single url.");
+    }
+    const selector = optionalString(input, "selector", 4_096);
+    const offset = input["offset"] === undefined ? 0 : requiredInteger(input, "offset", 0, 2_000_000);
+    const maxChars = input["maxChars"] === undefined
+      ? READ_DEFAULT_CHARS
+      : Math.max(1, Math.min(requiredInteger(input, "maxChars", 0, 200_000) || READ_DEFAULT_CHARS, READ_MAX_CHARS));
+    const timeoutMs = input["timeoutMs"] === undefined ? undefined : requiredInteger(input, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS);
+    const spec: BrowserPageTextSpec = {
+      ...(selector === undefined ? {} : { selector }),
+      offset,
+      maxChars
+    };
+
+    const readTab = async (pageId: string): Promise<Record<string, unknown> & { readonly ok: boolean }> => {
+      let page: BrowserPageText = await this.#withPageReadLease(pageId, lease =>
+        this.#browser.readPageText(pageId, lease, spec, timeoutMs));
+      let unmatched = false;
+      if (page.ok && !page.found && selector !== undefined) {
+        unmatched = true;
+        page = await this.#withPageReadLease(pageId, lease =>
+          this.#browser.readPageText(pageId, lease, { offset, maxChars }, timeoutMs));
+      }
+      if (!page.ok) {
+        return { ok: false, url: page.url, message: page.error ?? "The page could not be read." };
+      }
+      const end = offset + page.text.length;
+      const hints: string[] = [];
+      if (unmatched) hints.push(`Selector "${selector}" matched no element; returned whole-page text.`);
+      if (!unmatched && page.length === 0) hints.push("No visible text on this page; use screenshot or snapshot.");
+      return {
+        ok: true,
+        url: page.url,
+        ...(page.title ? { title: page.title } : {}),
+        text: page.text,
+        chars: page.length,
+        ...(end < page.length ? { truncated: true, nextOffset: end } : {}),
+        ...(hints.length > 0 ? { hint: hints.join(" ") } : {})
+      };
+    };
+
+    const results: Array<Record<string, unknown> & { readonly ok: boolean }> = [];
+    if (addresses.length === 0) {
+      const pageId = this.#unifiedPageId(input);
+      results.push({ targetId: pageId, ...(await readTab(pageId)) });
+    } else {
+      const opened: Array<{ readonly url: string; readonly pageId?: string; readonly message?: string }> = [];
+      for (const address of addresses) {
+        signal?.throwIfAborted();
+        try {
+          let openedPageId: string | undefined;
+          await this.#openOwnedPage(address, label, page => {
+            openedPageId = page.id;
+            return this.#result("open", { tab: publicPage(page) });
+          });
+          opened.push(openedPageId !== undefined
+            ? { url: address, pageId: openedPageId }
+            : { url: address, message: "The page could not be opened." });
+        } catch (error) {
+          opened.push({ url: address, message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      try {
+        const readPages = await Promise.all(opened.map(async tab => {
+          if (tab.pageId === undefined) return { ok: false, requested: tab.url, message: tab.message ?? "The page could not be opened." };
+          try {
+            const page = await readTab(tab.pageId);
+            const record: Record<string, unknown> & { readonly ok: boolean } = {
+              ...(page["url"] === tab.url ? {} : { requested: tab.url }),
+              ...(keep ? { targetId: tab.pageId, ...(label === undefined ? {} : { label }) } : {}),
+              ...page
+            };
+            return record;
+          } catch (error) {
+            return { ok: false, requested: tab.url, message: error instanceof Error ? error.message : String(error) };
+          }
+        }));
+        results.push(...readPages);
+      } finally {
+        if (!keep) {
+          for (const tab of opened) {
+            if (tab.pageId !== undefined) {
+              await this.#closeOwnedPage(tab.pageId, () => this.#result("close", { closedTargetId: tab.pageId })).catch(() => undefined);
+            }
+          }
+        }
+      }
+    }
+    const failed = results.filter(page => !page.ok).length;
+    const ok = failed < results.length;
+    if (!ok) {
+      return browserError("read", {
+        pages: results,
+        message: results.length === 1 && typeof results[0]?.["message"] === "string"
+          ? results[0]["message"]
+          : "All requested pages could not be read."
+      });
+    }
+    return this.#result("read", {
+      ...(failed > 0 ? { failed } : {}),
+      pages: results
+    });
+  }
+
+  async #executeBatch(
+    input: Readonly<Record<string, unknown>>,
+    signal: AbortSignal | undefined,
+    directoryPages?: ReadonlySet<string>,
+    captureClickDownloads = false
+  ): Promise<BridgeToolCallResult> {
+    const rawSteps = input["steps"];
+    if (!Array.isArray(rawSteps) || rawSteps.length === 0 || rawSteps.length > BATCH_MAX_STEPS) {
+      throw new Error(`batch requires 1 to ${BATCH_MAX_STEPS} step objects.`);
+    }
+    const steps: Readonly<Record<string, unknown>>[] = [];
+    let imageSteps = 0;
+    for (const [index, rawStep] of rawSteps.entries()) {
+      if (!isRecord(rawStep)) throw new Error(`batch step ${index} must be an object.`);
+      assertObjectArguments(rawStep, unifiedSchema, `Browser batch step ${index}`);
+      const stepAction = requiredEnum(rawStep, "action", unifiedActions);
+      if (stepAction === "batch") throw new Error("Nested batch actions are not supported.");
+      if (!BATCH_ACTIONS.has(stepAction)) {
+        throw new Error(`batch step ${index} action "${stepAction}" is not allowed inside batch.`);
+      }
+      if (rawStep["target"] !== undefined || rawStep["node"] !== undefined || rawStep["backend"] !== undefined || rawStep["profile"] !== undefined) {
+        throw new Error(`batch step ${index} cannot override target, node, backend, or profile.`);
+      }
+      if (stepAction === "screenshot" || stepAction === "snapshot") imageSteps += 1;
+      if (stepAction === "cdp") {
+        const issue = cdpCommandIssue(parseCdpCommands(rawStep["commands"]));
+        if (issue !== undefined) throw new Error(`batch step ${index}: ${issue}`);
+      }
+      if (stepAction === "read") {
+        if (rawStep["url"] !== undefined && rawStep["pages"] !== undefined) throw new Error(`batch step ${index}: read accepts either url or pages.`);
+        if (rawStep["url"] !== undefined) agentUrl(requiredString(rawStep, "url", 8_192));
+        if (rawStep["pages"] !== undefined) requiredStringArray(rawStep, "pages", READ_MAX_PAGES, 8_192).forEach(agentUrl);
+      }
+      if (stepAction === "open" && rawStep["url"] !== undefined) agentUrl(requiredString(rawStep, "url", 8_192));
+      if (stepAction === "navigate") agentUrl(requiredString(rawStep, "url", 8_192));
+      const stepAfterSnapshot = optionalRecord(rawStep, "afterSnapshot");
+      if (stepAfterSnapshot !== undefined) {
+        const request = optionalRecord(rawStep, "request");
+        if (!AFTER_SNAPSHOT_ACTIONS.has(stepAction) || (stepAction === "act" && request?.["kind"] === "close")) {
+          throw new Error(`batch step ${index}: afterSnapshot is not allowed on action "${stepAction}".`);
+        }
+        assertObjectArguments(stepAfterSnapshot, afterSnapshotSchema, `Browser batch step ${index} afterSnapshot`);
+      }
+      steps.push(rawStep);
+    }
+    if (imageSteps > BATCH_MAX_IMAGES) {
+      throw new Error(`batch allows at most ${BATCH_MAX_IMAGES} screenshot/snapshot steps.`);
+    }
+
+    const batchEpoch = this.#syncResultEpoch();
+    let currentTargetId = optionalString(input, "targetId", 512);
+    const done: unknown[] = [];
+    const images: McpCallResult["content"][number][] = [];
+    let failed = false;
+    for (const step of steps) {
+      signal?.throwIfAborted();
+      if (this.#syncResultEpoch() !== batchEpoch) {
+        done.push({
+          ok: false,
+          action: "batch",
+          errorCode: "BROWSER_MODE_CHANGED",
+          message: "Browser mode or generation changed mid-batch; remaining steps were skipped."
+        });
+        failed = true;
+        break;
+      }
+      const stepAction = String(step["action"]);
+      const stepRequest = optionalRecord(step, "request");
+      const usesCurrentTab = BATCH_TAB_ACTIONS.has(stepAction)
+        && !(stepAction === "read" && (step["url"] !== undefined || step["pages"] !== undefined));
+      const inherits = currentTargetId !== undefined
+        && step["targetId"] === undefined
+        && stepRequest?.["targetId"] === undefined
+        && usesCurrentTab;
+      const resolvedStep = inherits ? { ...step, targetId: currentTargetId } : step;
+      let ran: BridgeToolCallResult;
+      try {
+        ran = await this.#executeUnified(resolvedStep, signal, directoryPages, captureClickDownloads);
+      } catch (error) {
+        done.push({
+          ok: false,
+          action: stepAction,
+          errorCode: "BROWSER_RUNTIME_ACTION_FAILED",
+          message: error instanceof Error ? error.message : String(error)
+        });
+        failed = true;
+        break;
+      }
+      done.push(ran.structuredContent ?? null);
+      for (const block of ran.content) {
+        if (isRecord(block) && block["type"] === "image") images.push(block);
+      }
+      const payload = ran.structuredContent;
+      const nextTargetId = extractResultTargetId(isRecord(payload?.["data"]) ? payload["data"] : undefined);
+      const closed = stepAction === "close" || (stepAction === "act" && stepRequest?.["kind"] === "close");
+      if (!ran.isError && payload?.["ok"] === true) {
+        if (closed) currentTargetId = undefined;
+        else if (nextTargetId !== undefined) currentTargetId = nextTargetId;
+      }
+      if (ran.isError || payload?.["ok"] !== true) {
+        failed = true;
+        break;
+      }
+    }
+    const summary: Record<string, unknown> = {
+      completed: failed ? done.length - 1 : done.length,
+      total: steps.length,
+      ...(failed ? {
+        failedStep: done.length - 1,
+        hint: "Steps after failedStep were not executed. Earlier steps may have taken effect; inspect the current page before continuing."
+      } : {}),
+      steps: done
+    };
+    if (failed) {
+      const errorPayload = { ok: false, action: "batch", ...summary };
+      return {
+        ...publicTextResult(errorPayload, true),
+        content: [...publicTextResult(errorPayload, true).content, ...images],
+        structuredContent: errorPayload
+      };
+    }
+    return images.length > 0 ? this.#mixedResult("batch", summary, images) : this.#result("batch", summary);
   }
 
   async #executeUnifiedAct(
@@ -2517,6 +2929,14 @@ function validateRemoteBrowserInput(
     const value = optionalString(input, "url", 8_192);
     if (value !== undefined) agentUrl(value);
   }
+  if (action === "cdp") {
+    const issue = cdpCommandIssue(parseCdpCommands(input["commands"]));
+    if (issue !== undefined) throw new Error(issue);
+  }
+  if (action === "read") {
+    if (input["url"] !== undefined) agentUrl(requiredString(input, "url", 8_192));
+    if (input["pages"] !== undefined) requiredStringArray(input, "pages", READ_MAX_PAGES, 8_192).forEach(agentUrl);
+  }
   if (action === "upload") {
     for (const id of requiredStringArray(input, "paths", 16, 512)) {
       if (/[\\/\0]/u.test(id) || /^[A-Za-z]:/u.test(id)) {
@@ -2561,6 +2981,7 @@ function scopedRemotePageId(
 ): string | undefined {
   switch (action) {
     case "setBackend": throw new Error("Remote Browser mode switching is not advertised.");
+    case "batch": throw new Error("Remote Browser batch requires individual node actions.");
     case "doctor":
     case "status":
     case "start":
@@ -2572,6 +2993,17 @@ function scopedRemotePageId(
     case "saveRecipe":
     case "recipeHelp":
       return undefined;
+    case "read":
+      if (input["url"] !== undefined || input["pages"] !== undefined) return undefined;
+      if (typeof input["targetId"] !== "string") {
+        throw new Error("Session-scoped remote Browser read without url/pages requires an exact targetId.");
+      }
+      return requiredString(input, "targetId", 512);
+    case "cdp":
+      if (typeof input["targetId"] !== "string") {
+        throw new Error("Session-scoped remote Browser actions require an exact targetId.");
+      }
+      return requiredString(input, "targetId", 512);
     case "act": {
       const request = requiredRecord(input, "request");
       const candidate = request["targetId"] ?? input["targetId"];
@@ -3270,4 +3702,41 @@ function agentUrl(value: string): string {
     throw new Error("Browser navigation URLs containing fragments or credential-shaped query values require human takeover.");
   }
   return normalized;
+}
+
+function parseCdpCommands(raw: unknown): BrowserCdpCommand[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) {
+    throw new Error("cdp requires 1 to 20 command objects.");
+  }
+  return raw.map((item, index) => {
+    if (!isRecord(item)) throw new Error(`cdp command ${index} must be an object.`);
+    assertObjectArguments(item, cdpCommandSchema, `Browser cdp command ${index}`);
+    const method = requiredString(item, "method", 128);
+    const params = optionalRecord(item, "params");
+    return params === undefined ? { method } : { method, params };
+  });
+}
+
+function extractResultTargetId(data: Readonly<Record<string, unknown>> | undefined): string | undefined {
+  if (!data) return undefined;
+  if (typeof data["targetId"] === "string" && data["targetId"].length > 0) return data["targetId"];
+  const tab = isRecord(data["tab"]) ? data["tab"] : undefined;
+  if (typeof tab?.["id"] === "string" && tab["id"].length > 0) return tab["id"];
+  const page = isRecord(data["page"]) ? data["page"] : undefined;
+  if (typeof page?.["id"] === "string" && page["id"].length > 0) return page["id"];
+  return undefined;
+}
+
+function trimSnapshotText(
+  snapshot: string,
+  maxChars: number
+): { readonly text: string; readonly truncated: boolean; readonly originalChars: number } {
+  if (snapshot.length <= maxChars) return { text: snapshot, truncated: false, originalChars: snapshot.length };
+  const prefix = snapshot.slice(0, maxChars);
+  const newline = prefix.lastIndexOf("\n");
+  return {
+    text: newline >= 0 ? prefix.slice(0, newline) : prefix,
+    truncated: true,
+    originalChars: snapshot.length
+  };
 }

@@ -29,7 +29,7 @@ import type { DiscoveredNodeRecord, LanDiscoveryService } from "./lan-discovery.
 export const BROWSER_AUTOMATION_ACTIONS = [
   "doctor", "status", "start", "stop", "profiles", "tabs", "open", "focus", "close",
   "snapshot", "screenshot", "navigate", "console", "pdf", "upload", "dialog", "act",
-  "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp"
+  "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp", "cdp", "read"
 ] as const satisfies readonly BrowserAutomationAction[];
 
 export const BROWSER_AUTOMATION_ACT_KINDS = [
@@ -603,7 +603,8 @@ export function assertActionCapabilities(
   capabilities: ReadonlySet<BrowserRemoteNodeCapability>
 ): BrowserAutomationActKind | undefined {
   if (action === "setBackend") throw new Error("Browser mode switching is owned by local Settings and cannot be dispatched to a Browser node.");
-  if (!BROWSER_AUTOMATION_ACTIONS.includes(action)) throw new Error("Browser automation action is invalid.");
+  if (action === "batch") throw new Error("Remote Browser batch requires individual node actions.");
+  if (!(BROWSER_AUTOMATION_ACTIONS as readonly BrowserAutomationAction[]).includes(action)) throw new Error("Browser automation action is invalid.");
   if (!capabilities.has(`action:${action}`)) throw new Error(`Browser automation node does not advertise action:${action}.`);
   let kind: BrowserAutomationActKind | undefined;
   if (action === "act") {

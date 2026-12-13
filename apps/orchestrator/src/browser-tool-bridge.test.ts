@@ -181,6 +181,20 @@ function fixture(
     handleDialog: vi.fn(async () => undefined),
     evaluatePage: vi.fn(async () => ({ value: "safe" })),
     evaluateBundledRecipe: vi.fn(async () => ({ value: "bundled" })),
+    readPageText: vi.fn(async (pageId: string, _lease: BrowserLease, spec?: { selector?: string }) => ({
+      ok: true,
+      url: `https://example.test/${pageId}`,
+      title: `Title ${pageId}`,
+      readyState: "complete",
+      found: spec?.selector !== "#missing",
+      length: spec?.selector === "#missing" ? 0 : 12,
+      text: spec?.selector === "#missing" ? "" : `Text ${pageId}`
+    })),
+    runCdpCommands: vi.fn(async (pageId: string, _lease: BrowserLease, commands: readonly { method: string }[]) => ({
+      ok: true,
+      targetId: pageId,
+      results: commands.map(command => ({ method: command.method, ok: true, result: { ok: true } }))
+    })),
     checkPageGuard: vi.fn(async () => true),
     extract: vi.fn(async () => ({ ok: true as const, count: 1, records: [{ title: "Example" }] })),
     readResponseBody: vi.fn(async () => ({
@@ -686,12 +700,12 @@ describe("BrowserToolBridgeProvider", () => {
       "mode", "snapshotFormat", "refs", "interactive", "compact", "depth", "selector", "frame", "labels", "urls",
       "fullPage", "ref", "type", "level", "paths", "inputRef", "query", "timeoutMs", "dialogId",
       "accept", "promptText", "filter", "clear", "extract", "recipeId", "inputs", "site", "intent", "deferValidation", "recipeDraft",
-      "siteGuideDraft", "request"
+      "siteGuideDraft", "request", "steps", "commands", "pages", "keep", "afterSnapshot"
     ]);
     expect(schema.properties["action"]?.enum).toEqual([
       "doctor", "status", "setBackend", "start", "stop", "profiles", "tabs", "open", "focus", "close",
       "snapshot", "screenshot", "navigate", "console", "pdf", "upload", "dialog", "act",
-      "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp"
+      "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp", "batch", "cdp", "read"
     ]);
     expect(schema.properties["request"]?.properties?.["kind"]?.enum).toEqual([
       "click", "clickCoords", "type", "press", "hover", "drag", "select", "fill", "resize",
@@ -1593,3 +1607,156 @@ function browserBridgeContext(
     requestBodyHash: `sha256:${bodySeed.repeat(64)}`
   };
 }
+
+describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => {
+  it("runs whitelisted cdp commands with afterSnapshot and rejects disallowed CDP domains", async () => {
+    const { bridge, browser } = fixture();
+    await expect(bridge.callTool("browser", {
+      action: "cdp",
+      targetId: "page-1",
+      commands: [{ method: "Network.getCookies" }]
+    })).rejects.toThrow(/Network\.getCookies/u);
+
+    const res = await bridge.callTool("browser", {
+      action: "cdp",
+      targetId: "page-1",
+      commands: [{ method: "nodes", params: { filter: "Submit" } }],
+      afterSnapshot: { maxChars: 2000 }
+    });
+    expect(res.structuredContent).toMatchObject({
+      ok: true,
+      action: "cdp",
+      data: {
+        targetId: "page-1",
+        results: [{ method: "nodes", ok: true }],
+        afterSnapshot: { ok: true, snapshot: '- button "Continue"' }
+      }
+    });
+    expect(browser.runCdpCommands).toHaveBeenCalledOnce();
+    expect(browser.snapshot).toHaveBeenCalledOnce();
+  });
+
+  it("reads single tabs with selector fallback and reads multiple pages concurrently while auto-closing unless keep=true", async () => {
+    const { bridge, browser } = fixture();
+    let seq = 10;
+    (browser.createPage as ReturnType<typeof vi.fn>).mockImplementation(async (_lease: unknown, url?: string) => ({
+      id: `page-${++seq}`,
+      url: url ?? "https://open.test/",
+      title: "Opened",
+      state: "ready" as const
+    }));
+
+    const fallback = await bridge.callTool("browser", {
+      action: "read",
+      targetId: "page-1",
+      selector: "#missing"
+    });
+    expect(fallback.structuredContent).toMatchObject({
+      ok: true,
+      action: "read",
+      data: {
+        pages: [expect.objectContaining({ ok: true, text: "Text page-1", hint: expect.stringContaining('Selector "#missing"') })]
+      }
+    });
+
+    const multi = await bridge.callTool("browser", {
+      action: "read",
+      pages: ["https://one.example.test/", "https://two.example.test/"]
+    });
+    expect(multi.structuredContent).toMatchObject({
+      ok: true,
+      action: "read",
+      data: {
+        pages: [
+          expect.objectContaining({ ok: true, requested: "https://one.example.test/", text: "Text page-11" }),
+          expect.objectContaining({ ok: true, requested: "https://two.example.test/", text: "Text page-12" })
+        ]
+      }
+    });
+    expect(browser.closePage).toHaveBeenCalledTimes(2);
+
+    const kept = await bridge.callTool("browser", {
+      action: "read",
+      url: "https://keep.example.test/",
+      keep: true,
+      label: "docs"
+    });
+    expect(kept.structuredContent).toMatchObject({
+      ok: true,
+      action: "read",
+      data: {
+        pages: [expect.objectContaining({ ok: true, targetId: "page-13", label: "docs" })]
+      }
+    });
+    expect(browser.closePage).toHaveBeenCalledTimes(2);
+  });
+
+  it("executes batch steps with targetId propagation, fail-fast stopping, and rejects invalid batch shapes", async () => {
+    const { bridge, browser } = fixture();
+    await expect(bridge.callTool("browser", {
+      action: "batch",
+      steps: [{ action: "batch", steps: [{ action: "tabs" }] }]
+    })).rejects.toThrow(/Nested batch/u);
+    await expect(bridge.callTool("browser", {
+      action: "batch",
+      steps: [
+        { action: "screenshot", targetId: "page-1" },
+        { action: "screenshot", targetId: "page-1" },
+        { action: "screenshot", targetId: "page-1" },
+        { action: "screenshot", targetId: "page-1" }
+      ]
+    })).rejects.toThrow(/at most 3/u);
+    await expect(bridge.callTool("browser", {
+      action: "act",
+      targetId: "page-1",
+      request: { kind: "close" },
+      afterSnapshot: {}
+    })).rejects.toThrow(/afterSnapshot/u);
+
+    const ran = await bridge.callTool("browser", {
+      action: "batch",
+      steps: [
+        { action: "open", url: "https://open.test/" },
+        { action: "act", request: { kind: "click", selector: "#go" }, afterSnapshot: { compact: true } },
+        { action: "read" }
+      ]
+    });
+    expect(ran.structuredContent).toMatchObject({
+      ok: true,
+      action: "batch",
+      data: {
+        completed: 3,
+        total: 3,
+        steps: [
+          expect.objectContaining({ ok: true, action: "open" }),
+          expect.objectContaining({ ok: true, action: "act", data: expect.objectContaining({ afterSnapshot: expect.objectContaining({ ok: true }) }) }),
+          expect.objectContaining({ ok: true, action: "read" })
+        ]
+      }
+    });
+    // Step 2 (click) inherited page-2 opened by Step 1.
+    expect((browser.act as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe("page-2");
+    // Step 3 (read) inherited page-1 returned by browser.act mock.
+    expect((browser.readPageText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe("page-1");
+
+    // Fail-fast stops remaining steps when one fails.
+    (browser.act as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("Element missing"));
+    const failed = await bridge.callTool("browser", {
+      action: "batch",
+      targetId: "page-1",
+      steps: [
+        { action: "act", request: { kind: "click", selector: "#missing" } },
+        { action: "read" }
+      ]
+    });
+    expect(failed.isError).toBe(true);
+    expect(failed.structuredContent).toMatchObject({
+      ok: false,
+      action: "batch",
+      completed: 0,
+      total: 2,
+      failedStep: 0
+    });
+    expect((browser.readPageText as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
+});
