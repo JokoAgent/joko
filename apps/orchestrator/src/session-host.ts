@@ -616,7 +616,8 @@ interface QuietScheduleArchive {
   readonly binding: string;
   readonly targetRevision: string;
   readonly scheduleRevision: string;
-  readonly decision: "agent" | "precheck" | "unused_fresh";
+  readonly decision: "agent" | "precheck" | "unused_fresh" | "script";
+  readonly parentScriptRunId?: string;
 }
 
 interface ScheduledWorktreeOwner {
@@ -958,6 +959,13 @@ export interface EnqueueServiceInput {
   readonly sessionId: string;
   readonly prompt: PromptInput;
   readonly source: "schedule" | "system";
+  /** Host decision for a script-dispatched child, independent of the parent script's receipt. */
+  readonly scheduleScriptDispatch?: {
+    readonly scheduleId: string;
+    readonly silent: boolean;
+    readonly requestDigest: string;
+    readonly targetTitle: string;
+  };
   /** A Telegram admission may keep this prompt only in the current process. */
   readonly protectedMessagingRequestId?: string;
   readonly parentRunId?: string;
@@ -3768,7 +3776,8 @@ export class SessionHost {
   }
 
   /** An occurrence can return only its own temporary or previously archived task to archive. */
-  trackQuietScheduleArchive(scheduleId: string, runId: string, sessionId: string, since: bigint, decision: QuietScheduleArchive["decision"]): void {
+  trackQuietScheduleArchive(scheduleId: string, runId: string, sessionId: string, since: bigint,
+    decision: QuietScheduleArchive["decision"], parentScriptRunId?: string): void {
     if (this.#store.findPendingScheduleDeletionCleanupForSchedule(scheduleId)) return;
     const session = this.#store.findSession(sessionId);
     if (!session) return;
@@ -3780,6 +3789,7 @@ export class SessionHost {
     const scheduleRevision = schedule?.revision ?? 0n;
     this.#store.setSetting("service", QUIET_SCHEDULE_ARCHIVE_SCOPE, stableId("quiet-archive", runId), {
       sessionId, scheduleId, runId, decision, since: since.toString(),
+      ...(decision === "script" && parentScriptRunId ? { parentScriptRunId } : {}),
       binding: quietScheduleBinding(session.descriptor),
       targetRevision: this.#store.getTarget(session.descriptor.targetId).revision.toString(),
       scheduleRevision: scheduleRevision.toString()
@@ -3809,7 +3819,7 @@ export class SessionHost {
         store.deleteSetting("service", QUIET_SCHEDULE_ARCHIVE_SCOPE, operationId);
         return;
       }
-      const history = store.findScheduleRunByRunId(runId);
+      const history = store.findScheduleRunByRunId(candidate.parentScriptRunId ?? runId);
       const run = store.findRun(runId)?.descriptor;
       const session = store.findSession(sessionId);
       const schedule = store.findSchedule(scheduleId);
@@ -3837,8 +3847,10 @@ export class SessionHost {
         && !store.hasActiveSessionBackgroundTasks(sessionId) && !store.hasActivitySinceScheduleStart(sessionId, runId, BigInt(candidate.since));
       const quiet = candidate.decision === "precheck"
         ? history?.status === "skipped" && schedule?.sessionId === sessionId
-        : candidate.decision === "agent"
-          && history?.status === "success" && history.sessionId === sessionId && run?.state === "completed" && isSilentTaskRun(store, sessionId, runId);
+        : history?.status === "success" && run?.state === "completed" && run.sessionId === sessionId
+          && isSilentTaskRun(store, sessionId, runId)
+          && ((candidate.decision === "agent" && history.sessionId === sessionId) ||
+            (candidate.decision === "script" && candidate.parentScriptRunId === history.runId && run.source === "schedule"));
       const eligible = quiet && history?.scheduleId === scheduleId && session && schedule && target
         && schedule.revision.toString() === candidate.scheduleRevision && target.descriptor.trusted
         && target.revision.toString() === candidate.targetRevision && this.isOrdinarySession(session, false, true)
@@ -4896,6 +4908,9 @@ export class SessionHost {
 
   enqueueServiceInput(input: EnqueueServiceInput): OperationExecution<EnqueueResult> {
     this.#assertOpen();
+    if (input.scheduleScriptDispatch && (input.source !== "schedule" || !input.operationId.startsWith("schedule-script-"))) {
+      throw new StoreError("A script dispatch receipt requires its Scheduler operation.");
+    }
     if (input.prompt.backgroundCommandContinuation && !this.#hostedCommandAdmissions.delete(input.prompt)) throw new StoreError("Background command continuation requires its original project Host.");
     if (input.prompt.inputHandoffContinuation && !this.#inputHandoffAdmissions.has(input.prompt)) throw new StoreError("Input handoff completion requires its original coordinator scope.");
     const acceptedPrompt = this.canonicalQueuedPrompt(input.sessionId, this.collaborationPrompt(input));
@@ -4972,6 +4987,7 @@ export class SessionHost {
           sessionId: input.sessionId,
           prompt: durablePrompt,
           source: input.source,
+          ...(input.scheduleScriptDispatch === undefined ? {} : { scheduleScriptDispatch: input.scheduleScriptDispatch }),
           ...(protectedRequestId === undefined ? {} : { protectedMessagingRequestId: protectedRequestId }),
           ...(input.parentRunId === undefined ? {} : { parentRunId: input.parentRunId }),
           ...(input.originSessionId === undefined ? {} : { originSessionId: input.originSessionId }),

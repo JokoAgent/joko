@@ -48,7 +48,14 @@ export interface ScheduleScriptCapabilityCall {
   readonly params: Readonly<Record<string, unknown>>;
 }
 
+export interface QuietScriptRestore {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly since: bigint;
+}
+
 export interface ScheduleScriptCapabilityContext {
+  readonly onQuietRestore?: (restore: QuietScriptRestore) => void;
   readonly schedule: ScheduleRecord;
   readonly runId: string;
   readonly signal: AbortSignal;
@@ -66,6 +73,7 @@ export interface ScheduleScriptCapabilityBroker {
 }
 
 export interface ExecuteScheduleScriptInput {
+  readonly onQuietRestore?: (restore: QuietScriptRestore) => void;
   readonly command: string;
   readonly cwd: string;
   readonly schedule: ScheduleRecord;
@@ -314,7 +322,8 @@ export async function executeScheduleScript(
         const result = await input.broker.call(
           { id: frame.id, method: frame.method, params: frame.params },
           granted,
-          { schedule, runId: input.runId, signal, assertCurrent }
+          { schedule, runId: input.runId, signal, assertCurrent,
+            ...(input.onQuietRestore && { onQuietRestore: input.onQuietRestore }) }
         );
         if (writeFrame({ type: "call_result", id: frame.id, ok: true, result }) === "invalid") {
           const error = {

@@ -110,6 +110,7 @@ import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { SchedulerOccurrenceRecovery } from "./scheduler-occurrence-recovery.js";
 import { SchedulerRuntimeState } from "./scheduler-runtime-state.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
+import { isSilentTaskRun } from "./session-task-activity.js";
 import type { ScheduleScriptInput, ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
 import { SessionHost, type InteractionDecisionSubmission, type WorkspaceRunCapture, type PartnerLearningHostPort } from "./session-host.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
@@ -12477,15 +12478,16 @@ describe("SessionHost", () => {
     expect(fixture.store.listScheduleRuns("schedule-script-zero-cost")[0]?.sessionId).toBe(boundSessionId);
   });
 
-  it.each(["created", "queued", "restored"] as const)("handles a %s task through the real script dispatch capability and keeps its task link", async wakeKind => {
-    const fixture = await createFixture();
+  it.each(["created", "queued", "restored", "quiet", "quiet-restored", "quiet-failed"] as const)("handles a %s task through the real script dispatch capability and keeps its task link", async wakeKind => {
+    const fixture = await createFixture(undefined, { createScheduleRunNotifications: store => new ScheduleRunNotificationController(store) });
+    const silent = wakeKind.startsWith("quiet");
     let activeTurn!: AdapterContext;
     let existingSessionId: string | undefined;
     if (wakeKind !== "created") {
       existingSessionId = (await fixture.host.createSession({ operationId: "script-busy-session", connection: fixture.connection,
         targetId: "target-one", title: "Busy task", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
     }
-    if (wakeKind === "restored") {
+    if (wakeKind === "restored" || wakeKind === "quiet-restored") {
       await fixture.host.closeIfActive(existingSessionId!);
       fixture.store.updateSession(existingSessionId!, { archived: true });
     }
@@ -12495,7 +12497,11 @@ describe("SessionHost", () => {
         prompt: { text: "The current turn", images: [], files: [], mentions: [], disposition: "prompt" } });
       await eventually(() => fixture.store.getQueueItem(prior.value.queueItemId).state === "backend_accepted");
     }
-    const params = { message: "inspect the workspace", title: "Dispatched task", target_session_id: existingSessionId };
+    if (wakeKind === "quiet-failed") vi.spyOn(fixture.adapter, "send").mockRejectedValueOnce(new JokoError({
+      code: "DISPATCH_FAILED", message: "The dispatched task failed.", phase: "dispatch", retryable: false, stateMayHaveChanged: false,
+      recovery: "Review the failed run."
+    }));
+    const params = { message: "inspect the workspace", title: "Dispatched task", target_session_id: existingSessionId, ...(silent && { silent }) };
     const scriptPath = join(fixture.directory, "schedule-dispatch.mjs");
     writeFileSync(scriptPath, [
       "import { createInterface } from 'node:readline';",
@@ -12563,7 +12569,51 @@ describe("SessionHost", () => {
       expect(fixture.store.findQueueItemByRunId(taskId, receipt.run_id)?.state).toBe("accepted");
       await activeTurn.emit({ type: "done", outcome: "completed" });
     }
-    await eventually(() => fixture.store.getRun(receipt.run_id).descriptor.state === "completed");
+    const failed = wakeKind === "quiet-failed";
+    await eventually(() => fixture.store.getRun(receipt.run_id).descriptor.state === (failed ? "failed" : "completed"));
+    await fixture.host.reconcileScheduledWorktrees();
+    expect(isSilentTaskRun(fixture.store, taskId, receipt.run_id)).toBe(silent && !failed);
+    if (silent && !failed) expect(fixture.store.findSessionAttention(taskId)?.kind).not.toBe("done");
+    else expect(fixture.store.findSessionAttention(taskId)?.kind).toBe(failed ? "error" : "done");
+    if (wakeKind === "quiet-restored") await eventually(() => fixture.store.getSession(taskId).descriptor.archived);
+    else expect(fixture.store.getSession(taskId).descriptor.archived).toBe(false);
+    expect(fixture.store.listScheduleRuns("schedule-script-dispatch")).toHaveLength(1);
+  });
+
+  it("replays a targeted script dispatch across occurrences without waking the archived task or accepting a different payload", async () => {
+    const f = await createFixture();
+    const sessionId = (await f.host.createSession({ operationId: "delivery-target", connection: f.connection, targetId: "target-one",
+      title: "Delivery recipient", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+    seedScriptSchedule(f, "delivery");
+    const receipts: Array<{ run_id: string; target_title: string }> = [];
+    const coordinator = new ScheduleCoordinator(f.store, f.host, { executeScript: async input => {
+      const call = (id: string, params: Record<string, unknown>) => input.broker.call({
+        id, method: "sessions.dispatch", params
+      }, new Set(input.capabilities), scriptScope(input));
+      const params = { message: "Only once", target_session_id: sessionId, idempotency_key: "private-delivery-key" };
+      await expect(call("no-target", { message: "Never send", idempotency_key: "a" })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+      await expect(call("bad-flag", { ...params, silent: "yes" })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+      await expect(call("bad-key", { ...params, idempotency_key: "x".repeat(513) })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+      const receipt = await call("send", params) as typeof receipts[number];
+      receipts.push(receipt);
+      await expect(call("retry", params)).resolves.toEqual(receipt);
+      await expect(call("changed", { ...params, message: "Different" })).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(call("silence", { ...params, silent: true })).rejects.toMatchObject({ code: "CONFLICT" });
+      return { durationMs: 1, stderr: "", stderrTruncated: false };
+    } });
+    cleanups.push(() => coordinator.stop());
+    expect((await coordinator.runNowWithResult("delivery", "first-delivery")).status).toBe("success");
+    await eventually(() => f.store.getRun(receipts[0]!.run_id).descriptor.state === "completed");
+    await f.host.closeIfActive(sessionId);
+    f.store.updateSession(sessionId, { archived: true, title: "Renamed" });
+    expect((await coordinator.runNowWithResult("delivery", "next-delivery")).status).toBe("success");
+    expect(receipts).toHaveLength(2);
+    expect(receipts[1]).toEqual(receipts[0]);
+    expect(f.store.getSession(sessionId).descriptor.archived).toBe(true);
+    expect(f.store.listSessions()).toHaveLength(1);
+    expect(f.store.listRuns({ sessionId })).toHaveLength(1);
+    const item = f.store.findQueueItemByRunId(sessionId, receipts[0]!.run_id, { includeCleared: true })!;
+    expect(JSON.stringify(f.store.getOperation(item.operationId).body)).not.toContain("private-delivery-key");
   });
 
   it.each(["agent", "script"] as const)("rechecks the execution slot after a passing %s precheck and retries the one-shot", async mode => {

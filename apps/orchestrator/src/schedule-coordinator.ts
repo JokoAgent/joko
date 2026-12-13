@@ -43,6 +43,7 @@ import {
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import {
   executeScheduleScript,
+  type QuietScriptRestore,
   type ScheduleScriptCapabilityBroker,
   type ScheduleScriptExecutionResult,
   type ScheduleScriptInput
@@ -1516,7 +1517,9 @@ export class ScheduleCoordinator {
     };
     try {
       assertCurrent();
+      const quietRestores: QuietScriptRestore[] = [];
       const result = await this.#executeScript({
+        onQuietRestore: restore => { assertCurrent(); quietRestores.push(restore); },
         command: config.command,
         cwd: executionTarget.workspaceRoot,
         schedule: runningSchedule,
@@ -1537,6 +1540,7 @@ export class ScheduleCoordinator {
         costAttribution: "zero"
       };
       this.recordScriptSuccess({
+        quietRestores,
         schedule: runningSchedule,
         operationId: input.operationId,
         runId: input.runId,
@@ -1546,6 +1550,7 @@ export class ScheduleCoordinator {
         ...(sessionId === undefined ? {} : { sessionId }),
         detail
       });
+      if (quietRestores.length) void this.#host.reconcileScheduledWorktrees();
       return { runId: input.runId, ...(sessionId === undefined ? {} : { sessionId }), status: "success" };
     } catch (error) {
       if (this.#recovery.wasForceReleased(input.signal) || !ownsOccurrence()) return { runId: input.runId, status: "failed" };
@@ -1574,6 +1579,7 @@ export class ScheduleCoordinator {
   }
 
   private recordScriptSuccess(input: {
+    readonly quietRestores: readonly QuietScriptRestore[];
     readonly schedule: ScheduleRecord;
     readonly operationId: string;
     readonly runId: string;
@@ -1597,6 +1603,7 @@ export class ScheduleCoordinator {
         }
       },
       (store) => {
+        const sameRevision = store.findSchedule(input.schedule.id)?.revision === input.schedule.revision;
         advanceScheduleWithoutSession(store, input.schedule, input.scheduledAt, input.nextRunAt, finishedAt, input);
         store.recordScheduleOccurrence({
           scheduleId: input.schedule.id,
@@ -1609,6 +1616,10 @@ export class ScheduleCoordinator {
           status: "success",
           detail: input.detail
         });
+        if (sameRevision) for (const restored of input.quietRestores) {
+          this.#host.trackQuietScheduleArchive(input.schedule.id, restored.runId, restored.sessionId, restored.since,
+            "script", input.runId);
+        }
         return { runId: input.runId, status: "success" };
       }
     );

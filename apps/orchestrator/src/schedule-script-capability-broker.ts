@@ -21,8 +21,8 @@ const METHOD_CATALOG = [
   {
     method: "sessions.dispatch",
     capability: "sessions.dispatch" as const,
-    params: "{message,title?,target_session_id?}",
-    description: "Create or wake a task in this Schedule workspace and queue one message."
+    params: "{message,title?,target_session_id?,idempotency_key?,silent?}",
+    description: "Queue one message. A target allows a stable delivery key. Silent suppresses only the dispatched turn's successful completion notice."
   }
 ] as const;
 
@@ -80,7 +80,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       );
     }
     requireCapability(granted, "sessions.dispatch");
-    assertOnlyKeys(request.params, ["message", "title", "target_session_id"]);
+    assertOnlyKeys(request.params, ["message", "title", "target_session_id", "idempotency_key", "silent"]);
 
     const schedule = this.requireScriptSchedule(context.schedule);
     const message = requiredSafeText(request.params["message"], "message", 262_144);
@@ -93,28 +93,56 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     if (schedule.sessionMode === "bound" && requestedSessionId !== schedule.sessionId) {
       throw new ScheduleScriptCapabilityError("INVALID_ARGS", "A bound Schedule can only dispatch to its bound task.");
     }
-    const operationId = capabilityOperationId(context.runId, request.id);
-    const sessionId = requestedSessionId === undefined
-      ? await this.createSession(schedule, title, operationId, context)
+    if (request.params["silent"] !== undefined && typeof request.params["silent"] !== "boolean") {
+      throw new ScheduleScriptCapabilityError("INVALID_ARGS", "silent must be a boolean.");
+    }
+    const silent = request.params["silent"] === true;
+    const deliveryKey = request.params["idempotency_key"] === undefined
+      ? undefined : requiredText(request.params["idempotency_key"], "idempotency_key", 512);
+    if (deliveryKey !== undefined && requestedSessionId === undefined) {
+      throw new ScheduleScriptCapabilityError("INVALID_ARGS", "idempotency_key requires a target task.");
+    }
+    const operationId = deliveryKey === undefined ? capabilityOperationId(context.runId, request.id)
+      : `schedule-script-delivery-${digest([schedule.id, schedule.createdAt, requestedSessionId, deliveryKey])}`;
+    const requestDigest = digest([message, request.params["title"] ?? null, requestedSessionId, silent]);
+    if (requestedSessionId !== undefined) {
+      this.requireTargetSession(schedule, requestedSessionId, schedule.sessionMode !== "bound");
+      const previous = this.store.findOperation<{ sessionId: string; runId: string }>(`${operationId}-send`);
+      if (previous) {
+        const owner = isRecord(previous.body) ? previous.body["scheduleScriptDispatch"] : undefined;
+        if (previous.kind !== "service_send_input" || previous.connectionId !== undefined || previous.status !== "completed" ||
+          previous.response?.sessionId !== requestedSessionId || !isRecord(owner) || owner["scheduleId"] !== schedule.id ||
+          owner["requestDigest"] !== requestDigest || typeof owner["targetTitle"] !== "string") {
+          throw new ScheduleScriptCapabilityError("CONFLICT", "The original delivery does not match this request.");
+        }
+        return { target_session_id: requestedSessionId, run_id: previous.response.runId, wake_kind: "queued", target_title: owner["targetTitle"] };
+      }
+    }
+    const since = this.store.readRevision();
+    const { sessionId, restored } = requestedSessionId === undefined
+      ? { sessionId: await this.createSession(schedule, title, operationId, context), restored: false }
       : await this.prepareTargetSession(schedule, requestedSessionId, operationId, context);
     context.assertCurrent();
     const session = this.requireTargetSession(schedule, sessionId, false);
     const execution = scheduleCreationSnapshot(schedule.executionSnapshot);
+    const targetTitle = redactSecrets(session.title);
     const permissions: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "bypassPermissions"];
     const sent = this.host.enqueueServiceInput({
       operationId: `${operationId}-send`,
       sessionId,
       prompt: promptInput(message),
       source: "schedule",
+      scheduleScriptDispatch: { scheduleId: schedule.id, silent, requestDigest, targetTitle },
       overrides: { ...execution, planMode: execution.planMode || session.planMode,
         permissionMode: permissions.indexOf(execution.permissionMode) <= permissions.indexOf(session.permissionMode)
           ? execution.permissionMode : session.permissionMode }
     });
+    if (silent && restored && !sent.replayed) context.onQuietRestore?.({ sessionId, runId: sent.value.runId, since });
     return {
       target_session_id: sessionId,
       run_id: sent.value.runId,
       wake_kind: requestedSessionId === undefined ? "created" : "queued",
-      target_title: this.store.getSession(sessionId).descriptor.title
+      target_title: targetTitle
     };
   }
 
@@ -162,11 +190,12 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     }
   }
 
-  private async prepareTargetSession(schedule: ScheduleRecord, sessionId: string, operationId: string, context: ScheduleScriptCapabilityContext): Promise<string> {
+  private async prepareTargetSession(schedule: ScheduleRecord, sessionId: string, operationId: string, context: ScheduleScriptCapabilityContext) {
     const allowRestore = schedule.sessionMode !== "bound";
     const session = this.requireTargetSession(schedule, sessionId, allowRestore);
+    let restored = false;
     if (allowRestore && (session.archived || session.worktree?.state === "preserved")) {
-      await this.host.restoreScheduledTarget({
+      restored = await this.host.restoreScheduledTarget({
         sessionId,
         operationId: `${operationId}-restore`,
         signal: context.signal,
@@ -176,7 +205,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
         }
       });
     }
-    return session.id;
+    return { sessionId: session.id, restored };
   }
 
   private requireTargetSession(schedule: ScheduleRecord, sessionId: string, allowRestore: boolean): SessionDescriptor {
@@ -197,6 +226,10 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     }
     return session;
   }
+}
+
+function digest(values: readonly unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(values)).digest("hex");
 }
 
 function capabilityOperationId(runId: string, callId: string): string {

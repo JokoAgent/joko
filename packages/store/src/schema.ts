@@ -23,6 +23,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "schedule-history-change-event:owner-routing-null+content-free-v1",
   "schedule-pre-run-hook:explicit-check-success+diagnosis-category+source-session+plugin-name-v1",
   "package-removal:retired-generation-fingerprint-v1",
+  "schedule-script-dispatch:request-digest+target+silent+quiet-archive-v1",
   "native-derivation-remote-worktree-plan:exact-v1",
   "native-derivation-worktree:optional-remote-owner-exact-v1",
   "task-tag-catalog-event:exact-v1",

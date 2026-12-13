@@ -81,9 +81,9 @@ export class ScheduleRunNotificationController {
     const schedule = this.#findScheduleForRun(runId, undefined, run?.sessionId);
     const notice = run && schedule ? this.#notice(saved?.value, run.sessionId, schedule.id) : undefined;
     if (saved) this.#store.deleteSetting("service", NOTIFY_SCOPE, runId);
-    const finish = (suppressAttention: boolean, markHistoryRead: boolean, notifyMobile = false) => {
+    const finish = (suppressAttention: boolean, markHistoryRead: boolean, notifyMobile = false, silent = markHistoryRead) => {
       if (run && this.#store.listRuns({ sessionId: run.sessionId, limit: 1 })[0]?.descriptor.id === runId) {
-        persistSessionTaskActivity(this.#store, run.sessionId, { runId, silent: state === "completed" && markHistoryRead });
+        persistSessionTaskActivity(this.#store, run.sessionId, { runId, silent: state === "completed" && silent });
       }
       return { suppressAttention, markHistoryRead, ...(notifyMobile && run && this.#canNotifyMobile(run.sessionId) ? { notifyMobile: true as const } : {}) };
     };
@@ -97,7 +97,10 @@ export class ScheduleRunNotificationController {
       }
       return finish(true, false, notifyMobile);
     }
-    if (schedule === undefined) return finish(false, false);
+    if (schedule === undefined) {
+      const silent = run !== undefined && isSilentScriptDispatch(this.#store, run.sessionId, runId);
+      return finish(silent, false, false, silent);
+    }
     try {
       return finish(true, scheduleExtensionSnapshot(schedule.executionSnapshot).silentWhenIdle);
     } catch {
@@ -149,4 +152,17 @@ export class ScheduleRunNotificationController {
     return schedule;
   }
 
+}
+
+/** Only an exact, admitted child may suppress its own success. Never infer silence from a task's current binding. */
+function isSilentScriptDispatch(store: OperationalStore, sessionId: string, runId: string): boolean {
+  const queue = store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
+  if (!queue?.operationId.startsWith("schedule-script-")) return false;
+  const op = store.findOperation<{ runId: string; sessionId: string; queueItemId: string }>(queue.operationId);
+  if (op?.kind !== "service_send_input" || op.connectionId !== undefined || op.status !== "completed"
+    || op.response?.runId !== runId || op.response.sessionId !== sessionId || op.response.queueItemId !== queue.id) return false;
+  const body = op.body;
+  if (!body || typeof body !== "object" || !("scheduleScriptDispatch" in body)) return false;
+  const dispatch = body.scheduleScriptDispatch;
+  return !!dispatch && typeof dispatch === "object" && "silent" in dispatch && dispatch.silent === true;
 }
