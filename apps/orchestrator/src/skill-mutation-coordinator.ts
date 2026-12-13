@@ -46,7 +46,7 @@ export class SkillMutationCoordinator {
     if (normalized.length === 0) throw new Error("Skill mutation requires at least one ownership key.");
     if (normalized.some((key) => this.#holders.has(key))) return undefined;
 
-    let fileLocks: { readonly release: () => void } | undefined;
+    let fileLocks: ReturnType<typeof acquireCrossProcessFileLocksSync>;
     if (this.#lockDirectory !== undefined) {
       const lockPaths = normalized.map((key) =>
         join(this.#lockDirectory!, `${createHash("sha256").update(key, "utf8").digest("hex")}.lock`)
@@ -63,7 +63,7 @@ export class SkillMutationCoordinator {
       id,
       keys: normalized,
       assertActive: () => {
-        if (!active || normalized.some((key) => this.#holders.get(key)?.token !== token)) {
+        if (!active || normalized.some((key) => this.#holders.get(key)?.token !== token) || fileLocks?.isHeld() === false) {
           throw new Error("Skill mutation lease is no longer active.");
         }
       },

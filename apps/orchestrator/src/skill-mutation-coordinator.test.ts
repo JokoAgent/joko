@@ -1,6 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -70,4 +72,35 @@ describe("SkillMutationCoordinator", () => {
     leaseB!.release();
     leaseA2!.release();
   });
+
+  it("keeps an aged live lock exclusive across processes and fences a replaced nonce", async () => {
+    const lockDirectory = await mkdtemp(join(tmpdir(), "joko-skill-live-owner-"));
+    roots.push(lockDirectory);
+    const key = skillResourceMutationKey("shared");
+    const coordinator = new SkillMutationCoordinator({ lockDirectory, heartbeatMs: 120_000 });
+    const lease = coordinator.acquire([key]);
+    expect(lease).toBeDefined();
+    const [lockName] = await readdir(lockDirectory);
+    const lock = join(lockDirectory, lockName!);
+    const contender = () => promisify(execFile)(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", `
+      const { SkillMutationCoordinator } = await import(process.argv[1]);
+      const contender = new SkillMutationCoordinator({ lockDirectory: process.argv[2] });
+      const lease = contender.acquire([process.argv[3]]);
+      process.stdout.write(lease ? "held" : "busy");
+      lease?.release();
+    `, new URL("./skill-mutation-coordinator.ts", import.meta.url).href, lockDirectory, key], { timeout: 10_000 });
+    try {
+      const old = new Date(Date.now() - 60_000);
+      await utimes(lock, old, old);
+      expect((await contender()).stdout).toBe("busy");
+      expect(() => lease!.assertActive()).not.toThrow();
+      await writeFile(lock, JSON.stringify({ pid: process.pid, nonce: "replacement", startedAt: Date.now() }));
+      expect(() => lease!.assertActive()).toThrow("no longer active");
+    } finally {
+      lease!.release();
+    }
+    expect((await contender()).stdout).toBe("busy");
+    await rm(lock);
+    expect((await contender()).stdout).toBe("held");
+  }, 35_000);
 });

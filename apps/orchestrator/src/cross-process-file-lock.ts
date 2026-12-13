@@ -344,9 +344,9 @@ export async function withCrossProcessFileLock<T>(
 export function acquireCrossProcessFileLocksSync(
   lockPaths: readonly string[],
   options: SyncCrossProcessLockOptions = {}
-): { readonly release: () => void } | undefined {
+): { readonly isHeld: () => boolean; readonly release: () => void } | undefined {
   const sorted = [...new Set(lockPaths)].sort((left, right) => left.localeCompare(right, "en"));
-  if (sorted.length === 0) return { release: () => undefined };
+  if (sorted.length === 0) return { isHeld: () => true, release: () => undefined };
 
   const now = options.now ?? Date.now;
   const staleMs = Math.max(100, options.staleMs ?? DEFAULT_CROSS_PROCESS_LOCK_STALE_MS);
@@ -396,11 +396,11 @@ export function acquireCrossProcessFileLocksSync(
         }
         if (attempt < MAX_TAKEOVERS) {
           const snapshot = readLockSnapshotSync(lockPath);
-          if (snapshot !== undefined && isLockStale(snapshot, now(), staleMs, isPidAlive)) {
-            if (quarantineStaleLockSync(lockPath, snapshot)) {
-              continue;
-            }
-          }
+          // A suspended live Skill writer can resume with an open workspace transaction.
+          // Age only reclaims incomplete lock records. Valid records require a dead owner.
+          const abandoned = snapshot !== undefined && (snapshot.record === undefined
+            ? now() - snapshot.mtimeMs >= staleMs : !isPidAlive(snapshot.record.pid));
+          if (snapshot !== undefined && abandoned && quarantineStaleLockSync(lockPath, snapshot)) continue;
         }
         break;
       }
@@ -413,8 +413,16 @@ export function acquireCrossProcessFileLocksSync(
   }
 
   let released = false;
+  const isHeld = () => !released && acquired.every(entry => readLockSnapshotSync(entry.path)?.record?.nonce === entry.nonce);
+  if (!isHeld()) {
+    rollback();
+    return undefined;
+  }
   const heartbeat = setInterval(() => {
-    if (released) return;
+    if (!isHeld()) {
+      clearInterval(heartbeat);
+      return;
+    }
     const stamp = new Date(now());
     for (const entry of acquired) {
       try {
@@ -427,6 +435,7 @@ export function acquireCrossProcessFileLocksSync(
   heartbeat.unref?.();
 
   return {
+    isHeld,
     release: () => {
       if (released) return;
       released = true;
