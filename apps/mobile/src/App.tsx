@@ -705,7 +705,7 @@ export function App() {
   const [incomingShareRequestRevision, setIncomingShareRequestRevision] = useState(0);
   const [nativeIntentRevision, setNativeIntentRevision] = useState(0);
   const [nativeIntentRecovery, setNativeIntentRecovery] = useState<MobileNativeIntentRecovery>();
-  const [nativeIntentMessageFocus, setNativeIntentMessageFocus] = useState<MobileNativeIntentMessageFocus & { readonly homeSourceKey?: string }>();
+  const [nativeIntentMessageFocus, setNativeIntentMessageFocus] = useState<MobileTaskMessageFocus>();
   const homeMessageFocusRequest = useRef(0);
   const [homeReadingPosition, setHomeReadingPosition] = useState<MobileTaskReadingPosition>();
   const handleReadingPosition = useCallback((position: MobileTaskReadingPosition) => {
@@ -1097,7 +1097,8 @@ export function App() {
     const current = client.state;
     const focus = match !== undefined && AppState.currentState === "active"
       ? projectMobileHomeSearchMessageFocus(current, match, --homeMessageFocusRequest.current) : undefined;
-    setNativeIntentMessageFocus(focus ? { ...focus, homeSourceKey: mobileHomeSourceKey(current) } : undefined);
+    setNativeIntentMessageFocus(focus ? { ...focus, homeSourceKey: mobileHomeSourceKey(current),
+      homeTaskSourceKey: current.window === undefined ? client.taskHeaderSourceKey() : undefined } : undefined);
     setHomeReadingPosition(restoreReading && match === undefined ? client.taskReadingPosition() : undefined);
   };
   return (
@@ -4401,6 +4402,11 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   </ScrollView>;
 }
 
+interface MobileTaskMessageFocus extends MobileNativeIntentMessageFocus {
+  readonly homeSourceKey?: string;
+  readonly homeTaskSourceKey?: string | undefined;
+}
+
 interface MobileTaskSendFollow {
   readonly owner: { readonly sourceKey: string };
   readonly operationId: string;
@@ -4436,7 +4442,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   onRemoteDesktop: (targetDeviceId: string) => void;
   onTaskSharing?: () => void;
   focusComposer: boolean; onComposerFocused: () => void;
-  messageFocus?: MobileNativeIntentMessageFocus;
+  messageFocus?: MobileTaskMessageFocus;
   onMessageFocusConsumed?: (focus: MobileNativeIntentMessageFocus) => void;
   readingPosition?: MobileTaskReadingPosition;
   onReadingPositionHandled?: (position: MobileTaskReadingPosition) => void;
@@ -4595,7 +4601,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     readonly ownerKey?: string; readonly ids: ReadonlySet<string>;
   }>({ ids: new Set() });
   const [imageViewportPulse, setImageViewportPulse] = useState(0);
-  const [timelineVisibility, setTimelineVisibility] = useState<{ key: string; ids: ReadonlySet<string> }>();
+  const [timelineVisibility, setTimelineVisibility] = useState<{
+    key: string; source: string | undefined; events: ReadonlyMap<string, string>;
+  }>();
   const timelineViewability = useRef({ itemVisiblePercentThreshold: 1, minimumViewTime: 80 }).current;
   const screenshotMessageViewsRef = useRef(new Map<string, View>());
   const visibleReadingRow = useRef<{ readonly owner: string; readonly row: TimelineRow | undefined } | undefined>(undefined);
@@ -4636,15 +4644,22 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const timelineListKey = state.status === "connecting" && partnerConversationTransport === undefined
     && sendRefresh && sendRefresh.draftKey === draftIdentityKey && sendRefresh.refreshCurrent?.()
     ? sendRefresh.listKey : timelineOwnerKey;
-  const visibleTimelineRows = timelineVisibility?.key === timelineOwnerKey ? timelineVisibility.ids : undefined;
+  const visibleTimelineRows = timelineVisibility?.key === timelineOwnerKey ? timelineVisibility.events : undefined;
   const onTimelineRowsVisible = useMemo(() => ({ viewableItems }: { readonly viewableItems: readonly { readonly item: MobileWorkItem<TimelineRow>; readonly isViewable: boolean }[] }) => {
-    const rowIds = (item: MobileWorkItem<TimelineRow>): string[] => isWorkGroup(item) ? item.children.flatMap(rowIds) : [item.id];
-    const next = new Set(viewableItems.filter((item) => item.isViewable).flatMap((item) => rowIds(item.item)));
+    const source = client.taskHeaderSourceKey();
+    const events = new Map<string, string>();
+    const collect = (item: MobileWorkItem<TimelineRow>): void => {
+      if (isWorkGroup(item)) item.children.forEach(collect);
+      else events.set(item.id, item.eventId);
+    };
+    for (const { item, isViewable } of viewableItems) if (isViewable) collect(item);
+    const next = new Set(events.keys());
     const first = viewableItems.find(({ item, isViewable }) => isViewable && !isWorkGroup(item) && mobileMessageShareable(item))?.item;
     visibleReadingRow.current = { owner: timelineOwnerKey, row: first && !isWorkGroup(first) ? first : undefined };
     recordReadingPosition.current?.();
-    setTimelineVisibility((previous) => previous?.key === timelineOwnerKey
-      && previous.ids.size === next.size && [...next].every((id) => previous.ids.has(id)) ? previous : { key: timelineOwnerKey, ids: next });
+    setTimelineVisibility((previous) => previous?.key === timelineOwnerKey && previous.source === source
+      && previous.events.size === events.size && [...events].every(([id, event]) => previous.events.get(id) === event)
+      ? previous : { key: timelineOwnerKey, source, events });
     setVisiblePartnerRows((previous) => previous.ownerKey === partnerConversationTransport?.ownerKey
       && previous.ids.size === next.size && [...next].every((id) => previous.ids.has(id)) ? previous
       : { ownerKey: partnerConversationTransport?.ownerKey, ids: next });
@@ -4985,6 +5000,19 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     ? `${activeMessageFocus.requestId}\u001f${activeMessageFocus.messageId}\u001f${activeMessageFocus.messageEventId ?? ""}`
     : JSON.stringify(["reading-position", headerSourceKey, readingFocus?.eventId]);
   const activeMessageFocusId = activeMessageFocus?.requestId;
+  // Only an exact, visible home body hit on the ordinary list can release its own anchor.
+  const homeFocus = messageFocus?.homeTaskSourceKey && activeMessageFocus === messageFocus ? messageFocus : undefined;
+  const locatedHomeFocus = useRef<MobileTaskMessageFocus | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!homeFocus || !ordinaryReadingTask || homeFocus.homeTaskSourceKey !== headerSourceKey
+      || state.window !== undefined || messageFocusIndex < 0 || state.status !== "connected" || state.taskSource?.kind === "joined") {
+      locatedHomeFocus.current = undefined;
+    } else if (homeFocus.messageEventId && timelineVisibility?.source === headerSourceKey
+      && visibleTimelineRows?.get(homeFocus.messageId) === homeFocus.messageEventId) {
+      locatedHomeFocus.current = homeFocus;
+    }
+  }, [homeFocus, headerSourceKey, ordinaryReadingTask, messageFocusIndex, state.window, state.status, state.taskSource?.kind,
+    timelineVisibility, visibleTimelineRows]);
   const sendFollowSource = state.status === "connected" && state.taskSource?.kind !== "joined"
     && partnerIdentity.ready && !partnerIdentity.partner && headerRole.role === "ordinary" && !searchVisible
     ? headerSourceKey : undefined;
@@ -5049,6 +5077,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     }
     messageFocusRetryKeyRef.current = undefined;
     setMessageFocusHighlight(readingFocus ? undefined : messageFocusKey);
+    let sought = false;
     const frame = requestAnimationFrame(() => {
       const list = timelineListRef.current;
       if (!list || readingFocus && client.taskHeaderSourceKey() !== readingFocusOwner) return;
@@ -5056,10 +5085,15 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       if (readingFocus && follow && follow.sourceKey === readingFocusOwner) follow.position = "earlier";
       list.scrollToIndex({ index: messageFocusIndex, animated: false, viewPosition: readingFocus ? 0 : 0.5,
         ...(readingFocus ? { viewOffset: readingFocus.viewOffset } : {}) });
+      sought = true;
       if (readingFocus && messageFocusRetryKeyRef.current === undefined) onReadingPositionHandled?.(readingFocus);
     });
     const highlightTimer = readingFocus ? undefined : setTimeout(() => {
       setMessageFocusHighlight((current) => current === messageFocusKey ? undefined : current);
+      if (sought && homeFocus?.homeTaskSourceKey && locatedHomeFocus.current === homeFocus
+        && taskMetadataCurrent(homeFocus.homeTaskSourceKey) && client.state.selectedId === homeFocus.sessionId
+        && mobileHomeSourceKey(client.state) === homeFocus.homeSourceKey && client.state.window === undefined
+        && latestSendFollowRef.current?.messageFocusId !== homeFocus.requestId) onMessageFocusConsumed?.(homeFocus);
     }, 3_000);
     return () => {
       cancelAnimationFrame(frame);
@@ -5068,7 +5102,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       messageFocusRetryRef.current = undefined;
       messageFocusRetryKeyRef.current = undefined;
     };
-  }, [messageFocusIndex, messageFocusKey, onReadingPositionHandled, readingFocus, readingFocusOwner]);
+  }, [homeFocus, messageFocusIndex, messageFocusKey, onReadingPositionHandled, readingFocus, readingFocusOwner]);
   const unknown = state.pending.some((item) => item.kind === "send" && item.sessionId === state.selectedId && item.state === "unknown");
   const queueItems = client.taskQueueItems();
   const queueSteerRunId = client.taskQueueSteerRunId();

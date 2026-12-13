@@ -22,7 +22,7 @@ import type { MobileTaskHeader } from "./MobileTaskHeader";
 import type { MobileContextSheet } from "./MobileContextSheet";
 import type { MobileConversationSearchSheet } from "./MobileConversationSearchSheet";
 import type { MobileMcpAppApi } from "./mobile-mcp-app-api";
-import type { MobileNativeIntentMessageFocus } from "./mobile-native-intent";
+import { projectMobileHomeSearchMessageFocus, type MobileNativeIntentMessageFocus } from "./mobile-native-intent";
 import type { MobileSheetActionItem } from "./MobileActionSheet";
 import type { MobileMessageActionId } from "./task-actions";
 import type { MobileProviderUsageTransport } from "./mobile-account-usage";
@@ -1145,6 +1145,69 @@ it.each(["accepted", "reader drag", "new window", "new focus", "unknown"] as con
       expect(timelineList!.data).toEqual([expect.objectContaining({ id: anchor.eventId })]);
       expect(acceptedSeeks).toEqual([]);
     }
+  });
+
+function homeBodyAnchor() {
+  sendFollowSourceKey = "task-source";
+  const prompt = taskUserInput("matched-event", "matched-operation", 10n, "Original body hit");
+  renderedState = { ...state, live: [prompt], historyEnd: false };
+  const target = projectMobileHomeSearchMessageFocus(renderedState, { sessionId: session.sessionId, eventId: prompt.eventId }, -1)!;
+  return { ...target, homeSourceKey: JSON.stringify(["profile", null, null]), homeTaskSourceKey: sendFollowSourceKey };
+}
+
+it("releases only the located home body request after its highlight and restores ordinary prepend anchoring", async () => {
+  vi.useFakeTimers();
+  const first = homeBodyAnchor();
+  const replacement = { ...first, requestId: -2 };
+  const consume = vi.fn((focus: MobileNativeIntentMessageFocus) => { if (focus === replacement) root.render(taskScreen()); });
+  await act(async () => root.render(taskScreen(first, consume)));
+  await act(async () => { vi.advanceTimersByTime(100); });
+  expect(scrollTimelineToIndex).toHaveBeenCalledWith({ index: 0, animated: false, viewPosition: 0.5 });
+  const visible = { item: timelineList!.data[0], isViewable: true };
+  await act(async () => timelineList!.onViewableItemsChanged({ viewableItems: [visible] }));
+  await act(async () => { vi.advanceTimersByTime(900); });
+  await act(async () => root.render(taskScreen(replacement, consume)));
+  await act(async () => { vi.advanceTimersByTime(100); });
+  await act(async () => timelineList!.onViewableItemsChanged({ viewableItems: [visible] }));
+  await act(async () => { vi.advanceTimersByTime(2_899); });
+  expect(consume).not.toHaveBeenCalled();
+  expect(timelineList!.maintainVisibleContentPosition).toBeUndefined();
+  await act(async () => { vi.advanceTimersByTime(1); });
+  expect(consume).toHaveBeenCalledOnce();
+  expect(consume.mock.calls[0]![0]).toBe(replacement);
+  expect(timelineList!.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 1 });
+  scrollTimelineToIndex.mockClear();
+  renderedState = { ...renderedState, older: [taskUserInput("older", "older-operation", 2n, "Earlier page")] };
+  await act(async () => root.render(taskScreen()));
+  await act(async () => { vi.advanceTimersByTime(100); });
+  expect(scrollTimelineToIndex).not.toHaveBeenCalled();
+  expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+  expect(returnToLatest).not.toHaveBeenCalled();
+});
+
+it.each(["unseen", "different event", "external link", "manual window", "changed owner", "changed task", "background"] as const)(
+  "keeps the task anchor when the home receipt does not own it (%s)", async reason => {
+    vi.useFakeTimers();
+    const home = homeBodyAnchor();
+    const focus = reason === "external link" ? { requestId: 1, sessionId: home.sessionId, messageId: home.messageId,
+      messageEventId: home.messageEventId } : home;
+    const consume = vi.fn();
+    await act(async () => root.render(taskScreen(focus, consume)));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    const row = timelineList!.data[0] as object;
+    const item = reason === "different event" ? { ...row, eventId: "older-event" } : row;
+    await act(async () => timelineList!.onViewableItemsChanged({ viewableItems: [{ item, isViewable: reason !== "unseen" }] }));
+    if (reason === "manual window") {
+      renderedState = { ...renderedState, window: renderedState.live };
+      await act(async () => root.render(taskScreen(focus, consume)));
+    }
+    if (reason === "changed owner") sendFollowSourceKey = "new-source";
+    if (reason === "changed task") renderedState = { ...renderedState, selectedId: "other" };
+    if (reason === "background") nativeAppState.currentState = "background";
+    await act(async () => { vi.advanceTimersByTime(3_000); });
+    expect(consume).not.toHaveBeenCalled();
+    expect(returnToLatest).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
 function timelineScrollSample(y: number, height: number): TimelineScrollSample {
