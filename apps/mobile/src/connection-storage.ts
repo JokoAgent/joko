@@ -33,7 +33,7 @@ export interface PendingOperation {
     | "queue-interaction-lock" | "queue-reorder" | "queue-resume" | "queue-retry" | "interaction-resolve" | "interaction-dismiss"
     | "session-model" | "session-permission" | "session-plan" | "session-compact" | "session-branch" | "session-stop"
     | "session-shell" | "session-reset" | "session-review" | "session-clone" | "session-fork" | "session-side-chat" | "session-rewind" | "workspace-rewind"
-    | "task-tag"
+    | "task-tag" | "memory-settings"
     | "objective-set" | "objective-pause" | "objective-resume" | "objective-clear"
     | "collaboration-enable" | "collaboration-create" | "collaboration-release" | "collaboration-archive" | "collaboration-end" | "collaboration-paired"
     | "schedule-run" | "schedule-enable" | "schedule-run-restart" | "schedule-run-read"
@@ -64,6 +64,7 @@ export interface PendingOperation {
   readonly interactionDraftKind?: "question" | "plan";
   readonly targetConnectionId?: string;
   readonly targetDeviceId?: string;
+  readonly memoryEnabled?: boolean;
   readonly scheduleId?: string;
   readonly triggerId?: string;
   readonly targetId?: string;
@@ -658,7 +659,7 @@ function isPending(value: unknown): value is PendingOperation {
     || !["native-attach", "create", "send", "logout", "revoke", "device-rename", "rename", "pin", "archive", "delete", "snooze", "inbox-complete", "message-delete",
       "queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry",
       "interaction-resolve", "interaction-dismiss", "session-model", "session-permission", "session-plan", "session-compact", "session-stop",
-      "task-tag", "objective-set", "objective-pause", "objective-resume", "objective-clear",
+      "task-tag", "memory-settings", "objective-set", "objective-pause", "objective-resume", "objective-clear",
       "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired",
       "session-branch", "session-shell", "session-reset", "session-review", "session-clone", "session-fork", "session-side-chat", "session-rewind", "workspace-rewind", "schedule-run", "schedule-enable",
       "schedule-run-restart", "schedule-run-read", "schedule-runs-read", "schedule-all-read",
@@ -701,6 +702,10 @@ function isPending(value: unknown): value is PendingOperation {
   const extensionPackage = record.kind === "extension-package-adopt" || record.kind === "extension-package-remove";
   if (extensionPackage ? !validReceiptIdentity(record.extensionResourceId) : record.extensionResourceId !== undefined) return false;
   if (record.kind === "logout" && typeof record.targetConnectionId !== "string") return false;
+  if (record.kind === "memory-settings" ? typeof record.memoryEnabled !== "boolean"
+    || !validReceiptIdentity(record.operationId) || !validReceiptIdentity(record.connectionId)
+    || Object.keys(record).some(key => !["operationId", "connectionId", "kind", "state", "memoryEnabled"].includes(key))
+    : record.memoryEnabled !== undefined) return false;
   if (["revoke", "device-rename"].includes(String(record.kind)) && typeof record.targetDeviceId !== "string") return false;
   if (record.kind === "device-rename" && (record.sessionId !== undefined || record.eventId !== undefined
     || record.queueItemId !== undefined || record.interactionId !== undefined

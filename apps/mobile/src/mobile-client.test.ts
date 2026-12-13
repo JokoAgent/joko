@@ -14,7 +14,7 @@ import { BackgroundTaskSchema, SubagentRunSchema, SubagentRunDetailSchema, Subag
 import { createPartnerMemoryApi, ListPartnerMemoriesResponseSchema, PartnerMemoryKind, ReadPartnerMemoryResponseSchema, UpdatePartnerMemoryResponseSchema, DeletePartnerMemoryResponseSchema,
   GetPartnerMemoryPreferencesResponseSchema, UpdatePartnerMemoryPreferencesResponseSchema } from "@joko/contracts";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
-import { ConnectionService, DeviceAuthorizationState } from "@joko/contracts";
+import { ConnectionService, DeviceAuthorizationState, MemorySettingsSchema } from "@joko/contracts";
 import { formatDeviceInvitation, type DeviceAuthorizationDraft } from "@joko/connection-transport/device-authorization";
 import type { SavedConnectionEntries } from "@joko/connection-transport/entries";
 import { EndpointTrustError, rememberEndpointTransport, reportEndpointTrustFailure } from "@joko/connection-transport/trust";
@@ -5013,6 +5013,60 @@ describe("mobile Partner private authority", () => {
       archivedCount: 0, errorCount: 0, updatedAt: 2000 }, partners: [currentPartner] }; });
     const pending = editor.resume(); app.setForeground(false); finish(); await pending;
     expect(network.resumePartner).not.toHaveBeenCalled(); expect(editor.state.phase).toBe("error"); expect(app.partnerResumeEditor(currentPartner)).toBeUndefined(); editor.dispose();
+  });
+
+  it("checks the original saved memory switch receipt without resending or accepting a different mutation", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: runtimeControlProjection() }));
+    network.savedMemoryApi = () => ({ scopes: vi.fn(), browse: vi.fn(), change: vi.fn(),
+      settings: async () => create(MemorySettingsSchema, { makerSupport: CapabilitySupport.SUPPORTED, makerEnabled: true }) });
+    const app = client(network, saved.storage);
+    await app.start();
+    const api = app.savedMemoryApi()!, signal = new AbortController().signal;
+    vi.mocked(network.submit).mockRejectedValueOnce(new ConnectError("disconnected", Code.Unavailable));
+    await expect(api.setEnabled(false, signal)).rejects.toThrow(/could not be confirmed/u);
+    const pending = { connectionId: credential.connectionId, operationId: "operation-1", kind: "memory-settings",
+      memoryEnabled: false, state: "unknown" };
+    expect(saved.pending()).toEqual([pending]);
+    const mutation = vi.mocked(network.submit).mock.calls[0]![2];
+    expect(mutation.payload).toMatchObject({ case: "updateMemorySettings", value: { patch: {
+      makerEnabled: false, backendId: "" }, restoreDefaults: false } });
+    await expect(api.setEnabled(false, signal)).rejects.toThrow(/cannot be changed/u);
+    const receipt = create(OperationSchema, { operationId: pending.operationId, connectionId: credential.connectionId,
+      state: OperationState.SUCCEEDED, mutation });
+    vi.mocked(network.getOperation)
+      .mockResolvedValueOnce(create(OperationSchema, { ...receipt, connectionId: "someone-else" }))
+      .mockResolvedValueOnce(create(OperationSchema, { ...receipt,
+        mutation: { payload: { case: "updateMemorySettings", value: { patch: { makerEnabled: true } } } } }))
+      .mockResolvedValueOnce(receipt);
+    await app.reconcile(); expect(saved.pending()).toEqual([pending]);
+    await app.reconcile(); expect(saved.pending()).toEqual([pending]);
+    await app.reconcile(); expect(saved.pending()).toEqual([]);
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(vi.mocked(network.getOperation).mock.calls.map(call => call[1])).toEqual(Array(3).fill("operation-1"));
+  });
+
+  it("confirms the saved memory setting by reading it back and retires the captured owner on background", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: runtimeControlProjection() }));
+    let enabled = false;
+    const settings = vi.fn(async () => create(MemorySettingsSchema, {
+      makerSupport: CapabilitySupport.SUPPORTED, makerEnabled: enabled
+    }));
+    network.savedMemoryApi = () => ({ scopes: vi.fn(), browse: vi.fn(), change: vi.fn(), settings });
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
+      enabled = true;
+      return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED, mutation });
+    });
+    const app = client(network, saved.storage); await app.start();
+    const api = app.savedMemoryApi()!, signal = new AbortController().signal;
+    await expect(api.setEnabled(true, signal)).resolves.toMatchObject({ makerEnabled: true });
+    expect(settings).toHaveBeenCalledTimes(2);
+    expect(saved.pending()).toEqual([]);
+    app.setForeground(false);
+    expect(app.savedMemoryApi()).toBeUndefined();
+    await expect(api.setEnabled(false, signal)).rejects.toThrow(/owner changed/u);
+    expect(network.submit).toHaveBeenCalledOnce();
   });
 
   it.each(["task", "background"] as const)("fences Partner memory reads under the original node and Task across %s retirement", async (retirement) => {

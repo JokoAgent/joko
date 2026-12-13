@@ -44,7 +44,7 @@ import { createPartnerHomeApi, PartnerHomeService, type PartnerHomeApi } from "@
 import { createPartnerGroupApi, PartnerGroupService, type PartnerGroupApi } from "@joko/contracts";
 import { createMobilePartnerNetworkApi, type MobilePartnerNetworkApi } from "./mobile-partner-network";
 import { createMobilePartnerIdentityApi, type MobilePartnerIdentityApi } from "./mobile-partner-identity";
-import { createPartnerMemoryApi, type PartnerMemoryApi } from "@joko/contracts";
+import { createPartnerMemoryApi, createSavedMemoryApi, type PartnerMemoryApi } from "@joko/contracts";
 import { createPartnerConnectionsApi, type PartnerConnectionsApi } from "@joko/contracts";
 import { createPartnerSkillsApi, type PartnerSkillsApi } from "@joko/contracts";
 import { createMobileInputHandoffApi, readMobileInputHandoffTasks, type MobileInputHandoffApi, type MobileInputHandoffScope, type MobileInputHandoffTask } from "./mobile-input-handoff";
@@ -316,6 +316,8 @@ export interface MobileNetwork {
   transferRemoteDesktopClipboardContent?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
     transfer: RemoteDesktopClipboardContentRequest, signal?: AbortSignal): Promise<RemoteDesktopClipboardContentResult>;
   listPartners(credential: PairedCredential, signal?: AbortSignal): Promise<readonly MobilePartner[]>;
+  savedMemoryApi?(credential: PairedCredential, assertCurrent: (signal: AbortSignal) => void):
+    import("@joko/contracts").SavedMemoryApi & { settings(signal: AbortSignal): Promise<import("@joko/contracts").MemorySettings> };
   partnerMemoryApi?(credential: PairedCredential, partnerId: string, ownerKey: string,
     assertCurrent: (signal: AbortSignal) => void): PartnerMemoryApi;
   partnerConnectionsApi?(credential: PairedCredential, partnerId: string, ownerKey: string,
@@ -2170,6 +2172,16 @@ export const mobileNetwork: MobileNetwork = {
   },
   partnerNetworkApi(credential, ownerKey, assertCurrent) {
     return createMobilePartnerNetworkApi(credentialTransport(credential), ownerKey, assertCurrent);
+  },
+  savedMemoryApi(credential, assertCurrent) {
+    const client = createClient(SettingsService, credentialTransport(credential));
+    return { ...createSavedMemoryApi(client, assertCurrent), async settings(signal) {
+      assertCurrent(signal);
+      const { settings } = await client.getSettings({}, options(signal));
+      assertCurrent(signal);
+      if (!settings?.memory) throw new Error("Memory settings are unavailable.");
+      return settings.memory;
+    } };
   },
   partnerMemoryApi(credential, partnerId, ownerKey, assertCurrent) {
     return createPartnerMemoryApi({ rpc: createClient(PartnerService, credentialTransport(credential)),

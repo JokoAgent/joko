@@ -32,7 +32,8 @@ export class SavedMemoryEditor {
   #flight?: Promise<boolean>;
   #timer?: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly api: EntryApi, private readonly scope: SavedMemoryScope, entry: SavedMemoryEntry) {
+  constructor(private readonly api: EntryApi, private readonly scope: SavedMemoryScope, entry: SavedMemoryEntry,
+    private readonly autosave = true) {
     this.#state = { entry, draft: content(entry), composing: false, saving: false };
   }
   snapshot = () => this.#state;
@@ -67,7 +68,7 @@ export class SavedMemoryEditor {
   #schedule() {
     clearTimeout(this.#timer);
     const state = this.#state;
-    if (this.dirty && !state.composing && !state.latest && !state.failure && validMemoryDraft(state.draft)) {
+    if (this.autosave && this.dirty && !state.composing && !state.latest && !state.failure && validMemoryDraft(state.draft)) {
       this.#timer = setTimeout(() => { void this.save(); }, 800);
     }
   }

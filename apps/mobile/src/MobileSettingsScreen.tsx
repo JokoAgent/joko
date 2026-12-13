@@ -37,6 +37,7 @@ import { MobileVoiceDictionaryScreen } from "./MobileVoiceDictionaryScreen";
 import { MobileVoiceDictionaryReadOnlyScreen } from "./MobileVoiceDictionaryReadOnlyScreen";
 import { MobileAccountUsageSummary } from "./MobileAccountUsageSummary";
 import { MobileHandheldSettingsSection } from "./MobileHandheldSettingsSection";
+import { MobileSavedMemoryScreen } from "./MobileSavedMemoryScreen";
 import { MobileSpeakerFilterScreen } from "./MobileSpeakerFilterScreen";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";
 import type { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dictionary-readonly-controller";
@@ -68,7 +69,7 @@ export interface MobileSettingsColors {
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
-  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess'>>;
+  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi">>;
 
 export interface MobileSettingsScreenProps {
   readonly wallpaper?: MobileWallpaperStore;
@@ -186,6 +187,12 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const voiceServiceDraft = useRef<MobileVoiceServiceDraft | undefined>(undefined);
   const [readOnlyOpen, setReadOnlyOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [memoryOwner, setMemoryOwner] = useState<string>();
+  const memoryApi = foreground && current && state.taskSource?.kind !== "joined" && state.status === "connected"
+    ? client.savedMemoryApi?.() : undefined;
+  useEffect(() => {
+    if (memoryOwner && memoryApi?.ownerKey !== memoryOwner) setMemoryOwner(undefined);
+  }, [memoryApi?.ownerKey, memoryOwner]);
   const usageLabels = usageCopy(locale.effectiveLocale);
   const saveGeneration = useRef(0);
   const unknownReceiptSeen = useRef(false);
@@ -354,6 +361,10 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     }
   };
 
+  if (memoryApi && memoryOwner === memoryApi.ownerKey) {
+    return <MobileSavedMemoryScreen key={memoryOwner} api={memoryApi} colors={colors} locale={locale.effectiveLocale}
+      pending={state.pending.some(item => item.kind === "memory-settings")} onBack={() => setMemoryOwner(undefined)} />;
+  }
   if (usageOpen && client.readComputerUsage && state.taskSource?.kind !== "joined") {
     const scope = JSON.stringify([foreground, state.status, state.activeProfileId, state.owner?.generation.toString(),
       current?.ownerKey, current?.profile.entryId, current?.device.version?.revision?.value.toString()]);
@@ -510,6 +521,9 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       label={mobileSpeakerMessage(locale.effectiveLocale, "title")} description={mobileSpeakerMessage(locale.effectiveLocale, "navigation")}
       colors={colors} onPress={() => setSpeakerOpen(true)} />}
     <MobileHandheldSettingsSection colors={colors} locale={locale.effectiveLocale} foreground={foreground} />
+    {memoryApi && <NavigationRow label={locale.effectiveLocale === "zh-CN" ? "记忆设置" : "Memory settings"}
+      description={locale.effectiveLocale === "zh-CN" ? "管理此节点上的个人与项目记忆" : "Manage personal and project memories on this node"}
+      colors={colors} onPress={() => setMemoryOwner(memoryApi.ownerKey)} />}
 
     {props.onTaskSharing && <>
       <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.sharing.title")}</Text>

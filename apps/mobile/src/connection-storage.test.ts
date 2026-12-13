@@ -369,6 +369,19 @@ describe("current-v1 mobile connection storage", () => {
     await expect(storage.loadPending()).resolves.toEqual(receipts);
   });
 
+  it("only restores a saved memory settings receipt with the paired connection and a boolean value", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    const receipt = { connectionId: first.connectionId, operationId: "switch", state: "unknown" as const,
+      kind: "memory-settings" as const, memoryEnabled: false };
+    await storage.savePending([receipt]);
+    await expect(storage.loadPending()).resolves.toEqual([receipt]);
+    memory.plainValues.set("joko.mobile.pending.v1", JSON.stringify([receipt,
+      { ...receipt, memoryEnabled: undefined }, { ...receipt, memoryEnabled: "false" }, { ...receipt, body: "private" },
+      { ...receipt, taskJoinId: "shared" }, { ...receipt, kind: "pin" }, { ...receipt, connectionId: "" }]));
+    await expect(storage.loadPending()).resolves.toEqual([receipt]);
+  });
+
   it("restores queue retry and inbox completion receipts with their original task generation", async () => {
     const memory = drivers();
     const storage = createMobileStorage(memory.plain, memory.secure);

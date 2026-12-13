@@ -815,6 +815,12 @@ interface MobileConversationShareLease {
   readonly markdownResources: string[];
 }
 
+export type MobileSavedMemoryApi = import("@joko/contracts").SavedMemoryApi & {
+  readonly ownerKey: string;
+  settings(signal: AbortSignal): Promise<import("@joko/contracts").MemorySettings>;
+  setEnabled(enabled: boolean, signal: AbortSignal): Promise<import("@joko/contracts").MemorySettings>;
+};
+
 type TrackedMutationResult =
   | { readonly accepted: true; readonly definitive: boolean; readonly operation?: Operation }
   | { readonly accepted: false; readonly definitive: boolean; readonly operation?: Operation };
@@ -2574,6 +2580,41 @@ export class MobileClient {
         || conversationOwnerKey !== undefined && !this.#partnerProfileOwnerMatches(conversationOwnerKey)) throw new Error("Partner connections owner changed.");
     });
     return new PartnerConnectionsEditor(api, { partnerId: partner.partnerId, homeTargetId: partner.homeTargetId, canonicalSessionId: partner.canonicalSessionId });
+  }
+
+  savedMemoryApi(): MobileSavedMemoryApi | undefined {
+    const context = this.#partnerPrivateContext(), ownerSignal = this.#abort?.signal, epoch = this.#epoch;
+    if (!context || !ownerSignal || !this.network.savedMemoryApi || this.#joinedTask || this.#state.taskSource?.kind === "joined") return undefined;
+    const current = () => this.#current(epoch) && !ownerSignal.aborted && !this.#joinedTask && this.#state.taskSource?.kind !== "joined"
+      && this.#credential === context.credential && this.#partnerPrivateAuthorityKey(this.#state) === context.authorityKey;
+    const assertCurrent = (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (!current()) throw new Error("The memory settings owner changed.");
+    };
+    const api = this.network.savedMemoryApi(context.credential, assertCurrent);
+    return { ...api, ownerKey: context.authorityKey + ":" + epoch,
+      setEnabled: async (enabled, signal) => {
+        assertCurrent(signal);
+        const before = await api.settings(signal);
+        assertCurrent(signal);
+        if (before.makerSupport !== CapabilitySupport.SUPPORTED || this.#state.pending.some(item => item.kind === "memory-settings")) {
+          throw new Error("Memory settings cannot be changed right now.");
+        }
+        if (before.makerEnabled === enabled) return before;
+        const mutation = create(OperationMutationSchema, { payload: { case: "updateMemorySettings",
+          value: { patch: { makerEnabled: enabled }, restoreDefaults: false } } });
+        const result = await this.#submitTerminal(mutation, { kind: "memory-settings", memoryEnabled: enabled }, undefined,
+          false, false, { signal, isCurrent: current, retireUndispatched: true });
+        assertCurrent(signal);
+        if (!result.accepted || !result.definitive || result.operation?.state !== OperationState.SUCCEEDED) {
+          throw new Error("The memory setting change could not be confirmed.");
+        }
+        const confirmed = await api.settings(signal);
+        assertCurrent(signal);
+        if (confirmed.makerEnabled !== enabled) throw new Error("The memory setting changed. Refresh its current value.");
+        return confirmed;
+      }
+    };
   }
 
   partnerMemoryEditor(partner: MobilePartnerDirectoryProfile, conversationOwnerKey?: string): import("@joko/contracts").PartnerMemoryEditor | undefined {
@@ -19548,6 +19589,13 @@ export class MobileClient {
   }
 
   #operationReceiptMatches(operation: Operation, pending: PendingOperation): boolean {
+    if (pending.kind === "memory-settings") {
+      const request = operation.mutation?.payload;
+      return !this.#joinedTask && !pending.taskJoinId && operation.operationId === pending.operationId && operation.connectionId === pending.connectionId
+        && request?.case === "updateMemorySettings" && !request.value.restoreDefaults && typeof pending.memoryEnabled === "boolean"
+        && !!request.value.patch && request.value.patch.makerEnabled === pending.memoryEnabled
+        && !request.value.patch.backendId && request.value.patch.backendEnabled === undefined;
+    }
     if (pending.kind === "session-rewind") {
       const mutation = operation.mutation;
       const request = mutation?.payload.case === "navigateSessionBranch" ? mutation.payload.value : undefined;

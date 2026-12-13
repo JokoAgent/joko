@@ -5,6 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CapabilitySupport, MemorySettingsSchema, SavedMemoryScopeSchema, SavedMemoryEntrySchema,
   ConnectionSchema,
   ConnectionState,
   DeviceAuthorizationState,
@@ -20,7 +21,7 @@ import { GetServerAccessSettingsResponseSchema, ServerAccessEntrySchema } from '
 import { MobileServerAccessSettings } from './MobileServerAccessSettings';
 import { emptyMobileAutomationsState } from "./mobile-automation";
 import { mobileComputerUsage } from "./mobile-computer-usage";
-import type { MobileState, SavedMobileConnection } from "./mobile-client";
+import type { MobileSavedMemoryApi, MobileState, SavedMobileConnection } from "./mobile-client";
 import { emptyMobileFilesState } from "./workspace-files";
 import { emptyMobilePartnerPrivateState } from "./mobile-partner-private";
 import {
@@ -61,6 +62,7 @@ vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: native.pickWallpa
 vi.mock("./mobile-handheld", () => ({ mobileHandheld: () => null }));
 vi.mock("./speaker-filter/native", () => ({ isSpeakerOnnxAvailable: () => false }));
 vi.mock("./MobileSpeakerFilterScreen", () => ({ MobileSpeakerFilterScreen: () => null }));
+vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text }: { text: string }) => createElement("p", {}, text) }));
 
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -140,6 +142,7 @@ vi.mock("react-native", async () => {
       return { remove: () => { if (native.hardwareBack === handler) native.hardwareBack = undefined; } };
     } },
     Platform: { OS: "android" },
+    ActivityIndicator: element("span"),
     Pressable: element("button"),
     ScrollView: element("div"),
     FlatList: ({ ListHeaderComponent, ListEmptyComponent }: { ListHeaderComponent: React.ReactNode; ListEmptyComponent: React.ReactNode }) =>
@@ -480,6 +483,78 @@ function deferred<T>() {
 }
 
 describe("MobileSettingsScreen", () => {
+  it("keeps the original project and entry revision when editing and deleting saved memories", async () => {
+    const personal = create(SavedMemoryScopeSchema, { count: 1 });
+    const project = create(SavedMemoryScopeSchema, { targetId: "repo", targetRevision: 7n, count: 1,
+      displayName: "Repo", projectPath: "/work/repo" });
+    const note = create(SavedMemoryEntrySchema, { entryId: "note", kind: "project", revision: 3n,
+      title: "Build command", body: "Original", updatedAt: { seconds: 100n } });
+    const late = deferred<(typeof note)[]>();
+    let enabled = false, removed = false;
+    const settings = async () => create(MemorySettingsSchema, {
+      makerSupport: CapabilitySupport.SUPPORTED, makerEnabled: enabled, savedEntriesAvailable: true
+    });
+    const api: MobileSavedMemoryApi = {
+      ownerKey: "home", settings, scopes: async () => [personal, project],
+      setEnabled: vi.fn<MobileSavedMemoryApi["setEnabled"]>(async value => { enabled = value; return settings(); }),
+      browse: vi.fn<MobileSavedMemoryApi["browse"]>(async (scope, selection) => {
+        if (scope === personal) return selection.value ? late.promise : [];
+        return removed ? [] : [note];
+      }),
+      change: vi.fn<MobileSavedMemoryApi["change"]>(async (_scope, original, edit) => {
+        if (!edit) { removed = true; return undefined; }
+        return create(SavedMemoryEntrySchema, { ...original, ...edit, revision: original.revision + 1n });
+      })
+    };
+    const { container } = mount({ client: mobileClient({ savedMemoryApi: () => api }) });
+    const press = async (label: string) => act(async () => { button(container, label).click(); });
+    await press("Memory settings");
+    expect(container.textContent).toContain("Memory is off");
+    await act(async () => { input(container, "Enable Maker Memory").click(); });
+    expect(api.setEnabled).toHaveBeenCalledWith(true, expect.any(AbortSignal));
+    expect(input(container, "Enable Maker Memory").checked).toBe(true);
+    await act(async () => { changeInput(input(container, "Search memories"), "slow"); });
+    await press("Repo · 1");
+    await act(async () => { late.resolve([create(SavedMemoryEntrySchema, { ...note, title: "Late private result" })]); });
+    expect(container.textContent).not.toContain("Late private result");
+    expect(container.textContent).toContain("/work/repo");
+    await press(note.title);
+    expect(container.textContent).toContain("Original");
+    await press("Edit");
+    await act(async () => { changeInput(input(container, "Content"), "Revised"); });
+    expect(api.change).not.toHaveBeenCalled();
+    await press("Save");
+    expect(api.change).toHaveBeenCalledWith(project, note, { title: note.title, body: "Revised" }, expect.any(AbortSignal));
+    await press("Back");
+    expect(container.textContent).toContain("Revised");
+    await press("Delete memory");
+    await press("Cancel");
+    expect(api.change).toHaveBeenCalledOnce();
+    await press("Delete memory");
+    await press("Delete");
+    expect(api.change).toHaveBeenLastCalledWith(project, expect.objectContaining({ revision: 4n }), undefined, expect.any(AbortSignal));
+    expect(container.textContent).not.toContain(note.title);
+  });
+
+  it("retires the saved memory page and ignores a late personal listing when the phone backgrounds", async () => {
+    const late = deferred<Awaited<ReturnType<MobileSavedMemoryApi["browse"]>>>();
+    let read: AbortSignal | undefined;
+    const api: MobileSavedMemoryApi = { ownerKey: "home", change: vi.fn(), setEnabled: vi.fn(),
+      settings: async () => create(MemorySettingsSchema, { savedEntriesAvailable: true }),
+      scopes: async () => [create(SavedMemoryScopeSchema, { count: 1 })],
+      browse: async (_scope, _selection, signal) => { read = signal; return late.promise; } };
+    const view = mount({ client: mobileClient({ savedMemoryApi: () => api }) });
+    await act(async () => { button(view.container, "Memory settings").click(); });
+    expect(read?.aborted).toBe(false);
+    view.rerender({ foreground: false });
+    expect(read?.aborted).toBe(true);
+    expect(view.container.querySelector('[aria-label="Memory settings"]')).toBeNull();
+    view.rerender({ foreground: true });
+    await act(async () => { late.resolve([create(SavedMemoryEntrySchema, { title: "Private note", kind: "user" })]); });
+    expect(view.container.textContent).not.toContain("Private note");
+    expect(view.container.querySelector('[aria-label="Search memories"]')).toBeNull();
+  });
+
   it("imports only the chosen system picker result and changes or removes its wallpaper through settings", async () => {
     const asset = { uri: "file:///picker/owned.mov", type: "video", width: 120, height: 240 };
     const file = { id: "imported", video: "mov" as const, width: 120, height: 240, imageUri: "file:///poster.jpg", videoUri: "file:///loop.mov" };
