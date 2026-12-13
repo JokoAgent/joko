@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { assertJsonResponse, readBoundedJson, type CodeHostSessionAuthorizationPort } from "./authenticated-provider.js";
+import { createGlabCliTokenSource, type GlabCliTokenSource } from "./glab-cli-token-source.js";
 import { parseCodeHostPullRequestReference } from "./reference.js";
 import { CODE_HOST_PULL_REQUEST_CAPABILITY, CodeHostProviderRetryableError, CodeHostProviderUnavailableError,
   CodeHostPullRequestNotFoundError, type CodeHostProvider, type CodeHostProviderResult, type CodeHostPullRequestChecks, type CodeHostPullRequestReference } from "./types.js";
@@ -21,9 +18,11 @@ const query = (follow: boolean) => `query MergeRequest($path: ID!, $iid: String!
 export function createGitLabCodeHostProvider(options: {
   readonly authorization: CodeHostSessionAuthorizationPort;
   readonly readToken?: (host: string, signal: AbortSignal) => Promise<string | undefined>;
+  readonly tokenSource?: GlabCliTokenSource;
   readonly fetch?: typeof fetch;
 }): CodeHostProvider {
-  const readToken = options.readToken ?? readGitLabToken;
+  const tokenSource = options.readToken === undefined ? (options.tokenSource ?? createGlabCliTokenSource()) : undefined;
+  const readToken = options.readToken ?? ((host: string, signal: AbortSignal) => tokenSource!.readToken(host, signal));
   const request = options.fetch ?? fetch;
   return {
     capability: CODE_HOST_PULL_REQUEST_CAPABILITY,
@@ -42,6 +41,12 @@ export function createGitLabCodeHostProvider(options: {
       const token = await readToken(reference.host, signal);
       if (!token || !/^[\x21-\x7e]{1,4096}$/u.test(token)) throw new CodeHostProviderUnavailableError();
       const confirmToken = async () => {
+        if (tokenSource !== undefined) {
+          const valid = await tokenSource.confirmToken(reference.host, token, signal);
+          assertCurrent();
+          if (!valid) throw new CodeHostProviderUnavailableError();
+          return;
+        }
         const confirmed = await readToken(reference.host, signal);
         assertCurrent();
         if (confirmed !== token) throw new CodeHostProviderUnavailableError();
@@ -53,7 +58,10 @@ export function createGitLabCodeHostProvider(options: {
           redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", ...init
         }).catch(() => undefined);
         assertCurrent();
-        if (response?.status === 401 || response?.status === 403) throw new CodeHostProviderUnavailableError();
+        if (response?.status === 401 || response?.status === 403) {
+          tokenSource?.rejectToken(reference.host, token);
+          throw new CodeHostProviderUnavailableError();
+        }
         if (response?.status === 429) throw new CodeHostProviderRetryableError();
         return response;
       };
@@ -179,19 +187,4 @@ function gitlabChecks(mr: Record<string, unknown>): CodeHostPullRequestChecks | 
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-function readGitLabToken(host: string, signal: AbortSignal): Promise<string | undefined> {
-  signal.throwIfAborted();
-  const executable = process.platform === "win32" ? "glab.exe" : "glab";
-  const candidates = process.platform === "win32" ? [join(process.env["ProgramFiles"] ?? "C:\\Program Files", "glab", executable)]
-    : ["/opt/homebrew/bin/glab", "/usr/local/bin/glab", "/usr/bin/glab"];
-  const file = [...candidates, join(homedir(), ".local", "bin", executable)].find(path => existsSync(path)) ?? executable;
-  const allowed = new Set(["path", "home", "userprofile", "appdata", "localappdata", "systemroot", "systemdrive", "xdg_config_home",
-    "glab_config_dir", "dbus_session_bus_address"]);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.has(name.toLowerCase())));
-  return new Promise(resolve => {
-    execFile(file, ["config", "get", "token", "--host", host], { env, timeout: 3_000, maxBuffer: 8_192,
-      signal, windowsHide: true }, (error, stdout) => resolve(error === null ? stdout.trim() || undefined : undefined));
-  });
 }

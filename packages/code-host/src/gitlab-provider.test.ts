@@ -1,5 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { createGitLabCodeHostProvider, parseCodeHostPullRequestReference } from "./index.js";
+import {
+  createGitLabCodeHostProvider,
+  createGlabCliTokenSource,
+  glabConfigPaths,
+  parseCodeHostPullRequestReference,
+  parseGlabConfigHosts,
+  type GlabExecCommand
+} from "./index.js";
 
 it.each(["gitlab.com", "git.room.example"] as const)("reads the exact authorized GitLab host %s and fences changes", async host => {
   const reference = parseCodeHostPullRequestReference(`https://${host}/group/sub/project/-/merge_requests/7`)!;
@@ -119,4 +126,145 @@ it.each([401, 403, 429])("retains GitLab auth or rate-limit status %s without an
   await expect(provider.getPullRequest(reference, { sessionOwnerId: auth.sessionOwnerId, signal: new AbortController().signal }))
     .rejects.toMatchObject({ name: status === 429 ? "CodeHostProviderRetryableError" : "CodeHostProviderUnavailableError" });
   expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("parses glab config.yml HTTPS hosts and resolves platform config paths", () => {
+  const hosts = parseGlabConfigHosts([
+    "check_update: false",
+    "hosts:",
+    "  gitlab.com:",
+    "    api_protocol: https",
+    "    user: alice",
+    "  'git.internal.example':",
+    "    user: bob",
+    "  insecure.example:",
+    "    api_protocol: http",
+    "  '*.wildcard.example':",
+    "    api_protocol: https",
+    "  github.com:",
+    "    api_protocol: https",
+    "  port.example:8443:",
+    "    api_protocol: https",
+    "editor: vim"
+  ].join("\n"));
+  expect(hosts).toEqual(["gitlab.com", "git.internal.example"]);
+
+  expect(glabConfigPaths("linux", "/home/u", { GLAB_CONFIG_DIR: "/custom/glab" })).toEqual([
+    expect.stringMatching(/custom[\\/]glab[\\/]config\.yml$/u)
+  ]);
+  expect(glabConfigPaths("darwin", "/Users/u", {})).toEqual([
+    expect.stringMatching(/Library[\\/]Application Support[\\/]glab-cli[\\/]config\.yml$/u),
+    expect.stringMatching(/\.config[\\/]glab-cli[\\/]config\.yml$/u)
+  ]);
+});
+
+it("binds glab tokens to configured hosts, deduplicates concurrent probes, and detects config rotation or 401 rejection", async () => {
+  const configured = "git.room.example";
+  const unconfigured = "other.room.example";
+  let hosts: string[] = [configured];
+  let fingerprint = "v1";
+  let currentToken = "glpat-host-bound-1";
+  let now = 10_000;
+  let resolveExec: ((value: { readonly ok: true; readonly stdout: string }) => void) | undefined;
+
+  const exec = vi.fn<GlabExecCommand>((_file, _args, options) => {
+    expect(options.env["GITLAB_TOKEN"]).toBeUndefined();
+    expect(options.env["GLAB_TOKEN"]).toBeUndefined();
+    expect(options.env["GITLAB_HOST"]).toBeUndefined();
+    if (resolveExec === undefined) {
+      return new Promise((resolve) => { resolveExec = resolve; });
+    }
+    return Promise.resolve({ ok: true as const, stdout: `${currentToken}\n` });
+  });
+
+  const tokenSource = createGlabCliTokenSource({
+    exec,
+    binary: () => "/usr/bin/glab",
+    readConfigSnapshot: () => ({ hosts, fingerprint }),
+    env: { PATH: "/usr/bin", GITLAB_TOKEN: "ambient-must-strip", GLAB_TOKEN: "ambient-must-strip", GITLAB_HOST: "evil.example" },
+    now: () => now
+  });
+
+  const signal = new AbortController().signal;
+  // Unconfigured host must fail closed without spawning glab.
+  await expect(tokenSource.readTokenDetailed(unconfigured, signal)).resolves.toEqual({ ok: false, reason: "host-not-configured" });
+  expect(exec).not.toHaveBeenCalled();
+
+  // Concurrent reads for the configured host share one subprocess probe.
+  const first = tokenSource.readToken(configured, signal);
+  const second = tokenSource.readToken(configured, signal);
+  expect(exec).toHaveBeenCalledTimes(1);
+  resolveExec!({ ok: true, stdout: `${currentToken}\n` });
+  await expect(Promise.all([first, second])).resolves.toEqual([currentToken, currentToken]);
+
+  // Provider request + confirmToken reuses cached token without spawning another glab process.
+  const reference = parseCodeHostPullRequestReference(`https://${configured}/group/project/-/merge_requests/9`)!;
+  const auth = { sessionOwnerId: "task-1", referenceKey: reference.key, ownerRevision: "1" };
+  const mrResponse = () => Response.json({
+    data: {
+      project: {
+        mergeRequest: {
+          state: "opened",
+          conflicts: false,
+          title: "Host-bound MR",
+          draft: false,
+          sourceBranch: "feat/glab",
+          resolvableDiscussionsCount: 0,
+          resolvedDiscussionsCount: 0,
+          diffHeadSha: "c".repeat(40),
+          headPipeline: null
+        }
+      }
+    }
+  });
+  const fetcher = vi.fn<typeof fetch>(async () => mrResponse());
+  const provider = createGitLabCodeHostProvider({
+    authorization: { authorize: () => auth, isCurrent: () => true },
+    tokenSource,
+    fetch: fetcher
+  });
+
+  await expect(provider.getPullRequest(reference, { sessionOwnerId: auth.sessionOwnerId, signal })).resolves.toMatchObject({
+    state: "open",
+    title: "Host-bound MR"
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+
+  // Rotating config.yml mid-request invalidates confirmToken and rejects the stale fetch.
+  fetcher.mockImplementationOnce(async () => {
+    fingerprint = "v2";
+    currentToken = "glpat-host-bound-2";
+    return mrResponse();
+  });
+  await expect(provider.getPullRequest(reference, { sessionOwnerId: auth.sessionOwnerId, signal }))
+    .rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
+  expect(exec).toHaveBeenCalledTimes(2);
+
+  // 401 marks host rejected for negative TTL so repeat calls do not hammer glab or GitLab.
+  fetcher.mockImplementationOnce(async () => new Response(null, { status: 401 }));
+  await expect(provider.getPullRequest(reference, { sessionOwnerId: auth.sessionOwnerId, signal }))
+    .rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
+  expect(tokenSource.isRejected(configured)).toBe(true);
+  const fetchCountBeforeRetry = fetcher.mock.calls.length;
+  await expect(provider.getPullRequest(reference, { sessionOwnerId: auth.sessionOwnerId, signal }))
+    .rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
+  expect(fetcher).toHaveBeenCalledTimes(fetchCountBeforeRetry);
+  expect(exec).toHaveBeenCalledTimes(2);
+
+  // Advancing past negative TTL and updating config recovers cleanly.
+  now += 31_000;
+  fingerprint = "v3";
+  currentToken = "glpat-host-bound-3";
+  fetcher.mockImplementationOnce(async () => mrResponse());
+  await expect(provider.getPullRequest(reference, { sessionOwnerId: auth.sessionOwnerId, signal })).resolves.toMatchObject({
+    state: "open",
+    title: "Host-bound MR"
+  });
+  expect(exec).toHaveBeenCalledTimes(3);
+
+  // Removing host from config fails closed without spawning glab.
+  hosts = [];
+  fingerprint = "v4";
+  await expect(tokenSource.readTokenDetailed(configured, signal)).resolves.toEqual({ ok: false, reason: "host-not-configured" });
+  expect(exec).toHaveBeenCalledTimes(3);
 });
