@@ -1,11 +1,15 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { userInfo } from "node:os";
+import { isAbsolute, join } from "node:path";
 
 import { create, fromBinary, fromJsonString } from "@bufbuild/protobuf";
 import { AppServerHost, createCodexAdapter } from "@joko/adapter-codex";
 import { FakeCodexAppServer } from "@joko/adapter-codex/testing";
-import { OperationMutationSchema, OperationState, RunState, WorkspaceEntryListingPolicy,
+import { Code } from "@connectrpc/connect";
+import { EntityKind, OperationMutationSchema, OperationState, RunState, WorkspaceEntryListingPolicy,
   WriteWorkspaceTextFileRequestSchema, WriteWorkspaceTextFileResponseSchema, type WriteWorkspaceTextFileRequest } from "@joko/contracts";
+import { RemoteHostRegistry } from "@joko/orchestrator";
+import { sshHostKeyFingerprint, Ssh2ResolvedAgentAuthConnector } from "@joko/remote-ssh";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it } from "vitest";
@@ -230,26 +234,114 @@ mountedIt("follows edited Markdown headings across the wide Files rail, narrow o
   } finally { await browser?.close(); await fixture?.close(); }
 });
 
-mountedIt("renders complete workspace SVGs and downloads the unchanged source while editing", { timeout: 90_000 }, async () => {
+const sshFixtureDirectory = process.env.JOKO_E2E_SSH_DIRECTORY;
+const sshFixturePort = Number(process.env.JOKO_E2E_SSH_PORT);
+
+mountedIt("renders complete workspace SVGs and downloads the unchanged source while editing", { timeout: 90_000 }, () => verifyWorkspaceSvg());
+
+mountedIt.skipIf(sshFixtureDirectory === undefined)("browses and edits SVGs through the owned OpenSSH workspace", { timeout: 90_000 }, async () => {
+  if (!sshFixtureDirectory || !isAbsolute(sshFixtureDirectory) || !Number.isInteger(sshFixturePort) || sshFixturePort < 1024 || sshFixturePort > 65535) {
+    throw new Error("The OpenSSH workspace fixture requires its isolated directory and loopback port.");
+  }
+  const [privateKey, hostPublicKey] = await Promise.all([
+    readFile(join(sshFixtureDirectory, "client"), "utf8"), readFile(join(sshFixtureDirectory, "host.pub"), "utf8")
+  ]);
+  const [, hostKey] = hostPublicKey.split(" ");
+  if (!hostKey) throw new Error("The OpenSSH workspace fixture has no host key.");
+  await verifyWorkspaceSvg({ workspaceDirectory: join(sshFixtureDirectory, "workspace"), privateKey, port: sshFixturePort,
+    hostFingerprint: sshHostKeyFingerprint(Buffer.from(hostKey, "base64")) });
+});
+
+async function verifyWorkspaceSvg(ssh?: { workspaceDirectory: string; privateKey: string; port: number; hostFingerprint: string }): Promise<void> {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
     { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true }] };
   let fixture: OrchestratorE2eFixture | undefined;
   let browser: Browser | undefined;
   try {
-    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory });
-    const name = "chart.svg", path = join(fixture.workspaceDirectory, name), largeName = "large.svg";
+    const identity = "fixture-openssh-key";
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory, ...(ssh && {
+      createAuxiliaryServices: async store => ({ remoteHosts: new RemoteHostRegistry({ store, ownerId: "openssh-workspace-svg",
+        connector: new Ssh2ResolvedAgentAuthConnector(), credentials: { resolve(reference) {
+          if (reference !== identity) throw new Error("Unexpected SSH workspace credential.");
+          return ssh.privateKey;
+        } } }) })
+    }) });
+    let targetId = fixture.targetId(profile.id);
+    const manager = await fixture.pair("SVG manager");
+    const workspaceDirectory = ssh?.workspaceDirectory ?? fixture.workspaceDirectory;
+    const name = "chart.svg", path = join(workspaceDirectory, name), largeName = "large.svg";
     const svg = (width: number) => `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="24"><rect width="100%" height="100%"/></svg>`;
     const original = Buffer.from(`\uFEFF${svg(40)}\r\n`);
     const large = Buffer.from(svg(40).replace("</svg>", `<!--${"x".repeat(2 * 1024 * 1024)}--></svg>`));
-    await Promise.all([writeFile(path, original), writeFile(join(fixture.workspaceDirectory, largeName), large)]);
-    const manager = await fixture.pair("SVG manager");
+    await Promise.all([writeFile(path, original), writeFile(join(workspaceDirectory, largeName), large)]);
+    if (ssh) {
+      const registry = fixture.application.remoteHosts!;
+      const host = registry.create({ targetId, id: "openssh-workspace", hostname: "127.0.0.1", port: ssh.port,
+        user: userInfo().username, source: "manual", credentialReferenceId: identity });
+      const connected = await registry.connect(targetId, host.id, host.revision);
+      expect(connected).toMatchObject({ ok: true, host: { trust: { algorithm: "ssh-ed25519", fingerprint: ssh.hostFingerprint } } });
+      const operation = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+        preconditions: [{ entity: { kind: EntityKind.TARGET, id: targetId },
+          expectedRevision: { value: fixture.application.store.getTarget(targetId).revision } }],
+        payload: { case: "createRemoteTarget", value: { backendId: profile.id, displayName: "OpenSSH SVG files", hostTargetId: targetId,
+          hostId: host.id, expectedHostRevision: { value: connected.host.revision }, workspacePath: workspaceDirectory } }
+      }));
+      expect(operation.state, operation.error?.message).toBe(OperationState.SUCCEEDED);
+      if (operation.result?.payload.case !== "target") throw new Error("OpenSSH project creation returned no Target.");
+      const target = operation.result.payload.value;
+      targetId = target.targetId;
+      const trust = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+        payload: { case: "setWorkspaceTrust", value: { workspaceId: target.workspaceId, trusted: true } }
+      }));
+      expect(trust.state, trust.error?.message).toBe(OperationState.SUCCEEDED);
+      const visibility = join(workspaceDirectory, "visibility");
+      await Promise.all([".git", "node_modules", "notes"].map(name => mkdir(join(visibility, name), { recursive: true })));
+      await writeFile(join(visibility, ".gitignore"), "notes/\n");
+      const directory = { workspaceId: target.workspaceId, parentRelativePath: "visibility", includeHidden: true };
+      const normal = await manager.clients.workspace.listWorkspaceEntries({ ...directory, listingPolicy: WorkspaceEntryListingPolicy.DOCUMENT_TREE });
+      expect(normal.entries.map(entry => entry.relativePath).sort()).toEqual(["visibility/.gitignore", "visibility/notes"]);
+      const reveal = { ...directory, listingPolicy: WorkspaceEntryListingPolicy.DOCUMENT_TREE_SHOW_IGNORED };
+      const first = await manager.clients.workspace.listWorkspaceEntries({ ...reveal, page: { pageSize: 2 } });
+      expect(first.entries).toHaveLength(2);
+      expect(first.page?.nextPageToken).toBeTruthy();
+      const continuation = { ...reveal, page: { pageSize: 2, pageToken: first.page!.nextPageToken } };
+      const second = await manager.clients.workspace.listWorkspaceEntries(continuation);
+      expect([...first.entries, ...second.entries].map(entry => entry.relativePath).sort()).toEqual([
+        "visibility/.gitignore", "visibility/node_modules", "visibility/notes"
+      ]);
+      expect(second.page?.nextPageToken).toBe("");
+      const retired = await fixture.pair("Revocable SSH SVG reader");
+      const file = { workspaceId: target.workspaceId, relativePath: name, requireBlob: true, maximumBytes: 1024n };
+      const retiredPage = await retired.clients.workspace.listWorkspaceEntries({ ...reveal, page: { pageSize: 2 } });
+      expect(retiredPage.page?.nextPageToken).toBeTruthy();
+      await expect(retired.clients.workspace.readWorkspaceFile(file)).resolves.toMatchObject({ preview: { entry: { relativePath: name } } });
+      fixture.application.connections.revoke(retired.connectionId);
+      await expect(retired.clients.workspace.listWorkspaceEntries({ ...reveal,
+        page: { pageSize: 2, pageToken: retiredPage.page!.nextPageToken } })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      await expect(retired.clients.workspace.readWorkspaceFile(file)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    }
     const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
-      backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "SVG files"
+      backendId: profile.id, targetId, displayName: "SVG files"
     })));
     browser = await chromium.launch({ executablePath: browserPath!, headless: true });
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 }, acceptDownloads: true });
     await pairFilesBrowser(page, fixture, sessionId, "SVG editor");
     const row = (file: string) => page.locator(`[data-workspace-tree-row][data-relative-path="${file}"]`);
+    if (ssh) {
+      const directory = row("visibility");
+      const toggle = page.getByRole("button", { name: "Show ignored directories", exact: true });
+      await directory.click();
+      await row("visibility/notes").waitFor();
+      expect(await row("visibility/node_modules").count()).toBe(0);
+      await toggle.click();
+      if (await directory.getAttribute("aria-expanded") === "false") await directory.click();
+      await row("visibility/node_modules").waitFor();
+      expect(await row("visibility/.git").count()).toBe(0);
+      await toggle.click();
+      if (await directory.getAttribute("aria-expanded") === "false") await directory.click();
+      await row("visibility/notes").waitFor();
+      await row("visibility/node_modules").waitFor({ state: "hidden" });
+    }
     const body = page.locator(".workspace-files-route__document");
     const editor = body.locator(".workspace-file-editor-pane .cm-content");
     const image = body.getByRole("img", { name, exact: true });
@@ -290,7 +382,7 @@ mountedIt("renders complete workspace SVGs and downloads the unchanged source wh
     expect(await body.getByRole("img", { name: largeName, exact: true }).count()).toBe(0);
     await expectDownload(largeName, large);
   } finally { await browser?.close(); await fixture?.close(); }
-});
+}
 
 mountedIt("keeps a dirty Files editor and blocks writes when the watched file becomes binary", { timeout: 60_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,

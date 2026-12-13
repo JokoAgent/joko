@@ -709,6 +709,51 @@ jobs:
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-host-registry.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-host-registry.log"
+      - name: Verify the mounted Files view through an owned OpenSSH and SFTP session
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 7
+        env: *mounted_env
+        shell: bash
+        run: |
+          if [ ! -x /usr/sbin/sshd ]; then
+            apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${apt_sources[@]}" update --error-on=any
+            sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes openssh-server
+          fi
+          export JOKO_E2E_SSH_DIRECTORY="$(mktemp -d "$RUNNER_TEMP/joko-openssh-workspace.XXXXXX")"
+          export JOKO_E2E_SSH_PORT="$(node -e 'const server = require("node:net").createServer().listen(0, "127.0.0.1", () => { process.stdout.write(String(server.address().port)); server.close(); });')"
+          root="$JOKO_E2E_SSH_DIRECTORY"
+          cleanup() {
+            if [ -s "$root/sshd.pid" ]; then sudo kill -- "$(cat "$root/sshd.pid")"; fi
+            rm -f -- "$root/client" "$root/host"
+          }
+          trap cleanup EXIT
+          mkdir -m 700 "$root/workspace"
+          ssh-keygen -q -t ed25519 -N '' -f "$root/host"
+          ssh-keygen -q -t ed25519 -N '' -f "$root/client"
+          sudo install -d -m 0755 /run/sshd
+          cat > "$root/sshd_config" <<EOF
+          ListenAddress 127.0.0.1
+          Port $JOKO_E2E_SSH_PORT
+          PidFile "$root/sshd.pid"
+          HostKey "$root/host"
+          AllowUsers $(id -un)
+          AuthorizedKeysFile "$root/client.pub"
+          AuthenticationMethods publickey
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin no
+          StrictModes no
+          UsePAM yes
+          DisableForwarding yes
+          Subsystem sftp internal-sftp
+          ForceCommand internal-sftp
+          EOF
+          sudo /usr/sbin/sshd -t -f "$root/sshd_config"
+          sudo /usr/sbin/sshd -f "$root/sshd_config"
+          test -s "$JOKO_MOUNTED_WEB_DIR/index.html"
+          test -x "$JOKO_BROWSER_EXECUTABLE"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/workspace-file-tree-mounted-browser.e2e.test.ts -t 'browses and edits SVGs through the owned OpenSSH workspace' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/openssh-workspace-files.log"
       - name: Check the published Pi launcher, paired Skills, live command evidence, and creation retirement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
