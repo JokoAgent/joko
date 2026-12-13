@@ -7468,7 +7468,7 @@ export class MobileClient {
     this.#automationRun(scheduleId, triggerId, isMobileAutomationRunUnread, "This Automation run is not unread.");
     return this.#submitAutomationMutation(scheduleId, triggerId, "schedule-run-read", (schedule) => create(OperationMutationSchema, {
       preconditions: [this.#automationSchedulePrecondition(schedule)],
-      payload: { case: "markScheduleRunRead", value: create(MarkScheduleRunReadMutationSchema, { scheduleId, triggerId }) }
+      payload: { case: "markScheduleRunRead", value: create(MarkScheduleRunReadMutationSchema, { scheduleId, triggerId, dismissFailure: true }) }
     }));
   }
 

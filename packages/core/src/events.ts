@@ -176,6 +176,8 @@ export type EventPayload =
   | { readonly type: "device_changed"; readonly device: DeviceContentProjection }
   /** Content-free owner notification after plugin OAuth settings change. */
   | { readonly type: "extension_oauth_changed" }
+  /** Content-free owner notification after a schedule history acknowledgement. */
+  | { readonly type: "schedule_history_changed" }
   /** Content-free signal that the durable Session projection changed. */
   | { readonly type: "session_changed" }
   /** Immutable owner catalog snapshot after a committed label mutation. */

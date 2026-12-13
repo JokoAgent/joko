@@ -20,6 +20,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "resource-usage-event:exact-v1",
   "device-content-event:owner-routing-null+exact-default/manual/effective-projection-v1",
   "extension-oauth-change-event:owner-routing-null+content-free-v1",
+  "schedule-history-change-event:owner-routing-null+content-free-v1",
   "native-derivation-remote-worktree-plan:exact-v1",
   "native-derivation-worktree:optional-remote-owner-exact-v1",
   "task-tag-catalog-event:exact-v1",
@@ -301,11 +302,13 @@ CREATE TABLE events (
         CHECK (
           (backend_id IS NOT NULL AND target_id IS NOT NULL AND session_id IS NOT NULL
             AND json_extract(payload_json, '$.payload.type') IS NOT 'device_changed'
-            AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_oauth_changed')
+            AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_oauth_changed'
+            AND json_extract(payload_json, '$.payload.type') IS NOT 'schedule_history_changed')
           OR
           (backend_id IS NULL AND target_id IS NULL AND session_id IS NULL
             AND (json_extract(payload_json, '$.payload.type') IS 'device_changed'
-              OR json_extract(payload_json, '$.payload.type') IS 'extension_oauth_changed')
+              OR json_extract(payload_json, '$.payload.type') IS 'extension_oauth_changed'
+              OR json_extract(payload_json, '$.payload.type') IS 'schedule_history_changed')
             AND run_id IS NULL AND attempt_id IS NULL AND operation_id IS NULL
             AND generation = 0 AND namespace IS NULL AND metadata_json IS NULL)
         )
@@ -1229,6 +1232,7 @@ CREATE TABLE schedule_run_history (
         session_id TEXT REFERENCES product_sessions(id) ON DELETE SET NULL,
         fired_at INTEGER NOT NULL,
         finished_at INTEGER,
+        failure_dismissed_at INTEGER CHECK (failure_dismissed_at IS NULL OR failure_dismissed_at >= 0),
         status TEXT NOT NULL,
         detail_json TEXT,
         revision INTEGER NOT NULL CHECK (revision >= 1),

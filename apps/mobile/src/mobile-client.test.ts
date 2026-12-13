@@ -5978,6 +5978,22 @@ describe("native mobile Automation ownership and recovery", () => {
     expect(network.listSchedules).toHaveBeenCalledTimes(2);
   });
 
+  it("explicitly acknowledges an Automation failure on the original schedule and trigger", async () => {
+    const network = automationNetwork();
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    await app.openAutomations();
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
+      toBinary(OperationMutationSchema, mutation);
+      return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED });
+    });
+    await expect(app.markAutomationRunRead(automationSchedule.scheduleId, "trigger-interrupted")).resolves.toBe(true);
+    expect(vi.mocked(network.submit).mock.calls.at(-1)?.[2].payload).toMatchObject({
+      case: "markScheduleRunRead",
+      value: { scheduleId: automationSchedule.scheduleId, triggerId: "trigger-interrupted", dismissFailure: true }
+    });
+  });
+
   it("fails closed when later Automation history cursors cycle", async () => {
     const network = automationNetwork();
     const third = create(ScheduleRunHistorySchema, {

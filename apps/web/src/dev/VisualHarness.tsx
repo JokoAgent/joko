@@ -2202,9 +2202,9 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
         const history = state.snapshot.schedules.find((schedule) => schedule.id === scheduleId)?.history ?? [];
         return { history, totalSize: history.length };
       },
-      markScheduleRunRead: async (scheduleId: string, triggerId: string): Promise<void> => {
+      markScheduleRunRead: async (scheduleId: string, triggerId: string, intent = "explicit"): Promise<void> => {
         updateSchedule(scheduleId, (schedule) => {
-          const history = schedule.history.map((run) => run.id === triggerId ? { ...run, readAt: FIXED_NOW } : run);
+          const history = schedule.history.map((run) => run.id === triggerId ? visualScheduleRead(run, intent === "explicit") : run);
           return { ...schedule, history, unreadRunCount: visualUnreadScheduleRunCount(history) };
         });
         record(`schedule-run-read:${scheduleId}:${triggerId}`);
@@ -2215,7 +2215,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
         updateSchedule(scheduleId, (current) => ({
           ...current,
           unreadRunCount: 0,
-          history: current.history.map((run) => visualScheduleRunUnread(run) ? { ...run, readAt: FIXED_NOW } : run)
+          history: current.history.map((run) => visualScheduleRunUnread(run) ? visualScheduleRead(run, true) : run)
         }));
         return count;
       },
@@ -2226,7 +2226,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
           schedules: snapshot.schedules.map((schedule) => ({
             ...schedule,
             unreadRunCount: 0,
-            history: schedule.history.map((run) => visualScheduleRunUnread(run) ? { ...run, readAt: FIXED_NOW } : run)
+            history: schedule.history.map((run) => visualScheduleRunUnread(run) ? visualScheduleRead(run, true) : run)
           }))
         }));
         return count;
@@ -4969,6 +4969,13 @@ function visualSchedulerRuntime(): SchedulerRuntimeView {
       lastProgressAt: FIXED_NOW - 1_000
     }],
     waiting: []
+  };
+}
+
+function visualScheduleRead(run: ScheduleView["history"][number], explicit: boolean): ScheduleView["history"][number] {
+  return {
+    ...run, readAt: run.readAt ?? FIXED_NOW,
+    ...(explicit && (run.state === "failed" || run.state === "interrupted") ? { failureDismissedAt: FIXED_NOW } : {})
   };
 }
 

@@ -493,6 +493,9 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'persists Schedule run read state'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SessionScheduleNotice.test.tsx src/schedule-failure-dismissal.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'explicitly acknowledges an Automation failure'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox.e2e.test.ts -t 'offline inbox'
           if [ "$RUNNER_OS" = "Linux" ]; then
             export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"

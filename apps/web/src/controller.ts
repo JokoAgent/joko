@@ -5512,7 +5512,7 @@ export function useAppController(): AppController {
     dismissInteraction: (interaction) => gateway().dismissInteraction(interaction),
     runSchedule: async (scheduleId, operationId) => taskGateway().runSchedule(scheduleId, operationId),
     setScheduleEnabled: async (scheduleId, enabled) => taskGateway().setScheduleEnabled(scheduleId, enabled),
-    markScheduleRunRead: async (scheduleId, triggerId) => taskGateway().markScheduleRunRead(scheduleId, triggerId),
+    markScheduleRunRead: async (scheduleId, triggerId, intent) => taskGateway().markScheduleRunRead(scheduleId, triggerId, intent),
     markScheduleRunsRead: async (scheduleId) => taskGateway().markScheduleRunsRead(scheduleId),
     markAllScheduleRunsRead: async () => taskGateway().markAllScheduleRunsRead(),
     deleteScheduleRun: async (scheduleId, triggerId) => taskGateway().deleteScheduleRun(scheduleId, triggerId),

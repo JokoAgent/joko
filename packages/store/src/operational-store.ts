@@ -255,6 +255,7 @@ import type {
   PutArtifactSourceInput,
   PendingContextRebuild,
   PersistedEvent,
+  PersistedOwnerEvent,
   PersistedSessionEvent,
   PrunePairingsOptions,
   PutArtifactInput,
@@ -3340,7 +3341,7 @@ export class OperationalStore {
   }
 
   private appendOwnerEvent(traceId: string, emittedAt: number,
-    event: Extract<EventPayload, { readonly type: "device_changed" | "extension_oauth_changed" }>): void {
+    event: PersistedOwnerEvent["payload"]): void {
     const revision = this.requireActiveRevision();
     const id = this.idFactory();
     const payloadJson = serializeJson({ payload: event });
@@ -12435,6 +12436,9 @@ export class OperationalStore {
       if (input.payload.type === "extension_oauth_changed") {
         throw new StoreError("Plugin OAuth settings events require the service owner.");
       }
+      if (input.payload.type === "schedule_history_changed") {
+        throw new StoreError("Schedule history events require the service owner.");
+      }
       const session = this.getSession(input.sessionId);
       if (
         session.descriptor.backendId !== input.backendId ||
@@ -12476,7 +12480,7 @@ export class OperationalStore {
         && (payload.role !== "assistant" || !validModelSubstitution(payload.modelSubstitution))) {
         throw new StoreError("A model substitution requires an exact assistant completion and bounded model identities.");
       }
-      if (payload.type === "device_changed" || payload.type === "extension_oauth_changed") {
+      if (payload.type === "device_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
         throw new StoreError("Owner events cannot use Session routing.");
       }
       if (payload.type === "resource_usage" && (
@@ -19112,26 +19116,31 @@ export class OperationalStore {
     }
   }
 
-  markScheduleRunRead(scheduleId: string, id: bigint, readAt = this.now()): ScheduleRunRecord {
+  markScheduleRunRead(
+    scheduleId: string, id: bigint, readAt = this.now(), intent: "viewed" | "explicit" = "viewed"
+  ): ScheduleRunRecord {
     const expectedScheduleId = nonBlank(scheduleId, "Schedule ID");
     const current = this.getScheduleRun(id);
     if (current.scheduleId !== expectedScheduleId) throw new NotFoundError("Schedule run", id.toString());
     if (!unreadScheduleHistoryStatus(current.status)) {
       throw new StoreError("This Schedule run is not an unread terminal history item.");
     }
-    if (current.readAt !== undefined) return current;
+    if (current.readAt !== undefined && !shouldDismissScheduleFailure(current, intent)) return current;
     if (!Number.isSafeInteger(readAt) || readAt < 0) throw new StoreError("Schedule run read time is invalid.");
     return this.write(() => {
       const latest = this.getScheduleRun(id);
       if (latest.scheduleId !== expectedScheduleId) throw new NotFoundError("Schedule run", id.toString());
-      if (latest.readAt !== undefined) return latest;
+      const dismiss = shouldDismissScheduleFailure(latest, intent);
+      if (latest.readAt !== undefined && !dismiss) return latest;
       this.database.prepare(`
-        UPDATE schedule_run_history SET detail_json = ?, revision = ? WHERE id = ?
+        UPDATE schedule_run_history SET detail_json = ?, failure_dismissed_at = ?, revision = ? WHERE id = ?
       `).run(
-        serializeJson(scheduleRunDetailWithReadAt(latest.detail, readAt)),
+        serializeJson(scheduleRunDetailWithReadAt(latest.detail, latest.readAt ?? readAt)),
+        dismiss ? readAt : latest.failureDismissedAt ?? null,
         asSqlInteger(this.requireActiveRevision()),
         asSqlInteger(id)
       );
+      this.appendOwnerEvent("schedule-history-read", readAt, { type: "schedule_history_changed" });
       return this.getScheduleRun(id);
     });
   }
@@ -19149,46 +19158,35 @@ export class OperationalStore {
   }
 
   markScheduleRunsRead(scheduleId: string, readAt = this.now()): number {
-    const expectedScheduleId = nonBlank(scheduleId, "Schedule ID");
-    if (!Number.isSafeInteger(readAt) || readAt < 0) throw new StoreError("Schedule run read time is invalid.");
-    return this.write(() => {
-      const records = (this.database.prepare(`
-        SELECT * FROM schedule_run_history
-        WHERE schedule_id = ? AND lower(status) IN ('success', 'succeeded', 'completed', 'aborted', 'interrupted', 'cancelled', 'failed')
-        ORDER BY id ASC
-      `).all(expectedScheduleId) as Row[]).map(scheduleRunFromRow).filter((record) => record.readAt === undefined);
-      const update = this.database.prepare(`
-        UPDATE schedule_run_history SET detail_json = ?, revision = ? WHERE id = ?
-      `);
-      for (const record of records) {
-        update.run(
-          serializeJson(scheduleRunDetailWithReadAt(record.detail, readAt)),
-          asSqlInteger(this.requireActiveRevision()),
-          asSqlInteger(record.id)
-        );
-      }
-      return records.length;
-    });
+    return this.acknowledgeScheduleHistory(nonBlank(scheduleId, "Schedule ID"), readAt);
   }
 
   markAllScheduleRunsRead(readAt = this.now()): number {
+    return this.acknowledgeScheduleHistory(undefined, readAt);
+  }
+
+  private acknowledgeScheduleHistory(scheduleId: string | undefined, readAt: number): number {
     if (!Number.isSafeInteger(readAt) || readAt < 0) throw new StoreError("Schedule run read time is invalid.");
     return this.write(() => {
       const records = (this.database.prepare(`
         SELECT * FROM schedule_run_history
-        WHERE lower(status) IN ('success', 'succeeded', 'completed', 'aborted', 'interrupted', 'cancelled', 'failed')
+        WHERE ${scheduleId === undefined ? "" : "schedule_id = ? AND "}
+          lower(status) IN ('success', 'succeeded', 'completed', 'aborted', 'interrupted', 'cancelled', 'failed')
         ORDER BY id ASC
-      `).all() as Row[]).map(scheduleRunFromRow).filter((record) => record.readAt === undefined);
+      `).all(...(scheduleId === undefined ? [] : [scheduleId])) as Row[]).map(scheduleRunFromRow).filter(record => record.readAt === undefined);
+      if (records.length === 0) return 0;
       const update = this.database.prepare(`
-        UPDATE schedule_run_history SET detail_json = ?, revision = ? WHERE id = ?
+        UPDATE schedule_run_history SET detail_json = ?, failure_dismissed_at = ?, revision = ? WHERE id = ?
       `);
       for (const record of records) {
         update.run(
           serializeJson(scheduleRunDetailWithReadAt(record.detail, readAt)),
+          shouldDismissScheduleFailure(record, "explicit") ? readAt : record.failureDismissedAt ?? null,
           asSqlInteger(this.requireActiveRevision()),
           asSqlInteger(record.id)
         );
       }
+      this.appendOwnerEvent("schedule-history-read", readAt, { type: "schedule_history_changed" });
       return records.length;
     });
   }
@@ -24930,12 +24928,15 @@ function replayEventFromRow(row: Row): PersistedEvent {
   )) {
     throw new StoreError("Stored message Run usage does not match its exact completion identity.");
   }
-  if (payload.type === "device_changed" || payload.type === "extension_oauth_changed") {
+  if (payload.type === "device_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
     if (row["backend_id"] !== null || row["target_id"] !== null || row["session_id"] !== null
       || row["run_id"] !== null || row["attempt_id"] !== null || row["operation_id"] !== null
       || row["generation"] !== 0 || row["namespace"] !== null || row["metadata_json"] !== null
       || stored.pi !== undefined) throw new StoreError(payload.type === "device_changed"
-      ? "Stored Device event routing is invalid." : "Stored OAuth event routing is invalid.");
+      ? "Stored Device event routing is invalid." : "Stored owner event routing is invalid.");
+    if (payload.type === "schedule_history_changed" && Object.keys(payload).length !== 1) {
+      throw new StoreError("Stored schedule history event payload is invalid.");
+    }
     if (payload.type === "extension_oauth_changed" && Object.keys(payload).length !== 1) {
       throw new StoreError("Stored OAuth event payload is invalid.");
     }
@@ -25081,6 +25082,7 @@ function scheduleRunFromRow(row: Row): ScheduleRunRecord {
     status: stringValue(row["status"]),
     ...(detail === undefined ? {} : { detail }),
     ...(readAt === undefined ? {} : { readAt }),
+    ...optionalNumber("failureDismissedAt", row["failure_dismissed_at"]),
     revision: toBigInt(row["revision"])
   };
 }
@@ -25686,6 +25688,11 @@ function mergeScheduleRunCostAttribution(
   if (current === "mixed") return "mixed";
   if (current === "exact" || current === "direct") return current === next ? current : "mixed";
   return next;
+}
+
+function shouldDismissScheduleFailure(record: ScheduleRunRecord, intent: "viewed" | "explicit"): boolean {
+  return intent === "explicit" && record.failureDismissedAt === undefined
+    && (record.status.toLowerCase() === "failed" || record.status.toLowerCase() === "interrupted");
 }
 
 function scheduleRunDetailWithReadAt(value: unknown, readAt: number | undefined): unknown {

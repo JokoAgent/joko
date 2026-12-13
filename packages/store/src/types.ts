@@ -1460,7 +1460,7 @@ export interface AppendEventInput {
 }
 
 export interface PersistedSessionEvent extends EventEnvelope {
-  readonly payload: Exclude<EventEnvelope["payload"], { readonly type: "device_changed" | "extension_oauth_changed" }>;
+  readonly payload: Exclude<EventEnvelope["payload"], PersistedOwnerEvent["payload"]>;
   readonly globalCursor: bigint;
   readonly metadata?: {
     readonly namespace: string;
@@ -1474,7 +1474,7 @@ export interface PersistedOwnerEvent extends Omit<EventEnvelope, "payload" | "ru
   readonly targetId: "";
   readonly sessionId: "";
   readonly generation: 0;
-  readonly payload: Extract<EventEnvelope["payload"], { readonly type: "device_changed" | "extension_oauth_changed" }>;
+  readonly payload: Extract<EventEnvelope["payload"], { readonly type: "device_changed" | "extension_oauth_changed" | "schedule_history_changed" }>;
   readonly globalCursor: bigint;
   readonly runId?: never;
   readonly attemptId?: never;
@@ -1761,6 +1761,8 @@ export interface ScheduleRunRecord {
   readonly detail?: unknown;
   /** User acknowledgement time for a terminal occurrence. */
   readonly readAt?: UnixMillis;
+  /** Explicit dismissal of this failed or interrupted occurrence. */
+  readonly failureDismissedAt?: UnixMillis;
   readonly revision: bigint;
 }
 

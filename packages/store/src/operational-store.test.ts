@@ -5633,7 +5633,17 @@ describe("OperationalStore", () => {
 
     const read = store.markScheduleRunRead(schedule.id, failed.id, 31_000);
     expect(read).toMatchObject({ readAt: 31_000, detail: { reason: "blocked", readAt: 31_000 } });
+    expect(read.failureDismissedAt).toBeUndefined();
     expect(store.markScheduleRunRead(schedule.id, failed.id, 32_000)).toEqual(read);
+    expect(() => store.markScheduleRunRead("different", failed.id, 32_000, "explicit")).toThrow();
+    const before = store.health().globalCursor;
+    const dismissed = store.markScheduleRunRead(schedule.id, failed.id, 32_001, "explicit");
+    expect(dismissed).toMatchObject({ readAt: 31_000, failureDismissedAt: 32_001 });
+    expect(store.markScheduleRunRead(schedule.id, failed.id, 32_002, "explicit")).toEqual(dismissed);
+    expect(store.markScheduleRunRead(schedule.id, failed.id, 32_003)).toEqual(dismissed);
+    const events = store.listEvents({ afterCursor: before });
+    expect(events).toMatchObject([{ sessionId: "", backendId: "", targetId: "", revision: dismissed.revision }]);
+    expect(events[0]?.payload).toEqual({ type: "schedule_history_changed" });
     expect(store.recordScheduleOccurrence({
       scheduleId: schedule.id,
       runId: failed.runId,
@@ -5641,7 +5651,7 @@ describe("OperationalStore", () => {
       finishedAt: 30_500,
       status: "failed",
       detail: { reason: "updated" }
-    })).toMatchObject({ readAt: 31_000, detail: { reason: "updated", readAt: 31_000 } });
+    })).toMatchObject({ readAt: 31_000, failureDismissedAt: 32_001, detail: { reason: "updated", readAt: 31_000 } });
 
     const skipped = store.recordScheduleOccurrence({
       scheduleId: schedule.id,
@@ -5671,6 +5681,7 @@ describe("OperationalStore", () => {
     });
     expect(store.markScheduleRunsRead(schedule.id, 35_000)).toBe(1);
     expect(store.getScheduleRun(aborted.id).readAt).toBe(35_000);
+    expect(store.getScheduleRun(aborted.id).failureDismissedAt).toBeUndefined();
     expect(store.markScheduleRunsRead(schedule.id, 36_000)).toBe(0);
 
     const other = store.upsertSchedule({ ...schedule, id: "schedule-history-actions-other", now: 36_000 });
@@ -5682,7 +5693,8 @@ describe("OperationalStore", () => {
       status: "failed"
     });
     expect(store.markAllScheduleRunsRead(37_000)).toBe(1);
-    expect(store.getScheduleRun(otherFailed.id).readAt).toBe(37_000);
+    expect(store.getScheduleRun(otherFailed.id)).toMatchObject({ readAt: 37_000, failureDismissedAt: 37_000 });
+    expect(store.getScheduleRun(failed.id).failureDismissedAt).toBe(32_001);
 
     expect(store.deleteScheduleRun(schedule.id, failed.id)).toMatchObject({ runId: failed.runId });
     expect(store.listScheduleRuns(schedule.id).map((run) => run.runId)).toEqual([

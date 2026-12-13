@@ -52,8 +52,9 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     await pairMountedNode(first, fixture, "Schedule browser");
     await first.bringToFront();
     await notice(first).getByText(failure(1), { exact: true }).waitFor();
-    await waitFor(history, rows => rows.some(row => row.triggerId === original.triggerId && row.readAt !== undefined),
+    const viewed = await waitFor(history, rows => rows.some(row => row.triggerId === original.triggerId && row.readAt !== undefined),
       "the foreground task to mark the original run read", 20_000);
+    expect(viewed[0]?.failureDismissedAt).toBeUndefined();
     const firstDocument = await first.evaluateHandle(() => document);
 
     const second = await context.newPage();
@@ -209,7 +210,8 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     await openHistory(second);
     await card(second, original.runId).getByText(failure(1), { exact: true }).waitFor();
     expect(await history()).toMatchObject([{
-      triggerId: original.triggerId, runId: original.runId, sessionId, outcome: ScheduleRunOutcome.FAILED, readAt: expect.anything()
+      triggerId: original.triggerId, runId: original.runId, sessionId, outcome: ScheduleRunOutcome.FAILED,
+      readAt: viewed[0]!.readAt, failureDismissedAt: expect.anything()
     }]);
     await second.locator(".schedule-detail__actions").getByRole("button", { name: "Run now", exact: true }).click();
     const repeated = await waitFor(history, rows => rows.length === 2 &&
@@ -225,6 +227,22 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     await card(first, next.runId).getByRole("button", { name: "Open task", exact: true }).click();
     await notice(first).getByText(failure(2), { exact: true }).waitFor();
     expect(await notice(first).getByText(failure(1), { exact: true }).count()).toBe(0);
+    // A separate browser context pairs independently and cannot receive storage events from the first two pages.
+    const remote = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    const other = await remote.newPage();
+    await other.goto(taskUrl);
+    await pairMountedNode(other, fixture, "Independent schedule browser");
+    await notice(other).getByText(failure(2), { exact: true }).waitFor();
+    const otherDocument = await other.evaluateHandle(() => document);
+    expect(await other.evaluate(key => localStorage.getItem(key), dismissalKey)).toBeNull();
+    await first.bringToFront();
+    await notice(first).getByRole("button", { name: "Dismiss", exact: true }).click();
+    await Promise.all([notice(first).waitFor({ state: "detached" }), notice(other).waitFor({ state: "detached" })]);
+    expect(await otherDocument.evaluate(doc => doc === document)).toBe(true);
+    expect(await other.evaluate(prefix => Object.keys(localStorage).some(key => key.startsWith(prefix)), prefix)).toBe(false);
+    expect((await history()).find(row => row.triggerId === next.triggerId)?.failureDismissedAt).toBeDefined();
+    await otherDocument.dispose();
+    await remote.close();
     expect(dispatches).toBe(2);
   } finally { await browser.close(); await fixture.close(); }
 });

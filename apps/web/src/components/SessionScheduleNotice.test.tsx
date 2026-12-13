@@ -31,11 +31,12 @@ describe("session automation history attention", () => {
     const markRead = vi.fn(async () => undefined);
     const failed = run("failure-1");
     await render("owner-1", [failed, run("other", { sessionId: "other-task" }), run("active", { state: "running" })], markRead);
-    expect(markRead).toHaveBeenCalledExactlyOnceWith("schedule", "failure-1");
+    expect(markRead).toHaveBeenCalledExactlyOnceWith("schedule", "failure-1", "viewed");
     expect(host.textContent).toContain("Scheduled command failed");
     await render("owner-1", [{ ...failed, readAt: 5 }], markRead);
     expect(host.textContent).toContain("Scheduled command failed");
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click());
+    expect(markRead).toHaveBeenLastCalledWith("schedule", "failure-1", "explicit");
     expect(host.textContent).not.toContain("Scheduled command failed");
     await render("owner-1", [run("failure-2", { finishedAt: 8 })], markRead);
     expect(host.textContent).toContain("Scheduled command failed");
@@ -100,7 +101,34 @@ describe("session automation history attention", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("quota"); });
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click());
     expect(host.textContent).not.toContain("Scheduled command failed");
-    expect(markRead).toHaveBeenCalledExactlyOnceWith("schedule", "failure-storage");
+    expect(markRead.mock.calls).toEqual([["schedule", "failure-storage", "viewed"], ["schedule", "failure-storage", "explicit"]]);
+  });
+
+  it("uses the owner receipt across devices without reviving an earlier failure or hiding a later one", async () => {
+    const markRead = vi.fn(async () => undefined);
+    const earlier = run("earlier", { readAt: 4 });
+    const current = run("current", { state: "interrupted", finishedAt: 5, readAt: 6 });
+    await render("device-2", [earlier, current], markRead);
+    expect(host.textContent).toContain("Scheduled command failed");
+    const dismissed = { ...current, failureDismissedAt: 10 };
+    await render("device-2", [earlier, dismissed], markRead);
+    expect(host.textContent).not.toContain("Scheduled command failed");
+    expect(window.localStorage.length).toBe(0);
+    await render("device-2", [earlier, dismissed, run("later", { finishedAt: 8, error: "Later error", readAt: 9 })], markRead);
+    expect(host.textContent).toContain("Later error");
+    expect(markRead).not.toHaveBeenCalled();
+  });
+
+  it("keeps a rejected dismissal visible and retries only the selected occurrence", async () => {
+    const markRead = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    await render("device-1", [run("failed", { readAt: 7 })], markRead);
+    const dismiss = () => host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click();
+    await act(async () => dismiss());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Try again");
+    expect(window.localStorage.length).toBe(0);
+    await act(async () => dismiss());
+    expect(host.textContent).not.toContain("Scheduled command failed");
+    expect(markRead.mock.calls).toEqual([["schedule", "failed", "explicit"], ["schedule", "failed", "explicit"]]);
   });
 
   it("selects the newest failure by time, schedule, run and trigger identity", async () => {

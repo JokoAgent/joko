@@ -3067,6 +3067,7 @@ export interface ScheduleRunHistoryView {
   readonly estimatedValue?: ScheduleRunMoneyView;
   readonly preRun?: SchedulePreRunResultView;
   readonly readAt?: number;
+  readonly failureDismissedAt?: number;
   readonly error?: string;
   readonly errorCode?: string;
   readonly errorPhase?: string;
@@ -6930,7 +6931,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   runSchedule(scheduleId: string, operationId?: string): Promise<void>;
   setScheduleEnabled(scheduleId: string, enabled: boolean): Promise<void>;
   deleteSchedule(scheduleId: string, disposition: ScheduleGeneratedSessionDispositionView): Promise<ScheduleDeletionResultView>;
-  markScheduleRunRead(scheduleId: string, triggerId: string): Promise<void>;
+  markScheduleRunRead(scheduleId: string, triggerId: string, intent?: "viewed" | "explicit"): Promise<void>;
   markScheduleRunsRead(scheduleId: string): Promise<number>;
   markAllScheduleRunsRead(): Promise<number>;
   deleteScheduleRun(scheduleId: string, triggerId: string): Promise<void>;

@@ -1025,6 +1025,8 @@ message ScheduleRunHistory {
   string pull_request_url = 18;
   optional ScheduleResultDeliveryState group_delivery_state = 19;
   optional ScheduleResultDeliveryState channel_delivery_state = 20;
+  // Independent of read_at, which can be set automatically in the foreground.
+  google.protobuf.Timestamp failure_dismissed_at = 21;
 }
 
 enum ScheduleResultDeliveryState {

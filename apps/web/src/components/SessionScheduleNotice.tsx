@@ -39,7 +39,7 @@ export function SessionScheduleNotice({
   readonly timeline?: readonly SessionScheduleTurnTimelineItem[];
   readonly hasErrorTail?: boolean;
   readonly latestCleanTurnAt?: number;
-  readonly markRead: (scheduleId: string, triggerId: string) => Promise<void>;
+  readonly markRead: (scheduleId: string, triggerId: string, intent: "viewed" | "explicit") => Promise<void>;
   readonly t: Translator;
 }): JSX.Element | null {
   const rootRef = useRef<HTMLElement>(null);
@@ -48,6 +48,7 @@ export function SessionScheduleNotice({
   markReadRef.current = markRead;
   const [revision, setRevision] = useState(0);
   const [readFailed, setReadFailed] = useState(false);
+  const [dismissal, setDismissal] = useState<{ key: string; state: "pending" | "failed" }>();
   const [foreground, setForeground] = useState(false);
   const [ownerWindow, setOwnerWindow] = useState<Window | null>(null);
   const [dismissed, setDismissed] = useState<{
@@ -69,6 +70,7 @@ export function SessionScheduleNotice({
   const latestFailure = latest === undefined ? undefined : failureIdentity(latest);
   const dismissedFailure = dismissed?.prefix === dismissalPrefix ? dismissed.failure : null;
   const visible = latestFailure !== undefined
+    && latest?.run.failureDismissedAt === undefined
     && (dismissedFailure === null || compareScheduleFailureDismissals(dismissedFailure, latestFailure) < 0);
   const captureRoot = useCallback((element: HTMLElement | null): void => {
     rootRef.current = element;
@@ -136,7 +138,7 @@ export function SessionScheduleNotice({
     for (const { schedule, run, key } of records) {
       if (!isUnreadScheduleHistoryRun(run) || receiptRef.current.has(key)) continue;
       receiptRef.current.add(key);
-      void markReadRef.current(schedule.id, run.id).catch(() => {
+      void markReadRef.current(schedule.id, run.id, "viewed").catch(() => {
         receiptRef.current.delete(key);
         if (current) setReadFailed(true);
       });
@@ -160,25 +162,39 @@ export function SessionScheduleNotice({
           targetWindow.location.hash = `#/schedules?focus=${encodeURIComponent(latest.schedule.id)}${suffix}`;
         }
       }}>{t("scheduler.history")}</Button>
-      <IconButton label={t("common.dismiss")} onClick={() => {
-        const targetWindow = rootRef.current?.ownerDocument.defaultView;
-        try {
-          if (targetWindow !== null && targetWindow !== undefined) {
-            dismissScheduleFailure(targetWindow.localStorage, dismissalPrefix, latestFailure);
+      <IconButton key={latest.key} label={t("common.dismiss")}
+        disabled={dismissal?.key === latest.key && dismissal.state === "pending"}
+        onClick={async () => {
+          const targetWindow = rootRef.current?.ownerDocument.defaultView;
+          const key = latest.key;
+          setDismissal({ key, state: "pending" });
+          try {
+            await markReadRef.current(latest.schedule.id, latest.run.id, "explicit");
+          } catch {
+            setDismissal(current => current?.key === key ? { key, state: "failed" } : current);
+            return;
           }
-        } catch {
-          // A client preference failure must not prevent hiding this instance.
-        }
-        setDismissed((current) => {
-          const previous = current?.prefix === dismissalPrefix ? current.failure : null;
-          return {
-            prefix: dismissalPrefix,
-            failure: previous !== null && compareScheduleFailureDismissals(previous, latestFailure) > 0
-              ? previous
-              : latestFailure
-          };
-        });
-      }}><X aria-hidden="true" /></IconButton>
+          setDismissal(current => current?.key === key ? undefined : current);
+          // Keep the original same-origin preference for windows on older hosts.
+          try {
+            if (targetWindow !== null && targetWindow !== undefined) {
+              dismissScheduleFailure(targetWindow.localStorage, dismissalPrefix, latestFailure);
+            }
+          } catch {
+            // A client preference failure must not prevent hiding this instance.
+          }
+          setDismissed((current) => {
+            if (current !== null && current.prefix !== dismissalPrefix) return current;
+            const previous = current?.prefix === dismissalPrefix ? current.failure : null;
+            return {
+              prefix: dismissalPrefix,
+              failure: previous !== null && compareScheduleFailureDismissals(previous, latestFailure) > 0
+                ? previous
+                : latestFailure
+            };
+          });
+        }}><X aria-hidden="true" /></IconButton>
+      {dismissal?.key === latest.key && dismissal.state === "failed" && <span role="alert">{t("scheduler.dismissFailed")}</span>}
     </>}
     {readFailed && <Button onClick={() => setRevision((value) => value + 1)}>{t("scheduler.markRunRead")}</Button>}
   </div>;

@@ -3133,6 +3133,10 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
       return protoPayload("deviceChanged", message<contract.DeviceChangedEvent>("joko.v1.DeviceChangedEvent", {
         device: toProtoDeviceContent(payload.device)
       }));
+    case "schedule_history_changed":
+      return protoPayload("projectionInvalidated", message<contract.ProjectionInvalidatedEvent>("joko.v1.ProjectionInvalidatedEvent", {
+        reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT, scope: "owner", minimumRevision: toProtoRevision(event.revision)
+      }));
     case "extension_oauth_changed":
       return protoPayload("projectionInvalidated", message<contract.ProjectionInvalidatedEvent>("joko.v1.ProjectionInvalidatedEvent", {
         reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT, scope: contract.EXTENSION_OAUTH_INVALIDATION_SCOPE
@@ -5782,6 +5786,7 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
     ...(estimatedValue === undefined ? {} : { estimatedValue }),
     ...(preRun === undefined ? {} : { preRun }),
     ...(record.readAt === undefined ? {} : { readAt: toProtoTimestamp(record.readAt) }),
+    ...(record.failureDismissedAt === undefined ? {} : { failureDismissedAt: toProtoTimestamp(record.failureDismissedAt) }),
     ...(finishedAt === undefined
       ? {}
       : { duration: toProtoDuration(Math.max(0, finishedAt - record.firedAt)) })

@@ -5087,8 +5087,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return result;
   }
 
-  async markScheduleRunRead(scheduleId: string, triggerId: string): Promise<void> {
-    await this.submit({ case: "markScheduleRunRead", value: { scheduleId, triggerId } });
+  async markScheduleRunRead(scheduleId: string, triggerId: string, intent: "viewed" | "explicit" = "explicit"): Promise<void> {
+    await this.submit({ case: "markScheduleRunRead", value: { scheduleId, triggerId, dismissFailure: intent === "explicit" } }, true);
   }
 
   async markScheduleRunsRead(scheduleId: string): Promise<number> {
@@ -18908,6 +18908,7 @@ function mapScheduleRunHistory(run: ScheduleRunHistory): ScheduleView["history"]
     ...(run.estimatedValue === undefined ? {} : { estimatedValue: scheduleRunMoney(run.estimatedValue) }),
     ...(run.preRun === undefined ? {} : { preRun: schedulePreRunResult(run.preRun) }),
     ...(run.readAt === undefined ? {} : { readAt: timestampMs(run.readAt) }),
+    ...(run.failureDismissedAt === undefined ? {} : { failureDismissedAt: timestampMs(run.failureDismissedAt) }),
     ...(run.error?.message ? { error: presentJokoServiceTerminology(run.error.message) } : {}),
     ...(run.error?.code ? { errorCode: run.error.code } : {}),
     ...(run.error?.phase ? { errorPhase: run.error.phase } : {})

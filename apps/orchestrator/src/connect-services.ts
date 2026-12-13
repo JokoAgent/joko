@@ -9149,7 +9149,7 @@ function eventContext(
   dependencies: ConnectServiceDependencies,
   sharedTask: boolean
 ): EventMappingContext {
-  if (item.payload.type === "device_changed" || item.payload.type === "extension_oauth_changed") return {};
+  if (item.payload.type === "device_changed" || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") return {};
   const store = dependencies.store;
   let session: StoredSession | undefined;
   let target: StoredTarget | undefined;
@@ -9220,7 +9220,9 @@ function eventContext(
 
 function eventMatchesScope(item: PersistedEvent, scope: contract.SnapshotScope | undefined, dependencies: ConnectServiceDependencies): boolean {
   if (item.payload.type === "device_changed" || item.payload.type === "task_tag_catalog_changed"
-    || item.payload.type === "extension_oauth_changed") return scope?.kind.case === undefined || scope.kind.case === "owner";
+    || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") {
+    return scope?.kind.case === undefined || scope.kind.case === "owner";
+  }
   if (scope?.kind.case !== "session" && dependencies.partnerGroupRuntime?.isGroupSession(item.sessionId) === true) return false;
   switch (scope?.kind.case) {
     case undefined:
@@ -18720,7 +18722,7 @@ async function dispatchMutation(
               }
               const through = fromProtoTimestamp(intent.basedOnActivityAt, "offline_inbox.based_on_activity_at")!;
               for (const run of store.unreadScheduleRunsForSession(session.id, through)) {
-                if (!isPartnerRoutineSchedule(store.getSchedule(run.scheduleId))) store.markScheduleRunRead(run.scheduleId, run.id);
+                if (!isPartnerRoutineSchedule(store.getSchedule(run.scheduleId))) store.markScheduleRunRead(run.scheduleId, run.id, undefined, "explicit");
               }
             }
             return { accepted: true, resultCase: "session", entityId: intent.sessionId } satisfies OperationOutcome;
@@ -21546,6 +21548,7 @@ async function dispatchMutation(
     }
     case "markScheduleRunRead": {
       const scheduleId = payload.value.scheduleId;
+      const intent = payload.value.dismissFailure ? "explicit" : "viewed";
       dependencies.store.getSchedule(scheduleId);
       const triggerId = scheduleHistoryTriggerId(payload.value.triggerId);
       const record = dependencies.store.getScheduleRun(triggerId);
@@ -21559,7 +21562,7 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         commit: (store) => {
-          store.markScheduleRunRead(scheduleId, triggerId, (dependencies.now ?? Date.now)());
+          store.markScheduleRunRead(scheduleId, triggerId, (dependencies.now ?? Date.now)(), intent);
           return { accepted: true, resultCase: "acknowledgement" } satisfies OperationOutcome;
         }
       });

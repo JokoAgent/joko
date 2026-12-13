@@ -2037,6 +2037,9 @@ message ProviderLoginPromptOption {
 message MarkScheduleRunReadMutation {
   string schedule_id = 1;
   string trigger_id = 2;
+  // Only an explicit acknowledgement dismisses the failure notice. Viewing
+  // the task (and pre-existing clients) only updates the unread count.
+  bool dismiss_failure = 3;
 }
 
 message DeleteScheduleRunMutation {
