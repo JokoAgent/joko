@@ -463,9 +463,16 @@ message PartnerLearningReceipt {
   PartnerLearningAction action = 4;
 }
 
+// An acknowledged read from the Partner's own curated memory. It is not a save.
+message PartnerMemoryReadReceipt {
+  string entry_id = 1;
+  string title = 2;
+}
+
 message PartnerLearningFeedback {
   repeated PartnerLearningReceipt receipts = 1;
   Revision revision = 2;
+  repeated PartnerMemoryReadReceipt memory_reads = 3;
 }
 
 // Replaces only the original message's footer. It carries no saved content.

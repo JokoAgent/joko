@@ -64,7 +64,8 @@ export function learningReceipt(value: unknown): PartnerLearningReceipt {
   const item = object(value);
   if (Object.keys(item).some(key => !["kind", "entryId", "title", "action"].includes(key))
     || item["kind"] !== "memory" && item["kind"] !== "skill"
-    || item["action"] !== "created" && item["action"] !== "updated") throw new StoreError("Invalid learning receipt.");
+    || item["action"] !== "created" && item["action"] !== "updated"
+      && !(item["kind"] === "memory" && item["action"] === "read")) throw new StoreError("Invalid learning receipt.");
   const entryId = learningIdentity(item["entryId"], "entry identity");
   const title = learningIdentity(item["title"], "title");
   if (entryId.length > 256 || Array.from(title).length > 100) throw new StoreError("Invalid learning receipt size.");
@@ -77,7 +78,10 @@ export function learningReceipts(value: unknown): PartnerLearningReceipt[] {
 }
 
 export function mergeLearningReceipts(previous: readonly PartnerLearningReceipt[], incoming: readonly PartnerLearningReceipt[]): PartnerLearningReceipt[] {
-  const merged = new Map(previous.map(item => [`${item.kind}:${item.entryId}`, learningReceipt(item)]));
-  for (const item of incoming) merged.set(`${item.kind}:${item.entryId}`, learningReceipt(item));
+  const merged = new Map<string, PartnerLearningReceipt>();
+  for (const item of [...previous, ...incoming]) {
+    const receipt = learningReceipt(item);
+    merged.set(JSON.stringify([receipt.kind, receipt.entryId, receipt.action === "read"]), receipt);
+  }
   return [...merged.values()].sort((a, b) => Number(a.kind === "skill") - Number(b.kind === "skill"));
 }

@@ -15,6 +15,16 @@ const changed = (revision: bigint, completionEventId = "completion", sessionId =
 });
 
 describe("Partner learning message projection", () => {
+  it("hydrates a read-only Partner receipt without creating a save or a second message", () => {
+    const read = create(EventSchema, { eventId: "read", identity: { sessionId: "session" }, cursor: { generation: 1n, sequence: 3n },
+      payload: { kind: { case: "partnerLearningChanged", value: { messageId: "message", completionEventId: "completion",
+        feedback: { revision: { value: 2n }, memoryReads: [{ entryId: "note", title: "Preference" }] } } } } });
+    const raw = create(SnapshotSchema, { generation: 1n, timeline: [completion] });
+    const live = projectSnapshotEvent(raw, mapSnapshot(raw), read).snapshot.timelineBySession.get("session");
+    expect(live).toMatchObject([{ text: "Done.", learning: { receipts: [{ kind: "memory", action: "read", title: "Preference" }] } }]);
+    expect(mapSnapshot(create(SnapshotSchema, { timeline: [completion, read] })).timelineBySession.get("session")).toEqual(live);
+  });
+
   it("reads cold history and replaces only the exact original bubble during a live footer update", () => {
     const raw = create(SnapshotSchema, { generation: 1n, timeline: [completion], resumeCursor: { generation: 1n, sequence: 2n } });
     const initial = mapSnapshot(raw), bubble = initial.timelineBySession.get("session")![0]!;

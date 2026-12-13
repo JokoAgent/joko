@@ -300,6 +300,8 @@ export interface NativeBridgeToolAdmission {
 export interface BridgeToolCallContext {
   readonly canListRecentMemory?: NativeBridgeToolAdmission["canListRecentMemory"];
   /** Only a fully projected inline result can seed the private read cache. */
+  /** Partner reads require the original native tool proof and the projected, inline result. */
+  readonly onPartnerMemoryRead?: (accept: (output: unknown) => void) => void;
   readonly memoryReadReceipt?: {
     readonly reader: () => string | undefined;
     readonly onInline: (accept: (output: unknown) => void) => void;
@@ -1589,6 +1591,10 @@ export class McpRouter {
                 && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_write"
                 && grant.tools.some(tool => tool.serverId === input.serverId && tool.name === "memory_list")
                 ? { canListRecentMemory: admission.canListRecentMemory } : {}),
+              ...(!input.hostedExecutor && grant.productScope && partnerLearningSave
+                && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_read" ? {
+                  onPartnerMemoryRead: (accept: (output: unknown) => void) => { confirmMemoryRead = output => { guard(); accept(output); }; }
+                } : {}),
               ...(!input.hostedExecutor && grant.productScope && admission?.privateMemoryReader
                 && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_read" ? {
                   memoryReadReceipt: {

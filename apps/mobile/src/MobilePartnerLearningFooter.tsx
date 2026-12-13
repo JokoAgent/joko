@@ -27,7 +27,7 @@ export function MobilePartnerLearningFooter({ feedback, locale, color, disabled,
 }) {
   const rows = partnerLearningRows(feedback);
   if (rows.length === 0) return null;
-  return <View testID="message.learningFooter">{rows.map(row => <Pressable key={row.kind} accessibilityRole="button"
+  return <View testID="message.learningFooter">{rows.map(row => <Pressable key={row.kind + row.action} accessibilityRole="button"
     accessibilityLabel={partnerLearningMessage(locale, row)} accessibilityState={{ disabled }} disabled={disabled}
     onPress={() => onOpen(row.destination)} style={[styles.row, disabled && styles.disabled]}>
     <Svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.75}

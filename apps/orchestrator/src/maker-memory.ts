@@ -413,6 +413,15 @@ export class MakerMemoryController {
     recordSavedMemoryRead(this.#store, context, { entryId: entry.id, ...("targetId" in entry && { targetId: entry.targetId }) });
   }
 
+  confirmPartnerRead(entry: MakerMemoryEntry, context: BridgeToolCallContext): void {
+    if (entry.kind === "digest" || entry.targetId !== context.targetId || !this.enabledForTarget(entry.targetId)) return;
+    try {
+      const current = this.#store.getMakerMemoryEntry(entry.id);
+      if (current.targetId !== entry.targetId || current.revision !== entry.revision || current.kind !== entry.kind) return;
+      context.partnerLearningSave?.recordSaved(this.#store, { kind: "memory", action: "read", entryId: entry.id, title: entry.title });
+    } catch { /* A retired or unavailable learning owner must not change a successful read. */ }
+  }
+
   async ordinaryRuntimeIndex(targetId: string, backendId: string,
     audience: OrdinaryMemoryIndex["audience"] = "private"): Promise<OrdinaryMemoryIndex | undefined> {
     const source = this.#store.getTarget(targetId);
@@ -871,6 +880,15 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
   #readResult(entry: MakerMemoryEntry | PersonalMemoryEntry, context: BridgeToolCallContext, force: boolean) {
     const scope = "targetId" in entry ? "project" : "user";
     const full = publicEntry(entry, true, scope);
+    if (context.onPartnerMemoryRead && context.partnerLearningSave && context.localProductScope
+      && !context.workerMemoryHome && "targetId" in entry && entry.targetId === context.targetId && entry.kind !== "digest") {
+      context.onPartnerMemoryRead(output => {
+        if (!isRecord(output) || !isRecord(output["entry"])) return;
+        const delivered = output["entry"];
+        if (Object.entries(full).every(([field, value]) => delivered[field] === value)) this.#memory.confirmPartnerRead(entry, context);
+      });
+      return privateResult({ entry: full });
+    }
     const receipt = context.memoryReadReceipt, requestIdentity = context.requestIdentity;
     if (!receipt || !context.localProductScope || context.workerMemoryHome || !requestIdentity) return privateResult({ entry: full });
     const reader = receipt.reader();

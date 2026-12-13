@@ -22,6 +22,24 @@ describe("Partner learning receipt presentation", () => {
     expect(rows[1]).toEqual({ kind: "skill", title: "Release steps", action: "updated", destination: "skills" });
   });
 
+  it("keeps a confirmed read separate from a write to the same entry and rejects invalid identities", () => {
+    const read = { entryId: "memory", title: "Earlier title" };
+    const feedback = projectPartnerLearningFeedback(create(PartnerLearningFeedbackSchema, {
+      revision: { value: 3n }, memoryReads: [read, read],
+      receipts: [{ kind: PartnerLearningKind.MEMORY, entryId: read.entryId, title: "New title", action: PartnerLearningAction.UPDATED }]
+    }));
+    const rows = partnerLearningRows(feedback);
+    expect(rows).toEqual([{ kind: "memory", title: read.title, action: "read", destination: "memory" },
+      { kind: "memory", title: "New title", action: "updated", destination: "memory" }]);
+    expect(partnerLearningMessage("zh-CN", rows[0]!)).toBe("已读取记忆「Earlier title」");
+    expect(partnerLearningMessage("en", rows[0]!)).toBe("Read memory “Earlier title”");
+    for (const invalid of [{ ...read, entryId: "" }, { ...read, title: "a\nb" }, { ...read, title: "a".repeat(101) }]) {
+      expect(() => projectPartnerLearningFeedback(create(PartnerLearningFeedbackSchema, {
+        revision: { value: 1n }, memoryReads: [invalid]
+      }))).toThrow();
+    }
+  });
+
   it("requires current typed success metadata without truncating or repairing invalid receipts", () => {
     const valid = { kind: PartnerLearningKind.MEMORY, entryId: "memory", title: "Clear language", action: PartnerLearningAction.CREATED };
     expect(projectPartnerLearningFeedback(undefined)).toBeUndefined();

@@ -1,9 +1,9 @@
-/** Display-only facts from a successful, private memory or Skill write. */
+/** Display-only facts from a successful private memory read or memory / Skill write. */
 export interface PartnerLearningReceipt {
   readonly kind: "memory" | "skill";
   readonly entryId: string;
   readonly title: string;
-  readonly action: "created" | "updated";
+  readonly action: "created" | "updated" | "read";
 }
 
 export interface PartnerLearningFeedback {

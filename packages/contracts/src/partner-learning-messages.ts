@@ -9,6 +9,7 @@ const messages = {
 } as const;
 
 export function partnerLearningMessage(locale: string, row: PartnerLearningRow): string {
+  if (row.action === "read") return locale === "zh-CN" ? "已读取记忆「" + row.title + "」" : "Read memory “" + row.title + "”";
   const copy = messages[locale as keyof typeof messages] ?? messages.en;
   return copy[row.kind === "memory" ? "memory" : row.action === "created" ? "skillCreated" : "skillUpdated"].replace("{title}", () => row.title);
 }

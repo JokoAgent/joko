@@ -16,6 +16,7 @@ import { PartnerManager } from "./partner-manager.js";
 import { PartnerNightlyLearning } from "./partner-nightly-learning.js";
 import { PartnerRoutineManager, type NightlyAction } from "./partner-routine-manager.js";
 import { PartnerSkillsManager, PartnerSkillsToolProvider } from "./partner-skills.js";
+import { toProtoEvent } from "./proto-mapper.js";
 import { PiResourceManager } from "./resource-manager.js";
 import { SessionHost } from "./session-host.js";
 import { SkillMutationCoordinator } from "./skill-mutation-coordinator.js";
@@ -134,6 +135,47 @@ describe("Partner learning save and successful reply", () => {
     f.learning.sealed(source.occurrenceId, reply.id); f.learning.settled(source.occurrenceId, reply.id, "completed"); await f.learning.drain();
     expect(f.infer).toHaveBeenCalledTimes(2); expect(f.memory.list(f.session.targetId)).toHaveLength(1);
     expect(f.store.findSetting("session", f.partner.canonicalSessionId!, "partner.learning.progress.v1")).toBeUndefined();
+  });
+  it("binds only an acknowledged, unchanged Partner Home read to the original reply independently of saves", async () => {
+    const f = await fixture(), provider = new MakerMemoryBridgeProvider(f.memory);
+    const capture = f.learning.captureSave(f.source)!;
+    const fields = { kind: "project" as const, name: "original", title: "Original\ntitle", description: "Private summary", body: "Private memory body" };
+    const saved = f.memory.write(f.session.targetId, fields);
+    const read = async () => {
+      let confirm: ((output: unknown) => void) | undefined;
+      const result = await provider.callTool("memory_read", { entry_id: saved.id }, undefined, {
+        ...f.caller, localProductScope: true, partnerLearningSave: capture, onPartnerMemoryRead: accept => { confirm = accept; }
+      });
+      expect(confirm).toBeTypeOf("function");
+      return { confirm: confirm!, output: result.structuredContent };
+    };
+    const first = await read();
+    first.confirm({ entry: { id: saved.id, title: saved.title } });
+    const original = f.reply("memory-read-reply");
+    f.learning.sealed(f.source.occurrenceId, original.id);
+    expect(f.store.getPartnerLearningFeedback(original.id)).toBeUndefined();
+    const later = f.reply("not-the-read-reply");
+    first.confirm(first.output);
+    const repeat = await read();
+    repeat.confirm(repeat.output);
+    expect(f.store.getPartnerLearningFeedback(original.id)?.receipts).toEqual([
+      { kind: "memory", action: "read", entryId: saved.id, title: "Original title" }
+    ]);
+    const stale = await read();
+    f.memory.write(f.session.targetId, { ...fields, title: "Updated title", mode: "update" },
+      (store, entry) => capture.recordSaved(store, { kind: "memory", action: "updated", entryId: entry.id, title: entry.title }));
+    const learning = f.store.getPartnerLearningFeedback(original.id)!;
+    stale.confirm(stale.output);
+    expect(f.store.getPartnerLearningFeedback(original.id)).toEqual(learning);
+    expect(f.store.getPartnerLearningFeedback(later.id)).toBeUndefined();
+    const payload = toProtoEvent(original, { learning }).payload!.kind;
+    expect(payload.case).toBe("messageCompleted");
+    if (payload.case !== "messageCompleted") throw new Error("Missing assistant reply");
+    expect(payload.value.learning).toMatchObject({ memoryReads: [{ entryId: saved.id, title: "Original title" }],
+      receipts: [{ entryId: saved.id, title: "Updated title" }] });
+    expect(JSON.stringify(payload.value.learning, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain("Private");
+    expect(() => f.store.addPartnerLearningReceipt(f.source.occurrenceId,
+      { kind: "skill", action: "read", entryId: saved.id, title: saved.title })).toThrow();
   });
   it("records real Memory and Skill saves atomically and keeps late success on its original reply", async () => {
     const f = await fixture(), capture = f.learning.captureSave(f.source)!;

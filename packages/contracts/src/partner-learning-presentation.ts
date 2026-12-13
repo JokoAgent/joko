@@ -5,7 +5,7 @@ export interface PartnerLearningReceiptView {
   readonly kind: "memory" | "skill";
   readonly entryId: string;
   readonly title: string;
-  readonly action: "created" | "updated";
+  readonly action: "created" | "updated" | "read";
 }
 export interface PartnerLearningFeedbackView {
   readonly receipts: readonly PartnerLearningReceiptView[];
@@ -34,15 +34,25 @@ export function projectPartnerLearningFeedback(value: PartnerLearningFeedback | 
     }
     receipts.set(`${kind}:${receipt.entryId}`, { kind, entryId: receipt.entryId, title: receipt.title, action });
   }
+  for (const { entryId, title } of value.memoryReads) {
+    if (!entryId || entryId !== entryId.trim() || entryId.length > 256 || forbiddenDisplay.test(entryId)
+      || !title || title !== title.trim() || Array.from(title).length > 100 || forbiddenDisplay.test(title)) {
+      throw new Error("Invalid Partner memory read.");
+    }
+    receipts.set("read:" + entryId, { kind: "memory", entryId, title, action: "read" });
+  }
   return { revision: value.revision.value, receipts: [...receipts.values()].sort((a, b) => Number(a.kind === "skill") - Number(b.kind === "skill")) };
 }
 
-/** Two quiet summaries preserve the complete safe titles and original receipt identities. */
+/** A read remains distinct even when the same memory was also saved on this turn. */
 export function partnerLearningRows(feedback: PartnerLearningFeedbackView | undefined): readonly PartnerLearningRow[] {
-  return (["memory", "skill"] as const).flatMap(kind => {
-    const receipts = feedback?.receipts.filter(receipt => receipt.kind === kind) ?? [];
+  const reads = feedback?.receipts.filter(receipt => receipt.kind === "memory" && receipt.action === "read") ?? [];
+  const rows: PartnerLearningRow[] = (["memory", "skill"] as const).flatMap(kind => {
+    const receipts = feedback?.receipts.filter(receipt => receipt.kind === kind && receipt.action !== "read") ?? [];
     return receipts.length === 0 ? [] : [{ kind, title: receipts.map(receipt => receipt.title).join(" · "),
       action: receipts.some(receipt => receipt.action === "updated") ? "updated" as const : "created" as const,
       destination: kind === "memory" ? "memory" as const : "skills" as const }];
   });
+  if (reads.length) rows.unshift({ kind: "memory", title: reads.map(receipt => receipt.title).join(" · "), action: "read", destination: "memory" });
+  return rows;
 }

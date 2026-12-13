@@ -7264,21 +7264,29 @@ function toProtoLearningFeedback(value: import("@joko/core").PartnerLearningFeed
   if (!/^[1-9][0-9]*$/u.test(value.revision)) {
     throw new ProtoMappingError("invalid_argument", "learning.revision", "Learning feedback requires its committed revision.");
   }
-  return message<contract.PartnerLearningFeedback>("joko.v1.PartnerLearningFeedback", {
-    revision: toProtoRevision(BigInt(value.revision)),
-    receipts: value.receipts.map(item => {
-      if (item.kind !== "memory" && item.kind !== "skill" || item.action !== "created" && item.action !== "updated"
-        || !item.entryId || item.entryId.length > 256 || item.entryId !== item.entryId.trim()
-        || !item.title || Array.from(item.title).length > 100 || item.title !== item.title.trim()
-        || /[\u0000-\u001f\u007f]/u.test(item.entryId + item.title) || redactSecrets(item.title) !== item.title) {
-        throw new ProtoMappingError("invalid_argument", "learning.receipt", "Learning feedback contains an invalid receipt.");
-      }
-      return message<contract.PartnerLearningReceipt>("joko.v1.PartnerLearningReceipt", {
+  const receipts: contract.PartnerLearningReceipt[] = [], memoryReads: contract.PartnerMemoryReadReceipt[] = [];
+  for (const item of value.receipts) {
+    if (item.kind !== "memory" && item.kind !== "skill" || item.action !== "created" && item.action !== "updated"
+      && !(item.kind === "memory" && item.action === "read")
+      || !item.entryId || item.entryId.length > 256 || item.entryId !== item.entryId.trim()
+      || !item.title || Array.from(item.title).length > 100 || item.title !== item.title.trim()
+      || /[\u0000-\u001f\u007f]/u.test(item.entryId + item.title) || redactSecrets(item.title) !== item.title) {
+      throw new ProtoMappingError("invalid_argument", "learning.receipt", "Learning feedback contains an invalid receipt.");
+    }
+    if (item.action === "read") {
+      memoryReads.push(message<contract.PartnerMemoryReadReceipt>("joko.v1.PartnerMemoryReadReceipt", {
+        entryId: item.entryId, title: item.title
+      }));
+    } else {
+      receipts.push(message<contract.PartnerLearningReceipt>("joko.v1.PartnerLearningReceipt", {
         kind: item.kind === "memory" ? contract.PartnerLearningKind.MEMORY : contract.PartnerLearningKind.SKILL,
         entryId: item.entryId, title: item.title,
         action: item.action === "created" ? contract.PartnerLearningAction.CREATED : contract.PartnerLearningAction.UPDATED
-      });
-    })
+      }));
+    }
+  }
+  return message<contract.PartnerLearningFeedback>("joko.v1.PartnerLearningFeedback", {
+    revision: toProtoRevision(BigInt(value.revision)), receipts, memoryReads
   });
 }
 

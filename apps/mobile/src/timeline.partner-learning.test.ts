@@ -14,6 +14,15 @@ const update = (revision: bigint, completionEventId = "completion", sessionId = 
 });
 
 describe("Mobile Partner learning original reply projection", () => {
+  it("retains read-only receipts during original reply recovery", () => {
+    const read = create(EventSchema, { eventId: "read", identity: { sessionId: "session" }, cursor: { generation: 1n, sequence: 3n },
+      payload: { kind: { case: "partnerLearningChanged", value: { messageId: "message", completionEventId: "completion",
+        feedback: { revision: { value: 2n }, memoryReads: [{ entryId: "note", title: "Preference" }] } } } } });
+    const rows = timelineRows([complete, read]);
+    expect(rows).toMatchObject([{ text: "Done.", learning: { receipts: [{ kind: "memory", action: "read", title: "Preference" }] } }]);
+    expect(timelineRows([read, complete])).toEqual(rows);
+  });
+
   it("replaces the original message footer from live or cold events without changing its body, cursor or row count", () => {
     const before = timelineRows([complete])[0]!;
     const rows = timelineRows([complete, update(2n)]);
