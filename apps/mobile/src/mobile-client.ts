@@ -6,6 +6,7 @@ import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
+import { verifyWorkerDispatch, type WorkerDispatchApi } from "@joko/contracts";
 import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTargets, mobilePairedOperation, mobilePairedOutcome, ownsMobilePairedOperation, pairedOwnerDigest, pairedWorkerOpen, pairedWorkerUpdate,
   placementRoute, type MobileWorkerDiscovery, type MobileWorkerPlacement } from "./mobile-paired-workers";
 import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@joko/contracts";
@@ -15139,7 +15140,26 @@ export class MobileClient {
       createMobileWorkerWithAvailableLabel(form.role, tree, async () => {
         const fresh = await load(signal); assert(signal); lead(fresh); return fresh.tree!;
       }, (team, label) => submitWorker(team, label, form, signal, settings));
+    const readDispatches = rpc.dispatches;
+    const workerDispatch: WorkerDispatchApi | undefined = readDispatches && {
+      ownerKey: key, dispatches: (runs, signal) => readDispatches(runs, requestSignal(signal)),
+      resolveDispatch: async (receipt, signal) => {
+        const request = requestSignal(signal);
+        await verifyWorkerDispatch(readDispatches, receipt, request);
+        assert(request);
+        if (!receipt.deviceId) return { sessionId: receipt.workerSessionId };
+        const tree = await rpc.get(receipt.goalId, request);
+        assert(request);
+        const worker = tree.pairedWorkers.find(row => row.workerId === receipt.workerId && row.deviceId === receipt.deviceId
+          && row.sessionId === receipt.workerSessionId && row.state === "ready" && row.executionDeviceReachable !== undefined);
+        if (!worker || tree.goal?.leadSessionId !== session.sessionId || tree.goal.sessionGeneration !== generation) {
+          throw new Error("The paired Worker is unavailable.");
+        }
+        return { deviceName: worker.deviceName, role: worker.role, reachable: !!worker.executionDeviceReachable };
+      }
+    };
     return { ownerKey: key, sessionId: session.sessionId, generation, profileId: credential.profileId, targets,
+      ...(workerDispatch && { workerDispatch }),
       initialTargetId: session.targetId, writable: !session.archived && session.state !== SessionState.CLOSING,
       restore: async signal => { const request = requestSignal(signal); assert(request); const value = await storage?.read(identity); assert(request); return value; },
       load: signal => load(requestSignal(signal)),

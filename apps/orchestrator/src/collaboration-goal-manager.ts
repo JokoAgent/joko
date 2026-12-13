@@ -3,6 +3,7 @@ import { assertExtensionWorkerPlan, isExtensionTaskControlled } from "./extensio
 import { activeIncomingWorkers, incomingPairedWorker } from "./paired-worker-execution.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
+import { readWorkerDispatches } from "./worker-dispatch-receipts.js";
 import type { CollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { activePairedWorkerCount, pairedReportStillAuthorized, pairedWorkers, publicPairedWorker, type OutgoingPairedWorker, type WorkerReachability } from "./paired-worker-controller.js";
 
@@ -192,6 +193,12 @@ export class CollaborationGoalManager {
       ...(options.leadSessionId === undefined ? {} : { leadSessionId: options.leadSessionId }),
       ...(statuses === undefined ? {} : { statuses })
     }).map(goal => this.#projectGoal(goal));
+  }
+
+  workerDispatches(sessionId: string, generation: bigint | undefined, runIds: readonly string[], access: readonly CollaborationGoalAccessView[]) {
+    this.#assertOpen();
+    return readWorkerDispatches(this.#store, sessionId, generation, runIds,
+      new Set(access.flatMap(entry => entry.role === "lead" ? [entry.goal.id] : [])));
   }
 
   listGoalAccessForSession(input: {

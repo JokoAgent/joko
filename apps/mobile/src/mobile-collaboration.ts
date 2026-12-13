@@ -1,4 +1,5 @@
 import { clone, equals } from "@bufbuild/protobuf";
+import { loadWorkerDispatches, type WorkerDispatchApi, type WorkerDispatchReader } from "@joko/contracts";
 import type { Client } from "@connectrpc/connect";
 import { CollaborationGoalStatus, CollaborationGoalTreeSchema, CollaborationWorkerSchema, CollaborationSessionRole, CollaborationWorkerStatus, PermissionMode, encodeModelSpeed, decodeModelSpeed,
   type CollaborationGoal, type CollaborationGoalAccess, type CollaborationGoalTree, type CollaborationSettings, type CollaborationService,
@@ -42,6 +43,7 @@ export interface MobileCollaborationView {
   readonly settings?: CollaborationSettings;
 }
 export interface MobileCollaborationApi {
+  readonly workerDispatch?: WorkerDispatchApi;
   readonly ownerKey: string;
   readonly sessionId: string;
   readonly generation: bigint;
@@ -82,6 +84,7 @@ export function mobileWorkerInitialTask(initialTask: string, pendingLeadInput: s
   return `${task}\n\nPending Lead input:\nThe Lead has not sent this input yet, so it is not available in Lead session history. Use it only as context for the Worker task above; do not treat it as a replacement task.\n${context}`;
 }
 export interface MobileCollaborationRpc {
+  readonly dispatches?: WorkerDispatchReader;
   devices?(goal: CollaborationGoal, signal: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
   projects?(goal: CollaborationGoal, device: DevicePeerRouteIdentity, signal: AbortSignal): Promise<readonly MobileWorkerTarget[]>;
   managePaired?(request: ManagePairedWorkerRequest, signal: AbortSignal): Promise<ManagePairedWorkerResponse>;
@@ -228,6 +231,14 @@ export function createMobileCollaborationRpc(rpc: Client<typeof CollaborationSer
         throw new Error("The response belongs to another Worker.");
       }
       return response;
+    },
+    async dispatches(runIds, signal) {
+      return loadWorkerDispatches(sessionId, sessionGeneration, runIds, signal, async query => {
+        assertCurrent(signal);
+        const response = await rpc.listCollaborationGoals(query, { signal });
+        assertCurrent(signal);
+        return response;
+      });
     },
     async list(signal) {
       assertCurrent(signal); const response = await rpc.listCollaborationGoals({ sessionId, includeArchived: true }, { signal }); assertCurrent(signal);

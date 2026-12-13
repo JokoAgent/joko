@@ -4,6 +4,8 @@ import { act, type JSX } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ErrorInfoSchema, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
+import { WorkerDispatchReceiptSchema, verifyWorkerDispatch, workerDispatchRows, type WorkerDispatchApi } from "@joko/contracts";
+import { WorkerDispatchFooter } from "./WorkerDispatchFooter.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -39,6 +41,29 @@ afterEach(async () => {
 });
 
 describe("CollaborationGoalPanel", () => {
+  it("shows confirmed dispatch shortcuts once beneath the last reply and rejects a replaced Worker", async () => {
+    const rows = ["Reviewer", "Writer", "Designer", "Developer"].map((label, index) =>
+      create(WorkerDispatchReceiptSchema, { leadSessionId: "lead", leadGeneration: 3n, runId: "turn", attemptId: "attempt",
+        goalId: "goal", label, workerId: String(index), workerSessionId: "task-" + index }));
+    const onOpen = vi.fn(), read = vi.fn(async () => rows);
+    const api: WorkerDispatchApi = { ownerKey: "lead", dispatches: read, resolveDispatch: async (row, signal) => {
+      await verifyWorkerDispatch(read, row, signal); return { sessionId: row.workerSessionId };
+    } };
+    const signal = new AbortController().signal;
+    const loaded = await workerDispatchRows(api, [["early", "turn", "attempt"], ["last", "turn", "attempt"]], signal);
+    expect([...loaded.rows.keys()]).toEqual(["last"]);
+    expect((await workerDispatchRows(api, [["last", "turn", "other"]], signal)).rows.size).toBe(0);
+    await act(async () => root.render(<WorkerDispatchFooter api={api} rows={loaded.rows.get("last")!} zh={false} onOpen={onOpen} />));
+    expect(host.textContent).toContain("Assigned to");
+    expect(host.textContent).not.toContain("Developer");
+    await act(async () => host.querySelector<HTMLButtonElement>("[aria-expanded=false]")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Developer"]')!.click());
+    expect(onOpen).toHaveBeenCalledWith("task-3");
+    read.mockResolvedValueOnce([create(WorkerDispatchReceiptSchema, { ...rows[0]!, workerSessionId: "different" })]);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Reviewer"]')!.click());
+    expect(host.textContent).toContain("unavailable");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
   it("replays the same interrupt and revision after a lost receipt and releases a definitively stale request", async () => {
     vi.useFakeTimers();
     const worker = { id: "worker", deviceId: "peer", deviceName: "Computer", label: "Reviewer", role: "review", sessionId: "remote",

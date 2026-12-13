@@ -111,6 +111,7 @@ import {
 } from "./backend-control-capabilities.js";
 import { sessionDerivationOriginRoute } from "./session-derivation-origin.js";
 import { CollaborationGoalPanel } from "./CollaborationGoalPanel.js";
+import { verifyWorkerDispatch, type WorkerDispatchApi } from "@joko/contracts";
 import { PairedWorkerOriginMark } from "./PairedWorkerOriginMark.js";
 import { PortableReplacementCleanupNotice } from "./PortableReplacementCleanupNotice.js";
 import {
@@ -415,6 +416,25 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     session.generation.toString(10)
   ]);
   useEffect(() => setCollaborationOpen(false), [collaborationOwnerKey]);
+  const dispatchReader = controller.listWorkerDispatches;
+  const workerDispatch: WorkerDispatchApi | undefined = !guest && !reviewReadOnly && !session.archived && !session.pairedWorkerOrigin
+    && controller.state.connectionState === "connected" && dispatchReader ? {
+      ownerKey: JSON.stringify([collaborationOwnerKey, controller.state.connectionGeneration]),
+      dispatches: (runs, signal) => dispatchReader(session.id, session.generation, runs, signal),
+      resolveDispatch: async (receipt, signal) => {
+        await verifyWorkerDispatch((runs, request) => dispatchReader(session.id, session.generation, runs, request), receipt, signal);
+        signal.throwIfAborted();
+        if (!receipt.deviceId) return { sessionId: receipt.workerSessionId };
+        const tree = await controller.getCollaborationGoal(receipt.goalId, session.id, signal);
+        signal.throwIfAborted();
+        const worker = tree.pairedWorkers?.find(row => row.id === receipt.workerId && row.deviceId === receipt.deviceId
+          && row.sessionId === receipt.workerSessionId && row.state === "ready" && row.executionDeviceReachable !== undefined);
+        if (!worker || tree.goal.leadSessionId !== session.id || tree.goal.sessionGeneration !== session.generation) {
+          throw new Error("The paired Worker is unavailable.");
+        }
+        return { deviceName: worker.deviceName, role: worker.role, reachable: !!worker.executionDeviceReachable };
+      }
+    } : undefined;
   const timelineSubagentEpochRef = useRef(0);
   const stoppingRunIdsRef = useRef(new Set<string>());
   const gamepadSettingFlightsRef = useRef(new Set<string>());
@@ -2985,6 +3005,16 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       } : undefined}>
       <ExtensionMailReaderProvider controller={controller} sessionId={session.id} disabled={session.archived} readOnly={reviewReadOnly} t={t}><ExtensionCardTimelineProvider controller={controller} readOnly={reviewReadOnly || session.archived} cards={timelineWithPersonalReports.flatMap(item => item.extensionCard ? [item.extensionCard] : [])}><McpAppTimelineProvider controller={controller}><PersonalDevelopmentReportActions.Provider value={personalReportActions}><Timeline
         key={timelineResourceOwnerKey}
+        workerDispatch={currentShareSelection ? undefined : workerDispatch}
+        onOpenDispatchedWorker={sessionId => {
+          const current = controllerRef.current;
+          if (current.state.connectionGeneration === controller.state.connectionGeneration
+            && current.state.connectionState === "connected" && current.state.sessionAccess?.role !== "guest"
+            && activeSessionIdRef.current === session.id && sessionRouteIsCurrent(current.state.route, session.id)
+            && current.state.snapshot.sessions.some(item => item.id === session.id && item.generation === session.generation)) {
+            current.navigate({ kind: "session", sessionId });
+          }
+        }}
         memoryApi={!guest && !reviewReadOnly && !currentShareSelection && controller.state.connectionState === "connected"
           ? controller.savedMemoryApi : undefined}
         ownerKey={`${timelineResourceOwnerKey}:${session.generation}:${controller.state.connectionState}`}

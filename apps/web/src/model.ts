@@ -1760,6 +1760,7 @@ export interface TimelineItemView {
   readonly messageTextBlocks?: readonly { readonly contentIndex: number; readonly text: string }[];
   /** Exact Run attempt that owns a transient Claude stream row. */
   readonly assistantStreamAttempt?: string;
+  readonly dispatchAttemptId?: string;
   /** Exact Run attempt and cursor generation that own received assistant text. */
   readonly streamAttempt?: string;
   /** This received item's sampling stream ended without authoritative native completion. */
@@ -7414,6 +7415,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getPartnerWorkbenchDetail(owner: PartnerWorkbenchOwnerView, taskId: string, signal?: AbortSignal): Promise<PartnerWorkbenchDetailView>;
   resolvePartnerWorkbenchReference(owner: PartnerWorkbenchOwnerView, ref: string, signal?: AbortSignal): Promise<{ readonly kind: "https" | "file"; readonly value: string; readonly workspaceId?: string; readonly relativePath?: string; readonly directory: boolean }>;
   readPartnerWorkbenchDocument(owner: PartnerWorkbenchOwnerView, path: string, signal?: AbortSignal): Promise<{ readonly path: string; readonly text: string; readonly truncated: boolean }>;
+  listWorkerDispatches?(sessionId: string, generation: bigint, runIds: readonly string[], signal: AbortSignal): Promise<readonly import("@joko/contracts").WorkerDispatchReceipt[]>;
   listCollaborationGoals(sessionId: string, includeArchived?: boolean, signal?: AbortSignal): Promise<readonly CollaborationGoalView[]>;
   listCollaborationPartners?(sessionId: string, generation: bigint, signal: AbortSignal): Promise<readonly CollaborationPartnerView[]>;
   listCollaborationExecutionTargets?(goal: CollaborationGoalView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView>;

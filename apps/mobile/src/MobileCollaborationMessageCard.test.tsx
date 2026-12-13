@@ -22,10 +22,27 @@ vi.mock("react-native", () => {
   };
 });
 import { MobileCollaborationMessageCard, type MobileCollaborationMessageCardProps } from "./MobileCollaborationMessageCard";
+import { create } from "@bufbuild/protobuf";
+import { WorkerDispatchReceiptSchema, type WorkerDispatchApi } from "@joko/contracts";
+import { MobileWorkerDispatchFooter } from "./MobileWorkerDispatchFooter";
 
 const colors = { background: "#fff", surface: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#ff9800", negative: "#b00", brandBackground: "#fff4df" };
 const dispatch = { variant: "dispatch" as const, action: "create" as const, label: "Developer", body: "Implement the task\nKeep the evidence", state: "running" as const };
 let host: HTMLDivElement, root: Root;
+it("opens local dispatch shortcuts without releasing a Worker and never routes a paired ID locally", async () => {
+  const rows = [create(WorkerDispatchReceiptSchema, { workerId: "local", label: "Writer", workerSessionId: "session" }),
+    create(WorkerDispatchReceiptSchema, { workerId: "remote", label: "Reviewer", workerSessionId: "session", deviceId: "other" })];
+  const api: WorkerDispatchApi = { ownerKey: "lead", dispatches: async () => rows,
+    resolveDispatch: async row => row.deviceId ? { deviceName: "Studio", role: "review", reachable: true } : { sessionId: row.workerSessionId } };
+  const onOpen = vi.fn();
+  await act(async () => root.render(createElement(MobileWorkerDispatchFooter, { api, rows, colors, zh: true, disabled: false, onOpen })));
+  expect(host.textContent).toContain("已交给");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Reviewer"]')!.click());
+  expect(host.textContent).toContain("Studio");
+  expect(onOpen).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Writer"]')!.click());
+  expect(onOpen).toHaveBeenCalledWith("session");
+});
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active";
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);

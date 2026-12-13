@@ -372,10 +372,28 @@ message CollaborationGoalAccess {
 message ListCollaborationGoalsRequest {
   string session_id = 1;
   bool include_archived = 2;
+  // Optional narrow lookup for assistant replies visible on this Lead.
+  repeated string dispatch_run_ids = 3;
+  optional uint64 expected_lead_generation = 4;
 }
 
 message ListCollaborationGoalsResponse {
   repeated CollaborationGoalAccess access = 1;
+  repeated WorkerDispatchReceipt dispatch_receipts = 2;
+}
+
+// Issued by the host after the original Lead tool effect was acknowledged.
+// Device-scoped Session IDs must never be opened as local Sessions.
+message WorkerDispatchReceipt {
+  string lead_session_id = 1;
+  uint64 lead_generation = 2;
+  string run_id = 3;
+  string attempt_id = 4;
+  string goal_id = 5;
+  string worker_id = 6;
+  string worker_session_id = 7;
+  string label = 8;
+  optional string device_id = 9;
 }
 
 message GetCollaborationGoalRequest {

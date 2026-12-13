@@ -307,6 +307,7 @@ import { mobileInteractionTitle, mobilePlanDecisionLabel } from "./mobile-intera
 import { SwipeableSessionRow } from "./SwipeableSessionRow";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import { MobileMemoryReadsFooter, useMobileMemoryReads } from "./MobileMemoryReadsFooter";
+import { MobileWorkerDispatchFooter, useMobileWorkerDispatches } from "./MobileWorkerDispatchFooter";
 import { MobileConversationShareBar } from "./MobileConversationShareBar";
 import { MobileConversationShareRenderer } from "./MobileConversationShareRenderer";
 import { mobileMessageShareable } from "./mobile-conversation-share";
@@ -5559,6 +5560,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const visibleTimelineMessages = useMemo(() => displayRows.filter((row): row is TimelineRow => !isWorkGroup(row)
     && !row.optimistic && !row.workActivity && (row.kind === "user" || row.kind === "assistant")), [displayRows]);
   const stableTimelineMessages = useMemo(() => visibleTimelineMessages.filter(row => row.completed), [visibleTimelineMessages]);
+  const workerDispatches = useMobileWorkerDispatches(!conversationShare.active && state.taskSource?.kind !== "joined"
+    && headerRole.role !== "worker" ? collaborationApi?.workerDispatch : undefined, stableTimelineMessages, actualSessionStreaming);
   const tailReply = useMemo(() => timelineFollow && !interactions.length && !queueEdit && !useReadingPosition
     ? mobileTailReply(displayRows) : undefined, [displayRows, timelineFollow, interactions.length, queueEdit, useReadingPosition]);
   useLayoutEffect(() => {
@@ -8287,6 +8290,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             ? mobileMessage(locale, "partnerConversation.stopped") : item.text}</Text>}
         {item.samplingInterrupted && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.samplingInterrupted")}</Text>}
         {!conversationShare.active && <MobileMessageRunFacts row={item} locale={locale} colors={colors} />}
+        {!conversationShare.active && item.kind === "assistant" && !delegatedOnly && workerDispatches && workerDispatches.rows.has(item.id)
+          && <MobileWorkerDispatchFooter key={JSON.stringify([workerDispatches.owner, item.id])} api={workerDispatches.api}
+            rows={workerDispatches.rows.get(item.id)!} colors={colors} zh={locale === "zh-CN"}
+            disabled={state.busy || voice.busy || attachmentBusy || navigationBusy}
+            onOpen={sessionId => {
+              if (!taskMountedRef.current || client.taskCollaborationApi()?.ownerKey !== workerDispatches.owner) return;
+              requestTaskHomeNavigation({ kind: "session", sessionId }, drawerMountedRef.current);
+            }} />}
         {delegatedCards.map(renderDelegatedCard)}
         {partnerRead.ready && partnerIdentity.partner && item.kind === "assistant" && item.completed && item.assistantBodyPresent === true
           && !item.partnerPrivateOrigin && <MobilePartnerLearningFooter feedback={item.learning} locale={locale} color={colors.muted}

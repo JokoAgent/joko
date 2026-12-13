@@ -4,6 +4,7 @@ export * from "./model-output.js";
 export * from "./task-model-group-catalog.js";
 export * from "./subscription-model-visibility.js";
 export * from "./paired-worker-options.js";
+export * from "./worker-dispatches.js";
 export * from "./provider-catalog-endpoint.js";
 export * from "./provider-interface-catalog.js";
 export * from "./session-context-budget.js";

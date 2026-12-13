@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DEFAULT_COLLABORATION_SETTINGS, type CollaborationSettings } from "@joko/runtime-governance";
+import { create } from "@bufbuild/protobuf";
+import type { HandlerContext } from "@connectrpc/connect";
+import { ListCollaborationGoalsRequestSchema, ListCollaborationGoalsResponseSchema, loadWorkerDispatches } from "@joko/contracts";
+import { createCollaborationConnectService } from "./collaboration-connect-service.js";
 import { AuthorizationError, OperationalStore, type AppendEventInput } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +26,48 @@ afterEach(async () => {
 });
 
 describe("CollaborationToolBridgeProvider", () => {
+  it("binds dispatch shortcuts to the original live Lead input and acknowledged Workers only", async () => {
+    const { store, host, adapter, manager, leadSessionId } = await createFixture();
+    const provider = new CollaborationToolBridgeProvider({ store, manager, ownerInput: host });
+    const connection = store.getConnection("collaboration-tool-test-connection");
+    const service = createCollaborationConnectService(manager, () => connection);
+    const goal = (await nestedCall(provider, context(store, leadSessionId, "a"), "start_goal", {
+      title: "Assignments", objective: "Only confirmed effects may offer navigation."
+    }) as PublicTree).goal;
+    const { worker } = await nestedCall(provider, context(store, leadSessionId, "b"), "create_worker",
+      { label: "Reviewer", role: "review" }) as { worker: PublicWorker };
+    const send = vi.spyOn(adapter, "send").mockImplementation(async () => {});
+    store.setQueuePaused({ sessionId: worker.session_id!, paused: true, traceId: "hold-worker" });
+    const prompt = { images: [], files: [], mentions: [], disposition: "prompt" as const, text: "Assign the checks" };
+    const source = host.enqueueInput({ connection, sessionId: leadSessionId, operationId: "lead-assignment", prompt }).value;
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    const lead = (seed: string) => ({ ...rootContext(store, leadSessionId, seed), localProductScope: true as const });
+    const original = lead("c"), generation = BigInt(original.generation);
+    const signal = new AbortController().signal;
+    const read = (runId: string, version = generation, sessionId = leadSessionId) =>
+      loadWorkerDispatches(sessionId, version, [runId], signal, async query =>
+        create(ListCollaborationGoalsResponseSchema, await service.listCollaborationGoals(
+          create(ListCollaborationGoalsRequestSchema, query), { signal } as HandlerContext)));
+    await nestedCall(provider, rootContext(store, leadSessionId, "c"), "send_to_worker", { worker_id: worker.id, message: "No local proof" });
+    expect(await read(source.runId)).toEqual([]);
+    await nestedCall(provider, lead("d"), "send_to_worker", { worker_id: worker.id, message: "Review this" });
+    await nestedCall(provider, lead("e"), "send_to_worker", { worker_id: worker.id, message: "Follow up" });
+    await nestedCall(provider, lead("f"), "create_workers", { workers: [
+      { label: "Writer", role: "write" }, { label: "Tester", role: "test" }
+    ] });
+    const rows = await read(source.runId);
+    expect(rows.map(row => row.label)).toEqual(["Reviewer", "Writer", "Tester"]);
+    expect(rows[0]).toMatchObject({ goalId: goal.id, leadSessionId, leadGeneration: generation, workerId: worker.id,
+      workerSessionId: worker.session_id, runId: source.runId, attemptId: original.inputQueueItem!.attemptId });
+    expect(rows[0]).not.toHaveProperty("operationId");
+    expect(await read("unrelated")).toEqual([]);
+    expect(await read(source.runId, generation + 1n)).toEqual([]);
+    expect(await read(source.runId, generation, worker.session_id!)).toEqual([]);
+    await send.mock.calls[0]![1].emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Assigned" }] });
+    await send.mock.calls[0]![1].emit({ type: "done", outcome: "completed" });
+    await vi.waitFor(() => expect(store.getRun(source.runId).descriptor.state).toBe("completed"));
+    expect(await read(source.runId)).toEqual(rows);
+  });
   it("binds Goal and worker controls to the authenticated lead/worker Session identities", async () => {
     const fixture = await createFixture();
     const leadContext = context(fixture.store, fixture.leadSessionId, "a");

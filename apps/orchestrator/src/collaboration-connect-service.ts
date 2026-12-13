@@ -127,18 +127,21 @@ export function createCollaborationConnectService<Actor>(
     },
     listCollaborationGoals: (request, context) => {
       authenticate(context);
-      return collaborationRpc(() => create(contract.ListCollaborationGoalsResponseSchema, {
-        access: owner().listGoalAccessForSession({
+      return collaborationRpc(() => {
+        const access = owner().listGoalAccessForSession({
           sessionId: request.sessionId,
           includeArchived: request.includeArchived
-        }).map((entry) => create(contract.CollaborationGoalAccessSchema, {
-          goal: toProtoGoal(entry.goal),
-          role: entry.role === "lead"
-            ? contract.CollaborationSessionRole.LEAD
-            : contract.CollaborationSessionRole.WORKER,
-          ...(entry.workerId === undefined ? {} : { workerId: entry.workerId })
-        }))
-      }));
+        });
+        return create(contract.ListCollaborationGoalsResponseSchema, {
+          access: access.map((entry) => create(contract.CollaborationGoalAccessSchema, {
+            goal: toProtoGoal(entry.goal),
+            role: entry.role === "lead" ? contract.CollaborationSessionRole.LEAD : contract.CollaborationSessionRole.WORKER,
+            ...(entry.workerId === undefined ? {} : { workerId: entry.workerId })
+          })),
+          dispatchReceipts: request.dispatchRunIds.length
+            ? owner().workerDispatches(request.sessionId, request.expectedLeadGeneration, request.dispatchRunIds, access) : []
+        });
+      });
     },
     getCollaborationGoal: (request, context) => {
       const response = (tree: CollaborationGoalTreeView) => create(contract.GetCollaborationGoalResponseSchema, { tree: toProtoTree(tree) });

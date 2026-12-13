@@ -64,6 +64,13 @@ export function pairedWorkers(store: OperationalStore, goalId?: string) {
   return store.listSettings("service", roster).map(row => ({ worker: row.value as OutgoingPairedWorker, revision: row.revision }))
     .filter(row => goalId === undefined || row.worker.goalId === goalId);
 }
+export function confirmedPairedDispatch(store: OperationalStore, operationId: string, requiresQueue: boolean) {
+  const receipt = store.findSetting<CommandReceipt>("service", receipts, operationId)?.value;
+  if (receipt?.outcome !== "applied" || receipt.effectOperationId || requiresQueue && !receipt.queueItemId) return;
+  const worker = store.findSetting<OutgoingPairedWorker>("service", roster, receipt.workerId)?.value;
+  if (worker?.state === "ready" && worker.sessionId && !worker.openingRejected
+    && worker.controllerDeviceId === receipt.controllerDeviceId) return worker;
+}
 export function activePairedWorkerCount(store: OperationalStore, goalId?: string) {
   return pairedWorkers(store, goalId).filter(({ worker }) => worker.state !== "released" && worker.state !== "archived").length;
 }

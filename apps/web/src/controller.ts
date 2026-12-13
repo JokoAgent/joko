@@ -5872,6 +5872,8 @@ export function useAppController(): AppController {
     getPartnerWorkbenchDetail: async (owner, taskId, signal) => gateway().getPartnerWorkbenchDetail(owner, taskId, signal),
     resolvePartnerWorkbenchReference: (owner, ref, signal) => gateway().resolvePartnerWorkbenchReference(owner, ref, signal),
     readPartnerWorkbenchDocument: (owner, path, signal) => gateway().readPartnerWorkbenchDocument(owner, path, signal),
+    listWorkerDispatches: async (sessionId, generation, runIds, signal) =>
+      await gateway().listWorkerDispatches?.(sessionId, generation, runIds, signal) ?? [],
     listCollaborationGoals: (sessionId, includeArchived, signal) =>
       gateway().listCollaborationGoals(sessionId, includeArchived, signal),
     listCollaborationPartners: (id, generation, signal) => gateway().listCollaborationPartners?.(id, generation, signal) ?? Promise.resolve([]),

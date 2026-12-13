@@ -3,6 +3,7 @@ import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { incomingPairedWorker, type IncomingPairedWorker, type PairedWorkerExecution } from "./paired-worker-execution.js";
 import { pairedLeadTools, type PairedWorkerLeadTools } from "./paired-worker-lead-tools.js";
 import { pairedWorkers } from "./paired-worker-controller.js";
+import { recordWorkerDispatch } from "./worker-dispatch-receipts.js";
 import type { createCollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { sessionReferenceMessage } from "./session-reference-text.js";
 import { serviceSessionIdForOperation, type SessionHost } from "./session-host.js";
@@ -791,6 +792,9 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     assertCurrent();
     const deliveryOutcome = delivery ? await this.#manager.assignmentDelivery(result.dispatch, assertCurrent) : undefined;
     assertCurrent();
+    if (worker.sessionId) recordWorkerDispatch(this.#store, this.#ownerInput, context, {
+      kind: "send", operationId: result.dispatch.operationId, goalId: lead.goalId, workerId: worker.id, workerSessionId: worker.sessionId
+    });
     const queueDetails = deliveryOutcome === "steered"
       ? {}
       : this.#describeQueuedWorkerDispatch(lead.goalId, lead.session.id, worker.id, result.dispatch.queueItemId);
@@ -920,6 +924,11 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       if (nativeAttachments) { context.assertNativeRoot?.(); context.nativeRootQueueInput?.assertCurrent(); }
     });
     const receipt = this.#manager.initialTaskReceipt(created.worker);
+    if (created.worker.sessionId && !["unknown", "not_delivered"].includes(receipt.state)) {
+      signal?.throwIfAborted(); context.assertCurrent?.();
+      recordWorkerDispatch(this.#store, this.#ownerInput, context, { kind: "create", operationId: creation.operationId,
+        goalId: lead.goalId, workerId: created.worker.id, workerSessionId: created.worker.sessionId });
+    }
     return { ...publicWorkerResult(created), initial_task_state: receipt.state,
       ...(receipt.queueItemId === undefined ? {} : { queued_message_id: receipt.queueItemId }) };
   }

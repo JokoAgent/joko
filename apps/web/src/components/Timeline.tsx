@@ -6,6 +6,7 @@ import { partnerSessionTaskMessages, partnerSessionTaskReceiptLabel, type Partne
 import { richAnswerText, splitRichAnswer } from "@joko/contracts";
 import { RichAnswer } from "./RichAnswer.js";
 import { MemoryReadsFooter, useMemoryReads } from "./MemoryReadsFooter.js";
+import { WorkerDispatchFooter, useWorkerDispatches } from "./WorkerDispatchFooter.js";
 import { RichAnswerMedia } from "./RichAnswerMedia.js";
 import { useExtensionMailLinkHandler } from "./ExtensionMailReader.js";
 import { DesktopPageSearchTextAccess, PAGE_SEARCH_SCROLL_EVENT, registerDesktopPageSearchTextRow } from "./desktop-page-search.js";
@@ -254,12 +255,14 @@ interface TimelineMessageEditDraft {
   readonly draft: UserMessageEditDraft;
 }
 
-export function Timeline({ memoryApi, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
+export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
   readonly onSendPartnerStarter?: (text: string, eventId: string) => Promise<boolean>;
   readonly ownerKey: string;
   readonly viewportOwnerKey: string;
   readonly memoryApi?: () => import("@joko/contracts").SavedMemoryApi;
+  readonly workerDispatch?: import("@joko/contracts").WorkerDispatchApi;
+  readonly onOpenDispatchedWorker?: (sessionId: string) => void;
   readonly answerStateOwnerKey?: string;
   readonly sessionId: string;
   readonly scheduleProfile?: { readonly profileId: string; readonly serverId: string };
@@ -347,6 +350,7 @@ export function Timeline({ memoryApi, ownerKey, viewportOwnerKey, answerStateOwn
   const readTurns = useMemo(() => items.flatMap(item => item.kind === "assistant" && item.runId && assistantMessageActions.has(item.id)
     ? [item.runId] : []), [items, assistantMessageActions]);
   const memoryReads = useMemoryReads(partnerPresentation ? undefined : memoryApi, ownerKey, sessionId, readTurns, sessionActive);
+  const dispatches = useWorkerDispatches(shareSelection || partnerPresentation ? undefined : workerDispatch, items, assistantMessageActions, sessionActive);
   const blockedAssistantForks = useMemo(() => assistantForkBlockedMessageIds(items, sessionActive), [items, sessionActive]);
   const galleryImages = useMemo(() => collectTimelineGalleryImages(items), [items]);
   const messageNavEntries = useMemo(() => deriveMessageNavEntries(items), [items]);
@@ -1572,6 +1576,10 @@ export function Timeline({ memoryApi, ownerKey, viewportOwnerKey, answerStateOwn
                   : renderItem.type === "work"
                     ? <WorkGroupBlock sessionId={sessionId} sessionName={sessionName} work={renderItem} retryRunId={retryRunId} locale={locale} reducedMotion={reducedMotion} t={t} onHeaderToggle={onWorkGroupHeaderToggle} onRetry={onRetry} onRecovery={onRecovery} recoveryContext={recoveryContext} onArtifactUrl={loadArtifactUrl} onArtifactDownload={onArtifactDownload} onWorkspaceRewind={onWorkspaceRewind} />
                     : <SessionDerivationMarker origin={renderItem.origin} onOpen={onOpenDerivationOrigin} t={t} />}</TimelineSearchOnly.Provider>
+                {!searchOnly && !shareSelection && dispatches && renderItem.type === "item" && renderItem.item.kind === "assistant"
+                  && dispatches.rows.has(renderItem.item.id) && onOpenDispatchedWorker
+                  && <WorkerDispatchFooter key={JSON.stringify([dispatches.owner, renderItem.item.id])} api={dispatches.api}
+                    rows={dispatches.rows.get(renderItem.item.id)!} zh={locale === "zh-CN"} onOpen={onOpenDispatchedWorker} />}
                 {!searchOnly && memoryReads && renderItem.type === "item" && renderItem.item.kind === "assistant"
                   && renderItem.item.runId && assistantMessageActions.has(renderItem.item.id) && memoryReads.reads.has(renderItem.item.runId)
                   && <MemoryReadsFooter key={JSON.stringify([memoryReads.owner, renderItem.item.runId])} loaded={memoryReads}

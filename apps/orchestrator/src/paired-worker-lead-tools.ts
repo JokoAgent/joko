@@ -6,6 +6,7 @@ import { listCollaborationExecutionTargets } from "./collaboration-peer-catalog.
 import type { BridgeToolCallContext, McpToolDescriptor } from "./mcp-router.js";
 import type { PairedWorkerController } from "./paired-worker-controller.js";
 import type { SessionHost } from "./session-host.js";
+import { recordWorkerDispatch } from "./worker-dispatch-receipts.js";
 
 const id = z.string().min(1).max(256);
 const counter = z.string().regex(/^(0|[1-9]\d{0,18})$/u);
@@ -115,6 +116,12 @@ export class PairedWorkerLeadTools {
     const result = await this.controller.manage(owner.connection, request, signal, assertCurrent);
     assertCurrent();
     const dispatched = managedAction === "send" || managedAction === "interrupt";
+    if ((dispatched || name === "create_paired_worker") && result.worker?.sessionId) {
+      recordWorkerDispatch(this.controller.store, this.host, context, {
+        kind: dispatched ? "paired-send" : "paired-create", operationId: request.operationId, goalId,
+        workerId: result.worker.workerId, workerSessionId: result.worker.sessionId, deviceId: result.worker.deviceId
+      });
+    }
     const queuedMessageId = dispatched
       ? (this.controller.operationQueueItemId?.(request.operationId)
         ?? result.interruptReceipt?.queueItemId

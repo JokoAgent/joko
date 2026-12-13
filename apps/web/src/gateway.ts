@@ -171,6 +171,7 @@ import {
   ComputerAutomationUpdatePhase,
   CompactSessionOutcome,
   CollaborationRole as ProtoCollaborationRole,
+  loadWorkerDispatches,
   CollaborationScopeKind as ProtoCollaborationScopeKind,
   CollaborationDispatchStatus as ProtoCollaborationDispatchStatus,
   CollaborationGoalStatus as ProtoCollaborationGoalStatus,
@@ -11066,6 +11067,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return result.partners.map(mapCollaborationPartner);
   }
 
+  async listWorkerDispatches(sessionId: string, generation: bigint, runIds: readonly string[], signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const rpc = createClient(CollaborationService, scope.transport);
+    return loadWorkerDispatches(sessionId, generation, runIds, scope.signal,
+      query => rpc.listCollaborationGoals(query, { signal: scope.signal }));
+  }
+
   async listCollaborationGoals(
     sessionId: string,
     includeArchived = false,
@@ -15570,6 +15578,9 @@ function reconcileCompletedAssistantMessage(
           messageId,
           contentIndex,
           sourceEventId: event.eventId,
+          ...(event.identity?.attemptId && event.identity.runId && event.identity.sessionId && event.identity.generation > 0n
+            && (!existing?.runId || existing.runId === event.identity.runId)
+            ? { dispatchAttemptId: event.identity.attemptId, sourceSessionGeneration: event.identity.generation } : {}),
           ...timelineNativeMessageIdentity(event, existing),
           ...(existing?.runId || event.identity?.runId ? { runId: existing?.runId || event.identity?.runId } : {}),
           sequence: existing?.sequence ?? sequence,
