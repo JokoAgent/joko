@@ -738,6 +738,34 @@ describe("SessionHost", () => {
     await host.abort(sessionId, guest.runId);
   });
 
+  it("rejects a late guest memory approval after startup dismissed the original request", async () => {
+    const { host, store, artifacts, connection } = await createFixture();
+    const { sessionId } = (await host.createSession({ operationId: randomUUID(), connection, targetId: "target-one",
+      title: "Guest write", fastMode: false, permissionMode: "ask", planMode: false })).value;
+    const generation = store.getSession(sessionId).descriptor.binding.generation;
+    const { id } = store.openInteraction({ sessionId, generation, traceId: "guest-write", payload: {
+      kind: "permission", id: "shared-memory-permission-write", title: "Allow this guest request?",
+      toolName: "joko_memory/memory_write", risk: "medium", summary: "Write a note",
+      choices: ["allow_once", "deny_once"], guestMemory: { displayName: "Reader", scopes: ["user"] }
+    } });
+    await host.dispose();
+    expect(store.getInteraction(id).status).toBe("open");
+    const restarted = new SessionHost(store, artifacts, [new FakeBackendAdapter(PI_LIKE_PROFILE)]);
+    try {
+      await restarted.initialize();
+      const dismissed = store.getInteraction(id);
+      expect(dismissed.status).toBe("dismissed");
+      const events = store.listEvents({ sessionId });
+      const allow = { kind: "permission", decision: "allow_once" } as const;
+      expect(() => restarted.resolveInteraction(id, generation, allow, "guest-self-approval")).toThrow("paired owner");
+      expect(() => restarted.resolveInteraction(id, generation, allow, "late-approval", undefined, connection.id))
+        .toThrow(InvalidStateTransitionError);
+      expect(store.getInteraction(id)).toEqual(dismissed);
+      expect(store.getInteraction(id).decision).toBeUndefined();
+      expect(store.listEvents({ sessionId })).toEqual(events);
+    } finally { await restarted.dispose(); }
+  });
+
   it("uses both memory scopes on ordinary turns and binds guest reads and writes to owner confirmation", async () => {
     const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
     vi.spyOn(adapter, "send").mockResolvedValue(undefined);

@@ -5088,8 +5088,12 @@ describe("OperationalStore", () => {
     expect(recovered.getInteraction(pending.id)).toMatchObject({ status: "open", payload: pending });
     expect(recovered.recoverStartup("memory-approval-restart").dismissedInteractionIds).toEqual([pending.id]);
     expect(recovered.getInteraction(payload.id)).toMatchObject({ status: "resolved", payload, decision });
-    expect(recovered.getInteraction(pending.id)).toMatchObject({ status: "dismissed", payload: pending });
-    expect(() => recovered.resolveInteraction(pending.id, 0, decision, "late-approval")).toThrow();
+    const dismissed = recovered.getInteraction(pending.id);
+    expect(dismissed).toMatchObject({ status: "dismissed", payload: pending });
+    const events = recovered.listEvents({ sessionId: request.sessionId });
+    expect(recovered.resolveInteraction(pending.id, 0, decision, "late-approval")).toEqual(dismissed);
+    expect(recovered.getInteraction(pending.id)).toEqual(dismissed);
+    expect(recovered.listEvents({ sessionId: request.sessionId })).toEqual(events);
     expect(recovered.recoverStartup("memory-approval-replay").dismissedInteractionIds).toEqual([]);
     expect(recovered.getInteraction(pending.id).decision).toBeUndefined();
   });
