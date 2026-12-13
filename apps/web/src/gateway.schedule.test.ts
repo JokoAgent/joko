@@ -3,6 +3,8 @@ import type { Transport } from "@connectrpc/connect";
 import {
   GetSchedulerRuntimeResponseSchema,
   GetSnapshotResponseSchema,
+  ListSchedulesResponseSchema,
+  ProjectAutomationReview_State,
   PrepareScheduleHookResponseSchema,
   TestScheduleHookResponseSchema,
   GetScheduleHookOperationResponseSchema,
@@ -379,6 +381,13 @@ describe("schedule gateway snapshots", () => {
     const payloads: any[] = [];
     const transport = {
       unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
+        if (method.localName === "listSchedules") {
+          expect(input).toMatchObject({ targetId: "target-one", includeProjectAutomationReview: true });
+          return response(method, create(ListSchedulesResponseSchema, { projectAutomationReview: {
+            targetId: "target-one", configHash: "hash", reviewToken: "review", state: ProjectAutomationReview_State.PENDING,
+            entries: [{ configId: "job", added: true, schedule: { targetId: "target-one", displayName: "Nightly" } }]
+          } }));
+        }
         if (method.localName === "getSnapshot") {
           return response(method, create(GetSnapshotResponseSchema, {
             snapshot: create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } })
@@ -387,7 +396,8 @@ describe("schedule gateway snapshots", () => {
         if (method.localName === "submitOperation") {
           payloads.push(input.mutation?.payload);
           return response(method, create(SubmitOperationResponseSchema, {
-            operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED }
+            operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+              result: { payload: { case: "acknowledgement", value: { accepted: true } } } }
           }));
         }
         throw new Error(`Unexpected method: ${method.localName}`);
@@ -398,12 +408,18 @@ describe("schedule gateway snapshots", () => {
     await gateway.connect();
 
     await gateway.reconcileProjectAutomations("target-one");
+    const preview = await gateway.reviewProjectAutomations("target-one");
+    expect(preview.entries[0]?.details).toContain("Nightly");
+    await expect(gateway.reconcileProjectAutomations("target-one", { preview: { ...preview, serverId: "other" }, revoke: false }))
+      .rejects.toThrow("original device");
+    await gateway.reconcileProjectAutomations("target-one", { preview, revoke: false });
     await gateway.promoteScheduleToProject("schedule-user");
     await gateway.cloneProjectScheduleToUser("schedule-project", "Copy of Nightly");
     await gateway.removeProjectSchedule("schedule-project", true);
 
     expect(payloads).toEqual([
       { case: "reconcileProjectAutomations", value: expect.objectContaining({ targetId: "target-one" }) },
+      { case: "reconcileProjectAutomations", value: expect.objectContaining({ targetId: "target-one", approvedConfigHash: "hash", reviewToken: "review" }) },
       { case: "promoteScheduleToProject", value: expect.objectContaining({ scheduleId: "schedule-user" }) },
       { case: "cloneProjectScheduleToUser", value: expect.objectContaining({ scheduleId: "schedule-project", displayName: "Copy of Nightly" }) },
       { case: "removeProjectSchedule", value: expect.objectContaining({ scheduleId: "schedule-project", keepPersonalCopy: true }) }

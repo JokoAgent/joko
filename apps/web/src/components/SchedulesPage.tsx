@@ -33,6 +33,7 @@ import { deleteScheduleWithGeneratedSessions, prepareScheduleDeletion, type Gene
 import { createScheduleRunNowDispatchTracker } from "../schedule-run-now-dispatch.js";
 import { SchedulePluginEventFields, SchedulePluginEventSummary } from "./SchedulePluginEventFields.js";
 import { ScheduleDeleteDialog } from "./ScheduleDeleteDialog.js";
+import { ProjectAutomationReview, type ProjectReviewRequest } from "./ProjectAutomationReview.js";
 import { ScheduleRunHistoryCard } from "./ScheduleRunHistoryCard.js";
 import { filterScheduleHistoryRuns, foldSkippedHistoryEntries, groupScheduleHistoryRuns, type ScheduleHistoryStatusFilter } from "./schedule-history-grouping.js";
 import { ScheduleHookEditor } from "./ScheduleHookEditor.js";
@@ -512,15 +513,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
       t("scheduler.projectCloned")
     );
   }, [controller, runProjectAction, t]);
-  const reconcileProjectGroup = useCallback((targetIds: readonly string[], name: string): void => {
-    runProjectAction(
-      `schedule-project-reconcile:${targetIds.join(":")}`,
-      async () => {
-        for (const targetId of targetIds) await controller.reconcileProjectAutomations(targetId);
-      },
-      t("scheduler.projectReconciled", { name })
-    );
-  }, [controller, runProjectAction, t]);
+  const [reviewRequest, setReviewRequest] = useState<ProjectReviewRequest>();
   const confirmRemoveProjectSchedule = useCallback((keepPersonalCopy: boolean): void => {
     const schedule = removeProjectSchedule;
     if (schedule === undefined) return;
@@ -540,6 +533,14 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
       </div>}
       <SchedulePageHeader t={t} navigationOpen={controller.state.preferences.navigationOpen} onOpenNavigation={onOpenNavigation}>
         {machineSelector}
+        {profile && <ProjectAutomationReview key={connectionGeneration} request={reviewRequest} t={t} onSuccess={showProjectNotice} devices={[{
+          profileId: profile.id, serverId: profile.serverId, name: profile.name,
+          targets, workspaces: controller.state.snapshot.workspaces,
+          pending: signal => controller.listPendingProjectAutomations(signal),
+          read: (id, signal) => controller.reviewProjectAutomations(id, signal),
+          decide: (id, decision) => controller.reconcileProjectAutomations(id, decision),
+          refresh: () => controller.refresh()
+        }]} />}
         {runtime !== undefined && <Pill tone={runtime.waiting.length > 0 ? "warning" : runtime.inFlight > 0 ? "success" : "neutral"}>
           {t("scheduler.capacity", { used: runtime.slotsInUse, max: runtime.maxConcurrentRuns })}
           {runtime.prechecksInUse !== undefined && runtime.prechecksInUse > 0 && runtime.maxConcurrentPrechecks !== undefined &&
@@ -591,7 +592,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
                   </button>
                   {!collapsed && projectTargetIds.length > 0 && <IconButton
                     label={`${t("scheduler.projectReconcile")} · ${group.name}`}
-                    onClick={() => reconcileProjectGroup(projectTargetIds, group.name)}
+                    onClick={() => setReviewRequest({ profileId: profile?.id ?? "", targetIds: projectTargetIds })}
                   ><RefreshCw aria-hidden="true" /></IconButton>}
                 </div>
                 {!collapsed && <div className="schedule-group__rows">

@@ -2894,6 +2894,11 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .schedule-master__toolbar .select-control { min-width: 0; min-height: 30px; flex: 1; border-radius: var(--radius-sm); padding: 0 9px; background: var(--surface-raised); font-size: var(--text-11); }
 .schedule-master__toolbar .select-control:focus-visible { border-color: var(--accent-edge); outline: 1px solid var(--accent-edge); outline-offset: -1px; }
 .schedule-master__toolbar > span { min-width: 22px; color: var(--text-faint); font-size: var(--text-10); text-align: right; }
+.schedule-project-review { display: grid; gap: 10px; min-width: 0; max-height: 55vh; overflow: auto; overflow-wrap: anywhere; }
+.schedule-project-review > * { min-width: 0; margin: 0; }
+.schedule-project-review small { color: var(--text-faint); }
+.schedule-project-review summary { cursor: pointer; }
+.schedule-project-review pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; padding: 10px; background: var(--surface-hover); border-radius: var(--radius); }
 .schedule-master__search { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 6px 11px; }
 .schedule-master__search > svg { width: 13px; height: 13px; flex: 0 0 auto; color: var(--text-faint); }
 .schedule-master__search > input { min-width: 0; flex: 1; height: 26px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0 8px; background: var(--surface-raised); color: var(--text); font: inherit; font-size: var(--text-11); }

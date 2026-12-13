@@ -281,7 +281,9 @@ export interface MultiDeviceScheduleApi {
   promoteScheduleToProject(profileId: string, scheduleId: string): Promise<void>;
   cloneProjectScheduleToUser(profileId: string, scheduleId: string, displayName: string): Promise<void>;
   removeProjectSchedule(profileId: string, scheduleId: string, keepPersonalCopy: boolean): Promise<void>;
-  reconcileProjectAutomations(profileId: string, targetId: string): Promise<void>;
+  listPendingProjectAutomations(profileId: string, signal?: AbortSignal): Promise<readonly string[]>;
+  reviewProjectAutomations(profileId: string, targetId: string, signal?: AbortSignal): Promise<import("@joko/contracts").ProjectAutomationPreview>;
+  reconcileProjectAutomations(profileId: string, targetId: string, decision?: import("@joko/contracts").ProjectAutomationDecision): Promise<void>;
   probeTargetWorktree(profileId: string, targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
   listTargetWorktreeSources(profileId: string, targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;
   refreshProfile(profileId: string): Promise<void>;
@@ -5077,7 +5079,9 @@ export function useAppController(): AppController {
       promoteScheduleToProject: async (profileId, scheduleId) => resolveGateway(profileId).promoteScheduleToProject(scheduleId),
       cloneProjectScheduleToUser: async (profileId, scheduleId, displayName) => resolveGateway(profileId).cloneProjectScheduleToUser(scheduleId, displayName),
       removeProjectSchedule: async (profileId, scheduleId, keepPersonalCopy) => resolveGateway(profileId).removeProjectSchedule(scheduleId, keepPersonalCopy),
-      reconcileProjectAutomations: async (profileId, targetId) => resolveGateway(profileId).reconcileProjectAutomations(targetId),
+      listPendingProjectAutomations: async (profileId, signal) => resolveGateway(profileId).listPendingProjectAutomations(signal),
+      reviewProjectAutomations: async (profileId, targetId, signal) => resolveGateway(profileId).reviewProjectAutomations(targetId, signal),
+      reconcileProjectAutomations: async (profileId, targetId, decision) => resolveGateway(profileId).reconcileProjectAutomations(targetId, decision),
       probeTargetWorktree: async (profileId, targetId, signal) => resolveGateway(profileId).probeTargetWorktree(targetId, signal),
       listTargetWorktreeSources: async (profileId, targetId, signal) => resolveGateway(profileId).listTargetWorktreeSources(targetId, signal),
       refreshProfile: async (profileId) => {
@@ -5517,7 +5521,9 @@ export function useAppController(): AppController {
     markAllScheduleRunsRead: async () => taskGateway().markAllScheduleRunsRead(),
     deleteScheduleRun: async (scheduleId, triggerId) => taskGateway().deleteScheduleRun(scheduleId, triggerId),
     restartScheduleRun: async (scheduleId, triggerId) => taskGateway().restartScheduleRun(scheduleId, triggerId),
-    reconcileProjectAutomations: async (targetId) => taskGateway().reconcileProjectAutomations(targetId),
+    listPendingProjectAutomations: async (signal) => taskGateway().listPendingProjectAutomations(signal),
+    reviewProjectAutomations: async (targetId, signal) => taskGateway().reviewProjectAutomations(targetId, signal),
+    reconcileProjectAutomations: async (targetId, decision) => taskGateway().reconcileProjectAutomations(targetId, decision),
     promoteScheduleToProject: async (scheduleId) => taskGateway().promoteScheduleToProject(scheduleId),
     cloneProjectScheduleToUser: async (scheduleId, displayName) => taskGateway().cloneProjectScheduleToUser(scheduleId, displayName),
     removeProjectSchedule: async (scheduleId, keepPersonalCopy) => taskGateway().removeProjectSchedule(scheduleId, keepPersonalCopy),

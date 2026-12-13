@@ -28,6 +28,7 @@ import {
   type ScheduleDetailHistoryApi
 } from "./SchedulesPage.js";
 import { ScheduleDeleteDialog } from "./ScheduleDeleteDialog.js";
+import { ProjectAutomationReview, type ProjectReviewRequest } from "./ProjectAutomationReview.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, EmptyState, IconButton, Modal, Pill, SelectControl, StatusDot, formatRelativeTime } from "./ui.js";
 
@@ -521,19 +522,7 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
     );
   }, [controller, runDeviceProjectAction, t]);
 
-  const reconcileProjectGroup = useCallback((bucket: DeviceScheduleBucket, targetIds: readonly string[], name: string): void => {
-    runDeviceProjectAction(
-      bucket,
-      `schedule-project-reconcile:${bucket.profile.id}:${targetIds.join(":")}`,
-      async () => {
-        for (const targetId of targetIds) {
-          if (bucket.isActive) await controller.reconcileProjectAutomations(targetId);
-          else await controller.multiDeviceSchedules!.reconcileProjectAutomations(bucket.profile.id, targetId);
-        }
-      },
-      t("scheduler.projectReconciled", { name })
-    );
-  }, [controller, runDeviceProjectAction, t]);
+  const [reviewRequest, setReviewRequest] = useState<ProjectReviewRequest>();
 
   const confirmRemoveProject = useCallback((keepPersonalCopy: boolean): void => {
     if (removeProjectState === undefined) return;
@@ -598,6 +587,17 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
       </div>}
       <SchedulePageHeader t={t} navigationOpen={controller.state.preferences.navigationOpen} onOpenNavigation={onOpenNavigation}>
         {machineSelector}
+        <ProjectAutomationReview request={reviewRequest} t={t} onSuccess={showNotice} devices={onlineBuckets.map(bucket => ({
+          profileId: bucket.profile.id, serverId: bucket.profile.serverId, name: bucket.profile.name,
+          targets: bucket.targets, workspaces: bucket.workspaces,
+          pending: signal => bucket.isActive ? controller.listPendingProjectAutomations(signal)
+            : controller.multiDeviceSchedules!.listPendingProjectAutomations(bucket.profile.id, signal),
+          read: (id, signal) => bucket.isActive ? controller.reviewProjectAutomations(id, signal)
+            : controller.multiDeviceSchedules!.reviewProjectAutomations(bucket.profile.id, id, signal),
+          decide: (id, decision) => bucket.isActive ? controller.reconcileProjectAutomations(id, decision)
+            : controller.multiDeviceSchedules!.reconcileProjectAutomations(bucket.profile.id, id, decision),
+          refresh: () => refreshProfile(bucket.profile.id)
+        }))} />
         <Pill tone={totalActiveCount > 0 ? "success" : "neutral"}>{t("scheduler.activeCount", { count: totalActiveCount })}</Pill>
         {hasUnread && <Button onClick={markAllDevicesRead}><Check aria-hidden="true" />{t("scheduler.markAllRunsRead")}</Button>}
         {onlineBuckets.length > 0 && <Button tone="primary" onClick={openNewSchedule}><CirclePlus aria-hidden="true" />{t("scheduler.new")}</Button>}
@@ -665,7 +665,7 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
                         </button>
                         {!isOffline && !collapsed && projectTargetIds.length > 0 && <IconButton
                           label={`${t("scheduler.projectReconcile")} · ${group.name}`}
-                          onClick={() => reconcileProjectGroup(bucket, projectTargetIds, group.name)}
+                          onClick={() => setReviewRequest({ profileId: bucket.profile.id, targetIds: projectTargetIds })}
                         ><RefreshCw aria-hidden="true" /></IconButton>}
                       </div>
                       {!collapsed && <div className="schedule-group__rows">

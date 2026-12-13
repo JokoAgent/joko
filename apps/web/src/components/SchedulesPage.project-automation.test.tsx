@@ -107,9 +107,34 @@ describe("project automation schedule controls", () => {
 
     await act(async () => required(rendered.container.querySelector<HTMLButtonElement>('[aria-label="scheduler.projectReconcile · Project"]')).click());
     await rendered.drainActions();
-    expect(rendered.controller.reconcileProjectAutomations).toHaveBeenCalledWith("target");
+    expect(rendered.controller.reviewProjectAutomations).toHaveBeenCalledWith("target", expect.anything());
+    expect(rendered.controller.reconcileProjectAutomations).not.toHaveBeenCalled();
+    expect(document.querySelector(".schedule-project-review")?.textContent).toContain("node check.mjs");
+    expect(document.querySelector(".schedule-project-review")?.textContent).toContain("Remove old job");
+    await act(async () => buttonWithText(document.body, "scheduler.reviewApprove").click());
+    expect(rendered.controller.reconcileProjectAutomations).toHaveBeenCalledWith("target", {
+      preview: expect.objectContaining({ configHash: "file-hash", reviewToken: "review", serverId: "node" }), revoke: false
+    });
     expect(rendered.controller.refresh).toHaveBeenCalledTimes(3);
     expect(rendered.container.querySelector('[role="status"]')?.textContent).toContain("scheduler.projectReconciled");
+  });
+
+  it("offers a review on an empty catalog and clears stale approvals before allowing a retry", async () => {
+    const rendered = await renderSchedules(controller => {
+      controller.state.snapshot.schedules = [];
+      controller.reconcileProjectAutomations.mockRejectedValueOnce(new Error("project changed"));
+    });
+    await act(async () => buttonWithText(rendered.container, "scheduler.reviewFiles (1)").click());
+    await act(async () => buttonWithText(document.body, "scheduler.reviewApprove").click());
+    expect(document.querySelector(".schedule-project-review [role=alert]")?.textContent).toContain("scheduler.reviewFailed");
+    expect(buttonWithText(document.body, "scheduler.reviewApprove", false)).toBeUndefined();
+    expect(rendered.controller.refresh).not.toHaveBeenCalled();
+    await act(async () => buttonWithText(document.body, "common.retry").click());
+    expect(rendered.controller.reviewProjectAutomations).toHaveBeenCalledTimes(2);
+    await act(async () => buttonWithText(document.body, "scheduler.reviewRevoke").click());
+    expect(rendered.controller.reconcileProjectAutomations).toHaveBeenCalledTimes(1);
+    await act(async () => buttonWithText(document.body, "scheduler.reviewRevokeConfirm").click());
+    expect(rendered.controller.reconcileProjectAutomations).toHaveBeenLastCalledWith("target", expect.objectContaining({ revoke: true }));
   });
 
   it("returns project operation failures to the global action boundary without announcing success", async () => {
@@ -223,7 +248,7 @@ function controllerFixture() {
       snapshot,
       preferences: { ...DEFAULT_UI_PREFERENCES, navigationOpen: true },
       route: { kind: "schedules" },
-      activeProfile: undefined
+      activeProfile: { id: "connection", serverId: "node", deviceId: "device", name: "Desktop", origin: "https://node.example" }
     },
     navigate: vi.fn(),
     refresh: vi.fn().mockResolvedValue(undefined),
@@ -234,6 +259,12 @@ function controllerFixture() {
     deleteSchedule: vi.fn().mockResolvedValue(undefined),
     saveSchedule: vi.fn().mockResolvedValue(undefined),
     reconcileProjectAutomations: vi.fn().mockResolvedValue(undefined),
+    listPendingProjectAutomations: vi.fn().mockResolvedValue(["target"]),
+    reviewProjectAutomations: vi.fn().mockResolvedValue({
+      serverId: "node", connectionId: "connection", targetId: "target", configHash: "file-hash", reviewToken: "review",
+      state: "pending", entries: [{ id: "job", name: "New job", change: "added", details: "node check.mjs" }],
+      removedNames: ["Remove old job"], activeNames: ["Remove old job"], hasApproval: true
+    }),
     promoteScheduleToProject: vi.fn().mockResolvedValue(undefined),
     cloneProjectScheduleToUser: vi.fn().mockResolvedValue(undefined),
     removeProjectSchedule: vi.fn().mockResolvedValue(undefined),

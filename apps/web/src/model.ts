@@ -6941,7 +6941,9 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   markAllScheduleRunsRead(): Promise<number>;
   deleteScheduleRun(scheduleId: string, triggerId: string): Promise<void>;
   restartScheduleRun(scheduleId: string, triggerId: string): Promise<void>;
-  reconcileProjectAutomations(targetId: string): Promise<void>;
+  listPendingProjectAutomations(signal?: AbortSignal): Promise<readonly string[]>;
+  reviewProjectAutomations(targetId: string, signal?: AbortSignal): Promise<import("@joko/contracts").ProjectAutomationPreview>;
+  reconcileProjectAutomations(targetId: string, decision?: import("@joko/contracts").ProjectAutomationDecision): Promise<void>;
   promoteScheduleToProject(scheduleId: string): Promise<void>;
   cloneProjectScheduleToUser(scheduleId: string, displayName: string): Promise<void>;
   removeProjectSchedule(scheduleId: string, keepPersonalCopy: boolean): Promise<void>;

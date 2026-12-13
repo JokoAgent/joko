@@ -237,7 +237,8 @@ describe("MultiDeviceSchedulesPage & deep links", () => {
           [remoteOnline.id]: {
             profile: remoteOnline,
             epoch: 1,
-            snapshot: { ...emptySnapshot(), targets: [target("target-r", "CI Repo")], schedules: [remoteSched] }
+            snapshot: { ...emptySnapshot(), targets: [target("target-r", "CI Repo")], schedules: [remoteSched],
+              workspaces: [{ id: "ws-target-r", targetId: "target-r", name: "CI Repo", kind: "userProject", trusted: true }] }
           }
         },
         snapshot: { ...emptySnapshot(), targets: [target("target-1", "App")], schedules: [localSched] },
@@ -276,6 +277,12 @@ describe("MultiDeviceSchedulesPage & deep links", () => {
         promoteScheduleToProject: vi.fn(async () => undefined),
         cloneProjectScheduleToUser: vi.fn(async () => undefined),
         removeProjectSchedule: vi.fn(async () => undefined),
+        listPendingProjectAutomations: vi.fn(async () => ["target-r"]),
+        reviewProjectAutomations: vi.fn(async () => ({
+          serverId: remoteOnline.serverId, connectionId: remoteOnline.id, targetId: "target-r",
+          state: "pending", configHash: "file", reviewToken: "remote-review", entries: [], removedNames: ["Retired"],
+          activeNames: ["Retired"], hasApproval: true
+        })),
         reconcileProjectAutomations: vi.fn(async () => undefined),
         probeTargetWorktree: vi.fn(async () => ({ eligibility: "notGitRepository" as const, canRefreshRemote: false })),
         listTargetWorktreeSources: vi.fn(async () => []),
@@ -307,6 +314,14 @@ describe("MultiDeviceSchedulesPage & deep links", () => {
     // Sparkbar & folded skipped cluster rendered for local schedule.
     expect(container.querySelectorAll(".schedule-sparkbar__bar")).toHaveLength(3);
     expect(container.querySelector(".schedule-history-skipped-cluster")).not.toBeNull();
+
+    const review = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("scheduler.reviewFiles"))!;
+    await act(async () => review.click());
+    expect(controller.multiDeviceSchedules!.reviewProjectAutomations).toHaveBeenCalledWith("remote-a", "target-r", expect.anything());
+    const approve = [...document.querySelectorAll("button")].find(button => button.textContent === "scheduler.reviewApprove")!;
+    await act(async () => approve.click());
+    expect(controller.multiDeviceSchedules!.reconcileProjectAutomations).toHaveBeenCalledWith("remote-a", "target-r",
+      expect.objectContaining({ preview: expect.objectContaining({ reviewToken: "remote-review" }) }));
 
     // Multi-device mark-all-read warns on partial device failure.
     const markAllButton = [...container.querySelectorAll<HTMLButtonElement>("button")]

@@ -1,5 +1,6 @@
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
+import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
@@ -5108,8 +5109,35 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "restartScheduleRun", value: { scheduleId, triggerId } });
   }
 
-  async reconcileProjectAutomations(targetId: string): Promise<void> {
-    await this.submit({ case: "reconcileProjectAutomations", value: { targetId } }, true);
+  async listPendingProjectAutomations(signal?: AbortSignal): Promise<readonly string[]> {
+    const transport = this.requireTransport();
+    const lifetime = combinedAbortSignal(signal, this.#abort?.signal);
+    const response = await createClient(SchedulerService, transport).listSchedules({ page: { pageSize: 1 } }, { signal: lifetime });
+    lifetime?.throwIfAborted();
+    if (transport !== this.requireTransport()) throw new GatewayError("Project automation owner changed.");
+    return response.pendingProjectAutomationTargetIds;
+  }
+
+  async reviewProjectAutomations(targetId: string, signal?: AbortSignal): Promise<ProjectAutomationPreview> {
+    const transport = this.requireTransport(), profile = this.#profile;
+    const lifetime = combinedAbortSignal(signal, this.#abort?.signal);
+    const response = await createClient(SchedulerService, transport).listSchedules({
+      targetId, includeProjectAutomationReview: true, page: { pageSize: 1 }
+    }, { signal: lifetime });
+    lifetime?.throwIfAborted();
+    if (!profile || profile !== this.#profile || transport !== this.requireTransport()) throw new GatewayError("Project automation owner changed.");
+    return projectAutomationPreview(response.projectAutomationReview, targetId, { serverId: profile.serverId, connectionId: profile.id });
+  }
+
+  async reconcileProjectAutomations(targetId: string, decision?: ProjectAutomationDecision): Promise<void> {
+    const value = decision === undefined ? { targetId } : projectAutomationDecisionInput(targetId, {
+      serverId: this.#profile?.serverId ?? "", connectionId: this.#profile?.id ?? ""
+    }, decision);
+    const operation = await this.submit({ case: "reconcileProjectAutomations", value }, true);
+    if (decision && (operation.state !== OperationState.SUCCEEDED || operation.connectionId !== this.#profile?.id ||
+      operation.result?.payload.case !== "acknowledgement" || !operation.result.payload.value.accepted)) {
+      throw new GatewayError("Project automation changes have not been confirmed.");
+    }
   }
 
   async promoteScheduleToProject(scheduleId: string): Promise<void> {

@@ -422,7 +422,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/route-contract.test.ts src/components/SchedulesPage.project-automation.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/route-contract.test.ts src/components/SchedulesPage.project-automation.test.tsx src/components/scheduler-multi-device.test.tsx src/gateway.schedule.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-automation-config.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-automation.e2e.test.ts -t 'project file|project ownership'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.catalog-node.test.tsx -t 'routes a saved automation link'
