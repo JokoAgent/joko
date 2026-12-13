@@ -17,7 +17,10 @@ import { SessionHost } from "./session-host.js";
 const binary = process.env["JOKO_CODEX_HOSTED_TEST_BINARY"];
 
 describe.skipIf(!binary)("ordinary actual Codex native execution", () => {
-  it("forks native history between the owner-selected native and managed Providers on the original task", async () => {
+  it.each([
+    { scenario: "forks native history between the owner-selected native and managed Providers on the original task", parked: false },
+    { scenario: "replaces a parked small-window thread with bounded long replay across two native app-servers", parked: true }
+  ])("$scenario", async ({ parked }) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-codex-provider-handoff-")));
     const home = join(root, "native-home"), workspace = join(root, "workspace");
     await Promise.all([mkdir(home), mkdir(workspace)]);
@@ -35,16 +38,17 @@ describe.skipIf(!binary)("ordinary actual Codex native execution", () => {
       const id = String(requests.length);
       const item = { type: "message", id: "answer-" + id, role: "assistant", status: "completed",
         content: [{ type: "output_text", text: "REPLY " + id, annotations: [] }] };
+      const inputTokens = parked && id === "1" ? 16_000 : 1;
       const events = [
         { type: "response.created", response: { id, status: "in_progress", output: [] } },
         { type: "response.output_item.done", output_index: 0, item },
-        { type: "response.completed", response: { id, status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }
+        { type: "response.completed", response: { id, status: "completed", output: [item], usage: { input_tokens: inputTokens, output_tokens: 1, total_tokens: inputTokens + 1 } } }
       ];
       response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
       response.end(events.map(event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n").join(""));
     });
     const store = new OperationalStore(join(root, "store.sqlite"));
-    let host: SessionHost | undefined, adapter: CodexBackendAdapter | undefined;
+    let host: SessionHost | undefined, adapter: CodexBackendAdapter | undefined, other: CodexBackendAdapter | undefined;
     try {
       await new Promise<void>((ready, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", ready); });
       const address = server.address();
@@ -71,7 +75,17 @@ describe.skipIf(!binary)("ordinary actual Codex native execution", () => {
           return transport;
         } } });
       const registry = new BackendInstanceRegistry(store);
-      await registry.provision([{ instanceId: adapter.id, adapterKind: "codex", displayName: "Codex", create: () => adapter! }]);
+      if (parked) {
+        const secondHome = join(root, "independent-home");
+        await mkdir(secondHome);
+        for (const name of ["config.toml", "auth.json"]) await writeFile(join(secondHome, name), await readFile(join(home, name)));
+        const secondEnv = { ...env, HOME: secondHome, USERPROFILE: secondHome, LOCALAPPDATA: secondHome, APPDATA: secondHome, CODEX_HOME: secondHome };
+        other = new CodexBackendAdapter({ id: "codex-secondary", instanceGeneration: 1, profileDirectory: secondHome,
+          appServer: { transport: { command: binary!, env: secondEnv } } });
+      }
+      await registry.provision([adapter, ...(other ? [other] : [])].map(instance => ({
+        instanceId: instance.id, adapterKind: "codex", displayName: instance === adapter ? "Codex" : "Secondary Codex", create: () => instance
+      })));
       const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
       await artifacts.initialize();
       host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true });
@@ -81,8 +95,9 @@ describe.skipIf(!binary)("ordinary actual Codex native execution", () => {
       const connection = store.createConnection({ id: "owner", name: "Original owner", authKeyDigest: "fixture-digest" });
       const native = registry.get(adapter.id).descriptor.models.find(candidate => candidate.providerId === "openai" && candidate.modelId === "gpt-5.5");
       expect(native).toBeDefined();
+      const initial = parked ? model : native!;
       const { sessionId } = (await host.createSession({ operationId: "create-original", connection, targetId: target.id, title: "Original task",
-        providerId: native!.providerId, modelId: native!.modelId, permissionMode: "bypassPermissions", planMode: false, fastMode: false })).value;
+        providerId: initial.providerId, modelId: initial.modelId, permissionMode: "bypassPermissions", planMode: false, fastMode: false })).value;
       const handoffs = new SessionRuntimeHandoffStore(store);
       const send = async (id: string, text: string) => {
         const queued = host!.enqueueInput({ operationId: id, connection, sessionId,
@@ -93,6 +108,41 @@ describe.skipIf(!binary)("ordinary actual Codex native execution", () => {
         }, { timeout: 30_000 }).toEqual({ state: "completed", error: undefined, handoff: undefined });
       };
       const assertOwner = () => undefined;
+      if (other) {
+        const switchTo = async (backendId: string, route: ProviderModel) => {
+          expect(await host!.setSessionRuntimeControl({ sessionId, expectedGeneration: host!.getSessionRuntimeControl(sessionId).generation,
+            patch: { backendId, providerId: route.providerId, modelId: route.modelId }, assertAuthority: assertOwner }))
+            .toMatchObject({ status: "deferred", effectiveBoundary: "next_send" });
+        };
+        const middle = "旧".repeat(12_000);
+        await send("long-source", "ORIGINAL MARKER " + middle + " SOURCE END");
+        const original = store.getSession(sessionId).descriptor.binding;
+        await switchTo(other.id, native!);
+        await send("away", "INTERVENING MARKER");
+        expect(handoffs.read(sessionId)?.parked.find(row => row.backendId === target.backendId)).toMatchObject({
+          binding: { nativeSessionId: original.nativeSessionId }, providerId: model.providerId, contextTokens: 16_001
+        });
+        const away = store.getSession(sessionId).descriptor.binding;
+        await switchTo(target.backendId, model);
+        await send("return", "RETURN MARKER");
+        const result = store.getSession(sessionId).descriptor;
+        expect(result).toMatchObject({ id: sessionId, targetId: target.id, backendId: target.backendId, providerId: model.providerId,
+          modelId: model.modelId, permissionMode: "bypassPermissions" });
+        expect(result.binding.generation).toBeGreaterThan(away.generation);
+        const ids = [original.nativeSessionId, away.nativeSessionId, result.binding.nativeSessionId];
+        expect(ids.every(Boolean)).toBe(true);
+        expect(new Set(ids).size).toBe(3);
+        expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff").at(-1)?.payload)
+          .toMatchObject({ toBackendId: target.backendId, resumed: false });
+        expect(requests.map(row => row.path)).toEqual(["/managed/v1/responses", "/native/v1/responses", "/managed/v1/responses"]);
+        expect(requests[0]?.history).toContain(middle);
+        for (const marker of ["This conversation was previously driven", "ORIGINAL MARKER", "INTERVENING MARKER", "RETURN MARKER"]) {
+          expect(requests[2]?.history).toContain(marker);
+        }
+        expect(requests[2]?.history).not.toContain(middle);
+        expect(store.listRuns({ sessionId }).map(row => row.descriptor.state)).toEqual(["completed", "completed", "completed"]);
+        return;
+      }
       await send("send-native", "FIRST NATIVE USER INPUT");
       const source = store.getSession(sessionId).descriptor.binding;
       expect(await host.stageUserModelProviderHandoff({ sessionId, patch: { providerId: model.providerId, modelId: model.modelId }, assertOwner })).toBe(true);
@@ -128,7 +178,7 @@ describe.skipIf(!binary)("ordinary actual Codex native execution", () => {
       expect(requests[2]?.history).toContain("THIRD NATIVE USER INPUT");
       expect(store.listRuns({ sessionId }).map(row => row.descriptor.state)).toEqual(["completed", "completed", "completed"]);
     } finally {
-      try { if (host) await host.dispose(); else await adapter?.dispose(); }
+      try { if (host) await host.dispose(); else await Promise.all([adapter?.dispose(), other?.dispose()]); }
       finally {
         store.close();
         server.closeAllConnections();
