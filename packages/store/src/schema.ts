@@ -26,6 +26,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "schedule-script-dispatch:request-digest+target+silent+quiet-archive-v1",
   "project-automation-approval:target+config-hash+approved-at-v1",
   "schedule-script-capabilities:local-usage-read-v1",
+  "schedule-script-capabilities:github-read-v1",
   "native-derivation-remote-worktree-plan:exact-v1",
   "native-derivation-worktree:optional-remote-owner-exact-v1",
   "task-tag-catalog-event:exact-v1",

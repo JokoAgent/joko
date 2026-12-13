@@ -1558,6 +1558,7 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
         {draft.executionMode === "agent" && <label><CheckboxControl checked={draft.silentWhenIdle} onChange={(event) => setDraft((current) => ({ ...current, silentWhenIdle: event.target.checked }))} />{t("scheduler.silentWhenIdle")}</label>}
         {draft.executionMode === "script" && <label><CheckboxControl checked={draft.scriptDispatchSessions} onChange={(event) => setDraft((current) => ({ ...current, scriptDispatchSessions: event.target.checked }))} />{t("scheduler.scriptDispatchSessions")}</label>}
         {draft.executionMode === "script" && <label><CheckboxControl checked={draft.scriptReadUsage ?? false} onChange={(event) => setDraft((current) => ({ ...current, scriptReadUsage: event.target.checked }))} />{t("scheduler.scriptReadUsage")}</label>}
+        {draft.executionMode === "script" && <label><CheckboxControl checked={draft.scriptReadGithub ?? false} onChange={(event) => setDraft((current) => ({ ...current, scriptReadGithub: event.target.checked }))} />{t("scheduler.scriptReadGithub")}</label>}
         {draft.executionMode === "agent" && <label><CheckboxControl disabled={!execution.planModeSupported} checked={draft.planMode} onChange={(event) => setDraft((current) => ({ ...current, planMode: event.target.checked }))} />{t("scheduler.planMode")}</label>}
       </div>
       {delivery && <div className="schedule-editor__grid">
@@ -1621,6 +1622,7 @@ export function scheduleDraft(schedule: ScheduleView | undefined, targets: reado
     scriptTimeoutMs: schedule?.script?.timeoutMs,
     scriptDispatchSessions: schedule?.script?.capabilities.includes("sessions.dispatch") ?? false,
     scriptReadUsage: schedule?.script?.capabilities.includes("usage.read") ?? false,
+    scriptReadGithub: schedule?.script?.capabilities.includes("github.read") ?? false,
     providerId: model?.providerId ?? "",
     modelId: model?.modelId ?? "",
     effort: inheritModel ? undefined : schedule?.model?.effort ?? session?.effort ?? descriptor?.efforts[0],

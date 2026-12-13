@@ -5251,7 +5251,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
             ...(draft.scriptTimeoutMs === undefined ? {} : { timeout: durationFromMs(draft.scriptTimeoutMs) }),
             capabilities: [
               ...(draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []),
-              ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : [])
+              ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : []),
+              ...(draft.scriptReadGithub ? [ScheduleScriptCapability.GITHUB_READ] : [])
             ]
           }
         } : {}),

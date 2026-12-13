@@ -13,6 +13,7 @@ import {
   type GhCliTokenSource
 } from "./gh-cli-token-source.js";
 import { isSupportedPublicReference } from "./public-provider.js";
+import { githubScriptObservation } from "./github-script-observation.js";
 import { githubGraphQlActivity, githubGraphQlChecks, githubPullRequestActivity, githubRestHasConflicts } from "./github-pull-request-activity.js";
 import { boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle } from "./validation.js";
 
@@ -26,7 +27,7 @@ const DEFAULT_REST_BODY_BYTES = 256 * 1024;
 const DEFAULT_GRAPHQL_BODY_BYTES = 256 * 1024;
 const MAXIMUM_REVIEW_THREADS = 100;
 
-const PULL_REQUEST_CHECK_FIELDS = `
+const PULL_REQUEST_CHECK_FIELDS = (script: boolean) => `
       headRefOid
       mergeable
       commits(last: 1) {
@@ -42,20 +43,25 @@ const PULL_REQUEST_CHECK_FIELDS = `
                 databaseId name status conclusion
                 checkSuite { databaseId app { slug } workflowRun { workflow { databaseId } } }
               }
-              ... on StatusContext { state }
+              ... on StatusContext { state ${script ? "id context createdAt" : ""} }
             }
           }
         } } }
       }`;
 
-const PULL_REQUEST_REVIEW_QUERY = (follow: boolean) => `query($owner: String!, $repo: String!, $number: Int!) {
+const PULL_REQUEST_REVIEW_QUERY = (follow: boolean, script = false) => `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       reviewThreads(first: 100) {
-        nodes { isResolved }
+        nodes { isResolved ${script ? "id isOutdated path line comments(last: 1) { nodes { body updatedAt author { login } } totalCount }" : ""} }
         pageInfo { hasNextPage }
       }
-      ${PULL_REQUEST_CHECK_FIELDS}
+      ${PULL_REQUEST_CHECK_FIELDS(script)}
+      ${script ? `
+      baseRef { name branchProtectionRule { id requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks } }
+      comments(first: 100) { nodes { id databaseId body createdAt updatedAt author { login } } pageInfo { hasNextPage } }
+      reviews(first: 100) { nodes { id databaseId body state submittedAt updatedAt author { login } } pageInfo { hasNextPage } }
+      ` : ""}
       ${follow ? "mergeStateStatus reviewDecision" : ""}
     }
   }
@@ -129,7 +135,7 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
 
   async getPullRequest(
     reference: CodeHostPullRequestReference,
-    options: { readonly signal: AbortSignal; readonly sessionOwnerId: string; readonly purpose?: "follow" }
+    options: { readonly signal: AbortSignal; readonly sessionOwnerId: string; readonly purpose?: "follow"; readonly scriptObservation?: boolean }
   ): Promise<CodeHostProviderResult> {
     if (!isSupportedPublicReference(reference)) {
       throw new TypeError("The authenticated code-host reference is outside the outbound policy.");
@@ -158,14 +164,15 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
     reference: CodeHostPullRequestReference,
     authorization: CodeHostSessionAuthorization,
     credential: GhCliCredentialLease,
-    options: { readonly signal: AbortSignal; readonly sessionOwnerId: string; readonly purpose?: "follow" },
+    options: { readonly signal: AbortSignal; readonly sessionOwnerId: string; readonly purpose?: "follow"; readonly scriptObservation?: boolean },
     retriedAfterSaml: boolean
   ): Promise<CodeHostProviderResult> {
     const follow = options.purpose === "follow";
     const calls = new AbortController();
     const signal = AbortSignal.any([options.signal, calls.signal]);
     let sawGraphQlSaml = false;
-    const graphQl = this.#readReview(reference, credential, signal, follow)
+    let observedCredential = credential;
+    const graphQl = this.#readReview(reference, credential, signal, follow, options.scriptObservation)
       .catch((error: unknown) => {
         if (options.signal.aborted) throw options.signal.reason ?? error;
         if (error instanceof CodeHostProviderUnavailableError) throw error;
@@ -201,7 +208,8 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       const refreshed = await this.#refreshSamlCredential(credential, retriedAfterSaml);
       if (refreshed !== undefined) {
         this.#assertFences(authorization, refreshed, reference);
-        review = await this.#readReview(reference, refreshed, options.signal, follow).catch((error: unknown) => {
+        observedCredential = refreshed;
+        review = await this.#readReview(reference, refreshed, options.signal, follow, options.scriptObservation).catch((error: unknown) => {
           if (options.signal.aborted) throw options.signal.reason ?? error;
           if (error instanceof CodeHostProviderUnavailableError) {
             this.#assertReferenceOwner(authorization, reference);
@@ -227,6 +235,8 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       ...(unresolvedReviewThreadCount === undefined ? {} : { unresolvedReviewThreadCount }),
       ...(hasConflicts === undefined ? {} : { hasConflicts }),
       ...(checks?.summary === undefined ? {} : { checks: checks.summary }),
+      ...(options.scriptObservation ? { scriptObservation: githubScriptObservation(raw, currentReview, observedCredential.generation,
+        () => this.#assertFences(authorization, observedCredential, reference)) } : {}),
       ...(follow ? { activity: {
         ...activity,
         ...githubGraphQlActivity(currentReview),
@@ -295,12 +305,13 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
     reference: CodeHostPullRequestReference,
     credential: GhCliCredentialLease,
     signal: AbortSignal,
-    follow: boolean
+    follow: boolean,
+    script = false
   ): Promise<Readonly<Record<string, unknown>> | undefined> {
     const request = combinedAbortSignal(signal, this.#graphQlTimeoutMs, "GraphQL");
     try {
       const body = JSON.stringify({
-        query: PULL_REQUEST_REVIEW_QUERY(follow),
+        query: PULL_REQUEST_REVIEW_QUERY(follow, script),
         variables: {
           owner: reference.repositoryOwner,
           repo: reference.repositoryName,

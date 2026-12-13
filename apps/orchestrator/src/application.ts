@@ -367,6 +367,7 @@ import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { ScheduleScriptGithub } from "./schedule-script-github.js";
 import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import { hostScheduleExecutionLimit } from "./scheduler-runtime-state.js";
 import {
@@ -3114,6 +3115,10 @@ export async function createOrchestratorApplication(
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
     resultDelivery,
     scriptUsage: providerGroups.scriptUsage,
+    scriptGithub: new ScheduleScriptGithub({
+      store, host: sessionHost, authorization: new OperationalCodeHostSessionAuthorization(store),
+      providers: codeHostProviders, publicProviders: composeCodeHostProviders(dependencies.codeHostProviders), now: Date.now
+    }),
     hookResources: piResources,
     maxConcurrentRuns: hostScheduleExecutionLimit,
     onActivityTransition: runtimeActivity.markBlockingActivity,

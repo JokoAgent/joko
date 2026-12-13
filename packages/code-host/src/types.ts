@@ -62,6 +62,17 @@ export interface CodeHostProviderResult {
   readonly hasConflicts?: boolean;
   /** Additional facts read only for an explicitly configured automation. */
   readonly activity?: CodeHostPullRequestActivity;
+  /** Process-local views for explicit, read-only script requests. Never persist or serialize the authority guard. */
+  readonly scriptObservation?: CodeHostScriptObservation;
+}
+
+export type CodeHostScriptDetailKind = "checks" | "threads" | "comments" | "reviews" | "rules";
+export type CodeHostScriptFact = Readonly<Record<string, string | number | boolean>> & { readonly id: string };
+export interface CodeHostScriptObservation {
+  readonly baseBranch?: string;
+  readonly details: Partial<Record<CodeHostScriptDetailKind, { readonly items: readonly CodeHostScriptFact[]; readonly partial: boolean }>>;
+  readonly generation: number;
+  assertCurrent(): void;
 }
 
 export interface CodeHostPullRequestActivity {
@@ -94,6 +105,7 @@ export interface CodeHostProvider {
       /** Opaque product owner used to resolve an owner-scoped credential reference. */
       readonly sessionOwnerId: string;
       readonly purpose?: "follow";
+      readonly scriptObservation?: boolean;
     }
   ): Promise<CodeHostProviderResult>;
 }

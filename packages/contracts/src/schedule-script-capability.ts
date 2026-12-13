@@ -2,7 +2,8 @@ import { ScheduleScriptCapability } from "./gen/joko/v1/runtime_pb.js";
 
 const scriptPermissions = {
   "sessions.dispatch": ScheduleScriptCapability.SESSIONS_DISPATCH,
-  "usage.read": ScheduleScriptCapability.USAGE_READ
+  "usage.read": ScheduleScriptCapability.USAGE_READ,
+  "github.read": ScheduleScriptCapability.GITHUB_READ
 } as const;
 
 export type ScheduleScriptPermission = keyof typeof scriptPermissions;

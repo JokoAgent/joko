@@ -92,6 +92,7 @@ export interface MobileAutomationDraft {
   readonly scriptTimeoutSeconds: string;
   readonly scriptDispatchSessions: boolean;
   readonly scriptReadUsage?: boolean;
+  readonly scriptReadGithub?: boolean;
   readonly model?: MobileModelControlSelection;
   readonly permissionMode: "ask" | "acceptEdits" | "auto" | "bypassPermissions";
   readonly planMode: boolean;
@@ -355,6 +356,7 @@ export function createMobileAutomationDraft(
     scriptTimeoutSeconds: schedule?.script?.timeoutMs === undefined ? "" : String(schedule.script.timeoutMs / 1_000),
     scriptDispatchSessions: schedule?.script?.dispatchSessions ?? false,
     scriptReadUsage: schedule?.script?.readUsage ?? false,
+    scriptReadGithub: schedule?.script?.readGithub ?? false,
     ...(schedule?.executionMode === "script" ? {} : schedule?.model !== undefined
       ? { model: { ...schedule.model, ...(schedule.model.effortId === undefined ? {} : { effortId: schedule.model.effortId }) } }
       : defaultModel === undefined || schedule?.taskModelGroupId !== undefined || savedBoundTaskDefault(schedule) ? {} : { model: defaultModel }),
@@ -604,7 +606,8 @@ export function buildMobileAutomationScheduleInput(
         ...(scriptTimeoutMs === undefined ? {} : { timeout: duration(scriptTimeoutMs) }),
         capabilities: [
           ...(draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []),
-          ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : [])
+          ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : []),
+          ...(draft.scriptReadGithub ? [ScheduleScriptCapability.GITHUB_READ] : [])
         ]
       } } : {}),
       silentWhenIdle: !scriptMode && draft.silentWhenIdle,

@@ -170,6 +170,7 @@ const rows = [
   ["automation.editor.timeout", "Timeout seconds (optional)", "超时秒数（可选）", "逾時秒數（選填）", "タイムアウト秒数（省略可）", "제한 시간(초, 선택 사항)"],
   ["automation.editor.allowDispatch", "Allow task dispatch", "允许分派任务", "允許分派任務", "タスクのディスパッチを許可", "작업 전달 허용"],
   ["automation.editor.readUsage", "Read local usage and quotas", "读取本机用量与额度", "讀取本機用量與額度", "ローカルの使用量と上限を読み取る", "로컬 사용량 및 한도 읽기"],
+  ["automation.editor.readGithub", "Read public and task-authorized GitHub pull requests", "读取公开或任务已授权的 GitHub 拉取请求", "讀取公開或任務已授權的 GitHub 拉取要求", "公開またはタスクで許可された GitHub PR を読み取る", "공개 또는 작업에 승인된 GitHub PR 읽기"],
   ["automation.editor.desktopNotification", "Desktop notification", "桌面通知", "桌面通知", "デスクトップ通知", "데스크톱 알림"],
   ["automation.editor.managedPreRun", "Managed pre-run hook", "托管的运行前钩子", "受管理的執行前掛鉤", "管理された実行前フック", "관리되는 실행 전 훅"],
   ["automation.editor.save", "Save Automation", "保存自动化", "儲存自動化", "自動化を保存", "자동화 저장"],

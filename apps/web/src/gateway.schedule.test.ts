@@ -174,6 +174,7 @@ describe("schedule gateway snapshots", () => {
       scriptTimeoutMs: 45_000,
       scriptDispatchSessions: true,
       scriptReadUsage: true,
+      scriptReadGithub: true,
       providerId: "provider-must-not-dispatch",
       modelId: "model-must-not-dispatch",
       taskModelGroupId: "work",
@@ -201,7 +202,7 @@ describe("schedule gateway snapshots", () => {
       script: {
         command: "node scripts/report.mjs",
         timeout: { seconds: 45n },
-        capabilities: [1, 2]
+        capabilities: [1, 2, 3]
       }
     });
     expect(scriptSchedule.execution.model).toBeUndefined();

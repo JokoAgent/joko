@@ -23,6 +23,42 @@ const reference: CodeHostPullRequestReference = {
 };
 
 describe("authenticated code-host Provider", () => {
+  it("limits script observations to the exact GitHub head and rechecks the credential before reuse", async () => {
+    const sha = "a".repeat(40);
+    let active = true;
+    let reviewSha = sha;
+    const source = credentialSource("gho_script_memory_only");
+    const provider = new AuthenticatedCodeHostProvider({
+      authorization: authorization(), credentialSource: { ...source, isCurrent: () => active },
+      fetch: async input => {
+        if (new URL(String(input)).pathname !== "/graphql") return jsonResponse({
+          state: "open", draft: false, merged: false, merged_at: null, title: "PR", head: { ref: "topic", sha }, base: { ref: "main" }
+        });
+        const pageInfo = { hasNextPage: false };
+        return jsonResponse({ data: { repository: { pullRequest: {
+          headRefOid: reviewSha,
+          reviewThreads: { nodes: [{ id: "thread", isResolved: false, path: "a.ts", line: 5 }], pageInfo },
+          comments: { nodes: [{ id: "c", body: "test", rawCredential: "private-token", author: { login: "reviewer", email: "private-email" } }], pageInfo },
+          reviews: { nodes: [], pageInfo: { hasNextPage: true } },
+          commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: null } }] },
+          baseRef: { name: "main", branchProtectionRule: { id: "rule", requiresApprovingReviews: true } }
+        } } } });
+      }
+    });
+    const options = { ...requestOptions(), purpose: "follow" as const, scriptObservation: true };
+    const value = await provider.getPullRequest(reference, options);
+    expect(value.scriptObservation).toMatchObject({ baseBranch: "main", details: {
+      comments: { items: [{ id: "c", body: "test", author: "reviewer" }], partial: false },
+      reviews: { partial: true }, threads: { items: [{ id: "thread", isResolved: false }] },
+      checks: { items: [], partial: false }, rules: { items: [{ id: "rule", requiresApprovingReviews: true }], partial: true }
+    } });
+    expect(JSON.stringify(value)).not.toMatch(/private-token|private-email|gho_script_memory_only/u);
+    reviewSha = "b".repeat(40);
+    expect((await provider.getPullRequest(reference, options)).scriptObservation?.details).toEqual({});
+    active = false;
+    expect(() => value.scriptObservation!.assertCurrent()).toThrow();
+  });
+
   it("reads a private pull request with an owner-fenced credential and exact GraphQL thread count", async () => {
     const token = "gho_private_memory_only";
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {

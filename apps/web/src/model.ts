@@ -3165,6 +3165,7 @@ export interface ScheduleDraft {
   readonly scriptTimeoutMs?: number;
   readonly scriptDispatchSessions: boolean;
   readonly scriptReadUsage?: boolean;
+  readonly scriptReadGithub?: boolean;
   readonly providerId: string;
   readonly modelId: string;
   readonly effort?: string;

@@ -7,6 +7,7 @@ import {
   type CodeHostPullRequestReference
 } from "./types.js";
 import { codeHostPullRequestReferenceKey } from "./reference.js";
+import { githubPublicScriptObservation } from "./github-script-observation.js";
 import { githubPublicChecks, githubPullRequestActivity, githubRestHasConflicts } from "./github-pull-request-activity.js";
 import { boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle } from "./validation.js";
 
@@ -68,7 +69,7 @@ export class PublicCodeHostProvider implements CodeHostProvider {
 
   async getPullRequest(
     reference: CodeHostPullRequestReference,
-    options: { readonly signal: AbortSignal; readonly sessionOwnerId: string; readonly purpose?: "follow" }
+    options: { readonly signal: AbortSignal; readonly sessionOwnerId: string; readonly purpose?: "follow"; readonly scriptObservation?: boolean }
   ): Promise<CodeHostProviderResult> {
     if (!isSupportedPublicReference(reference)) {
       throw new TypeError("The public code-host reference is outside the outbound policy.");
@@ -87,10 +88,14 @@ export class PublicCodeHostProvider implements CodeHostProvider {
       const hasConflicts = githubRestHasConflicts(pullRequest);
       const activity = githubPullRequestActivity(pullRequest);
       const head = activity.headSha;
+      let scriptObservation: CodeHostProviderResult["scriptObservation"];
       const checks = head === undefined ? undefined : await Promise.all([
         this.#readJson(publicCheckUrl(reference, head, "check-runs"), request.signal, this.#maximumPullRequestBodyBytes),
         this.#readJson(publicCheckUrl(reference, head, "status"), request.signal, this.#maximumPullRequestBodyBytes)
-      ]).then(([runs, statuses]) => githubPublicChecks(runs, statuses), () => {
+      ]).then(([runs, statuses]) => {
+        if (options.scriptObservation) scriptObservation = githubPublicScriptObservation(pullRequest, runs, statuses);
+        return githubPublicChecks(runs, statuses);
+      }, () => {
         options.signal.throwIfAborted();
         return undefined;
       });
@@ -99,6 +104,7 @@ export class PublicCodeHostProvider implements CodeHostProvider {
         ...result,
         ...(hasConflicts === undefined ? {} : { hasConflicts }),
         ...(checks?.summary === undefined ? {} : { checks: checks.summary }),
+        ...(scriptObservation ? { scriptObservation } : {}),
         ...(options.purpose === "follow" ? { activity: {
           ...activity,
           ...(checks?.states === undefined ? {} : { checks: checks.states })

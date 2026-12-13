@@ -842,6 +842,8 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
           onPress={() => set("scriptDispatchSessions", !draft.scriptDispatchSessions)} />
         <Choice label={mobileMessage(locale, "automation.editor.readUsage")} selected={draft.scriptReadUsage ?? false} colors={colors} disabled={!editable}
           onPress={() => set("scriptReadUsage", !draft.scriptReadUsage)} />
+        <Choice label={mobileMessage(locale, "automation.editor.readGithub")} selected={draft.scriptReadGithub ?? false} colors={colors} disabled={!editable}
+          onPress={() => set("scriptReadGithub", !draft.scriptReadGithub)} />
       </>}
       <Choice label={mobileMessage(locale, "automation.editor.desktopNotification")} selected={draft.notifyDesktop} colors={colors} disabled={!editable}
         onPress={() => set("notifyDesktop", !draft.notifyDesktop)} />
