@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, PartnerGlancePhase, type PartnerAutonomyApi } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlancePhase, readPartnerGlance, type PartnerAutonomyApi } from "@joko/contracts";
 import type { SessionView } from "../model.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PartnerAutonomyPanel } from "./PartnerAutonomyPanel.js";
@@ -11,6 +11,22 @@ let root: Root | undefined;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" }); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("Partner glance", () => {
+  it("reads every task page from one owner and rejects a replaced or overlapping page", async () => {
+    const first = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", snapshotToken: "original", nextOffset: 50,
+      partnerRevision: { value: 4n }, rows: Array.from({ length: 50 }, (_, index) => ({ sessionId: String(index) })) });
+    const last = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", snapshotToken: "original",
+      partnerRevision: { value: 4n }, rows: [{ sessionId: "50" }] });
+    const glance = vi.fn<PartnerAutonomyApi["glance"]>().mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+    const api: PartnerAutonomyApi = { ownerKey: "original", glance, outputs: async () => [] };
+    const signal = new AbortController().signal;
+    expect((await readPartnerGlance(api, "partner", signal)).rows).toHaveLength(51);
+    expect(glance).toHaveBeenLastCalledWith("partner", signal, { token: "original", offset: 50 });
+    glance.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...last, snapshotToken: "changed" });
+    await expect(readPartnerGlance(api, "partner", signal)).rejects.toThrow("changed");
+    glance.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...last, rows: [first.rows[0]!] });
+    await expect(readPartnerGlance(api, "partner", signal)).rejects.toThrow("Invalid task observation");
+  });
+
   it("loads on open, retries a failed read, and opens the selected original task", async () => {
     const response = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", targetId: "target", generation: 1n, title: "Review the work", online: true }] });
     const glance = vi.fn<PartnerAutonomyApi["glance"]>().mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue(response);

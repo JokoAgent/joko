@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { PartnerTaskOutputReadiness, SessionAttentionKind, SessionState, TaskCompletionNotification,
-  confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks,
+  confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance,
   type PartnerAutonomyApi, type PartnerGlanceRow, type PartnerGlanceSection, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { mobileTaskFollowsActiveAutomation, mobileTaskSnooze } from "./home-navigation";
 import { mobileMessage } from "./mobile-messages";
@@ -51,11 +51,21 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   useEffect(() => {
     if (!visible || !foreground) return;
     let active = true; const abort = new AbortController(); flights.current.add(abort);
-    void api.glance(partnerId, abort.signal).then(value => { if (!abort.signal.aborted) { setPage({ api, partnerId, rows: value.rows }); setFailed(false); } })
-      .catch(() => { if (!abort.signal.aborted) { setPage(undefined); setFailed(true); } });
+    let reading = false;
+    const read = async () => {
+      if (reading || abort.signal.aborted || AppState.currentState !== "active") return;
+      reading = true;
+      try {
+        const value = await readPartnerGlance(api, partnerId, abort.signal);
+        if (!abort.signal.aborted) { setPage({ api, partnerId, rows: value.rows }); setFailed(false); }
+      } catch { if (!abort.signal.aborted) { setPage(undefined); setFailed(true); } }
+      finally { reading = false; }
+    };
+    void read();
+    const timer = setInterval(read, 30_000);
     void api.outputs(partnerId, abort.signal).then(value => { if (active && !abort.signal.aborted) { setOutputs(value); setOutputFailed(false); } })
       .catch(() => { if (active && !abort.signal.aborted) setOutputFailed(true); });
-    return () => { active = false; abort.abort(); flights.current.delete(abort); };
+    return () => { active = false; clearInterval(timer); abort.abort(); flights.current.delete(abort); };
   }, [visible, foreground, api, partnerId, refresh]);
   useEffect(() => {
     if (!visible || !homeApi || !foreground) return;

@@ -53,11 +53,13 @@ export class PartnerAutonomyManager {
       if (link?.delegationId) creators.set(id, profiles.getDelegation(link.delegationId).requesterPartnerId);
       return [session];
     }).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-    const rows = sessions.slice(0, 30).map(session => this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)));
+    const rows = sessions.slice(0, 200).map(session => this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)));
     const snapshotToken = hash(JSON.stringify([partnerId, String(partner.revision), rows]));
     if (token && token !== snapshotToken) throw new Error("The task observation page expired. Refresh the list.");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > rows.length || !token && offset !== 0) throw new Error("The task observation offset is invalid.");
-    return { partnerId, partnerRevision: partner.revision, snapshotToken, rows: rows.slice(offset), observedAt: (this.options.now ?? Date.now)(),
+    const end = offset + 50;
+    return { partnerId, partnerRevision: partner.revision, snapshotToken, rows: rows.slice(offset, end),
+      ...(end < rows.length ? { nextOffset: end } : {}), observedAt: (this.options.now ?? Date.now)(),
       workingCount: rows.filter(row => row.phase === "running" || row.phase === "usage-limit").length,
       waitingCount: rows.filter(row => row.phase === "waiting-permission" || row.phase === "waiting-answer").length };
   }

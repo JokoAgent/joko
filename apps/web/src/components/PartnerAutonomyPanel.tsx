@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, type GetPartnerGlanceResponse,
+import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance, type GetPartnerGlanceResponse,
   type PartnerAutonomyApi, type PartnerGlanceRow, type PartnerGlanceSection } from "@joko/contracts";
 import { liveInboxSources } from "../task-inbox-sources.js";
 import { CodeHostPullRequestSummary } from "./CodeHostPullRequestSummary.js";
@@ -25,7 +25,7 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, locale, t, onOp
       request?.abort();
       if (owner.hidden) { opening.current?.abort(); return; }
       const scope = request = new AbortController();
-      void api.glance(partnerId, scope.signal).then(value => {
+      void readPartnerGlance(api, partnerId, scope.signal).then(value => {
         if (!scope.signal.aborted) { setPage({ api, partnerId, value }); setFailed(false); }
       }).catch(() => { if (!scope.signal.aborted) { setFailed(true); setPage(undefined); } });
     };

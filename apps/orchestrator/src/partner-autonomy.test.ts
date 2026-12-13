@@ -47,6 +47,22 @@ async function fixture(permissionMode: "ask" | "bypassPermissions" = "ask") {
 }
 
 describe("Partner task observation", () => {
+  it("keeps older active work in the same paged observation and expires the full token on a later-page edit", async () => {
+    const f = await fixture();
+    for (let index = 0; index < 52; index++) f.task(`review-${String(index).padStart(2, "0")}`, index === 51 ? "running" : "completed");
+    const first = f.autonomy.glance(f.partner.id);
+    expect(first.rows).toHaveLength(50);
+    expect(first.nextOffset).toBe(50);
+    expect(first.workingCount).toBe(1);
+    const last = f.autonomy.glance(f.partner.id, first.snapshotToken, first.nextOffset);
+    expect(last.rows.map(row => row.sessionId)).toEqual(["review-50", "review-51"]);
+    expect(last.rows[1]?.phase).toBe("running");
+    expect(last.nextOffset).toBeUndefined();
+    const task = f.store.getSession("review-51");
+    f.store.updateSession("review-51", { title: "Replaced title" }, task.revision);
+    expect(() => f.autonomy.glance(f.partner.id, first.snapshotToken, first.nextOffset)).toThrow("expired");
+  });
+
   it("reads current and archived home tasks without adopting another partner's tasks or waking a Backend", async () => {
     const f = await fixture();
     const second = await f.partners.createPartner({ requestId: "autonomy-other-partner", expectedDirectoryRevision: f.profiles.directoryState().revision,

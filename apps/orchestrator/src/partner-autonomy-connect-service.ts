@@ -21,7 +21,7 @@ export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyMana
       const result = owner().glance(request.partnerId, request.snapshotToken, request.offset);
       current(context);
       return create(contract.GetPartnerGlanceResponseSchema, { partnerId: result.partnerId, partnerRevision: toProtoRevision(result.partnerRevision),
-        snapshotToken: result.snapshotToken, waitingCount: result.waitingCount, workingCount: result.workingCount,
+        snapshotToken: result.snapshotToken, nextOffset: result.nextOffset, waitingCount: result.waitingCount, workingCount: result.workingCount,
         observedAt: toProtoTimestamp(result.observedAt), rows: result.rows.map(row => ({ sessionId: row.sessionId,
           generation: BigInt(row.generation), targetId: row.targetId, title: row.title, phase: phase(row.phase),
           phaseSince: toProtoTimestamp(row.phaseSince), ...(row.startedAt === undefined ? {} : { startedAt: toProtoTimestamp(row.startedAt) }),

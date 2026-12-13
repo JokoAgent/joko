@@ -43,9 +43,28 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
   return { grouped, matched };
 }
 
-export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerId: string, row: PartnerGlanceRow, signal: AbortSignal) {
-  const page = await api.glance(partnerId, signal);
+// A stale continuation must invalidate the entire observation. Mixing pages
+// would let an old owner's task survive a change of profile or home device.
+export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: string, signal: AbortSignal) {
+  const first = await api.glance(partnerId, signal);
   signal.throwIfAborted();
+  const rows = [...first.rows];
+  let next = first.nextOffset;
+  while (next !== undefined) {
+    if (!first.snapshotToken || next !== rows.length || next < 1 || next >= 200) throw new Error("Invalid task observation offset.");
+    const page = await api.glance(partnerId, signal, { token: first.snapshotToken, offset: next });
+    signal.throwIfAborted();
+    if (page.partnerId !== partnerId || page.snapshotToken !== first.snapshotToken || page.partnerRevision?.value !== first.partnerRevision?.value
+      || !page.rows.length) throw new Error("The task observation changed.");
+    rows.push(...page.rows);
+    next = page.nextOffset;
+  }
+  if (rows.length > 200 || new Set(rows.map(row => row.sessionId)).size !== rows.length) throw new Error("Invalid task observation.");
+  return { ...first, rows, nextOffset: undefined };
+}
+
+export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerId: string, row: PartnerGlanceRow, signal: AbortSignal) {
+  const page = await readPartnerGlance(api, partnerId, signal);
   const tasks = page.rows.filter(task => task.sessionId === row.sessionId);
   const current = tasks[0];
   if (!row.online || !current?.online || tasks.length !== 1 || current.targetId !== row.targetId || current.generation !== row.generation
