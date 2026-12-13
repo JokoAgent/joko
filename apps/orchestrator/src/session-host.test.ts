@@ -12581,38 +12581,55 @@ describe("SessionHost", () => {
   });
 
   it("replays a targeted script dispatch across occurrences without waking the archived task or accepting a different payload", async () => {
-    const f = await createFixture();
+    const f = await createFixture(new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE));
     const sessionId = (await f.host.createSession({ operationId: "delivery-target", connection: f.connection, targetId: "target-one",
+      providerId: "test", modelId: "text", effort: "medium",
       title: "Delivery recipient", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
     seedScriptSchedule(f, "delivery");
-    const receipts: Array<{ run_id: string; target_title: string }> = [];
+    const attempts: Array<Record<string, unknown>> = [];
     const coordinator = new ScheduleCoordinator(f.store, f.host, { executeScript: async input => {
-      const call = (id: string, params: Record<string, unknown>) => input.broker.call({
-        id, method: "sessions.dispatch", params
-      }, new Set(input.capabilities), scriptScope(input));
+      const results: Record<string, unknown> = {};
+      attempts.push(results);
+      const call = async (id: string, params: Record<string, unknown>) => {
+        try {
+          results[id] = await input.broker.call({ id, method: "sessions.dispatch", params }, new Set(input.capabilities), scriptScope(input));
+        } catch (error) {
+          results[id] = { error };
+        }
+      };
       const params = { message: "Only once", target_session_id: sessionId, idempotency_key: "private-delivery-key" };
-      await expect(call("no-target", { message: "Never send", idempotency_key: "a" })).rejects.toMatchObject({ code: "INVALID_ARGS" });
-      await expect(call("bad-flag", { ...params, silent: "yes" })).rejects.toMatchObject({ code: "INVALID_ARGS" });
-      await expect(call("bad-key", { ...params, idempotency_key: "x".repeat(513) })).rejects.toMatchObject({ code: "INVALID_ARGS" });
-      const receipt = await call("send", params) as typeof receipts[number];
-      receipts.push(receipt);
-      await expect(call("retry", params)).resolves.toEqual(receipt);
-      await expect(call("changed", { ...params, message: "Different" })).rejects.toMatchObject({ code: "CONFLICT" });
-      await expect(call("silence", { ...params, silent: true })).rejects.toMatchObject({ code: "CONFLICT" });
+      await call("no-target", { message: "Never send", idempotency_key: "a" });
+      await call("bad-flag", { ...params, silent: "yes" });
+      await call("bad-key", { ...params, idempotency_key: "x".repeat(513) });
+      await call("send", params);
+      await call("retry", params);
+      await call("changed", { ...params, message: "Different" });
+      await call("silence", { ...params, silent: true });
       return { durationMs: 1, stderr: "", stderrTruncated: false };
     } });
     cleanups.push(() => coordinator.stop());
-    expect((await coordinator.runNowWithResult("delivery", "first-delivery")).status).toBe("success");
-    await eventually(() => f.store.getRun(receipts[0]!.run_id).descriptor.state === "completed");
+    const dispatch = async (operationId: string) => {
+      const result = await coordinator.runNowWithResult("delivery", operationId);
+      expect(result.status).toBe("success");
+      const attempt = attempts.at(-1)!;
+      for (const id of ["no-target", "bad-flag", "bad-key"]) expect(attempt[id]).toMatchObject({ error: { code: "INVALID_ARGS" } });
+      expect(attempt["send"]).toMatchObject({
+        run_id: expect.any(String), target_title: "Delivery recipient", target_session_id: sessionId, wake_kind: "queued"
+      });
+      expect(attempt["retry"]).toEqual(attempt["send"]);
+      for (const id of ["changed", "silence"]) expect(attempt[id]).toMatchObject({ error: { code: "CONFLICT" } });
+      return attempt["send"] as { run_id: string };
+    };
+    const receipt = await dispatch("first-delivery");
+    await eventually(() => f.store.getRun(receipt.run_id).descriptor.state === "completed");
     await f.host.closeIfActive(sessionId);
     f.store.updateSession(sessionId, { archived: true, title: "Renamed" });
-    expect((await coordinator.runNowWithResult("delivery", "next-delivery")).status).toBe("success");
-    expect(receipts).toHaveLength(2);
-    expect(receipts[1]).toEqual(receipts[0]);
+    expect(await dispatch("next-delivery")).toEqual(receipt);
+    expect(attempts).toHaveLength(2);
     expect(f.store.getSession(sessionId).descriptor.archived).toBe(true);
     expect(f.store.listSessions()).toHaveLength(1);
     expect(f.store.listRuns({ sessionId })).toHaveLength(1);
-    const item = f.store.findQueueItemByRunId(sessionId, receipts[0]!.run_id, { includeCleared: true })!;
+    const item = f.store.findQueueItemByRunId(sessionId, receipt.run_id, { includeCleared: true })!;
     expect(JSON.stringify(f.store.getOperation(item.operationId).body)).not.toContain("private-delivery-key");
   });
 
