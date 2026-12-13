@@ -16181,7 +16181,8 @@ describe("native current-task branch navigation", () => {
 });
 
 describe("native current-task Files ownership", () => {
-  async function textActionFixture(body = "\uFEFF# First\r\n\r\nSelected 😀 text\r\n", fileName = "README.md", mediaType = "text/markdown") {
+  async function textActionFixture(body = "\uFEFF# First\r\n\r\nSelected 😀 text\r\n", fileName = "README.md", mediaType = "text/markdown",
+    share?: Pick<MobileFileShare, "perform">) {
     const length = BigInt(new TextEncoder().encode(body).length); const digest = sha256Hex(new TextEncoder().encode(body));
     const observed = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "docs/" + fileName, displayName: fileName,
       kind: FileKind.REGULAR, mediaType, revision: { opaqueRevision: "file-r1", byteSize: length, modifiedAt: { seconds: 100n } } });
@@ -16193,16 +16194,27 @@ describe("native current-task Files ownership", () => {
     } } })));
     vi.mocked(network.readWorkspaceFile).mockResolvedValue(response);
     const drafts = memoryDraftStores(); let id = 0;
-    const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => "file-action-" + ++id, undefined, drafts);
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => "file-action-" + ++id, undefined, drafts,
+      undefined, undefined, undefined, undefined, share);
     await app.start(); await app.openFiles(); await app.openFilesPreviewPager({ kind: "workspace-entry", entry: observed });
     const preview = app.state.files.preview; if (preview?.kind !== "text") throw new Error("Missing canonical file text");
     const identity = { profileId: credential.profileId, sessionId: "session" };
     return { app, network, drafts, identity, observed, response, preview };
   }
 
-  it.each(["plan.mmd", "plan.MERMAID"])("keeps the original Workspace revision and source while the diagram owns gestures: %s", async (fileName) => {
-    const body = "\uFEFFflowchart LR\r\nA --> B\r\n";
-    const { app, network, preview, observed } = await textActionFixture(body, fileName, "text/plain");
+  it.each([
+    ["plan.mmd", "text/plain", "flowchart LR\r\nA --> B"],
+    ["plan.MERMAID", "text/plain", "flowchart LR\r\nA --> B"],
+    ["plan.drawio", "application/xml", "<mxfile><diagram/></mxfile>"],
+    ["plan.drawio.svg", "image/svg+xml", '<svg content="&lt;mxfile/&gt;"/>'],
+    ["plan.DIO", "application/xml", "<mxfile><diagram/></mxfile>"]
+  ] as const)("keeps the original Workspace revision and source while the diagram owns gestures: %s", async (fileName, mediaType, text) => {
+    const body = "\uFEFF" + text + "\r\n";
+    const perform = vi.fn(async (request: Parameters<MobileFileShare["perform"]>[0]) => {
+      await request.assertCurrent();
+      request.onDispatch?.();
+    });
+    const { app, network, preview, observed } = await textActionFixture(body, fileName, mediaType, { perform });
     expect(network.readWorkspaceFile).toHaveBeenCalledWith(credential, "workspace", observed.relativePath, observed.revision, expect.any(AbortSignal));
     expect(preview).toMatchObject({ fileName, workspacePath: observed.relativePath, text: body, truncated: false, endByte: preview.byteSize });
     expect(app.filesMarkdownResourceOwnerKey(preview)).toBeTruthy();
@@ -16214,6 +16226,26 @@ describe("native current-task Files ownership", () => {
     expect(network.readWorkspaceFile).toHaveBeenLastCalledWith(credential, "workspace", observed.relativePath, preview.workspaceEntry!.revision, expect.any(AbortSignal));
     expect(network.materializeWorkspaceFileBlob).not.toHaveBeenCalled();
     expect(network.downloadBlob).not.toHaveBeenCalled();
+    const page = app.state.files.previewPager!;
+    const source = page.pages[page.index]!.source;
+    const entry = preview.workspaceEntry!, { sha256Hex, byteSize } = entry.revision!;
+    const blob = create(BlobRefSchema, { blobId: "original-diagram", fileName, mediaType, sha256Hex, byteSize });
+    vi.mocked(network.materializeWorkspaceFileBlob).mockResolvedValue({ entry, blob });
+    const ticket: AuthorizedBlobDownload = {
+      url: "http://192.168.1.20:4318/v1/blobs/original-diagram", headers: { authorization: "Bearer diagram-ticket" },
+      blobId: blob.blobId, fileName, mediaType, sha256Hex, byteSize: Number(byteSize)
+    };
+    vi.mocked(network.authorizeBlobDownload).mockResolvedValue(ticket);
+    await app.shareFilesItem(source);
+    expect(network.materializeWorkspaceFileBlob).toHaveBeenCalledWith(
+      credential, "workspace", observed.relativePath, entry.revision, expect.any(AbortSignal)
+    );
+    expect(network.authorizeBlobDownload).toHaveBeenCalledWith(credential, blob, expect.any(AbortSignal));
+    expect(perform).toHaveBeenCalledWith(expect.objectContaining({ source: ticket }));
+    vi.mocked(network.listWorkspaceDirectory).mockRejectedValueOnce(new Error("Workspace access revoked"));
+    await expect(app.shareFilesItem(source)).rejects.toThrow("Workspace access revoked");
+    expect(network.authorizeBlobDownload).toHaveBeenCalledOnce();
+    expect(perform).toHaveBeenCalledOnce();
     app.closeFilesPreview();
     expect(app.filesMarkdownResourceOwnerKey(preview)).toBeUndefined();
     expect(() => copy.assertCurrent()).toThrow(/source changed/u);
