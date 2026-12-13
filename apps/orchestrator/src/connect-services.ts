@@ -41,6 +41,12 @@ import { createPersonalDevelopmentNativeConnectService } from "./personal-develo
 import { createDesktopVoiceConversationService } from "./voice-conversation/connect-service.js";
 import { createMobilePartnerVoiceService } from "./voice-conversation/mobile-service.js";
 import { createModelWorkingContextConnectMethods } from "./model-working-context-connect-service.js";
+import {
+  LocalProviderImportError,
+  LocalProviderImportManager,
+  type LocalProviderImportItemView,
+  type LocalProviderWireProtocol
+} from "./local-provider-import.js";
 import { createScheduleHookConnectMethods } from "./schedule-hook-connect-service.js";
 import { validateScheduleHookScriptBinding, type ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
 import type { ModelWorkingContextCoordinator, ModelRouteTarget } from "./model-working-context.js";
@@ -649,6 +655,7 @@ export interface ConnectServiceDependencies {
   readonly browserState?: OperationalBrowserState;
   readonly credentials?: CredentialManager;
   readonly providers?: ProviderCatalogManager;
+  readonly localProviderImport?: LocalProviderImportManager;
   readonly managedModelRuntime?: ManagedModelRuntimeRegistry;
   readonly modelWorkingContext?: ModelWorkingContextCoordinator;
   readonly modelCatalogImageInput?: ModelCatalogImageInput;
@@ -1656,6 +1663,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     });
   }
   const extensionSurfaceRevocations = new Map<string, () => void>();
+  const localProviderImport = dependencies.localProviderImport ?? new LocalProviderImportManager();
 
   const authenticate = (context: HandlerContext): ConnectionRecord => requireAuthentication(dependencies, context);
   const fenceConnection = (connection: ConnectionRecord): void => {
@@ -4896,6 +4904,24 @@ export function createConnectServices(application: OrchestratorApplication, proj
   } satisfies ServiceImpl<typeof contract.HistoryMaintenanceService>;
 
   const credential = {
+    beginLocalProviderImportSecretUpload: (request, context) => {
+      const connection = authenticate(context);
+      if (dependencies.credentials === undefined) throw new ConnectError("Provider credentials are unavailable.", Code.FailedPrecondition);
+      const importId = nonBlankRequest(request.importId, "import_id");
+      const ticket = dependencies.credentials.createUploadTicket({
+        kind: "api_key",
+        connectionId: connection.id,
+        servicePurpose: `local_provider_import:${importId}`
+      });
+      return {
+        ticket: {
+          ticketId: ticket.credentialUploadTicketId,
+          relativeEndpoint: `/v1/credentials/upload/${encodeURIComponent(ticket.credentialUploadTicketId)}`,
+          expiresAt: toProtoTimestamp(ticket.expiresAt),
+          maximumBytes: BigInt(ticket.maximumBytes)
+        }
+      };
+    },
     beginProviderModelPreviewUpload: (request, context) => {
       const connection = authenticate(context);
       if (dependencies.credentials === undefined) throw new ConnectError("Provider credentials are unavailable.", Code.FailedPrecondition);
@@ -5470,6 +5496,102 @@ export function createConnectServices(application: OrchestratorApplication, proj
         detail: result.detail,
         modelId: result.modelId,
         ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: BigInt(result.retryAfterMs) })
+      });
+    },
+    scanLocalProviderConfigs: async (_request, context) => {
+      const connection = authenticate(context);
+      const scanned = await localProviderImport.scan(connection.id, dependencies.providers);
+      return create(contract.ScanLocalProviderConfigsResponseSchema, {
+        items: scanned.items.map(toProtoLocalProviderImportItem),
+        sources: scanned.sources.map((s) => create(contract.LocalProviderImportSourceStatusSchema, { source: s.source, issue: s.issue ?? "" }))
+      });
+    },
+    editLocalProviderImport: (request, context) => {
+      const connection = authenticate(context);
+      const importId = nonBlankRequest(request.importId, "import_id");
+      try {
+        const endpoints = request.endpoints.map((ep) => {
+          let apiKey: string | undefined;
+          if (ep.clearCredential) {
+            apiKey = "";
+          } else if (ep.credentialUploadTicketId.trim() !== "") {
+            if (dependencies.credentials === undefined) {
+              throw new ConnectError("Provider credentials are unavailable.", Code.FailedPrecondition);
+            }
+            apiKey = dependencies.credentials.consumeServiceInput({
+              credentialUploadTicketId: ep.credentialUploadTicketId.trim(),
+              connectionId: connection.id,
+              servicePurpose: `local_provider_import:${importId}`,
+              kind: "api_key"
+            });
+          }
+          return {
+            baseUrl: ep.baseUrl,
+            protocol: ep.protocol as LocalProviderWireProtocol,
+            ...(apiKey === undefined ? {} : { apiKey })
+          };
+        });
+        const updated = localProviderImport.edit(
+          importId,
+          { name: request.name, endpoints },
+          connection.id,
+          dependencies.providers
+        );
+        return create(contract.EditLocalProviderImportResponseSchema, {
+          item: toProtoLocalProviderImportItem(updated)
+        });
+      } catch (error) {
+        if (error instanceof LocalProviderImportError) {
+          throw new ConnectError(
+            error.message,
+            error.code === "not_found" || error.code === "expired"
+              ? Code.NotFound
+              : error.code === "conflict" || error.code === "changed"
+                ? Code.FailedPrecondition
+                : Code.InvalidArgument
+          );
+        }
+        throw error;
+      }
+    },
+    confirmLocalProviderImport: async (request, context) => {
+      const connection = authenticate(context);
+      const importId = nonBlankRequest(request.importId, "import_id");
+      if (dependencies.credentials === undefined || dependencies.providers === undefined) {
+        throw new ConnectError("Provider catalog and credentials are unavailable.", Code.FailedPrecondition);
+      }
+      try {
+        const result = await localProviderImport.confirm(importId, connection.id, {
+          store: dependencies.store,
+          credentials: dependencies.credentials,
+          providers: dependencies.providers,
+          refreshBackends: (backendIds) => refreshManagedProviderBackends(dependencies, backendIds)
+        });
+        return create(contract.ConfirmLocalProviderImportResponseSchema, {
+          importId: result.importId,
+          providerId: result.providerId,
+          displayName: result.displayName,
+          backendIds: [...result.backendIds]
+        });
+      } catch (error) {
+        if (error instanceof LocalProviderImportError) {
+          throw new ConnectError(
+            error.message,
+            error.code === "not_found" || error.code === "expired"
+              ? Code.NotFound
+              : error.code === "invalid" || error.code === "needsInput"
+                ? Code.InvalidArgument
+                : Code.FailedPrecondition
+          );
+        }
+        throw error;
+      }
+    },
+    cancelLocalProviderImport: (request, context) => {
+      const connection = authenticate(context);
+      const importId = nonBlankRequest(request.importId, "import_id");
+      return create(contract.CancelLocalProviderImportResponseSchema, {
+        cancelled: localProviderImport.cancel(importId, connection.id)
       });
     }
   } satisfies ServiceImpl<typeof contract.SettingsService>;
@@ -28156,4 +28278,22 @@ function fromProtoGitSafetyMode(mode: contract.GitSafetyMode): import("@joko/git
     case contract.GitSafetyMode.ALL_PROJECTS: return "all-projects";
     default: throw invalidArgument("Git safety mode is required and must be known");
   }
+}
+
+function toProtoLocalProviderImportItem(item: LocalProviderImportItemView): contract.LocalProviderImportItem {
+  return create(contract.LocalProviderImportItemSchema, {
+    importId: item.importId,
+    source: item.source,
+    name: item.name,
+    issue: item.issue ?? "",
+    disabled: item.disabled === true,
+    endpoints: item.endpoints.map((ep) => create(contract.LocalProviderImportEndpointSchema, {
+      agent: ep.agent,
+      protocol: ep.protocol ?? "",
+      baseUrl: ep.baseUrl,
+      hasCredential: ep.hasCredential,
+      modelCount: ep.modelCount,
+      modelIds: [...ep.modelIds]
+    }))
+  });
 }

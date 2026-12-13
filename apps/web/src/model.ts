@@ -7203,6 +7203,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     readonly modelId: string;
     readonly retryAfterMs?: number;
   }>;
+  localProviderImport?: LocalProviderImportApi;
   deleteProvider(providerId: string): Promise<void>;
   refreshProviderModels(backendId: string, providerId?: string, automatic?: boolean): Promise<ProviderModelWithdrawalReview | void>;
   confirmProviderModelWithdrawals(review: ProviderModelWithdrawalReview, modelIds: readonly string[], operationId: string): Promise<void>;
@@ -7749,4 +7750,51 @@ export function emptySnapshot(): AppSnapshot {
     },
     diagnostics: []
   };
+}
+
+export interface LocalProviderImportEndpointView {
+  readonly agent: string;
+  readonly protocol: string;
+  readonly baseUrl: string;
+  readonly hasCredential: boolean;
+  readonly modelCount: number;
+  readonly modelIds: readonly string[];
+}
+
+export interface LocalProviderImportItemView {
+  readonly importId: string;
+  readonly source: string;
+  readonly name: string;
+  readonly issue?: string;
+  readonly disabled?: boolean;
+  readonly endpoints: readonly LocalProviderImportEndpointView[];
+}
+
+export interface LocalProviderImportScanView {
+  readonly items: readonly LocalProviderImportItemView[];
+  readonly sources: readonly { readonly source: string; readonly issue?: string }[];
+}
+
+export interface LocalProviderImportApi {
+  scan(signal?: AbortSignal): Promise<LocalProviderImportScanView>;
+  edit(
+    importId: string,
+    input: {
+      readonly name: string;
+      readonly endpoints: readonly {
+        readonly baseUrl: string;
+        readonly protocol: string;
+        readonly apiKey?: string;
+        readonly clearCredential?: boolean;
+      }[];
+    },
+    signal?: AbortSignal
+  ): Promise<LocalProviderImportItemView>;
+  confirm(importId: string, signal?: AbortSignal): Promise<{
+    readonly importId: string;
+    readonly providerId: string;
+    readonly displayName: string;
+    readonly backendIds: readonly string[];
+  }>;
+  cancel(importId: string): Promise<void>;
 }

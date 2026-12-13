@@ -1929,6 +1929,78 @@ describe("ProviderSettings model visibility", () => {
     await act(async () => { confirm.click(); await Promise.resolve(); });
     expect(logoutProvider).toHaveBeenCalledWith("backend-codex", "custom-relay");
   });
+
+  it("scans, edits, and confirms local third-party provider imports without exposing secrets", async () => {
+    const base = emptySnapshot();
+    const scan = vi.fn(async () => ({
+      items: [
+        {
+          importId: "imp-claude",
+          source: "claude-code",
+          name: "Claude Code",
+          endpoints: [{
+            agent: "claude-code",
+            protocol: "anthropic-messages",
+            baseUrl: "https://relay.example.com/",
+            hasCredential: true,
+            modelCount: 1,
+            modelIds: ["claude-sonnet-4-6"]
+          }]
+        },
+        {
+          importId: "imp-alma",
+          source: "alma",
+          name: "Alma Copilot",
+          issue: "unsupported",
+          endpoints: []
+        }
+      ],
+      sources: [
+        { source: "claude-code" },
+        { source: "codex", issue: "missing" },
+        { source: "alma" }
+      ]
+    }));
+    const edit = vi.fn(async () => ({
+      importId: "imp-claude",
+      source: "claude-code",
+      name: "Claude Code",
+      endpoints: []
+    }));
+    const confirm = vi.fn(async () => ({
+      importId: "imp-claude",
+      providerId: "local-claude-code",
+      displayName: "Claude Code",
+      backendIds: ["claude-code"]
+    }));
+    const cancel = vi.fn(async () => undefined);
+    const controller = {
+      ...controllerFor(base),
+      localProviderImport: { scan, edit, confirm, cancel }
+    } as unknown as AppController;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings
+      controller={controller}
+      snapshot={base}
+      runAction={(_key, action) => { void action(); }}
+      t={(key, values) => translate("en", key, values)}
+    />));
+
+    const openBtn = required(container.querySelector<HTMLButtonElement>('[data-testid="local-provider-import-open"]'));
+    await act(async () => { openBtn.click(); await Promise.resolve(); });
+    expect(scan).toHaveBeenCalledOnce();
+    expect(document.body.textContent).toContain("Claude Code");
+    expect(document.body.textContent).toContain("Alma Copilot");
+    expect(document.body.textContent).toContain("Unsupported authentication or configuration");
+
+    const confirmBtn = required(document.body.querySelector<HTMLButtonElement>('[data-testid="local-provider-import-confirm"]'));
+    await act(async () => { confirmBtn.click(); await Promise.resolve(); });
+    expect(confirm).toHaveBeenCalledWith("imp-claude");
+    expect(cancel).toHaveBeenCalledWith("imp-alma");
+  });
 });
 
 const model: ModelView = {

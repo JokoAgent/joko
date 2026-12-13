@@ -1165,6 +1165,27 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
     "getProjectArchivePreview" | "archiveProjectKeepingFiles">>, AppDefaultModelUiPort {
   submitMessageFork(record: import("./model.js").PendingMessageFork, assertCurrent: () => void): Promise<import("./model.js").SideChatOperationView>;
   readMessageFork(record: import("./model.js").PendingMessageFork): Promise<import("./model.js").SideChatOperationView>;
+  scanLocalProviderConfigs?(signal?: AbortSignal): Promise<import("./model.js").LocalProviderImportScanView>;
+  editLocalProviderImport?(
+    importId: string,
+    input: {
+      readonly name: string;
+      readonly endpoints: readonly {
+        readonly baseUrl: string;
+        readonly protocol: string;
+        readonly apiKey?: string;
+        readonly clearCredential?: boolean;
+      }[];
+    },
+    signal?: AbortSignal
+  ): Promise<import("./model.js").LocalProviderImportItemView>;
+  confirmLocalProviderImport?(importId: string, signal?: AbortSignal): Promise<{
+    readonly importId: string;
+    readonly providerId: string;
+    readonly displayName: string;
+    readonly backendIds: readonly string[];
+  }>;
+  cancelLocalProviderImport?(importId: string): Promise<void>;
   prepareContactsDialogue(draft: TargetDraft, requestId: string, signal: AbortSignal): Promise<Pick<TargetView, "id" | "revision">>;
   deviceAuthorizationOwner?(): import('@joko/connection-transport/device-authorization').DeviceAuthorizationOwner;
   serverAccess?(): import('@joko/connection-transport/server-access').ServerAccessClient;
@@ -9556,6 +9577,90 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       modelId: response.modelId,
       ...(response.retryAfterMs === undefined ? {} : { retryAfterMs: Number(response.retryAfterMs) })
     };
+  }
+
+  async scanLocalProviderConfigs(signal?: AbortSignal): Promise<import("./model.js").LocalProviderImportScanView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(SettingsService, scope.transport).scanLocalProviderConfigs({}, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return {
+      items: response.items.map(mapLocalProviderImportItem),
+      sources: response.sources.map((s) => ({
+        source: s.source,
+        ...(s.issue ? { issue: s.issue } : {})
+      }))
+    };
+  }
+
+  async editLocalProviderImport(
+    importId: string,
+    input: {
+      readonly name: string;
+      readonly endpoints: readonly {
+        readonly baseUrl: string;
+        readonly protocol: string;
+        readonly apiKey?: string;
+        readonly clearCredential?: boolean;
+      }[];
+    },
+    signal?: AbortSignal
+  ): Promise<import("./model.js").LocalProviderImportItemView> {
+    const scope = this.captureActionScope(signal);
+    const credentialClient = createClient(CredentialService, scope.transport);
+    const endpoints: {
+      baseUrl: string;
+      protocol: string;
+      credentialUploadTicketId: string;
+      clearCredential: boolean;
+    }[] = [];
+    for (const ep of input.endpoints) {
+      let ticketId = "";
+      if (ep.apiKey !== undefined && ep.apiKey !== "" && ep.clearCredential !== true) {
+        const begun = await credentialClient.beginLocalProviderImportSecretUpload(
+          { importId },
+          { signal: scope.signal }
+        );
+        scope.signal.throwIfAborted();
+        ticketId = await this.uploadCredentialTicket(ep.apiKey, begun.ticket, scope);
+        scope.signal.throwIfAborted();
+      }
+      endpoints.push({
+        baseUrl: ep.baseUrl,
+        protocol: ep.protocol,
+        credentialUploadTicketId: ticketId,
+        clearCredential: ep.clearCredential === true
+      });
+    }
+    const response = await createClient(SettingsService, scope.transport).editLocalProviderImport(
+      { importId, name: input.name, endpoints },
+      { signal: scope.signal }
+    );
+    scope.signal.throwIfAborted();
+    if (!response.item) throw new GatewayError("Updated local provider import item was not returned.");
+    return mapLocalProviderImportItem(response.item);
+  }
+
+  async confirmLocalProviderImport(importId: string, signal?: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(SettingsService, scope.transport).confirmLocalProviderImport(
+      { importId },
+      { signal: scope.signal }
+    );
+    scope.signal.throwIfAborted();
+    return {
+      importId: response.importId,
+      providerId: response.providerId,
+      displayName: response.displayName,
+      backendIds: [...response.backendIds]
+    };
+  }
+
+  async cancelLocalProviderImport(importId: string): Promise<void> {
+    const scope = this.captureActionScope();
+    await createClient(SettingsService, scope.transport).cancelLocalProviderImport(
+      { importId },
+      { signal: scope.signal }
+    );
   }
 
   async saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void> {
@@ -27816,4 +27921,24 @@ function fromProtoGitSafetyMode(mode: GitSafetyMode): import("./model.js").GitSa
     case GitSafetyMode.ALL_PROJECTS: return "all-projects";
     default: throw new GatewayError("Orchestrator returned an unknown Git safety mode.");
   }
+}
+
+function mapLocalProviderImportItem(
+  item: import("@joko/contracts").LocalProviderImportItem
+): import("./model.js").LocalProviderImportItemView {
+  return {
+    importId: item.importId,
+    source: item.source,
+    name: item.name,
+    ...(item.issue ? { issue: item.issue } : {}),
+    ...(item.disabled ? { disabled: true } : {}),
+    endpoints: item.endpoints.map((ep) => ({
+      agent: ep.agent,
+      protocol: ep.protocol,
+      baseUrl: ep.baseUrl,
+      hasCredential: ep.hasCredential,
+      modelCount: ep.modelCount,
+      modelIds: [...ep.modelIds]
+    }))
+  };
 }

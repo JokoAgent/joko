@@ -283,6 +283,7 @@ service HistoryMaintenanceService {
 service CredentialService {
   rpc BeginCredentialUpload(BeginCredentialUploadRequest) returns (BeginCredentialUploadResponse);
   rpc BeginProviderModelPreviewUpload(BeginProviderModelPreviewUploadRequest) returns (BeginProviderModelPreviewUploadResponse);
+  rpc BeginLocalProviderImportSecretUpload(BeginLocalProviderImportSecretUploadRequest) returns (BeginLocalProviderImportSecretUploadResponse);
   rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
   rpc BeginProviderLoginInputUpload(BeginProviderLoginInputUploadRequest) returns (BeginProviderLoginInputUploadResponse);
   rpc SubmitProviderLoginInput(SubmitProviderLoginInputRequest) returns (SubmitProviderLoginInputResponse);
@@ -319,6 +320,10 @@ service SettingsService {
   rpc ResumeSetupCredentialTransfer(ResumeSetupCredentialTransferRequest) returns (ResumeSetupCredentialTransferResponse);
   rpc PreviewProviderModels(PreviewProviderModelsRequest) returns (PreviewProviderModelsResponse);
   rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
+  rpc ScanLocalProviderConfigs(ScanLocalProviderConfigsRequest) returns (ScanLocalProviderConfigsResponse);
+  rpc EditLocalProviderImport(EditLocalProviderImportRequest) returns (EditLocalProviderImportResponse);
+  rpc ConfirmLocalProviderImport(ConfirmLocalProviderImportRequest) returns (ConfirmLocalProviderImportResponse);
+  rpc CancelLocalProviderImport(CancelLocalProviderImportRequest) returns (CancelLocalProviderImportResponse);
 }
 
 // Authenticated node-owned third-party Messaging authority. Credentials enter
@@ -3987,4 +3992,79 @@ message TestProviderConnectionResponse {
   string detail = 5;
   string model_id = 6;
   optional int64 retry_after_ms = 7;
+}
+
+message BeginLocalProviderImportSecretUploadRequest {
+  string import_id = 1;
+}
+
+message BeginLocalProviderImportSecretUploadResponse {
+  CredentialUploadTicket ticket = 1;
+}
+
+message LocalProviderImportSourceStatus {
+  string source = 1;
+  string issue = 2;
+}
+
+message LocalProviderImportEndpoint {
+  string agent = 1;
+  string protocol = 2;
+  string base_url = 3;
+  bool has_credential = 4;
+  uint32 model_count = 5;
+  repeated string model_ids = 6;
+}
+
+message LocalProviderImportItem {
+  string import_id = 1;
+  string source = 2;
+  string name = 3;
+  string issue = 4;
+  bool disabled = 5;
+  repeated LocalProviderImportEndpoint endpoints = 6;
+}
+
+message ScanLocalProviderConfigsRequest {}
+
+message ScanLocalProviderConfigsResponse {
+  repeated LocalProviderImportItem items = 1;
+  repeated LocalProviderImportSourceStatus sources = 2;
+}
+
+message LocalProviderImportEndpointEdit {
+  string base_url = 1;
+  string protocol = 2;
+  // Ephemeral upload ticket from BeginLocalProviderImportSecretUpload; secrets never enter RPC payloads.
+  string credential_upload_ticket_id = 3;
+  bool clear_credential = 4;
+}
+
+message EditLocalProviderImportRequest {
+  string import_id = 1;
+  string name = 2;
+  repeated LocalProviderImportEndpointEdit endpoints = 3;
+}
+
+message EditLocalProviderImportResponse {
+  LocalProviderImportItem item = 1;
+}
+
+message ConfirmLocalProviderImportRequest {
+  string import_id = 1;
+}
+
+message ConfirmLocalProviderImportResponse {
+  string import_id = 1;
+  string provider_id = 2;
+  string display_name = 3;
+  repeated string backend_ids = 4;
+}
+
+message CancelLocalProviderImportRequest {
+  string import_id = 1;
+}
+
+message CancelLocalProviderImportResponse {
+  bool cancelled = 1;
 }
