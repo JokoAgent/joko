@@ -100,9 +100,16 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
     } });
     const authority = { targetId: "target", executionIdentity: "sha256:" + "a".repeat(64), targetRevision: "1",
       binding: { kind: "ssh" as const, hostTargetId: "host-target", hostId: "host", workspaceRoot } };
-    const service = (connection: Awaited<ReturnType<typeof connect>>) => new RemoteGitCheckoutService({
+    const service = (connection: Awaited<ReturnType<typeof connect>>, manifestId?: string) => new RemoteGitCheckoutService({
       storageRoot: join(root, "worktrees"), pathStyle: "posix", nodeExecutable,
-      assertCurrent: expected => { expect(expected).toEqual(authority); },
+      assertCurrent: (expected, operation) => {
+        if (operation === "release") {
+          expect(manifestId).toBeDefined();
+          expect(expected).toEqual({ ...authority, manifestId });
+        } else {
+          expect(expected).toEqual(authority);
+        }
+      },
       execute: async request => {
         active = request;
         try { return await executeRemoteCheckoutProcess(connection.processes!, workspaceRoot, request); }
@@ -120,10 +127,14 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
     } finally { await first.close(); }
     const fresh = await connect(server.port);
     try {
-      const recovery = service(fresh);
+      const recovery = service(fresh, plan.manifestId);
       const inspected = await recovery.inspectExact(plan);
       if (inspected.status !== "active") throw new Error("Missing original checkout");
       expect(inspected.lease).toMatchObject({ id: plan.leaseId, path: plan.path, sessionId: "child", branch: plan.branch });
+      expect(inspected.lease.remote).toEqual({ ...authority, manifestId: plan.manifestId });
+      await expect(recovery.releaseExact({ ...inspected.lease, remote: { ...inspected.lease.remote, manifestId: randomUUID() } }))
+        .rejects.toMatchObject({ code: "AUTHORITY_CHANGED", stateMayHaveChanged: false });
+      expect(received).toEqual(["probe", "derive", "inspect"]);
       await expect(recovery.releaseExact(inspected.lease)).resolves.toBe("released");
       await expect(recovery.inspectExact(plan)).resolves.toEqual({ status: "released" });
       expect(git("worktree", "list", "--porcelain")).toBe(original);
