@@ -495,6 +495,11 @@ export class ScheduleCoordinator {
     return this.#pullRequests !== undefined;
   }
 
+  canFollowPullRequestInTask(sessionId: string): boolean {
+    const session = this.#store.findSession(sessionId);
+    return this.pullRequestFollowAvailable() && session !== undefined && this.#host.canFollowPullRequestInTask(session);
+  }
+
   async tick(): Promise<void> {
     if (this.#ticking || this.#recovery.isSuperseded()) return;
     this.#ticking = true;

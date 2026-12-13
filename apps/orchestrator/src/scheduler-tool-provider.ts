@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
-import { normalizeSchedulePluginSources } from "@joko/contracts";
+import { normalizeSchedulePluginSources, normalizeSchedulePullRequestRule, type SchedulePullRequestRule } from "@joko/contracts";
 import type { SchedulePluginEventQueue } from "./schedule-plugin-event-queue.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -64,6 +64,7 @@ export const SCHEDULER_TOOL_NAMES = [
 ] as const;
 
 export interface SchedulerToolCoordinator {
+  canFollowPullRequestInTask?(sessionId: string): boolean;
   readonly retryPendingScheduleDeletion?: (operationId: string) => void;
   readonly pluginEvents?: Pick<SchedulePluginEventQueue, "listSources" | "validateSources">;
   runNowWithResult(
@@ -188,6 +189,16 @@ const CREATE_PROPERTIES = {
     additionalProperties: false
   },
   expireAt: { type: "integer", minimum: 0, description: "Optional Unix-millisecond expiration." },
+  prTrigger: {
+    description: "Follow a GitHub PR or GitLab MR in a bound task. GitLab requires a recurrence. Timers only check status except for GitHub any with a pre-run hook. Review excludes ordinary GitHub discussion comments. Pass null to remove.",
+    anyOf: [{
+      type: "object", additionalProperties: false, required: ["url", "change"],
+      properties: {
+        url: { type: "string", minLength: 1, maxLength: 2048 },
+        change: { type: "string", enum: ["any", "merged", "review", "ci"] }
+      }
+    }, { type: "null" }]
+  },
   pluginEventSources: { type: "array", maxItems: 16, items: {
     type: "object", required: ["sourceId"], additionalProperties: false, properties: {
       sourceId: { type: "string" }, events: { type: "array", maxItems: 32, items: { type: "string" } },
@@ -377,7 +388,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
           return toolResult(await this.#create(arguments_, caller, context, signal));
         case "schedule_update": {
           const updated = await this.#update(arguments_, caller, context, signal);
-          return toolResult({ ...publicSchedule(updated), ...pullRequestHookAdvisory(updated) });
+          return toolResult(this.#savedSchedule(updated));
         }
         case "schedule_delete": {
           assertKeys(arguments_, ["id", "expectedRevision"]);
@@ -560,6 +571,40 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     return schedule;
   }
 
+  #validatePullRequest(draft: UpsertScheduleInput, extension: ScheduleExtensionSnapshot): void {
+    if (!extension.followPullRequest) return;
+    if (draft.sessionMode !== "bound" || draft.sessionId === undefined || draft.kind === "one_shot" || extension.executionMode !== "agent") {
+      throw new SchedulerToolError("INVALID_ARGS", "Choose a bound agent task and a recurring or manual schedule to follow a pull request.");
+    }
+    if (draft.kind === "manual" && extension.followPullRequest.url.includes("/-/merge_requests/")) {
+      throw new SchedulerToolError("INVALID_ARGS", "Choose a recurring schedule to check a GitLab merge request.");
+    }
+    if (!this.#coordinator()?.canFollowPullRequestInTask?.(draft.sessionId)) {
+      throw new SchedulerToolError("UNAVAILABLE", "Pull request following requires an ordinary task on a node with a code host provider.");
+    }
+  }
+
+  #savedSchedule(schedule: ScheduleRecord): Readonly<Record<string, unknown>> {
+    const result = { ...publicSchedule(schedule), ...pullRequestHookAdvisory(schedule) };
+    const { followPullRequest, expireAt } = safeScheduleExtensions(schedule.executionSnapshot);
+    if (!schedule.enabled || !schedule.sessionId || !followPullRequest || (expireAt !== undefined && expireAt <= this.#now())) return result;
+    const siblings = this.#store.listSchedules({ sessionId: schedule.sessionId, targetId: schedule.targetId, enabledOnly: true })
+      .flatMap(other => {
+        if (other.id === schedule.id || isPartnerRoutineSchedule(other)) return [];
+        // A broken sibling must not turn a successfully saved schedule into a tool failure.
+        let extension: ScheduleExtensionSnapshot;
+        try { extension = scheduleExtensionSnapshot(other.executionSnapshot); } catch { return []; }
+        const url = extension.followPullRequest?.url;
+        if (!url || url.toLowerCase() === followPullRequest.url.toLowerCase()
+          || (extension.expireAt !== undefined && extension.expireAt <= this.#now())) return [];
+        return [{ id: other.id, name: other.name, prUrls: [url] }];
+      });
+    return siblings.length === 0 ? result : { ...result, multiPrSessionWarning: {
+      targetSessionId: schedule.sessionId, siblingSchedules: siblings,
+      message: "Other pull requests share this task. Their runs are serialized. Use separate tasks for independent reviews."
+    } };
+  }
+
   #validateEventSelection(extension: ScheduleExtensionSnapshot, kind: ScheduleRecord["kind"], targetId: string, previous?: ScheduleExtensionSnapshot): void {
     if (!extension.pluginEvents) return;
     if (kind === "one_shot" || extension.followPullRequest || this.#store.getTarget(targetId).descriptor.remoteWorkspace) {
@@ -633,9 +678,13 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     if (dedicated === undefined) {
       const account = boundOneShotScheduleProvider(draft) === undefined ? undefined : await this.#captureScheduleSubscription?.(draft, signal);
       signal?.throwIfAborted(); context.assertCurrent?.(); this.#requireCaller(context); account?.assertCurrent();
-      return publicSchedule(this.#store.upsertSchedule(account === undefined ? draft : {
+      this.#validatePullRequest(draft, extension);
+      return this.#savedSchedule(this.#store.upsertSchedule(account === undefined ? draft : {
         ...draft, executionSnapshot: { ...executionSnapshot, nativeSubscriptionAccountKey: account.accountKey }
       }));
+    }
+    if (extension.followPullRequest) {
+      throw new SchedulerToolError("INVALID_ARGS", "Bind an ordinary task to follow a pull request.");
     }
     if (!isRecord(dedicated) || binding.mode !== "fresh" || extension.executionMode !== "agent") {
       throw new SchedulerToolError("INVALID_ARGS", "A dedicated agent task cannot be combined with a bound, persistent or script schedule.");
@@ -741,7 +790,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       : { mode: current.sessionMode, sessionId: current.sessionId } as const;
     const executionSnapshot = hasAny(input, [
       "providerId", "model", "modelGroup", "taskModelGroupId", "effort", "fastMode", "permissionMode", "planMode",
-      "silentWhenIdle", "notify", "expireAt", "preRunHook", "executionMode", "scriptConfig", "pluginEventSources"
+      "silentWhenIdle", "notify", "expireAt", "preRunHook", "executionMode", "scriptConfig", "pluginEventSources", "prTrigger"
     ])
       ? await scheduleExecutionInput(input, caller, this.#store, current.executionSnapshot)
       : current.executionSnapshot;
@@ -750,7 +799,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       ? promptInput(requiredText(input, "prompt", 262_144))
       : current.prompt;
     const extension = safeScheduleExtensions(executionSnapshot);
-    if (extension.followPullRequest && (binding.mode !== "bound" || timing.kind === "one_shot" || extension.executionMode !== "agent")) {
+    if (extension.followPullRequest && !hasOwn(input, "prTrigger") && binding.sessionId !== current.sessionId) {
       throw new SchedulerToolError("INVALID_ARGS", "Review the pull request trigger before changing its task binding or execution mode.");
     }
     if (extension.pluginEvents && !hasOwn(input, "pluginEventSources") && (binding.mode !== current.sessionMode
@@ -792,6 +841,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       || scheduleNativeSubscriptionKey(executionSnapshot) !== undefined && !hasAny(input, ["providerId", "model"])
       ? undefined : await this.#captureScheduleSubscription?.(draft, signal);
     signal?.throwIfAborted(); context.assertCurrent?.(); this.#requireCaller(context); account?.assertCurrent();
+    this.#validatePullRequest(draft, extension);
     return this.#store.upsertSchedule(account === undefined ? draft : {
       ...draft, executionSnapshot: { ...(isRecord(executionSnapshot) ? executionSnapshot : {}), nativeSubscriptionAccountKey: account.accountKey }
     });
@@ -1270,6 +1320,7 @@ async function scheduleExecutionInput(
     : current.notify;
   const pluginEvents = hasOwn(input, "pluginEventSources")
     ? selectSchedulePluginEvents(normalizeSchedulePluginSources(input["pluginEventSources"]), current.pluginEvents) : current.pluginEvents;
+  const followPullRequest = hasOwn(input, "prTrigger") ? pullRequestTriggerInput(input["prTrigger"]) : current.followPullRequest;
   const expireAt = hasOwn(input, "expireAt")
     ? input["expireAt"] === null
       ? undefined
@@ -1313,7 +1364,7 @@ async function scheduleExecutionInput(
     ...(scriptConfig === undefined ? {} : { scriptConfig }),
     ...(expireAt === undefined ? {} : { expireAt }),
     ...(preRunHook === undefined ? {} : { preRunHook }),
-    ...(current.followPullRequest === undefined ? {} : { followPullRequest: current.followPullRequest }),
+    ...(followPullRequest === undefined ? {} : { followPullRequest }),
     ...(pluginEvents === undefined ? {} : { pluginEvents })
   });
 }
@@ -1322,6 +1373,16 @@ function notificationInput(value: unknown): ScheduleExtensionSnapshot["notify"] 
   if (!isRecord(value)) throw new SchedulerToolError("INVALID_ARGS", "notify must be an object.");
   assertKeys(value, ["desktop"]);
   return { desktop: optionalBoolean(value["desktop"], "notify.desktop") ?? true };
+}
+
+function pullRequestTriggerInput(value: unknown): SchedulePullRequestRule | undefined {
+  if (value === null) return undefined;
+  if (!isRecord(value)) throw new SchedulerToolError("INVALID_ARGS", "prTrigger must be an object or null.");
+  assertKeys(value, ["url", "change"]);
+  const change = value["change"];
+  const rule = normalizeSchedulePullRequestRule({ url: value["url"], change: change === "ci" ? "checks" : change });
+  if (!rule || change === "checks") throw new SchedulerToolError("INVALID_ARGS", "Choose a valid pull request URL and any, merged, review or ci.");
+  return rule;
 }
 
 function preRunHookInput(value: unknown): SchedulePreRunHookConfiguration {
@@ -1516,6 +1577,10 @@ function publicSchedule(schedule: ScheduleRecord): Readonly<Record<string, unkno
     misfirePolicy: schedule.misfirePolicy,
     silentWhenIdle: extension.silentWhenIdle,
     ...(extension.pluginEvents === undefined ? {} : { pluginEventSources: extension.pluginEvents.sources }),
+    ...(extension.followPullRequest === undefined ? {} : { prTrigger: {
+      url: extension.followPullRequest.url,
+      change: extension.followPullRequest.change === "checks" ? "ci" : extension.followPullRequest.change
+    } }),
     notify: { desktop: extension.notify.desktop },
     ...(extension.expireAt === undefined ? {} : { expireAt: extension.expireAt }),
     ...(extension.preRunHook === undefined ? {} : {

@@ -774,12 +774,63 @@ describe("SchedulerToolBridgeProvider", () => {
     }))).toMatchObject({ errorCode: "INVALID_ARGS" });
   });
 
+  it("creates and edits scoped PR triggers with the original managed hook and warns about other bound reviews", async () => {
+    const { store, provider } = fixture();
+    const { command, filePath } = resultData(await call(provider, "schedule_set_pre_run_hook", {
+      script: "process.exit(2)", scheduleName: "Check PR"
+    })) as { command: string; filePath: string };
+    const url = "https://github.com/acme/repo/pull/42";
+    const input = {
+      name: "Check reviews", prompt: "Check this PR", intervalMs: 60_000, bindToCurrentSession: true,
+      preRunHook: { command, filePath }, prTrigger: { url: "https://github.com/Acme/Repo/pull/42/", change: "review" }
+    };
+    const created = resultData(await call(provider, "schedule_create", input)) as { id: string };
+    expect(created).toMatchObject({
+      targetSessionId: "session-a", prTrigger: { url, change: "review" },
+      prTriggerPreRunHookWarning: { message: expect.stringMatching(/status only.*review.*discussion comments.*"any"/u) }
+    });
+    expect(created).not.toHaveProperty("multiPrSessionWarning");
+    const updated = resultData(await call(provider, "schedule_update", { id: created.id, prTrigger: { url, change: "ci" } }));
+    expect(updated).toMatchObject({ prTrigger: { url, change: "ci" } });
+    expect(scheduleExtensionSnapshot(store.getSchedule(created.id).executionSnapshot).followPullRequest).toEqual({ url, change: "checks" });
+    const second = resultData(await call(provider, "schedule_create", {
+      ...input, prTrigger: { url: "https://git.team.example/group/project/-/merge_requests/7", change: "any" }
+    }));
+    expect(second).toMatchObject({ multiPrSessionWarning: {
+      targetSessionId: "session-a", siblingSchedules: [{ id: created.id, name: "Check reviews", prUrls: [url] }]
+    } });
+    expect(second).not.toHaveProperty("prTriggerPreRunHookWarning");
+    const removed = resultData(await call(provider, "schedule_update", { id: created.id, prTrigger: null }));
+    expect(removed).not.toHaveProperty("prTrigger");
+    expect(removed).not.toHaveProperty("multiPrSessionWarning");
+    expect(scheduleExtensionSnapshot(store.getSchedule(created.id).executionSnapshot).followPullRequest).toBeUndefined();
+  });
+
+  it("rejects malformed, unbound, one-shot, cross-target and unavailable PR watches without saving them", async () => {
+    const { store, provider } = fixture({ canFollowPullRequestInTask: () => false });
+    const prTrigger = { url: "https://github.com/acme/repo/pull/42", change: "any" };
+    const input = { name: "PR", prompt: "Check", manual: true, bindToCurrentSession: true, prTrigger };
+    for (const patch of [
+      { prTrigger: { ...prTrigger, url: "https://example.com/not-a-pr" } },
+      { prTrigger: { ...prTrigger, change: "unknown" } },
+      { prTrigger: { ...prTrigger, untrusted: true } },
+      { prTrigger: { ...prTrigger, url: "https://git.team.example/group/repo/-/merge_requests/9" } },
+      { bindToCurrentSession: false },
+      { manual: false, runAt: NOW + 60_000 }
+    ]) expect(errorData(await call(provider, "schedule_create", { ...input, ...patch }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await call(provider, "schedule_create", {
+      ...input, bindToCurrentSession: false, targetSessionId: "session-b"
+    }))).toMatchObject({ errorCode: "INVALID_PARAMS" });
+    expect(errorData(await call(provider, "schedule_create", input))).toMatchObject({ errorCode: "UNAVAILABLE" });
+    expect(store.listSchedules()).toEqual([]);
+  });
+
   it("explains selective GitHub PR hook timing only on successful edits to the bound schedule", async () => {
     const { store, provider } = fixture();
     const { id } = resultData(await call(provider, "schedule_create", {
       name: "Review changes", prompt: "Check the changes", manual: true, bindToCurrentSession: true
     })) as { id: string };
-    // The trigger is saved by the schedule editor, not supplied by the hook tool.
+    // Cover a trigger already saved by the schedule editor before the hook tool runs.
     const setRule = (change: "any" | "review" | "checks", url = "https://github.com/acme/repo/pull/42") => {
       const current = store.getSchedule(id);
       store.upsertSchedule({ ...current, expectedRevision: current.revision,
@@ -1087,6 +1138,7 @@ function fixture(coordinatorOverrides: Partial<SchedulerToolCoordinator> = {}, h
     updatedAt: NOW
   });
   const coordinator: SchedulerToolCoordinator = {
+    canFollowPullRequestInTask: id => id === "session-a",
     runNowWithResult: async () => ({ runId: "run-default", sessionId: "session-a" }),
     ...coordinatorOverrides
   };
