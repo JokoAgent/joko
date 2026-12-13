@@ -2215,6 +2215,8 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   };
   const projectCount = currentItems.filter((item) => item.candidate.placement === "project").length;
   const dialogueCount = currentItems.length - projectCount;
+  const failedWithoutResults = scan?.items.length === 0 && scan.failedSources.size === sources.length;
+  const emptyCatalog = !project && scan?.items.length === 0 && scan.failedSources.size === 0;
   return <div className="task-import-workbench">
     <header className="task-import-header">
       <SettingsHeading title={project ? t("settings.sessionImport.projectTitle", { name: project.name }) : t("settings.sessionImport.title")}
@@ -2286,7 +2288,13 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                   <Check aria-hidden="true" /><span>{name}</span><ChevronRight aria-hidden="true" />
                 </button>)}
               </section>}
-              {listEntries.length === 0 && ready.length === 0 ? <div className="task-import-list__empty">{t("settings.sessionImport.noCandidates")}</div> : listEntries.map((entry) => {
+              {listEntries.length === 0 && ready.length === 0 ? <div className="task-import-list__empty">
+                <span role="status">{failedWithoutResults ? t("settings.sessionImport.scanFailed")
+                  : emptyCatalog ? t("settings.sessionImport.noneFound") : t("settings.sessionImport.noCandidates")}</span>
+                {(failedWithoutResults || emptyCatalog) && <Button disabled={importing || scanning} onClick={() => void runScan(true)}>
+                  {t("settings.sessionImport.rescan")}
+                </Button>}
+              </div> : listEntries.map((entry) => {
                 if (entry.kind === "dialogue") return <NativeImportRow key={entry.key} direct busy={importing} item={entry.item} checked={canSelect(entry.item) && selected.has(entry.item.key)} state={itemState(entry.item)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([entry.item.key])} t={t} />;
                 const group = entry;
                 const open = keyword === "" ? expandedGroups.has(group.key) : !collapsedMatches.has(group.key);

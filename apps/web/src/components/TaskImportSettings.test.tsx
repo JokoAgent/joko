@@ -266,6 +266,10 @@ describe("TaskImportSettings", () => {
     const cleared = withoutImportProject("#/settings/import?help=1&project=orchard");
     expect(cleared).toBe("#/settings/import?help=1");
     expect(importProjectIdFromHash(cleared)).toBeUndefined();
+    await render("orchard");
+    expect(host.querySelector(".task-import-list__empty")?.textContent).toBe("settings.sessionImport.noCandidates");
+    await render(importProjectIdFromHash(cleared));
+    expect(host.querySelector(".task-import-list__empty")?.textContent).toContain("settings.sessionImport.noneFound");
   });
 
   it("starts exactly 50 eligible imports totaling exactly 1 GiB without a bulk review", async () => {
@@ -513,6 +517,52 @@ describe("TaskImportSettings", () => {
     expect(current.moveSessionProject).not.toHaveBeenCalled();
     expect(current.createSession).not.toHaveBeenCalled();
     expect(current.createTarget).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an all-source scan failure, an empty rescan and a filtered miss without losing partial results", async () => {
+    const unavailable = new Error("native://private-catalog");
+    const retry = deferred<NativeSessionCatalogView>();
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>()
+      .mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable)
+      .mockImplementationOnce(() => retry.promise).mockResolvedValueOnce(catalog([]))
+      .mockResolvedValueOnce(catalog([])).mockRejectedValueOnce(unavailable)
+      .mockResolvedValueOnce(catalog([entry({ title: "Available task", placement: "dialogue" })])).mockRejectedValueOnce(unavailable);
+    const current = controller({ scanNativeSessionCatalog });
+    const host = await renderSettings(current, makeSnapshot([
+      backend("retry-one", true, "Runtime One"), backend("retry-two", true, "Runtime Two")
+    ]));
+    const status = (): string | null | undefined => host.querySelector('.task-import-list__empty [role="status"]')?.textContent;
+    await waitFor(() => status() === "settings.sessionImport.scanFailed");
+    expect(host.querySelectorAll(".task-import-source-errors p")).toHaveLength(2);
+    expect(host.textContent).not.toContain(unavailable.message);
+    const rescan = buttonWithText(host, "settings.sessionImport.rescan");
+    await act(async () => rescan.click());
+    expect(rescan.disabled).toBe(true);
+    await act(async () => rescan.click());
+    expect(scanNativeSessionCatalog.mock.calls.map(([id, options]) => [id, options?.force])).toEqual([
+      ["backend-retry-one", false], ["backend-retry-two", false],
+      ["backend-retry-one", true], ["backend-retry-two", true]
+    ]);
+    await act(async () => retry.resolve(catalog([], 1, 2)));
+    await waitFor(() => status() === "settings.sessionImport.noneFound");
+    expect(host.querySelector(".task-import-source-errors")).toBeNull();
+    expect([...host.querySelectorAll(".task-import-summary strong")].map((node) => node.textContent)).toEqual(["0", "0", "0", "3"]);
+    await act(async () => buttonWithText(host, "settings.sessionImport.rescan").click());
+    await waitFor(() => status() === "settings.sessionImport.noCandidates");
+    expect(host.querySelector(".task-import-source-errors")?.textContent).toBe("Runtime Two: settings.sessionImport.scanSourceFailed");
+    expect(host.textContent).not.toContain("settings.sessionImport.noneFound");
+    await act(async () => buttonWithText(host, "settings.sessionImport.scan").click());
+    await waitFor(() => host.textContent?.includes("Available task") === true);
+    expect(host.querySelector(".task-import-source-errors")?.textContent).toBe("Runtime Two: settings.sessionImport.scanSourceFailed");
+    await act(async () => host.querySelector<HTMLInputElement>(".task-import-row input")?.click());
+    await searchCatalog(host, "missing");
+    expect(status()).toBe("settings.sessionImport.noCandidates");
+    expect(host.textContent).not.toContain("settings.sessionImport.rescan");
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selectedOutsideFilter:1");
+    expect(scanNativeSessionCatalog.mock.calls.slice(4).map(([, options]) => options?.force)).toEqual([true, true, true, true]);
+    expect(current.createTarget).not.toHaveBeenCalled();
+    expect(current.createSession).not.toHaveBeenCalled();
+    expect(current.moveSessionProject).not.toHaveBeenCalled();
   });
 
   it("keeps the first scan non-blocking, reuses cached results on remount, and forces manual refresh", async () => {

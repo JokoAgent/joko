@@ -10,6 +10,76 @@ const browserPath = process.env.JOKO_BROWSER_EXECUTABLE;
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
 const mountedIt = browserPath && webDirectory ? it : it.skip;
 
+mountedIt("retries a failed mounted Settings catalog, distinguishes empty and filtered results and keeps the cached selection", { timeout: 90_000 }, async () => {
+  const profile = {
+    ...CODEX_LIKE_PROFILE,
+    capabilities: [...CODEX_LIKE_PROFILE.capabilities, { key: "session.catalog", supported: true }]
+  };
+  let state: "failed" | "empty" | "available" = "failed";
+  let directory = "";
+  let bindings = 0;
+  const scans: string[] = [];
+  class RetryCatalogAdapter extends InstrumentedFakeAdapter {
+    async scanNativeSessionCatalog(): Promise<NativeSessionCatalogResult> {
+      scans.push(state);
+      if (state === "failed") throw new Error("native://private-catalog");
+      if (state === "empty") return { entries: [], rejectedCount: 0 };
+      return { entries: [{
+        nativeReference: "fake://catalog/available", nativeSessionId: "available", title: "Available dialogue",
+        workingDirectory: directory, createdAt: 1, modifiedAt: Date.now(), archived: false,
+        placement: "dialogue", existingMatch: "binding_and_placement"
+      }], rejectedCount: 0 };
+    }
+
+    async bindCatalogSession(): Promise<NativeSessionBinding> {
+      bindings += 1;
+      throw new Error("Scanning must not import a task");
+    }
+  }
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [profile], createAdapter: () => new RetryCatalogAdapter(profile) });
+  let browser: Browser | undefined;
+  try {
+    directory = join(fixture.rootDirectory, "Available");
+    await mkdir(directory);
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await page.goto(`${fixture.baseUrl}/#/settings/import`);
+    await pairMountedNode(page, fixture, "Catalog retry");
+    const catalog = page.locator("#settings-panel-import");
+    const empty = catalog.locator(".task-import-list__empty");
+    const retry = empty.getByRole("button", { name: "Scan again", exact: true });
+    await empty.getByText("None of the task sources could be scanned.", { exact: true }).waitFor();
+    expect(await catalog.textContent()).not.toContain("native://private-catalog");
+    state = "empty";
+    await retry.click();
+    await empty.getByText("No importable tasks were found in the scanned sources.", { exact: true }).waitFor();
+    expect(await catalog.locator(".task-import-source-errors").count()).toBe(0);
+    state = "available";
+    await retry.click();
+    const row = catalog.locator(".task-import-row").filter({ hasText: "Available dialogue" });
+    await row.getByRole("checkbox").click();
+    const search = catalog.getByRole("searchbox", { name: "Search by title, project, or path" });
+    const beforeFilter = scans.length;
+    await search.fill("missing");
+    await empty.getByText("No importable tasks under the current filters.", { exact: true }).waitFor();
+    expect(await retry.count()).toBe(0);
+    expect(await catalog.locator(".task-import-footer p").textContent()).toContain("1 outside the current filters");
+    expect(scans).toHaveLength(beforeFilter);
+    state = "failed";
+    await catalog.getByRole("button", { name: "Scan", exact: true }).click();
+    await catalog.locator(".task-import-source-errors").waitFor();
+    expect(await empty.textContent()).toBe("No importable tasks under the current filters.");
+    await search.fill("");
+    await row.getByRole("checkbox", { checked: true }).waitFor();
+    expect(await catalog.textContent()).not.toContain("native://private-catalog");
+    expect(bindings).toBe(0);
+    expect(fixture.application.store.listSessions({ includeDeleted: true })).toHaveLength(0);
+  } finally {
+    await browser?.close();
+    await fixture.close();
+  }
+});
+
 mountedIt("imports only the recent filtered project task through the mounted Settings catalog after cancelling a 51-task review", { timeout: 90_000 }, async () => {
   const profile = {
     ...CODEX_LIKE_PROFILE,
