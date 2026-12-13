@@ -148,7 +148,20 @@ mountedIt("confirms dialogue-only rewind of a retained real Pi row without alter
     expect(await confirmation.getByRole("button", { name: "Restore files only", exact: true }).count()).toBe(0);
     expect(submitted.filter(item => item.mutation?.payload.case === "navigateSessionBranch")).toHaveLength(0);
     await confirmation.getByRole("button", { name: "Rewind dialogue only", exact: true }).click();
-    await confirmation.waitFor({ state: "hidden", timeout: 30_000 });
+    try { await confirmation.waitFor({ state: "hidden", timeout: 30_000 }); }
+    catch (error) {
+      const requests = submitted.filter(item => item.mutation?.payload.case === "navigateSessionBranch");
+      const request = requests[0];
+      const receipt = request && await fixture.clients(auth.authKey).operation.getOperation({ operationId: request.operationId })
+        .then(value => value.operation, () => undefined);
+      const alert = await confirmation.getByRole("alert").allTextContents();
+      throw new Error("The confirmed dialogue rewind did not close. " + JSON.stringify({
+        requests: requests.length, state: receipt?.state, code: receipt?.error?.code,
+        replacement: binding().generation !== before.generation, alert: alert.length > 0,
+        stale: alert.some(text => text.includes("no longer idle")),
+        checkOnly: await confirmation.getByRole("button", { name: /check/iu }).count() > 0
+      }), { cause: error });
+    }
     await selected.waitFor({ state: "hidden" });
     await pane.locator('[data-user-msg-id="' + keep.messageId + '"]').waitFor({ state: "visible" });
     await expect.poll(() => editor.innerText()).toBe("Independent unsent Web draft");

@@ -149,6 +149,12 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
       await page.locator("form.pair-form button[type=submit]").click();
       await page.getByRole("button", { name: "Take over", exact: true }).click();
       await page.getByText("Remote control active", { exact: true }).waitFor({ state: "visible" });
+      const captureGeneration = provider.generation;
+      const captureOwner = provider.currentHumanTakeover();
+      expect(captureOwner?.pageId).toBe(initial.pageId);
+      expect(native.isClosed()).toBe(false);
+      let nativeCrashed = false;
+      native.once("crash", () => { nativeCrashed = true; });
       const capture = page.waitForResponse(response => {
         if (!response.url().endsWith("/joko.v1.OperationService/SubmitOperation")) return false;
         const body = response.request().postDataBuffer();
@@ -156,7 +162,12 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
       });
       await page.getByRole("button", { name: "Capture", exact: true }).click();
       const captured = fromBinary(SubmitOperationResponseSchema, await (await capture).body()).operation;
-      expect(captured?.state, captured?.error?.message).toBe(OperationState.SUCCEEDED);
+      expect(captured?.state, JSON.stringify({
+        code: captured?.error?.code, nativeClosed: native.isClosed(), nativeCrashed,
+        sameGeneration: provider.generation === captureGeneration,
+        sameTakeover: provider.currentHumanTakeover()?.takeoverId === captureOwner?.takeoverId,
+        clientConnected: client.isConnected()
+      })).toBe(OperationState.SUCCEEDED);
 
       const canvas = page.getByRole("img", { name: /^Interactive remote browser screenshot:/u });
       const viewport = native.viewportSize();
