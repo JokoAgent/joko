@@ -1587,10 +1587,25 @@ describe("SessionHost", () => {
 
     const original = store.getSession(sessionId);
     if (mode === "older generation") {
-      expect(store.getBackend(original.descriptor.backendId).descriptor.capabilities.get("session.rewind")?.supported).toBe(true);
-      store.updateSession(sessionId, { binding: { opaqueRef: "fake://new-context", nativeSessionId: "new-context",
-        generation: original.descriptor.binding.generation + 1 } }, original.revision);
+      const { backendId, targetId, binding, permissionMode, planMode } = original.descriptor;
+      const backend = store.getBackend(backendId).descriptor, target = store.getTarget(targetId);
+      expect(backend.capabilities.get("session.rewind")?.supported).toBe(true);
+      // Only a committed runtime transition retains the old visible branch.
+      const handoffs = new SessionRuntimeHandoffStore(store);
+      const profile = { backendId, providerId: "test", modelId: "text", fastMode: false };
+      const origin = { backendId, targetId, binding, permissionMode, planMode,
+        backendInstanceGeneration: backend.instanceGeneration, targetRevision: target.revision.toString(),
+        cursor: store.findEvent("second-assistant")!.globalCursor.toString(), workspaceRoot: target.descriptor.workspaceRoot,
+        realWorkspaceRoot: target.descriptor.workspaceRoot, worktreeJson: "null", promptDigest: "a".repeat(64) };
+      handoffs.stage(sessionId, 1, profile, "agent");
+      handoffs.transition(sessionId, 1, { generation: 1, source: "agent", profile, phase: "ready", origin,
+        binding: { opaqueRef: "fake://new-context", nativeSessionId: "new-context", generation: binding.generation + 1 },
+        backendInstanceGeneration: backend.instanceGeneration, resumed: false, handoff: "" });
+      store.adoptSessionRuntimeHandoff(sessionId, 1);
+      expect(store.getRetainedSessionContextCursors(sessionId)?.has(store.findEvent("second-user")!.globalCursor)).toBe(true);
+      expect(store.findVisibleSessionMessageOrigin({ sessionId, role: "user", includeRetainedContext: false })).toBeUndefined();
     }
+    expect(store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })?.messageId).toBe("second-user");
     const binding = store.getSession(sessionId).descriptor.binding;
     expect(store.findEvent("second-user")?.generation).toBe(binding.generation - (mode === "older generation" ? 1 : 0));
     const navigate = vi.spyOn(adapter, "navigateTree");
