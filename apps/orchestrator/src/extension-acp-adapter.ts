@@ -18,6 +18,8 @@ type AcpToolEvent = Extract<EventPayload, { type: "tool_start" | "tool_update" |
 export type AcpBackgroundEvent = AcpToolEvent | Extract<EventPayload, { type: "text_delta" | "thinking_delta" | "message_complete" | "usage" | "compaction" }>;
 
 const ACP_PROTOCOL_VERSION = 1;
+const ACP_STEERING_METHOD = "_session/steering";
+const JSONRPC_METHOD_NOT_FOUND = -32601;
 export const ACP_ENGINE_KIND = "plugin-acp";
 const DEFAULT_MODEL = "default";
 const MAXIMUM_REPLY_CHARS = 1_000_000;
@@ -118,6 +120,8 @@ interface AcpLiveSession {
   readonly drainNotifications: () => Promise<void>;
   readonly canResume: "session/load" | "session/resume" | undefined;
   readonly canUseImages: boolean;
+  steeringOffered: boolean;
+  waitingForInteractionAnswer: number;
   readonly binding: NativeSessionBinding;
   readonly planPrefix: string;
   readonly tools: Map<string, AcpToolCall>;
@@ -150,7 +154,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   private disposal?: Promise<void>;
   private readonly confirmedIdleExits = new Set<string>();
   private version: string;
-  private capabilityState = { resume: false, images: false, model: false, effort: false, modes: ["ask", "bypassPermissions"] as readonly PermissionMode[] };
+  private capabilityState = { resume: false, images: false, steering: false, model: false, effort: false, modes: ["ask", "bypassPermissions"] as readonly PermissionMode[] };
   private models: readonly ProviderModel[] = [];
   private disposed = false;
 
@@ -202,6 +206,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const supported = ready && (
           ["turn.stream", "turn.abort", "turn.graceful_stop", "input.text", "model.list", "permission.modes", "permission.change", "interaction.permission"].includes(key)
           || ((key === "session.resume" || key === "session.detach") && state.resume)
+          || (key === "turn.steer" && state.steering)
           || (key === "input.image" && state.images)
           || (key === "model.switch" && (state.model || models.size > 0))
           || (key === "model.effort" && state.effort)
@@ -322,12 +327,96 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   async send(input: PromptInput, context: AdapterContext): Promise<void> {
     const session = this.exactSession(context);
     this.assertReportedModel(session);
+    if (input.disposition === "steer") {
+      await this.sendSteer(session, input, context);
+      return;
+    }
     if (session.turn !== undefined || input.disposition !== "prompt" || input.files.length > 0 || input.mentions.length > 0 ||
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     if (session.preparingPrompt) throw acpError("ACP_TASK_BUSY", "The task engine is already preparing a prompt.");
     session.preparingPrompt = true;
     try { await this.sendPrompt(session, input, context); }
     finally { session.preparingPrompt = false; }
+  }
+
+  private async sendSteer(session: AcpLiveSession, input: PromptInput, context: AdapterContext): Promise<void> {
+    if (!session.steeringOffered) {
+      throw acpError("ACP_STEERING_UNSUPPORTED", "The task engine does not support same-turn steering.");
+    }
+    if (input.files.length > 0 || input.mentions.length > 0 || (input.images.length > 0 && !session.canUseImages)) {
+      throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
+    }
+    const turn = session.turn;
+    const assertSteerable = (): void => {
+      context.signal.throwIfAborted();
+      if (this.exactSession(context) !== session || !session.owner.transport.running) {
+        throw acpError("ACP_SESSION_UNAVAILABLE", "The exact task engine session is unavailable.");
+      }
+      if (!session.steeringOffered) {
+        throw acpError("ACP_STEERING_UNSUPPORTED", "The task engine does not support same-turn steering.");
+      }
+      if (
+        turn === undefined
+        || session.turn !== turn
+        || !turn.dispatched
+        || turn.cancelled
+        || turn.responseReceived
+        || session.waitingForInteractionAnswer > 0
+      ) {
+        throw acpError("NATIVE_STEER_NOT_ACTIVE", "No active turn to steer.");
+      }
+    };
+    assertSteerable();
+    const prompt = await this.promptContent(input, context);
+    if (prompt.length === 0) throw acpError("ACP_INPUT_UNAVAILABLE", "Cannot send an empty message.");
+    assertSteerable();
+    let rawResult: unknown;
+    try {
+      rawResult = await session.owner.transport.request(ACP_STEERING_METHOD, {
+        sessionId: session.binding.nativeSessionId!,
+        prompt,
+        _meta: { steering: { idleBehavior: "promptRequired" } }
+      }, {
+        signal: context.signal,
+        mutation: true,
+        beforeDispatch: () => {
+          assertSteerable();
+          this.assertReportedModel(session);
+        }
+      });
+    } catch (error) {
+      if (error instanceof JokoError) throw error;
+      if (error instanceof RpcRemoteFault) {
+        if (error.rpcCode === JSONRPC_METHOD_NOT_FOUND) {
+          session.steeringOffered = false;
+          this.publish(session);
+          throw acpError("ACP_STEERING_UNSUPPORTED", "The task engine advertised steering but does not support _session/steering.");
+        }
+        throw acpError("NATIVE_STEER_NOT_ACTIVE", "The task engine rejected the steered message.");
+      }
+      if (error instanceof TransportFault && !error.stateMayHaveChanged) {
+        throw acpError("NATIVE_STEER_NOT_ACTIVE", "The steering message was not dispatched.");
+      }
+      throw acpError("ACP_STEERING_OUTCOME_UNKNOWN", "The task engine did not confirm steering delivery.", true);
+    }
+    const result = record(rawResult);
+    const outcome = result?.["outcome"];
+    switch (outcome) {
+      case "injected":
+        if (session.turn === turn && turn!.blocks.length > 0) {
+          await this.flushTurnSegment(session, turn!);
+        }
+        context.onNativeTurnDispatch?.();
+        return;
+      case "queued":
+      case "startedNewTurn":
+        context.onNativeTurnDispatch?.();
+        return;
+      case "promptRequired":
+        throw acpError("NATIVE_STEER_NOT_ACTIVE", "No active turn to steer.");
+      default:
+        throw acpError("ACP_STEERING_OUTCOME_UNKNOWN", "The task engine did not confirm steering delivery.", true);
+    }
   }
 
   private async sendPrompt(session: AcpLiveSession, input: PromptInput, context: AdapterContext): Promise<void> {
@@ -425,7 +514,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   /** Called immediately when the approved installation is retired. */
   async revoke(): Promise<void> {
-    this.capabilityState = { resume: false, images: false, model: false, effort: false, modes: ["ask", "bypassPermissions"] };
+    this.capabilityState = { resume: false, images: false, steering: false, model: false, effort: false, modes: ["ask", "bypassPermissions"] };
     this.models = [];
     const opening = [...this.opening.values()];
     for (const flight of opening) flight.controller.abort();
@@ -515,6 +604,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }, { signal: context.signal, beforeDispatch: owner.assertCurrent }));
       if (initialize?.["protocolVersion"] !== ACP_PROTOCOL_VERSION) throw acpError("ACP_PROTOCOL_UNAVAILABLE", "The task engine did not negotiate ACP version 1.");
       const capabilities = record(initialize["agentCapabilities"]);
+      const steeringOffered = record(record(initialize["_meta"])?.["steering"])?.["supported"] === true;
       const defaultIsManual = record(initialize["agentInfo"])?.["name"] === "@agentclientprotocol/claude-agent-acp";
       if (this.options.hosted && record(capabilities?.["mcpCapabilities"])?.["http"] !== true) {
         throw acpError("ACP_HOSTED_MCP_UNAVAILABLE", "The task engine did not negotiate the task computer's HTTP MCP tools.");
@@ -538,6 +628,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         id, owner, providerId: owner.account?.providerId ?? this.providerId, drainNotifications: () => delivered,
         ...(this.options.hosted && nativeId === undefined ? { needsWorkspaceNote: true } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
+        steeringOffered, waitingForInteractionAnswer: 0,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
         config: configurations, reportedSelection: selectionSignature(configurations),
         peakContextTokens: 0, watermarkWindow: 0, autoCompactBaseline: 0, latestCompactedContext: null,
@@ -677,11 +768,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   private publish(session: AcpLiveSession): void {
-    const changed = this.projectCatalog(session.canResume !== undefined, session.canUseImages, session.config, session.defaultIsManual);
+    const changed = this.projectCatalog(session.canResume !== undefined, session.canUseImages, session.steeringOffered, session.config, session.defaultIsManual);
     const models = this.sessionModels(session.id, session.binding);
     if (models !== undefined) this.options.sessionCatalogChanged(session.id, session.binding, models);
     if (changed) this.options.catalogChanged({
-      format: 1, version: this.version, resume: session.canResume !== undefined, images: session.canUseImages, defaultIsManual: session.defaultIsManual,
+      format: 1, version: this.version, resume: session.canResume !== undefined, images: session.canUseImages, steering: session.steeringOffered, defaultIsManual: session.defaultIsManual,
       configOptions: session.config.map(option => ({
         type: "select", id: option.id, category: option.category, currentValue: option.value, options: option.choices
       }))
@@ -692,10 +783,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const observed = record(value);
     if (observed?.["format"] !== 1) return;
     this.version = safeIdentifier(observed["version"]) ?? this.version;
-    this.projectCatalog(observed["resume"] === true, observed["images"] === true, configOptions(observed["configOptions"]), observed["defaultIsManual"] === true);
+    this.projectCatalog(observed["resume"] === true, observed["images"] === true, observed["steering"] === true, configOptions(observed["configOptions"]), observed["defaultIsManual"] === true);
   }
 
-  private projectCatalog(resume: boolean, images: boolean, configurations: readonly ConfigOption[], defaultIsManual: boolean): boolean {
+  private projectCatalog(resume: boolean, images: boolean, steering: boolean, configurations: readonly ConfigOption[], defaultIsManual: boolean): boolean {
     const model = configurations.find(option => option.category === "model");
     const effort = configurations.find(option => option.category === "thought_level");
     const permission = configurations.find(option => option.category === "mode");
@@ -704,7 +795,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       mode === "ask" || mode === "bypassPermissions" || canRestoreManual && permission?.choices.some(choice => modeKey(choice.value) === modeKey(mode)));
     const previous = JSON.stringify([this.models, this.capabilityState]);
     this.models = this.modelsForOptions(configurations, images);
-    this.capabilityState = { resume, images,
+    this.capabilityState = { resume, images, steering,
       model: (model?.choices.length ?? 0) > 0, effort: (effort?.choices.length ?? 0) > 0, modes: supportedModes };
     return previous !== JSON.stringify([this.models, this.capabilityState]);
   }
@@ -1090,12 +1181,21 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ? turn.context.nativeToolAuthorization : undefined;
       authority?.assertCurrent();
       const revision = authority?.capture();
-      const decision = session.permissionMode === "bypassPermissions" ? true
-        : (await turn.context.requestInteraction({
-          id: `acp-permission-${randomUUID()}`, kind: "permission", title, toolName: title,
-          summary: displayAcpValue(tool?.["rawInput"]) || title, risk: "medium",
-          choices: ["allow_once", "deny_once"]
-        }, { signal: turn.controller.signal }));
+      let decision: true | Awaited<ReturnType<AdapterContext["requestInteraction"]>>;
+      if (session.permissionMode === "bypassPermissions") {
+        decision = true;
+      } else {
+        session.waitingForInteractionAnswer += 1;
+        try {
+          decision = await turn.context.requestInteraction({
+            id: `acp-permission-${randomUUID()}`, kind: "permission", title, toolName: title,
+            summary: displayAcpValue(tool?.["rawInput"]) || title, risk: "medium",
+            choices: ["allow_once", "deny_once"]
+          }, { signal: turn.controller.signal });
+        } finally {
+          session.waitingForInteractionAnswer = Math.max(0, session.waitingForInteractionAnswer - 1);
+        }
+      }
       const selected = decision === true || decision.kind === "selected" && decision.value === "allow_once" ? allow ?? deny : deny;
       if (selected === undefined || !current()) {
         await transport.respond(request.id, cancelled);

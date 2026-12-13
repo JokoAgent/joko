@@ -1013,3 +1013,213 @@ it("settles ACP stopReason=refusal as a CONTENT_POLICY failure and emits dedupli
     await adapter.dispose();
   }
 });
+
+it("negotiates ACP _session/steering, gates on pending permissions, disables on -32601, and distinguishes rejection vs transport loss", async () => {
+  const createSteerFixture = (options: { readonly steeringSupported: boolean; readonly onSteer?: (id: number, params: Record<string, unknown>, receive: (message: unknown) => void, closeTransport: () => void) => void }) => {
+    let peer!: JsonRpcRecordChannelHandlers;
+    let running = false;
+    let promptId = 0;
+    const steerCalls: Record<string, unknown>[] = [];
+    const emit = vi.fn(async () => undefined);
+    const requestInteraction = vi.fn(async () => ({ kind: "selected" as const, value: "allow_once" }));
+    const catalogChanged = vi.fn();
+    const receive = (message: unknown) => peer.onData(JSON.stringify({ jsonrpc: "2.0", ...(message as Record<string, unknown>) }) + "\n");
+    const closeTransport = () => {
+      running = false;
+      peer.onExit(new TransportFault("process_exited", "Engine dropped mid-steer."));
+    };
+    const adapter = new ExtensionAcpAdapter({
+      id: "engine-steer",
+      generation: 1,
+      name: "Steer Engine",
+      approved: () => true,
+      open: async () => ({
+        transport: new StdioJsonRpcTransport({
+          channelFactory: () => ({
+            get running() { return running; },
+            async start(handlers) { peer = handlers; running = true; },
+            async close() { running = false; },
+            async write(bytes, admission) {
+              if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+              const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: Record<string, unknown> };
+              if (method === "initialize") {
+                receive({
+                  id,
+                  result: {
+                    protocolVersion: 1,
+                    ...(options.steeringSupported ? { _meta: { steering: { supported: true } } } : {})
+                  }
+                });
+              } else if (method === "session/new") {
+                receive({ id, result: { sessionId: "native-steer" } });
+              } else if (method === "session/prompt") {
+                promptId = id;
+              } else if (method === "_session/steering") {
+                steerCalls.push(params);
+                options.onSteer?.(id, params, receive, closeTransport);
+              }
+            }
+          })
+        }),
+        assertCurrent: () => undefined,
+        release: async () => undefined
+      }),
+      readBlob: async () => new Uint8Array(),
+      catalogChanged,
+      sessionCatalogChanged: () => undefined,
+      emitBackground: async () => undefined
+    });
+    const context: AdapterContext = {
+      sessionId: "session-steer",
+      generation: 1,
+      target: { id: "target-steer", backendId: "engine-steer", displayName: "Repo", workspaceRoot: "D:\\repo", managed: false, trusted: true },
+      signal: new AbortController().signal,
+      emit,
+      requestInteraction,
+      storeArtifact: async () => { throw new Error("not used"); },
+      artifactCapacityBytes: 1024 * 1024
+    };
+    const start = () => adapter.createSession({
+      target: context.target, fastMode: false, permissionMode: "ask"
+    }, context);
+    const finishPrompt = () => receive({ id: promptId, result: { stopReason: "end_turn" } });
+    return { adapter, context, emit, requestInteraction, catalogChanged, steerCalls, receive, start, finishPrompt };
+  };
+
+  // 1. Advertises turn.steer when _meta.steering.supported === true, sends idleBehavior: "promptRequired",
+  //    refuses while permission is pending, and distinguishes promptRequired vs injected/queued.
+  let steerMode: "injected" | "queued" | "promptRequired" = "injected";
+  const f = createSteerFixture({
+    steeringSupported: true,
+    onSteer: (id, _params, receive) => {
+      receive({ id, result: { outcome: steerMode } });
+    }
+  });
+  let releasePermission!: () => void;
+  const pendingPermission = new Promise<void>((resolve) => { releasePermission = resolve; });
+  try {
+    await f.start();
+    expect((await f.adapter.describe()).capabilities.get("turn.steer")?.supported).toBe(true);
+    expect(f.catalogChanged).toHaveBeenCalledWith(expect.objectContaining({ steering: true }));
+
+    // Refuses when idle (no active turn)
+    await expect(f.adapter.send({
+      text: "Too early", disposition: "steer", images: [], files: [], mentions: []
+    }, f.context)).rejects.toMatchObject({
+      publicError: { code: "NATIVE_STEER_NOT_ACTIVE", stateMayHaveChanged: false }
+    });
+    expect(f.steerCalls).toHaveLength(0);
+
+    // Start active turn
+    await f.adapter.send({ text: "Initial turn", disposition: "prompt", images: [], files: [], mentions: [] }, {
+      ...f.context, inputQueueItemId: "q-1", inputAttemptId: "a-1"
+    });
+    f.receive({ method: "session/update", params: { sessionId: "native-steer", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working..." } } } });
+
+    // Refuses while a permission interaction is pending (without touching the wire)
+    f.requestInteraction.mockImplementationOnce(async () => {
+      await pendingPermission;
+      return { kind: "selected", value: "allow_once" } as const;
+    });
+    f.receive({
+      id: 901,
+      method: "session/request_permission",
+      params: {
+        sessionId: "native-steer",
+        toolCall: { title: "Edit file" },
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }]
+      }
+    });
+    await vi.waitFor(() => expect(f.requestInteraction).toHaveBeenCalledOnce());
+    await expect(f.adapter.send({
+      text: "Blocked by permission", disposition: "steer", images: [], files: [], mentions: []
+    }, f.context)).rejects.toMatchObject({
+      publicError: { code: "NATIVE_STEER_NOT_ACTIVE", stateMayHaveChanged: false }
+    });
+    expect(f.steerCalls).toHaveLength(0);
+    releasePermission();
+    await vi.waitFor(() => expect(f.requestInteraction).toHaveBeenCalledOnce());
+    // Allow permission handler finally block to settle
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Injected steer succeeds with idleBehavior: "promptRequired" and flushes pending turn text segment
+    steerMode = "injected";
+    const onSteerDispatch = vi.fn();
+    await f.adapter.send({
+      text: "Focus on tests", disposition: "steer", images: [], files: [], mentions: []
+    }, { ...f.context, onNativeTurnDispatch: onSteerDispatch });
+    expect(onSteerDispatch).toHaveBeenCalledOnce();
+    expect(f.steerCalls[0]).toEqual({
+      sessionId: "native-steer",
+      prompt: [{ type: "text", text: "Focus on tests" }],
+      _meta: { steering: { idleBehavior: "promptRequired" } }
+    });
+    expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "message_complete", role: "assistant" }));
+
+    // Queued steer succeeds
+    steerMode = "queued";
+    await f.adapter.send({ text: "Queued note", disposition: "steer", images: [], files: [], mentions: [] }, f.context);
+
+    // promptRequired explicit rejection sets stateMayHaveChanged: false
+    steerMode = "promptRequired";
+    await expect(f.adapter.send({
+      text: "Just finished", disposition: "steer", images: [], files: [], mentions: []
+    }, f.context)).rejects.toMatchObject({
+      publicError: { code: "NATIVE_STEER_NOT_ACTIVE", stateMayHaveChanged: false }
+    });
+
+    f.finishPrompt();
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+  } finally {
+    releasePermission();
+    await f.adapter.dispose();
+  }
+
+  // 2. -32601 disables steering for this instance and updates describe().capabilities.get("turn.steer") to false
+  const fUnsupported = createSteerFixture({
+    steeringSupported: true,
+    onSteer: (id, _params, receive) => {
+      receive({ id, error: { code: -32601, message: "Method not found" } });
+    }
+  });
+  try {
+    await fUnsupported.start();
+    expect((await fUnsupported.adapter.describe()).capabilities.get("turn.steer")?.supported).toBe(true);
+    await fUnsupported.adapter.send({ text: "Start", disposition: "prompt", images: [], files: [], mentions: [] }, fUnsupported.context);
+    await expect(fUnsupported.adapter.send({
+      text: "Steer unsupported", disposition: "steer", images: [], files: [], mentions: []
+    }, fUnsupported.context)).rejects.toMatchObject({
+      publicError: { code: "ACP_STEERING_UNSUPPORTED", stateMayHaveChanged: false }
+    });
+    expect((await fUnsupported.adapter.describe()).capabilities.get("turn.steer")?.supported).toBe(false);
+    // Subsequent steer fails locally without writing to wire
+    await expect(fUnsupported.adapter.send({
+      text: "Second steer", disposition: "steer", images: [], files: [], mentions: []
+    }, fUnsupported.context)).rejects.toMatchObject({
+      publicError: { code: "ACP_STEERING_UNSUPPORTED", stateMayHaveChanged: false }
+    });
+    expect(fUnsupported.steerCalls).toHaveLength(1);
+    fUnsupported.finishPrompt();
+  } finally {
+    await fUnsupported.adapter.dispose();
+  }
+
+  // 3. Transport drop mid-steer reports stateMayHaveChanged: true (unknown outcome)
+  const fDrop = createSteerFixture({
+    steeringSupported: true,
+    onSteer: (_id, _params, _receive, closeTransport) => {
+      closeTransport();
+    }
+  });
+  try {
+    await fDrop.start();
+    await fDrop.adapter.send({ text: "Start", disposition: "prompt", images: [], files: [], mentions: [] }, fDrop.context);
+    await expect(fDrop.adapter.send({
+      text: "Dropped mid-flight", disposition: "steer", images: [], files: [], mentions: []
+    }, fDrop.context)).rejects.toMatchObject({
+      publicError: { code: "ACP_STEERING_OUTCOME_UNKNOWN", stateMayHaveChanged: true }
+    });
+  } finally {
+    await fDrop.adapter.dispose();
+  }
+});
