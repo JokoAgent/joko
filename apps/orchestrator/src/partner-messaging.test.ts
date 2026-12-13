@@ -147,7 +147,8 @@ describe('Partner message routing', () => {
       if (mode === 'revoked' || mode === 'failed') { expect(returns()).toEqual([]); return; }
       expect(returns()).toMatchObject([{ connectionId: a.connection.id, conversationId: conversation.id,
         payload: { text: 'The checked public result.', partnerDeliveryOrigin: { queueItemId: source.queueItemId } } }]);
-      expect(JSON.stringify(returns())).not.toContain('Private child output.');
+      expect(JSON.stringify(returns(), (_key, value: unknown) => typeof value === 'bigint' ? value.toString() : value))
+        .not.toContain('Private child output.');
       expect(() => f.runtime!.assertOutboundCurrent(returns()[0]!)).not.toThrow();
       disable();
       expect(() => f.runtime!.assertOutboundCurrent(returns()[0]!)).toThrow();

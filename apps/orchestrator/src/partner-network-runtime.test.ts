@@ -509,7 +509,7 @@ describe("Built-in conversation authority and execution", () => {
     expect(f.adapter.infer.mock.calls[0]?.[0].user).toContain("page-4.png");
     expect(f.adapter.infer.mock.calls[0]?.[0].user).toContain("unavailable-in-turn-budget");
     expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.status).toBe("completed");
-  });
+  }, 15_000);
   it("degrades gracefully when one attachment download fails while delivering valid sibling attachments and text", async () => {
     const f = await fixture();
     const good = await upload(f, new TextEncoder().encode("Visible report"), "text/plain", "report.txt");

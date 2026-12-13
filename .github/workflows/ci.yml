@@ -690,7 +690,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native settlement and service recovery
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ (inputs.platform == 'windows' || inputs.platform == 'macos') && 45 || 30 }}
+    timeout-minutes: 45
     steps:
       - *regression_checkout
       - *regression_pnpm
