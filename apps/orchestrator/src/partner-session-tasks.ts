@@ -5,6 +5,8 @@ import { basename, isAbsolute, resolve } from "node:path";
 import { redactSecrets, type PartnerSessionTaskReceipt, type PromptInput, type RunDescriptor, type TargetDescriptor } from "@joko/core";
 import { NotFoundError, type OperationalStore, type PartnerModelRouteRecord, type PartnerProfileRecord, type QueueItemRecord } from "@joko/store";
 import type { PartnerManager } from "./partner-manager.js";
+import type { BridgeToolCallContext } from "./mcp-router.js";
+import { capturePartnerTaskReply, PARTNER_TASK_RETURNS, type PartnerTaskReplySource, type PartnerTaskReturn } from "./partner-task-reply.js";
 import type { SessionHost, InteractionDecisionSubmission } from "./session-host.js";
 import type { WorkspaceService } from "./workspace-service.js";
 import { checkPartnerWorkbenchProject } from "./partner-workbench-project.js";
@@ -43,6 +45,7 @@ export interface PartnerSessionTaskRecord {
   readonly result?: string; readonly error?: string; readonly deliveredExecution?: number;
   readonly group?: PartnerSessionTaskGroupOrigin; readonly groupFallback?: true; readonly groupDeliveryError?: string;
   readonly topicOperationId?: string;
+  readonly messagingReply?: PartnerTaskReplySource;
 }
 export class PartnerSessionTaskError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = "PartnerSessionTaskError"; }
@@ -162,7 +165,8 @@ export class PartnerSessionTaskManager {
     }
     return { current: profile.taskModelOverride ?? this.host.getSessionRuntimeControl(sessionId).effective, partnerRevision: profile.revision.toString(), available };
   }
-  start(sessionId: string, id: string, input: StartPartnerSessionTask, assertCaller: () => void): Promise<PartnerSessionTaskRecord> {
+  start(sessionId: string, id: string, input: StartPartnerSessionTask, assertCaller: () => void,
+    source?: BridgeToolCallContext["inputQueueItem"]): Promise<PartnerSessionTaskRecord> {
     return this.#serial(id, async () => {
       assertCaller(); const caller = this.caller(sessionId), { profile } = caller;
       const assertAdmission = () => { assertCaller(); caller.assertCurrent(); };
@@ -196,7 +200,9 @@ export class PartnerSessionTaskManager {
       assertAdmission(); frozen.assertCurrent();
       const targetId = `partner-task-target:${hash(JSON.stringify([profile.id, home.id, route.backendId, directory, actual])).slice(0, 32)}`;
       const createdAt = this.now();
+      const messagingReply = caller.group || caller.topic ? undefined : capturePartnerTaskReply(this.store, sessionId, profile.id, source);
       let task: PartnerSessionTaskRecord = { version: 1, id, partnerId: profile.id, parentSessionId: sessionId, requestFingerprint: fingerprint,
+        ...(messagingReply ? { messagingReply } : {}),
         title: normalized.title ?? normalized.instruction.split("\n")[0]!.slice(0, 120), objective: normalized.instruction, contextRefs: normalized.contextRefs,
         targetId, directory, realDirectory: actual, useWorktree: normalized.useWorktree, route,
         routes: selected || profile.taskModelOverride ? [route] : profile.capabilities.modelChain.map(item => ({ ...item })),
@@ -662,9 +668,19 @@ export class PartnerSessionTaskManager {
       const artifacts = task.sessionId ? this.store.listArtifacts({ sessionId: task.sessionId, runIds, limit: 100 })
         .map(item => ({ id: item.blob.id, name: item.blob.fileName ?? "Artifact", mimeType: item.blob.mimeType })) : [];
       const payload = { taskId: task.id, sessionId: task.sessionId, title: task.title, status: task.status, result: task.result, error: task.error, artifacts };
-      this.host.enqueueServiceInput({ operationId: `${task.id}:result:${task.execution}`, sessionId: parent.id, source: "system",
+      const operationId = `${task.id}:result:${task.execution}`;
+      this.host.enqueueServiceInput({ operationId, sessionId: parent.id, source: "system",
         originSessionId: task.sessionId, prompt: prompt(`Independent task returned. Review its result and present the useful outcome to the user.\n${JSON.stringify(payload)}`),
-        onAdmitted: () => this.#save({ ...task, deliveredExecution: task.execution, updatedAt: this.now() }) });
+        onAdmitted: (store, receipt) => {
+          // A system summary is not a second inbound message. Bind its exact
+          // Run in the admission transaction, only for the original execution.
+          if (task.messagingReply && task.execution === 1 && task.sessionId && parent.id === task.parentSessionId) {
+            store.setSetting("service", PARTNER_TASK_RETURNS, receipt.runId, { source: task.messagingReply,
+              sessionId: parent.id, partnerId: task.partnerId, operationId, queueItemId: receipt.queueItemId,
+              childSessionId: task.sessionId } satisfies PartnerTaskReturn);
+          }
+          this.#save({ ...task, deliveredExecution: task.execution, updatedAt: this.now() });
+        } });
     } catch (error) {
       if (error instanceof NotFoundError && task.sessionId && task.runId) {
         persistSessionTaskActivity(this.store, task.sessionId, { runId: task.runId, completionNotification: "none" });
@@ -837,7 +853,7 @@ function normalizeStart(input: StartPartnerSessionTask) {
 function readRecord(value: unknown): PartnerSessionTaskRecord {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw changed(); const row = value as Record<string, unknown>;
   const required = ["version", "id", "partnerId", "parentSessionId", "requestFingerprint", "title", "objective", "contextRefs", "targetId", "directory", "realDirectory", "useWorktree", "route", "routes", "explicitModel", "permissionMode", "planMode", "timeoutMs", "deadlineAt", "createdAt", "updatedAt", "execution", "executionRunIds", "status", "control"];
-  const optional = ["sessionId", "runId", "pauseAt", "queuePauseRevision", "result", "error", "deliveredExecution", "group", "groupFallback", "groupDeliveryError", "topicOperationId"];
+  const optional = ["sessionId", "runId", "pauseAt", "queuePauseRevision", "result", "error", "deliveredExecution", "group", "groupFallback", "groupDeliveryError", "topicOperationId", "messagingReply"];
   if (required.some(key => !Object.hasOwn(row, key)) || Object.keys(row).some(key => !required.includes(key) && !optional.includes(key)) || row["version"] !== 1
     || ["id", "partnerId", "parentSessionId", "title", "objective", "targetId", "directory", "realDirectory"].some(key => typeof row[key] !== "string" || !row[key])
     || !/^[a-f0-9]{64}$/u.test(String(row["requestFingerprint"])) || !["preparing", "queued", "running", "waiting", "completed", "failed", "cancelled", "timed-out", "unknown"].includes(String(row["status"]))
@@ -856,6 +872,10 @@ function readRecord(value: unknown): PartnerSessionTaskRecord {
   if (row["topicOperationId"] !== undefined && (typeof row["topicOperationId"] !== "string"
     || row["topicOperationId"].length < 1 || row["topicOperationId"].length > 256 || row["group"] !== undefined)) throw changed();
   if (row["group"] !== undefined) readPartnerSessionTaskGroupOrigin(row["group"]);
+  const reply = row["messagingReply"] as Partial<PartnerTaskReplySource> | undefined;
+  if (reply !== undefined && (!reply || typeof reply.queueItemId !== "string" || !reply.queueItemId
+    || typeof reply.routeDigest !== "string" || !/^[a-f0-9]{64}$/u.test(reply.routeDigest)
+    || Object.keys(reply).length !== 2 || row["topicOperationId"] !== undefined || row["group"] !== undefined)) throw changed();
   return value as PartnerSessionTaskRecord;
 }
 function validRoute(value: unknown) {

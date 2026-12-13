@@ -808,6 +808,9 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts -t 'cancels only the original pending project creation|requires a durable plan before remote checkout'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePendingNewTaskConversation.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'dispatched creation|closes the stop gate before pending persistence'
+      - name: Return an independent task summary to its original Partner messaging conversation
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-messaging.test.ts -t 'returns the parent summary|routes a safe native overflow recovery'
       - name: Recover terminal messaging progress from original delivery receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |

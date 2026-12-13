@@ -7,6 +7,7 @@ import { StoreError, NotFoundError, type ConnectionRecord, type MessagingConnect
 import type { PartnerManager } from './partner-manager.js';
 import type { SessionHost } from './session-host.js';
 import type { MessagingManager } from './messaging-manager.js';
+import { taskReplyDigest, type PartnerTaskReplySource } from './partner-task-reply.js';
 import type { BridgeToolProvider, BridgeToolCallContext, McpToolDescriptor } from './mcp-router.js';
 
 const SCOPE = 'partner.messaging.v1';
@@ -30,6 +31,7 @@ export interface PartnerMessagingRestart {
 export interface PartnerMessageDeliveryOrigin {
   readonly partnerId: string; readonly profileRevision: string; readonly sessionId: string;
   readonly queueItemId: string; readonly generation: number; readonly bindingFingerprint: string; readonly bindingRevision: number;
+  readonly taskReplyDigest?: string;
 }
 
 /** Uses the existing channel worker and Partner/Host owners. Binding never
@@ -340,6 +342,26 @@ export class PartnerMessagingRuntime {
     });
   }
 
+  taskReplyDestination(source: PartnerTaskReplySource, sessionId: string, partnerId: string) {
+    const { store, partners, profiles } = this.options;
+    const queue = store.getQueueItem(source.queueItemId), message = queue.body.messagingOrigin;
+    if (!message || queue.sessionId !== sessionId || message.partnerId !== partnerId
+      || taskReplyDigest(store, queue) !== source.routeDigest) throw new StoreError('The original task reply route changed.');
+    this.assertQueueCurrent(queue);
+    const request = store.getMessagingInboundRequest(message.requestId);
+    const conversation = store.getMessagingConversation(message.conversationId);
+    const session = store.getSession(sessionId).descriptor, profile = partners.getPartner(partnerId);
+    const link = profiles.getSessionLink(sessionId);
+    if (request.status !== 'completed' || request.protectedContent || conversation.sessionGeneration !== session.binding.generation
+      || link?.role === 'canonical' && (!message.isOwner || conversation.conversationKind !== 'direct')) {
+      throw new StoreError('The original task reply is no longer authorized.');
+    }
+    return { connectionId: message.connectionId, conversationId: conversation.id, expectedConnectionGeneration: message.channelGeneration,
+      partnerId, origin: { partnerId, profileRevision: profile.revision.toString(), sessionId, queueItemId: queue.id,
+        generation: session.binding.generation, bindingFingerprint: digest(session.binding.opaqueRef),
+        bindingRevision: message.bindingRevision, taskReplyDigest: source.routeDigest } satisfies PartnerMessageDeliveryOrigin };
+  }
+
   assertOutboundCurrent(delivery: MessagingDeliveryRecord): void {
     if (!delivery.payload || typeof delivery.payload !== 'object' || Array.isArray(delivery.payload)) return;
     const source = (delivery.payload as Record<string, unknown>)['partnerDeliveryOrigin'];
@@ -354,7 +376,13 @@ export class PartnerMessagingRuntime {
       || session.binding.generation !== origin['generation'] || digest(session.binding.opaqueRef) !== origin['bindingFingerprint']
       || session.archived || session.deletedAt !== undefined || queue.sessionId !== session.id
       || binding.partnerId !== profile.id || binding.revision !== origin['bindingRevision']) throw new StoreError('The approved Partner message delivery was retired.');
-    if (queue.body.messagingOrigin) this.assertQueueCurrent(queue);
+    if (origin['taskReplyDigest'] !== undefined) {
+      if (typeof origin['taskReplyDigest'] !== 'string') throw new StoreError('Invalid task reply source.');
+      const destination = this.taskReplyDestination({ queueItemId: queue.id, routeDigest: origin['taskReplyDigest'] }, session.id, profile.id);
+      if (destination.connectionId !== delivery.connectionId || destination.conversationId !== delivery.conversationId) {
+        throw new StoreError('The task reply recipient changed.');
+      }
+    } else if (queue.body.messagingOrigin) this.assertQueueCurrent(queue);
     const conversation = this.options.store.getMessagingConversation(delivery.conversationId);
     if (conversation.status !== 'active' || conversation.partnerId !== profile.id || conversation.partnerBindingRevision !== binding.revision
       || conversation.channelGeneration !== delivery.channelGeneration) throw new StoreError('The original message recipient changed.');

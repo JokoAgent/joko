@@ -6,13 +6,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OperationalStore, PartnerStore, operationBodyHash } from '@joko/store';
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from '@joko/testkit';
 import type { MessagingInboundMessage } from '@joko/messaging';
-import { JokoError } from '@joko/core';
+import { JokoError, type AdapterContext } from '@joko/core';
 import { ArtifactStore } from './artifact-store.js';
 import { OperationalArtifactRepository } from './artifact-repository.js';
 import { CredentialManager } from './credential-manager.js';
 import { CredentialVault } from './credential-vault.js';
 import { SessionHost } from './session-host.js';
 import { PartnerManager } from './partner-manager.js';
+import { PartnerSessionTaskManager } from './partner-session-tasks.js';
+import { PartnerSessionTaskTools } from './partner-session-task-tools.js';
+import { PARTNER_TASK_RETURNS } from './partner-task-reply.js';
+import { WorkspaceService } from './workspace-service.js';
 import { MessagingManager } from './messaging-manager.js';
 import { PartnerMessagingRuntime, PartnerMessagingTools, messageToolNeedsConfirmation } from './partner-messaging.js';
 
@@ -64,10 +68,91 @@ async function fixture() {
     return (await runtime!.resolve(conversation, message))!;
   };
   cleanups.push(async () => { await messaging.close(); await host.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
-  return { root, store, profiles, artifacts, adapter, host, partners, partner, owner, messaging, runtime, connect, event, resolve };
+  return { root, store, profiles, artifacts, credentials, vault, adapter, host, partners, partner, owner, messaging, runtime, connect, event, resolve };
 }
 
 describe('Partner message routing', () => {
+  it.each(['completed', 'revoked', 'restart', 'failed'] as const)(
+    'returns the parent summary to the exact original message once across %s', async mode => {
+      const f = await fixture(), a = await f.connect(), b = await f.connect(), message = f.event(a.connection.id);
+      const conversation = await f.resolve(message), parent = f.store.getSession(conversation.sessionId!).descriptor;
+      const workspaces = new WorkspaceService();
+      const tasks = new PartnerSessionTaskManager(f.store, f.partners, f.host, workspaces, f.root);
+      await tasks.initialize();
+      cleanups.push(async () => { await tasks.close(); await workspaces.close(); });
+      const tools = new PartnerSessionTaskTools(tasks);
+      const send = vi.spyOn(f.adapter, 'send').mockImplementation(async () => {});
+      const complete = async (context: AdapterContext, text: string) => {
+        await context.emit({ type: 'message_complete', role: 'assistant', blocks: [{ kind: 'text', text }] });
+        await context.emit({ type: 'done', outcome: 'completed' });
+      };
+      const request = f.store.createMessagingInboundRequest({ connectionId: a.connection.id, expectedChannelGeneration: a.connection.generation,
+        conversationId: conversation.id, providerRequestIds: message.providerRequestIds, providerMessageId: message.messageId,
+        bodyHash: operationBodyHash(message), protectedContent: false, occurredAt: Date.now(), receivedAt: Date.now() }).request;
+      const operationId = `messaging-input-${request.id}`;
+      const { value: source } = f.host.enqueueServiceInput({ operationId, sessionId: parent.id, source: 'system',
+        prompt: { text: message.text, mentions: [], images: [], files: [], disposition: 'prompt',
+          messagingOrigin: f.runtime!.origin(conversation, message, request.id)! },
+        onAdmitted: (store, receipt) => { store.bindMessagingInboundAdmission({ requestId: request.id, expectedRevision: request.revision,
+          conversationId: conversation.id, operationId, runId: receipt.runId, queueItemId: receipt.queueItemId, attemptId: receipt.attemptId }); } });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      const caller = { sessionId: parent.id, targetId: parent.targetId, generation: parent.binding.generation, effectIdentity: 'a'.repeat(64),
+        inputQueueItem: { id: source.queueItemId, runId: source.runId, attemptId: source.attemptId }, assertCurrent: () => undefined };
+      const started = await tools.callTool('start_session_task', { instruction: 'Check the independent result.' }, undefined, caller);
+      expect(started.isError, JSON.stringify(started)).toBe(false);
+      const task = tasks.list(f.partner.id)[0]!;
+      expect(task.messagingReply).toMatchObject({ queueItemId: source.queueItemId });
+      expect(JSON.stringify(task.messagingReply)).not.toContain(message.text);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      await complete(send.mock.calls[0]![1], 'I will check.');
+      await vi.waitFor(() => expect(f.store.getMessagingInboundRequest(request.id).status).toBe('completed'));
+      // Another conversation on the same canonical task must not receive the callback.
+      expect((await f.resolve(f.event(b.connection.id))).sessionId).toBe(parent.id);
+      await complete(send.mock.calls[1]![1], 'Private child output.');
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3), { timeout: 5000 });
+      const [input, summary] = send.mock.calls[2]!;
+      expect(summary.sessionId).toBe(parent.id);
+      expect(input.messagingOrigin).toBeUndefined();
+      const [record] = f.store.listSettings('service', PARTNER_TASK_RETURNS);
+      const runId = record!.key;
+      expect(f.store.findMessagingInboundRequestByRunId(runId)).toBeUndefined();
+      const disable = () => {
+        const current = f.store.getMessagingConnection(a.connection.id);
+        f.store.setMessagingConnectionEnabled({ connectionId: current.id, expectedRevision: current.revision, expectedGeneration: current.generation, enabled: false });
+      };
+      if (mode === 'revoked') disable();
+      if (mode === 'restart') await f.messaging.close();
+      if (mode === 'failed') {
+        await summary.emit({ type: 'error', terminal: true, error: { code: 'FAILED', message: 'private error',
+          phase: 'stream', retryable: false, stateMayHaveChanged: true, recovery: 'Inspect the original task.' } });
+        await summary.emit({ type: 'done', outcome: 'failed' });
+      } else await complete(summary, 'The checked public result.');
+      await vi.waitFor(() => expect(f.store.getRun(runId).descriptor.state).toBe(mode === 'failed' ? 'failed' : 'completed'));
+      const returns = () => f.store.listMessagingDeliveries().filter(item => item.dedupeKey.startsWith('partner-send:partner-task-return:'));
+      let active = f.messaging;
+      if (mode === 'restart') {
+        expect(returns()).toEqual([]);
+        expect(f.store.listSettings('service', PARTNER_TASK_RETURNS)).toHaveLength(1);
+        const recovered = new MessagingManager({ store: f.store, credentials: f.credentials, contextVault: f.vault,
+          sessionHost: f.host, artifacts: f.artifacts });
+        recovered.setPartnerRuntime(f.runtime!);
+        cleanups.push(() => recovered.close());
+        await recovered.initialize();
+        active = recovered;
+      }
+      await vi.waitFor(() => expect(f.store.listSettings('service', PARTNER_TASK_RETURNS)).toEqual([]));
+      expect(returns()).toHaveLength(mode === 'revoked' || mode === 'failed' ? 0 : 1);
+      await active.onRunSettled({ sessionId: parent.id, runId, outcome: mode === 'failed' ? 'failed' : 'completed' });
+      expect(f.store.getMessagingInboundRequest(request.id).status).toBe('completed');
+      if (mode === 'revoked' || mode === 'failed') { expect(returns()).toEqual([]); return; }
+      expect(returns()).toMatchObject([{ connectionId: a.connection.id, conversationId: conversation.id,
+        payload: { text: 'The checked public result.', partnerDeliveryOrigin: { queueItemId: source.queueItemId } } }]);
+      expect(JSON.stringify(returns())).not.toContain('Private child output.');
+      expect(() => f.runtime!.assertOutboundCurrent(returns()[0]!)).not.toThrow();
+      disable();
+      expect(() => f.runtime!.assertOutboundCurrent(returns()[0]!)).toThrow();
+    }, 20_000);
+
   it('forces confirmation for writes hidden by dispatch wrappers and keeps known reads in the original policy', () => {
     expect(messageToolNeedsConfirmation('Read', {})).toBe(false);
     expect(messageToolNeedsConfirmation('call_tool', { name: 'Read', args: { path: 'notes.md' } })).toBe(false);

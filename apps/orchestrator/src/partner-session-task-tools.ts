@@ -109,7 +109,7 @@ export class PartnerSessionTaskTools implements BridgeToolProvider {
           ...(input["use_worktree"] === undefined ? {} : { useWorktree: boolean(input["use_worktree"]) }),
           ...(input["timeout_ms"] === undefined ? {} : { timeoutMs: integer(input["timeout_ms"], 1_000, 86_400_000) }),
           ...(input["context_refs"] === undefined ? {} : { contextRefs: strings(input["context_refs"], 32, 512) }), ...(selection ? { modelSelection: selection } : {}) };
-        value = this.manager.view(await this.manager.start(context.sessionId, `partner-session-task:${effect(context)}`, start, assertCurrent));
+        value = this.manager.view(await this.manager.start(context.sessionId, `partner-session-task:${effect(context)}`, start, assertCurrent, context.inputQueueItem));
       } else if (name === "check_session_task") {
         keys(input, ["task_id", "queued_message_id"]); const task = await this.manager.check(context.sessionId, required(input, "task_id", 256));
         value = { ...this.manager.view(task, context.sessionId), ...(input["queued_message_id"] === undefined ? {} : { message_receipt: this.manager.messageReceipt(context.sessionId, task, required(input, "queued_message_id", 256)) }) };

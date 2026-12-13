@@ -93,6 +93,7 @@ import {
 import type { PersistedEvent } from '@joko/store';
 import type { ConnectionRecord } from '@joko/store';
 import type { PartnerMessagingRuntime, PartnerMessagingBinding, PartnerMessageDeliveryOrigin } from './partner-messaging.js';
+import { PARTNER_TASK_RETURNS, type PartnerTaskReturn } from './partner-task-reply.js';
 import type { ArtifactStore, DispatchInputArtifacts } from "./artifact-store.js";
 import type { ContactManager } from "./contact-manager.js";
 import type { CredentialManager } from "./credential-manager.js";
@@ -721,6 +722,17 @@ export class MessagingManager {
   }
 
   async #recoverStartupReceipts(): Promise<void> {
+    for (const row of this.#store.listSettings("service", PARTNER_TASK_RETURNS)) {
+      try {
+        const run = this.#store.findRun(row.key)?.descriptor;
+        if (!run) this.#store.deleteSetting("service", PARTNER_TASK_RETURNS, row.key);
+        else if (run.state === "completed" || run.state === "aborted" || run.state === "failed") {
+          this.#settlePartnerTaskReturn(run.sessionId, run.id, run.state);
+        }
+      } catch (error) {
+        this.#recordFailure("PARTNER_TASK_RETURN_RECOVERY_FAILED", undefined, error);
+      }
+    }
     // Host recovery can settle accepted work before Messaging starts its workers.
     // Read all pages before projecting terminal status, which changes the queued set.
     const requests = listAllMessagingInboundRequests(this.#store, { statuses: ["queued"] });
@@ -1662,6 +1674,42 @@ export class MessagingManager {
       && sameMessagingAddress(owner, event.address);
   }
 
+  #settlePartnerTaskReturn(sessionId: string, runId: string, outcome: "completed" | "aborted" | "failed"): void {
+    const runtime = this.#partnerRuntime;
+    if (!runtime) return;
+    const pending = this.#store.findSetting<PartnerTaskReturn>("service", PARTNER_TASK_RETURNS, runId)?.value;
+    if (!pending || pending.sessionId !== sessionId) return;
+    const run = this.#store.findRun(runId)?.descriptor;
+    if (run?.sessionId !== sessionId || run.source !== "system" || run.state !== outcome) return;
+    const retire = () => this.#store.deleteSetting("service", PARTNER_TASK_RETURNS, runId);
+    if (outcome !== "completed") { retire(); return; }
+    const route = () => {
+      const callback = this.#store.getQueueItem(pending.queueItemId);
+      const operation = this.#store.getOperation(pending.operationId);
+      if (callback.sessionId !== sessionId || callback.runId !== runId || callback.operationId !== pending.operationId
+        || callback.body.messagingOrigin || operation.kind !== "service_send_input" || operation.status !== "completed"
+        || !isRecord(operation.body) || operation.body["originSessionId"] !== pending.childSessionId
+        || this.#store.getSession(pending.childSessionId).descriptor.deletedAt !== undefined) {
+        throw invalid("The original independent task summary was retired.");
+      }
+      return runtime.taskReplyDestination(pending.source, sessionId, pending.partnerId);
+    };
+    let destination: ReturnType<typeof route>;
+    try { destination = route(); }
+    catch {
+      // The private parent still has the result. A retired address never
+      // falls back to another current conversation or newly paired device.
+      retire(); return;
+    }
+    const output = this.#completedRunOutput(sessionId, runId);
+    const text = output.text.trim() === "NO_REPLY" ? "" : redactSecrets(output.text);
+    if (text.trim() || output.attachments.length) {
+      this.enqueuePartnerMessage({ ...destination, operationId: `partner-task-return:${runId}`,
+        text, attachments: output.attachments, assertCurrent: route });
+    }
+    retire();
+  }
+
   /** Called only after SessionHost has made Run/Attempt/Queue terminal state durable. */
   async onRunSettled(input: {
     readonly sessionId: string;
@@ -1675,12 +1723,16 @@ export class MessagingManager {
     const recovery = this.#store.findPendingContextRebuild(input.sessionId);
     if (input.recovering || input.outcome === 'failed' && recovery?.reason === 'context_overflow' && recovery.replaySafe && recovery.sourceRunId === input.runId) return;
     const request = this.#store.findMessagingInboundRequestByRunId(input.runId);
-    if (request?.runId === input.runId) this.#workers.get(request.connectionId)?.telegramHistorySelections?.delete(request.id);
-    if (request !== undefined) this.#stopWeChatPresence(request.id);
-    if (request !== undefined) this.#stopSlackPresence(request.id);
-    if (request !== undefined) this.#stopFeishuProgress(request.id);
-    if (request !== undefined) this.#stopReplyStream(request.id);
-    if (request === undefined || request.status !== "queued") return;
+    if (request === undefined) {
+      this.#settlePartnerTaskReturn(input.sessionId, input.runId, input.outcome);
+      return;
+    }
+    if (request.runId === input.runId) this.#workers.get(request.connectionId)?.telegramHistorySelections?.delete(request.id);
+    this.#stopWeChatPresence(request.id);
+    this.#stopSlackPresence(request.id);
+    this.#stopFeishuProgress(request.id);
+    this.#stopReplyStream(request.id);
+    if (request.status !== "queued") return;
     const conversation = request.conversationId === undefined
       ? undefined
       : this.#store.findMessagingConversation(request.conversationId);
@@ -4965,6 +5017,9 @@ export class MessagingManager {
           : this.#store.getSession(replyConversation.sessionId).descriptor.binding.opaqueRef;
         const context = transport.channel === "wechat" ? this.#weChatSendContext(connection, delivery) : undefined;
         const assertDeliveryCurrent = () => {
+          if (isRecord(delivery.payload) && delivery.payload["partnerDeliveryOrigin"] && !this.#partnerRuntime) {
+            throw new MessagingTransportError("cancelled", "The Partner delivery owner is unavailable.", { retryable: false, effect: "none" });
+          }
           signal.throwIfAborted(); this.#requireWorkerConnection(connection.id, connection.generation); this.#partnerRuntime?.assertOutboundCurrent(delivery);
           if (delivery.dedupeKey.startsWith(scheduleResultDedupePrefix) && !this.#scheduleResultCurrent?.(delivery)) {
             throw new MessagingTransportError("cancelled", "Schedule result delivery authority changed.", { effect: "none", retryable: false });
