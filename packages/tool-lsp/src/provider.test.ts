@@ -329,7 +329,7 @@ describe("TypeScript LSP bridge capabilities", () => {
     }
   });
 
-  it("resolves pnpm symlinked dependencies, @types packages, and workspace package links inside the workspace", async () => {
+  it("resolves pnpm symlinked dependencies, @types packages, and workspace package links inside the workspace", async context => {
     const fixture = await workspaceFixture();
     const storeLib = join(fixture.root, "node_modules", ".pnpm", "pnpm-lib@1.0.0", "node_modules", "pnpm-lib");
     const storeTypes = join(fixture.root, "node_modules", ".pnpm", "@types+pnpm-env@1.0.0", "node_modules", "@types", "pnpm-env");
@@ -358,8 +358,8 @@ describe("TypeScript LSP bridge capabilities", () => {
       await symlink(storeTypes, join(fixture.root, "node_modules", "@types", "pnpm-env"), linkType);
       await symlink(workspaceLib, join(appRoot, "node_modules", "@mono", "lib"), linkType);
     } catch (error) {
-      if (!isSymlinkUnavailable(error)) throw error;
-      return;
+      if (process.env["CI"] || !isSymlinkUnavailable(error)) throw error;
+      return context.skip("This machine cannot create directory links.");
     }
 
     await writeFile(join(appRoot, "tsconfig.json"), JSON.stringify({
@@ -403,21 +403,21 @@ describe("TypeScript LSP bridge capabilities", () => {
     }
   });
 
-  it("tolerates non-fatal tsconfig diagnostics, supports pnpm extends, and resolves solution project references", async () => {
+  it("tolerates non-fatal tsconfig diagnostics, supports pnpm extends, and resolves solution project references", async context => {
     const fixture = await workspaceFixture();
     const baseStore = join(fixture.root, "node_modules", ".pnpm", "@tsconfig+base@1.0.0", "node_modules", "@tsconfig", "base");
     await mkdir(baseStore, { recursive: true });
     await mkdir(join(fixture.root, "node_modules", "@tsconfig"), { recursive: true });
     await mkdir(join(fixture.root, "src"), { recursive: true });
     await writeFile(join(baseStore, "tsconfig.json"), JSON.stringify({
-      compilerOptions: { module: "ESNext", moduleResolution: "Bundler", strict: true }
+      compilerOptions: { module: "ESNext", moduleResolution: "Bundler", strict: true,
+        baseUrl: fixture.root, paths: { "@src/*": ["src/*"] } }
     }));
-    let linkedBase = false;
     try {
       await symlink(baseStore, join(fixture.root, "node_modules", "@tsconfig", "base"), process.platform === "win32" ? "junction" : "dir");
-      linkedBase = true;
     } catch (error) {
-      if (!isSymlinkUnavailable(error)) throw error;
+      if (process.env["CI"] || !isSymlinkUnavailable(error)) throw error;
+      return context.skip("This machine cannot create directory links.");
     }
 
     await writeFile(join(fixture.root, "tsconfig.json"), JSON.stringify({
@@ -425,14 +425,9 @@ describe("TypeScript LSP bridge capabilities", () => {
       references: [{ path: "./tsconfig.app.json" }]
     }));
     await writeFile(join(fixture.root, "tsconfig.app.json"), JSON.stringify({
-      ...(linkedBase ? { extends: "@tsconfig/base/tsconfig.json" } : {}),
-      compilerOptions: {
-        module: "ESNext",
-        moduleResolution: "Bundler",
-        baseUrl: ".",
-        paths: { "@src/*": ["src/*"] },
-        unknownFutureCompilerOption: true
-      },
+      // Only the linked base can resolve the query's alias.
+      extends: "@tsconfig/base/tsconfig.json",
+      compilerOptions: { unknownFutureCompilerOption: true },
       include: ["src/**/*.ts"]
     }));
     await writeFile(join(fixture.root, "src", "helper.ts"), 'export function answer(): "ok" { return "ok"; }\n');

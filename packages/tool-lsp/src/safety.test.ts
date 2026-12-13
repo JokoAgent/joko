@@ -128,13 +128,15 @@ describe("TypeScript LSP safety boundaries", () => {
     } finally { bridge.dispose(); }
   });
 
-  it("does not read nested pnpm-style symlinks or tsconfig extends escaping the workspace", async () => {
+  it("does not read nested pnpm-style symlinks or tsconfig extends escaping the workspace", async context => {
     const root = await temporaryRoot("dependency-escape");
     const outside = await temporaryRoot("outside-pnpm-escape");
     await writeFile(join(outside, "index.d.ts"), 'export const leaked: "outside-pnpm";\n');
     await writeFile(join(outside, "tsconfig.base.json"), JSON.stringify({
-      compilerOptions: { paths: { "@secret/*": [join(outside, "*")] } }
+      compilerOptions: { baseUrl: root, paths: { "@secret/*": ["*"] } }
     }));
+    // This local file is legal to read, but its alias only exists outside the grant.
+    await writeFile(join(root, "marker.ts"), 'export const marker = "foreign-config-applied" as const;\n');
     await mkdir(join(root, "node_modules", ".pnpm", "evil@1.0.0", "node_modules"), { recursive: true });
     try {
       const linkType = process.platform === "win32" ? "junction" : "dir";
@@ -145,18 +147,22 @@ describe("TypeScript LSP safety boundaries", () => {
         linkType
       );
     } catch (error) {
-      if (!isSymlinkUnavailable(error)) throw error;
-      return;
+      if (process.env["CI"] || !isSymlinkUnavailable(error)) throw error;
+      return context.skip("This machine cannot create directory links.");
     }
     await writeFile(join(root, "tsconfig.json"), JSON.stringify({
-      extends: "../outside-nonexistent-or-escape/tsconfig.base.json",
+      extends: "./node_modules/evil/tsconfig.base.json",
       include: ["*.ts"]
     }));
-    await writeFile(join(root, "main.ts"), 'import { leaked } from "evil";\nexport const local = 1;\nleaked;\n');
+    await writeFile(join(root, "main.ts"), 'import { leaked } from "evil";\nexport const local = 1;\nleaked;\nimport { marker } from "@secret/marker";\nmarker;\n');
     const bridge = new TypeScriptLspBridge();
     try {
       expect(JSON.stringify(await bridge.hover({ workspaceRoot: root, file: "main.ts", line: 3, column: 1 })))
         .not.toContain("outside-pnpm");
+      expect(JSON.stringify(await bridge.hover({ workspaceRoot: root, file: "main.ts", line: 5, column: 1 })))
+        .not.toContain("foreign-config-applied");
+      expect((await bridge.gotoDefinition({ workspaceRoot: root, file: "main.ts", line: 5, column: 1 })).items
+        .some(item => item.location.path === "marker.ts")).toBe(false);
       expect((await bridge.hover({ workspaceRoot: root, file: "main.ts", line: 2, column: 14 })).items[0]?.display)
         .toContain("1");
       await expect(bridge.outline({ workspaceRoot: root, file: "node_modules/evil/index.d.ts" }))
