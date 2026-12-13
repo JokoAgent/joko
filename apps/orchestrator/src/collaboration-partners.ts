@@ -84,6 +84,21 @@ export class CollaborationPartners {
     return preparing ? this.store.getCollaborationWorker(preparing.workerId) : this.store.findCollaborationWorkerBySession(sessionId);
   }
 
+  activeWorkerSessionsForPartner(partnerId: string): readonly string[] {
+    const sessions: string[] = [];
+    for (const worker of this.store.listCollaborationWorkers()) {
+      if (!worker.sessionId || worker.runtimeReleased || ["archived", "stopping", "stopped"].includes(worker.status)) continue;
+      const selected = assignedPartner(this.store, worker.id);
+      if (selected?.id !== partnerId) continue;
+      try {
+        if (this.workerHome(worker.sessionId, worker.targetId, worker.backendId) !== undefined) {
+          sessions.push(worker.sessionId);
+        }
+      } catch { /* Ineligible or retired workers are skipped. */ }
+    }
+    return sessions;
+  }
+
   hasWorkerPartner(sessionId: string): boolean {
     const worker = this.worker(sessionId);
     return worker !== undefined && assignedPartner(this.store, worker.id) !== undefined;

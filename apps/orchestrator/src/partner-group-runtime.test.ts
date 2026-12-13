@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
@@ -236,6 +237,79 @@ describe("Local Partners in collaboration Goals", () => {
     expect(memory.list(targetId)[0]!.body).toBe("Project guidance");
     await partners.setLifecycle(partner.id, partner.revision, "paused");
     await expect(call("memory_list")).rejects.toThrow("Worker no longer owns");
+  });
+
+  it("computes Partner connection and skill runtime identities for authorized Workers and clears them on revocation or shared Leads", async () => {
+    const { store, host, profiles, partners, collaborationPartners, root, members } = await fixture();
+    const partner = members[0]!;
+    const manager = new CollaborationGoalManager({ store, sessionHost: host, partners: collaborationPartners, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+    cleanups.push(() => manager.close());
+    await manager.initialize();
+    const targetId = "worker-identity-project";
+    await host.registerTarget({ id: targetId, displayName: "Project", backendId: profile.id, workspaceRoot: root, trusted: true, managed: false });
+    const connection = store.createConnection({ id: "identity-owner", name: "Owner", authKeyDigest: "identity-owner-key" });
+    const rpc = createClient(contract.CollaborationService, createRouterTransport(router =>
+      router.service(contract.CollaborationService, createCollaborationConnectService(manager, () => connection))));
+    const createWorker = async (label: string, shared: boolean) => {
+      const { sessionId: leadId } = (await host.createSession({ operationId: `${label}-id-lead`, connection, targetId, title: label,
+        permissionMode: "ask", fastMode: false, planMode: false })).value;
+      if (shared) new TaskShareStore(store).create({ sessionId: leadId, shareId: `${label}-shared-lead`, invitationSha256Hex: "2".repeat(64) });
+      const scope = { leadSessionId: leadId, expectedSessionGeneration: BigInt(store.getSession(leadId).descriptor.binding.generation) };
+      const goal = (await rpc.createCollaborationGoal({ ...scope, operationId: `${label}-id-goal`, title: label, objective: "Track identity" })).tree!.goal!;
+      const { worker } = await rpc.createCollaborationWorker({ operationId: `${label}-id-worker`, goalId: goal.goalId, callerLeadSessionId: leadId,
+        expectedGoalRevision: goal.revision, label, role: "reviewer", targetId, permissionMode: contract.PermissionMode.ASK,
+        partner: { id: partner.id, profileVersion: BigInt(partner.profileVersion) } });
+      return store.getSession(worker!.sessionId!).descriptor;
+    };
+    const privateSession = await createWorker("PrivateId", false);
+    const sharedSession = await createWorker("SharedId", true);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "worker-id.key")), storagePath: join(root, "worker-id.json") });
+    await credentials.initialize();
+    const router = new McpRouter({ store, credentials }); await router.initialize();
+    cleanups.push(async () => { await router.dispose(); });
+    const { PartnerConnectionPreferences, PartnerConnectionsManager } = await import("./partner-connections.js");
+    const { PartnerSkillsManager } = await import("./partner-skills.js");
+    const { SkillMutationCoordinator } = await import("./skill-mutation-coordinator.js");
+    const { PiResourceManager } = await import("./resource-manager.js");
+    const piResources = new PiResourceManager({
+      store,
+      managedRoot: join(root, "global-resources")
+    });
+    await piResources.initialize();
+    const readHome = (sessionId: string, tid: string, bid?: string) => collaborationPartners.workerHome(sessionId, tid, bid);
+    const refreshed: string[] = [];
+    const prefs = new PartnerConnectionPreferences(store);
+    const partnerConnections = new PartnerConnectionsManager(partners, profiles, store, prefs, router, undefined, piResources, undefined, readHome, readHome, id => {
+      refreshed.push(id);
+      for (const workerSid of collaborationPartners.activeWorkerSessionsForPartner(partner.id)) refreshed.push(workerSid);
+      return true;
+    });
+    const partnerSkills = new PartnerSkillsManager(partners, profiles, store, piResources, new SkillMutationCoordinator(), undefined, readHome);
+
+    const beforeConn = partnerConnections.runtimeIdentity(privateSession);
+    const beforeSkill = partnerSkills.runtimeIdentity(privateSession);
+    expect(beforeConn).toBeTypeOf("string");
+    expect(beforeSkill).toBeTypeOf("string");
+    expect(partnerConnections.runtimeIdentity(sharedSession)).toBeUndefined();
+    expect(partnerSkills.runtimeIdentity(sharedSession)).toBeUndefined();
+
+    // Updating Partner connection preferences changes Worker runtimeIdentity and triggers idle refresh
+    const current = partnerConnections.read(partner.id);
+    partnerConnections.update(create(contract.UpdatePartnerConnectionsRequestSchema, {
+      partnerId: partner.id,
+      expectedPartnerRevision: current.owner!.revision,
+      expectedCatalogRevision: current.catalogRevision,
+      mcp: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: [] },
+      toolsets: { mode: contract.PartnerConnectionMode.INHERIT, ids: [] },
+      skills: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: [] }
+    }));
+    expect(partnerConnections.runtimeIdentity(privateSession)).not.toBe(beforeConn);
+    expect(refreshed).toContain(privateSession.id);
+
+    // Pausing Partner revokes Worker runtime identity cleanly without throwing
+    await partners.setLifecycle(partner.id, partner.revision, "paused");
+    expect(partnerConnections.runtimeIdentity(privateSession)).toBeUndefined();
+    expect(partnerSkills.runtimeIdentity(privateSession)).toBeUndefined();
   });
 });
 

@@ -67,7 +67,7 @@ export class PartnerSkillsManager {
   constructor(readonly partners: PartnerManager, readonly profiles: PartnerStore, readonly store: OperationalStore,
     readonly resources: PiResourceManager, readonly mutations: SkillMutationCoordinator,
     readonly requestRefresh?: (sessionId: string) => boolean,
-    readonly groupHomeTarget: (sessionId: string, targetId: string) => string | undefined = () => undefined) {}
+    readonly groupHomeTarget: (sessionId: string, targetId: string, backendId?: string) => string | undefined = () => undefined) {}
   owner(partnerId: string, expected?: bigint, writable = false): contract.PartnerSkillsOwner {
     const profile = this.partners.getPartner(partnerId);
     if (profile.lifecycle === "deleted" || profile.initializationState !== "ready" || !profile.canonicalSessionId) return fail("Partner skills are unavailable.");
@@ -428,9 +428,24 @@ export class PartnerSkillsManager {
       description: field(input["description"], 280), body: field(input["body"], 65_536) }, signal, caller.assertCurrent, learningSave);
   }
   runtimeIdentity(session: SessionDescriptor): string | undefined {
-    const link = this.profiles.getSessionLink(session.id); if (!link) return undefined;
-    const profile = this.profiles.getPartner(link.partnerId);
-    if (profile.homeTargetId !== session.targetId && this.groupHomeTarget(session.id, session.targetId) !== profile.homeTargetId || profile.lifecycle === "deleted") return undefined;
+    const link = this.profiles.getSessionLink(session.id);
+    let homeTargetId: string | undefined;
+    if (!link) {
+      try { homeTargetId = this.groupHomeTarget(session.id, session.targetId, session.backendId); }
+      catch { return undefined; }
+    }
+    const profile = link
+      ? this.profiles.getPartner(link.partnerId)
+      : homeTargetId === undefined
+        ? undefined
+        : this.profiles.listPartners().find(item => item.homeTargetId === homeTargetId && item.lifecycle !== "deleted");
+    if (!profile || profile.lifecycle === "deleted") return undefined;
+    if (profile.homeTargetId !== session.targetId) {
+      let resolved: string | undefined;
+      try { resolved = homeTargetId ?? this.groupHomeTarget(session.id, session.targetId, session.backendId); }
+      catch { return undefined; }
+      if (resolved !== profile.homeTargetId) return undefined;
+    }
     return createHash("sha256").update(JSON.stringify(this.resources.listPartnerSkills(profile.id, profile.homeTargetId)
       .map(({ resource, slug }) => [resource.id, slug, resource.enabled, resource.discoveredRevision]).sort((a, b) => String(a[0]).localeCompare(String(b[0]), "en")))).digest("hex");
   }

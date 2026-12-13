@@ -55,7 +55,9 @@ export class PartnerConnectionsManager {
     readonly inheritedToolsetEnabled?: (sessionId: string, targetId: string, id: string) => boolean,
     readonly resources?: PiResourceManager,
     readonly skillMetadata?: (partnerId: string, signal: AbortSignal, backendId?: string) => Promise<readonly { id: string; name: string; nativeName: string; description: string }[]>,
-    readonly groupHomeTarget: (sessionId: string, targetId: string) => string | undefined = () => undefined) {}
+    readonly groupHomeTarget: (sessionId: string, targetId: string, backendId?: string) => string | undefined = () => undefined,
+    readonly readHomeTarget: (sessionId: string, targetId: string, backendId?: string) => string | undefined = groupHomeTarget,
+    readonly requestRefresh?: (sessionId: string) => boolean) {}
   owner(partnerId: string, expected?: bigint, writable = false): contract.PartnerConnectionsOwner {
     const profile = this.partners.getPartner(partnerId);
     if (profile.lifecycle === "deleted" || profile.initializationState !== "ready" || !profile.canonicalSessionId) throw new ConnectError("Partner connections are unavailable.", Code.FailedPrecondition);
@@ -144,7 +146,10 @@ export class PartnerConnectionsManager {
       }
       this.preferences.update(owner.homeTargetId, revision, next);
     });
-    return this.read(request.partnerId);
+    const refreshed = this.read(request.partnerId);
+    const canonical = this.profiles.getPartner(request.partnerId).canonicalSessionId;
+    if (canonical) this.requestRefresh?.(canonical);
+    return refreshed;
   }
   targetReferences(targetId: string) {
     if (!this.profiles.listPartners().some(profile => profile.homeTargetId === targetId && profile.lifecycle !== "deleted")) return undefined;
@@ -194,9 +199,24 @@ export class PartnerConnectionsManager {
     return { mode: "explicit", overrides: Object.freeze(Object.fromEntries(overrides)), assertCurrent };
   }
   runtimeIdentity(session: SessionDescriptor): string | undefined {
-    const link = this.profiles.getSessionLink(session.id); if (!link) return undefined;
-    const profile = this.profiles.getPartner(link.partnerId);
-    if (profile.homeTargetId !== session.targetId && this.groupHomeTarget(session.id, session.targetId) !== profile.homeTargetId || profile.lifecycle === "deleted") return undefined;
+    const link = this.profiles.getSessionLink(session.id);
+    let homeTargetId: string | undefined;
+    if (!link) {
+      try { homeTargetId = this.readHomeTarget(session.id, session.targetId, session.backendId); }
+      catch { return undefined; }
+    }
+    const profile = link
+      ? this.profiles.getPartner(link.partnerId)
+      : homeTargetId === undefined
+        ? undefined
+        : this.profiles.listPartners().find(item => item.homeTargetId === homeTargetId && item.lifecycle !== "deleted");
+    if (!profile || profile.lifecycle === "deleted") return undefined;
+    if (profile.homeTargetId !== session.targetId) {
+      let resolved: string | undefined;
+      try { resolved = homeTargetId ?? this.readHomeTarget(session.id, session.targetId, session.backendId); }
+      catch { return undefined; }
+      if (resolved !== profile.homeTargetId) return undefined;
+    }
     const saved = this.preferences.read(profile.homeTargetId);
     return createHash("sha256").update(JSON.stringify([saved.mcp, saved.toolsets, saved.skills, this.catalog(profile.canonicalSessionId, profile.homeTargetId).revision])).digest("hex");
   }

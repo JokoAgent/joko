@@ -929,6 +929,8 @@ export async function createOrchestratorApplication(
   }, id => backendRoutingEnabled(store, id) && hostedAgentSources?.sourceKind(id) === undefined);
   const runtimeResourceTarget = (sessionId: string, targetId: string, backendId?: string) =>
     privateHomeTarget(sessionId, targetId) ?? collaborationPartners.admitWorkerHome(sessionId, targetId, backendId);
+  const readRuntimeResourceTarget = (sessionId: string, targetId: string, backendId?: string) =>
+    privateHomeTarget(sessionId, targetId) ?? collaborationPartners.workerHome(sessionId, targetId, backendId);
   const privateResourceTarget = (context: AdapterContext) => context.hostedExecution || context.target.remoteWorkspace || context.runtimePolicy === "review_read_only"
     ? privateHomeTarget(context.sessionId, context.target.id) : runtimeResourceTarget(context.sessionId, context.target.id, context.target.backendId);
   const advertisedOrigin = () => advertisedLinkspanOrigin(store, config.publicOrigin);
@@ -1629,7 +1631,7 @@ export async function createOrchestratorApplication(
     hostCapabilities: piHostCapabilities,
     hostToolCapabilities,
     managedResources: resourceSnapshot,
-    resolveTargetResources: (context) => piResources.targetRuntimeSnapshot("pi", privateHomeTarget(context.sessionId, context.target.id) ?? context.target.id),
+    resolveTargetResources: (context) => piResources.targetRuntimeSnapshot("pi", privateResourceTarget(context) ?? context.target.id),
     resolveProjectExtensionExclusions: (context) => extensionProjects.excludedNativeEntries(globalExtensionEntries, resourceSnapshot.resources, context.target.id),
     resolveNativeSkills: (context, signal) => piResources.runtimeSkillSnapshot(piBackendId, context.target.id, signal, partnerConnections?.targetSkillReferences(privateResourceTarget(context) ?? context.target.id), context),
     resolveNativeSkillPolicy: context => partnerConnections?.nativeSkillPolicy(context),
@@ -3293,12 +3295,22 @@ export async function createOrchestratorApplication(
     store, profiles: partnerStore, partners, imports: partnerImports, host: sessionHost
   }));
   partnerRoutines.setImportedRuntime(partnerImportRuntime);
+  const refreshPartnerRuntimeSessions = (sessionId: string): boolean => {
+    const refreshed = sessionHost.requestServiceRuntimeRefresh(sessionId);
+    const link = partnerStore.getSessionLink(sessionId);
+    if (link) {
+      for (const workerSessionId of collaborationPartners.activeWorkerSessionsForPartner(link.partnerId)) {
+        sessionHost.requestServiceRuntimeRefresh(workerSessionId);
+      }
+    }
+    return refreshed;
+  };
   partnerConnections = new PartnerConnectionsManager(partners, partnerStore, store, partnerConnectionPreferences, mcpRouter,
     (sessionId, targetId, id) => toolPolicies.enabledForSession(sessionId, targetId, id), piResources,
     (partnerId, signal, backendId) => partnerSkills!.referenceMetadata(partnerId, signal, backendId),
-    runtimeResourceTarget);
+    runtimeResourceTarget, readRuntimeResourceTarget, refreshPartnerRuntimeSessions);
   partnerSkills = new PartnerSkillsManager(partners, partnerStore, store, piResources, skillMutations,
-    sessionId => sessionHost.requestServiceRuntimeRefresh(sessionId), privateHomeTarget);
+    refreshPartnerRuntimeSessions, readRuntimeResourceTarget);
   partnerHomeRuntime = new PartnerHomeRuntimeAdapter({ serverId, store, profiles: partnerStore, partners, host: sessionHost,
     workspaces, resources: piResources, homesRoot: join(config.dataDirectory, "partner-homes"), peers: devicePeers,
     files: new PartnerHomeFiles({ serverId, peers: devicePeers, remoteExecution }), storage: partnerHomeStorage,
