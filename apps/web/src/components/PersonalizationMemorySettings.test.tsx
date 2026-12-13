@@ -55,7 +55,7 @@ it("deduplicates confirmed turn reads, rechecks the owner and opens only the ori
   expect(container.textContent).toContain("Project");
   expect(container.textContent).not.toContain("Unrelated");
   expect(rpc.browseSavedMemory).not.toHaveBeenCalled();
-  await act(async () => { container.querySelector("li button")!.click(); });
+  await act(async () => { container.querySelector<HTMLButtonElement>("li button")!.click(); });
   expect(rpc.listSavedMemoryReads).toHaveBeenCalledTimes(2);
   expect(rpc.browseSavedMemory).toHaveBeenCalledWith(expect.objectContaining({ scope, selection: { case: "entryId", value: note.entryId } }), expect.anything());
   expect(document.body.textContent).toContain(note.body);
