@@ -1,11 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { timestampDate } from "@bufbuild/protobuf/wkt";
+import remarkGfm from "remark-gfm";
 import { partnerMemoryMessages, type SavedMemoryEntry, type SavedMemoryScope } from "@joko/contracts";
 import type { SavedMemoryApi } from "../saved-memory.js";
 import { Button, Modal } from "./ui.js";
+import { TimelineMarkdownDocument } from "./TimelineMarkdownDocument.js";
 
 const memoryKinds = ["user", "feedback", "project", "reference"] as const;
+const markdownPlugins = [remarkGfm];
+const safeUrl = (url: string) => /^(?:https?:\/\/|mailto:|#)/iu.test(url) ? url : "";
+const components = { img: ({ alt }: { alt?: string }) => <span>{alt}</span> };
 
-interface SavedMemoryDialogProps { api: SavedMemoryApi; zh: boolean; onClose(): void }
+interface SavedMemoryDialogProps { api: SavedMemoryApi; zh: boolean; enabled?: boolean; onClose(): void }
 
 export function SavedMemoryDialog(props: SavedMemoryDialogProps) {
   // Settings keys the modal by connection. A replaced API on that same connection
@@ -15,8 +21,12 @@ export function SavedMemoryDialog(props: SavedMemoryDialogProps) {
   return owner === props.api ? <SavedMemoryBrowser {...props} /> : null;
 }
 
-function SavedMemoryBrowser({ api, zh, onClose }: SavedMemoryDialogProps) {
+function SavedMemoryBrowser({ api, zh, enabled, onClose }: SavedMemoryDialogProps) {
   const labels = partnerMemoryMessages(zh ? "zh-CN" : "en");
+  const updated = (entry: SavedMemoryEntry) => {
+    const when = entry.updatedAt && timestampDate(entry.updatedAt);
+    return when && Number.isFinite(when.getTime()) ? <time dateTime={when.toISOString()}>{when.toLocaleString(zh ? "zh-CN" : "en")}</time> : null;
+  };
   const [scopes, setScopes] = useState<readonly SavedMemoryScope[]>();
   const [targetId, setTargetId] = useState("");
   const [query, setQuery] = useState("");
@@ -24,6 +34,8 @@ function SavedMemoryBrowser({ api, zh, onClose }: SavedMemoryDialogProps) {
     scope: SavedMemoryScope; query: string; entries: readonly SavedMemoryEntry[];
   }>();
   const [selected, setSelected] = useState<SavedMemoryEntry>();
+  const [editing, setEditing] = useState(false), [confirmDelete, setConfirmDelete] = useState(false);
+  const detailTitle = useRef<HTMLHeadingElement>(null);
   const [title, setTitle] = useState(""), [body, setBody] = useState("");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
   const request = useRef<AbortController | undefined>(undefined);
@@ -57,15 +69,21 @@ function SavedMemoryBrowser({ api, zh, onClose }: SavedMemoryDialogProps) {
   }, [api, scope, query]);
   useLayoutEffect(() => () => request.current?.abort(), []);
   useLayoutEffect(() => {
-    if (busy || selected === previous.current) return;
+    if (busy) return;
     const origin = previous.current;
     previous.current = selected;
+    if (selected) {
+      if (editing) field.current?.focus();
+      else detailTitle.current?.focus();
+      return;
+    }
+    if (!origin) return;
     const row = origin && rows.current.get(origin.entryId);
     (row ?? field.current)?.focus();
-  }, [busy, selected]);
+  }, [busy, selected, editing]);
 
   const reload = () => {
-    setSelected(undefined); setLoaded(undefined); setScopes(undefined); setError(""); setRefresh(value => value + 1);
+    setSelected(undefined); setEditing(false); setConfirmDelete(false); setLoaded(undefined); setScopes(undefined); setError(""); setRefresh(value => value + 1);
   };
 
   const act = async (effect: (scope: SavedMemoryScope, signal: AbortSignal) => Promise<void>) => {
@@ -79,10 +97,10 @@ function SavedMemoryBrowser({ api, zh, onClose }: SavedMemoryDialogProps) {
   const open = (id: string) => void act(async (current, signal) => {
     const [entry] = await api.browse(current, { case: "entryId", value: id }, signal);
     if (signal.aborted || !entry) return;
-    setSelected(entry); setTitle(entry.title); setBody(entry.body ?? "");
+    setSelected(entry); setTitle(entry.title); setBody(entry.body ?? ""); setEditing(false); setConfirmDelete(false);
   });
   const change = (remove: boolean) => {
-    if (!selected || (remove && !window.confirm(zh ? `删除“${selected.title}”？` : `Delete “${selected.title}”?`))) return;
+    if (!selected || remove && !confirmDelete) return;
     void act(async (current, signal) => {
       await api.change(current, selected, remove ? undefined : { title, body }, signal);
       if (!signal.aborted) reload();
@@ -90,17 +108,36 @@ function SavedMemoryBrowser({ api, zh, onClose }: SavedMemoryDialogProps) {
   };
   return <Modal open showClose closeLabel={labels.close} title={zh ? "已保存的记忆" : "Saved memories"} onClose={() => { if (!busy && discard()) onClose(); }}>
     <div className="partner-memory">
+      {enabled === false && <p className="memory-settings__notice">{labels.disabled}</p>}
+      {scope?.projectPath && <p className="saved-memory__path" dir="auto">{scope.projectPath}</p>}
       {error && <div role="alert">{error} <Button disabled={busy} onClick={() => {
         if (!discard()) return;
         reload();
       }}>{zh ? "重新载入" : "Reload"}</Button></div>}
-      {selected ? <>
+      {selected && !editing ? <>
+        <h3 ref={detailTitle} tabIndex={-1}>{selected.title}</h3>
+        <div className="saved-memory__meta">{memoryKinds.filter(kind => kind === selected.kind).map(kind => labels[kind])} {updated(selected)}</div>
+        <div className="partner-memory__body markdown-body"><TimelineMarkdownDocument skipHtml remarkPlugins={markdownPlugins}
+          components={components} urlTransform={safeUrl}>{selected.body}</TimelineMarkdownDocument></div>
+        {confirmDelete ? <div role="group" aria-label={labels.remove}>
+          <p>{zh ? `删除“${selected.title}”？` : `Delete “${selected.title}”?`}</p>
+          <div className="partner-memory__actions">
+            <Button autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>{labels.cancel}</Button>
+            <Button tone="danger" disabled={busy} onClick={() => change(true)}>{labels.confirm}</Button>
+          </div>
+        </div> : <div className="partner-memory__actions">
+          <Button disabled={busy} onClick={() => setEditing(true)}>{labels.edit}</Button>
+          <Button disabled={busy} onClick={() => { setSelected(undefined); setError(""); }}>{labels.back}</Button>
+          <Button disabled={busy} tone="danger" onClick={() => setConfirmDelete(true)}>{labels.remove}</Button>
+        </div>}
+      </> : selected ? <>
         <label>{zh ? "标题" : "Title"}<input ref={field} maxLength={100} disabled={busy} value={title} onChange={event => setTitle(event.target.value)} /></label>
         <label>{zh ? "内容" : "Memory"}<textarea rows={10} disabled={busy} value={body} onChange={event => setBody(event.target.value)} /></label>
         <div className="partner-memory__actions">
           <Button disabled={busy || !dirty || !title.trim() || !body.trim()} onClick={() => change(false)}>{zh ? "保存" : "Save"}</Button>
-          <Button disabled={busy} onClick={() => { if (discard()) { setSelected(undefined); setError(""); } }}>{zh ? "返回" : "Back"}</Button>
-          <Button disabled={busy} tone="danger" onClick={() => change(true)}>{zh ? "删除" : "Delete"}</Button>
+          <Button disabled={busy} onClick={() => { if (discard()) {
+            setEditing(false); setTitle(selected.title); setBody(selected.body ?? ""); setError("");
+          } }}>{labels.back}</Button>
         </div>
       </> : scopes?.length === 0 ? <p role="status">{labels.empty}</p> : <>
         <label>{zh ? "记忆范围" : "Memory scope"}<select disabled={busy} value={targetId} onChange={event => {
@@ -119,6 +156,7 @@ function SavedMemoryBrowser({ api, zh, onClose }: SavedMemoryDialogProps) {
             <button type="button" disabled={busy} onClick={() => open(entry.entryId)}
               ref={node => { if (node) rows.current.set(entry.entryId, node); else rows.current.delete(entry.entryId); }}>
               <span><strong>{entry.title}</strong><span>{entry.description}</span></span>
+              {updated(entry)}
             </button>
           </li>)}</ul>
         </section>)}

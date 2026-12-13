@@ -116,14 +116,19 @@ describe("MakerMemoryController", () => {
       const browse = async (scope: contract.SavedMemoryScope, query: string) => (await saved.browse(create(contract.BrowseSavedMemoryRequestSchema,
         { scope, selection: { case: "query", value: query } }))).entries;
       const [personalScope, projectScope] = scopes;
+      expect(personalScope?.projectPath).toBeUndefined();
+      expect(projectScope?.projectPath).toBe(store.getTarget("target-a").descriptor.workspaceRoot);
       const [summary] = await browse(personalScope!, "stable");
       expect(summary!.entryId).toBe(personal.id);
+      expect(summary!.updatedAt).toMatchObject({ seconds: BigInt(Math.floor(personal.updatedAt / 1000)), nanos: personal.updatedAt % 1000 * 1_000_000 });
       expect(summary).not.toHaveProperty("body");
-      expect((await browse(projectScope!, "")).map(row => row.entryId)).toEqual([project.id]);
+      const projectRows = await browse({ ...projectScope!, projectPath: store.getTarget("target-b").descriptor.workspaceRoot }, "");
+      expect(projectRows.map(row => row.entryId)).toEqual([project.id]);
+      expect(projectRows[0]?.updatedAt?.seconds).toBe(BigInt(Math.floor(memory.read("target-a", project.id).updatedAt / 1000)));
       const edit = create(contract.ChangeSavedMemoryRequestSchema, { scope: personalScope, entryId: personal.id, expectedRevision: summary!.revision,
         change: { case: "edit", value: { title: "Edited", body: "A new preference" } } });
       const updated = await saved.change(edit);
-      expect(updated).toMatchObject({ updated: { body: "A new preference" } });
+      expect(updated).toMatchObject({ updated: { body: "A new preference", updatedAt: { seconds: expect.any(BigInt) } } });
       await expect(saved.change(edit)).rejects.toThrow("changed");
       await expect(saved.change({ ...edit, scope: projectScope })).rejects.toThrow("no longer exists");
       const [current] = await browse(personalScope!, "");

@@ -239,7 +239,7 @@ export function PersonalizationMemorySettings({ controller, snapshot, runAction,
       {settings.backends.length === 0 && settings.makerSupported && <p className="memory-settings__empty">{t("settings.memory.noBackends")}</p>}
       {settings.savedEntriesAvailable && controller.savedMemoryApi && controller.state.connectionState === "connected" && <>
         <Button onClick={() => setSaved({ owner, api: controller.savedMemoryApi!() })}>{zh ? "查看已保存的记忆" : "View saved memories"}</Button>
-        {saved?.owner === owner && <SavedMemoryDialog key={owner} api={saved.api} zh={zh === true} onClose={() => setSaved(undefined)} />}
+        {saved?.owner === owner && <SavedMemoryDialog key={owner} api={saved.api} zh={zh === true} enabled={makerEnabled} onClose={() => setSaved(undefined)} />}
       </>}
       {settings.globalTidy && controller.memoryTidy && <GlobalMemoryTidySettings key={controller.memoryTidy.owner}
         api={controller.memoryTidy} initial={settings.globalTidy} t={t} />}

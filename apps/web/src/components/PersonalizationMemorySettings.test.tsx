@@ -62,7 +62,12 @@ describe("PersonalizationMemorySettings", () => {
     expect(headings()).toEqual([zh ? "你的要求 1" : "Your preferences 1"]);
     await act(async () => { button("Bullets").focus(); button("Bullets").click(); });
     expect(browse).toHaveBeenLastCalledWith(personal, { case: "entryId", value: "Bullets" }, expect.any(AbortSignal));
+    expect(document.activeElement).toBe(container.querySelector(".partner-memory h3"));
+    expect(container.querySelector(".partner-memory__body")?.textContent).toBe("Original");
+    await act(async () => button(zh ? "编辑" : "Edit").click());
     expect(document.activeElement).toBe(container.querySelector(".partner-memory input"));
+    await act(async () => button(zh ? "返回" : "Back").click());
+    expect(document.activeElement).toBe(container.querySelector(".partner-memory h3"));
     await act(async () => button(zh ? "返回" : "Back").click());
     expect(document.activeElement).toBe(button("Bullets"));
     expect(search().value).toBe("Bullets");
@@ -85,6 +90,30 @@ describe("PersonalizationMemorySettings", () => {
     expect(api.change).not.toHaveBeenCalled();
   });
 
+  it("shows owner metadata and safe Markdown while memory is off, and deletes only after inline confirmation", async () => {
+    const container = document.createElement("div"); document.body.append(container);
+    const root = createRoot(container); roots.push(root);
+    const scope = create(SavedMemoryScopeSchema, { targetId: "repo", targetRevision: 7n, projectPath: "/work/release", displayName: "Release", count: 1 });
+    const row = create(SavedMemoryEntrySchema, { entryId: "note", title: "Checklist", kind: "project", revision: 3n, updatedAt: { seconds: 1_700_000_000n } });
+    const detail = { ...row, body: "**Reviewed** [blocked](joko://open) ![alt](https://example.test/remote) <script>unsafe()</script>" };
+    const change = vi.fn<SavedMemoryApi["change"]>(async () => undefined);
+    const api = { scopes: vi.fn(async () => [scope]), change, browse: vi.fn<SavedMemoryApi["browse"]>(
+      async (_scope, selection) => selection.case === "query" ? [row] : [detail]) };
+    await act(async () => root.render(<SavedMemoryDialog api={api} enabled={false} zh={false} onClose={vi.fn()} />));
+    const click = async (label: string) => act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+    expect(container.textContent).toContain("Memory is off");
+    expect(container.textContent).toContain("/work/release");
+    expect(container.querySelector("time")?.dateTime).toBe("2023-11-14T22:13:20.000Z");
+    await act(async () => container.querySelector<HTMLButtonElement>(".partner-memory__list button")!.click());
+    expect(container.querySelector(".markdown-body strong")?.textContent).toBe("Reviewed");
+    expect(container.querySelector('.markdown-body :is(img, script, a[href^="joko:"])')).toBeNull();
+    expect(container.querySelector("textarea")).toBeNull();
+    await click("Delete memory"); await click("Cancel");
+    expect(change).not.toHaveBeenCalled();
+    await click("Delete memory"); await click("Delete");
+    expect(change).toHaveBeenCalledExactlyOnceWith(scope, detail, undefined, expect.any(AbortSignal));
+  });
+
   it("retires the prior editor and late reads when the API changes, including project-only and empty scope lists", async () => {
     const container = document.createElement("div");
     document.body.append(container);
@@ -101,6 +130,7 @@ describe("PersonalizationMemorySettings", () => {
     expect(first.browse).toHaveBeenCalledExactlyOnceWith(project, { case: "query", value: "" }, expect.any(AbortSignal));
     const open = () => act(async () => container.querySelector<HTMLButtonElement>(".partner-memory__list button")!.click());
     await open();
+    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Edit")!.click());
     const editor = container.querySelector("textarea")!;
     expect(editor.value).toBe(privateEntry.body);
 
@@ -142,6 +172,7 @@ describe("PersonalizationMemorySettings", () => {
     };
     await click("View saved memories");
     await click("Language");
+    await click("Edit");
     const editor = document.querySelector("textarea")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "German");

@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
@@ -8,12 +9,12 @@ import { ordinaryMemoryTarget, type RepositoryMemoryScope } from "./memory-proje
 
 const curated = ["user", "feedback", "project", "reference"] as const;
 interface Entry {
-  id: string; kind: string; slug: string; title: string; description: string; body: string; revision: bigint;
+  id: string; kind: string; slug: string; title: string; description: string; body: string; revision: bigint; updatedAt: number;
 }
 
 function wire(entry: Entry, includeBody: boolean) {
   return create(contract.SavedMemoryEntrySchema, { entryId: entry.id, kind: entry.kind, title: entry.title,
-    description: entry.description, revision: entry.revision, ...(includeBody && { body: entry.body }) });
+    description: entry.description, revision: entry.revision, updatedAt: timestampFromMs(entry.updatedAt), ...(includeBody && { body: entry.body }) });
 }
 
 /** Owner settings read the same curated entries as the managed memory tools. */
@@ -25,7 +26,7 @@ export class SavedMemory {
     signal?.throwIfAborted(); assertOwner?.();
     return [create(contract.SavedMemoryScopeSchema, { count: this.memory.personal.list().length }), ...projects
       .map(({ target, count }) => create(contract.SavedMemoryScopeSchema, { targetId: target.descriptor.id, displayName: target.descriptor.displayName,
-        targetRevision: target.revision, count }))];
+        targetRevision: target.revision, projectPath: target.descriptor.workspaceRoot, count }))];
   }
 
   #scope(scope?: contract.SavedMemoryScope) {

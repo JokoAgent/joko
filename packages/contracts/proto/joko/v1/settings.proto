@@ -1851,6 +1851,8 @@ message SavedMemoryScope {
   string display_name = 2;
   uint64 target_revision = 3;
   uint32 count = 4;
+  // Display only. The service resolves the project by target_id and target_revision.
+  optional string project_path = 5;
 }
 
 message SavedMemoryEntry {
@@ -1860,6 +1862,7 @@ message SavedMemoryEntry {
   string description = 4;
   uint64 revision = 5;
   optional string body = 6;
+  google.protobuf.Timestamp updated_at = 7;
 }
 
 message ListSavedMemoryScopesRequest {}
