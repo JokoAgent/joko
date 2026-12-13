@@ -437,7 +437,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     finally { pendingActions.current.delete(id); if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const send = async () => {
-    if (!allowed || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length) return;
+    if (!allowed || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length && !picked.length) return;
     const source = currentDraft.current;
     const original = source.editing?.request;
     const parsed = wire.inspectNetworkMentions(source.text, mentionInput);
@@ -452,17 +452,20 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     preparingSend.current = true; setBusy(true);
     try {
       const sentAttachments: wire.PartnerNetworkAttachment[] = [];
+      const localIds = new Set((source.localAttachments ?? []).map(value => value.id));
       for (const attachment of source.attachments) {
-        const local = source.localAttachments?.find(value => value.id === attachment.id);
-        if (local?.annotationStrokes?.length) {
-          let cached = materializedUploads.current.get(local.id);
-          if (cached === undefined || cached.source.file !== local.file || !sameImageAnnotationStrokes(cached.source.annotationStrokes, local.annotationStrokes)) {
-            const file = await materializeImageAttachment(local, lifetime.current.signal);
-            cached = { source: local, attachment: await uploadFile(file) };
-            materializedUploads.current.set(local.id, cached);
-          }
-          sentAttachments.push(cached.attachment);
-        } else sentAttachments.push(attachment);
+        if (!localIds.has(attachment.id)) sentAttachments.push(attachment);
+      }
+      for (const local of source.localAttachments ?? []) {
+        let cached = materializedUploads.current.get(local.id);
+        if (cached === undefined || cached.source.file !== local.file || !sameImageAnnotationStrokes(cached.source.annotationStrokes, local.annotationStrokes)) {
+          const file = local.annotationStrokes?.length
+            ? await materializeImageAttachment(local, lifetime.current.signal)
+            : local.file;
+          cached = { source: local, attachment: await uploadFile(file) };
+          materializedUploads.current.set(local.id, cached);
+        }
+        sentAttachments.push(cached.attachment);
       }
       assertMediaCurrent();
       const request = create(wire.SendPartnerNetworkRequestSchema, { ...target, text: source.text, mentions: targetIds, mentionAll: all,
@@ -476,6 +479,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         && pending.some(old => old.request.operationId === original.operationId && old.rejected) ? original.operationId : undefined;
       await journal.prepare(item.request, item.createdAt, { replaceRejected }); assertMediaCurrent();
       for (const attachment of source.attachments) materializedUploads.current.delete(attachment.id);
+      for (const local of source.localAttachments ?? []) materializedUploads.current.delete(local.id);
       setPending(previous => [...previous.filter(old => old.request.operationId !== item.request.operationId && old.request.operationId !== replaceRejected), item]);
       const current = currentDraft.current;
       if (current.text === source.text && current.mentions === source.mentions && current.mentionAll === source.mentionAll
@@ -493,19 +497,24 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     assertMediaCurrent();
     if (file.size < 1 || file.size > 100 * 1024 * 1024) throw new Error();
     const bytes = new Uint8Array(await file.arrayBuffer()); assertMediaCurrent();
-    const begun = await api.mediaPartnerNetwork({ ...target, action: "begin", operationId: randomUuid(), name: file.name, mediaType: file.type || "application/octet-stream", sizeBytes: BigInt(bytes.length) }, { signal: lifetime.current.signal }); assertMediaCurrent(); if (!begun.attachment) throw new Error();
+    const cleanName = file.name.split(/[\\/]/u).at(-1) || "attachment";
+    const begun = await api.mediaPartnerNetwork({ ...target, action: "begin", operationId: randomUuid(), name: cleanName, mediaType: file.type || "application/octet-stream", sizeBytes: BigInt(bytes.length) }, { signal: lifetime.current.signal }); assertMediaCurrent(); if (!begun.attachment) throw new Error();
     for (let offset = Number(begun.offset); offset < bytes.length;) { assertMediaCurrent(); const response = await api.mediaPartnerNetwork({ ...target, action: "write", mediaId: begun.attachment.id, offset: BigInt(offset), data: bytes.slice(offset, offset + 256 * 1024) }, { signal: lifetime.current.signal });
       assertMediaCurrent(); if (response.offset !== BigInt(Math.min(offset + 256 * 1024, bytes.length))) throw new Error(); offset = Number(response.offset); }
     return begun.attachment;
   };
   const upload = async (files: readonly File[]) => {
-    if (!files.length || !allowed || busy || preparingSend.current || files.length + attachments.length > 20) return; setBusy(true);
-    try { const added: wire.PartnerNetworkAttachment[] = [], local: AttachmentDraft[] = [];
+    const existingCount = attachments.filter(attachment => !picked.some(item => item.id === attachment.id)).length + picked.length;
+    if (!files.length || !allowed || busy || preparingSend.current || files.length + existingCount > 20) return;
+    try {
+      assertMediaCurrent();
+      const local: AttachmentDraft[] = [];
       for (const file of files) {
-        const attachment = await uploadFile(file); added.push(attachment); local.push({ id: attachment.id, file, kind: file.type.startsWith("image/") ? "image" : "file" });
+        if (file.size < 1 || file.size > 100 * 1024 * 1024) throw new Error();
+        local.push({ id: `local:${randomUuid()}`, file, kind: file.type.startsWith("image/") ? "image" : "file" });
       }
-      assertMediaCurrent(); setAttachments(previous => [...previous, ...added]); setPicked(previous => [...previous, ...local]);
-    } catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
+      setPicked(previous => [...previous, ...local]);
+    } catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); }
   };
   const react = async (message: wire.PartnerNetworkMessage, emoji: string) => {
     const signal = lifetime.current.signal;
@@ -579,7 +588,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
           <p>{item.request.text}</p><small>{item.status === "failed" ? item.rejected ? m.sendRejected : m.failed : m.sending}</small>
           {item.status === "failed" && !item.messageId && <div className="partner-network-message-actions">
             {!item.rejected && <Button disabled={!allowed || !journalReady || busy} onClick={() => { if (allowedRef.current && journalReady && !busy) submit(item); }}>{m.retry}</Button>}
-            <Button disabled={!allowed || busy || !!draft || !!attachments.length} onClick={() => {
+            <Button disabled={!allowed || busy || !!draft || !!attachments.length || !!picked.length} onClick={() => {
               setDraft(item.request.text); setMentions(item.request.mentions); setMentionAll(item.request.mentionAll); setDivision(item.request.forcePlan); setQuote(item.request.quoteId);
               setAttachments(item.request.attachments); tracked.current = []; setEditing({ request: item.request, useOriginalAudience: true });
             }}>{m.edit}</Button>
@@ -609,7 +618,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>{searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}<Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>
         {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
       {!thread && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
-      <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length}><Send aria-hidden="true" />{m.send}</Button></div>
+      <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
     </form>
     {settings && room && <NetworkSettings api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage} onClose={() => setSettings(false)} />}
   </section>;

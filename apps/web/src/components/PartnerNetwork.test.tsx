@@ -492,12 +492,13 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Create thread", view.element).click(); await settle(); }); const thread = view.element.querySelector(".partner-network-thread")!, picker = thread.querySelector<HTMLInputElement>('input[type="file"]')!; expect(picker).toBeTruthy();
     const bytes = new Uint8Array([137, 80, 78, 71]), file = new File([bytes], "annotated.png", { type: "image/png" }); Object.defineProperty(file, "arrayBuffer", { value: async () => bytes.buffer });
     await act(async () => { Object.defineProperty(picker, "files", { configurable: true, value: [file] }); picker.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
-    expect(written).toEqual([bytes]); expect(view.element.querySelector('img[src="blob:local-image"]')).toBeTruthy();
-    await act(async () => { button("Send", thread).click(); await settle(); }); expect(f.api.sendPartnerNetwork.mock.calls[0]![0]).toMatchObject({ text: "", threadRootId: "thread-root", attachments: [{ id: "media-image", name: "annotated.png", mediaType: "image/png", sizeBytes: 4n }] });
+    expect(written).toEqual([]); expect(view.element.querySelector('img[src="blob:local-image"]')).toBeTruthy();
+    await act(async () => { button("Send", thread).click(); await settle(); }); expect(written).toEqual([bytes]);
+    expect(f.api.sendPartnerNetwork.mock.calls[0]![0]).toMatchObject({ text: "", threadRootId: "thread-root", attachments: [{ id: "media-image", name: "annotated.png", mediaType: "image/png", sizeBytes: 4n }] });
     expect(JSON.stringify(Object.values(localStorage))).not.toContain("blob:local-image");
   });
 
-  it("restores editable network image drafts and keeps a newer text draft while burning the captured input", async () => {
+  it("stages draft files locally without uploading until Send, burns annotations once, and keeps newer drafts", async () => {
     const f = setup(), originalBytes = new Uint8Array([1, 2, 3]), burnedBytes = new Uint8Array([7, 8, 9, 10]);
     const file = new File([originalBytes], "photo.jpg", { type: "image/jpeg" }); Object.defineProperty(file, "arrayBuffer", { value: async () => originalBytes.buffer });
     const burned = new File([burnedBytes], "photo.png", { type: "image/png" }); Object.defineProperty(burned, "arrayBuffer", { value: async () => burnedBytes.buffer });
@@ -512,21 +513,21 @@ describe("Shared conversation UI receipts", () => {
     const page = () => <PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />;
     const first = await mount(page()), picker = first.element.querySelector<HTMLInputElement>('input[type="file"]')!;
     Object.defineProperty(picker, "files", { value: [file] }); await act(async () => { picker.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
-    await editNetworkDraftImage(first.element, true); expect(uploadCount).toBe(1); expect(materialize).not.toHaveBeenCalled();
+    await editNetworkDraftImage(first.element, true); expect(uploadCount).toBe(0); expect(materialize).not.toHaveBeenCalled();
     await act(async () => first.root.unmount()); roots.splice(roots.indexOf(first.root), 1);
     const resumed = await mount(page()); await editNetworkDraftImage(resumed.element, false); await editNetworkDraftImage(resumed.element, true);
-    expect(uploadCount).toBe(1); expect(materialize).not.toHaveBeenCalled();
+    expect(uploadCount).toBe(0); expect(materialize).not.toHaveBeenCalled();
     f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));
     await act(async () => { button("Send", resumed.element).click(); await settle(); });
     expect(materialize).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ file, annotationStrokes: [expect.objectContaining({ points: expect.any(Array) })] }), expect.any(AbortSignal));
     await fill(resumed.element.querySelector("textarea")!, "Keep this newer draft");
     await act(async () => { finish(burned); await settle(); });
     const sent = f.api.sendPartnerNetwork.mock.calls[0]![0];
-    expect(sent).toMatchObject({ text: "", attachments: [{ id: "media-2", name: "photo.png", mediaType: "image/png", sizeBytes: 4n }] });
+    expect(sent).toMatchObject({ text: "", attachments: [{ id: "media-1", name: "photo.png", mediaType: "image/png", sizeBytes: 4n }] });
     expect(resumed.element.querySelector("textarea")!.value).toBe("Keep this newer draft");
-    expect(uploadCount).toBe(2); expect(JSON.stringify(Object.values(localStorage))).not.toContain("blob:network-original");
+    expect(uploadCount).toBe(1); expect(JSON.stringify(Object.values(localStorage))).not.toContain("blob:network-original");
     await act(async () => { button("Retry", resumed.element).click(); await settle(); });
-    expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(sent); expect(uploadCount).toBe(2); expect(materialize).toHaveBeenCalledOnce();
+    expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(sent); expect(uploadCount).toBe(1); expect(materialize).toHaveBeenCalledOnce();
     expect(resumed.element.querySelector("textarea")!.value).toBe("Keep this newer draft");
   });
   it("reads failures for every loaded old source and removes notices when authority clears them", async () => {

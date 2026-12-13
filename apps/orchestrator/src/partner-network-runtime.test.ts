@@ -705,4 +705,37 @@ describe("Built-in conversation authority and execution", () => {
     });
     expect(f.laneStore.lanes()).toEqual([]);
   });
+
+  it("delivers reply text and valid images while omitting a single invalid outbound image and scrubbing private local paths", async () => {
+    const f = await fixture(), actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    let workspacePath = "";
+    f.adapter.groupReply = async context => {
+      workspacePath = context.target.workspaceRoot;
+      const validPath = join(workspacePath, "valid-out.png");
+      await writeFile(validPath, png);
+      const good = await context.storeArtifact(validPath, { fileName: "good.png", mimeType: "image/png" });
+      const missingBlob = { id: "missing-artifact-id", sha256: "0".repeat(64), byteLength: 8, mimeType: "image/png", fileName: "broken.png" };
+      await context.emit({
+        type: "message_complete",
+        role: "assistant",
+        blocks: [
+          { kind: "text", text: `See [report](file:///Users/alice/secret/report.pdf) and ![draft](${validPath}) in ${workspacePath}/notes.md.` },
+          { kind: "image", blob: missingBlob, alt: "broken" },
+          { kind: "image", blob: good, alt: "good" }
+        ]
+      });
+      await context.emit({ type: "done", outcome: "completed" });
+    };
+    await f.owner.sendPartnerNetwork({ operationId: "partial-outbound-owner", roomId: f.room.id, text: "Share the chart", mentions: [actor.id] });
+    await f.network.tick(); await finished(f);
+    const reply = f.host.storage.messages(f.room.id).find(message => message.authorId === actor.id)!;
+    expect(reply).toBeDefined();
+    expect(reply.text).toContain("Some attachments could not be included with this reply.");
+    expect(reply.text).toContain("See report");
+    expect(reply.text).not.toContain("file:///Users/alice");
+    expect(reply.text).not.toContain(workspacePath);
+    expect(reply.attachments).toHaveLength(1);
+    expect(reply.attachments[0]?.name).toBe("good.png");
+  }, 15_000);
 });

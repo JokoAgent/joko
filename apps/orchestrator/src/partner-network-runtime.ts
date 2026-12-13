@@ -269,15 +269,51 @@ export class PartnerNetworkRuntime {
           const prompt = `${this.#prompt(work)}${networkPlan ? `\n\n${this.#stepPrompt(work, prepared?.path, prepared?.branch)}` : ""}${deliveryNote}`;
           const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted: () => {} });
           this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
-          const replyImages = result.runId ? await this.#replyImages(work, result.runId, signal) : [];
-          attachments = await this.#uploadOutputs(work, pass, replyImages, signal);
+          let omittedAttachments = 0;
+          const replyImageBatch = result.runId ? await this.#replyImages(work, result.runId, signal) : { items: [], omitted: 0 };
+          omittedAttachments += replyImageBatch.omitted;
+          const uploadedReplyImages = await this.#uploadOutputs(work, pass, replyImageBatch.items, signal);
+          omittedAttachments += uploadedReplyImages.omitted;
+          attachments = uploadedReplyImages.uploaded;
           if (prepared && before) {
-            const outputs = await this.options.planWorkspaces!.outputs(prepared.path, before, this.options.artifacts, signal, () => this.#assert(work));
-            const images = new Set(replyImages.map(item => item.artifact.id));
-            attachments = [...attachments, ...await this.#uploadOutputs(work, pass, outputs.filter(output => !images.has(output.artifact.id)), signal)].slice(0, 20);
+            try {
+              const outputs = await this.options.planWorkspaces!.outputs(prepared.path, before, this.options.artifacts, signal, () => this.#assert(work));
+              const images = new Set(replyImageBatch.items.map(item => item.artifact.id));
+              const remaining = outputs.filter(output => !images.has(output.artifact.id));
+              const remainingSlots = Math.max(0, 20 - attachments.length);
+              if (remaining.length > remainingSlots) omittedAttachments += remaining.length - remainingSlots;
+              const uploadedPlanOutputs = await this.#uploadOutputs(work, pass, remaining.slice(0, remainingSlots), signal);
+              omittedAttachments += uploadedPlanOutputs.omitted;
+              attachments = [...attachments, ...uploadedPlanOutputs.uploaded].slice(0, 20);
+            } catch (error) {
+              signal.throwIfAborted();
+              this.#assert(work);
+              if (error instanceof Error && error.message === "input-unavailable") {
+                omittedAttachments++;
+              } else {
+                throw error;
+              }
+            }
+          }
+          const privateRoots = [
+            prepared?.path,
+            work.readOnlyProjectDir,
+            this.options.store.findTarget(work.partner.homeTargetId)?.descriptor.workspaceRoot
+          ].filter((value): value is string => Boolean(value));
+          text = scrubPartnerNetworkOutboundText(text, privateRoots);
+          if (omittedAttachments > 0) {
+            const notice = "Some attachments could not be included with this reply.";
+            text = text.trim() && text.trim() !== "NO_REPLY" ? `${notice}\n\n${text}` : notice;
           }
         }
         this.#assert(work);
+        if (work.job.accessMode === "chat" || work.job.accessMode === "read-only-project") {
+          const privateRoots = [
+            work.readOnlyProjectDir,
+            this.options.store.findTarget(work.partner.homeTargetId)?.descriptor.workspaceRoot
+          ].filter((value): value is string => Boolean(value));
+          text = scrubPartnerNetworkOutboundText(text, privateRoots);
+        }
         const request = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease, action: "complete",
           text: redactSecrets(text).slice(0, 24_000), completionId: String(pass), ...(decision ? { decision } : {}), attachments: [...attachments], seenNoteIds: [...this.#plan(work)?.noteMessageIds ?? []] });
         const receiptKey = `completion:${networkHash([work.snapshot.room!.hostServerId, work.job.roomId, work.job.id, work.job.lease.toString(), request.completionId])}`;
@@ -386,8 +422,8 @@ export class PartnerNetworkRuntime {
       steps: plan.steps.map(step => ({ position: step.position, partnerName: name(step.actorId), task: step.task, status: step.status })), position: work.job.planPosition,
       handoffs, recent: [], workDir: path, branch: branch ?? null, ...(notes.length ? { userNotes: { kind: plan.steps[plan.currentStep]?.resultMessageId ? "redo" : "more", texts: notes.map(note => note!.text), attachments: notes.flatMap(note => note!.attachments.map(file => file.name)) } } : {}) });
   }
-  async #replyImages(work: Work, runId: string, signal: AbortSignal): Promise<readonly { artifact: BlobRef; name: string }[]> {
-    const sessionId = work.sessionId; if (!sessionId) return [];
+  async #replyImages(work: Work, runId: string, signal: AbortSignal): Promise<{ readonly items: readonly { artifact: BlobRef; name: string }[]; readonly omitted: number }> {
+    const sessionId = work.sessionId; if (!sessionId) return { items: [], omitted: 0 };
     const run = this.options.store.getRun(runId).descriptor; if (run.sessionId !== sessionId || run.state !== "completed") throw new Error("input-unavailable");
     const candidates: Extract<MessageBlock, { kind: "image" }>[] = []; let final = false, cursor: bigint | undefined;
     for (;;) {
@@ -400,39 +436,72 @@ export class PartnerNetworkRuntime {
       if (page.length < 500) break; cursor = page.at(-1)!.globalCursor;
     }
     const seen = new Set<string>(), result: { artifact: BlobRef; name: string }[] = [];
+    let omitted = 0;
     for (const image of candidates) {
       signal.throwIfAborted(); this.#assert(work); if (seen.has(image.blob.id)) continue;
       const owner = this.options.store.findArtifact(image.blob.id);
       if (!owner || owner.deletedAt !== undefined || owner.sessionId !== sessionId || owner.runId !== undefined && owner.runId !== runId || owner.blob.sha256 !== image.blob.sha256
         || owner.blob.byteLength !== image.blob.byteLength || owner.blob.mimeType !== image.blob.mimeType || !/^image\/(?:png|jpeg|gif|webp)$/u.test(owner.blob.mimeType)
-        || owner.blob.byteLength < 1 || owner.blob.byteLength > 100 * 1024 * 1024 || result.length >= 20) throw new Error("input-unavailable");
-      const artifact = await this.options.artifacts.get(owner.blob.id); this.#assert(work); signal.throwIfAborted();
-      if (artifact.expiresAt !== undefined || artifact.sha256 !== image.blob.sha256) throw new Error("input-unavailable");
-      seen.add(artifact.id); result.push({ artifact, name: artifact.fileName || image.alt || `image-${result.length + 1}` });
+        || owner.blob.byteLength < 1 || owner.blob.byteLength > 100 * 1024 * 1024 || result.length >= 20) {
+        omitted++;
+        continue;
+      }
+      try {
+        const artifact = await this.options.artifacts.get(owner.blob.id); this.#assert(work); signal.throwIfAborted();
+        if (artifact.expiresAt !== undefined || artifact.sha256 !== image.blob.sha256) {
+          omitted++;
+          continue;
+        }
+        seen.add(artifact.id); result.push({ artifact, name: artifact.fileName || image.alt || `image-${result.length + 1}` });
+      } catch {
+        signal.throwIfAborted();
+        this.#assert(work);
+        omitted++;
+      }
     }
-    return result;
+    return { items: result, omitted };
   }
-  async #uploadOutputs(work: Work, pass: number, files: readonly { artifact: BlobRef; name: string }[], signal: AbortSignal): Promise<contract.PartnerNetworkAttachment[]> {
+  async #uploadOutputs(work: Work, pass: number, files: readonly { artifact: BlobRef; name: string }[], signal: AbortSignal): Promise<{ readonly uploaded: contract.PartnerNetworkAttachment[]; readonly omitted: number }> {
     const result: contract.PartnerNetworkAttachment[] = [], authority = { signal, deviceId: this.options.host.options.serverId, assertCurrent: () => this.#assert(work) };
+    let omitted = 0;
     const media = async (request: contract.MediaPartnerNetworkRequest) => { signal.throwIfAborted(); this.#assert(work);
       const response = work.joinId ? await this.options.home.media(request, authority) : await this.options.host.media(request, work.snapshot.room!.selfId, authority);
       this.#assert(work); signal.throwIfAborted(); return response; };
     for (const file of files) {
-      const operationId = `plan-output:${networkHash([work.job.id, work.job.lease.toString(), pass, file.name, file.artifact.sha256])}`;
-      let state = await media(create(contract.MediaPartnerNetworkRequestSchema, { action: "begin", roomId: work.job.roomId, joinId: work.joinId,
-        operationId, name: file.name, mediaType: file.artifact.mimeType, sizeBytes: BigInt(file.artifact.byteLength) }));
-      if (!state.attachment || state.attachment.sizeBytes !== BigInt(file.artifact.byteLength) || state.offset > state.attachment.sizeBytes) throw new Error("input-unavailable");
-      const attachment = state.attachment, input = await this.options.artifacts.readBlob(file.artifact); this.#assert(work);
-      while (!state.complete) {
-        const offset = Number(state.offset), data = input.data.subarray(offset, offset + 256 * 1024);
-        if (!data.length) throw new Error("input-unavailable");
-        const next = await media(create(contract.MediaPartnerNetworkRequestSchema, { action: "write", roomId: work.job.roomId, joinId: work.joinId,
-          mediaId: attachment.id, offset: state.offset, data }));
-        if (next.offset !== state.offset + BigInt(data.byteLength)) throw new Error("input-unavailable"); state = next;
+      signal.throwIfAborted(); this.#assert(work);
+      try {
+        const operationId = `plan-output:${networkHash([work.job.id, work.job.lease.toString(), pass, file.name, file.artifact.sha256])}`;
+        let state = await media(create(contract.MediaPartnerNetworkRequestSchema, { action: "begin", roomId: work.job.roomId, joinId: work.joinId,
+          operationId, name: file.name, mediaType: file.artifact.mimeType, sizeBytes: BigInt(file.artifact.byteLength) }));
+        if (!state.attachment || state.attachment.sizeBytes !== BigInt(file.artifact.byteLength) || state.offset > state.attachment.sizeBytes) {
+          omitted++;
+          continue;
+        }
+        const attachment = state.attachment, input = await this.options.artifacts.readBlob(file.artifact); this.#assert(work);
+        let invalidChunk = false;
+        while (!state.complete) {
+          const offset = Number(state.offset), data = input.data.subarray(offset, offset + 256 * 1024);
+          if (!data.length) { invalidChunk = true; break; }
+          const next = await media(create(contract.MediaPartnerNetworkRequestSchema, { action: "write", roomId: work.job.roomId, joinId: work.joinId,
+            mediaId: attachment.id, offset: state.offset, data }));
+          if (next.offset !== state.offset + BigInt(data.byteLength)) { invalidChunk = true; break; }
+          state = next;
+        }
+        if (invalidChunk) {
+          omitted++;
+          continue;
+        }
+        result.push(attachment);
+      } catch (error) {
+        signal.throwIfAborted();
+        this.#assert(work);
+        if (error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated, Code.FailedPrecondition, Code.Aborted, Code.Canceled].includes(error.code)) {
+          throw error;
+        }
+        omitted++;
       }
-      result.push(attachment);
     }
-    return result;
+    return { uploaded: result, omitted };
   }
   #prompt(work: Work): string {
     const source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId);
@@ -573,4 +642,37 @@ export class PartnerNetworkRuntime {
     const homeClosing = this.options.home.close(); await this.#tickFlight; await Promise.allSettled(this.#flights);
     await homeClosing; await this.options.host.close(); this.options.laneStore.close();
   }
+}
+
+function isPrivateOutboundTarget(target: string, privateRoots: readonly string[]): boolean {
+  const cleaned = target.trim().replace(/^<|>$/gu, "");
+  if (!cleaned) return false;
+  if (/^(?:file|sandbox|xdt-file|xdt-image|cindy-media|cindy-remote-media):/iu.test(cleaned)) return true;
+  if (/^[A-Za-z]:[\\/]/u.test(cleaned) || /^[\\/]{2}/u.test(cleaned)) return true;
+  if (/^\/(?:Users|home|tmp|var|private|opt|root|Volumes|mnt)\//u.test(cleaned)) return true;
+  const normalized = cleaned.replace(/\\/gu, "/");
+  return privateRoots.some(root => {
+    const normalizedRoot = root.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    return Boolean(normalizedRoot) && (normalized === normalizedRoot || normalized.startsWith(`${normalizedRoot}/`));
+  });
+}
+
+function scrubPartnerNetworkOutboundText(text: string, privateRoots: readonly string[]): string {
+  if (!text || text.trim() === "NO_REPLY") return text;
+  let result = text.replace(/!\[([^\]\r\n]*)\]\((<[^>\r\n]+>|[^)\r\n]+)\)/gu, (match, alt: string, target: string) =>
+    isPrivateOutboundTarget(target, privateRoots) ? alt.trim() : match
+  );
+  result = result.replace(/(?<!!)\[([^\]\r\n]+)\]\((<[^>\r\n]+>|[^)\r\n]+)\)/gu, (match, label: string, target: string) =>
+    isPrivateOutboundTarget(target, privateRoots) ? label : match
+  );
+  const roots = [...new Set(privateRoots.flatMap(root => {
+    const trimmed = root.replace(/[\\/]+$/u, "");
+    if (!trimmed) return [];
+    const slash = trimmed.replace(/\\/gu, "/");
+    return slash === trimmed ? [trimmed] : [trimmed, slash];
+  }))].sort((a, b) => b.length - a.length);
+  for (const root of roots) {
+    result = result.split(`${root}\\`).join("").split(`${root}/`).join("").split(root).join("[local]");
+  }
+  return result;
 }
