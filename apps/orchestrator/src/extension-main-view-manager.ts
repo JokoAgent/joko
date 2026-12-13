@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { extensionSettingsSdkSource } from "@joko/contracts";
 
 import type { ExtensionLibraryDescriptor, ExtensionMainViewDescriptor, ExtensionTaskViewDescriptor, ExtensionSettingsDescriptor, ExtensionRoutineEventsDescriptor, ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
@@ -98,6 +98,7 @@ interface ActiveSurface {
   readonly taskContextScript?: Buffer;
   readonly root: string;
   readonly viewRoot: string;
+  readonly entryRelativePath: string;
   readonly lease: PiInstalledPackageLease;
   readonly assertAuthorityCurrent: () => void | Promise<void>;
   expiresAt: number;
@@ -161,6 +162,7 @@ const LIBRARY_BRIDGE_SCRIPT = Buffer.from(String.raw`(() => {
 })();`, "utf8");
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
+  ".avif": "image/avif",
   ".css": "text/css; charset=utf-8",
   ".gif": "image/gif",
   ".html": "text/html; charset=utf-8",
@@ -178,6 +180,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
   ".ttf": "font/ttf",
   ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
   ".wav": "audio/wav",
   ".webm": "video/webm",
   ".webp": "image/webp",
@@ -273,7 +276,7 @@ export class ExtensionMainViewManager {
         const declarationMatches = input.authority.settings !== undefined
           ? sameSettings(extension?.settings, input.authority.settings)
           : input.authority.taskView !== undefined
-          ? extension?.taskView?.html === input.authority.taskView.html && extension.taskView.title === input.authority.taskView.title
+          ? extension?.taskView?.html === input.authority.taskView.html && extension.taskView.assetRoot === input.authority.taskView.assetRoot && extension.taskView.title === input.authority.taskView.title
           : runtime !== undefined ? extension?.runtime?.html === input.authority.mainView.html && JSON.stringify(extension.runtime) === JSON.stringify(runtime) : publisher === undefined
           ? sameMainView(extension?.mainView, input.authority.mainView) && sameLibrary(extension?.library, input.authority.library)
           : extension?.routineEvents?.html === input.authority.mainView.html && JSON.stringify(extension.routineEvents) === JSON.stringify(publisher);
@@ -284,10 +287,20 @@ export class ExtensionMainViewManager {
         }
         await lease.assertCurrent();
         await input.assertAuthorityCurrent();
-        const viewRoot = resolve(packageRoot, ...dirname(input.authority.mainView.html).split("/"));
+        const declaredAssetRoot = input.authority.settings !== undefined
+          ? input.authority.settings.assetRoot
+          : input.authority.taskView !== undefined
+            ? input.authority.taskView.assetRoot
+            : input.authority.mainView.assetRoot;
+        const rootRelative = declaredAssetRoot ?? dirname(input.authority.mainView.html);
+        const entryRelativePath = posix.relative(rootRelative, input.authority.mainView.html);
+        if (entryRelativePath === "" || entryRelativePath === ".." || entryRelativePath.startsWith("../") || posix.isAbsolute(entryRelativePath)) {
+          throw new Error("Extension main-view entry escapes its declared asset root.");
+        }
+        const viewRoot = resolve(packageRoot, ...rootRelative.split("/"));
         await assertContainedCanonicalDirectory(packageRoot, viewRoot, "Extension main-view directory");
         const expiresAt = this.#now() + this.#ttlMs;
-        const endpoint = `/v1/extensions/main-views/${id}/${token}/${encodeURIComponent(basename(input.authority.mainView.html))}`;
+        const endpoint = `/v1/extensions/main-views/${id}/${token}/${entryRelativePath.split("/").map(encodeURIComponent).join("/")}`;
         const settingsBridgeScript = input.authority.settings === undefined ? undefined : Buffer.from(extensionSettingsSdkSource(
           (extension.runtime?.network?.secrets ?? []).filter(secret => secret.source !== "oauth" && secret.check !== undefined).map(secret => secret.key)
         ), "utf8");
@@ -307,6 +320,7 @@ export class ExtensionMainViewManager {
           })();`, "utf8") }),
           root,
           viewRoot,
+          entryRelativePath,
           lease,
           assertAuthorityCurrent: input.assertAuthorityCurrent,
           expiresAt,
@@ -450,7 +464,8 @@ export class ExtensionMainViewManager {
       if (input.materializeAsset === "style" && !inlineStyle && !mimeType.startsWith("text/css")
         || input.materializeAsset !== undefined && input.materializeAsset !== "style" && !mimeType.startsWith("text/javascript") && !(input.materializeAsset === "module" && mimeType.startsWith("application/json"))
         || inlineStyle && !mimeType.startsWith("text/html") && !mimeType.startsWith("text/css")) throw new ExtensionMainViewError(404, "Extension transform type does not match its asset.");
-      const entrypoint = resolve(surface.viewRoot, basename(surface.authority.mainView.html));
+      const entrypoint = resolve(surface.viewRoot, ...surface.entryRelativePath.split("/"));
+      const candidateRelative = relative(surface.viewRoot, candidate).split(sep).join("/");
       const injectLibrary = samePath(candidate, entrypoint) && mimeType.startsWith("text/html")
         && surface.authority.library !== undefined;
       const injectSettings = mimeType.startsWith("text/html") && surface.authority.settings !== undefined;
@@ -468,10 +483,10 @@ export class ExtensionMainViewManager {
         throw new ExtensionMainViewError(410, "Extension main view was revoked while reading its asset.");
       }
       input.signal?.throwIfAborted();
-      let transformed = inlineStyle ? Buffer.from(input.inlineStyle!) : injectLibrary && file.body !== undefined ? injectLibraryBridge(file.body) : file.body;
-      if (injectSettings && transformed !== undefined && !inlineStyle) transformed = injectLibraryBridge(transformed, SETTINGS_BRIDGE_ASSET);
-      if (injectLifecycle && transformed !== undefined && !inlineStyle) transformed = injectLibraryBridge(transformed, EXTENSION_VIEW_LIFECYCLE_ASSET);
-      if (injectTaskContext && transformed !== undefined && !inlineStyle) transformed = injectLibraryBridge(transformed, TASK_CONTEXT_ASSET);
+      let transformed = inlineStyle ? Buffer.from(input.inlineStyle!) : injectLibrary && file.body !== undefined ? injectLibraryBridge(file.body, LIBRARY_BRIDGE_ASSET, candidateRelative) : file.body;
+      if (injectSettings && transformed !== undefined && !inlineStyle) transformed = injectLibraryBridge(transformed, SETTINGS_BRIDGE_ASSET, candidateRelative);
+      if (injectLifecycle && transformed !== undefined && !inlineStyle) transformed = injectLibraryBridge(transformed, EXTENSION_VIEW_LIFECYCLE_ASSET, candidateRelative);
+      if (injectTaskContext && transformed !== undefined && !inlineStyle) transformed = injectLibraryBridge(transformed, TASK_CONTEXT_ASSET, candidateRelative);
       if (materialize) {
         if (input.isolatedDocument === true && !mimeType.startsWith("text/html") || transformed === undefined) {
           throw new ExtensionMainViewError(404, "Only an allowed HTML asset can be materialized.");
@@ -484,8 +499,8 @@ export class ExtensionMainViewManager {
           await surface.lease.assertCurrent(); await surface.assertAuthorityCurrent();
           input.signal?.throwIfAborted();
         };
-        transformed = await isolatedExtensionDocument({ html: transformed, entry: relative(surface.viewRoot, candidate).split(sep).join("/"),
-          resourceRoot: surface.endpoint.slice(0, surface.endpoint.lastIndexOf("/") + 1),
+        transformed = await isolatedExtensionDocument({ html: transformed, entry: candidateRelative,
+          resourceRoot: `/v1/extensions/main-views/${surface.id}/${input.token}/`,
           ...(input.materializeAsset === undefined ? {} : { output: input.materializeAsset }),
           assertCurrent, ...(input.signal === undefined ? {} : { signal: input.signal }), read: async path => {
             if (path === LIBRARY_BRIDGE_ASSET && surface.authority.library !== undefined) return { body: LIBRARY_BRIDGE_SCRIPT, mimeType: MIME_TYPES[".js"]! };
@@ -631,24 +646,26 @@ function copyAuthority(authority: ExtensionMainViewAuthority): ExtensionMainView
 }
 
 function sameMainView(left: ExtensionMainViewDescriptor | undefined, right: ExtensionMainViewDescriptor): boolean {
-  return left?.html === right.html && left.title === right.title && left.icon === right.icon
+  return left?.html === right.html && left.assetRoot === right.assetRoot && left.title === right.title && left.icon === right.icon
     && left.open === right.open && left.side === right.side && left.multiple === right.multiple;
 }
 
 function sameSettings(left: ExtensionSettingsDescriptor | undefined, right: ExtensionSettingsDescriptor): boolean {
-  return left !== undefined && left.html === right.html && left.mobileHtml === right.mobileHtml && left.title === right.title && left.height === right.height;
+  return left !== undefined && left.html === right.html && left.mobileHtml === right.mobileHtml && left.assetRoot === right.assetRoot && left.title === right.title && left.height === right.height;
 }
 
 function sameLibrary(left: ExtensionLibraryDescriptor | undefined, right: ExtensionLibraryDescriptor | undefined): boolean {
   return left?.schemaVersion === right?.schemaVersion && (left === undefined) === (right === undefined);
 }
 
-function injectLibraryBridge(html: Buffer, asset = LIBRARY_BRIDGE_ASSET): Buffer {
+function injectLibraryBridge(html: Buffer, asset = LIBRARY_BRIDGE_ASSET, entryRelativePath = "index.html"): Buffer {
   const source = html.toString("utf8");
   if (!Buffer.from(source, "utf8").equals(html)) {
     throw new ExtensionMainViewError(410, "Extension main-view entry HTML is not valid UTF-8.");
   }
-  const tag = `<script src="./${asset}"></script>`;
+  const entryDir = posix.dirname(entryRelativePath);
+  const prefix = entryDir === "." ? "." : posix.relative(entryDir, ".");
+  const tag = `<script src="${prefix}/${asset}"></script>`;
   const head = /<head(?:\s[^>]*)?>/iu.exec(source);
   if (head !== null && head.index !== undefined) {
     const offset = head.index + head[0].length;
@@ -667,11 +684,17 @@ function tokenDigest(token: string): Buffer {
 }
 
 function safeAssetPath(root: string, value: string): string {
-  if (value.length === 0 || value.length > 2_048 || value.includes("\\") || value.includes("\0") || value.startsWith("/")) {
+  const stripped = value.replace(/[?#][\s\S]*$/u, "");
+  if (stripped.length === 0 || stripped.length > 2_048 || stripped.includes("\\") || stripped.includes("\0") || stripped.startsWith("/")) {
     throw new ExtensionMainViewError(404, "Extension main-view asset not found.");
   }
-  const segments = value.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+  let segments: string[];
+  try {
+    segments = stripped.split("/").map((segment) => decodeURIComponent(segment));
+  } catch {
+    throw new ExtensionMainViewError(404, "Extension main-view asset not found.");
+  }
+  if (segments.some((segment) => segment === "" || segment === "." || segment === ".." || segment.includes("/") || segment.includes("\\") || /[\u0000-\u001f\u007f]/u.test(segment))) {
     throw new ExtensionMainViewError(404, "Extension main-view asset not found.");
   }
   const candidate = resolve(root, ...segments);

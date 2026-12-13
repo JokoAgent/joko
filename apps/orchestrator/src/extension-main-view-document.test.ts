@@ -82,3 +82,38 @@ it("materializes runtime stylesheet text with the same scoped reader", async () 
   expect(result.toString()).not.toContain("./icon.svg");
   await expect(isolatedExtensionDocument({ ...input('body{background:url("https://other.example/image.png")}', {}), output: "style" })).rejects.toThrow();
 });
+
+it("strips query/hash suffixes and decodes percent-encoded segments while rejecting encoded escapes", async () => {
+  const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const avifBytes = Buffer.from("fake-avif");
+  const assets: Record<string, { body: Buffer; mimeType: string }> = {
+    "review/app.js": {
+      body: Buffer.from("export const engine = new URL('../shared/engine%20core.wasm?v=2#init', import.meta.url);"),
+      mimeType: "text/javascript; charset=utf-8"
+    },
+    "shared/engine core.wasm": { body: wasmBytes, mimeType: "application/wasm" },
+    "shared/hero photo.avif": { body: avifBytes, mimeType: "image/avif" }
+  };
+  const html = (await isolatedExtensionDocument({
+    html: Buffer.from('<html><head><script type="module" src="./app.js?cache=1"></script></head><body><img src="../shared/hero%20photo.avif?w=200#top"></body></html>'),
+    entry: "review/index.html",
+    read: async (path) => {
+      const found = assets[path];
+      if (!found) throw new Error("Missing authorized asset: " + path);
+      return found;
+    },
+    assertCurrent: async () => {}
+  })).toString();
+  expect(html).toContain("data:image/avif;base64," + avifBytes.toString("base64"));
+  const script = [...html.matchAll(/data:text\/javascript;base64,([^"]+)/gu)].map((m) => Buffer.from(m[1]!, "base64").toString()).join("\n");
+  expect(script).toContain("data:application/wasm;base64," + wasmBytes.toString("base64"));
+
+  for (const bad of ["%2e%2e/secret.js", "%2e%2e%2fsecret.js", "bad%ZZ.js", "null%00.js", "../../escape.wasm"]) {
+    await expect(isolatedExtensionDocument({
+      html: Buffer.from(`<img src="${bad}">`),
+      entry: "review/index.html",
+      read: async () => ({ body: Buffer.from("nope"), mimeType: "image/png" }),
+      assertCurrent: async () => {}
+    })).rejects.toThrow();
+  }
+});

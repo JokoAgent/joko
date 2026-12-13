@@ -20,6 +20,7 @@ export type ExtensionMainViewIcon = typeof EXTENSION_MAIN_VIEW_ICONS[number];
 export interface ExtensionMainViewDescriptor {
   /** Package-relative HTML entry. */
   readonly html: string;
+  readonly assetRoot?: string;
   readonly title?: string;
   readonly icon?: ExtensionMainViewIcon;
   readonly open?: "page" | "sidebar" | "window";
@@ -29,6 +30,7 @@ export interface ExtensionMainViewDescriptor {
 
 export interface ExtensionTaskViewDescriptor {
   readonly html: string;
+  readonly assetRoot?: string;
   readonly title?: string;
 }
 
@@ -39,6 +41,7 @@ export interface ExtensionLibraryDescriptor {
 export interface ExtensionSettingsDescriptor {
   readonly html: string;
   readonly mobileHtml?: string;
+  readonly assetRoot?: string;
   readonly title?: string;
   readonly height?: number;
 }
@@ -185,17 +188,19 @@ export function parseExtensionSurfaceManifest(
     let mainView: ExtensionMainViewDescriptor | undefined;
     if (binding.mainView !== undefined) {
       const rawMainView = requirePlainObject(binding.mainView, "Extension main view");
-      requireExactKeys(rawMainView, ["html", "title", "icon", "open", "side", "multiple"], ["html"], "Extension main view");
+      requireExactKeys(rawMainView, ["html", "assetRoot", "title", "icon", "open", "side", "multiple"], ["html"], "Extension main view");
       const placement = parseMainViewPlacement(rawMainView);
       const html = requirePortablePath(rawMainView.html, "Extension main-view HTML");
       if (extname(html) !== ".html" || posix.dirname(html) === ".") {
         throw new Error("Extension main-view HTML must be a lowercase .html file in a self-contained directory.");
       }
       if (!discoveredFiles.has(html)) throw new Error("Extension main-view HTML is not an inspected regular package file.");
+      const assetRoot = parseOptionalAssetRoot(rawMainView.assetRoot, [html], "Extension main-view");
       const title = rawMainView.title === undefined ? undefined : requireTitle(rawMainView.title);
       const icon = rawMainView.icon === undefined ? undefined : requireIcon(rawMainView.icon);
       mainView = {
         html,
+        ...(assetRoot === undefined ? {} : { assetRoot }),
         ...placement,
         ...(title === undefined ? {} : { title }),
         ...(icon === undefined ? {} : { icon })
@@ -479,10 +484,11 @@ export function validateExtensionRecommendations(value: unknown):
 export function isExtensionMainViewDescriptor(value: unknown): value is ExtensionMainViewDescriptor {
   if (!isPlainObject(value)) return false;
   try {
-    requireExactKeys(value, ["html", "title", "icon", "open", "side", "multiple"], ["html"], "Extension main view");
+    requireExactKeys(value, ["html", "assetRoot", "title", "icon", "open", "side", "multiple"], ["html"], "Extension main view");
     parseMainViewPlacement(value);
     const html = requirePortablePath(value.html, "Extension main-view HTML");
     if (extname(html) !== ".html" || posix.dirname(html) === ".") return false;
+    parseOptionalAssetRoot(value.assetRoot, [html], "Extension main-view");
     if (value.title !== undefined) requireTitle(value.title);
     if (value.icon !== undefined) requireIcon(value.icon);
     return true;
@@ -493,12 +499,13 @@ export function isExtensionMainViewDescriptor(value: unknown): value is Extensio
 
 export function parseExtensionTaskView(value: unknown): ExtensionTaskViewDescriptor {
   const raw = requirePlainObject(value, "Extension task view");
-  requireExactKeys(raw, ["html", "title"], ["html"], "Extension task view");
+  requireExactKeys(raw, ["html", "assetRoot", "title"], ["html"], "Extension task view");
   const html = requirePortablePath(raw.html, "Extension task-view HTML");
   if (extname(html) !== ".html" || posix.dirname(html) === ".") throw new Error("Extension task-view HTML must be in a self-contained directory.");
+  const assetRoot = parseOptionalAssetRoot(raw.assetRoot, [html], "Extension task-view");
   const title = raw.title === undefined ? undefined : requireTitle(raw.title);
   if (title !== undefined && title.length > 64) throw new Error("Extension task-view title must not exceed 64 characters.");
-  return { html, ...(title === undefined ? {} : { title }) };
+  return { html, ...(assetRoot === undefined ? {} : { assetRoot }), ...(title === undefined ? {} : { title }) };
 }
 
 export function isExtensionTaskViewDescriptor(value: unknown): value is ExtensionTaskViewDescriptor {
@@ -507,22 +514,41 @@ export function isExtensionTaskViewDescriptor(value: unknown): value is Extensio
 
 export function parseExtensionSettings(value: unknown): ExtensionSettingsDescriptor {
   const raw = requirePlainObject(value, "Extension settings");
-  requireExactKeys(raw, ["html", "mobileHtml", "title", "height"], ["html"], "Extension settings");
+  requireExactKeys(raw, ["html", "mobileHtml", "assetRoot", "title", "height"], ["html"], "Extension settings");
   const html = requirePortablePath(raw.html, "Extension settings HTML");
   const mobileHtml = raw.mobileHtml === undefined ? undefined : requirePortablePath(raw.mobileHtml, "Mobile settings HTML");
-  if ([html, ...(mobileHtml === undefined ? [] : [mobileHtml])].some(path => extname(path) !== ".html" || posix.dirname(path) === ".")) {
+  const htmlPaths = [html, ...(mobileHtml === undefined ? [] : [mobileHtml])];
+  if (htmlPaths.some(path => extname(path) !== ".html" || posix.dirname(path) === ".")) {
     throw new Error("Extension settings HTML must be a lowercase .html file in a self-contained directory.");
   }
+  const assetRoot = parseOptionalAssetRoot(raw.assetRoot, htmlPaths, "Extension settings");
   if (raw.height !== undefined && (typeof raw.height !== "number" || !Number.isInteger(raw.height) || raw.height < 160 || raw.height > 800)) {
     throw new Error("Extension settings height must be between 160 and 800.");
   }
   return { html, ...(mobileHtml === undefined ? {} : { mobileHtml }),
+    ...(assetRoot === undefined ? {} : { assetRoot }),
     ...(raw.title === undefined ? {} : { title: requireTitle(raw.title) }),
     ...(typeof raw.height === "number" ? { height: raw.height } : {}) };
 }
 
 export function isExtensionSettingsDescriptor(value: unknown): value is ExtensionSettingsDescriptor {
   try { parseExtensionSettings(value); return true; } catch { return false; }
+}
+
+function parseOptionalAssetRoot(
+  value: unknown,
+  htmlPaths: readonly string[],
+  label: string
+): string | undefined {
+  if (value === undefined) return undefined;
+  const assetRoot = requirePortablePath(value, `${label} assetRoot`);
+  for (const html of htmlPaths) {
+    const rel = posix.relative(assetRoot, html);
+    if (rel === "" || rel === ".." || rel.startsWith("../") || posix.isAbsolute(rel)) {
+      throw new Error(`${label} HTML must stay inside its declared assetRoot.`);
+    }
+  }
+  return assetRoot;
 }
 
 function parseMainViewPlacement(value: Record<string, unknown>): Pick<ExtensionMainViewDescriptor, "open" | "side" | "multiple"> {

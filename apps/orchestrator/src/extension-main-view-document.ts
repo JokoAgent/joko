@@ -25,9 +25,26 @@ export async function isolatedExtensionDocument(input: {
     return value;
   };
   const assetPath = (value: string, base: string): string => {
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)|[\\\u0000-\u001f%?#]/iu.test(value)) throw new Error("Extension asset is not a local path.");
-    const path = posix.normalize(posix.join(posix.dirname(base), value));
-    if (path === ".." || path.startsWith("../")) throw new Error("Extension asset escaped its declared directory.");
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)|[\\\u0000-\u001f\u007f]/iu.test(value)) throw new Error("Extension asset is not a local path.");
+    const stripped = value.replace(/[?#][\s\S]*$/u, "");
+    if (stripped.length === 0) throw new Error("Extension asset is not a local path.");
+    const rawSegments = stripped.split("/");
+    let decodedSegments: string[];
+    try {
+      decodedSegments = rawSegments.map((segment) => decodeURIComponent(segment));
+    } catch {
+      throw new Error("Extension asset path encoding is invalid.");
+    }
+    if (decodedSegments.some((segment, index) =>
+      segment.includes("/") || segment.includes("\\") || /[\u0000-\u001f\u007f]/u.test(segment)
+      || (rawSegments[index] !== segment && (segment === "." || segment === ".."))
+    )) {
+      throw new Error("Extension asset path contains unsafe characters.");
+    }
+    const path = posix.normalize(posix.join(posix.dirname(base), ...decodedSegments));
+    if (path === "" || path === "." || path === ".." || path.startsWith("../") || path.startsWith("/")) {
+      throw new Error("Extension asset escaped its declared directory.");
+    }
     return path;
   };
   const data = (bytes: Buffer | Uint8Array, mime: string) => `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;

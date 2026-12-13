@@ -13146,15 +13146,17 @@ function requireExtensionMainViewAuthority(
   const settingsDescriptor = settings && extension.settings ? {
     html: extension.settings.html,
     ...(extension.settings.mobileHtml === undefined ? {} : { mobileHtml: extension.settings.mobileHtml }),
+    ...(extension.settings.assetRoot === undefined ? {} : { assetRoot: extension.settings.assetRoot }),
     ...(extension.settings.title === undefined ? {} : { title: extension.settings.title }),
     ...(extension.settings.height === undefined ? {} : { height: extension.settings.height })
   } : undefined;
   const matchingDetails = resource.resourceDetails.filter((detail) => detail.kind === "extension"
     && detail.entryPath === declaration.extensionEntry
-    && (taskView ? detail.taskView?.html === taskView.html && detail.taskView?.title === taskView.title
+    && (taskView ? detail.taskView?.html === taskView.html && detail.taskView?.assetRoot === taskView.assetRoot && detail.taskView?.title === taskView.title
       : settingsDescriptor ? detail.settings?.html === settingsDescriptor.html
-      && detail.settings?.mobileHtml === settingsDescriptor.mobileHtml && detail.settings?.title === settingsDescriptor.title
+      && detail.settings?.mobileHtml === settingsDescriptor.mobileHtml && detail.settings?.assetRoot === settingsDescriptor.assetRoot && detail.settings?.title === settingsDescriptor.title
       && detail.settings?.height === settingsDescriptor.height : detail.mainView?.html === extension.mainView?.html
+    && detail.mainView?.assetRoot === extension.mainView?.assetRoot
     && detail.mainView?.title === extension.mainView?.title
     && detail.mainView?.icon === extension.mainView?.icon
     && detail.library?.schemaVersion === extension.library?.schemaVersion
@@ -13178,10 +13180,12 @@ function requireExtensionMainViewAuthority(
     packageName: resource.packageIdentity,
     ...(resource.version === undefined ? {} : { packageVersion: resource.version }),
     extensionEntry: declaration.extensionEntry,
-    mainView: taskView ? { html: taskView.html, title: taskView.title }
+    mainView: taskView ? { html: taskView.html, ...(taskView.assetRoot === undefined ? {} : { assetRoot: taskView.assetRoot }), title: taskView.title }
       : settingsDescriptor ? { html: settings?.mobile ? settingsDescriptor.mobileHtml ?? settingsDescriptor.html : settingsDescriptor.html,
+      ...(settingsDescriptor.assetRoot === undefined ? {} : { assetRoot: settingsDescriptor.assetRoot }),
       ...(settingsDescriptor.title === undefined ? {} : { title: settingsDescriptor.title }) } : {
       html: extension.mainView!.html,
+      ...(extension.mainView!.assetRoot === undefined ? {} : { assetRoot: extension.mainView!.assetRoot }),
       ...(extension.mainView!.open === undefined ? {} : { open: extension.mainView!.open }),
       ...(extension.mainView!.side === undefined ? {} : { side: extension.mainView!.side }),
       ...(extension.mainView!.multiple === undefined ? {} : { multiple: extension.mainView!.multiple }),
@@ -13189,7 +13193,7 @@ function requireExtensionMainViewAuthority(
       ...(extension.mainView!.icon === undefined ? {} : { icon: extension.mainView!.icon })
     },
     ...(settingsDescriptor === undefined ? {} : { settings: settingsDescriptor, ...(settings?.mobile ? { mobileSettings: true as const } : {}) }),
-    ...(taskView === undefined || task === undefined ? {} : { taskView: { html: taskView.html, title: taskView.title,
+    ...(taskView === undefined || task === undefined ? {} : { taskView: { html: taskView.html, ...(taskView.assetRoot === undefined ? {} : { assetRoot: taskView.assetRoot }), title: taskView.title,
       sessionId: task.id, sessionCreatedAt: task.createdAt, targetId: task.targetId } }),
     ...(settings || taskView || extension.library === undefined ? {} : { library: { schemaVersion: extension.library.schemaVersion } })
   };
@@ -13212,7 +13216,7 @@ function assertCurrentExtensionMainViewAuthority(
     || current.backendGeneration !== expected.backendGeneration || current.resourceRevision !== expected.resourceRevision
     || current.discoveredRevision !== expected.discoveredRevision || current.packageName !== expected.packageName
     || current.packageVersion !== expected.packageVersion || current.extensionEntry !== expected.extensionEntry
-    || current.mainView.html !== expected.mainView.html || current.mainView.title !== expected.mainView.title
+    || current.mainView.html !== expected.mainView.html || current.mainView.assetRoot !== expected.mainView.assetRoot || current.mainView.title !== expected.mainView.title
     || current.mainView.icon !== expected.mainView.icon
     || current.mainView.open !== expected.mainView.open || current.mainView.side !== expected.mainView.side
     || current.mainView.multiple !== expected.mainView.multiple

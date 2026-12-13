@@ -74,7 +74,10 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
       await writeFile(join(destination, "ui", "review", "index.html"), "<!doctype html><script type=\"module\" src=\"./app.js\"></script>\n", "utf8");
       await writeFile(join(destination, "ui", "review", "secondary.html"), "<!doctype html><p>Secondary</p>\n", "utf8");
       await writeFile(join(destination, "ui", "review", "app.js"), "document.body.dataset.ready = 'true';\n", "utf8");
-      return { discoveredRevision: REVISION, files: 4, bytes: 512, entries: [] };
+      await mkdir(join(destination, "ui", "shared"), { recursive: true });
+      await writeFile(join(destination, "ui", "shared", "engine core.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+      await writeFile(join(destination, "ui", "shared", "hero image.avif"), Buffer.from("avif-bytes"));
+      return { discoveredRevision: REVISION, files: 6, bytes: 512, entries: [] };
     },
     assertCurrent: async () => { if (!current) throw new Error("Resource generation changed."); },
     release: async () => { releases += 1; }
@@ -450,6 +453,52 @@ describe("ExtensionMainViewManager", () => {
       await expect(manager.open({ authority, connectionId: "connection-a", assertAuthorityCurrent: () => undefined }))
         .rejects.toThrow(/declaration changed/u);
       expect(releases()).toBe(1);
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it("supports optional assetRoot, .wasm/.avif MIME types, and percent-encoded/query asset paths without escaping assetRoot", async () => {
+    const assetRootAuthority: ExtensionMainViewAuthority = {
+      ...authority,
+      mainView: { ...authority.mainView, assetRoot: "ui" },
+      library: { schemaVersion: 1 }
+    };
+    const { manager, setSurfaceManifest, setSurfaceLibrary } = await fixture();
+    setSurfaceManifest(assetRootAuthority.mainView);
+    setSurfaceLibrary(assetRootAuthority.library);
+    try {
+      const surface = await manager.open({
+        authority: assetRootAuthority,
+        connectionId: "connection-a",
+        assertAuthorityCurrent: () => undefined
+      });
+      expect(surface.endpoint).toMatch(/\/review\/index\.html$/u);
+      const [, surfaceId, token, entry] = /main-views\/([^/]+)\/([^/]+)\/(.+)$/u.exec(surface.endpoint)!;
+
+      const html = await manager.serve({ surfaceId: surfaceId!, token: token!, assetPath: entry!, method: "GET" });
+      expect(html.body!.toString("utf8")).toContain('<script src="../__joko_extension_library_bridge__.js"></script>');
+
+      const wasm = await manager.serve({
+        surfaceId: surfaceId!, token: token!, assetPath: "shared/engine%20core.wasm?v=1", method: "GET"
+      });
+      expect(wasm.mimeType).toBe("application/wasm");
+      expect(wasm.body).toEqual(Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+
+      const avif = await manager.serve({
+        surfaceId: surfaceId!, token: token!, assetPath: "shared/hero%20image.avif#cover", method: "GET"
+      });
+      expect(avif.mimeType).toBe("image/avif");
+      expect(avif.body).toEqual(Buffer.from("avif-bytes"));
+
+      const isolated = await manager.serve({
+        surfaceId: surfaceId!, token: token!, assetPath: entry!, method: "GET", isolatedDocument: true
+      });
+      expect(isolated.body!.toString("utf8")).toContain("data:text/javascript;base64,");
+
+      await expect(manager.serve({
+        surfaceId: surfaceId!, token: token!, assetPath: "%2e%2e/package.json", method: "GET"
+      })).rejects.toMatchObject({ statusCode: 404 });
     } finally {
       await manager.close();
     }
