@@ -4,6 +4,7 @@ import {
   FileKind,
   capabilityNames,
   fileNameSupportsTextPreview,
+  isDrawioFilePath,
   type Artifact,
   type BackendDescriptor,
   type FileRevision,
@@ -118,6 +119,10 @@ export type MobileFilePreview =
 
 export function isMobileWorkspaceMermaid(preview: MobileFilePreview | undefined): boolean {
   return preview?.kind === "text" && /\.(?:mmd|mermaid)$/iu.test(preview.workspaceEntry?.relativePath ?? "");
+}
+
+export function isMobileWorkspaceDrawio(preview: MobileFilePreview | undefined): boolean {
+  return preview?.kind === "text" && isDrawioFilePath(preview.workspaceEntry?.relativePath ?? preview.fileName ?? "");
 }
 
 export interface MobileFilesState {

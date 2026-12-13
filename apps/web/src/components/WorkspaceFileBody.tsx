@@ -1,6 +1,7 @@
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import {
   delimitedSeparatorForPath,
+  isDrawioFilePath,
   isXlsxSpreadsheetPath,
   WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES
 } from "@joko/contracts";
@@ -1395,11 +1396,11 @@ export function workspaceFileBodyKind(path: string, preview: WorkspaceFilePrevie
 }
 
 function isDrawioPath(path: string): boolean {
-  return /\.drawio$/iu.test(path);
+  return isDrawioFilePath(path);
 }
 
 function isSvgPath(path: string): boolean {
-  return /\.svg$/iu.test(path);
+  return /\.svg$/iu.test(path) && !isDrawioFilePath(path);
 }
 
 function isPdfPath(path: string): boolean {

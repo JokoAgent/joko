@@ -30,7 +30,7 @@ import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import { create } from "@bufbuild/protobuf";
 import {
-  CapabilitySupport, ConnectionState, DeviceKind, DevicePresenceState, FileKind, InteractionState, ModelSourceKind, QueueItemState, QueueSourceKind, QueueTextEditSpliceSchema, RuntimeCommandInputMode, SessionState, TargetState, WorkspaceKind, capabilityNames, parseConversationSearchQuery, partnerResumeMessages, queueQuotaRetryAt,
+  CapabilitySupport, ConnectionState, DeviceKind, DevicePresenceState, FileKind, InteractionState, ModelSourceKind, QueueItemState, QueueSourceKind, QueueTextEditSpliceSchema, RuntimeCommandInputMode, SessionState, TargetState, WorkspaceKind, capabilityNames, isDrawioFilePath, parseConversationSearchQuery, partnerResumeMessages, queueQuotaRetryAt,
   partnerSessionTaskMessages, partnerSessionTaskReceiptLabel,
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
@@ -9426,11 +9426,13 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
           : source.kind === "workspace-entry" && source.entry.kind === FileKind.REGULAR && shareableBlobSize(source.entry.revision?.byteSize)}
         onOpen={(source) => {
           if (source.kind === "artifact") {
-            if (mobileImageGalleryMediaType(source.artifact.blob?.mediaType ?? "")) openGallery(source);
+            if (mobileImageGalleryMediaType(source.artifact.blob?.mediaType ?? "")
+              && !isDrawioFilePath(source.artifact.blob?.fileName ?? source.artifact.label)) openGallery(source);
             else openPreview(source);
           } else if (source.kind === "workspace-entry") {
             if (source.entry.kind === FileKind.DIRECTORY) run(() => client.previewWorkspaceEntry(source.entry));
-            else if (source.entry.kind === FileKind.REGULAR && mobileImageGalleryMediaType(source.entry.mediaType)) openGallery(source);
+            else if (source.entry.kind === FileKind.REGULAR && mobileImageGalleryMediaType(source.entry.mediaType)
+              && !isDrawioFilePath(source.entry.relativePath)) openGallery(source);
             else openPreview(source);
           } else openResult(source.result);
         }} />}
@@ -9730,6 +9732,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
           </View>
           : preview.kind === "text" ? <MobileFileTextPreview key={preview.revisionKey + "/" + preview.focusLine + "/" + preview.focusColumn}
             preview={preview} locale={locale} colors={colors} client={client} onViewChange={onTextViewChange}
+            themePreference={mobileThemePreferences.snapshot.preference}
             workspaceHtmlNavigation={workspaceHtmlNavigation} actions={{ ...textActions, busy: blocked || !textActions.available }} />
           : <View style={styles.previewMessage}>
             <Text accessibilityRole="alert" style={[styles.label, { color: preview.kind === "error" ? colors.negative : colors.ink }]}>

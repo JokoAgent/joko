@@ -26,6 +26,8 @@ describe("WorkspaceFileBody", () => {
     expect(workspaceFileBodyKind("diagram.svg", textPreview("diagram.svg"))).toBe("text");
     expect(workspaceFileBodyKind("diagram.svg", binaryPreview("diagram.svg", "image", "image/svg+xml"))).toBe("binary");
     expect(workspaceFileBodyKind("diagram.drawio", textPreview("diagram.drawio"))).toBe("drawio");
+    expect(workspaceFileBodyKind("diagram.drawio.svg", textPreview("diagram.drawio.svg"))).toBe("drawio");
+    expect(workspaceFileBodyKind("diagram.dio", textPreview("diagram.dio"))).toBe("drawio");
     expect(workspaceFileBodyKind("src/main.ts", textPreview("src/main.ts"))).toBe("text");
     expect(workspaceFileBodyKind("photo.PNG", binaryPreview("photo.PNG", "image", "image/png"))).toBe("image");
     expect(workspaceFileBodyKind("scene.GLB", binaryPreview("scene.GLB", "blob", "model/gltf-binary"))).toBe("model");

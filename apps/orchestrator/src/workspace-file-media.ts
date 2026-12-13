@@ -19,7 +19,7 @@ const mediaTypes: ReadonlyMap<string, string> = new Map([
   [".js", "text/javascript"], [".mjs", "text/javascript"], [".cjs", "text/javascript"],
   [".ts", "text/typescript"], [".tsx", "text/typescript"], [".css", "text/css"],
   [".yaml", "application/yaml"], [".yml", "application/yaml"],
-  [".xml", "application/xml"], [".drawio", "application/xml"],
+  [".xml", "application/xml"], [".drawio", "application/xml"], [".dio", "application/xml"],
   [".svg", "image/svg+xml"], [".pdf", "application/pdf"],
   [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   [".glb", "model/gltf-binary"], [".gltf", "model/gltf+json"], [".ktx2", "image/ktx2"],

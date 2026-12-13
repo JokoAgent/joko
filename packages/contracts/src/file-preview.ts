@@ -16,7 +16,7 @@ export const textFileExtensions = [
   ".md", ".markdown", ".mdx", ".rst", ".tex", ".bib", ".cls", ".sty",
   ".adoc", ".asciidoc", ".org", ".txt", ".text", ".log", ".diff", ".patch",
   ".srt", ".vtt", ".po", ".pot",
-  ".mmd", ".mermaid",
+  ".mmd", ".mermaid", ".drawio", ".dio",
   ".sln", ".csproj", ".vbproj", ".fsproj", ".gemspec", ".podspec", ".cabal",
   ".vbhtml", ".vb", ".csx", ".cake", ".linq", ".props", ".targets",
   ".slnx", ".slnf", ".config", ".resx", ".settings", ".manifest", ".nuspec",
@@ -68,6 +68,10 @@ export const SPREADSHEET_PREVIEW_MAX_COLUMNS = 100;
 
 export function isXlsxSpreadsheetPath(value: string): boolean {
   return filePreviewExtension(value) === ".xlsx";
+}
+
+export function isDrawioFilePath(value: string): boolean {
+  return /\.(?:drawio(?:\.svg)?|dio)$/iu.test(fileBasename(value));
 }
 
 export function delimitedSeparatorForPath(value: string): "," | "\t" | null {

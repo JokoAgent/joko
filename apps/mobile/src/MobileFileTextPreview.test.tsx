@@ -28,6 +28,7 @@ const native = vi.hoisted(() => ({
   address: undefined as { value: string; accessibilityLabel: string; onChangeText(value: string): void; onSubmitEditing(): void } | undefined
 }));
 vi.mock("./rich-markdown-runtime.richjs", () => ({ default: { mermaidScript: "", katexScript: "", katexCss: "" } }));
+vi.mock("./drawio-viewer-runtime.drawiojs", () => ({ default: { script: "", scriptSha256Hex: "" } }));
 vi.mock("./mobile-resource-pressure", () => ({ mobileResourcePressureSupported: () => true, subscribeMobileResourcePressure: (listener: () => void) => {
   native.pressureListeners.add(listener); return { remove: () => native.pressureListeners.delete(listener) };
 } }));
@@ -190,6 +191,47 @@ describe("native file reading", () => {
       expect(container.querySelector("[data-document]")).toBeNull();
       await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click(); });
       expect(container.querySelector("[data-document]")).not.toBeNull();
+    } finally { await act(async () => { root.unmount(); }); }
+  });
+
+  it.each([
+    { fileName: "architecture.drawio", mediaType: "application/xml" },
+    { fileName: "architecture.drawio.svg", mediaType: "image/svg+xml" },
+    { fileName: "legacy.DIO", mediaType: "application/xml" }
+  ])("renders isolated offline draw.io diagram with Source toggle, retry, and authority revocation: $fileName", async ({ fileName, mediaType }) => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const xml = '<mxfile><diagram id="1">Architecture</diagram></mxfile>';
+    const setup = diagram(fileName, xml);
+    const props = { ...setup.props, preview: { ...setup.props.preview, mediaType }, themePreference: "system" as const };
+    try {
+      await act(async () => { root.render(createElement(MobileFileTextPreview, props)); });
+      expect(container.querySelector('[aria-label="Rendered"]')?.getAttribute("aria-pressed")).toBe("true");
+      const reader = native.web!;
+      expect(reader.source.html).toContain("joko-drawio/status");
+      expect(reader.source.html).toContain('\\"dark-mode\\":\\"auto\\"');
+      const decision = vi.fn();
+      const navigate = createOnShouldStartLoadWithRequest(decision, reader.originWhitelist, reader.onShouldStartLoadWithRequest);
+      navigate({ nativeEvent: { url: "about:blank", lockIdentifier: 1 } });
+      expect(decision).toHaveBeenLastCalledWith(true, "about:blank", 1);
+      navigate({ nativeEvent: { url: "https://example.test/leak", lockIdentifier: 2 } });
+      expect(decision).toHaveBeenLastCalledWith(false, "https://example.test/leak", 2);
+
+      // Source toggle keeps exact raw XML.
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
+      expect(native.list!.data).toEqual([xml]);
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click(); });
+
+      // Error state offers Retry and reloads renderer.
+      await act(async () => { native.web!.onMessage!({ nativeEvent: { data: JSON.stringify({ type: "joko-drawio/status", instanceId: native.web!.source.html.match(/instanceId="([^"]+)"/)?.[1] ?? "", state: "error" }) } }); });
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      const retryButton = container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!;
+      expect(retryButton).not.toBeNull();
+      await act(async () => { retryButton.click(); });
+      expect(container.querySelector("[data-document]")).not.toBeNull();
+
+      // Revoking workspace authority fails closed.
+      await act(async () => { setup.revoke(); });
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
     } finally { await act(async () => { root.unmount(); }); }
   });
 

@@ -2,11 +2,11 @@
 import { act, createElement, forwardRef, useImperativeHandle, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ArtifactSchema } from "@joko/contracts";
+import { ArtifactSchema, FileKind, WorkspaceEntrySchema } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileFilesPreviewPager } from "./MobileFilesPreviewPager";
 import { MobileFileTextPreview } from "./MobileFileTextPreview";
-import { mobileFilesPreviewCanSwipe, mobileGeneratedPreviewPages, type MobileFilesPreviewPager as Pager } from "./mobile-files-preview-pager";
+import { mobileFilesPreviewCanSwipe, mobileGeneratedPreviewPages, mobileWorkspacePreviewPages, type MobileFilesPreviewPager as Pager } from "./mobile-files-preview-pager";
 import type { MobileFilePreview } from "./workspace-files";
 
 interface ListProps {
@@ -22,6 +22,7 @@ const native = vi.hoisted(() => ({
   layout: undefined as ((event: { nativeEvent: { layout: { width: number } } }) => void) | undefined
 }));
 vi.mock("./rich-markdown-runtime.richjs", () => ({ default: { mermaidScript: "", katexScript: "", katexCss: "" } }));
+vi.mock("./drawio-viewer-runtime.drawiojs", () => ({ default: { script: "", scriptSha256Hex: "" } }));
 vi.mock("./mobile-resource-pressure", () => ({ mobileResourcePressureSupported: () => true,
   subscribeMobileResourcePressure: () => ({ remove() {} }) }));
 vi.mock("react-native-webview", () => ({ WebView: forwardRef(({ source }: { source: { html: string } }, ref) => {
@@ -130,5 +131,25 @@ describe("native Files preview paging", () => {
     navigate.mockClear(); await act(async () => { momentum(native.pager!, 0, 360); });
     expect(navigate).not.toHaveBeenCalled();
     await act(async () => { root.unmount(); });
+  });
+
+  it("keeps .drawio.svg in regular preview pages and locks swipe only while rendered draw.io owns gestures", () => {
+    const drawioSvgEntry = create(WorkspaceEntrySchema, {
+      workspaceId: "workspace", relativePath: "docs/arch.drawio.svg", displayName: "arch.drawio.svg",
+      kind: FileKind.REGULAR, mediaType: "image/svg+xml", revision: { opaqueRevision: "r1", byteSize: 42n }
+    });
+    const plainSvgEntry = create(WorkspaceEntrySchema, {
+      workspaceId: "workspace", relativePath: "docs/icon.svg", displayName: "icon.svg",
+      kind: FileKind.REGULAR, mediaType: "image/svg+xml", revision: { opaqueRevision: "r2", byteSize: 42n }
+    });
+    const workspacePages = mobileWorkspacePreviewPages([drawioSvgEntry, plainSvgEntry], "name", drawioSvgEntry, { kind: "workspace-entry", entry: drawioSvgEntry });
+    expect(workspacePages.map(page => page.title)).toEqual(["arch.drawio.svg"]);
+    const preview: MobileFilePreview = {
+      kind: "text", title: "arch.drawio.svg", sourceLabel: "docs/arch.drawio.svg", workspacePath: "docs/arch.drawio.svg",
+      fileName: "arch.drawio.svg", mediaType: "image/svg+xml", byteSize: 42n, revisionKey: "r1",
+      workspaceEntry: drawioSvgEntry, text: "<svg/>", languageId: "xml", startByte: 0n, endByte: 42n, totalLines: 1, truncated: false
+    };
+    expect(mobileFilesPreviewCanSwipe(preview, false)).toBe(false);
+    expect(mobileFilesPreviewCanSwipe(preview, true)).toBe(true);
   });
 });

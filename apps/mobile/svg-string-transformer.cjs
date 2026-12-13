@@ -221,6 +221,22 @@ function buildRichMarkdownRuntimeModule(src, filename) {
   })};`;
 }
 
+const drawioViewerAssetPath = path.resolve(__dirname, "../web/src/vendor/drawio/viewer-static.min.js");
+
+function buildDrawioRuntimeModule(_src, filename) {
+  if (path.basename(filename) !== "drawio-viewer-runtime.drawiojs") {
+    throw new Error("The mobile draw.io runtime entry is invalid.");
+  }
+  const script = fs.readFileSync(drawioViewerAssetPath, "utf8");
+  if (!script || script.length < 100_000 || !script.includes("GraphViewer") || !script.includes("mxStencilRegistry")) {
+    throw new Error("The mobile draw.io runtime bundle is invalid.");
+  }
+  return `module.exports = ${JSON.stringify({
+    script,
+    scriptSha256Hex: crypto.createHash("sha256").update(script, "utf8").digest("hex")
+  })};`;
+}
+
 module.exports.transform = ({ src, filename, options }) => {
   if (filename.endsWith(".connjs")) {
     return buildConnectionRuntimeModule(src, filename)
@@ -231,15 +247,17 @@ module.exports.transform = ({ src, filename, options }) => {
     ? `module.exports = ${JSON.stringify(src)};`
     : filename.endsWith(".pdfjs") ? buildPdfJsRuntimeModule(src, filename)
       : filename.endsWith(".modeljs") ? buildModelViewerRuntimeModule(src, filename)
-        : filename.endsWith(".richjs") ? buildRichMarkdownRuntimeModule(src, filename) : src;
+        : filename.endsWith(".richjs") ? buildRichMarkdownRuntimeModule(src, filename)
+          : filename.endsWith(".drawiojs") ? buildDrawioRuntimeModule(src, filename) : src;
   return upstreamTransformer.transform({ src: transformed, filename, options });
 };
 
-module.exports.testing = { buildModelViewerRuntimeModule, buildPdfJsRuntimeModule, buildRichMarkdownRuntimeModule, buildLinkspanAssetModule, buildHttpConnectClientModule, expectedStandardFonts };
+module.exports.testing = { buildModelViewerRuntimeModule, buildPdfJsRuntimeModule, buildRichMarkdownRuntimeModule, buildDrawioRuntimeModule, buildLinkspanAssetModule, buildHttpConnectClientModule, expectedStandardFonts };
 
 module.exports.getCacheKey = (options) => crypto.createHash("sha256")
   .update(fs.readFileSync(__filename))
   .update(upstreamTransformer.getCacheKey?.(options) ?? "")
   .update(getConnectionRuntimeCacheKey())
+  .update(fs.existsSync(drawioViewerAssetPath) ? fs.readFileSync(drawioViewerAssetPath) : "no-drawio-viewer-asset")
   .update(fs.existsSync(linkspanSelectionPath) ? fs.readFileSync(linkspanSelectionPath) : 'no-selected-Linkspan-assets')
   .digest("hex");

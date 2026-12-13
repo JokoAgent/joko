@@ -2,15 +2,17 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { FileKind } from "@joko/contracts";
 import { AppState, FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, type TextLayoutEvent } from "react-native";
 import { WebView } from "react-native-webview";
-import { isMobileWorkspaceMermaid, workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-files";
+import { isMobileWorkspaceDrawio, isMobileWorkspaceMermaid, workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-files";
 import type { MobileClient } from "./mobile-client";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { buildMobileFileMarkdownHtml, mobileFileMarkdownImagesScript } from "./mobile-file-markdown-html";
 import { buildMobileMarkdownRichHtml, parseMobileMarkdownRichStatus, type MobileMarkdownColors } from "./mobile-markdown-rich-html";
+import { buildMobileDrawioHtml, MOBILE_DRAWIO_MAX_SOURCE_CHARS, parseMobileDrawioStatus } from "./mobile-drawio-html";
 import type { MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
 import richRuntime from "./rich-markdown-runtime.richjs";
+import drawioRuntime from "./drawio-viewer-runtime.drawiojs";
 import { mobileFileTextMaximumLines, mobileFileTextSource } from "./mobile-file-text-source";
 import { MobileFileHtmlPreview, type MobileFileHtmlClient } from "./MobileFileHtmlPreview";
 import { mobileRadius } from "./mobile-surface-style";
@@ -18,6 +20,7 @@ import { mobileRadius } from "./mobile-surface-style";
 type TextPreview = Extract<MobileFilePreview, { kind: "text" }>;
 type ResourceClient = Pick<MobileClient, "filesMarkdownResourceOwnerKey" | "prepareFilesMarkdownResources" | "assertMarkdownResourcesCurrent" | "releaseMarkdownResources" | "subscribe"> & MobileFileHtmlClient;
 interface Props { readonly preview: TextPreview; readonly locale: MobileSupportedLocale; readonly colors: MobileMarkdownColors; readonly client?: ResourceClient;
+  readonly themePreference?: "system" | "light" | "dark";
   readonly workspaceHtmlNavigation?: boolean;
   readonly actions?: { readonly busy: boolean; quote(text: string): void; copySource(): void; cancel(): void };
   readonly onViewChange?: (view: "rendered" | "source") => void }
@@ -27,19 +30,28 @@ export function MobileFileTextPreview(props: Props) {
   return <FileTextPage key={JSON.stringify([p.sourceLabel, p.fileName, p.revisionKey, p.focusLine, p.focusColumn, p.startByte.toString(), p.text])} {...props} />;
 }
 
-function FileTextPage({ preview, locale, colors, client, onViewChange, actions, workspaceHtmlNavigation }: Props) {
+function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, workspaceHtmlNavigation }: Props) {
   const mermaid = isMobileWorkspaceMermaid(preview);
+  const drawio = !mermaid && isMobileWorkspaceDrawio(preview);
   const entry = preview.workspaceEntry;
   const name = preview.fileName ?? entry?.relativePath ?? preview.sourceLabel;
-  const markdown = !mermaid && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
-  const html = !mermaid && (/\.html?$/iu.test(name) || /^text\/html(?:;|$)/iu.test(preview.mediaType));
-  const diagramOwner = mermaid && entry?.kind === FileKind.REGULAR && entry.revision?.opaqueRevision
+  const markdown = !mermaid && !drawio && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
+  const html = !mermaid && !drawio && (/\.html?$/iu.test(name) || /^text\/html(?:;|$)/iu.test(preview.mediaType));
+  const validWorkspaceDiagram = entry?.kind === FileKind.REGULAR && entry.revision?.opaqueRevision
     && entry.relativePath === preview.sourceLabel && entry.relativePath === preview.workspacePath
     && workspaceEntryRevisionKey(entry.revision) === preview.revisionKey && entry.revision.byteSize === preview.byteSize
-    && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize
+    && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize;
+  const diagramOwner = mermaid && validWorkspaceDiagram
     && preview.text.length > 0 && preview.text.length <= 100_000 ? client?.filesMarkdownResourceOwnerKey(preview) : undefined;
-  const renderable = markdown || html || !!diagramOwner;
-  const [selectedView, setView] = useState<"rendered" | "source">(renderable && !(mermaid && preview.focusLine) ? "rendered" : "source");
+  const drawioOwner = drawio
+    && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize
+    && preview.text.length > 0 && preview.text.length <= MOBILE_DRAWIO_MAX_SOURCE_CHARS
+    ? (entry !== undefined
+        ? (validWorkspaceDiagram ? client?.filesMarkdownResourceOwnerKey(preview) : undefined)
+        : preview.revisionKey)
+    : undefined;
+  const renderable = markdown || html || !!diagramOwner || !!drawioOwner;
+  const [selectedView, setView] = useState<"rendered" | "source">(renderable && !((mermaid || drawio) && preview.focusLine) ? "rendered" : "source");
   const view = renderable ? selectedView : "source";
   useEffect(() => { onViewChange?.(view); }, [onViewChange, view]);
   const visibleSource = useMemo(() => mobileFileTextSource(preview.text), [preview.text]); const lines = visibleSource.lines;
@@ -85,6 +97,9 @@ function FileTextPage({ preview, locale, colors, client, onViewChange, actions, 
     {view === "rendered" && lines.length === 0 && <Text style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "preview.emptyFile")}</Text>}
     {view === "rendered" && diagramOwner && client ? <FileMermaidReader key={diagramOwner} owner={diagramOwner}
       preview={preview} colors={colors} client={client} locale={locale} />
+      : view === "rendered" && drawioOwner ? <FileDrawioReader key={drawioOwner} owner={drawioOwner}
+        isWorkspace={entry !== undefined} preview={preview} colors={colors} client={client} locale={locale}
+        themePreference={themePreference} />
       : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
       workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={client}
       actions={actions}
@@ -127,6 +142,71 @@ function FileMermaidReader({ preview, colors, locale, client, owner }: Props & {
     onMessage={(event) => {
       if (!current()) return;
       const status = parseMobileMarkdownRichStatus(event.nativeEvent.data, instanceId);
+      if (status?.state === "ready") lifecycle.onRendererReady(token);
+      else if (status?.state === "error") setFailed(true);
+    }}
+    onError={() => { if (current()) setFailed(true); }}
+    onContentProcessDidTerminate={() => { lifecycle.onRendererProcessLost(token); }}
+    onRenderProcessGone={() => { lifecycle.onRendererProcessLost(token); }} />;
+}
+
+function FileDrawioReader({ preview, colors, locale, client, owner, isWorkspace, themePreference }: Props & {
+  readonly owner: string;
+  readonly isWorkspace: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const lifecycle = useMobilePreviewResourceLifecycle({
+    ownerKey: JSON.stringify([owner, colors, themePreference ?? "", attempt]),
+    releaseRenderer: useCallback(() => undefined, []),
+    reportFailure: useCallback(() => setFailed(true), [])
+  });
+  const token = lifecycle.rendererToken;
+  const instanceId = "file-drawio:" + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
+  useEffect(() => {
+    if (!isWorkspace || !client) return undefined;
+    return client.subscribe(() => {
+      if (client.filesMarkdownResourceOwnerKey(preview) !== owner) setFailed(true);
+    });
+  }, [client, isWorkspace, owner, preview]);
+  const current = () => lifecycle.ownsRenderer(token)
+    && (!isWorkspace || client?.filesMarkdownResourceOwnerKey(preview) === owner);
+  const source = useMemo(() => {
+    try {
+      return {
+        baseUrl: "about:blank",
+        html: buildMobileDrawioHtml({
+          instanceId,
+          xml: preview.text.replace(/^\uFEFF/u, ""),
+          colors,
+          ...(themePreference === undefined ? {} : { themePreference })
+        }, drawioRuntime)
+      };
+    } catch {
+      return undefined;
+    }
+  }, [colors, instanceId, preview.text, themePreference]);
+  if (failed || source === undefined) {
+    return <View style={styles.fill}>
+      <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.renderFailed")}</Text>
+      <View style={styles.toolbar}>
+        <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.retry")}
+          onPress={() => { setFailed(false); setAttempt((count) => count + 1); }}
+          style={[styles.mode, { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }]}>
+          <Text style={{ color: colors.ink }}>{mobileMessage(locale, "common.retry")}</Text>
+        </Pressable>
+      </View>
+    </View>;
+  }
+  if (!lifecycle.rendererMounted) return <View style={styles.fill} />;
+  return <WebView key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
+    javaScriptEnabled scrollEnabled nestedScrollEnabled incognito cacheEnabled={false} domStorageEnabled={false}
+    mixedContentMode="never" allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
+    sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
+    onShouldStartLoadWithRequest={(request) => current() && request.url === "about:blank"}
+    onMessage={(event) => {
+      if (!current()) return;
+      const status = parseMobileDrawioStatus(event.nativeEvent.data, instanceId);
       if (status?.state === "ready") lifecycle.onRendererReady(token);
       else if (status?.state === "error") setFailed(true);
     }}

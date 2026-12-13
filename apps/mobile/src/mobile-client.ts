@@ -1,7 +1,7 @@
 import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, observeEndpointTrustFailure, rememberEndpointTrust,
   replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
-import { extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
+import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
@@ -8677,7 +8677,7 @@ export class MobileClient {
       } else if (blob.byteSize > BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES)) {
         preview = { ...base, kind: "unsupported",
           reason: `This ${mediaType} file is ${blob.byteSize.toString(10)} bytes and exceeds the mobile preview limit.` };
-      } else if (mediaType.startsWith("image/")) {
+      } else if (mediaType.startsWith("image/") && !isDrawioFilePath(blob.fileName || current.label)) {
         const download = await this.network.downloadBlob(context.credential, blob, controller.signal);
         const decoded = mobileImageGalleryMediaType(mediaType) ? inspectMobileImageGalleryBytes(download.bytes, mediaType) : undefined;
         preview = { ...base, kind: "image", dataUri: decoded ? mobileImageGalleryPreviewUri(download.bytes, decoded) : bytesToDataUri(download.bytes, download.mediaType),
@@ -9399,7 +9399,8 @@ export class MobileClient {
         if (currentArtifactCounts.get(observed.artifactId) !== 1
           || observedArtifactCounts.get(observed.artifactId) !== 1) return [];
         const current = currentById.get(observed.artifactId);
-        if (!current || !sameFilesComposerArtifact(current, observed) || current.sessionId !== context.authority.sessionId) return [];
+        if (!current || !sameFilesComposerArtifact(current, observed) || current.sessionId !== context.authority.sessionId
+          || isDrawioFilePath(current.blob?.fileName ?? current.label)) return [];
         const page = mobileImageGalleryPage({
           pageId: `artifact:${current.sessionId}:${current.artifactId}:${current.blob?.blobId ?? ""}`,
           title: artifactTitle(current),
@@ -9427,7 +9428,8 @@ export class MobileClient {
       const seen = new Set<string>();
       for (const entry of observedEntries) {
         signal?.throwIfAborted();
-        if (entry.kind !== FileKind.REGULAR || !entry.revision || !mobileImageGalleryMediaType(entry.mediaType)) continue;
+        if (entry.kind !== FileKind.REGULAR || !entry.revision || !mobileImageGalleryMediaType(entry.mediaType)
+          || isDrawioFilePath(entry.relativePath)) continue;
         let page: MobileImageGalleryPage | undefined;
         try {
           const rawPreview = await this.network.readWorkspaceFile(
@@ -19031,7 +19033,8 @@ export class MobileClient {
 
   async #canonicalWorkspaceImagePreview(credential: PairedCredential, workspaceId: string, preview: FilePreview, signal?: AbortSignal): Promise<FilePreview> {
     const entry = preview.entry;
-    if (normalizeMediaType(entry?.mediaType ?? "") !== "image/svg+xml" || preview.content.case !== "text" || preview.truncated) return preview;
+    if (normalizeMediaType(entry?.mediaType ?? "") !== "image/svg+xml" || isDrawioFilePath(entry?.relativePath ?? "")
+      || preview.content.case !== "text" || preview.truncated) return preview;
     if (!entry?.revision || entry.workspaceId !== workspaceId || entry.kind !== FileKind.REGULAR) throw new Error("The SVG Workspace source is invalid.");
     const materialized = await this.network.materializeWorkspaceFileBlob(credential, workspaceId, entry.relativePath, entry.revision, signal);
     signal?.throwIfAborted();

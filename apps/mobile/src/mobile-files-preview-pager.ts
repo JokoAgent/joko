@@ -1,6 +1,6 @@
-import { FileKind, type Artifact, type WorkspaceEntry } from "@joko/contracts";
+import { FileKind, isDrawioFilePath, type Artifact, type WorkspaceEntry } from "@joko/contracts";
 import { mobileImageGalleryMediaType } from "./mobile-image-gallery";
-import { artifactTitle, canonicalWorkspacePath, isMobileWorkspaceMermaid, workspaceBasename, workspaceEntryRevisionKey, type MobileFilePreview, type MobileFilesComposerSource } from "./workspace-files";
+import { artifactTitle, canonicalWorkspacePath, isMobileWorkspaceDrawio, isMobileWorkspaceMermaid, workspaceBasename, workspaceEntryRevisionKey, type MobileFilePreview, type MobileFilesComposerSource } from "./workspace-files";
 import { sortMobileGeneratedArtifacts, sortMobileWorkspaceEntries, type MobileFilesSortMode } from "./mobile-files-presentation";
 
 export type MobileFilesPreviewPage = {
@@ -14,16 +14,18 @@ export function mobileFilesPreviewCanSwipe(preview: MobileFilePreview | undefine
   if (preview?.kind === "pdf" || preview?.kind === "model") return false;
   const html = preview?.kind === "text" && (/\.html?$/iu.test(preview.fileName ?? preview.workspaceEntry?.relativePath ?? preview.sourceLabel)
     || /^text\/html(?:;|$)/iu.test(preview.mediaType));
-  return sourceView || (!html && !isMobileWorkspaceMermaid(preview));
+  return sourceView || (!html && !isMobileWorkspaceMermaid(preview) && !isMobileWorkspaceDrawio(preview));
 }
 export function mobileWorkspacePreviewPages(entries: readonly WorkspaceEntry[], sort: MobileFilesSortMode,
   selected: WorkspaceEntry, selectedSource: MobileFilesComposerSource): readonly MobileFilesPreviewPage[] {
-  const regular = sortMobileWorkspaceEntries(entries, sort).filter((entry) => entry.kind === FileKind.REGULAR && !mobileImageGalleryMediaType(entry.mediaType));
+  const regular = sortMobileWorkspaceEntries(entries, sort).filter((entry) => entry.kind === FileKind.REGULAR
+    && (!mobileImageGalleryMediaType(entry.mediaType) || isDrawioFilePath(entry.relativePath)));
   if (!regular.some((entry) => entry.relativePath === selected.relativePath)) return [workspacePage(selected, selectedSource)];
   return regular.map((entry) => workspacePage(entry, entry.relativePath === selected.relativePath ? selectedSource : { kind: "workspace-entry", entry }));
 }
 export function mobileGeneratedPreviewPages(artifacts: readonly Artifact[], sort: MobileFilesSortMode, selectedId: string): readonly MobileFilesPreviewPage[] {
-  const files = sortMobileGeneratedArtifacts(artifacts, sort).filter((artifact) => !mobileImageGalleryMediaType(artifact.blob?.mediaType ?? ""));
+  const files = sortMobileGeneratedArtifacts(artifacts, sort).filter((artifact) => !mobileImageGalleryMediaType(artifact.blob?.mediaType ?? "")
+    || isDrawioFilePath(artifact.blob?.fileName ?? artifact.label));
   const selected = artifacts.find((artifact) => artifact.artifactId === selectedId);
   if (!selected) throw new Error("The selected Generated file is no longer in its canonical catalog.");
   return (files.some((artifact) => artifact.artifactId === selectedId) ? files : [selected]).map((artifact) => ({
