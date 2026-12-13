@@ -956,6 +956,17 @@ test("Partners exposes revision-fenced durable profiles without private home or 
   assert.equal(field(contract.PartnerDelegationSchema, "error").proto.proto3Optional, true);
 });
 
+test("Partner activity exposes workspace labels and separate online snooze authority", () => {
+  assert.equal(field(contract.SessionSchema, "partner_snooze_allowed").proto.proto3Optional, true);
+  assert.equal(field(contract.SessionSchema, "inbox_snooze_allowed").proto.proto3Optional, true);
+  assert.deepEqual(fields(contract.PartnerGlanceWorkspaceSchema).map(candidate => candidate.name),
+    ["owner", "project_names", "automations"]);
+  assert.deepEqual(fields(contract.PartnerGlanceAutomationSchema).map(candidate => candidate.name),
+    ["routine_id", "schedule_id", "title", "enabled", "state", "next_run_at"]);
+  assertNoFields([contract.PartnerGlanceWorkspaceSchema, contract.PartnerGlanceAutomationSchema, contract.PartnerWorkbenchOwnerSchema],
+    ["prompt", "instruction", "absolute_path", "workspace_root", "last_run_summary", "credential", "auth_key"]);
+});
+
 test("Collaboration exposes exact Goal, worker, lifecycle, and Queue CAS authority without private runtime data", () => {
   assert.deepEqual([...methodNames(contract.CollaborationService)], [
     "listCollaborationPartners",
@@ -988,6 +999,7 @@ test("Collaboration exposes exact Goal, worker, lifecycle, and Queue CAS authori
     contract.CollaborationGoalTreeSchema,
     contract.CollaborationGoalAccessSchema,
     contract.ListCollaborationGoalsRequestSchema,
+    contract.WorkerDispatchReceiptSchema,
     contract.GetCollaborationGoalRequestSchema,
     contract.CreateCollaborationWorkerRequestSchema,
     contract.WakeCollaborationWorkerRequestSchema,
@@ -1008,8 +1020,16 @@ test("Collaboration exposes exact Goal, worker, lifecycle, and Queue CAS authori
   assert.equal(field(contract.FocusCollaborationWorkerRequestSchema, "expected_worker_revision").proto.proto3Optional, true);
   assert.equal(field(contract.StopCollaborationWorkerRequestSchema, "expected_session_generation").proto.proto3Optional, true);
   assert.deepEqual(fields(contract.ListCollaborationGoalsRequestSchema).map((candidate) => candidate.name), [
-    "session_id", "include_archived"
+    "session_id", "include_archived", "dispatch_run_ids", "expected_lead_generation"
   ]);
+  assert.equal(field(contract.ListCollaborationGoalsRequestSchema, "expected_lead_generation").proto.proto3Optional, true);
+  assert.deepEqual(fields(contract.ListCollaborationGoalsResponseSchema).map(candidate => candidate.name), [
+    "access", "dispatch_receipts"
+  ]);
+  assert.deepEqual(fields(contract.WorkerDispatchReceiptSchema).map(candidate => candidate.name), [
+    "lead_session_id", "lead_generation", "run_id", "attempt_id", "goal_id", "worker_id", "worker_session_id", "label", "device_id"
+  ]);
+  assert.equal(field(contract.WorkerDispatchReceiptSchema, "device_id").proto.proto3Optional, true);
   assert.deepEqual(fields(contract.GetCollaborationGoalRequestSchema).map((candidate) => candidate.name), [
     "goal_id", "viewer_session_id"
   ]);
