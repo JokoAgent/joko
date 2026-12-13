@@ -100,6 +100,35 @@ describe("public code-host Provider conformance", () => {
     });
   });
 
+  it.each(["truncated runs", "missing status count", "unavailable statuses"] as const)(
+    "keeps public conflicts but withholds incomplete check facts for badges and watches (%s)", async problem => {
+      const headSha = "b".repeat(40);
+      const fetch = vi.fn<typeof globalThis.fetch>(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/check-runs")) return jsonResponse({
+          total_count: problem === "truncated runs" ? 101 : 1,
+          check_runs: [{ status: "completed", conclusion: "success" }]
+        });
+        if (path.endsWith("/status")) {
+          if (problem === "unavailable statuses") return new Response(null, { status: 403 });
+          return jsonResponse({ ...(problem === "missing status count" ? {} : { total_count: 1 }), statuses: [{ state: "success" }] });
+        }
+        return jsonResponse({ state: "open", draft: false, merged: false, merged_at: null, title: "Conflicting head",
+          head: { ref: "feature/conflicts", sha: headSha }, mergeable: null, mergeable_state: "dirty" });
+      });
+      const provider = new PublicCodeHostProvider({ fetch });
+      const options = { signal: new AbortController().signal, sessionOwnerId: "task-a" };
+      const badge = await provider.getPullRequest(reference, options);
+      expect(badge.hasConflicts).toBe(true);
+      expect(badge.checks).toBeUndefined();
+      const watch = await provider.getPullRequest(reference, { ...options, purpose: "follow" });
+      expect(watch).toMatchObject({ hasConflicts: true, activity: { headSha, mergeState: "dirty" } });
+      expect(watch.checks).toBeUndefined();
+      expect(watch.activity?.checks).toBeUndefined();
+      expect(fetch).toHaveBeenCalledTimes(6);
+    }
+  );
+
   it("maps 404 without reading a body", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response("upstream detail", {
       status: 404,
