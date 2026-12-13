@@ -190,6 +190,7 @@ export function createScheduleHookScriptGenerator(
       "Generate one bounded Node.js ESM pre-run gate for a scheduled agent task.",
       "Return only JavaScript, preferably in one fenced javascript block.",
       "Read exactly one JSON object from standard input. Exit 0 to run, exit 2 to skip, and any other non-zero code to block.",
+      "Print JOKO_PRECHECK_OK on its own stdout line only after a successful check. Do not report success during backoff. On skip, JOKO_NEXT_CHECK_AT=<unix milliseconds> may request the next check.",
       "Do not embed credentials, authorization headers, tokens, or secret environment values.",
       "Keep standard output and standard error concise. Do not write files. Handle malformed input by blocking safely."
     ].join("\n");

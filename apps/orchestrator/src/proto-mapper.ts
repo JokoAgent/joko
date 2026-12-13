@@ -5980,13 +5980,12 @@ function scheduleHistoryPreRunResult(value: unknown): contract.SchedulePreRunRes
     status, decision, exitCode, stdoutTruncated: result["stdoutTruncated"], timedOut: result["timedOut"],
     aborted: result["aborted"], checkSucceeded: result["checkSucceeded"]
   });
-  const checkDiagnosis = status === "failed" && decision === "block" && result["stdoutTruncated"] === false
-    ? contract.scheduleCheckDiagnosis(result["checkDiagnosis"]) : undefined;
   return message<contract.SchedulePreRunResult>("joko.v1.SchedulePreRunResult", {
     status,
     decision,
     ...(checkSucceeded ? { checkSucceeded } : {}),
-    ...(checkDiagnosis === undefined ? {} : { checkDiagnosis }),
+    ...contract.scheduleCheckDetails({ status, decision, aborted: result["aborted"], stdoutTruncated: result["stdoutTruncated"],
+      checkDiagnosis: result["checkDiagnosis"], checkPluginName: result["checkPluginName"] }),
     ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) && exitCode >= -2_147_483_648 && exitCode <= 2_147_483_647
       ? { exitCode }
       : {}),

@@ -96,6 +96,11 @@ describe("mobile Automation projection", () => {
     expect(projected.preRun?.checkSucceeded).toBeUndefined();
     preRun.checkDiagnosis = "custom message";
     expect(projectMobileAutomationRun(blocked).preRun?.checkDiagnosis).toBeUndefined();
+    preRun.checkDiagnosis = "plugin-removed";
+    preRun.checkPluginName = "../private";
+    expect(projectMobileAutomationRun(blocked).preRun?.checkDiagnosis).toBeUndefined();
+    preRun.checkPluginName = "@local/sample";
+    expect(projectMobileAutomationRun(blocked).preRun).toMatchObject({ checkDiagnosis: "plugin-removed", checkPluginName: "@local/sample" });
     const skipped = run("skip", { outcome: ScheduleRunOutcome.SKIPPED, pullRequestUrl: "https://github.com/jokoagent/joko/pull/42",
       pullRequestSkipReason: "PR_HOOK_STATUS_ONLY" });
     expect(projectMobileAutomationRun(skipped).pullRequestSkipReason).toBe("PR_HOOK_STATUS_ONLY");

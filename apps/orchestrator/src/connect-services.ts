@@ -3934,6 +3934,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
 
   const scheduler = {
     ...createScheduleHookConnectMethods({ store: dependencies.store, installer: dependencies.scheduleHookScripts, sessionHost: dependencies.sessionHost,
+      hookResources: dependencies.piResources,
       authenticate, assertConnection: fenceConnection, onRevoked: (connectionId, listener) => dependencies.connections.onRevoked(connectionId, listener) }),
     listScheduleEventSources: (_request, context) => {
       authenticate(context);

@@ -11,7 +11,7 @@ import { providerModelInheritedField, protoProviderModelInheritedField } from ".
 import { extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
   parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationKind } from "./extension-settings-operation.js";
 import { ProjectArchiveBlocker, readSessionArchivePreview, type GetProjectArchivePreviewResponse } from "@joko/contracts";
-import { scheduleCheckDiagnosis, scheduleCheckSucceeded, schedulePullRequestSkipReason,
+import { scheduleCheckDetails, scheduleCheckSucceeded, schedulePullRequestSkipReason,
   normalizeSchedulePullRequestRule, schedulePullRequestRuleFromProto, schedulePullRequestRuleToProto, schedulePullRequestUrl,
   schedulePluginSourcesFromProto, schedulePluginSourcesToProto } from "@joko/contracts";
 import { builtinSkillIntentForText, resolveBuiltinSkillDraft } from "./builtin-skill-intent.js";
@@ -18982,11 +18982,9 @@ function schedulePreRunResult(
   if (!statuses.has(value.status as never) || !decisions.has(value.decision as never) || value.duration === undefined) {
     throw new GatewayError("Orchestrator returned invalid Schedule pre-run metadata.");
   }
-  const checkDiagnosis = value.status === "failed" && value.decision === "block" && !value.stdoutTruncated
-    ? scheduleCheckDiagnosis(value.checkDiagnosis) : undefined;
   return {
     ...(scheduleCheckSucceeded(value) ? { checkSucceeded: true } : {}),
-    ...(checkDiagnosis === undefined ? {} : { checkDiagnosis }),
+    ...scheduleCheckDetails(value),
     status: value.status as import("./model.js").SchedulePreRunResultView["status"],
     decision: value.decision as import("./model.js").SchedulePreRunResultView["decision"],
     ...(value.exitCode === undefined ? {} : { exitCode: value.exitCode }),

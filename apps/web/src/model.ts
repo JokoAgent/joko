@@ -3036,6 +3036,7 @@ export interface ScheduleRunMoneyView {
 export interface SchedulePreRunResultView {
   readonly checkSucceeded?: boolean;
   readonly checkDiagnosis?: import("@joko/contracts").ScheduleCheckDiagnosis;
+  readonly checkPluginName?: string;
   readonly status: "passed" | "skipped" | "failed" | "timed_out" | "aborted";
   readonly decision: "run" | "skip" | "block";
   readonly exitCode?: number;

@@ -178,6 +178,8 @@ describe("session automation history attention", () => {
     expect(host.textContent).not.toContain("Check DNS");
     await render("gate", [skipped, failed], markRead);
     expect(host.textContent).toContain("Check DNS");
+    await render("gate", [{ ...failed, preRun: { ...failed.preRun!, checkDiagnosis: "plugin-disabled", checkPluginName: "sample" } }], markRead);
+    expect(host.textContent).toContain("disabled plugin sample");
     await renderSchedules("gate", [schedule("other", [healthy]), schedule("schedule", [failed])], markRead);
     expect(host.textContent).toContain("Check DNS");
     await render("gate", [{ ...healthy, triggeredAt: 1 }, failed], markRead);

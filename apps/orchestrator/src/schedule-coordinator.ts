@@ -35,6 +35,8 @@ import {
   executeSchedulePreRunHook,
   schedulePreRunFailureSummary,
   schedulePreRunSkipSummary,
+  withScheduleHookPluginIssue,
+  type ScheduleHookResources,
   type SchedulePreRunHookInput,
   type SchedulePreRunHookResult
 } from "./schedule-pre-run-hook.js";
@@ -68,6 +70,7 @@ export interface ScheduleCoordinatorOptions {
   readonly onActivityTransition?: () => void;
   readonly executePreRunHook?: (input: SchedulePreRunHookInput) => Promise<SchedulePreRunHookResult>;
   readonly validatePreRunHookBinding?: typeof validateScheduleHookScriptBinding;
+  readonly hookResources?: ScheduleHookResources;
   readonly executeScript?: (input: ScheduleScriptInput) => Promise<ScheduleScriptExecutionResult>;
   readonly scriptBroker?: ScheduleScriptCapabilityBroker;
   readonly maxConcurrentRuns?: number | (() => number);
@@ -147,6 +150,7 @@ export class ScheduleCoordinator {
   readonly #onActivityTransition: () => void;
   readonly #executePreRunHook: (input: SchedulePreRunHookInput) => Promise<SchedulePreRunHookResult>;
   readonly #validatePreRunHookBinding: typeof validateScheduleHookScriptBinding;
+  readonly #hookResources: ScheduleHookResources | undefined;
   readonly #executeScript: (input: ScheduleScriptInput) => Promise<ScheduleScriptExecutionResult>;
   readonly #scriptBroker: ScheduleScriptCapabilityBroker;
   readonly #runtime: SchedulerRuntimeState;
@@ -187,6 +191,7 @@ export class ScheduleCoordinator {
     this.#onActivityTransition = options.onActivityTransition ?? (() => undefined);
     this.#executePreRunHook = options.executePreRunHook ?? executeSchedulePreRunHook;
     this.#validatePreRunHookBinding = options.validatePreRunHookBinding ?? validateScheduleHookScriptBinding;
+    this.#hookResources = options.hookResources;
     this.#executeScript = options.executeScript ?? executeScheduleScript;
     this.#scriptBroker = options.scriptBroker ?? new HostScheduleScriptCapabilityBroker(store, host);
     this.#onConcurrencyGateHolding = options.onConcurrencyGateHolding;
@@ -1349,6 +1354,8 @@ export class ScheduleCoordinator {
         }
       });
       assertCurrent();
+      result = withScheduleHookPluginIssue(result, this.#hookResources,
+        { backendId: schedule.backendId, targetId: schedule.targetId, command: hook.command });
     } catch (error) {
       result = failedPreRunHookResult(error);
     }

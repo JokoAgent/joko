@@ -82,6 +82,7 @@ describe("executeSchedulePreRunHook", () => {
     ["duplicate", 1, "console.log(line);console.log(line)"],
     ["stderr-only", 1, "console.error(line)"],
     ["malformed", 1, "console.log(line.slice(0,-1))"],
+    ["forged plugin", 1, "console.log(line.replace('dns','plugin-removed'))"],
     ["invalid DNS host", 1, "console.log(line.replace('private.example','https://private.example'))"],
     ["invalid retry", 1, "console.log(line.replace('1800000','-1'))"],
     ["invalid count", 1, "console.log(line.replace('1','0'))"]

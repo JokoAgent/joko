@@ -1373,6 +1373,8 @@ message SchedulePreRunResult {
   optional bool check_succeeded = 13;
   // Validated category only, never the hook's raw diagnostic payload.
   optional string check_diagnosis = 14;
+  // Installed package identity from the local resource owner, never a path.
+  optional string check_plugin_name = 15;
 }
 
 enum LocalBackendRuntimeState {

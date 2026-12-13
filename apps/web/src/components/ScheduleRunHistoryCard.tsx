@@ -55,7 +55,7 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
   const durationMs = run.durationMs ?? (run.finishedAt === undefined ? undefined : Math.max(0, run.finishedAt - run.triggeredAt));
   const cost = scheduleHistoryCostText(run, locale, t);
   const result = run.pullRequestSkipReason ? t(`scheduler.skip.${run.pullRequestSkipReason}`) : run.resultText;
-  const error = run.preRun?.checkDiagnosis ? t(`scheduler.check.${run.preRun.checkDiagnosis}`) : run.error;
+  const error = run.preRun?.checkDiagnosis ? t(`scheduler.check.${run.preRun.checkDiagnosis}`, { plugin: run.preRun.checkPluginName ?? "" }) : run.error;
   return <article
     className={`schedule-history-card${unread ? " is-unread" : ""}`}
     tabIndex={unread ? 0 : undefined}

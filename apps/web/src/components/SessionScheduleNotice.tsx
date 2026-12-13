@@ -153,7 +153,7 @@ export function SessionScheduleNotice({
       <AlertTriangle aria-hidden="true" />
       <div><strong>{latest.schedule.name} · {t("scheduler.runFailed")}</strong>
         {latest.run.preRun?.checkDiagnosis
-          ? <p>{t(`scheduler.check.${latest.run.preRun.checkDiagnosis}`)}</p>
+          ? <p>{t(`scheduler.check.${latest.run.preRun.checkDiagnosis}`, { plugin: latest.run.preRun.checkPluginName ?? "" })}</p>
           : latest.run.error !== undefined && <p>{latest.run.error}</p>}
       </div>
       <Button onClick={() => {

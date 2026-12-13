@@ -9,7 +9,7 @@ import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { toProtoDuration, toProtoOperation } from "./proto-mapper.js";
 import type { SessionHost } from "./session-host.js";
 import { ScheduleHookScriptInstaller, validateScheduleHookScriptBinding } from "./schedule-hook-script-installer.js";
-import { executeSchedulePreRunHook, type SchedulePreRunHookResult } from "./schedule-pre-run-hook.js";
+import { executeSchedulePreRunHook, withScheduleHookPluginIssue, type ScheduleHookResources, type SchedulePreRunHookResult } from "./schedule-pre-run-hook.js";
 
 type Methods = Pick<ServiceImpl<typeof contract.SchedulerService>, "prepareScheduleHook" | "testScheduleHook" | "getScheduleHookOperation">;
 interface HookCaller {
@@ -22,6 +22,7 @@ interface HookCaller {
 export function createScheduleHookConnectMethods(options: {
   readonly store: OperationalStore;
   readonly installer?: ScheduleHookScriptInstaller;
+  readonly hookResources?: ScheduleHookResources | undefined;
   readonly sessionHost: SessionHost;
   readonly authenticate: (context: HandlerContext) => ConnectionRecord;
   readonly assertConnection?: (connection: ConnectionRecord) => void;
@@ -136,7 +137,10 @@ export function createScheduleHookConnectMethods(options: {
       const value = await executeSchedulePreRunHook({ command: hook.command, timeoutMs: Math.min(configured, 300_000), cwd: owner.target.workspaceRoot,
         signal: caller.signal, assertCurrent: owner.assertCurrent, stdinPayload: { event: "schedule-pre-run", scheduleId: owner.input.scheduleId || "self-test",
           scheduleName: owner.input.scheduleName || "Self test", runId: "self-test", firedAt: Date.now(), workingDir: owner.target.workspaceRoot } });
-      owner.assertCurrent(); return create(contract.TestScheduleHookResponseSchema, { result: result(value) });
+      owner.assertCurrent();
+      const checked = withScheduleHookPluginIssue(value, options.hookResources,
+        { backendId: owner.input.backendId, targetId: owner.input.targetId, command: hook.command });
+      return create(contract.TestScheduleHookResponseSchema, { result: result(checked) });
       });
     }),
     getScheduleHookOperation: (request, context) => {

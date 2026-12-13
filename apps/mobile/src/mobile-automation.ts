@@ -1,4 +1,4 @@
-import { decodeModelSpeed, scheduleCheckDiagnosis, scheduleCheckSucceeded, scheduleDeliveryState,
+import { decodeModelSpeed, scheduleCheckDetails, scheduleCheckSucceeded, scheduleDeliveryState,
   schedulePullRequestRuleFromProto, schedulePullRequestSkipReason, schedulePullRequestUrl,
   type ScheduleCheckDiagnosis, type ScheduleDeliveryStatus, type SchedulePullRequestSkipReason } from "@joko/contracts";
 import {
@@ -38,6 +38,7 @@ export interface MobileAutomationMoney {
 export interface MobileAutomationPreRun {
   readonly checkSucceeded?: boolean;
   readonly checkDiagnosis?: ScheduleCheckDiagnosis;
+  readonly checkPluginName?: string;
   readonly status: "passed" | "skipped" | "failed" | "timed_out" | "aborted";
   readonly decision: "run" | "skip" | "block";
   readonly exitCode?: number;
@@ -616,11 +617,9 @@ function schedulePreRun(value: SchedulePreRunResult): MobileAutomationPreRun {
     || value.exitCode !== undefined && !Number.isSafeInteger(value.exitCode)) {
     throw new Error("The Joko node returned invalid Automation pre-run metadata.");
   }
-  const checkDiagnosis = value.status === "failed" && value.decision === "block" && !value.stdoutTruncated
-    ? scheduleCheckDiagnosis(value.checkDiagnosis) : undefined;
   return {
     ...(scheduleCheckSucceeded(value) ? { checkSucceeded: true } : {}),
-    ...(checkDiagnosis === undefined ? {} : { checkDiagnosis }),
+    ...scheduleCheckDetails(value),
     status: value.status as MobileAutomationPreRun["status"],
     decision: value.decision as MobileAutomationPreRun["decision"],
     ...(value.exitCode === undefined ? {} : { exitCode: value.exitCode }),

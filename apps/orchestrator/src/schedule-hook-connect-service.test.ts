@@ -63,6 +63,23 @@ describe("Schedule hook management owner", () => {
       }
     }
   });
+  it("records the original plugin diagnosis without the private path and replays it after installation changes", async () => {
+    const scheduleHookPluginIssue = vi.fn(() => ({ checkDiagnosis: "plugin-removed" as const, checkPluginName: "@local/checks" }));
+    const f = fixture(undefined, { scheduleHookPluginIssue });
+    const command = scheduleHookScriptCommand(join(f.root, "removed-check.mjs"));
+    const request = create(contract.TestScheduleHookRequestSchema, {
+      operationId: "test-plugin-removed", context: f.scope, hook: { command }
+    });
+    const response = await f.api.testScheduleHook!(request, context());
+    expect(scheduleHookPluginIssue).toHaveBeenCalledWith({ backendId: "backend", targetId: "target", command });
+    expect(response.result).toMatchObject({ status: "failed", decision: "block", checkDiagnosis: "plugin-removed",
+      checkPluginName: "@local/checks", stderr: "", error: expect.stringContaining("uninstalled") });
+    expect(f.store.getOperation<{ responseJson: string }>(request.operationId).response?.responseJson).not.toContain("removed-check.mjs");
+    scheduleHookPluginIssue.mockImplementation(() => { throw new Error("Plugin changed"); });
+    expect(await f.api.testScheduleHook!(request, context())).toEqual(response);
+    expect(scheduleHookPluginIssue).toHaveBeenCalledOnce();
+  });
+
   it("keeps a PR check hint but not the probe metadata in a recovered self-test receipt", async () => {
     const f = fixture(), path = join(f.root, "probe.mjs"), operationId = "test-pr-diagnosis";
     writeFileSync(path, `console.log('JOKO_PR_CHECK_DIAGNOSIS ' + JSON.stringify({
@@ -161,7 +178,8 @@ describe("Schedule hook management owner", () => {
   });
 });
 
-function fixture(installer = new ScheduleHookScriptInstaller({ generate: async () => "process.exit(2)" })) {
+function fixture(installer = new ScheduleHookScriptInstaller({ generate: async () => "process.exit(2)" }),
+  hookResources?: import("./schedule-pre-run-hook.js").ScheduleHookResources) {
   const root = mkdtempSync(join(tmpdir(), "joko-schedule-hooks-")); const store = new OperationalStore(":memory:");
   store.upsertBackend({ id: "backend", displayName: "Backend", version: "test", health: "healthy", adapterKind: "fixture", instanceGeneration: 0,
     installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
@@ -171,7 +189,7 @@ function fixture(installer = new ScheduleHookScriptInstaller({ generate: async (
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
   mkdirSync(join(root, "artifacts")); const host = new SessionHost(store, artifacts, []);
   let active = true;
-  const api = createScheduleHookConnectMethods({ store, installer, sessionHost: host, authenticate: () => {
+  const api = createScheduleHookConnectMethods({ store, installer, hookResources, sessionHost: host, authenticate: () => {
     if (!active) throw new ConnectError("Owner retired", Code.PermissionDenied); return connection;
   }, onRevoked: connections.onRevoked.bind(connections) });
   cleanup.push(async () => { await host.dispose(); store.close(); rmSync(root, { recursive: true, force: true }); });

@@ -1,9 +1,10 @@
 import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
 import { homedir } from "node:os";
 
-import { scheduleCheckSucceeded, type ScheduleCheckDiagnosis } from "@joko/contracts";
+import { scheduleCheckDetails, scheduleCheckSucceeded, type ScheduleCheckDiagnosis } from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 import { safeComputerEnvironment } from "@joko/tool-computer";
+import type { PiResourceManager } from "./resource-manager.js";
 
 const OUTPUT_CAP_BYTES = 8 * 1024;
 const MAX_NEXT_CHECK_DELAY_MS = 24 * 60 * 60_000;
@@ -52,6 +53,7 @@ export interface SchedulePreRunHookResult {
   readonly aborted: boolean;
   readonly checkSucceeded?: boolean;
   readonly checkDiagnosis?: ScheduleCheckDiagnosis;
+  readonly checkPluginName?: string;
   /** Transient gate hint. Only the scheduler can change a due time. */
   readonly nextCheckAt?: number;
   readonly spawnError?: string;
@@ -290,6 +292,25 @@ function prCheckFailureHint(payload: string): { kind: ScheduleCheckDiagnosis; me
   }
 }
 
+export type ScheduleHookResources = Pick<PiResourceManager, "scheduleHookPluginIssue">;
+
+/** Call after the original authority has been revalidated. A diagnostic can never change a gate's decision. */
+export function withScheduleHookPluginIssue(result: SchedulePreRunHookResult,
+  resources: ScheduleHookResources | undefined, input: { backendId: string; targetId: string; command: string }
+): SchedulePreRunHookResult {
+  if (!resources || result.decision !== "block" || result.aborted || result.status === "aborted") return result;
+  try {
+    const issue = resources.scheduleHookPluginIssue(input);
+    if (!issue) return result;
+    const state = issue.checkDiagnosis === "plugin-disabled" ? "disabled" : "uninstalled";
+    // Missing-module errors can echo the private package path, environment and command arguments.
+    const { spawnError: _spawnError, ...gate } = result;
+    return { ...gate, ...issue, stdout: "", stderr: "", error: `The pre-run check references the ${state} plugin ${issue.checkPluginName}.` };
+  } catch {
+    return result;
+  }
+}
+
 export function schedulePreRunSkipSummary(result: SchedulePreRunHookResult): string {
   const prefix = `Pre-run hook exit ${result.exitCode ?? "?"} — ${result.durationMs}ms`;
   const line = result.stdout.trim().split(/\r?\n/u, 1)[0] ?? "";
@@ -322,7 +343,7 @@ export function durableSchedulePreRunHookResult(
     timedOut: result.timedOut,
     aborted: result.aborted,
     ...(scheduleCheckSucceeded(result) ? { checkSucceeded: true } : {}),
-    ...(result.checkDiagnosis === undefined ? {} : { checkDiagnosis: result.checkDiagnosis }),
+    ...scheduleCheckDetails(result),
     ...(result.error === undefined ? {} : { error: redactHookOutput(result.error).slice(0, 2_048) }),
     ...(stdoutSummary === "" ? {} : { stdoutSummary }),
     ...(stderrSummary === "" ? {} : { stderrSummary })

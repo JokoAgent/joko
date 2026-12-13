@@ -94,7 +94,7 @@ export function ScheduleHookEditor({ controller, scheduleId, draft, open, saving
       <Button disabled={locked || !receiptReady || !description.trim() || contentDirty} onClick={() => run((signal, id) => adopt({ kind: "description", value: description }, signal, id), "prepare")}>{t(draft.preRunHook!.filePath ? "scheduler.hook.modify" : "scheduler.hook.generate")}</Button>
       {test && <div role="status"><strong>{t(`scheduler.hook.result.${test.status}`)}</strong><p>{t("scheduler.hook.resultDetails", { code: test.exitCode ?? "—", ms: test.durationMs })}</p>
         {test.checkSucceeded && <p>{t("scheduler.check.healthy")}</p>}
-        {test.checkDiagnosis && <p className="danger-text">{t(`scheduler.check.${test.checkDiagnosis}`)}</p>}
+        {test.checkDiagnosis && <p className="danger-text">{t(`scheduler.check.${test.checkDiagnosis}`, { plugin: test.checkPluginName ?? "" })}</p>}
         {((test.error && !test.checkDiagnosis) || test.stdout || test.stderr)
           && <pre>{[test.checkDiagnosis ? undefined : test.error, test.stdout, test.stderr].filter(Boolean).join("\n")}</pre>}
         {(test.stdoutTruncated || test.stderrTruncated) && <small>{t("scheduler.hook.outputTruncated")}</small>}</div>}

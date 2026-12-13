@@ -1082,6 +1082,34 @@ describe("PiResourceManager", () => {
     store.close();
   });
 
+  it("identifies only the original managed Skill generation when a scheduled hook loses its plugin", async () => {
+    const { root, store, manager } = await fixture(new FakeAcquisition());
+    const resource = await manager.discoverPackage({ id: "timed-gate", backendId: "pi", scope: "global",
+      source: { kind: "npm", packageName: "fake-package", versionSpec: "1.0.0" } });
+    await manager.approve(resource.id, resource.discoveredRevision, "owner-connection");
+    await manager.install(resource.id);
+    await manager.setEnabled(resource.id, true);
+    const [path] = (await manager.runtimeSnapshot("pi")).packages;
+    const entry = join(path!, "skills", "sample", "check.mjs");
+    const input = { command: `joko-node "${entry}"`, backendId: "pi", targetId: "project" };
+    expect(manager.scheduleHookPluginIssue(input)).toBeUndefined();
+    await manager.setEnabled(resource.id, false);
+    expect(manager.scheduleHookPluginIssue(input)).toEqual({ checkDiagnosis: "plugin-disabled", checkPluginName: "fake-package" });
+    expect(manager.scheduleHookPluginIssue({ ...input, backendId: "different" })).toBeUndefined();
+    expect(manager.scheduleHookPluginIssue({ ...input, command: `echo "${entry}"` })).toBeUndefined();
+    expect(manager.scheduleHookPluginIssue({ ...input, command: input.command.replace("sample", "unknown") })).toBeUndefined();
+    await manager.remove(resource.id);
+    const reopened = new PiResourceManager({ store, managedRoot: join(root, "managed") });
+    await reopened.initialize();
+    const removed = { checkDiagnosis: "plugin-removed", checkPluginName: "fake-package" };
+    expect(reopened.scheduleHookPluginIssue(input)).toEqual(removed);
+    expect(reopened.scheduleHookPluginIssue({ ...input, command: input.command.replaceAll("\\", "/") })).toEqual(removed);
+    const stale = join(dirname(dirname(path!)), randomUUID(), basename(path!), "skills", "sample", "check.mjs");
+    expect(reopened.scheduleHookPluginIssue({ ...input, command: `node "${stale}"` })).toBeUndefined();
+    expect(reopened.scheduleHookPluginIssue({ ...input, command: `node "${path!}/../${basename(path!)}/skills/sample/check.mjs"` })).toBeUndefined();
+    expect(reopened.get(resource.id)).not.toHaveProperty("removedPackageFingerprint");
+  });
+
   it("keeps npm/git acquisition inert until owner approval and supports install, update, and remove", async () => {
     const acquisition = new FakeAcquisition();
     const { store, manager } = await fixture(acquisition);

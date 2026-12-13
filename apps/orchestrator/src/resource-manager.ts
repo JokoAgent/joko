@@ -6,6 +6,7 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 
 import type { ProjectSkillCandidate } from "@joko/adapter-pi";
 import { CODEX_PROJECT_SKILL_ROOTS } from "@joko/adapter-codex";
+import { scheduleCheckPluginName } from "@joko/contracts";
 import { redactSecrets, type AdapterContext, type ApprovedSkillSeed, type NativeSkillPolicy, type RuntimeResource } from "@joko/core";
 import { operationBodyHash, readWorkerWorkspaceBinding, SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
 import { readSkillFile } from "./skill-file.js";
@@ -157,6 +158,8 @@ interface StoredResource extends Omit<PiResourceDescriptor, "versionNumber" | "e
   readonly canonicalPath?: string;
   readonly workspaceRoot?: string;
   readonly installedPath?: string;
+  /** Private identity of the last uninstalled package. This never grants filesystem access. */
+  readonly removedPackageFingerprint?: string;
   readonly extensionApprovedRevision?: string;
   /**
    * A discovered replacement is acquisition intent, not authority over the
@@ -794,6 +797,29 @@ export class PiResourceManager {
   get(resourceId: string): PiResourceDescriptor {
     this.#assertInitialized();
     return publicResource(this.#require(resourceId));
+  }
+
+  /** Compare a direct Skill script invocation to the owner's records without probing command-supplied paths. */
+  scheduleHookPluginIssue(input: { readonly backendId: string; readonly targetId: string; readonly command: string }):
+    { readonly checkDiagnosis: "plugin-disabled" | "plugin-removed"; readonly checkPluginName: string } | undefined {
+    this.#assertInitialized();
+    const ref = managedHookSkill(this.#managedRoot, input.command);
+    if (!ref) return;
+    for (const record of this.#records.values()) {
+      if (record.kind !== "package" || record.backendId !== input.backendId || record.enabled ||
+        (record.targetId !== undefined && record.targetId !== input.targetId) || record.approvedAt === undefined ||
+        !record.resourceDetails.some(detail => detail.kind === "skill" && detail.name === ref.skill)) continue;
+      const checkPluginName = scheduleCheckPluginName(record.packageIdentity);
+      if (!checkPluginName || !samePath(resourceOwnerPath(this.#managedRoot, record), ref.owner)) continue;
+      if (record.state === "removed" && record.removedPackageFingerprint === packageGenerationFingerprint(ref.root)) {
+        return { checkDiagnosis: "plugin-removed", checkPluginName };
+      }
+      if ((record.state === "disabled" || record.state === "installed") &&
+        record.installedPath !== undefined && samePath(record.installedPath, ref.root)) {
+        return { checkDiagnosis: "plugin-disabled", checkPluginName };
+      }
+    }
+    return;
   }
 
   setupGlobalSkill(resourceId: string) {
@@ -2563,6 +2589,8 @@ export class PiResourceManager {
     const { pendingUpdate: _pendingUpdate, ...withoutPendingUpdate } = omitInstalledPath(current);
     return {
       ...withoutPendingUpdate,
+      ...(current.kind === "package" && current.installedPath
+        ? { removedPackageFingerprint: packageGenerationFingerprint(current.installedPath) } : {}),
       state: "removed",
       enabled: false,
       versionNumber: (BigInt(current.versionNumber) + 1n).toString(10),
@@ -5717,6 +5745,10 @@ function validateStoredResource(value: StoredResource, options?: { readonly allo
   const packageIdentity = stored.packageIdentity === undefined
     ? undefined
     : boundedPackageIdentity(stored.packageIdentity);
+  if (stored.removedPackageFingerprint !== undefined && (stored.kind !== "package" ||
+    typeof stored.removedPackageFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(stored.removedPackageFingerprint))) {
+    throw new Error("Stored package generation fingerprint is invalid.");
+  }
   if (stored.kind === "package" && stored.installedPath !== undefined && packageIdentity === undefined) {
     throw new Error("Stored installed package Resource is missing its package identity.");
   }
@@ -5876,6 +5908,26 @@ function groupFor(kind: PiResourceKind): string {
     case "theme": return "themes";
     case "package": return "packages";
   }
+}
+
+function packageGenerationFingerprint(path: string): string {
+  return createHash("sha256").update(pathIdentity(path)).digest("hex");
+}
+
+function managedHookSkill(managedRoot: string, command: string) {
+  // Only a literal entrypoint is evidence. Ignore shell expressions, inline code and paths in log messages.
+  if (command.length > 32_768 || /[\0\r\n$\x60;&|<>]/u.test(command)) return;
+  const match = /^(?:(?:joko-node|node|python3?|bash|sh)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"']+))(?:\s|$)/u.exec(command.trim());
+  const file = match?.[1] ?? match?.[2] ?? match?.[3];
+  if (!file || !isAbsolute(file) || file.split(/[\\/]/u).some(part => part === "." || part === "..")) return;
+  const packages = join(managedRoot, groupFor("package"));
+  const parts = relative(packages, file).split(sep);
+  const [ownerId, generations, generation, payload, skills, skill] = parts;
+  if (!ownerId || !RESOURCE_OWNER_PATTERN.test(ownerId) || generations !== RESOURCE_GENERATIONS_DIRECTORY ||
+    !generation || !RESOURCE_GENERATION_PATTERN.test(generation) || !payload || skills !== "skills" ||
+    !skill || parts.length < 7) return;
+  const owner = join(packages, ownerId);
+  return { owner, root: join(owner, generations, generation, payload), skill };
 }
 
 function resourceOwnerPath(managedRoot: string, record: Pick<StoredResource, "id" | "kind">): string {

@@ -914,7 +914,8 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
   };
   const stateLabel = mobileAutomationRunStateLabel(locale, run.state);
   const result = run.pullRequestSkipReason ? mobileMessage(locale, `automation.skip.${run.pullRequestSkipReason}`) : run.resultText;
-  const error = run.preRun?.checkDiagnosis ? mobileMessage(locale, `automation.check.${run.preRun.checkDiagnosis}`) : run.error;
+  const error = run.preRun?.checkDiagnosis
+    ? mobileMessage(locale, `automation.check.${run.preRun.checkDiagnosis}`, { plugin: run.preRun.checkPluginName ?? "" }) : run.error;
   return <View accessibilityLabel={mobileMessage(locale, "automation.run.accessibility", { state: stateLabel })}
     style={[styles.card, unread && { borderColor: colors.accent }, { backgroundColor: colors.surface, borderColor: unread ? colors.accent : colors.border }]}>
     <View style={styles.rowBetween}>

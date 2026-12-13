@@ -207,7 +207,9 @@ describe("scheduled isolated workspaces", () => {
 
   it.each(["skipped", "aborted", "failed"] as const)("returns only a skipped precheck's restored target to archive (%s)", async status => {
     const fixture = await createFixture();
+    const scheduleHookPluginIssue = vi.fn(() => ({ checkDiagnosis: "plugin-disabled" as const, checkPluginName: "sample" }));
     const scheduler = new ScheduleCoordinator(fixture.store, fixture.host, {
+      hookResources: { scheduleHookPluginIssue },
       executePreRunHook: async () => ({ status, decision: status === "skipped" ? "skip" : "block",
         exitCode: status === "skipped" ? 2 : 1, durationMs: 1, stdout: "", stderr: "",
         stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: status === "aborted" })
@@ -228,6 +230,11 @@ describe("scheduled isolated workspaces", () => {
       executionSnapshot: { ...execution, scheduler: { ...(execution["scheduler"] as object), preRunHook: { command: "check", filePath: "" } } } }));
     const checked = await scheduler.runNowWithResult(id, "bound-precheck");
     expect(checked.status).toBe(status);
+    expect(scheduleHookPluginIssue).toHaveBeenCalledTimes(status === "failed" ? 1 : 0);
+    if (status === "failed") {
+      expect(fixture.store.listScheduleRuns(id).find(run => run.runId === checked.runId)?.detail)
+        .toMatchObject({ preRunSourceSessionId: sessionId, preRunHook: { decision: "block", checkDiagnosis: "plugin-disabled", checkPluginName: "sample" } });
+    }
     await fixture.host.reconcileScheduledWorktrees();
     expect(fixture.store.getSession(sessionId).descriptor.archived).toBe(status === "skipped");
     expect(fixture.store.listRuns({ sessionId })).toHaveLength(1);
