@@ -3330,10 +3330,10 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     tableText: packagedSmokeSystemClipboardText(fixture.tableText, process.platform),
     mathText: packagedSmokeSystemClipboardText(fixture.mathText, process.platform)
   });
-  await waitForPackagedSmokeTimelineClipboardBlocks(window, fixture);
   if (window.isDestroyed() || window.webContents.isDestroyed()) {
     throw new Error("Packaged smoke Timeline clipboard owner retired before verification.");
   }
+  const writerContents = window.webContents;
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
@@ -3341,7 +3341,12 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
   while (!window.isFocused() && Date.now() < focusDeadline) await waitForPackagedSmokePoll();
   if (!window.isFocused()) throw new Error("Packaged smoke Timeline clipboard owner did not become focused.");
 
-  const writerContents = window.webContents;
+  // Foregrounding the task can remount its timeline. Verify the complete turn
+  // in the focused document before taking ownership of the system clipboard.
+  await waitForPackagedSmokeTimelineClipboardBlocks(window, fixture);
+  if (window.isDestroyed() || writerContents.isDestroyed() || window.webContents !== writerContents || !window.isFocused()) {
+    throw new Error("Packaged smoke Timeline clipboard owner changed while its blocks settled.");
+  }
   const snapshot = capturePackagedSmokeClipboard();
   const sentinel = `joko-packaged-smoke-clipboard-${randomUUID()}`;
   let mermaidFingerprint: PackagedSmokeClipboardFingerprint | undefined;
@@ -3500,6 +3505,7 @@ async function waitForPackagedSmokeTimelineClipboardBlocks(
       "    ? mathBlocks[0].querySelector('annotation[encoding=\"application/x-tex\"]')?.textContent?.trim() ?? '' : '';",
       "  return {",
       "    assistantCount: assistant.length, codeCount: codeBlocks.length, mermaidCount: mermaidBlocks.length,",
+      "    focused: document.hasFocus(), visible: document.visibilityState === 'visible',",
       "    tableCount: tableBlocks.length, mathCount: mathBlocks.length, codeText, mermaidReady, tableText, mathSource,",
       "    streaming: Boolean(assistant[0]?.querySelector('.streaming-cursor'))",
       "  };",
@@ -3508,7 +3514,8 @@ async function waitForPackagedSmokeTimelineClipboardBlocks(
     if (typeof value === "object" && value !== null && !Array.isArray(value)) {
       const observation = value as Record<string, unknown>;
       lastObservation = JSON.stringify(observation);
-      if (observation["assistantCount"] === 1
+      if (observation["focused"] === true && observation["visible"] === true
+        && observation["assistantCount"] === 1
         && observation["codeCount"] === 1
         && observation["mermaidCount"] === 1
         && observation["tableCount"] === 1
@@ -3533,7 +3540,7 @@ async function clickPackagedSmokeTimelineCopy(
     "(() => {",
     `  const blocks = document.querySelectorAll(${JSON.stringify(`.message-assistant__body ${blockSelector}`)});`,
     "  const state = { clicked: false, blocks: blocks.length, focused: document.hasFocus(), visibility: document.visibilityState };",
-    "  if (blocks.length !== 1) return state;",
+    "  if (!state.focused || state.visibility !== 'visible' || blocks.length !== 1) return state;",
     `  const buttons = blocks[0].querySelectorAll(${JSON.stringify(buttonSelector)});`,
     "  if (buttons.length !== 1) return { ...state, buttons: buttons.length };",
     "  const button = buttons[0];",
