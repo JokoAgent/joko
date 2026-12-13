@@ -2094,7 +2094,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
                 navigate({ kind: "session", sessionId, ...(match?.eventId ? { searchMatch: match } : {}) });
               }} style={styles.sessionRowBody}>
               <View style={styles.fill}><View style={styles.statusTitle}>
-                {attention !== undefined && <View accessible={false} style={[styles.taskUnreadDot, { backgroundColor: colors.accent }]} />}
+                {attention !== undefined && <View testID="session-unread-dot" accessible={false} style={[styles.taskUnreadDot, { backgroundColor: colors.accent }]} />}
                 <Text style={[styles.label, styles.homeTaskTitle, { color: colors.ink }]} numberOfLines={1}>{item.session.displayName
                   || mobileMessage(locale, "home.untitledTask")}</Text>
                 {hasPairedDraft && <Text testID={`session-draft-badge-${item.session.sessionId}`} style={[styles.badge, { color: colors.accent, backgroundColor: colors.brandBackground }]}>{mobileMessage(locale, "home.draftBadge")}</Text>}

@@ -520,6 +520,21 @@ function unreadTaskProjection() {
   return { owner, detail, attentionCursor };
 }
 
+it.each([SessionAttentionKind.DONE, SessionAttentionKind.ERROR])("keeps the original unread dot and cursor during a new turn (%s)", async kind => {
+  const { owner, attentionCursor } = unreadTaskProjection();
+  const current = owner.sessions.find(item => item.sessionId === "current")!;
+  current.state = SessionState.RUNNING;
+  current.attention!.kind = kind;
+  await render({ state: { ...state, owner } });
+  const task = button("Open task Alpha");
+  expect(task.getAttribute("aria-description")).toBe("Unread task");
+  expect(task.querySelector('[data-testid="session-unread-dot"]')).not.toBeNull();
+  expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+  await option("Mark as read");
+  expect(acknowledgeSessionAttention).toHaveBeenCalledExactlyOnceWith("profile/1", "current",
+    expect.objectContaining({ kind, cursor: expect.objectContaining(attentionCursor) }), { kind: "manual" });
+});
+
 it("shows unread task attention and sends the menu action for its original cursor", async () => {
   const { owner, attentionCursor } = unreadTaskProjection();
   await render({ state: { ...state, owner } });

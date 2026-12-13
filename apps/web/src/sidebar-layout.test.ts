@@ -484,6 +484,10 @@ describe("sidebar task sorting", () => {
     // Right-slot priority is independent from list priority: running outranks
     // done, while error still outranks awaiting for a collapsed project.
     expect(sidebarSessionIndicatorState(runningWithStaleDone, { visibleDoneAttentionKeys: after.visibleAttentionKeys })).toBe("running");
+    const runningWithUnreadError = { ...error, state: "running" as const };
+    expect(sidebarSessionIndicatorState(runningWithUnreadError)).toBe("error");
+    expect(visibleSidebarAttention(runningWithUnreadError, {})).toEqual(error.attention);
+    expect(visibleSidebarAttention(runningWithStaleDone, {})).toEqual(done.attention);
     expect(sidebarGroupIndicatorState([done, running], { visibleDoneAttentionKeys: after.visibleAttentionKeys })).toBe("running");
     expect(sidebarGroupIndicatorState([done], { visibleDoneAttentionKeys: before.visibleAttentionKeys })).toBeUndefined();
     expect(sidebarGroupIndicatorState([done], { visibleDoneAttentionKeys: after.visibleAttentionKeys })).toBe("done");

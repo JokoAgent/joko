@@ -67,6 +67,10 @@ it.each([
   const unread = create(SessionSchema, { ...session, state: terminal, nativeBinding: undefined,
     attention: create(SessionAttentionSchema, { kind, unread: true, attentionCursor: { sequence: 2n, opaqueToken: "original-receipt" } }) });
   const running = create(SessionSchema, { ...session, sessionId: "another-run" });
+  const resumed = create(SessionSchema, { ...session, attention: unread.attention! });
+  expect(homeSurfaceActivity(state({ owner: { ...owner, sessions: [resumed] } }), "en", 15))
+    .toMatchObject({ phase: "running", title: "Original task", runningCount: 1 });
+  expect(resumed.attention).toMatchObject({ kind, unread: true, attentionCursor: { opaqueToken: "original-receipt" } });
   expect(homeSurfaceActivity(state({ owner: { ...owner, sessions: [running, unread] } }), "en", 20)).toMatchObject({
     phase, title: "Original task", link: "joko://task/original?profile=personal-connection&server=paired-node"
   });
