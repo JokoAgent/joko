@@ -6,6 +6,7 @@ import { MEMORY_SAVE_REQUEST_PREFIXES } from "./i18n/orchestration-language.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, resolveRepositoryMemory, savedMemoryProjects, type RepositoryMemoryScope } from "./memory-projects.js";
 import { captureMemoryRepository } from "./memory-repository.js";
 import { recordSavedMemoryRead } from "./saved-memory-reads.js";
+import { memorySearchRanker } from "./memory-search.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
 
@@ -553,7 +554,7 @@ export class MakerMemoryController {
   }
 
   search(targetId: string, query: string, kind?: MakerMemoryKind, curatedOnly = false,
-    repository?: RepositoryMemoryScope, ranking?: { limit: number; rank: ReturnType<typeof memorySearchRanker> }): readonly MakerMemorySearchHit[] {
+    repository?: RepositoryMemoryScope, ranking?: { limit: number; rank: ReturnType<typeof memorySearchRanker>["rank"] }): readonly MakerMemorySearchHit[] {
     repository?.assertCurrent();
     const options = { ...(kind === undefined ? {} : { kind }), limit: DEFAULT_SEARCH_LIMIT, curatedOnly, ...ranking };
     const hits = this.#store.searchMakerMemory(targetId, query, { ...options, repositoryKey: repository?.key, includeTargetOnly: repository !== undefined });
@@ -799,7 +800,7 @@ export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
   tool("memory_search", "Search curated memory across available scopes by relevance. Use type 'digest' explicitly for this workspace's compression history.", objectSchema({
     project: projectSelector,
     scope: memoryScope,
-    query: stringProperty("Keyword query (1-256 characters)."),
+    query: stringProperty("Search for a phrase (1-256 characters). Each scope falls back to up to eight words when the phrase is absent. Matches in snippets use <mark>."),
     limit: { type: "integer", minimum: 1, maximum: MAX_SEARCH_LIMIT, default: DEFAULT_SEARCH_LIMIT },
     type: { type: "string", enum: ["user", "feedback", "project", "reference", "digest"] }
   }, ["query"]), false),
@@ -968,7 +969,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
         if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) {
           throw new Error(`Memory search limit must be an integer from 1 to ${MAX_SEARCH_LIMIT}.`);
         }
-        const rank = memorySearchRanker(query);
+        const { rank, select } = memorySearchRanker(query);
         const projectHits = scope === "user" ? [] : this.#memory.search(targetId, query, kind,
           curatedOnly || kind !== "digest", repository, { limit, rank }).map(hit => ({ ...hit, scope: "project" }));
         const personalHits = kind === "digest" ? [] : (personal?.list() ?? []).flatMap(entry => {
@@ -977,7 +978,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
           return hit ? [{ id: entry.id, kind: entry.kind, title: entry.title, description: entry.description,
             scope: "user", ...hit }] : [];
         });
-        const hits = [...projectHits, ...personalHits].sort((a, b) => a.score - b.score).slice(0, limit);
+        const hits = [...select(projectHits), ...select(personalHits)].sort((a, b) => a.score - b.score).slice(0, limit);
         return privateResult({ hits, count: hits.length });
       }
       case "memory_write": {
@@ -1037,41 +1038,6 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
         throw new Error("Memory bridge tool is not available in this generation.");
     }
   }
-}
-
-// A setting-backed personal note and a project FTS result do not share corpus
-// statistics. Use the same phrase, term coverage and field weights for both.
-function memorySearchRanker(query: string) {
-  const phrase = query.toLowerCase();
-  const tokens = [...new Set(phrase.match(/[\p{L}\p{N}_-]+/gu) ?? [])];
-  const terms = tokens.filter(token => Array.from(token).length >= 3 || tokens.length > 1 && /[\p{L}\p{N}]/u.test(token));
-  if (!terms.length) terms.push(phrase);
-  return (entry: Pick<MakerMemoryEntry, "title" | "description" | "body">) => {
-    const fields = [entry.title, entry.description, entry.body];
-    const folded = fields.map(field => field.toLowerCase());
-    const exact = folded.findIndex(field => field.includes(phrase));
-    let matched = 0, weight = 0, fieldIndex = exact, at = exact < 0 ? -1 : folded[exact]!.indexOf(phrase);
-    for (const term of terms) {
-      let found = false;
-      for (const [index, field] of folded.entries()) {
-        const position = field.indexOf(term);
-        if (position < 0) continue;
-        if (fieldIndex < 0) { fieldIndex = index; at = position; }
-        weight += index === 0 ? 2 : 1;
-        found = true;
-      }
-      if (found) matched++;
-    }
-    if (fieldIndex < 0) return undefined;
-    // Lower scores win. No combination of field weights can beat another
-    // matched term, and a complete phrase wins over a scattered match.
-    const score = -((exact >= 0 ? terms.length + 1 : 0) + matched + weight / (4 * terms.length + 1));
-    const field = fields[fieldIndex]!;
-    const before = Array.from(field.slice(0, at)), after = Array.from(field.slice(at));
-    const snippet = (before.length > 48 ? "…" : "") + before.slice(-48).join("")
-      + after.slice(0, 112).join("") + (after.length > 112 ? "…" : "");
-    return { score, snippet };
-  };
 }
 
 function memoryWriteFields(input: Readonly<Record<string, unknown>>): MemoryWriteInput {

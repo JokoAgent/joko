@@ -623,11 +623,14 @@ describe("MakerMemoryController", () => {
     const partial = memory.personal.write({ ...fields, name: "partial", title: "Scheduling", body: "Release timing" });
     const query = "release checklist";
     expect(await search({ query, limit: 1 })).toMatchObject({ count: 1, hits: [{ id: project.id, scope: "project" }] });
-    expect(await search({ query })).toMatchObject({ count: 3, hits: [
-      { id: project.id, scope: "project" }, { id: personal.id, scope: "user", score: expect.any(Number) },
-      { id: partial.id, scope: "user", snippet: "Release timing" }
+    expect(await search({ query })).toMatchObject({ count: 2, hits: [
+      { id: project.id, scope: "project", snippet: "<mark>Release checklist</mark>" },
+      { id: personal.id, scope: "user", score: expect.any(Number), snippet: "<mark>Release checklist</mark>" }
     ] });
     expect(await search({ query: "timing release", limit: 1 })).toMatchObject({ hits: [{ id: partial.id }] });
+    expect(await search({ query, type: "reference" })).toMatchObject({ hits: [
+      { id: project.id, scope: "project" }, { id: partial.id, scope: "user", snippet: "<mark>Release</mark> timing" }
+    ] });
     expect(await search({ query, scope: "user", type: "reference" })).toMatchObject({ hits: [{ id: partial.id }] });
     expect(await search({ query, scope: "project" })).toMatchObject({ hits: [{ id: project.id }] });
     expect(await search({ query }, false)).toMatchObject({ hits: [{ id: project.id }] });
@@ -635,6 +638,24 @@ describe("MakerMemoryController", () => {
     for (const scope of ["user", "project"]) {
       for (const invalid of ["   ", "a\0b"]) await expect(search({ query: invalid, scope })).rejects.toThrow("query");
     }
+  });
+
+  it("filters weak keyword matches per scope and keeps partial results when none reach half the terms", async () => {
+    const { memory } = createFixture();
+    const bridge = new MakerMemoryBridgeProvider(memory);
+    const search = async (query: string) => (await bridge.callTool("memory_search", { query },
+      undefined, { sessionId: "session-a", targetId: "target-a", generation: 1 })).structuredContent;
+    const fields = { kind: "project" as const, description: "Testing", title: "Work", body: "cobalt" };
+    const weak = memory.write("target-a", { ...fields, name: "weak" });
+    const strong = memory.write("target-a", { ...fields, name: "strong", title: "Cobalt" });
+    expect(await search("cobalt missing")).toMatchObject({ count: 1, hits: [{ id: strong.id }] });
+    expect(await search("cobalt missing absent")).toMatchObject({ count: 2, hits: [{ id: strong.id }, { id: weak.id }] });
+    const mixed = memory.write("target-a", { ...fields, name: "mixed", body: "Cobalt <mark>raw</mark> " + "例".repeat(300) + "边界!" });
+    expect(await search("cobalt missing 边界")).toMatchObject({ count: 1, hits: [{ id: mixed.id,
+      snippet: expect.stringMatching(/^<mark>Cobalt<\/mark> &lt;mark&gt;raw&lt;\/mark&gt;.*….*<mark>边界<\/mark>!$/u) }] });
+    expect(await search("missing absent blue green red black yellow white cobalt")).toEqual({ count: 0, hits: [] });
+    const literal = memory.write("target-a", { ...fields, name: "literal", body: "a[b] $& + ?." });
+    expect(await search("a[b] $& + ?")).toMatchObject({ hits: [{ id: literal.id, snippet: "<mark>a[b] $&amp; + ?</mark>." }] });
   });
 
   it("validates memory_search page sizes and filters digests before taking a full page", async () => {
@@ -662,7 +683,7 @@ describe("MakerMemoryController", () => {
 
   it("ranks short-term-only matches alongside FTS candidates and shows the matching excerpt", async () => {
     const { memory } = createFixture();
-    const fields = { kind: "project" as const, title: "Needle", description: "Matched", body: "needle" };
+    const fields = { kind: "project" as const, title: "Needle", description: "Matched", body: "A distinct body" };
     for (let i = 0; i < 4; i++) memory.write("target-a", { ...fields, name: `ranked-${i}` });
     const short = memory.write("target-a", { ...fields, name: "short", title: "Short", body: "例".repeat(200) + "边界说明" });
     const bridge = new MakerMemoryBridgeProvider(memory);
@@ -670,7 +691,7 @@ describe("MakerMemoryController", () => {
       undefined, { sessionId: "session-a", targetId: "target-a", generation: 1 })).structuredContent;
     expect(await search(2)).toMatchObject({ count: 2, hits: [{ title: "Needle" }, { title: "Needle" }] });
     expect(await search(5)).toMatchObject({ count: 5, hits: expect.arrayContaining([
-      expect.objectContaining({ id: short.id, snippet: expect.stringContaining("边界说明") })
+      expect.objectContaining({ id: short.id, snippet: expect.stringContaining("<mark>边界</mark>说明") })
     ]) });
   });
 
@@ -681,6 +702,20 @@ describe("MakerMemoryController", () => {
     const result = await new MakerMemoryBridgeProvider(memory).callTool("memory_search", { query: "边界", type: "project" }, undefined,
       { sessionId: "session-a", targetId: "target-a", generation: 0 });
     expect(result.structuredContent?.["hits"]).toEqual([expect.objectContaining({ id: entry.id, targetId: "target-a" })]);
+  });
+
+  it("keeps a full phrase ahead of a full candidate page of scattered terms", { timeout: 20_000 }, async () => {
+    const { memory, store } = createFixture();
+    const base = { kind: "project" as const, title: "Field guide", description: "Testing" };
+    const exact = memory.write("target-a", { ...base, name: "exact", body: "long ".repeat(1_000) + "cobalt compass" });
+    store.transaction(() => {
+      for (let i = 0; i < 510; i++) memory.write("target-a", { ...base, name: "scattered-" + i, body: "cobalt and compass" });
+    });
+    const result = await new MakerMemoryBridgeProvider(memory).callTool("memory_search", { query: "cobalt compass" }, undefined,
+      { sessionId: "session-a", targetId: "target-a", generation: 1 });
+    expect(result.structuredContent).toMatchObject({ count: 1, hits: [
+      { id: exact.id, snippet: expect.stringContaining("<mark>cobalt compass</mark>") }
+    ] });
   });
 
   it("pages every workspace memory entry past the thousand-entry boundary", { timeout: 20_000 }, async () => {

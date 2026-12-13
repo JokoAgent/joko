@@ -20534,7 +20534,7 @@ export class OperationalStore {
     query: string,
     options: { readonly kind?: MakerMemoryKind; readonly limit?: number; readonly curatedOnly?: boolean; readonly repositoryKey?: string;
       readonly includeTargetOnly?: boolean;
-      readonly rank?: (entry: Pick<MakerMemoryEntry, "title" | "description" | "body">) =>
+      readonly rank?: (entry: Pick<MakerMemoryEntry, "id" | "title" | "description" | "body">) =>
         Pick<MakerMemorySearchHit, "score" | "snippet"> | undefined } = {}
   ): MakerMemorySearchHit[] {
     this.assertOpen();
@@ -20555,6 +20555,12 @@ export class OperationalStore {
     // When the caller merges other corpora, rerank a bounded set of eligible
     // candidates before taking the requested page. Bodies stay out of hits.
     const candidateLimit = options.rank ? Math.max(limit, 500) : limit;
+    // A long note containing the whole phrase can rank behind hundreds of
+    // scattered terms in an OR search. Keep it in the bounded candidate set.
+    const literalPattern = (term: string) => `%${term.replace(/[!%_]/gu, value => `!${value}`)}%`;
+    const phrase = options.rank && tokens[0] !== normalizedQuery ? literalPattern(normalizedQuery) : undefined;
+    const phraseOrder = phrase === undefined ? "" :
+      "(entry.title LIKE ? ESCAPE '!' OR entry.description LIKE ? ESCAPE '!' OR entry.body LIKE ? ESCAPE '!') DESC,";
     const top = match === undefined ? [] : this.database.prepare(`
       SELECT
         entry.id,
@@ -20567,12 +20573,12 @@ export class OperationalStore {
       FROM maker_memory_fts
       JOIN maker_memory_entries AS entry ON entry.id = maker_memory_fts.entry_id
       WHERE maker_memory_fts MATCH ? AND entry.target_id = ? ${kindClause}
-      ORDER BY score, entry.updated_at DESC, entry.id
+      ORDER BY ${phraseOrder} score, entry.updated_at DESC, entry.id
       LIMIT ?
-    `).all(match, ...scope, candidateLimit) as Row[];
+    `).all(match, ...scope, ...(phrase === undefined ? [] : [phrase, phrase, phrase]), candidateLimit) as Row[];
     const likeTerms = [...new Set([normalizedQuery, ...tokens.filter(token => tokens.length > 1
       && Array.from(token).length < 3 && /[\p{L}\p{N}]/u.test(token))])];
-    const patterns = likeTerms.map(term => `%${term.replace(/[!%_]/gu, value => `!${value}`)}%`);
+    const patterns = likeTerms.map(literalPattern);
     // Trigram MATCH cannot recall one/two-character terms. The exclusion is
     // against all MATCH IDs, not just its limited page, so a full page still
     // reserves a result for a genuinely substring-only hit.
@@ -20595,7 +20601,7 @@ export class OperationalStore {
       const ranked: MakerMemorySearchHit[] = [];
       for (const row of [...top, ...fallback]) {
         const entry = metadata(row);
-        const result = options.rank({ title: entry.title, description: entry.description, body: stringValue(row["body"]) });
+        const result = options.rank({ id: entry.id, title: entry.title, description: entry.description, body: stringValue(row["body"]) });
         if (result) ranked.push({ ...entry, score: result.score, snippet: result.snippet });
       }
       return ranked.sort((a, b) => a.score - b.score).slice(0, limit);
