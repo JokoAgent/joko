@@ -74,6 +74,30 @@ it('reads a managed bootstrap credential only for the current Desktop service id
   expect(transaction).not.toHaveBeenCalled();
 });
 
+it('saves a managed profile without rewriting the native credential and rejects a retired key', async () => {
+  const connection = { profileId: 'managed-bootstrap', deviceId: 'desktop-device', serverId: 'managed-node',
+    name: 'Local Joko', origin: 'http://127.0.0.1:4318', endpointPublicKey: `ed25519:${'7'.repeat(64)}` };
+  const get = vi.fn(async () => 'desktop-owned-key');
+  const set = vi.fn(async () => undefined);
+  Object.defineProperty(window, 'jokoDesktop', { configurable: true, value: {
+    managedOrchestrator: { getConnection: async () => connection }, credentials: { get, set }
+  } });
+  const stores = new Map<string, Map<IDBValidKey, unknown>>();
+  const page = Reflect.construct(LocalState as unknown as Function, [connectionDatabase(stores)]) as LocalState;
+  const profile: ConnectionProfile = { id: connection.profileId, deviceId: connection.deviceId, serverId: connection.serverId,
+    name: connection.name, origin: connection.origin, endpointPublicKey: connection.endpointPublicKey, managedLocal: true };
+
+  await Promise.all([page.saveProfile(profile, 'desktop-owned-key'), page.saveProfile(profile, 'desktop-owned-key')]);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(set).not.toHaveBeenCalled();
+  expect(await page.listProfiles()).toEqual([profile]);
+
+  get.mockResolvedValue('replacement-key');
+  await expect(page.saveProfile({ ...profile, lastConnectedAt: 1234 }, 'desktop-owned-key')).rejects.toThrow('credential changed');
+  expect(set).not.toHaveBeenCalled();
+  expect(await page.listProfiles()).toEqual([profile]);
+});
+
 it('reopens prepared entrances privately and releases a credential only within the same node and device owner', async () => {
   vi.stubGlobal('crypto', webcrypto); vi.stubGlobal('isSecureContext', true);
   const stores = new Map<string, Map<IDBValidKey, unknown>>();

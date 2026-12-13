@@ -1176,9 +1176,17 @@ export class LocalState {
     const normalized = normalizeConnectionProfile(profile);
     if (normalized === undefined) throw new Error("The connection profile is invalid.");
     await this.saveEndpointTransport(normalized);
-    const desktopCredentials = window.jokoDesktop?.credentials;
+    const desktop = window.jokoDesktop;
+    const desktopCredentials = desktop?.credentials;
     if (desktopCredentials !== undefined) {
-      await desktopCredentials.set(normalized.id, authKey);
+      if (normalized.managedLocal === true && desktop?.managedOrchestrator !== undefined) {
+        // The managed host commits its credential before it exposes the connection.
+        // Saving the renderer's profile must not replace that native record during another window's read.
+        const currentAuthKey = await this.readAuthKey(normalized);
+        if (currentAuthKey === undefined || currentAuthKey !== authKey) throw new Error("The managed connection credential changed before saving the profile.");
+      } else {
+        await desktopCredentials.set(normalized.id, authKey);
+      }
       await this.put(PROFILE_STORE, normalized.id, normalized);
       return;
     }
