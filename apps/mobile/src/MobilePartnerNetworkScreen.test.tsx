@@ -60,6 +60,86 @@ async function mount(f: ReturnType<typeof fixture>, api = f.api) { const contain
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
 async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
+it("previews a hidden membership and opens only its original join after a separate tap", async () => {
+  const f = fixture();
+  const group = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "original", availability: "available", removedFromList: true });
+  const preview = vi.fn(async () => create(contract.PreviewPartnerNetworkResponseSchema,
+    { room: { ...group, members: [] }, link: { roomId: group.id, state: "active", expiresAtMs: 1n } }));
+  const read = vi.fn(async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
+  const join = vi.fn();
+  const { container } = await mount(f, { ...f.api, previewPartnerNetwork: preview, joinPartnerNetwork: join, getPartnerNetwork: read });
+  await click("Enter invitation link…");
+  await fill("joko://conversation/join#already", "Invitation link");
+  await click("Read invitation");
+  expect(container.textContent).toContain("You already belong to this group.");
+  expect(container.querySelector('input[aria-label="Your display name"]')).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+  await click("Open group");
+  await vi.waitFor(() => expect(read).toHaveBeenCalledWith(expect.objectContaining({ roomId: group.id, joinId: "original" }), expect.anything()));
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(join).not.toHaveBeenCalled();
+  expect(f.manage).not.toHaveBeenCalled();
+});
+
+it("reuses an uncertain join across a new mobile connection without persisting the invitation or display name", async () => {
+  const f = fixture(), link = "joko://conversation/join#original-secret", name = "Visiting member";
+  const group = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "accepted", availability: "available" });
+  const preview = vi.fn(async () => create(contract.PreviewPartnerNetworkResponseSchema,
+    { room: { ...group, joinId: "", selfId: "" }, link: { roomId: group.id, state: "active" } }));
+  const join = vi.fn(async (_input: Partial<contract.JoinPartnerNetworkRequest>) => create(contract.JoinPartnerNetworkResponseSchema, { room: group }))
+    .mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));
+  const read = vi.fn(async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
+  const api = { ...f.api, previewPartnerNetwork: preview, joinPartnerNetwork: join, getPartnerNetwork: read };
+  const input = async () => {
+    await click("Enter invitation link…"); await fill(link, "Invitation link"); await fill(name, "Your display name");
+    await click("Read invitation");
+  };
+  const first = await mount(f, api);
+  await input();
+  expect(join).not.toHaveBeenCalled();
+  await click("Accept and join");
+  expect(first.container.textContent).toContain("Retry joining");
+  expect(read).not.toHaveBeenCalled();
+  const disk = JSON.stringify([...f.disk]);
+  expect(disk).not.toContain("original-secret");
+  expect(disk).not.toContain(name);
+  await act(async () => first.root.render(null));
+  const reopened = await mount(f, { ...api, ownerKey: "authority:browser:2" });
+  await input();
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(join).toHaveBeenCalledTimes(1);
+  await click("Retry joining");
+  const original = join.mock.calls[0]![0];
+  expect(original).toMatchObject({ invitation: link, displayName: name, operationId: expect.any(String) });
+  expect(join.mock.calls.map(call => call[0])).toEqual([original, original]);
+  expect(reopened.container.querySelector('[role="dialog"]')).toBeNull();
+  await vi.waitFor(() => expect(read).toHaveBeenCalled());
+});
+
+it("drops a late preview on link edits and on backgrounding, and refuses an expired invitation", async () => {
+  const f = fixture(), join = vi.fn(), read = vi.fn(f.api.getPartnerNetwork);
+  let release!: (response: contract.PreviewPartnerNetworkResponse) => void;
+  const expired = create(contract.PreviewPartnerNetworkResponseSchema,
+    { room: { ...f.room, name: "Old invitation", selfId: "" }, link: { roomId: f.room.id, state: "active", expiresAtMs: 1n } });
+  const preview = vi.fn(async () => expired)
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const view = await mount(f, { ...f.api, previewPartnerNetwork: preview, joinPartnerNetwork: join, getPartnerNetwork: read });
+  await click("Enter invitation link…"); await fill("joko://conversation/join#first", "Invitation link"); await click("Read invitation");
+  await fill("joko://conversation/join#second", "Invitation link");
+  await act(async () => release(expired));
+  expect(view.container.textContent).not.toContain("Old invitation");
+  await click("Read invitation"); await view.setForeground(false);
+  await act(async () => release(expired));
+  await view.setForeground(true);
+  expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+  await click("Enter invitation link…"); await fill("joko://conversation/join#expired", "Invitation link");
+  await fill("Guest", "Your display name"); await click("Read invitation");
+  expect(view.container.textContent).toContain("This invitation expired.");
+  await click("Accept and join");
+  expect(read).not.toHaveBeenCalled(); expect(join).not.toHaveBeenCalled();
+});
+
 it("refreshes hidden mobile groups on conflict and restores the selected revision without opening or reading the room", async () => {
   const f = fixture();
   const hidden = create(contract.PartnerNetworkRoomSchema, { ...f.room, availability: "available", joinId: "home", removedFromList: true, unread: true });

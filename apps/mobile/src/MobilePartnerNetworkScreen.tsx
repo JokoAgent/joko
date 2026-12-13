@@ -12,6 +12,7 @@ import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { MobileImageLightbox } from "./MobileImageLightbox";
+import { MobilePartnerNetworkInvite } from "./MobilePartnerNetworkInvite";
 import { inspectMobileImageGalleryBytes, mobileImageGalleryPreviewUri } from "./mobile-image-gallery";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
 import type { MobileComposerImageEditorSession } from "./mobile-composer-image-editor";
@@ -50,7 +51,7 @@ function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
         </View>
         {groups.error && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{m[groups.error]}</Text>}
         {groups.busy && <ActivityIndicator accessibilityLabel={m.loading} color={colors.accent} />}
-        <FlatList data={groups.rooms} keyExtractor={federatedPartnerNetworkPinId}
+        <FlatList<contract.PartnerNetworkRoom> data={groups.rooms} keyExtractor={federatedPartnerNetworkPinId}
           ListEmptyComponent={!groups.busy && !groups.error ? <Text style={[styles.notice, { color: colors.muted }]}>{m.hiddenEmpty}</Text> : null}
           renderItem={({ item }) => <View style={[styles.row, styles.roomRow, { borderColor: colors.border }]}>
             <Text style={[styles.title, { color: colors.ink }]}>{item.name}</Text>
@@ -71,6 +72,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [snapshot, setSnapshot] = useState<contract.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<contract.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [denied, setDenied] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState(""), [mentions, setMentions] = useState<string[]>([]), [members, setMembers] = useState(false), [history, setHistory] = useState(false), [image, setImage] = useState<MobileComposerImageEditorSession>();
   const [retained, setRetained] = useState<readonly contract.PartnerNetworkOutboxEntry[]>([]), [journalReady, setJournalReady] = useState(false);
   const [name, setName] = useState(""), [owned, setOwned] = useState<readonly MobilePartnerDirectoryProfile[]>([]);
+  const [inviteOwner, setInviteOwner] = useState<string>();
+  useLayoutEffect(() => {
+    if (!foreground || denied || selected || inviteOwner !== api?.ownerKey) setInviteOwner(undefined);
+  }, [foreground, denied, selected, inviteOwner, api?.ownerKey]);
   const [quoteId, setQuoteId] = useState("");
   const [thread, setThread] = useState(""), [threadList, setThreadList] = useState(false);
   const openedRead = useRef<bigint | undefined>(undefined);
@@ -338,7 +343,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     {!api && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!selected ? <><View style={[styles.header, styles.actions]}>{button(m.showArchived, () => setHistory(value => !value))}
       {api && !denied && <MobileHiddenGroups key={api.ownerKey} api={api} colors={colors} m={m} foreground={foreground} refresh={() => void load()} />}
-    </View><FlatList data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={{ color: colors.muted }}>{m.empty}</Text>}
+      {api && !denied && button(m.join, () => setInviteOwner(api.ownerKey), !foreground)}
+    </View>
+    {api && !denied && foreground && inviteOwner === api.ownerKey && <MobilePartnerNetworkInvite api={api} storage={storage}
+      colors={colors} locale={locale} close={() => setInviteOwner(undefined)} open={room => { setInviteOwner(undefined); selectRoom(room); }} />}
+    <FlatList<contract.PartnerNetworkRoom> data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={{ color: colors.muted }}>{m.empty}</Text>}
       renderItem={({ item }) => {
         const pinId = federatedPartnerNetworkPinId(item);
         const pinned = pins.has(pinId);
