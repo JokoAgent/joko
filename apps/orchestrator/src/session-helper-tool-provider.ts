@@ -1113,9 +1113,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "stop_session_turn": return this.#stopSessionTurn(input);
       case "get_session_runtime": return this.#getSessionRuntime(input, caller);
       case "set_session_runtime": return this.#setSessionRuntime(input, caller);
-      case "scan_importable_sessions": return this.#scanImportableSessions(input, caller, signal);
-      case "import_sessions": return this.#importSessions(input, caller);
-      case "get_session_import_status": return this.#getSessionImportStatus(input, caller);
+      case "scan_importable_sessions": return this.#scanImportableSessions(input, context, signal);
+      case "import_sessions": return this.#importSessions(input, context, signal);
+      case "get_session_import_status": return this.#getSessionImportStatus(input, context);
       case "list_workdirs": return this.#listWorkdirs(input);
       case "list_history_devices": return this.#listHistoryDevices(input, caller, context);
       case "list_sessions": return this.#listSessions(input, caller, context, signal);
@@ -1127,8 +1127,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
-  #requireLocalSessionImport(caller: SessionDescriptor) {
-    if (caller.hidden || caller.remoteWorkspace !== undefined
+  #requireLocalSessionImport(context: BridgeToolCallContext) {
+    context.assertCurrent?.();
+    const caller = this.#requireCaller(context);
+    if (!context.localProductScope || caller.hidden || caller.remoteWorkspace !== undefined
+      || this.#store.hasAdmittedTaskGuestInput(caller.id) || isExtensionTaskControlled(this.#store, caller.id)
       || isActiveIncomingPairedWorker(this.#store, caller.id)
       || this.#isPartnerCanonicalTask(caller.id)) {
       throw new SessionHelperError("PERMISSION_DENIED", "External session import requires an ordinary local owner task.");
@@ -1142,11 +1145,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   async #scanImportableSessions(
     input: Readonly<Record<string, unknown>>,
-    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
     signal: AbortSignal | undefined
   ): Promise<unknown> {
     assertKeys(input, ["source", "project_dir", "query", "include_hidden", "force", "limit"]);
-    const manager = this.#requireLocalSessionImport(caller);
+    const manager = this.#requireLocalSessionImport(context);
     const source = optionalText(input["source"], "source", 64);
     if (source !== undefined && !(IMPORT_SOURCE_IDS as readonly string[]).includes(source)) {
       throw new SessionHelperError("INVALID_ARGS", `source must be one of: ${IMPORT_SOURCE_IDS.join(", ")}.`);
@@ -1164,6 +1167,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       ...(query === undefined ? {} : { query }),
       signal
     });
+    this.#requireLocalSessionImport(context);
     const matched = [...scan.candidates].sort((a, b) => b.updatedAt - a.updatedAt);
     return {
       scope: "local",
@@ -1189,29 +1193,35 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   async #importSessions(
     input: Readonly<Record<string, unknown>>,
-    caller: SessionDescriptor
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
   ): Promise<unknown> {
     assertKeys(input, ["keys"]);
-    const manager = this.#requireLocalSessionImport(caller);
+    const manager = this.#requireLocalSessionImport(context);
     const rawKeys = input["keys"];
     if (!Array.isArray(rawKeys) || rawKeys.length < 1 || rawKeys.length > 500
       || !rawKeys.every((k): k is string => typeof k === "string" && k.trim().length >= 3 && k.trim().length <= 600)) {
       throw new SessionHelperError("INVALID_ARGS", "keys must be an array of 1 to 500 valid session import keys.");
     }
     try {
-      const job = await manager.start([...new Set(rawKeys.map(k => k.trim()))]);
+      const job = await manager.start([...new Set(rawKeys.map(k => k.trim()))], {
+        signal, assertCurrent: () => { this.#requireLocalSessionImport(context); }
+      });
+      this.#requireLocalSessionImport(context);
       return { scope: "local", ...summarizeSessionImportJob(job) };
     } catch (error) {
+      if (error instanceof SessionHelperError) throw error;
+      this.#requireLocalSessionImport(context);
       throw new SessionHelperError("IMPORT_FAILED", error instanceof Error ? error.message : String(error));
     }
   }
 
   #getSessionImportStatus(
     input: Readonly<Record<string, unknown>>,
-    caller: SessionDescriptor
+    context: BridgeToolCallContext
   ): unknown {
     assertKeys(input, ["request_id"]);
-    const manager = this.#requireLocalSessionImport(caller);
+    const manager = this.#requireLocalSessionImport(context);
     const requestId = optionalText(input["request_id"], "request_id", 256);
     const job = manager.getJob(requestId ?? null);
     if (!job) {

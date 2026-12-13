@@ -143,21 +143,40 @@ describe("SessionHelperToolBridgeProvider", () => {
       isPartnerCanonicalTask: id => id === "session-b"
     });
 
-    const scanned = resultData(await callNested(provider, "scan_importable_sessions", { source: "cursor" })) as Record<string, unknown>;
+    const owner = { ...context(), localProductScope: true as const };
+    const tools = [
+      ["scan_importable_sessions", { source: "cursor" }],
+      ["import_sessions", { keys: ["cursor:cur-1"] }],
+      ["get_session_import_status", { request_id: "req-1" }]
+    ] as const;
+    const guest = vi.spyOn(store, "hasAdmittedTaskGuestInput");
+    for (const [name, args] of tools) {
+      expect(errorData(await callNested(provider, name, args))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+      guest.mockReturnValueOnce(true);
+      expect(errorData(await callNested(provider, name, args, owner))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    }
+    expect(scan).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(getJob).not.toHaveBeenCalled();
+    const scanned = resultData(await callNested(provider, "scan_importable_sessions", { source: "cursor" }, owner)) as Record<string, unknown>;
     expect(scanned).toMatchObject({ scope: "local", total: 1, truncated: false });
     expect(scan).toHaveBeenCalledOnce();
 
-    const started = resultData(await callNested(provider, "import_sessions", { keys: ["cursor:cur-1"] })) as Record<string, unknown>;
+    const started = resultData(await callNested(provider, "import_sessions", { keys: ["cursor:cur-1"] }, owner)) as Record<string, unknown>;
     expect(started).toMatchObject({ scope: "local", request_id: "req-1", counts: { total: 1, ready: 1 } });
-    expect(start).toHaveBeenCalledWith(["cursor:cur-1"]);
+    expect(start).toHaveBeenCalledWith(["cursor:cur-1"], expect.objectContaining({ assertCurrent: expect.any(Function) }));
 
-    const status = resultData(await callNested(provider, "get_session_import_status", { request_id: "req-1" })) as Record<string, unknown>;
+    const status = resultData(await callNested(provider, "get_session_import_status", { request_id: "req-1" }, owner)) as Record<string, unknown>;
     expect(status).toMatchObject({ scope: "local", request_id: "req-1", status: "running" });
 
     // Partner canonical sessions cannot invoke local external session import.
-    const denied = await callNested(provider, "scan_importable_sessions", {}, context("session-b", "target-b"));
+    const denied = await callNested(provider, "scan_importable_sessions", {}, { ...owner, ...context("session-b", "target-b") });
     expect(denied.isError).toBe(true);
     expect(denied.content[0]).toMatchObject({ text: expect.stringContaining("PERMISSION_DENIED") });
+    guest.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const retired = await callNested(provider, "scan_importable_sessions", {}, owner);
+    expect(errorData(retired)).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(JSON.stringify(retired)).not.toContain("Investigate timeout");
   });
 
   it("manages the owner task-tag catalog, archived associations, ordering, and caller-bound deletion previews", async () => {

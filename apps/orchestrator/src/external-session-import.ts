@@ -53,7 +53,7 @@ import {
   type StoredTarget
 } from "@joko/store";
 
-import type { ConnectionManager } from "./connection-manager.js";
+import { ConnectionAuthenticationError, type ConnectionManager } from "./connection-manager.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 
 const IMPORT_RECORDS_OWNER = "external-session-import-records";
@@ -428,7 +428,13 @@ export class ExternalSessionImportManager {
     }
   }
 
-  async start(rawKeys: readonly string[]): Promise<ImportJobView> {
+  async start(rawKeys: readonly string[], admission: { readonly assertCurrent?: () => void; readonly signal?: AbortSignal } = {}): Promise<ImportJobView> {
+    const assertAdmission = () => {
+      admission.signal?.throwIfAborted();
+      if (this.#disposed) throw new Error("Session import is unavailable.");
+      admission.assertCurrent?.();
+    };
+    assertAdmission();
     const normalizedKeys: string[] = [];
     const seen = new Set<string>();
     for (const raw of rawKeys) {
@@ -470,8 +476,12 @@ export class ExternalSessionImportManager {
         platform: this.#platform,
         jokoPaths: this.#jokoPaths,
         ...(this.#adapters ? { adapters: this.#adapters } : {}),
-        now: this.#now()
+        now: this.#now(),
+        signal: admission.signal
       });
+      // Scanning can outlive a paired connection or the native turn that requested it.
+      // A committed batch belongs to the host and resumes independently after restart.
+      assertAdmission();
       const liveImported = this.#liveImportedMap();
       const now = this.#now();
       const items: ImportItemView[] = unique.map((key) => {
@@ -1052,9 +1062,14 @@ export function createExternalSessionImportService(
   };
   const authenticate = (context: HandlerContext): string => {
     context.signal.throwIfAborted();
-    const actor = dependencies.connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
-    assertActiveEditor(actor.deviceId);
-    return actor.deviceId;
+    try {
+      const actor = dependencies.connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      assertActiveEditor(actor.deviceId);
+      return actor.deviceId;
+    } catch (error) {
+      if (error instanceof ConnectionAuthenticationError) throw new ConnectError("An active connection is required.", Code.Unauthenticated);
+      throw error;
+    }
   };
   return {
     async scanExternalSessions(request, context) {
@@ -1067,6 +1082,7 @@ export function createExternalSessionImportService(
         ...(request.query === undefined ? {} : { query: request.query }),
         signal: context.signal
       });
+      authenticate(context);
       return create(ScanExternalSessionsResponseSchema, {
         candidates: scan.candidates.map(c => create(ExternalSessionImportCandidateSchema, {
           key: c.key,
@@ -1099,9 +1115,14 @@ export function createExternalSessionImportService(
     async startExternalSessionImport(request, context) {
       authenticate(context);
       try {
-        const job = await dependencies.manager.start(request.keys);
+        const job = await dependencies.manager.start(request.keys, {
+          signal: context.signal, assertCurrent: () => { authenticate(context); }
+        });
+        authenticate(context);
         return create(StartExternalSessionImportResponseSchema, { job: toProtoJob(job) });
       } catch (error) {
+        if (error instanceof ConnectError) throw error;
+        authenticate(context);
         throw new ConnectError(error instanceof Error ? error.message : String(error), Code.InvalidArgument);
       }
     },
@@ -1164,8 +1185,9 @@ export function createExternalSessionImportService(
             await new Promise<void>((resolve) => { wake = resolve; });
             if (context.signal.aborted || shutdownSignal?.aborted) break;
           }
-          assertActiveEditor(deviceId);
+          if (!queue.length) authenticate(context);
           while (queue.length > 0) {
+            authenticate(context);
             const next = queue.shift()!;
             yield create(WatchExternalSessionImportResponseSchema, { job: toProtoJob(next) });
             if (next.status !== "running") return;

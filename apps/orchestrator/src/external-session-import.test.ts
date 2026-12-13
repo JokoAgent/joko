@@ -153,6 +153,41 @@ function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?
 }
 
 describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it.each(["scan", "start"] as const)("rechecks the original paired editor after discovery before returning or starting a batch (%s)", async phase => {
+    const root = await makeTempDir();
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const connections = new ConnectionManager(store);
+    const device = { kind: "mobile" as const, defaultName: "Phone" };
+    const issue = connections.issuePairing("web", device);
+    const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: "Phone" });
+    const auth = { headers: { authorization: `Bearer ${paired.authKey}` } };
+    const [source] = syntheticAdapters(root, join(root, "gone"));
+    let discovered = false;
+    const manager = new ExternalSessionImportManager({
+      store, dataDirectory: join(root, "data"), homeDir: root,
+      adapters: [{ ...source!, async scan(ctx) {
+        const found = await source!.scan(ctx);
+        discovered = true;
+        connections.revokeDevice(paired.connection.deviceId);
+        return found;
+      } }]
+    });
+    try {
+      const client = createClient(ExternalSessionImportService, createRouterTransport(router =>
+        router.service(ExternalSessionImportService, createExternalSessionImportService({ manager, connections, store }))));
+      const request = phase === "scan" ? client.scanExternalSessions({ force: true }, auth)
+        : client.startExternalSessionImport({ keys: ["claude:cl-1"] }, auth);
+      await expect(request).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect(discovered).toBe(true);
+      expect(manager.getJob(null)).toBeNull();
+      expect(store.listSessions({ includeArchived: true, includeDeleted: true })).toEqual([]);
+    } finally {
+      manager.close();
+      store.close();
+    }
+  });
+
   it("scans, imports native and handoff sessions, relocates missing directories, and prevents duplicates", async () => {
     const root = await makeTempDir();
     const projectDir = join(root, "repo-a");

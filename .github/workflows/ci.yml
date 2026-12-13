@@ -567,11 +567,14 @@ jobs:
       - name: Check input generation after a cold task catalog loads
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SessionPane.resource-input.test.tsx src/components/SessionPane.resource-catalog.test.tsx
-      - name: Check Partner import file edits and deletion recovery
+      - name: Check Partner imports and paired external history admission and recovery
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts src/sources.test.ts src/automation-monitor.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/external-session-import.test.ts src/session-helper-tool-provider.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ExternalSessionImportPanel.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileSessionImportSheet.test.tsx
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home|checks the source monitor'
       - name: Check model catalog pagination and withdrawal reviews
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
