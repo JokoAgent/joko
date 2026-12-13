@@ -113,6 +113,7 @@ describe("appearance preferences", () => {
     expect(rootCss).toContain(".inspector__header { height: 36px; min-height: 36px; display: flex; align-items: end; gap: 2px; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--line);");
     expect(rootCss).toContain(".startup-update-overlay__spinner, .startup-update-overlay__spinner::before { animation: none !important; }");
     expect(rootCss).toContain("@media (prefers-reduced-motion: reduce) {\n  .model-picker { animation: none; background: var(--surface-raised); }");
+    expect(rootCss).toContain(".app.has-navigation.has-inspector:not(:has(.inspector-dock-layout)) { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--inspector-width); }");
   });
 
   it("applies task control hover feedback only on hover-capable devices", () => {

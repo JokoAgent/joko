@@ -6,8 +6,10 @@
   grid-template-rows: var(--dock-top) minmax(0, 1fr) var(--dock-bottom);
 }
 .app.has-navigation:has(.inspector-dock-layout) { --dock-navigation: var(--sidebar-width); }
-.app:has(.inspector-dock-group[data-edge="left"]) { --dock-left: var(--joko-dock-left-size, min(360px, 28vw)); }
-.app:has(.inspector-dock-group[data-edge="right"]) { --dock-right: var(--joko-dock-right-size, min(420px, 35vw)); }
+.app:has(.inspector-dock-group[data-edge="left"]),
+.app:has(.inspector-dock-placeholder[data-edge="left"]) { --dock-left: var(--joko-dock-left-size, min(360px, 28vw)); }
+.app:has(.inspector-dock-group[data-edge="right"]),
+.app:has(.inspector-dock-placeholder[data-edge="right"]) { --dock-right: var(--joko-dock-right-size, min(420px, 35vw)); }
 .app:has(.inspector-dock-group[data-edge="top"]) { --dock-top: var(--joko-dock-top-size, min(280px, 35vh)); }
 .app:has(.inspector-dock-group[data-edge="bottom"]) { --dock-bottom: var(--joko-dock-bottom-size, min(280px, 35vh)); }
 .app:has(.inspector-dock-group[data-edge="left"]):has(.inspector-dock-group[data-edge="right"]) { --dock-left: min(var(--joko-dock-left-size, 360px), max(0px, (100vw - var(--dock-navigation) - 280px) / 2)); --dock-right: min(var(--joko-dock-right-size, 420px), max(0px, (100vw - var(--dock-navigation) - 280px) / 2)); }
@@ -15,9 +17,9 @@
 .app:has(.inspector-dock-layout) > .app__main { grid-column: 3; grid-row: 2; }
 .app:has(.inspector-dock-layout) > .sidebar { grid-column: 1; grid-row: 1 / -1; }
 .app:has(.inspector-dock-layout) > .panel-scrim--inspector { display: none; }
-.inspector-dock-group { min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--surface); border: 1px solid var(--line); overflow: hidden; }
-.inspector-dock-group[data-edge="left"] { grid-column: 2; grid-row: 2; }
-.inspector-dock-group[data-edge="right"] { grid-column: 4; grid-row: 2; }
+.inspector-dock-group, .inspector-dock-placeholder { min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--surface); border: 1px solid var(--line); overflow: hidden; }
+.inspector-dock-group[data-edge="left"], .inspector-dock-placeholder[data-edge="left"] { grid-column: 2; grid-row: 2; }
+.inspector-dock-group[data-edge="right"], .inspector-dock-placeholder[data-edge="right"] { grid-column: 4; grid-row: 2; }
 .inspector-dock-group[data-edge="top"] { grid-column: 2 / -1; grid-row: 1; }
 .inspector-dock-group[data-edge="bottom"] { grid-column: 2 / -1; grid-row: 3; }
 .inspector-dock-group.is-maximized { position: fixed; z-index: 700; inset: 0 0 0 var(--dock-navigation, 0px); }
@@ -62,7 +64,7 @@
 @media (any-hover: hover) { .inspector-extension-menu > button:hover { background: var(--surface-hover); } }
 .inspector-extension-menu > button:focus-visible { background: var(--surface-hover); }
 @media (720px < width <= 980px) {
-  .app:has(> .inspector-dock-layout > .inspector-dock-group[data-edge]) {
+  .app:has(> .inspector-dock-layout > :is(.inspector-dock-group, .inspector-dock-placeholder)[data-edge]) {
     --dock-navigation: 0px;
     display: grid;
     grid-template-columns: var(--dock-navigation) var(--dock-left) minmax(0, 1fr) var(--dock-right);
@@ -70,6 +72,6 @@
 }
 @media (max-width: 720px) {
   .app:has(.inspector-dock-layout) { --dock-navigation: 0px; --dock-left: 0px; --dock-right: 0px; --dock-top: 0px; --dock-bottom: 0px; }
-  .inspector-dock-group[data-edge] { position: fixed; z-index: 650; inset: 48px 0 0 15%; }
-  .app:has(> .sidebar.is-open) > .inspector-dock-layout > .inspector-dock-group[data-edge] { z-index: 99; }
+  .inspector-dock-group[data-edge], .inspector-dock-placeholder[data-edge] { position: fixed; z-index: 650; inset: 48px 0 0 15%; }
+  .app:has(> .sidebar.is-open) > .inspector-dock-layout > :is(.inspector-dock-group, .inspector-dock-placeholder)[data-edge] { z-index: 99; }
 }

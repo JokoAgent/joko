@@ -743,12 +743,12 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
   }, [applyWidth]);
 
   useLayoutEffect(() => {
-    if (detached) return;
+    if (detached || dock !== undefined) return;
     const resize = (): void => applyWidth(ratioRef.current);
     resize();
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, [applyWidth, detached]);
+  }, [applyWidth, detached, dock]);
 
   useEffect(() => {
     if (resizeOrigin === undefined) return;

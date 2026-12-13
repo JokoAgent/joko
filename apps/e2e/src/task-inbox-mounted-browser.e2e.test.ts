@@ -61,6 +61,19 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     await reconnectSavedMountedNode(second, fixture.baseUrl);
     await notice(second).getByText(failure(1), { exact: true }).waitFor();
     expect(await notice(first).getByText(failure(1), { exact: true }).isVisible()).toBe(true);
+    const shellGeometry = await second.evaluate(() => {
+      const nav = document.querySelector(".app > .sidebar")?.getBoundingClientRect();
+      const main = document.querySelector(".app > .app__main")?.getBoundingClientRect();
+      const dock = document.querySelector(".app .inspector-dock-group, .app .inspector-dock-placeholder")?.getBoundingClientRect();
+      return {
+        navRight: nav ? Math.round(nav.right) : null,
+        mainLeft: main ? Math.round(main.left) : null,
+        mainRight: main ? Math.round(main.right) : null,
+        dockLeft: dock ? Math.round(dock.left) : null
+      };
+    });
+    expect(shellGeometry.navRight).toBe(shellGeometry.mainLeft);
+    if (shellGeometry.dockLeft !== null) expect(shellGeometry.mainRight).toBe(shellGeometry.dockLeft);
     // Observe the real write without making receipt of a particular browser event a condition of success.
     const finished = original.finishedAt ?? original.triggeredAt;
     const prefix = "joko:schedule-failure-dismissal:v1:";

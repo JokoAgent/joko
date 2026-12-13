@@ -142,7 +142,8 @@ import {
   desktopDeepLinkRouteHash
 } from "./desktop-deep-link-navigation.js";
 import { isExtensionApplicationWindow } from "./extension-window-navigation.js";
-import { inspectorLayoutOwner, openInspectorExtension } from "./components/inspector-layout.js";
+import { INSPECTOR_EDGES, inspectorLayoutOwner, openInspectorExtension, readInspectorLayout } from "./components/inspector-layout.js";
+import "./components/inspector-dock.css";
 import { CLIENT_LAYOUT_RESET_EVENT, subscribeClientLayoutResetOccurrence } from "./client-layout-reset.js";
 import {
   applySessionProjectOverrides,
@@ -553,6 +554,23 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const desktopDeepLinkRequestAbortRef = useRef<AbortController | undefined>(undefined);
   const removalRequestGenerationRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const appShellRef = useRef<HTMLDivElement>(null);
+  const inspectorDockOwner = inspectorLayoutOwner(state.activeProfile);
+  const initialInspectorSide = useMemo<"left" | "right">(() => {
+    try { return window.localStorage.getItem("joko.session.inspectorSide") === "left" ? "left" : "right"; } catch { return "right"; }
+  }, [inspectorDockOwner]);
+  const appShellMounted = state.ready && state.activeProfile !== undefined && state.connectionState !== "disconnected"
+    && !(state.connectionState === "connecting" && state.snapshot.revision === 0n);
+  useLayoutEffect(() => {
+    const app = appShellRef.current;
+    if (app === null) return;
+    const sizes = inspectorDockOwner === undefined ? undefined : readInspectorLayout(inspectorDockOwner).sizes;
+    for (const edge of INSPECTOR_EDGES) {
+      const value = sizes?.[edge];
+      if (value === undefined) app.style.removeProperty(`--joko-dock-${edge}-size`);
+      else app.style.setProperty(`--joko-dock-${edge}-size`, `${value}px`);
+    }
+  }, [appShellMounted, inspectorDockOwner]);
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
   useEffect(() => {
@@ -3067,6 +3085,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       ? JSON.stringify([state.activeProfile.id, state.activeProfile.deviceId, state.activeProfile.serverId, state.activeProfile.origin, state.snapshot.generation.toString()]) : undefined}>
     <TaskActivityProvider controller={controller} t={t}>
     <div
+      ref={appShellRef}
       className={cx("app", shellNavigationOpen && "has-navigation", settingsRoute ? "navigation-hidden" : `navigation-${navigationMode}`, formalFilesMode && "workspace-files-mode", navigationDrag !== undefined && !settingsRoute && "is-navigation-resizing", inspectorAttached && "has-inspector")}
       data-wallpaper-active={wallpaperActive ? "true" : undefined}
       data-task-visit-history={desktopTaskHistory ? "true" : undefined}
@@ -3455,7 +3474,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         </AppErrorBoundary>
       </div>}
 
-      <Suspense fallback={null}>{<Inspector controller={controller} snapshot={state.snapshot} session={state.route.kind === "session" ? activeSession : undefined} workspace={activeWorkspace} timeline={activeTimeline} open={inspectorOpen} subagentFocusRequest={inspectorSubagentFocusRequest?.sessionId === activeSession?.id ? inspectorSubagentFocusRequest : undefined} turnReviewFocusRequest={inspectorTurnReviewFocusRequest?.sessionId === activeSession?.id ? inspectorTurnReviewFocusRequest : undefined} browserFocusRequest={state.browserInspectorFocusRequest?.sessionId === activeSession?.id ? state.browserInspectorFocusRequest : undefined} gamepadRequest={inspectorGamepadRequest?.sessionId === activeSession?.id ? inspectorGamepadRequest : undefined} onGamepadRequestConsumed={(requestId) => setInspectorGamepadRequest((current) => current?.requestId === requestId ? undefined : current)} t={t} runAction={runAction} onClose={() => void controller.setInspectorOpen(false)} onDetachedChange={setInspectorDetached} onSelectionQuote={insertFileSelectionQuote} />}</Suspense>
+      <Suspense fallback={state.activeProfile === undefined ? null : (
+        <div className="inspector-dock-layout" aria-hidden="true">
+          {inspectorAttached ? <div className="inspector-dock-placeholder" data-edge={initialInspectorSide} /> : null}
+        </div>
+      )}>{<Inspector controller={controller} snapshot={state.snapshot} session={state.route.kind === "session" ? activeSession : undefined} workspace={activeWorkspace} timeline={activeTimeline} open={inspectorOpen} subagentFocusRequest={inspectorSubagentFocusRequest?.sessionId === activeSession?.id ? inspectorSubagentFocusRequest : undefined} turnReviewFocusRequest={inspectorTurnReviewFocusRequest?.sessionId === activeSession?.id ? inspectorTurnReviewFocusRequest : undefined} browserFocusRequest={state.browserInspectorFocusRequest?.sessionId === activeSession?.id ? state.browserInspectorFocusRequest : undefined} gamepadRequest={inspectorGamepadRequest?.sessionId === activeSession?.id ? inspectorGamepadRequest : undefined} onGamepadRequestConsumed={(requestId) => setInspectorGamepadRequest((current) => current?.requestId === requestId ? undefined : current)} t={t} runAction={runAction} onClose={() => void controller.setInspectorOpen(false)} onDetachedChange={setInspectorDetached} onSelectionQuote={insertFileSelectionQuote} />}</Suspense>
       {inspectorAttached && <button className="panel-scrim panel-scrim--inspector" type="button" aria-label={t("a11y.closeInspector")} onClick={() => void controller.setInspectorOpen(false)} />}
 
       <RenameSessionDialog

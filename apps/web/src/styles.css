@@ -511,9 +511,9 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 
 /* App shell */
 .app { width: 100%; height: 100%; min-height: 0; display: grid; grid-template-columns: 0 minmax(0, 1fr) 0; grid-template-rows: minmax(0, 1fr); overflow: hidden; background: var(--bg); transition: grid-template-columns 250ms cubic-bezier(.4, 0, .2, 1); }
-.app.has-navigation { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) 0; }
-.app.has-inspector { grid-template-columns: 0 minmax(0, 1fr) var(--inspector-width); }
-.app.has-navigation.has-inspector { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--inspector-width); }
+.app.has-navigation:not(:has(.inspector-dock-layout)) { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) 0; }
+.app.has-inspector:not(:has(.inspector-dock-layout)) { grid-template-columns: 0 minmax(0, 1fr) var(--inspector-width); }
+.app.has-navigation.has-inspector:not(:has(.inspector-dock-layout)) { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--inspector-width); }
 .app.has-inspector:has(> .inspector.is-left) { grid-template-columns: var(--inspector-width) minmax(0, 1fr) 0; }
 .app.has-navigation.has-inspector:has(> .inspector.is-left) { grid-template-columns: var(--sidebar-width) var(--inspector-width) minmax(0, 1fr); }
 .app.has-inspector:has(> .inspector.is-left) > .app__main { grid-column: 2; }

@@ -196,6 +196,12 @@ describe("Inspector workspace production integration", () => {
     expect(h.host.querySelector('[aria-label="buffer-terminal-two"]')).not.toBeNull();
     expect(h.host.querySelector('[aria-label="buffer-terminal-one"]')).toBeNull();
   });
+
+  it("does not leak legacy --inspector-width onto the root document when mounted inside the dock layout", async () => {
+    document.documentElement.style.removeProperty("--inspector-width");
+    await fixture();
+    expect(document.documentElement.style.getPropertyValue("--inspector-width")).toBe("");
+  });
 });
 
 function samplePlugin(): ExtensionCatalogEntryView & { owner: Extract<ExtensionCatalogEntryView["owner"], { kind: "resource" }> } {
