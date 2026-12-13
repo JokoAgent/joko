@@ -12,6 +12,7 @@ import {
   OperationMutationSchema,
   OperationState,
   TerminalStatus,
+  WorkspaceEntryListingPolicy,
   type DevicePeerRouteIdentity
 } from "@joko/contracts";
 import type {
@@ -231,6 +232,27 @@ it("runs a durable two-Device project through public Connect and the shared Node
       value: expect.objectContaining({ utf8Text: expect.stringContaining(marker) })
     });
 
+    const visibility = join(createdProject, "visibility");
+    await Promise.all([".git", "node_modules", "notes"].map(name => mkdir(join(visibility, name), { recursive: true })));
+    await writeFile(join(visibility, ".gitignore"), "notes/\n", "utf8");
+    const listing = { workspaceId: piTarget.workspaceId, parentRelativePath: "visibility", includeHidden: true };
+    const tree = await controller.clients.workspace.listWorkspaceEntries({
+      ...listing, listingPolicy: WorkspaceEntryListingPolicy.DOCUMENT_TREE
+    });
+    expect(tree.entries.map(entry => entry.relativePath).sort()).toEqual(["visibility/.gitignore", "visibility/notes"]);
+    const reveal = { ...listing, listingPolicy: WorkspaceEntryListingPolicy.DOCUMENT_TREE_SHOW_IGNORED };
+    const firstPage = await controller.clients.workspace.listWorkspaceEntries({ ...reveal, page: { pageSize: 2 } });
+    expect(firstPage.entries).toHaveLength(2);
+    const nextPageToken = firstPage.page?.nextPageToken;
+    expect(nextPageToken).toBeTruthy();
+    const secondPage = await controller.clients.workspace.listWorkspaceEntries({
+      ...reveal, page: { pageSize: 2, pageToken: nextPageToken! }
+    });
+    expect([...firstPage.entries, ...secondPage.entries].map(entry => entry.relativePath).sort()).toEqual([
+      "visibility/.gitignore", "visibility/node_modules", "visibility/notes"
+    ]);
+    expect(secondPage.page?.nextPageToken).toBe("");
+
     const sessions = new Map<string, string>();
     for (const backendId of BACKEND_IDS) {
       const targetBinding = createdTargets.get(backendId)!;
@@ -395,6 +417,8 @@ it("runs a durable two-Device project through public Connect and the shared Node
       relativePath: "peer-marker.txt",
       maximumBytes: 1024n
     })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(controller.clients.workspace.listWorkspaceEntries({ ...reveal, page: { pageSize: 2, pageToken: nextPageToken! } }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
 
     await submit(target.clients.operation, target.connectionId, create(OperationMutationSchema, {
       payload: { case: "setDeviceRemoteControlEnabled", value: { enabled: true } }
