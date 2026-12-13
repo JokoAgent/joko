@@ -5058,7 +5058,7 @@ describe("OperationalStore", () => {
   });
 
   it("round-trips the guest memory approval label and rejects widened or reusable permissions", () => {
-    const { store } = createFixture();
+    const { store, replaceStore } = createFixture();
     const guestMemory = { displayName: "Reader", scopes: ["user", "project"] } as const;
     const payload = { kind: "permission", id: "shared-memory-permission-read", title: "Allow this guest request?",
       toolName: "joko_memory/memory_read", risk: "medium", summary: "Read a note",
@@ -5079,6 +5079,19 @@ describe("OperationalStore", () => {
     const decision = { kind: "selected", value: "allow_once" } as const;
     store.resolveInteraction(payload.id, 0, decision, "owner-approval");
     expect(store.getInteraction(payload.id).decision).toEqual(decision);
+    const pending = { ...payload, id: "shared-memory-permission-write", toolName: "joko_memory/memory_write" };
+    store.openInteraction({ ...request, payload: pending, traceId: "guest-write" });
+    const file = store.filePath;
+    store.close();
+    const recovered = new OperationalStore(file);
+    replaceStore(recovered);
+    expect(recovered.getInteraction(pending.id)).toMatchObject({ status: "open", payload: pending });
+    expect(recovered.recoverStartup("memory-approval-restart").dismissedInteractionIds).toEqual([pending.id]);
+    expect(recovered.getInteraction(payload.id)).toMatchObject({ status: "resolved", payload, decision });
+    expect(recovered.getInteraction(pending.id)).toMatchObject({ status: "dismissed", payload: pending });
+    expect(() => recovered.resolveInteraction(pending.id, 0, decision, "late-approval")).toThrow();
+    expect(recovered.recoverStartup("memory-approval-replay").dismissedInteractionIds).toEqual([]);
+    expect(recovered.getInteraction(pending.id).decision).toBeUndefined();
   });
 
   it("fails closed on old Interaction JSON and round-trips the exact typed current decision", () => {
