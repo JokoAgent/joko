@@ -86,7 +86,7 @@ it("reuses an uncertain join across a new mobile connection without persisting t
   const group = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "accepted", availability: "available" });
   const preview = vi.fn(async () => create(contract.PreviewPartnerNetworkResponseSchema,
     { room: { ...group, joinId: "", selfId: "" }, link: { roomId: group.id, state: "active" } }));
-  const join = vi.fn(async (_input: Partial<contract.JoinPartnerNetworkRequest>) => create(contract.JoinPartnerNetworkResponseSchema, { room: group }))
+  const join = vi.fn<MobilePartnerNetworkApi["joinPartnerNetwork"]>(async () => create(contract.JoinPartnerNetworkResponseSchema, { room: group }))
     .mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));
   const read = vi.fn(async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
   const api = { ...f.api, previewPartnerNetwork: preview, joinPartnerNetwork: join, getPartnerNetwork: read };
@@ -148,7 +148,7 @@ it("refreshes hidden mobile groups on conflict and restores the selected revisio
     current, { ...hidden, id: "left", name: "No access", availability: "denied" },
     { ...hidden, id: "archived", name: "Old room", state: "archived" }
   ] });
-  const manage = vi.fn(async (request: Partial<contract.ManagePartnerNetworkRequest>) => {
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async request => {
     if (request.expectedRevision === 1n) {
       current = create(contract.PartnerNetworkRoomSchema, { ...hidden, revision: 3n, name: "Renamed" });
       throw new ConnectError("changed", Code.Aborted);

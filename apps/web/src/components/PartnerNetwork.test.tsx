@@ -50,7 +50,7 @@ describe("Shared conversation UI receipts", () => {
     const excluded = [
       { state: "archived" }, { state: "dissolved" }, { selfId: "partner" }, { selfId: "missing" },
       { availability: "denied" }, { availability: "unavailable" }, { revision: 0n },
-      { members: [{ id: hidden.selfId, kind: "human", state: "left" }] }
+      { members: [create(wire.PartnerNetworkActorSchema, { id: hidden.selfId, kind: "human", state: "left" })] }
     ].map((patch, i) => create(wire.PartnerNetworkRoomSchema, { ...hidden, id: "other-" + i, name: "Excluded " + i, ...patch }));
     let current = hidden;
     f.api.listPartnerNetwork.mockImplementation(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [current, ...excluded] }));
