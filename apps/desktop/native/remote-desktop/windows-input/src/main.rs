@@ -314,7 +314,50 @@ fn authorized_worker() -> bool {
 
 #[cfg(test)]
 mod input_batch_tests {
-    use super::input_batch;
+    use super::{input_batch, worker_desktop::InputDesktop};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+    fn accepts_zero_movement() -> bool {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 }
+    }
+
+    #[test]
+    fn binding_and_rechecking_preserve_input_access() {
+        assert!(
+            accepts_zero_movement(),
+            "requires an interactive Windows desktop"
+        );
+        {
+            let mut desktop = InputDesktop::new();
+            assert_eq!(desktop.bind(), Ok(false));
+            assert!(
+                accepts_zero_movement(),
+                "binding must retain SendInput access"
+            );
+            assert_eq!(desktop.bind(), Ok(false));
+            assert!(
+                accepts_zero_movement(),
+                "rechecking must retain SendInput access"
+            );
+        }
+        assert!(
+            accepts_zero_movement(),
+            "drop must restore the original desktop"
+        );
+    }
 
     #[test]
     fn only_an_idle_heartbeat_can_cross_an_input_desktop_change() {
