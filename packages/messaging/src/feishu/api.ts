@@ -5,6 +5,7 @@ import * as Lark from "@larksuiteoapi/node-sdk";
 
 import {
   MessagingTransportError,
+  omittedImageNotice,
   type MessagingAddress,
   type MessagingDownloadedAttachment,
   type MessagingReplyContext
@@ -53,7 +54,8 @@ export interface FeishuApiPort {
   sendText(address: MessagingAddress, text: string, replyToMessageId?: string, signal?: AbortSignal, assertCurrent?: () => void): Promise<string>;
   sendAttachment(address: MessagingAddress, attachment: FeishuOutboundAttachment, replyToMessageId?: string, signal?: AbortSignal): Promise<string>;
   sendCard(address: MessagingAddress, card: unknown, signal?: AbortSignal, replyToMessageId?: string): Promise<string>;
-  sendRichReply(address: MessagingAddress, text: string, images: readonly FeishuOutboundAttachment[], replyToMessageId?: string, signal?: AbortSignal, fallbackProgressMessageId?: string): Promise<string>;
+  sendRichReply(address: MessagingAddress, text: string, images: readonly FeishuOutboundAttachment[], replyToMessageId?: string, signal?: AbortSignal,
+    fallbackProgressMessageId?: string, preparation?: { readonly omittedImages?: number; readonly assertCurrent?: () => void }): Promise<string>;
   recallMessage(messageId: string, signal?: AbortSignal): Promise<void>;
   patchCard(messageId: string, card: unknown, signal?: AbortSignal): Promise<void>;
   addReaction(messageId: string, emojiType: string, signal?: AbortSignal): Promise<void>;
@@ -239,23 +241,39 @@ export class FeishuApi implements FeishuApiPort {
     return this.#sendMessage(address, "interactive", JSON.stringify(card), replyToMessageId, signal);
   }
 
-  async sendRichReply(address: MessagingAddress, text: string, images: readonly FeishuOutboundAttachment[], replyToMessageId?: string, signal?: AbortSignal, fallbackProgressMessageId?: string): Promise<string> {
+  async sendRichReply(address: MessagingAddress, text: string, images: readonly FeishuOutboundAttachment[], replyToMessageId?: string, signal?: AbortSignal,
+    fallbackProgressMessageId?: string, preparation?: { readonly omittedImages?: number; readonly assertCurrent?: () => void }): Promise<string> {
     return this.#read(async () => {
       const prepared: Array<{ key: string; alt: string }> = [];
+      let omitted = preparation?.omittedImages ?? 0;
+      const current = () => { signal?.throwIfAborted(); preparation?.assertCurrent?.(); };
       for (const image of images) {
-        signal?.throwIfAborted();
-        if (image.kind !== 'image' || image.bytes.byteLength < 1 || image.bytes.byteLength > FEISHU_MAXIMUM_IMAGE_BYTES) throw payloadTooLarge('Feishu reply image exceeds its limit.');
-        const result = await this.#client.im.v1.image.create({ data: { image_type: 'message', image: Buffer.from(image.bytes) } });
-        signal?.throwIfAborted();
-        if (!result?.image_key) throw providerRejected('Feishu image upload returned no resource identity.');
-        prepared.push({ key: result.image_key, alt: image.fileName });
+        current();
+        try {
+          if (image.kind !== 'image' || image.bytes.byteLength < 1 || image.bytes.byteLength > FEISHU_MAXIMUM_IMAGE_BYTES) throw payloadTooLarge('Feishu reply image exceeds its limit.');
+          const result = await this.#client.im.v1.image.create({ data: { image_type: 'message', image: Buffer.from(image.bytes) } });
+          assertBusinessSuccess(result, 'image upload');
+          if (!result?.image_key) throw providerRejected('Feishu image upload returned no resource identity.');
+          prepared.push({ key: result.image_key, alt: image.fileName });
+        } catch (error) {
+          current();
+          const failure = mapProviderError(error, false);
+          if (failure.options.retryable || failure.options.effect !== "none"
+            || !["payload_too_large", "malformed_response", "provider_rejected", "invalid_input"].includes(failure.code)) throw failure;
+          omitted++;
+        }
       }
-      const card = buildFeishuMarkdownCard(text, prepared);
-      try { return await this.#sendMessage(address, 'interactive', JSON.stringify(card), replyToMessageId, signal); }
+      current();
+      if (!text.trim() && !prepared.length) throw providerRejected('No Feishu reply images were available.');
+      const card = buildFeishuMarkdownCard(omitted ? [text, omittedImageNotice(omitted)].filter(Boolean).join("\n\n") : text, prepared);
+      try { return await this.#sendMessage(address, 'interactive', JSON.stringify(card), replyToMessageId, signal, undefined, current); }
       catch (error) {
         // Updating the known progress lease is idempotent and does not replay
         // the uncertain new-message effect or select a different recipient.
-        if (fallbackProgressMessageId) await this.patchCard(fallbackProgressMessageId, card, signal).catch(() => undefined);
+        if (fallbackProgressMessageId && !signal?.aborted) {
+          try { current(); await this.patchCard(fallbackProgressMessageId, card, signal); }
+          catch { /* Preserve the original send outcome. */ }
+        }
         throw error;
       }
     });
@@ -294,7 +312,8 @@ export class FeishuApi implements FeishuApiPort {
     content: string,
     replyToMessageId: string | undefined,
     signal: AbortSignal | undefined,
-    assertCurrent?: () => void
+    assertCurrent?: () => void,
+    assertReplyCurrent?: () => void
   ): Promise<string> {
     if (signal?.aborted) throw cancelledFeishu(false);
     if (assertCurrent && address.conversationKind === "group") {
@@ -313,6 +332,7 @@ export class FeishuApi implements FeishuApiPort {
       ? undefined
       : await this.#read(() => this.#resolveThreadAnchor(address, signal, assertCurrent !== undefined)));
     assertCurrent?.();
+    assertReplyCurrent?.();
     return this.#effect(async () => {
       const response = replyTarget === undefined
         ? await this.#client.im.v1.message.create({

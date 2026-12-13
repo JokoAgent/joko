@@ -6,7 +6,12 @@ import {
 import { fileTypeFromBuffer } from "file-type";
 import {
   DISCORD_MAXIMUM_INBOUND_FILE_BYTES,
+  DISCORD_MAXIMUM_OUTBOUND_FILE_BYTES,
+  DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES,
+  FEISHU_MAXIMUM_IMAGE_BYTES,
   TELEGRAM_MAXIMUM_INBOUND_FILE_BYTES,
+  TELEGRAM_MEDIA_GROUP_MAXIMUM_BYTES,
+  TELEGRAM_PHOTO_MAXIMUM_BYTES,
   DingTalkTransport,
   DiscordTransport,
   FeishuTransport,
@@ -285,6 +290,7 @@ interface MessagingTransportEffectsPort {
     readonly assertCurrent?: () => void; readonly signal?: AbortSignal }): Promise<MessagingSendReceipt>;
   sendAttachments(input: {
     readonly address: MessagingAddress;
+    readonly omittedImages?: number;
     readonly context?: { readonly contextToken: string; readonly clientId: string };
     readonly attachments: readonly {
       readonly kind: "image" | "file";
@@ -335,6 +341,7 @@ interface MessagingTransportEffectsPort {
   updateReplyProgress?(input: { readonly address: MessagingAddress; readonly messageId: string; readonly text: string; readonly signal?: AbortSignal }): Promise<void>;
   closeReplyProgress?(input: { readonly address: MessagingAddress; readonly messageId: string; readonly signal?: AbortSignal }): Promise<MessagingSendReceipt>;
   sendRichReply?(input: { readonly address: MessagingAddress; readonly text: string;
+    readonly omittedImages?: number; readonly assertCurrent?: () => void;
     readonly attachments: readonly { readonly kind: 'image' | 'file'; readonly bytes: Uint8Array; readonly fileName: string; readonly mimeType: string }[];
     readonly replyToMessageId?: string; readonly signal?: AbortSignal; readonly fallbackProgressMessageId?: string }): Promise<MessagingSendReceipt>;
   loadGroupHistory?(address: MessagingAddress, signal?: AbortSignal): Promise<readonly MessagingGroupObservation[]>;
@@ -836,19 +843,20 @@ export class MessagingManager {
       if (!connection.enabled || connection.generation !== input.expectedConnectionGeneration || conversation.connectionId !== connection.id
         || conversation.channelGeneration !== connection.generation || conversation.status !== 'active' || conversation.partnerId !== input.partnerId) throw invalid('The original Partner message recipient is unavailable.');
       const channel = requiredSupportedMessagingChannel(connection.channel), now = this.#now();
+      const message = publicMessagingLinks(input.text);
       const images = input.attachments.filter(file => file.kind === 'image'), files = input.attachments.filter(file => file.kind === 'file');
       const payloads: Array<{ kind: 'text' | 'file'; payload: unknown }> = [];
       const base = { format: 1, address: addressFor(connection, conversation), partnerDeliveryOrigin: input.origin };
       const feishu = channel === 'feishu' || channel === 'lark';
       if (feishu) {
         for (const file of files) payloads.push({ kind: 'file', payload: { ...base, files: [file] } });
-        if (input.text.trim() || images.length || files.length) payloads.push({ kind: 'text', payload: { ...base,
-          text: input.text || (images.length ? '' : 'Files delivered.'), files: images, feishuAnswer: true } });
+        if (message.trim() || images.length || files.length) payloads.push({ kind: 'text', payload: { ...base,
+          text: message || (images.length ? '' : 'Files delivered.'), files: images, feishuAnswer: true } });
       } else {
         const split = channel === 'telegram' ? splitTelegramMarkdown : channel === 'discord' ? splitDiscordText : channel === 'dingtalk' ? splitDingTalkText
           : channel === 'slack' ? splitSlackText : channel === 'wechat' ? splitWeChatText
             : channel === 'imessage' ? splitIMessageText : splitWeComText;
-        for (const text of split(input.text)) payloads.push({ kind: 'text', payload: { ...base, text } });
+        for (const text of split(message)) payloads.push({ kind: 'text', payload: { ...base, text } });
         const batch = channel === 'telegram' || channel === 'discord' ? 10 : 1;
         for (let index = 0; index < images.length; index += batch) payloads.push({ kind: 'file', payload: { ...base, files: images.slice(index, index + batch) } });
         for (const file of files) payloads.push({ kind: 'file', payload: { ...base, files: [file] } });
@@ -3337,6 +3345,7 @@ export class MessagingManager {
       ? undefined
       : new Set(this.#store.listMessagingRequestArtifactOrdinals(request.id));
     const unsupported = [...event.unsupported];
+    let firstAttachmentFailure: MessagingTransportError | undefined;
     for (const [index, attachment] of event.attachments.entries()) {
       if (stagedOrdinals?.has(index)) continue;
       signal.throwIfAborted();
@@ -3345,6 +3354,7 @@ export class MessagingManager {
       signal.throwIfAborted();
       this.#requireWorkerConnection(connection.id, connection.generation);
       if ("unsupported" in media) {
+        firstAttachmentFailure ??= media.failure;
         unsupported.push(media.unsupported);
         continue;
       }
@@ -3370,6 +3380,8 @@ export class MessagingManager {
 
     signal.throwIfAborted();
     this.#requireWorkerConnection(connection.id, connection.generation);
+    // Do not turn a failed, attachment-only request into a synthetic user prompt.
+    if (firstAttachmentFailure && !request.artifactIds.length && !event.text.trim() && !event.replyContext) throw firstAttachmentFailure;
     activeConversation = this.#store.getMessagingConversation(activeConversation.id);
     if (activeConversation.sessionId === undefined) throw new Error("Messaging conversation has no Session binding.");
     const artifacts = request.artifactIds.map((artifactId) => this.#store.getArtifact(artifactId).blob);
@@ -5158,6 +5170,15 @@ export class MessagingManager {
     let finalBlocks: readonly MessageBlock[] | undefined;
     const generatedImages: Extract<MessageBlock, { readonly kind: "image" }>[] = [];
     const seenImages = new Set<string>();
+    const ownedBlob = (blob: BlobRef) => {
+      const artifact = this.#store.findArtifact(blob.id);
+      if (!artifact || artifact.sessionId !== undefined && artifact.sessionId !== sessionId
+        || artifact.runId !== undefined && artifact.runId !== runId
+        || isRecord(artifact.metadata) && artifact.metadata["expiresAt"] !== undefined
+        || artifact.blob.sha256 !== blob.sha256 || artifact.blob.byteLength !== blob.byteLength
+        || artifact.blob.mimeType !== blob.mimeType) return;
+      return artifact.blob;
+    };
     let beforeCursor: bigint | undefined;
     for (;;) {
       const page = this.#store.listEvents({
@@ -5180,16 +5201,10 @@ export class MessagingManager {
           if (part.kind !== "image" || seenImages.has(part.blob.id)
             || generatedImages.length >= MAXIMUM_OUTBOUND_ATTACHMENTS
             || !/^image\/(?:png|jpeg|gif|webp)$/u.test(part.blob.mimeType)) continue;
-          const artifact = this.#store.findArtifact(part.blob.id);
-          if (artifact === undefined
-            || artifact.sessionId !== undefined && artifact.sessionId !== sessionId
-            || artifact.runId !== undefined && artifact.runId !== runId
-            || isRecord(artifact.metadata) && artifact.metadata["expiresAt"] !== undefined
-            || artifact.blob.sha256 !== part.blob.sha256
-            || artifact.blob.byteLength !== part.blob.byteLength
-            || artifact.blob.mimeType !== part.blob.mimeType) continue;
+          const blob = ownedBlob(part.blob);
+          if (!blob) continue;
           seenImages.add(part.blob.id);
-          generatedImages.push({ ...part, blob: artifact.blob });
+          generatedImages.push({ ...part, blob });
         }
       }
       if (page.length < 1_000) break;
@@ -5200,18 +5215,20 @@ export class MessagingManager {
       .map((block) => block.text.trim())
       .filter(Boolean)
       .join("\n\n");
-    const text = projectOutboundRichAnswerText(rawText);
+    const text = publicMessagingLinks(projectOutboundRichAnswerText(rawText));
     const seen = new Set<string>();
     const attachments: MessagingOutboundFile[] = [];
     for (const block of [...(finalBlocks ?? []), ...generatedImages.reverse()]) {
       if (block.kind !== "image" && block.kind !== "artifact") continue;
       if (seen.has(block.blob.id) || attachments.length >= MAXIMUM_OUTBOUND_ATTACHMENTS) continue;
+      const blob = ownedBlob(block.blob);
+      if (!blob) continue;
       seen.add(block.blob.id);
       attachments.push({
         kind: block.kind === "image" ? "image" : "file",
-        blob: block.blob,
+        blob,
         fileName: outboundFileName(
-          block.blob.fileName ?? (block.kind === "artifact" ? block.label : block.alt),
+          blob.fileName ?? (block.kind === "artifact" ? block.label : block.alt),
           attachments.length
         )
       });
@@ -5319,6 +5336,43 @@ export class MessagingManager {
   }
 }
 
+// Prepare only managed, identity-checked blobs. A rejected item must not
+// trigger another provider write or change the original delivery identity.
+async function prepareMessagingImages(
+  channel: "feishu" | "lark" | "telegram" | "discord",
+  sources: readonly Pick<MessagingOutboundFile, "blob" | "fileName">[],
+  artifacts: Pick<ArtifactStore, "readBlob">,
+  signal: AbortSignal,
+  assertCurrent: () => void
+) {
+  const maximum = channel === "discord" ? DISCORD_MAXIMUM_OUTBOUND_FILE_BYTES
+    : channel === "telegram" ? TELEGRAM_PHOTO_MAXIMUM_BYTES : FEISHU_MAXIMUM_IMAGE_BYTES;
+  let remaining = channel === "discord" ? DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES
+    : channel === "telegram" ? TELEGRAM_MEDIA_GROUP_MAXIMUM_BYTES : 100 * 1024 * 1024;
+  const images: Array<{ kind: "image"; bytes: Uint8Array; fileName: string; mimeType: string }> = [];
+  for (const { blob, fileName } of sources) {
+    signal.throwIfAborted();
+    assertCurrent();
+    if (!/^image\/(?:png|jpeg|gif|webp)$/u.test(blob.mimeType) || !blob.byteLength || blob.byteLength > Math.min(remaining, maximum)) continue;
+    try {
+      const { data, mimeType } = await artifacts.readBlob(blob);
+      if (data.byteLength !== blob.byteLength || mimeType !== blob.mimeType || sniffMediaMime(data, "") !== mimeType) continue;
+      images.push({ kind: "image", bytes: data, fileName, mimeType });
+      remaining -= data.byteLength;
+    } catch (error) {
+      if (error instanceof MessagingManagerError || error instanceof MessagingTransportError || error instanceof Error && error.name === "AbortError") throw error;
+      // Missing or changed local bytes are not sent. Do not expose paths.
+    }
+  }
+  signal.throwIfAborted();
+  assertCurrent();
+  return { images, omittedImages: sources.length - images.length };
+}
+
+function missingDeliveryImages(): MessagingTransportError {
+  return new MessagingTransportError("invalid_input", "No original reply images were available.", { retryable: false, effect: "none" });
+}
+
 async function dispatchMessagingDelivery(
   transport: MessagingTransportEffectsPort,
   delivery: MessagingDeliveryRecord,
@@ -5366,25 +5420,15 @@ async function dispatchMessagingDelivery(
       if (value['feishuAnswer'] !== true || !transport.sendRichReply || typeof value['text'] !== 'string'
         || !Array.isArray(value['files']) || value['files'].length > MAXIMUM_OUTBOUND_ATTACHMENTS
         || value['replyToMessageId'] !== undefined && typeof value['replyToMessageId'] !== 'string') throw invalid('The Feishu answer payload is invalid.');
-      const images: Array<{ kind: 'image'; bytes: Uint8Array; fileName: string; mimeType: string }> = [];
       const sources: Array<{ readonly blob: BlobRef; readonly fileName: string }> = [];
-      let totalBytes = 0;
       for (const image of value['files']) {
         if (!isRecord(image) || image['kind'] !== 'image' || !validBlobRef(image['blob']) || typeof image['fileName'] !== 'string'
-          || !image['fileName'] || image['fileName'].length > 256 || /[\u0000-\u001f\u007f]/u.test(image['fileName'])
-          || !/^image\/(png|jpeg|gif|webp)$/u.test(image['blob'].mimeType) || image['blob'].byteLength > 10 * 1024 * 1024) throw invalid('The Feishu answer image is invalid.');
-        totalBytes += image['blob'].byteLength;
-        if (totalBytes > 100 * 1024 * 1024) throw invalid('Feishu answer images exceed the 100 MiB budget.');
+          || !image['fileName'] || image['fileName'].length > 256 || /[\u0000-\u001f\u007f]/u.test(image['fileName'])) throw invalid('The Feishu answer image is invalid.');
         sources.push({ blob: { ...image['blob'] }, fileName: image['fileName'] });
       }
-      for (const source of sources) {
-        signal.throwIfAborted();
-        const blob = await artifacts.readBlob(source.blob);
-        images.push({ kind: 'image', bytes: blob.data, fileName: source.fileName, mimeType: blob.mimeType });
-      }
-      signal.throwIfAborted();
-      assertCurrent();
-      return (await transport.sendRichReply({ address, text: value['text'], attachments: images,
+      const { images, omittedImages } = await prepareMessagingImages(transport.channel, sources, artifacts, signal, assertCurrent);
+      if (!images.length && !value['text'].trim()) throw missingDeliveryImages();
+      return (await transport.sendRichReply({ address, text: value['text'], attachments: images, omittedImages, assertCurrent,
         ...(typeof value['replyToMessageId'] === 'string' ? { replyToMessageId: value['replyToMessageId'] } : {}),
         ...(fallbackProgressMessageId ? { fallbackProgressMessageId } : {}), signal })).providerMessageId;
     }
@@ -5446,6 +5490,13 @@ async function dispatchMessagingDelivery(
   }
   if (delivery.kind === "file") {
     if (payload.files === undefined) throw invalid("Messaging file delivery payload is invalid.");
+    if ((transport.channel === "telegram" || transport.channel === "discord") && payload.files.every(file => file.kind === "image")) {
+      const { images, omittedImages } = await prepareMessagingImages(transport.channel, payload.files, artifacts, signal, assertCurrent);
+      if (!images.length) throw missingDeliveryImages();
+      const receipt = await transport.sendAttachments({ address: payload.address, attachments: images, omittedImages, signal,
+        ...(payload.replyToMessageId === undefined ? {} : { replyToMessageId: payload.replyToMessageId }) });
+      return receipt.providerMessageId;
+    }
     const attachments: Array<{
       readonly kind: "image" | "file";
       readonly bytes: Uint8Array;
@@ -5983,9 +6034,21 @@ function projectOutboundRichAnswerText(source: string): string {
     .join("\n\n");
 }
 
+// Markdown is display text, never permission to read or publish a local path.
+// Actual outbound bytes come only from the independently checked artifact list.
+function publicMessagingLinks(body: string): string {
+  const privateTarget = /^(?:file:|artifact:|blob:|data:|workspace:|joko-[\w-]+:|[a-z]:[\\/]|[\\/]|\.{1,2}[\\/]|~[\\/])/iu;
+  const projected = body.replace(/(!?)\[([^\[\]\r\n]*)\]\([ \t]*<?((?:[^()\r\n]|\([^()\r\n]*\))*)\)/gu,
+    (original: string, image: string, label: string, destination: string) => {
+      if (!privateTarget.test(destination) && (!image || /^https?:\/\//iu.test(destination))) return original;
+      return label && !privateTarget.test(label) ? label : image ? "[Local image omitted]" : "[Local link omitted]";
+    });
+  return projected.replace(/^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*<?([^\r\n]*)/gmu,
+    (original: string, destination: string) => privateTarget.test(destination) ? "" : original);
+}
+
 function safeMessagingProgressText(body: string): string {
-  const projected = projectOutboundRichAnswerText(body);
-  return redactSecrets(projected).replace(/!?\[([^\]\r\n]*)\]\((?:file:|artifact:|blob:|joko-[\w-]+:)[^\r\n)]*\)/giu, "$1");
+  return publicMessagingLinks(redactSecrets(projectOutboundRichAnswerText(body)));
 }
 
 function addressFor(
@@ -6335,16 +6398,21 @@ async function downloadInboundAttachment(
   contextual = false
 ): Promise<{ readonly downloaded: MessagingDownloadedAttachment; readonly mimeType: string } | {
   readonly unsupported: MessagingUnsupportedPart;
+  readonly failure?: MessagingTransportError;
 }> {
   let downloaded: MessagingDownloadedAttachment;
   try {
     downloaded = await transport.downloadAttachment(attachment, signal);
   } catch (error) {
-    if ((!contextual && attachment.audioVideo === undefined) || isCancelled(error)
-      || (error instanceof MessagingTransportError && (error.code === "invalid_credential" || error.code === "conflict"))) throw error;
     signal.throwIfAborted();
+    const ordinary = !contextual && attachment.audioVideo === undefined;
+    if (error instanceof MessagingTransportError) {
+      if (error.options.retryable || error.options.effect !== "none" || isCancelled(error)
+        || error.code === "invalid_credential" || error.code === "conflict") throw error;
+    } else if (ordinary || error instanceof MessagingManagerError || error instanceof Error && error.name === "AbortError") throw error;
     const code = error instanceof MessagingTransportError && error.code === "payload_too_large" ? "oversize" : "download";
-    return { unsupported: { code, label: attachment.fileName } };
+    return { unsupported: { code, label: safeExternalText(attachment.fileName, 160) },
+      ...(ordinary && error instanceof MessagingTransportError ? { failure: error } : {}) };
   }
   if (attachment.audioVideo !== undefined || (contextual && attachment.kind === "image")) {
     const maximumBytes = transport.channel === "discord"
@@ -6367,8 +6435,11 @@ async function downloadInboundAttachment(
       mimeType: await verifiedAttachmentMime(transport.channel, attachment.kind, attachment.mimeType, downloaded)
     };
   } catch (error) {
-    if (!contextual || !(error instanceof MessagingTransportError)) throw error;
-    return { unsupported: { code: error.code === "payload_too_large" ? "oversize" : "file", label: attachment.fileName } };
+    signal.throwIfAborted();
+    if (!(error instanceof MessagingTransportError) || error.options.retryable || error.options.effect !== "none"
+      || (error.code !== "payload_too_large" && error.code !== "malformed_response")) throw error;
+    return { unsupported: { code: error.code === "payload_too_large" ? "oversize" : "invalid_type",
+      label: safeExternalText(attachment.fileName, 160) }, failure: error };
   }
 }
 
@@ -6573,8 +6644,7 @@ function messagingMessageKey(address: MessagingAddress, messageId: string): stri
 }
 
 function outboundFileName(value: string | undefined, index: number): string {
-  const normalized = (value ?? "")
-    .replace(/[\\/]/gu, "_")
+  const normalized = ((value ?? "").split(/[\\/]/u).at(-1) ?? "")
     .replace(/[\u0000-\u001f\u007f]/gu, " ")
     .trim()
     .slice(0, 256);

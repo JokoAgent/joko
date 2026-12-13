@@ -134,6 +134,8 @@ describe("DiscordTransport effects", () => {
         mimeType: "text/plain"
       }]
     });
+    await transport.sendAttachments({ address, omittedImages: 2,
+      attachments: [{ kind: "image", bytes: new Uint8Array([1]), fileName: "remaining.png", mimeType: "image/png" }] });
     const card = await transport.sendInteractionCard({
       address,
       text: "Choose one",
@@ -161,6 +163,9 @@ describe("DiscordTransport effects", () => {
         path: `/api/v10/channels/${DM_ID}/messages`,
         body: expect.objectContaining({ fileName: "evidence.txt" })
       }),
+      expect.objectContaining({ body: expect.objectContaining({ fileName: "remaining.png", payload: expect.objectContaining({
+        content: "2 images were unavailable and omitted.", allowed_mentions: { parse: [] }
+      }) }) }),
       expect.objectContaining({
         method: "POST",
         path: `/api/v10/channels/${DM_ID}/messages`,

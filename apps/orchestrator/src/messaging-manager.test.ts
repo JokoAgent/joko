@@ -2162,6 +2162,55 @@ describe("MessagingManager", () => {
     }, { timeout: 2_000 });
   });
 
+  it("keeps the original prompt and verified attachments across individual download, type and size failures", async () => {
+    const batch = directMessageBatch(), first = batch.events[0]!;
+    if (first.kind !== "message") throw new Error("Expected the original Telegram turn.");
+    const attachments = ["lost", "kept", "spoofed", "empty", "last"].map(id => ({
+      providerFileId: id, providerUniqueFileId: null, kind: id === "last" ? "file" as const : "image" as const,
+      fileName: id === "last" ? "last.txt" : `${id}.png`, mimeType: id === "last" ? "text/plain" : "image/png", byteLength: null
+    }));
+    const transport = new FakeTelegramTransport({ ...batch, events: [{ ...first, attachments }] });
+    vi.spyOn(transport, "downloadAttachment").mockImplementation(async ({ providerFileId: id, fileName }) => {
+      if (id === "lost") throw new MessagingTransportError("provider_rejected", "private token from the provider",
+        { effect: "none", retryable: false });
+      if (id === "kept") return { bytes: pngBytes(), fileName, mimeType: "image/png" };
+      return { bytes: new TextEncoder().encode(id === "empty" ? "" : "text"), fileName, mimeType: "text/plain" };
+    });
+    const fixture = await createFixture(() => transport, () => new AttachmentFakeAdapter(true));
+    const connection = await enableTelegramReply(fixture, "telegram-partial-media");
+    const requests = () => fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
+    await vi.waitFor(() => expect(requests()).toMatchObject([{ status: "completed" }]), { timeout: 5_000 });
+    const request = requests()[0]!, queue = fixture.store.getQueueItem(request.queueItemId!);
+    expect(fixture.store.listMessagingRequestArtifactOrdinals(request.id)).toEqual([1, 4]);
+    expect(queue.body.text).toContain(first.text);
+    expect(queue.body.text).toContain("[Unsupported download] lost.png");
+    expect(queue.body.text).toContain("[Unsupported invalid_type] spoofed.png");
+    expect(queue.body.text).toContain("[Unsupported oversize] empty.png");
+    expect(queue.body.text).not.toContain("private token");
+    expect(queue.body.images).toMatchObject([{ blob: { fileName: "kept.png" } }]);
+    expect(queue.body.files).toMatchObject([{ blob: { fileName: "last.txt" } }]);
+    expect(transport.downloadAttachment).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(["invalid_credential", "conflict", "cancelled", "provider_rejected"] as const)(
+    "does not admit an attachment-only prompt after %s", async code => {
+      const batch = directMessageBatch(), first = batch.events[0]!;
+      if (first.kind !== "message") throw new Error("Expected a Telegram message.");
+      const transport = new FakeTelegramTransport({ ...batch, events: [{ ...first, text: code === "provider_rejected" ? "" : first.text,
+        attachments: [{ providerFileId: "only", providerUniqueFileId: null, kind: "image", fileName: "only.png", mimeType: "image/png", byteLength: null }]
+      }] });
+      const download = vi.spyOn(transport, "downloadAttachment").mockRejectedValue(new MessagingTransportError(code, "stopped",
+        { effect: "none", retryable: false }));
+      const adapter = new AttachmentFakeAdapter(true);
+      const send = vi.spyOn(adapter, "send");
+      const fixture = await createFixture(() => transport, () => adapter);
+      await enableTelegramReply(fixture, "telegram-stopped-media");
+      await vi.waitFor(() => expect(download).toHaveBeenCalled(), { timeout: 5_000 });
+      await fixture.manager.close();
+      expect(fixture.store.listMessagingInboundRequests().every(row => !row.queueItemId)).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+    });
+
   it("keeps verified Telegram album media across a partial attachment retry", async () => {
     const from = { id: 42, first_name: "Owner", is_bot: false };
     const chat = { id: 42, type: "private" as const };
@@ -2796,6 +2845,13 @@ describe("MessagingManager", () => {
       fileName: "staging.png", mimeType: "image/png", expiresAt: Date.now() + 60_000
     });
     adapter.events = [generatedImageResult(image), generatedImageResult(expiring)];
+    adapter.blocks = [
+      { kind: "text", text: "See ![chart](file:///private/secret(1).png), ![plot](../workspace/output.png) and [docs](https://example.org/a)." },
+      { kind: "image", blob: foreign, alt: "Other task" },
+      { kind: "image", blob: expiring, alt: "Not committed" },
+      { kind: "image", blob: { ...unrelated, sha256: "f".repeat(64) }, alt: "Changed identity" }
+    ];
+    const read = vi.spyOn(fixture.artifacts, "readBlob");
     adapter.beforeReply = async (context) => {
       const request = fixture.store.listMessagingInboundRequests()[0]!;
       const session = fixture.store.getSession(context.sessionId).descriptor;
@@ -2824,6 +2880,42 @@ describe("MessagingManager", () => {
         { address: expect.objectContaining({ providerConversationId: "42" }), fileNames: ["own.png"] }
       ]);
     }, { timeout: 5_000 });
+    expect(transport.sentText.map(item => item.text)).toEqual(["See chart, plot and [docs](https://example.org/a)."]);
+    expect(read.mock.calls.map(([blob]) => blob.id)).toEqual([image.id]);
+  });
+
+  it.each(["telegram", "discord"] as const)("sends one %s album with only the original usable images and a single omission notice", async channel => {
+    const telegram = new FakeTelegramTransport(directMessageBatch()), discord = new FakeDiscordTransport();
+    const adapter = new AttachmentFakeAdapter(), fixture = await createFixture(() => telegram, () => adapter, () => discord);
+    const send = channel === "telegram" ? vi.spyOn(telegram, "sendAttachments") : vi.spyOn(discord, "sendAttachments");
+    const blobs = await Promise.all(["first", "missing", "changed", "last"].map(fileName =>
+      fixture.artifacts.ingestBytes(fileName === "changed" ? new Uint8Array([0, 1, 2]) : pngBytes(), { fileName: `${fileName}.png`, mimeType: "image/png" })));
+    adapter.events = blobs.map(generatedImageResult);
+    adapter.blocks = [{ kind: "text", text: "Result" }];
+    const read = fixture.artifacts.readBlob.bind(fixture.artifacts);
+    vi.spyOn(fixture.artifacts, "readBlob").mockImplementation(async blob => {
+      if (blob.id === blobs[1]!.id) throw new Error("private local path");
+      return read(blob);
+    });
+    await enableReplyStream(fixture, channel);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(send.mock.calls[0]![0]).toMatchObject({ omittedImages: 2, attachments: [{ fileName: "first.png" }, { fileName: "last.png" }] });
+    expect((channel === "telegram" ? telegram : discord).sentText.map(item => item.text)).toContain("Result");
+    expect(fixture.store.listMessagingDeliveries().filter(item => item.kind === "file")).toMatchObject([{ status: "sent", attempts: 1 }]);
+  });
+
+  it("keeps an unavailable image batch failed under its original receipt without an empty provider write", async () => {
+    const transport = new FakeTelegramTransport(directMessageBatch()), adapter = new AttachmentFakeAdapter();
+    const fixture = await createFixture(() => transport, () => adapter);
+    const image = await fixture.artifacts.ingestBytes(pngBytes(), { fileName: "missing.png", mimeType: "image/png" });
+    adapter.events = [generatedImageResult(image)];
+    adapter.blocks = [{ kind: "text", text: "Text remains available" }];
+    vi.spyOn(fixture.artifacts, "readBlob").mockRejectedValue(new Error("Missing file"));
+    await enableTelegramReply(fixture, "telegram-all-unavailable");
+    await vi.waitFor(() => expect(fixture.store.listMessagingDeliveries().filter(row => row.kind === "file"))
+      .toMatchObject([{ status: "failed", errorCode: "invalid_input", attempts: 1 }]), { timeout: 5_000 });
+    expect(transport.attachmentAttempts).toBe(0);
+    expect(transport.sentText.map(item => item.text)).toContain("Text remains available");
   });
 
   it("rechecks channel revocation after reading a generated image and does not send it on restart", async () => {

@@ -1,5 +1,6 @@
 import {
   MessagingTransportError,
+  omittedImageNotice,
   messagingServiceShutdown,
   type MessagingAddress,
   type MessagingConnectionProbe,
@@ -33,8 +34,8 @@ import {
 } from "./normalize.js";
 import { DISCORD_TEXT_LIMIT } from "./text.js";
 
-const DISCORD_MAXIMUM_OUTBOUND_FILE_BYTES = 8 * 1024 * 1024;
-const DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES = 25 * 1024 * 1024;
+export const DISCORD_MAXIMUM_OUTBOUND_FILE_BYTES = 8 * 1024 * 1024;
+export const DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES = 25 * 1024 * 1024;
 const DISCORD_MAXIMUM_INBOUND_FILE_BYTES = 50 * 1024 * 1024;
 const DISCORD_MAXIMUM_ATTACHMENT_URL_CACHE = 1_024;
 const DISCORD_MAXIMUM_CHANNEL_CACHE = 512;
@@ -282,6 +283,7 @@ export class DiscordTransport {
   async sendAttachments(input: {
     readonly address: MessagingAddress;
     readonly attachments: readonly DiscordOutboundAttachment[];
+    readonly omittedImages?: number;
     readonly replyToMessageId?: string;
     readonly signal?: AbortSignal;
   }): Promise<MessagingSendReceipt> {
@@ -293,6 +295,7 @@ export class DiscordTransport {
     const total = attachments.reduce((size, attachment) => size + attachment.bytes.byteLength, 0);
     if (total > DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES) throw payloadTooLarge();
     const payload = {
+      ...(input.omittedImages ? { content: omittedImageNotice(input.omittedImages) } : {}),
       attachments: attachments.map((attachment, index) => ({ id: index, filename: attachment.fileName })),
       allowed_mentions: { parse: [] },
       ...(input.replyToMessageId === undefined ? {} : {

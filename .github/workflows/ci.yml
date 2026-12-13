@@ -811,6 +811,7 @@ jobs:
       - name: Recover terminal messaging progress from original delivery receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
+          pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/telegram/transport.test.ts src/discord/transport.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/messaging-store.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts
       - name: Drain accepted DingTalk, Feishu and WeCom callbacks before terminal disconnects

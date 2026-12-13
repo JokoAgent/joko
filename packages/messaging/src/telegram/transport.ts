@@ -1,5 +1,6 @@
 import {
   MessagingTransportError,
+  omittedImageNotice,
   type MessagingAddress,
   type MessagingConnectionProbe,
   type MessagingDownloadedAttachment,
@@ -39,9 +40,9 @@ export interface TelegramOutboundAttachment {
   readonly mimeType: string;
 }
 
-const TELEGRAM_PHOTO_MAXIMUM_BYTES = 10 * 1024 * 1024;
+export const TELEGRAM_PHOTO_MAXIMUM_BYTES = 10 * 1024 * 1024;
 const TELEGRAM_DOCUMENT_MAXIMUM_BYTES = 50 * 1024 * 1024;
-const TELEGRAM_MEDIA_GROUP_MAXIMUM_BYTES = 50 * 1024 * 1024;
+export const TELEGRAM_MEDIA_GROUP_MAXIMUM_BYTES = 50 * 1024 * 1024;
 
 export class TelegramTransport {
   readonly channel = "telegram" as const;
@@ -236,6 +237,7 @@ export class TelegramTransport {
   async sendAttachments(input: {
     readonly address: MessagingAddress;
     readonly attachments: readonly TelegramOutboundAttachment[];
+    readonly omittedImages?: number;
     readonly replyToMessageId?: string;
     readonly signal?: AbortSignal;
   }): Promise<MessagingSendReceipt> {
@@ -266,6 +268,7 @@ export class TelegramTransport {
     }
     if (attachments.length === 1) {
       const attachment = attachments[0]!;
+      if (input.omittedImages) form.set("caption", omittedImageNotice(input.omittedImages));
       const field = attachment.kind === "image" ? "photo" : "document";
       form.set(field, attachmentBlob(attachment), attachment.fileName);
       const sent = await this.#api.callForm<TelegramMessage>(
@@ -278,6 +281,7 @@ export class TelegramTransport {
     }
     form.set("media", JSON.stringify(attachments.map((_attachment, index) => ({
       type: "photo",
+      ...(index === 0 && input.omittedImages ? { caption: omittedImageNotice(input.omittedImages) } : {}),
       media: `attach://photo${index}`
     }))));
     attachments.forEach((attachment, index) => {

@@ -215,6 +215,36 @@ describe("FeishuApi", () => {
     });
   });
 
+  it("keeps the original Feishu topic and successful uploads when individual images are unavailable", async () => {
+    const upload = vi.fn().mockResolvedValueOnce({ image_key: "first" })
+      .mockRejectedValueOnce({ status: 413, message: "private rejection" }).mockResolvedValueOnce({ image_key: "last" });
+    const reply = vi.fn(async (_input: unknown) => ({ code: 0, data: { message_id: "om_answer" } }));
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu", client: {
+      im: { v1: { image: { create: upload }, message: { reply } } }
+    } as unknown as Lark.Client });
+    const images = ["one", "lost", "three"].map(fileName => ({ kind: "image" as const, fileName, mimeType: "image/png", bytes: new Uint8Array([1]) }));
+    await expect(api.sendRichReply(topicAddress, "Answer", images, "om_question", undefined, undefined, { omittedImages: 1 }))
+      .resolves.toBe("om_answer");
+    expect(upload).toHaveBeenCalledTimes(3);
+    expect(reply).toHaveBeenCalledOnce();
+    const sent = JSON.stringify(reply.mock.calls[0]![0]);
+    for (const included of ["om_question", "Answer", "2 images were unavailable", "first", "last"]) expect(sent).toContain(included);
+    expect(sent).not.toContain("private rejection");
+    expect(sent).not.toContain("lost");
+  });
+
+  it.each([401, 429, 503, 413])("keeps Feishu image preparation failure %i out of new message effects", async status => {
+    const reply = vi.fn(), patch = vi.fn();
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu", client: {
+      im: { v1: { image: { create: vi.fn().mockRejectedValue({ status }) }, message: { reply, patch } } }
+    } as unknown as Lark.Client });
+    const images = [{ kind: "image" as const, fileName: "one", mimeType: "image/png", bytes: new Uint8Array([1]) }];
+    await expect(api.sendRichReply(topicAddress, status === 413 ? "" : "Answer", images, "om_question", undefined, "om_progress"))
+      .rejects.toMatchObject({ options: { effect: "none", retryable: status === 429 || status === 503 } });
+    expect(reply).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
   it('uses one original topic for mixed final delivery and only updates its known progress lease after a lost ACK', async () => {
     const reply = vi.fn(async (_input: unknown) => { throw new TypeError('Reply ACK lost'); }), patch = vi.fn(async (_input: unknown) => ({ code: 0 }));
     const api = new FeishuApi({ appId: 'cli_app', appSecret: APP_SECRET, service: 'feishu', client: {

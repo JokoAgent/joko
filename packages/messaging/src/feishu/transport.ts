@@ -269,10 +269,12 @@ export class FeishuTransport {
   }
 
   async sendRichReply(input: { readonly address: MessagingAddress; readonly text: string; readonly attachments: readonly FeishuOutboundAttachment[];
+    readonly omittedImages?: number; readonly assertCurrent?: () => void;
     readonly replyToMessageId?: string; readonly signal?: AbortSignal; readonly fallbackProgressMessageId?: string }): Promise<MessagingSendReceipt> {
     this.#assertAddress(input.address);
     if (input.attachments.length > 100 || input.attachments.some(image => image.kind !== 'image') || !input.text.trim() && !input.attachments.length) throw invalidInput('The Feishu answer image list is invalid.');
-    const providerMessageId = await this.#api.sendRichReply(input.address, input.text, input.attachments, input.replyToMessageId, input.signal, input.fallbackProgressMessageId);
+    const providerMessageId = await this.#api.sendRichReply(input.address, input.text, input.attachments, input.replyToMessageId,
+      input.signal, input.fallbackProgressMessageId, { omittedImages: input.omittedImages, assertCurrent: input.assertCurrent });
     return { providerMessageId, address: input.address };
   }
   async openReplyProgress(input: { readonly address: MessagingAddress; readonly messageId: string; readonly signal?: AbortSignal }): Promise<MessagingSendReceipt> {

@@ -49,6 +49,10 @@ export interface MessagingUnsupportedPart {
   readonly label: string;
 }
 
+export function omittedImageNotice(count: number): string {
+  return count === 1 ? "1 image was unavailable and omitted." : `${count} images were unavailable and omitted.`;
+}
+
 export interface MessagingReplyContext {
   /** Provider identity of the quoted message, used only for exact reply routing. */
   readonly providerMessageId: string;

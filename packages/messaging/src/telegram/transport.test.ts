@@ -239,6 +239,7 @@ describe("TelegramTransport", () => {
     })).resolves.toMatchObject({ providerMessageId: "90" });
     await expect(transport.sendAttachments({
       address,
+      omittedImages: 1,
       attachments: [{
         kind: "image",
         bytes: new Uint8Array([1, 2, 3]),
@@ -261,7 +262,7 @@ describe("TelegramTransport", () => {
     }));
     expect(forms[0]!.form.get("document")).toBeInstanceOf(Blob);
     expect(JSON.parse(String(forms[1]!.form.get("media")))).toEqual([
-      { type: "photo", media: "attach://photo0" },
+      { type: "photo", media: "attach://photo0", caption: "1 image was unavailable and omitted." },
       { type: "photo", media: "attach://photo1" }
     ]);
     expect(forms[1]!.form.get("photo0")).toBeInstanceOf(Blob);
