@@ -1414,11 +1414,12 @@ export async function createOrchestratorApplication(
     onSettingsChanged: () => refreshPiGenerationImpl()
   });
   const includePiBridgeProvider = (context: AdapterContext, providerId: string): boolean => {
+    const kind = (store.getTarget(context.target.id).metadata as { kind?: unknown } | null)?.kind;
+    if (kind === "partner_group_ro") return false;
     if (providerId !== MAKER_MEMORY_PROVIDER_ID || context.target.remoteWorkspace !== undefined) return true;
     if (!context.hostedExecution && context.runtimePolicy !== "review_read_only"
       && collaborationPartners.workerHome(context.sessionId, context.target.id, context.target.backendId) !== undefined) return true;
     if (makerMemory.enabledForBackend(context.target.backendId)) return true;
-    const kind = (store.getTarget(context.target.id).metadata as { kind?: unknown } | null)?.kind;
     return kind === "partner_home" || kind === "partner_workbench" || kind === "partner_session_task" || kind === "partner_group";
   };
   let auxiliaryTextForMemory: AuxiliaryTextRouting | undefined;
@@ -1431,6 +1432,7 @@ export async function createOrchestratorApplication(
   }, (sessionId, targetId) => collaborationPartners.workerHome(sessionId, targetId)));
   const runtimeMemoryPrompt = (context: AdapterContext) => {
     const { sessionId, target } = context;
+    if ((store.getTarget(target.id).metadata as { kind?: unknown } | null)?.kind === "partner_group_ro") return undefined;
     const home = collaborationPartners.workerHome(sessionId, target.id, target.backendId);
     if (home === undefined) return context.ordinaryMemoryPrompt ?? makerMemory.runtimePrompt(target.id);
     if (!makerMemory.targetMemoryEnabled(target.id) || [target, store.getTarget(home).descriptor].some(owner => {

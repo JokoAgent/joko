@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
@@ -15,7 +15,9 @@ import { CredentialVault } from "./credential-vault.js";
 import { PartnerNetworkHost, parsePartnerNetworkInvitation } from "./partner-network-host.js";
 import { PartnerNetworkHome, createPartnerNetworkRemote, partnerNetworkOrigin, type PartnerNetworkRemoteOptions } from "./partner-network-home.js";
 import { PartnerNetworkRuntime } from "./partner-network-runtime.js";
+import { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { PartnerManager } from "./partner-manager.js";
 import { SessionHost } from "./session-host.js";
 import { ConnectionManager } from "./connection-manager.js";
@@ -33,7 +35,11 @@ class ConversationAdapter extends FakeBackendAdapter {
   readonly groupContexts: AdapterContext[] = [];
   beforeGroupSend?: (context: AdapterContext) => Promise<void>;
   groupReply?: (context: AdapterContext) => Promise<void>;
-  constructor(readonly profiles: PartnerStore) { super(profile); }
+  constructor(readonly profiles: PartnerStore, readonly customAdapterKind?: string) { super(profile); }
+  override async describe() {
+    const described = await super.describe();
+    return this.customAdapterKind ? { ...described, adapterKind: this.customAdapterKind } : described;
+  }
   inferNativeText(input: NativeTextInferenceInput): Promise<string> { return this.infer(input); }
   override async send(input: PromptInput, context: AdapterContext) {
     if (this.profiles.getSessionLink(context.sessionId)?.role === "group") {
@@ -45,13 +51,16 @@ class ConversationAdapter extends FakeBackendAdapter {
   }
 }
 const authority = () => ({ signal: new AbortController().signal, deviceId: "foreign-browser", assertCurrent() {} });
-async function fixture() {
+async function fixture(options: {
+  readonly adapterKind?: string;
+  readonly withPlanWorkspaces?: boolean;
+} = {}) {
   const endpointIdentity = await createIdentity();
   const root = await mkdtemp(join(tmpdir(), "joko-network-runtime-")), serverId = "room-authority";
   const store = new OperationalStore(join(root, "operations.db")), profiles = new PartnerStore(join(root, "profiles.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
   const vault = await CredentialVault.open(join(root, "master.key"));
-  const adapter = new ConversationAdapter(profiles), workspaces = { register: vi.fn(async (input: Parameters<import("./workspace-service.js").WorkspaceService["register"]>[0]) => input), unregister: vi.fn() };
+  const adapter = new ConversationAdapter(profiles, options.adapterKind), workspaces = { register: vi.fn(async (input: Parameters<import("./workspace-service.js").WorkspaceService["register"]>[0]) => input), unregister: vi.fn() };
   let lanes: PartnerGroupSessionRuntime;
   const sessions = new SessionHost(store, artifacts, [adapter], { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || lanes?.isHeld(id) === true,
     partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || lanes?.isRetiring(id) === true, partnerTargetRetired: id => profiles.isPartnerTargetRetired(id) });
@@ -65,8 +74,15 @@ async function fixture() {
   const host = new PartnerNetworkHost({ storage: new PartnerNetworkStore(store), serverId, origin: "http://127.0.0.1", endpointPublicKey: endpointIdentity.publicKey, mediaDirectory: join(root, "media"), partner: publicPartner, artifacts });
   const home = new PartnerNetworkHome({ directory: join(root, "home"), serverId, vault, partner: publicPartner }); await home.initialize();
   const routes: ModelRouteCatalog = { list: () => [], resolve: () => undefined };
-  const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces,
-    network: new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => [adapter], artifacts }),
+  const planWorkspaces = options.withPlanWorkspaces ? new PartnerNetworkPlanWorkspaces(store, laneStore, {
+    validateProject: async path => await realpath(path),
+    prepare: async () => { throw new Error("read-only-project must never prepare a mutable plan worktree"); },
+    snapshot: async () => new Map(),
+    changedFiles: async () => [],
+    trashGroup: async () => {}
+  }) : undefined;
+  const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces,
+    network: new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => [adapter], artifacts, ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
   sessions.setExtensionNativeToolAuthorization(id => f.network.nativeToolAuthorization(id));
   cleanups.push(async () => { await f.server?.close(); await f.network.close(); await sessions.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -431,20 +447,47 @@ describe("Built-in conversation authority and execution", () => {
     expect(f.adapter.infer).not.toHaveBeenCalled();
   });
 
-  it("rejects unsupported or oversized current input before download and makes old over-budget context explicit", async () => {
+  it("skips unsupported current input before download and delivers remaining text with explicit attachment status", async () => {
     const f = await fixture(), unsupported = await upload(f, new Uint8Array([1, 2, 3]), "application/octet-stream", "unsupported.bin"), media = vi.spyOn(f.host, "media");
     const source = await f.foreignSend("Use this file", [unsupported]); await f.network.tick(); await finished(f);
-    expect(f.adapter.infer).not.toHaveBeenCalled(); expect(media.mock.calls.some(call => call[0].action === "read")).toBe(false);
-    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.failureCode).toBe("input-unavailable");
+    expect(media.mock.calls.some(call => call[0].action === "read")).toBe(false);
+    expect(f.adapter.infer).toHaveBeenCalledOnce();
+    expect(f.adapter.infer.mock.calls[0]?.[0].user).toContain("unsupported.bin");
+    expect(f.adapter.infer.mock.calls[0]?.[0].user).toContain("unsupported-in-chat-access");
+    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.status).toBe("completed");
     await f.foreignSend("Now just use text"); await f.network.tick(); await finished(f);
-    expect(f.adapter.infer.mock.calls.at(-1)?.[0].user).toContain("unavailable-in-turn-budget");
+    expect(f.adapter.infer.mock.calls.at(-1)?.[0].user).toContain("unsupported-in-chat-access");
   });
-  it("rejects the current total attachment budget before reading any media bytes", async () => {
-    const f = await fixture(), media = vi.spyOn(f.host, "media"), files = Array.from({ length: 5 }, (_, index) => ({ id: `media:budget-${index}`, name: `page-${index}.png`, mediaType: "image/png", sizeBytes: 5 * 1024 * 1024 }));
-    for (const attachment of files) f.host.storage.saveMedia(f.room.id, { actorId: f.joined.selfId, attachment, complete: true, offset: attachment.sizeBytes });
-    const source = await f.foreignSend("Read all images", files.map(attachment => create(contract.PartnerNetworkAttachmentSchema, { ...attachment, sizeBytes: BigInt(attachment.sizeBytes) })));
-    await f.network.tick(); await finished(f); expect(media.mock.calls.some(call => call[0].action === "read")).toBe(false); expect(f.adapter.infer).not.toHaveBeenCalled();
-    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.failureCode).toBe("input-unavailable");
+  it("admits attachments up to the turn budget, skips over-budget items before download, and completes the turn", async () => {
+    const f = await fixture(), media = vi.spyOn(f.host, "media");
+    const pngChunk = new Uint8Array(5 * 1024 * 1024); pngChunk.set([137, 80, 78, 71]);
+    const uploaded: contract.PartnerNetworkAttachment[] = [];
+    for (let index = 0; index < 4; index++) uploaded.push(await upload(f, pngChunk, "image/png", `page-${index}.png`));
+    const fifth = { id: "media:budget-4", name: "page-4.png", mediaType: "image/png", sizeBytes: 5 * 1024 * 1024 };
+    f.host.storage.saveMedia(f.room.id, { actorId: f.joined.selfId, attachment: fifth, complete: true, offset: fifth.sizeBytes });
+    uploaded.push(create(contract.PartnerNetworkAttachmentSchema, { ...fifth, sizeBytes: BigInt(fifth.sizeBytes) }));
+    const source = await f.foreignSend("Read all images", uploaded);
+    await f.network.tick(); await finished(f);
+    expect(media.mock.calls.some(call => call[0].action === "read" && call[0].mediaId === "media:budget-4")).toBe(false);
+    expect(f.adapter.infer).toHaveBeenCalledOnce();
+    expect(f.adapter.infer.mock.calls[0]?.[0].images).toHaveLength(4);
+    expect(f.adapter.infer.mock.calls[0]?.[0].user).toContain("page-4.png");
+    expect(f.adapter.infer.mock.calls[0]?.[0].user).toContain("unavailable-in-turn-budget");
+    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.status).toBe("completed");
+  });
+  it("degrades gracefully when one attachment download fails while delivering valid sibling attachments and text", async () => {
+    const f = await fixture();
+    const good = await upload(f, new TextEncoder().encode("Visible report"), "text/plain", "report.txt");
+    const broken = { id: "media:missing-bytes", name: "broken.txt", mediaType: "text/plain", sizeBytes: 12 };
+    f.host.storage.saveMedia(f.room.id, { actorId: f.joined.selfId, attachment: broken, complete: true, offset: broken.sizeBytes });
+    const source = await f.foreignSend("Summarize both files", [good, create(contract.PartnerNetworkAttachmentSchema, { ...broken, sizeBytes: BigInt(broken.sizeBytes) })]);
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.infer).toHaveBeenCalledOnce();
+    const prompt = f.adapter.infer.mock.calls[0]![0].user;
+    expect(prompt).toContain("Visible report");
+    expect(prompt).toContain("broken.txt");
+    expect(prompt).toContain("download-failed");
+    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.status).toBe("completed");
   });
   it.each([false, true])("settles approval with the exact active owner and commits Backend retirement=%s", async stale => {
     const f = await fixture(), actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
@@ -587,5 +630,79 @@ describe("Built-in conversation authority and execution", () => {
       await reloaded.refresh(authority());
       expect(spy).not.toHaveBeenCalled();
     }
+  });
+
+  it("enforces read-only project guest sandbox, falls back to chat without a project, blocks exports, and fences revocation", async () => {
+    const f = await fixture({ withPlanWorkspaces: true }), actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
+    const projectDir = await realpath(await mkdtemp(join(f.root, "project-")));
+    const outsideDir = await realpath(await mkdtemp(join(f.root, "outside-")));
+    await writeFile(join(projectDir, "README.md"), "Public project doc");
+    await writeFile(join(projectDir, ".env"), "SECRET=do-not-read");
+    await writeFile(join(outsideDir, "secret.txt"), "Outside workspace");
+    let symlinkCreated = false;
+    try { await symlink(join(outsideDir, "secret.txt"), join(projectDir, "escape.txt")); symlinkCreated = true; } catch { /* Symlinks may need privileges on Windows. */ }
+
+    await f.manage("set-access", actor.id, "read-only-project");
+    // Without a configured local project, read-only-project falls back to chat-only without opening a lane.
+    await f.foreignSend("No project configured yet");
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.infer).toHaveBeenCalledOnce();
+    expect(f.adapter.infer.mock.calls[0]?.[0].user).not.toContain("PRIVATE_OWNER_IDENTITY");
+    expect(f.laneStore.lanes()).toEqual([]);
+
+    // Bind a local project directory and verify read-only sandbox, isolation, no exports, and revocation.
+    await f.planWorkspaces!.configure(f.room, projectDir, () => {});
+    let captured: AdapterContext | undefined, release!: () => void;
+    f.adapter.beforeGroupSend = async context => {
+      captured = context;
+      await new Promise<void>(resolve => { release = resolve; context.signal.addEventListener("abort", () => resolve(), { once: true }); });
+    };
+    await f.foreignSend("Inspect README in the project");
+    await f.network.tick();
+    await vi.waitFor(() => expect(captured).toBeDefined(), { timeout: 5_000 });
+    const session = f.store.getSession(captured!.sessionId).descriptor;
+    expect(captured!.target.workspaceRoot).toBe(projectDir);
+    expect(session.permissionMode).toBe("ask");
+    expect(session.planMode).toBe(false);
+    expect(session.appendSystemPrompt).not.toContain("PRIVATE_OWNER_IDENTITY");
+    expect(f.lanes.homeTarget(captured!.sessionId, session.targetId)).toBeUndefined();
+    expect(f.network.ownerTaskScope(captured!.sessionId)).toBeUndefined();
+
+    const auth = captured!.nativeToolAuthorization!, revision = auth.capture();
+    const signal = new AbortController().signal;
+    await expect(auth.review({ toolName: "Read", input: { path: "README.md" }, signal })).resolves.toMatchObject({ verdict: "default", authorizationRevision: revision });
+    await expect(auth.review({ toolName: "Grep", input: { path: projectDir, pattern: "doc" }, signal })).resolves.toMatchObject({ verdict: "default", authorizationRevision: revision });
+    await expect(auth.review({ toolName: "Write", input: { path: "README.md", content: "hack" }, signal })).resolves.toMatchObject({ verdict: "block" });
+    await expect(auth.review({ toolName: "Edit", input: { path: "README.md" }, signal })).resolves.toMatchObject({ verdict: "block" });
+    await expect(auth.review({ toolName: "Bash", input: { command: "rm -rf ." }, signal })).resolves.toMatchObject({ verdict: "block" });
+    await expect(auth.review({ toolName: "apply_patch", input: "*** Update File: README.md\n", signal })).resolves.toMatchObject({ verdict: "block" });
+    await expect(auth.review({ toolName: "WebFetch", input: { url: "https://example.com" }, signal })).resolves.toMatchObject({ verdict: "block" });
+    await expect(auth.review({ toolName: "mcp__memory__memory_read", input: {}, signal })).resolves.toMatchObject({ verdict: "block" });
+    await expect(auth.review({ toolName: "Read", input: { path: ".env" }, signal })).resolves.toMatchObject({ verdict: "block" });
+    await expect(auth.review({ toolName: "Read", input: { path: join(outsideDir, "secret.txt") }, signal })).resolves.toMatchObject({ verdict: "block" });
+    if (symlinkCreated) {
+      await expect(auth.review({ toolName: "Read", input: { path: "escape.txt" }, signal })).resolves.toMatchObject({ verdict: "block" });
+    }
+
+    // Revoking read-only-project immediately fences in-flight reads and drops late completion.
+    await f.manage("set-access", actor.id, "none");
+    await expect(auth.review({ toolName: "Read", input: { path: "README.md" }, signal })).resolves.toMatchObject({ verdict: "block" });
+    expect(() => auth.assertCurrent(revision)).toThrow();
+    release();
+    await finished(f);
+    expect(f.host.storage.messages(f.room.id).filter(message => message.authorId === actor.id)).toHaveLength(1);
+  }, 15_000);
+
+  it("rejects ACP or remote backends for read-only-project guest access with READ_ONLY_ENGINE_UNSUPPORTED", async () => {
+    const f = await fixture({ adapterKind: ACP_ENGINE_KIND, withPlanWorkspaces: true }), actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
+    const projectDir = await realpath(await mkdtemp(join(f.root, "ro-acp-project-")));
+    await f.planWorkspaces!.configure(f.room, projectDir, () => {});
+    await f.manage("set-access", actor.id, "read-only-project");
+    const source = await f.foreignSend("Try reading on ACP");
+    await f.network.tick(); await finished(f);
+    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)).toMatchObject({
+      status: "failed", failureCode: "READ_ONLY_ENGINE_UNSUPPORTED"
+    });
+    expect(f.laneStore.lanes()).toEqual([]);
   });
 });

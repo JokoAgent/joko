@@ -6,7 +6,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
-const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined) }));
+const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn() }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
 vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text, answerStateKey, messageId }: { text: string; answerStateKey?: string; messageId?: string }) =>
@@ -20,7 +20,7 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
 vi.mock("react-native", async () => {
   const React = await import("react"); const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
-    ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: () => undefined },
+    ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
     Pressable: ({ children, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
       children?: ReactNode; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean };
       disabled?: boolean; onPress?(): void; onLongPress?(): void; style?: { minHeight?: number } | { minHeight?: number }[];
@@ -39,7 +39,7 @@ vi.mock("react-native", async () => {
 });
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
 const roots: Root[] = [];
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.openURL.mockClear(); });
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.openURL.mockClear(); native.alert.mockClear(); });
 afterEach(async () => { await act(async () => { for (const root of roots.splice(0)) root.unmount(); }); document.body.replaceChildren(); });
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#777", border: "#ccc", accent: "#f90", negative: "#c00", brandBackground: "#fff" };
 function fixture() {
@@ -478,4 +478,18 @@ it.each(["dissolved", "archived", "denied"] as const)("stops 2s room polling whe
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("offers read-only-project companion authorization in mobile group settings with confirmation", async () => {
+  const f = fixture();
+  await mount(f);
+  await click("Shared room");
+  await click("Group settings");
+  await click("Read-only project");
+  expect(native.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("read-only mode"), expect.any(Array));
+  const buttons = native.alert.mock.calls.at(-1)![2] as { text?: string; onPress?: () => void }[];
+  await act(async () => { buttons.find(item => item.text === "Confirm")?.onPress?.(); await pause(); });
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({
+    action: "set-access", actorId: "partner", value: "read-only-project"
+  }), expect.anything());
 });

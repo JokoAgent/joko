@@ -17,6 +17,17 @@ export class PartnerNetworkPlanWorkspaces {
     assertCurrent(); const canonical = directory.trim() ? await this.work.validateProject(directory) : ""; assertCurrent();
     this.store.setSetting("service", "partner-network-projects", this.#key(room), { directory: canonical }); return canonical;
   }
+  async validateProject(directory: string, assertCurrent: () => void): Promise<string> {
+    assertCurrent();
+    try {
+      const canonical = await this.work.validateProject(directory);
+      assertCurrent();
+      return canonical;
+    } catch {
+      assertCurrent();
+      throw new Error("workdir-unavailable");
+    }
+  }
   async prepare(room: PartnerNetworkRoom, plan: PartnerNetworkPlan, profile: PartnerProfileRecord, assertCurrent: () => void): Promise<{
     group: PartnerGroupRecord; plan: PartnerGroupPlan; path: string; branch: string | null;
   }> {

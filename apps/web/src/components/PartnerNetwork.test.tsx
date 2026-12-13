@@ -572,6 +572,27 @@ describe("Shared conversation UI receipts", () => {
     expect(names()).toEqual(["Beta Room", "Alpha Room"]);
     expect(view.element.querySelector('button[aria-label="Unpin Beta Room"]')?.getAttribute("aria-pressed")).toBe("true");
   });
+  it("exposes read-only-project guest access in settings with confirmation warning", async () => {
+    const f = setup();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const select = [...dialog.querySelectorAll<HTMLSelectElement>("select")].find(el =>
+      [...el.options].some(opt => opt.value === "read-only-project")
+    )!;
+    expect(select).toBeDefined();
+    expect([...select.options].map(opt => opt.value)).toEqual(["none", "chat", "read-only-project", "tools"]);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "read-only-project");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+    });
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("read-only mode"));
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({
+      action: "set-access", actorId: "partner", value: "read-only-project"
+    }), expect.anything());
+  });
 });
 
 async function editNetworkDraftImage(parent: ParentNode, draw: boolean): Promise<void> {

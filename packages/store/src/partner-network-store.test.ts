@@ -179,4 +179,24 @@ describe("conversation authority and foreign membership", () => {
     expect(f.store.executions(room.id).filter(job => job.status === "queued").map(job => job.actorId).sort()).toEqual([...ids].sort());
     expect(f.store.executions(room.id).filter(job => job.status === "queued").every(job => !job.parallel)).toBe(true);
   });
+  it("supports read-only-project guest access, fences revocation, and accepts READ_ONLY_ENGINE_UNSUPPORTED failures", () => {
+    const f = fixture(); f.invite("ro-join"); f.accept("ro-join");
+    const companion = networkPartnerId("home-a", "helper");
+    expect(() => f.manage("set-access", f.guestId, companion, "read-only-project")).toThrow();
+    f.manage("set-access", f.ownerId, companion, "read-only-project");
+    expect(f.current().members.find(member => member.id === companion)?.guestAccess).toBe("read-only-project");
+
+    f.send("inspect the project", f.guestId, "ro-prompt-1");
+    const job = f.store.claim(f.room.id, f.ownerId, companion)!;
+    expect(job.accessMode).toBe("read-only-project");
+    const failed = f.store.settle({ roomId: f.room.id, ownerId: f.ownerId, executionId: job.id, lease: job.lease,
+      action: "fail", text: "", failureCode: "READ_ONLY_ENGINE_UNSUPPORTED" });
+    expect(failed).toMatchObject({ status: "failed", failureCode: "READ_ONLY_ENGINE_UNSUPPORTED" });
+
+    f.send("inspect again", f.guestId, "ro-prompt-2");
+    const active = f.store.claim(f.room.id, f.ownerId, companion)!;
+    f.manage("set-access", f.ownerId, companion, "chat");
+    expect(() => f.store.settle({ roomId: f.room.id, ownerId: f.ownerId, executionId: active.id, lease: active.lease,
+      action: "complete", text: "late read-only answer", failureCode: "" })).toThrow();
+  });
 });

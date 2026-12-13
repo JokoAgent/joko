@@ -5,6 +5,7 @@ import {
   type PolicySnapshot, type ToolCall
 } from "@joko/core";
 import { realPathOrAncestor } from "./hosted-agent-workspace.js";
+import { isShareCredentialPath } from "./hosted-agent-credentials.js";
 import { quoteExecServerArgv } from "./hosted-agent-codex-mapping.js";
 
 const ALIASES: Readonly<Record<string, string>> = {
@@ -89,4 +90,43 @@ export function reviewNativeToolPolicy(snapshot: PolicySnapshot, request: Native
   const selected = matches.find(match => match.action === "deny") ?? matches.find(match => match.action === "ask") ?? matches[0];
   return selected === undefined ? { verdict: "default" }
     : { verdict: selected.action === "deny" ? "block" : selected.action, reason: `Ordered policy rule '${selected.ruleId}' requires ${selected.action}.` };
+}
+
+const READ_ONLY_PROJECT_TOOLS = new Set(["read", "ls", "find", "grep"]);
+
+function isInsideProjectRoot(paths: typeof posix | typeof win32, root: string, candidate: string): boolean {
+  const rel = paths.relative(root, candidate);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${paths.sep}`) && !paths.isAbsolute(rel));
+}
+
+/** Fail-closed tool fence for read-only group project guests: allows only
+ * non-sensitive read-only workspace inspection inside the configured project root. */
+export function reviewReadOnlyProjectTool(workspaceRoot: string, request: NativeToolAuthorizationRequest, options: {
+  readonly pathStyle?: "posix" | "win32";
+} = {}): NativeToolAuthorizationDecision {
+  request.signal.throwIfAborted();
+  if (request.toolName.startsWith("mcp__")) {
+    return { verdict: "block", reason: "Read-only project access does not allow MCP tools." };
+  }
+  const paths = options.pathStyle === "win32" ? win32 : options.pathStyle === "posix" ? posix : process.platform === "win32" ? win32 : posix;
+  const canonicalRoot = realPathOrAncestor(paths.resolve(workspaceRoot));
+  const calls = callsFor(request, canonicalRoot);
+  if (calls.length === 0) {
+    return { verdict: "block", reason: "Read-only project access allows only read-only workspace inspection tools." };
+  }
+  for (const call of calls) {
+    if (!READ_ONLY_PROJECT_TOOLS.has(call.name)) {
+      return { verdict: "block", reason: "Read-only project access allows only read-only workspace inspection tools." };
+    }
+    const rawPath = typeof call.args.path === "string" && call.args.path.trim() !== "" ? call.args.path.trim() : canonicalRoot;
+    const resolved = paths.resolve(canonicalRoot, rawPath);
+    const canonical = realPathOrAncestor(resolved);
+    if (!isInsideProjectRoot(paths, canonicalRoot, resolved) || !isInsideProjectRoot(paths, canonicalRoot, canonical)) {
+      return { verdict: "block", reason: "Read-only project access restricts inspection to the configured project directory." };
+    }
+    if (isShareCredentialPath(resolved) || isShareCredentialPath(canonical)) {
+      return { verdict: "block", reason: "Read-only project access cannot inspect credential files." };
+    }
+  }
+  return { verdict: "default" };
 }
