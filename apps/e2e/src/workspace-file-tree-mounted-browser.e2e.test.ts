@@ -177,6 +177,57 @@ mountedIt("shows a contrasting model maximize control and the dark image matte o
   } finally { await browser?.close(); await fixture?.close(); }
 });
 
+mountedIt("follows edited Markdown headings across the wide Files rail, narrow outline and Find", { timeout: 60_000 }, async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
+    { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true }] };
+  let fixture: OrchestratorE2eFixture | undefined;
+  let browser: Browser | undefined;
+  try {
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory });
+    const path = join(fixture.workspaceDirectory, "outline.md");
+    await writeFile(path, "# Original\n\n## Second\n\n## Last\n");
+    const manager = await fixture.pair("Outline manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Markdown outline"
+    })));
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1920, height: 900 } });
+    await pairFilesBrowser(page, fixture, sessionId, "Outline editor");
+    await page.locator('[data-workspace-tree-row][data-relative-path="outline.md"]').click();
+    const body = page.locator(".workspace-files-route__document");
+    const editor = body.locator(".workspace-file-editor-pane .cm-content");
+    const rail = body.locator(".workspace-markdown-outline[data-rail]");
+    const toggle = body.getByRole("button", { name: "Outline", exact: true });
+    const first = body.getByRole("button", { name: "New title", exact: true });
+    await rail.getByRole("button", { name: "Original", exact: true }).waitFor();
+    expect(await rail.evaluate(node => node.getBoundingClientRect().left >=
+      node.parentElement!.querySelector(".workspace-file-body__source")!.getBoundingClientRect().right - 1)).toBe(true);
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText("# New title\n\n## Middle\n\n" + "Body text\n\n".repeat(150) + "## Final section");
+    await first.waitFor();
+    await body.getByRole("button", { name: "Final section", exact: true }).click();
+    await first.click();
+    await editor.locator(".cm-line").filter({ hasText: "New title" }).waitFor();
+    expect(await first.getAttribute("aria-current")).toBe("location");
+    await rail.getByRole("button", { name: "Close", exact: true }).click();
+    expect(await toggle.evaluate(node => node === document.activeElement)).toBe(true);
+    await toggle.press("Enter");
+    await rail.waitFor();
+    await page.setViewportSize({ width: 680, height: 900 });
+    await toggle.click();
+    await first.click();
+    await first.waitFor({ state: "hidden" });
+    await editor.press("ControlOrMeta+f");
+    await body.locator(".workspace-document-search-bar input").waitFor();
+    expect(await toggle.count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await toggle.waitFor();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await rail.getByRole("button", { name: "New title", exact: true }).waitFor();
+    await waitFor(() => readFile(path, "utf8"), text => text.includes("## Final section"), "the Markdown autosave");
+  } finally { await browser?.close(); await fixture?.close(); }
+});
+
 mountedIt("renders complete workspace SVGs and downloads the unchanged source while editing", { timeout: 90_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
     { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true }] };

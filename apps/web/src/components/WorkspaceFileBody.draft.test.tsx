@@ -24,6 +24,60 @@ vi.mock("./WorkspaceTextEditor.js", async () => {
   };
 });
 
+it("tracks the Markdown editor through recovery, typing, disk conflicts and dropping a pending edit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const path = "notes.md";
+  const contents = (name: string) => "# Notes\n\n## " + name;
+  const draft: WorkspaceFileReconnectDraft = { current: {
+    baseline: { path, text: contents("Disk"), revision: "original" }, editorText: contents("Recovered")
+  } };
+  const write = vi.fn();
+  const controller = { state: { effectiveLocale: "en", preferences: {} }, writeWorkspaceTextFile: write,
+    getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const render = (canWrite: boolean, name = "Disk", revision = "original") => act(async () => root.render(
+    <WorkspaceFileBody controller={controller} workspaceId="workspace" sessionId="task" path={path}
+      preview={{ path, name: path, kind: "text", text: contents(name), revision, truncated: false }}
+      canWrite={canWrite} reconnectDraft={draft} labels={{ reloadDisk: "Reload disk" }} />
+  ));
+  const headings = () => [...host.querySelectorAll(".workspace-markdown-outline__list button")].map(node => node.textContent);
+  const type = (value: string) => act(async () => {
+    const editor = host.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, value);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  try {
+    await render(false);
+    await act(async () => host.querySelector<HTMLButtonElement>(".workspace-markdown-outline__toggle")!.click());
+    expect(headings()).toEqual(["Notes", "Disk"]);
+    await render(true);
+    expect(headings()).toEqual(["Notes", "Recovered"]);
+    await type(contents("Intermediate"));
+    await type(contents("Latest"));
+    await act(async () => { vi.advanceTimersByTime(149); });
+    expect(headings()).toEqual(["Notes", "Recovered"]);
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(headings()).toEqual(["Notes", "Latest"]);
+    await render(true, "External", "changed");
+    expect(headings()).toEqual(["Notes", "Latest"]);
+    await type(contents("Abandoned"));
+    await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Reload disk")!.click());
+    expect(headings()).toEqual(["Notes", "External"]);
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(headings()).toEqual(["Notes", "External"]);
+    await type("# Just one");
+    await act(async () => { vi.advanceTimersByTime(150); });
+    expect(host.querySelector(".workspace-markdown-outline")).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([["csv", ","], ["tsv", "\t"]] as const)("keeps %s table and source on the same snapshot while a reconnect draft waits for its editor", async (extension, separator) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const path = `report.${extension}`;

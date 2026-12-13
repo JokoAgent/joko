@@ -311,6 +311,34 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const markdown = textPreview !== undefined && isWorkspaceMarkdownPath(textPreview.path);
   const editorMounted = editorPreview !== undefined;
 
+  // Follow the mounted editor (including a recovered draft), not a newer
+  // disk preview that is still awaiting the user's conflict decision.
+  const outlineEditorPath = markdown && error === undefined ? editorPreview?.path : undefined;
+  const [outlineBuffer, setOutlineBuffer] = useState<string>();
+  const outlineTimer = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    setOutlineBuffer(outlineEditorPath === undefined ? undefined : editorRef.current?.getValue());
+    return () => {
+      window.clearTimeout(outlineTimer.current);
+      outlineTimer.current = undefined;
+    };
+  }, [outlineEditorPath]);
+  const updateMarkdownOutline = useCallback((text: string, changed: boolean): void => {
+    window.clearTimeout(outlineTimer.current);
+    if (!changed) {
+      outlineTimer.current = undefined;
+      setOutlineBuffer(text);
+      return;
+    }
+    outlineTimer.current = window.setTimeout(() => {
+      outlineTimer.current = undefined;
+      setOutlineBuffer(text);
+    }, 150);
+  }, []);
+  const outlineSource = !markdown ? undefined
+    : outlineEditorPath === undefined ? textPreview?.text : outlineBuffer ?? editorPreview?.text;
+  const outlineItems = useMemo(() => outlineSource ? extractMarkdownOutline(outlineSource) : [], [outlineSource]);
+
   const setEditorDirty = useCallback((next: boolean): void => {
     setDirty(next);
     onDirtyChange?.(next);
@@ -679,7 +707,6 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
         onRetry={() => reloadDrawioPreview(textPreview.path)}
       />
     </section>;
-    const outlineItems = markdown ? extractMarkdownOutline(editorPreview?.text ?? textPreview.text ?? "") : [];
     const jumpToOutlineLine = (line: number): void => {
       if (editorRef.current !== null) editorRef.current.revealLine(line);
       else readOnlyEditorRef.current?.revealLine(line);
@@ -745,8 +772,9 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
         </div>
       )}
       <div className="workspace-file-body__text-stage" hidden={showCsvTable || showSvgPreview}>
-        {showOutline && <WorkspaceMarkdownOutlinePanel
+        {showOutline && visible && <WorkspaceMarkdownOutlinePanel
           filePath={path}
+          searchOpen={documentSearchOpen}
           items={outlineItems}
           label={translate(controller.state.effectiveLocale, "workspace.outline")}
           closeLabel={labels.close}
@@ -793,6 +821,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
                   mermaidRenderFailed: labels.mermaidRenderFailed
                 }}
                 onDirtyChange={setEditorDirty}
+                onTextChange={markdown ? updateMarkdownOutline : undefined}
                 reconnectDraft={draftBuffer}
                 onSearchStateChange={setDocumentSearchState}
                 selectionQuoteSessionId={onSelectionQuote === undefined ? undefined : sessionId}
