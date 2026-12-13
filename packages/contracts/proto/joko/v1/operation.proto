@@ -1169,6 +1169,11 @@ message SetScheduleEnabledMutation {
 
 message ReconcileProjectAutomationsMutation {
   string target_id = 1;
+  // An empty decision only checks for changes. Applying a file requires the
+  // exact content digest and the project state returned by the review.
+  string approved_config_hash = 2;
+  string review_token = 3;
+  bool revoke = 4;
 }
 
 message PromoteScheduleToProjectMutation {

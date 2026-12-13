@@ -1778,11 +1778,39 @@ message ListSchedulesRequest {
   string session_id = 3;
   optional ScheduleState state = 4;
   PageRequest page = 5;
+  // Explicit, single-target inspection of a trusted local project's file.
+  bool include_project_automation_review = 6;
 }
 
 message ListSchedulesResponse {
   repeated Schedule schedules = 1;
   PageInfo page = 2;
+  ProjectAutomationReview project_automation_review = 3;
+  repeated string pending_project_automation_target_ids = 4;
+}
+
+message ProjectAutomationReview {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_CURRENT = 1;
+    STATE_PENDING = 2;
+    STATE_MISSING = 3;
+    STATE_INVALID = 4;
+  }
+  message Entry {
+    string config_id = 1;
+    ScheduleInput schedule = 2;
+    bool added = 3;
+    bool updated = 4;
+  }
+  string target_id = 1;
+  string config_hash = 2;
+  string review_token = 3;
+  State state = 4;
+  repeated Entry entries = 5;
+  repeated string removed_names = 6;
+  repeated string active_names = 7;
+  bool has_approval = 8;
 }
 
 message GetScheduleRequest {

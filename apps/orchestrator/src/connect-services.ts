@@ -595,6 +595,7 @@ import {
 } from "./policy-settings.js";
 import {
   ProjectAutomationConfigController,
+  ProjectAutomationReviewChangedError,
   projectScheduleId,
   projectScheduleWithRuntimeBinding,
   scheduleProjectAutomationOrigin,
@@ -3947,8 +3948,20 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return dependencies.scheduleCoordinator.resultDelivery?.options(owner.id, request.targetId, request.boundSessionId, request.scheduleId)
         ?? { groups: [], channels: [] };
     },
-    listSchedules: (request, context) => {
-      authenticate(context);
+    listSchedules: async (request, context) => {
+      const owner = authenticate(context);
+      let projectAutomationReview: contract.ProjectAutomationReview | undefined;
+      if (request.includeProjectAutomationReview) {
+        if (!request.targetId || request.sessionId || request.state !== undefined) {
+          throw invalidArgument("Project automation review requires a single Target.");
+        }
+        const target = dependencies.store.getTarget(request.targetId);
+        if (request.backendId && request.backendId !== target.descriptor.backendId) {
+          throw invalidArgument("Project automation review must match the Target Backend.");
+        }
+        projectAutomationReview = await dependencies.projectAutomations.reviewTarget(request.targetId, scheduleInput);
+        if (authenticate(context).id !== owner.id) throw new ConnectError("Connection changed.", Code.Unauthenticated);
+      }
       let records = dependencies.store.listSchedules({
         ...(request.targetId === "" ? {} : { targetId: request.targetId }),
         ...(request.sessionId === "" ? {} : { sessionId: request.sessionId })
@@ -3958,7 +3971,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const values = records.map((item) => mapSchedule(dependencies.store, item))
         .filter((item) => request.state === undefined || item.state === request.state);
       const result = paginate(values, request.page);
-      return { schedules: result.values, page: result.page };
+      const pendingProjectAutomationTargetIds = request.sessionId || request.state !== undefined ? []
+        : dependencies.projectAutomations.pendingTargetIds().filter(id =>
+          (!request.targetId || id === request.targetId) &&
+          (!request.backendId || dependencies.store.getTarget(id).descriptor.backendId === request.backendId));
+      return { schedules: result.values, page: result.page, pendingProjectAutomationTargetIds,
+        ...(projectAutomationReview ? { projectAutomationReview } : {}) };
     },
     getSchedule: (request, context) => {
       authenticate(context);
@@ -21789,23 +21807,38 @@ async function dispatchMutation(
       return presented(execution);
     }
     case "reconcileProjectAutomations": {
-      const targetId = payload.value.targetId;
+      const decision = payload.value;
+      const { targetId } = decision;
       if (targetId.trim() === "") throw invalidArgument("reconcile_project_automations.target_id is required");
-      const before = dependencies.store.listSchedules({ targetId })
-        .filter((schedule) => scheduleProjectAutomationOrigin(schedule.executionSnapshot)?.targetId === targetId)
-        .map((schedule) => schedule.id);
-      await dependencies.projectAutomations.reconcileTarget(targetId, scheduleInput);
-      const after = new Set(dependencies.store.listSchedules({ targetId }).map((schedule) => schedule.id));
-      for (const scheduleId of before) {
-        if (!after.has(scheduleId)) await dependencies.scheduleCoordinator.abortSchedule(scheduleId);
-      }
-      const execution = await host.mutate({
+      const removed: string[] = [];
+      const commit = (apply?: (store: OperationalStore) => void) => host.mutate({
         operationId,
         connection,
         kind: payload.case,
         body: mutation,
-        commit: () => ({ accepted: true, resultCase: "acknowledgement" } satisfies OperationOutcome)
+        commit: (store) => {
+          if (apply) {
+            const before = store.listSchedules({ targetId })
+              .filter(schedule => scheduleProjectAutomationOrigin(schedule.executionSnapshot)?.targetId === targetId);
+            apply(store);
+            for (const schedule of before) if (!store.findSchedule(schedule.id)) removed.push(schedule.id);
+          }
+          return { accepted: true, resultCase: "acknowledgement" } satisfies OperationOutcome;
+        }
       });
+      // Replays still pass the original connection and body through the Store.
+      if (dependencies.store.findOperation(operationId)) return presented(await commit());
+      if (!decision.approvedConfigHash && !decision.reviewToken && !decision.revoke) {
+        await dependencies.projectAutomations.reconcileTarget(targetId, scheduleInput);
+        return presented(await commit());
+      }
+      const execution = await dependencies.projectAutomations.applyReview(
+        decision, scheduleInput, candidate => validateScheduleWorkspaceEligibility(dependencies, candidate), commit
+      ).catch((error: unknown) => {
+        if (error instanceof ProjectAutomationReviewChangedError) throw new ConnectError(error.message, Code.FailedPrecondition);
+        throw error;
+      });
+      for (const id of removed) await dependencies.scheduleCoordinator.abortSchedule(id);
       return presented(execution);
     }
     case "promoteScheduleToProject": {

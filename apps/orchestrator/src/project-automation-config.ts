@@ -14,8 +14,13 @@ import { isDeepStrictEqual } from "node:util";
 
 import { create, fromJson, toJson, type JsonValue } from "@bufbuild/protobuf";
 import {
+  ProjectAutomationReviewSchema,
+  ProjectAutomationReview_EntrySchema,
+  ProjectAutomationReview_State as ReviewState,
   ScheduleInputSchema,
   ScheduleSessionMode,
+  type ProjectAutomationReview,
+  type ReconcileProjectAutomationsMutation,
   type ScheduleInput
 } from "@joko/contracts";
 import { redactSecrets, type PublicError } from "@joko/core";
@@ -30,6 +35,7 @@ import {
 export const PROJECT_AUTOMATION_CONFIG_PATH = ".joko/automations/schedules.json";
 const PROJECT_AUTOMATION_SEGMENTS = [".joko", "automations", "schedules.json"] as const;
 const PROJECT_AUTOMATION_SNAPSHOT_KEY = "projectAutomation";
+const APPROVAL_SCOPE = "project-automation-approval";
 const MAXIMUM_CONFIG_BYTES = 1024 * 1024;
 const MAXIMUM_PROJECT_SCHEDULES = 1_000;
 const PROJECT_CONFIG_ID = /^[a-z0-9][a-z0-9-]{0,127}$/u;
@@ -49,7 +55,7 @@ export interface ProjectAutomationReconcileResult {
   readonly inserted: number;
   readonly updated: number;
   readonly deleted: number;
-  readonly skipped: "missing" | "invalid" | "untrusted" | null;
+  readonly skipped: "missing" | "invalid" | "untrusted" | "approval_required" | null;
 }
 
 export type ProjectScheduleMaterializer = (
@@ -60,14 +66,30 @@ export type ProjectScheduleMaterializer = (
 ) => UpsertScheduleInput;
 
 type LoadedProjectAutomationConfig =
-  | { readonly kind: "loaded"; readonly entries: readonly ProjectAutomationEntry[] }
+  | { readonly kind: "loaded"; readonly configHash: string; readonly entries: readonly ProjectAutomationEntry[] }
   | { readonly kind: "missing" }
   | { readonly kind: "invalid"; readonly reason: string };
+
+type ReviewDecision = Pick<ReconcileProjectAutomationsMutation, "targetId" | "approvedConfigHash" | "reviewToken" | "revoke">;
+
+interface ReviewPlan {
+  readonly review: ProjectAutomationReview;
+  readonly current: readonly ScheduleRecord[];
+  readonly writes: readonly UpsertScheduleInput[];
+  readonly removed: readonly ScheduleRecord[];
+}
+
+export class ProjectAutomationReviewChangedError extends Error {
+  constructor() {
+    super("Project automation review changed. Review the current file and project again.");
+  }
+}
 
 /** Owns the checked-in project Schedule file and its durable Store projection. */
 export class ProjectAutomationConfigController {
   readonly #store: OperationalStore;
   readonly #now: () => number;
+  readonly #pending = new Set<string>();
   #writeTail: Promise<void> = Promise.resolve();
 
   constructor(options: { readonly store: OperationalStore; readonly now?: () => number }) {
@@ -78,74 +100,152 @@ export class ProjectAutomationConfigController {
   async reconcileAll(materialize: ProjectScheduleMaterializer): Promise<readonly ProjectAutomationReconcileResult[]> {
     const results: ProjectAutomationReconcileResult[] = [];
     for (const target of this.#store.listTargets()) {
-      if (target.descriptor.managed || target.descriptor.remoteWorkspace !== undefined) continue;
+      if (isTargetDeleted(target) || target.descriptor.managed || target.descriptor.remoteWorkspace !== undefined) continue;
       results.push(await this.reconcileTarget(target.descriptor.id, materialize));
     }
     return results;
+  }
+
+  pendingTargetIds(): string[] {
+    if (!this.#pending.size) return [];
+    const eligible = new Set(this.#store.listTargets()
+      .filter(target => target.descriptor.trusted && !isTargetDeleted(target) &&
+        !target.descriptor.managed && target.descriptor.remoteWorkspace === undefined)
+      .map(target => target.descriptor.id));
+    return [...this.#pending].filter(id => eligible.has(id));
   }
 
   async reconcileTarget(
     targetId: string,
     materialize: ProjectScheduleMaterializer
   ): Promise<ProjectAutomationReconcileResult> {
-    return this.#serializedWrite(() => this.#reconcileTarget(targetId, materialize));
+    return this.#serializedWrite<ProjectAutomationReconcileResult>(async () => {
+      const result = { targetId, inserted: 0, updated: 0, deleted: 0 };
+      if (!this.#projectTarget(targetId).descriptor.trusted) {
+        this.#pending.delete(targetId);
+        return { ...result, skipped: "untrusted" };
+      }
+      const { review } = await this.#inspect(targetId, materialize);
+      return { ...result, skipped: review.state === ReviewState.MISSING ? "missing"
+        : review.state === ReviewState.INVALID ? "invalid"
+        : review.state === ReviewState.PENDING ? "approval_required" : null };
+    });
   }
 
-  async #reconcileTarget(
-    targetId: string,
-    materialize: ProjectScheduleMaterializer
-  ): Promise<ProjectAutomationReconcileResult> {
+  async reviewTarget(targetId: string, materialize: ProjectScheduleMaterializer): Promise<ProjectAutomationReview> {
+    return this.#serializedWrite(async () => (await this.#inspect(targetId, materialize)).review);
+  }
+
+  /** The Operation owns the transaction. No file load, including startup, writes a Schedule. */
+  async applyReview<T>(
+    decision: ReviewDecision,
+    materialize: ProjectScheduleMaterializer,
+    validate: (candidate: UpsertScheduleInput) => Promise<void>,
+    commit: (apply: (store: OperationalStore) => ProjectAutomationReconcileResult) => Promise<T>
+  ): Promise<T> {
+    return this.#serializedWrite(async () => {
+      const { targetId, approvedConfigHash, reviewToken, revoke } = decision;
+      const { review, current, writes, removed } = await this.#inspect(targetId, materialize);
+      if (reviewToken !== review.reviewToken || (revoke
+        ? approvedConfigHash !== "" || (!review.hasApproval && current.length === 0)
+        : !approvedConfigHash || approvedConfigHash !== review.configHash || review.state !== ReviewState.PENDING)) {
+        throw new ProjectAutomationReviewChangedError();
+      }
+      if (!revoke) for (const candidate of writes) await validate(candidate);
+      // A workspace probe may take time. Read again before handing the result to
+      // the synchronous Operation commit and fence the Store state there too.
+      const latest = await this.#inspect(targetId, materialize);
+      if (latest.review.reviewToken !== reviewToken) throw new ProjectAutomationReviewChangedError();
+      const result = await commit(store => {
+        if (store !== this.#store || this.#token(targetId, review.configHash, review.state, this.#projectSchedules(targetId)) !== reviewToken) {
+          throw new ProjectAutomationReviewChangedError();
+        }
+        const deletes = revoke ? current : removed;
+        for (const schedule of deletes) store.deleteSchedule(schedule.id, schedule.revision);
+        if (!revoke) for (const candidate of writes) {
+          if (candidate.expectedRevision === undefined && store.findSchedule(candidate.id)) throw new ProjectAutomationReviewChangedError();
+          store.upsertSchedule(candidate);
+        }
+        // Keep a revision after revocation so an earlier unapproved preview
+        // cannot become current again when the last project row is removed.
+        store.setSetting("service", APPROVAL_SCOPE, targetId, {
+          format: 1, configHash: revoke ? "" : approvedConfigHash, approvedAt: revoke ? null : this.#now()
+        });
+        return {
+          targetId, inserted: revoke ? 0 : review.entries.filter(entry => entry.added).length,
+          updated: revoke ? 0 : review.entries.filter(entry => entry.updated).length,
+          deleted: deletes.length, skipped: null
+        };
+      });
+      if (revoke && review.entries.length) this.#pending.add(targetId);
+      else this.#pending.delete(targetId);
+      return result;
+    });
+  }
+
+  #token(targetId: string, hash: string, state: ReviewState, current: readonly ScheduleRecord[]): string {
     const target = this.#projectTarget(targetId);
-    const skipped = { targetId, inserted: 0, updated: 0, deleted: 0, skipped: "untrusted" as const };
-    if (!target.descriptor.trusted) return skipped;
+    if (!target.descriptor.trusted) throw new Error("Project automation review requires a trusted project.");
+    const receipt = this.#store.findSetting("service", APPROVAL_SCOPE, targetId);
+    return createHash("sha256").update(JSON.stringify([
+      targetId, target.revision.toString(), hash, state, receipt?.revision.toString(),
+      current.map(schedule => [schedule.id, schedule.revision.toString()])
+    ])).digest("hex");
+  }
+
+  async #inspect(targetId: string, materialize: ProjectScheduleMaterializer): Promise<ReviewPlan> {
+    const target = this.#projectTarget(targetId);
+    if (!target.descriptor.trusted) throw new Error("Project automation review requires a trusted project.");
     const read = await this.#read(target.descriptor.workspaceRoot);
-    const currentTarget = this.#projectTarget(targetId);
-    if (!currentTarget.descriptor.trusted) return skipped;
-    if (currentTarget.revision !== target.revision) throw new Error("The project changed while its automation configuration was read.");
-    const current = this.#projectSchedules(targetId);
-    if (read.kind !== "loaded") {
-      for (const schedule of current) this.#store.deleteSchedule(schedule.id, schedule.revision);
-      return {
-        targetId,
-        inserted: 0,
-        updated: 0,
-        deleted: current.length,
-        skipped: read.kind
-      };
+    if (this.#projectTarget(targetId).revision !== target.revision) {
+      throw new Error("The project changed while its automation configuration was read.");
     }
-
-    const byConfigId = new Map(current.map((schedule) => [scheduleProjectAutomationOrigin(schedule.executionSnapshot)!.configId, schedule]));
-    const desiredIds = new Set(read.entries.map((entry) => entry.id));
-    let inserted = 0;
-    let updated = 0;
-    let deleted = 0;
-    const at = this.#now();
-
-    for (const entry of read.entries) {
-      const existing = byConfigId.get(entry.id);
-      const normalized = projectScheduleInput(entry.schedule, target.descriptor.backendId, targetId, existing?.enabled);
-      const candidate = materialize(projectScheduleId(targetId, entry.id), projectScheduleWithRuntimeBinding(normalized, existing), at, existing);
-      const withOrigin: UpsertScheduleInput = {
-        ...candidate,
-        executionSnapshot: withScheduleProjectAutomationOrigin(candidate.executionSnapshot, { targetId, configId: entry.id }),
-        ...(existing === undefined ? {} : { expectedRevision: existing.revision })
-      };
-      if (existing === undefined) {
-        this.#store.upsertSchedule(withOrigin);
-        inserted += 1;
-      } else if (!sameProjectSchedule(existing, withOrigin)) {
-        this.#store.upsertSchedule(withOrigin);
-        updated += 1;
+    const current = this.#projectSchedules(targetId);
+    const receipt = this.#store.findSetting<{ configHash: string }>("service", APPROVAL_SCOPE, targetId);
+    const review = create(ProjectAutomationReviewSchema, {
+      targetId, configHash: read.kind === "loaded" ? read.configHash : "",
+      activeNames: current.map(schedule => schedule.name),
+      hasApproval: Boolean(receipt?.value.configHash),
+      state: read.kind === "missing" ? ReviewState.MISSING : ReviewState.INVALID
+    });
+    const writes: UpsertScheduleInput[] = [];
+    let removed: ScheduleRecord[] = [];
+    if (read.kind === "loaded") {
+      const remaining = new Map(current.map(schedule => [scheduleProjectAutomationOrigin(schedule.executionSnapshot)!.configId, schedule]));
+      const at = this.#now();
+      try {
+        for (const entry of read.entries) {
+          const existing = remaining.get(entry.id);
+          remaining.delete(entry.id);
+          const normalized = projectScheduleInput(entry.schedule, target.descriptor.backendId, targetId, existing?.enabled);
+          const id = existing?.id ?? projectScheduleId(targetId, entry.id);
+          if (!existing && this.#store.findSchedule(id)) throw new Error("Schedule ID is already in use.");
+          const candidate = materialize(id, projectScheduleWithRuntimeBinding(normalized, existing), at, existing);
+          const withOrigin: UpsertScheduleInput = {
+            ...candidate,
+            executionSnapshot: withScheduleProjectAutomationOrigin(candidate.executionSnapshot, { targetId, configId: entry.id }),
+            ...(existing === undefined ? {} : { expectedRevision: existing.revision })
+          };
+          const updated = existing !== undefined && !sameProjectSchedule(existing, withOrigin);
+          if (!existing || updated) writes.push(withOrigin);
+          review.entries.push(create(ProjectAutomationReview_EntrySchema, {
+            configId: entry.id, schedule: normalized, added: !existing, updated
+          }));
+        }
+        removed = [...remaining.values()];
+        review.removedNames = removed.map(schedule => schedule.name);
+        review.state = writes.length || removed.length ? ReviewState.PENDING : ReviewState.CURRENT;
+      } catch {
+        // Never expose parser errors or a partial executable configuration.
+        review.entries = [];
+        writes.length = 0;
+        review.state = ReviewState.INVALID;
       }
     }
-
-    for (const schedule of current) {
-      const origin = scheduleProjectAutomationOrigin(schedule.executionSnapshot)!;
-      if (desiredIds.has(origin.configId)) continue;
-      this.#store.deleteSchedule(schedule.id, schedule.revision);
-      deleted += 1;
-    }
-    return { targetId, inserted, updated, deleted, skipped: null };
+    review.reviewToken = this.#token(targetId, review.configHash, review.state, current);
+    if (review.state === ReviewState.PENDING) this.#pending.add(targetId);
+    else this.#pending.delete(targetId);
+    return { review, current, writes, removed };
   }
 
   async upsert(targetId: string, configId: string, schedule: ScheduleInput): Promise<void> {
@@ -202,7 +302,7 @@ export class ProjectAutomationConfigController {
 
   #projectTarget(targetId: string) {
     const target = this.#store.getTarget(targetId);
-    if (target.descriptor.managed || target.descriptor.remoteWorkspace !== undefined) {
+    if (isTargetDeleted(target) || target.descriptor.managed || target.descriptor.remoteWorkspace !== undefined) {
       throw new Error("Project automation configuration requires a local user-project Target.");
     }
     if (!isAbsolute(target.descriptor.workspaceRoot)) {
@@ -237,10 +337,14 @@ export class ProjectAutomationConfigController {
     const size = (await stat(paths.file)).size;
     if (size > MAXIMUM_CONFIG_BYTES) return { kind: "invalid", reason: "schedules.json is too large" };
     try {
-      const content = await readFile(paths.file, "utf8");
+      const bytes = await readFile(paths.file);
+      if (bytes.length > MAXIMUM_CONFIG_BYTES) return { kind: "invalid", reason: "schedules.json is too large" };
+      const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       if (redactSecrets(content) !== content) return { kind: "invalid", reason: "credential material is forbidden" };
       const parsed = JSON.parse(content) as unknown;
-      return { kind: "loaded", entries: parseProjectAutomationFile(parsed) };
+      const decoded = JSON.stringify(parsed);
+      if (redactSecrets(decoded) !== decoded) return { kind: "invalid", reason: "credential material is forbidden" };
+      return { kind: "loaded", configHash: createHash("sha256").update(bytes).digest("hex"), entries: parseProjectAutomationFile(parsed) };
     } catch (error) {
       return { kind: "invalid", reason: publicFailure(error) };
     }
@@ -462,7 +566,7 @@ function sameProjectSchedule(existing: ScheduleRecord, candidate: UpsertSchedule
     isDeepStrictEqual(existing.executionSnapshot, candidate.executionSnapshot) &&
     existing.overlapPolicy === candidate.overlapPolicy &&
     existing.misfirePolicy === candidate.misfirePolicy &&
-    existing.nextRunAt === candidate.nextRunAt;
+    (existing.kind !== "one_shot" || existing.nextRunAt === candidate.nextRunAt);
 }
 
 function validateProjectConfigId(value: string): void {

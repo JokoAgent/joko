@@ -24,6 +24,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "schedule-pre-run-hook:explicit-check-success+diagnosis-category+source-session+plugin-name-v1",
   "package-removal:retired-generation-fingerprint-v1",
   "schedule-script-dispatch:request-digest+target+silent+quiet-archive-v1",
+  "project-automation-approval:target+config-hash+approved-at-v1",
   "native-derivation-remote-worktree-plan:exact-v1",
   "native-derivation-worktree:optional-remote-owner-exact-v1",
   "task-tag-catalog-event:exact-v1",

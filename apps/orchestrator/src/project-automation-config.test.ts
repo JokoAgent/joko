@@ -7,6 +7,7 @@ import { create } from "@bufbuild/protobuf";
 import {
   ManualRecurrenceSchema,
   PermissionMode,
+  ProjectAutomationReview_State as ReviewState,
   ScheduleExecutionMode,
   ScheduleInputSchema,
   ScheduleMisfirePolicy,
@@ -44,12 +45,16 @@ describe("ProjectAutomationConfigController", () => {
     expect(fixture.store.listSchedules({ targetId: "target" })).toEqual([]);
 
     trust(true);
-    expect(await fixture.controller.reconcileTarget("target", materialize)).toMatchObject({ inserted: 1 });
+    expect(await fixture.controller.reconcileTarget("target", materialize)).toMatchObject({ skipped: "approval_required" });
+    expect(fixture.controller.pendingTargetIds()).toEqual(["target"]);
+    expect(fixture.store.listSchedules()).toEqual([]);
+    expect(await approve(fixture)).toMatchObject({ inserted: 1 });
     const id = projectScheduleId("target", "daily-review");
     const original = fixture.store.getSchedule(id);
     await fixture.controller.upsert("target", "daily-review", scheduleInput("Changed text", "Review updated work"));
     trust(false);
     expect(await fixture.controller.reconcileTarget("target", materialize)).toMatchObject({ skipped: "untrusted", updated: 0 });
+    await expect(fixture.controller.reviewTarget("target", materialize)).rejects.toThrow("trusted project");
     expect(fixture.store.getSchedule(id)).toEqual(original);
   });
 
@@ -69,7 +74,7 @@ describe("ProjectAutomationConfigController", () => {
       })
     ]);
 
-    expect(await fixture.controller.reconcileTarget("target", materialize)).toEqual({
+    expect(await approve(fixture)).toEqual({
       targetId: "target",
       inserted: 1,
       updated: 0,
@@ -97,11 +102,19 @@ describe("ProjectAutomationConfigController", () => {
     const fixture = createFixture();
     await fixture.controller.upsert("target", "one", scheduleInput("One", "First"));
     await fixture.controller.upsert("target", "two", scheduleInput("Two", "Second"));
-    await fixture.controller.reconcileTarget("target", materialize);
+    await approve(fixture);
 
     await fixture.controller.upsert("target", "one", scheduleInput("One changed", "Updated"));
     await fixture.controller.remove("target", "two");
-    expect(await fixture.controller.reconcileTarget("target", materialize)).toMatchObject({
+    const restarted = new ProjectAutomationConfigController({ store: fixture.store });
+    expect(await restarted.reconcileAll(materialize)).toMatchObject([{ skipped: "approval_required" }]);
+    expect(fixture.store.getSchedule(projectScheduleId("target", "one")).name).toBe("One");
+    expect(fixture.store.getSchedule(projectScheduleId("target", "two")).name).toBe("Two");
+    expect(await restarted.reviewTarget("target", materialize)).toMatchObject({
+      state: ReviewState.PENDING, hasApproval: true, removedNames: ["Two"],
+      entries: [{ configId: "one", added: false, updated: true, schedule: { displayName: "One changed" } }]
+    });
+    expect(await approve({ ...fixture, controller: restarted })).toMatchObject({
       inserted: 0,
       updated: 1,
       deleted: 1,
@@ -159,7 +172,7 @@ describe("ProjectAutomationConfigController", () => {
   it("does not let project update, create, or reconcile resurrect a Schedule with pending deletion", async () => {
     const fixture = createFixture();
     await fixture.controller.upsert("target", "guarded", scheduleInput("Guarded", "Original"));
-    await fixture.controller.reconcileTarget("target", materialize);
+    await approve(fixture);
     const scheduleId = projectScheduleId("target", "guarded");
     const schedule = fixture.store.getSchedule(scheduleId);
     fixture.store.prepareScheduleDeletionCleanup({
@@ -190,7 +203,7 @@ describe("ProjectAutomationConfigController", () => {
     )).rejects.toThrow(/deletion is in progress/u);
     expect(readConfig(fixture.workspace).schedules).toEqual([]);
 
-    await expect(fixture.controller.reconcileTarget("target", materialize))
+    await expect(approve(fixture))
       .rejects.toThrow(/deletion is in progress/u);
     expect(fixture.store.getSchedule(scheduleId).enabled).toBe(false);
 
@@ -204,10 +217,10 @@ describe("ProjectAutomationConfigController", () => {
     expect(fixture.store.findSchedule(scheduleId)).toBeUndefined();
   });
 
-  it("fails a malformed authoritative file closed and removes its stale projection", async () => {
+  it("keeps the approved projection on missing or malformed input without treating it as a removal", async () => {
     const fixture = createFixture();
     await fixture.controller.upsert("target", "guarded", scheduleInput("Guarded", "Check"));
-    await fixture.controller.reconcileTarget("target", materialize);
+    await approve(fixture);
     const configPath = join(fixture.workspace, ...PROJECT_AUTOMATION_CONFIG_PATH.split("/"));
     writeFileSync(configPath, "{not-json\n", "utf8");
 
@@ -215,10 +228,68 @@ describe("ProjectAutomationConfigController", () => {
       targetId: "target",
       inserted: 0,
       updated: 0,
-      deleted: 1,
+      deleted: 0,
       skipped: "invalid"
     });
-    expect(fixture.store.listSchedules()).toHaveLength(0);
+    await expect(approve(fixture)).rejects.toThrow("review changed");
+    rmSync(configPath);
+    expect(await fixture.controller.reconcileTarget("target", materialize)).toMatchObject({ skipped: "missing", deleted: 0 });
+    expect(fixture.store.listSchedules()).toHaveLength(1);
+  });
+
+  it("binds approval to the reviewed bytes, Target and live rows even across workspace validation", async () => {
+    const fixture = createFixture();
+    const { controller, store, workspace } = fixture;
+    await controller.upsert("target", "one", scheduleInput("One", "Original"));
+    const file = join(workspace, PROJECT_AUTOMATION_CONFIG_PATH);
+    const original = readFileSync(file, "utf8");
+    const review = await controller.reviewTarget("target", materialize);
+    const decide = (validate: () => Promise<void>) => controller.applyReview({
+      targetId: "target", approvedConfigHash: review.configHash, reviewToken: review.reviewToken, revoke: false
+    }, materialize, validate, async apply => store.transaction(apply));
+    await expect(decide(async () => { writeFileSync(file, original + "\n"); })).rejects.toThrow("review changed");
+    writeFileSync(file, original);
+    await expect(decide(async () => {
+      const target = store.getTarget("target");
+      store.upsertTarget({ ...target.descriptor, displayName: "Changed" }, target.metadata);
+    })).rejects.toThrow("review changed");
+    expect(store.listSchedules()).toEqual([]);
+    await approve(fixture);
+    await controller.upsert("target", "one", scheduleInput("Updated", "Changed"));
+    const changed = await controller.reviewTarget("target", materialize);
+    const schedule = store.getSchedule(projectScheduleId("target", "one"));
+    store.upsertSchedule({ ...schedule, enabled: false, expectedRevision: schedule.revision });
+    await expect(controller.applyReview({
+      targetId: "target", approvedConfigHash: changed.configHash, reviewToken: changed.reviewToken, revoke: false
+    }, materialize, async () => undefined, async apply => store.transaction(apply))).rejects.toThrow("review changed");
+    expect(store.getSchedule(schedule.id)).toMatchObject({ enabled: false, name: "One" });
+  });
+
+  it("commits consent with all rows and fences stale approvals after revocation without editing the file", async () => {
+    const fixture = createFixture();
+    const { controller, store, workspace } = fixture;
+    await controller.upsert("target", "one", scheduleInput("One", "First"));
+    await controller.upsert("target", "two", scheduleInput("Two", "Second"));
+    const original = readConfig(workspace);
+    const review = await controller.reviewTarget("target", materialize);
+    const decision = { targetId: "target", approvedConfigHash: review.configHash, reviewToken: review.reviewToken, revoke: false };
+    await expect(controller.applyReview(decision, materialize, async () => undefined, async apply => store.transaction(tx => {
+      apply(tx);
+      throw new Error("Operation failed");
+    }))).rejects.toThrow("Operation failed");
+    expect(store.listSchedules()).toEqual([]);
+    expect((await controller.reviewTarget("target", materialize)).hasApproval).toBe(false);
+    await approve(fixture);
+    const active = await controller.reviewTarget("target", materialize);
+    expect(active).toMatchObject({ hasApproval: true, state: ReviewState.CURRENT, activeNames: ["One", "Two"] });
+    await controller.applyReview({
+      targetId: "target", approvedConfigHash: "", reviewToken: active.reviewToken, revoke: true
+    }, materialize, async () => undefined, async apply => store.transaction(apply));
+    expect(readConfig(workspace)).toEqual(original);
+    expect(store.listSchedules()).toEqual([]);
+    await expect(controller.applyReview(decision, materialize, async () => undefined, async apply => store.transaction(apply)))
+      .rejects.toThrow("review changed");
+    expect((await controller.reviewTarget("target", materialize)).hasApproval).toBe(false);
   });
 
   it("rejects bound task routing, unsafe IDs, and credential material", async () => {
@@ -241,6 +312,12 @@ describe("ProjectAutomationConfigController", () => {
     expect(withoutScheduleProjectAutomationOrigin(owned)).toEqual(snapshot);
   });
 });
+
+async function approve({ controller, store }: ReturnType<typeof createFixture>) {
+  const { configHash, reviewToken } = await controller.reviewTarget("target", materialize);
+  return controller.applyReview({ targetId: "target", approvedConfigHash: configHash, reviewToken, revoke: false },
+    materialize, async () => undefined, async apply => store.transaction(apply));
+}
 
 function createFixture() {
   const root = mkdtempSync(join(tmpdir(), "joko-project-automations-"));

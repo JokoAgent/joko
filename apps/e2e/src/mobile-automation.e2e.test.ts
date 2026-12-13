@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { create } from "@bufbuild/protobuf";
+import { create, toJson } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { Code } from "@connectrpc/connect";
 import {
@@ -17,6 +17,7 @@ import {
   OperationPreconditionSchema,
   OperationState,
   PermissionMode,
+  ProjectAutomationReview_State as ReviewState,
   PromoteScheduleToProjectMutationSchema,
   ReconcileProjectAutomationsMutationSchema,
   RemoveProjectScheduleMutationSchema,
@@ -337,6 +338,56 @@ describe("Mobile Automation product chain", () => {
     expect((await readOwnerSchedule()).unreadRunCount).toBe(0);
     expect(store.countScheduleRuns(scheduleId)).toBe(101);
     expect(store.findScheduleRunByRunId("history-0")?.readAt).toBeDefined();
+  });
+
+  it("requires the owner to approve the exact project file and revokes only its projection", async () => {
+    const host = fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE] });
+    const targetId = host.targetId();
+    const descriptor = host.application.store.getTarget(targetId).descriptor;
+    await host.application.sessionHost.registerTarget({ ...descriptor, managed: false, trusted: true }, { workspaceId: "workspace-main" });
+    const mobile = await host.pair("project automation reviewer");
+    const owner = required((await mobile.clients.event.getSnapshot({
+      scope: { kind: { case: "owner", value: {} } }
+    })).snapshot, "owner snapshot");
+    const target = required(owner.targets.find(item => item.targetId === targetId), "project");
+    const base = createManualScheduleMutation({
+      backendId: host.adapter().id, targetId, sessionMode: ScheduleSessionMode.FRESH, text: "Check project status"
+    }).payload;
+    if (base.case !== "createSchedule") throw new Error("Expected a schedule");
+    const directory = join(descriptor.workspaceRoot, ".joko", "automations");
+    await mkdir(directory, { recursive: true });
+    const path = join(directory, "schedules.json");
+    const content = JSON.stringify({ version: 1, schedules: [{ id: "status", schedule: toJson(ScheduleInputSchema, base.value.schedule!) }] });
+    await writeFile(path, content);
+    const review = async () => required((await mobile.clients.scheduler.listSchedules({
+      targetId, includeProjectAutomationReview: true
+    })).projectAutomationReview, "review");
+    const decide = (approvedConfigHash = "", reviewToken = "", revoke = false, operationId = randomUUID()) =>
+      submit(mobile.clients.operation, mobile.connectionId, create(OperationMutationSchema, {
+        preconditions: [targetPrecondition(target)],
+        payload: { case: "reconcileProjectAutomations", value: create(ReconcileProjectAutomationsMutationSchema, {
+          targetId, approvedConfigHash, reviewToken, revoke
+        }) }
+      }), operationId);
+    await decide();
+    expect(await mobile.clients.scheduler.listSchedules({ targetId })).toMatchObject({
+      schedules: [], pendingProjectAutomationTargetIds: [targetId]
+    });
+    const previous = await review();
+    expect(previous).toMatchObject({ state: ReviewState.PENDING, entries: [{ configId: "status", added: true }] });
+    await writeFile(path, content + "\n");
+    await expect(decide(previous.configHash, previous.reviewToken)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await mobile.clients.scheduler.listSchedules({ targetId })).schedules).toEqual([]);
+    const current = await review();
+    const operationId = randomUUID();
+    expect((await decide(current.configHash, current.reviewToken, false, operationId)).state).toBe(OperationState.SUCCEEDED);
+    const approved = await review();
+    expect(approved).toMatchObject({ state: ReviewState.CURRENT, hasApproval: true, activeNames: ["E2E unattended schedule"] });
+    expect((await decide("", approved.reviewToken, true)).state).toBe(OperationState.SUCCEEDED);
+    expect(await readFile(path, "utf8")).toBe(content + "\n");
+    expect((await decide(current.configHash, current.reviewToken, false, operationId)).state).toBe(OperationState.SUCCEEDED);
+    expect((await mobile.clients.scheduler.listSchedules({ targetId })).schedules).toEqual([]);
+    expect(await review()).toMatchObject({ state: ReviewState.PENDING, hasApproval: false });
   });
 
   it("persists mobile authoring, project ownership actions and typed deletion outcomes end to end", async () => {
