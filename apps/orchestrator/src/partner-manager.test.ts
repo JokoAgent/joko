@@ -1207,6 +1207,70 @@ it("keeps a failed Partner activation visible and retries it on the same canonic
   expect(onReady.mock.calls).toEqual([[failed.id], [failed.id]]);
 });
 
+it("soft-deletes welcome-only canonical sessions and hidden channel/group lanes on Partner deletion while archiving real user history", async () => {
+  const f = await createFixture();
+  const welcomeOnly = await f.manager.createPartner(createInput(f.partnerStore, "Welcome Only"));
+  const welcomeSessionId = welcomeOnly.canonicalSessionId!;
+  // Append a host-authored package welcome opening card with no user runs/messages
+  f.sessionHost.appendImportMessage(
+    welcomeSessionId,
+    "package-welcome-req-1",
+    "Hello! Ready to start.",
+    () => undefined,
+    {
+      greeting: "Hello! Ready to start.",
+      starterOptions: ["Draft a plan"]
+    }
+  );
+  // Also create a hidden channel lane for this Partner and record a real message in it
+  const channelLane = await f.manager.ensureChannel({
+    partnerId: welcomeOnly.id,
+    key: "feishu:conn-1:chat-1",
+    title: "Feishu Channel",
+    assertCurrent: () => undefined
+  });
+  f.sessionHost.enqueueServiceInput({
+    operationId: "channel-lane-turn",
+    sessionId: channelLane.id,
+    source: "system",
+    prompt: { text: "Hello from channel", images: [], files: [], mentions: [], disposition: "prompt" }
+  });
+  await vi.waitFor(() => expect(f.operationalStore.listEvents({ sessionId: channelLane.id }).some((event) => event.payload.type === "message_complete")).toBe(true));
+
+  await f.manager.deletePartner({
+    requestId: "delete-welcome-partner",
+    partnerId: welcomeOnly.id,
+    expectedRevision: welcomeOnly.revision,
+    confirmName: welcomeOnly.displayName
+  });
+
+  // Welcome-only canonical session is treated as blank and soft-deleted
+  expect(f.operationalStore.getSession(welcomeSessionId).descriptor.deletedAt).toBeDefined();
+  // Hidden channel lane is directly soft-deleted even when it had messages
+  expect(f.operationalStore.getSession(channelLane.id).descriptor.deletedAt).toBeDefined();
+
+  // Contrast: Partner with a real user turn preserves archived canonical history on delete
+  const withHistory = await f.manager.createPartner(createInput(f.partnerStore, "With History"));
+  const historySessionId = withHistory.canonicalSessionId!;
+  f.sessionHost.enqueueServiceInput({
+    operationId: "real-user-turn",
+    sessionId: historySessionId,
+    source: "system",
+    prompt: { text: "Keep this conversation", images: [], files: [], mentions: [], disposition: "prompt" }
+  });
+  await vi.waitFor(() => expect(f.operationalStore.listEvents({ sessionId: historySessionId }).some((event) => event.payload.type === "message_complete")).toBe(true));
+
+  await f.manager.deletePartner({
+    requestId: "delete-history-partner",
+    partnerId: withHistory.id,
+    expectedRevision: withHistory.revision,
+    confirmName: withHistory.displayName
+  });
+  const archived = f.operationalStore.getSession(historySessionId).descriptor;
+  expect(archived.archived).toBe(true);
+  expect(archived.deletedAt).toBeUndefined();
+});
+
 async function createFixture(
   prepareAvatar?: (input: { readonly partner: PartnerProfileRecord; readonly homePath: string }) => Promise<void>,
   adapter: FakeBackendAdapter = new FakeBackendAdapter(PARTNER_PROFILE),

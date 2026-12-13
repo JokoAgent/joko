@@ -6571,12 +6571,12 @@ export class SessionHost {
 
   /** Retains native history, artifacts and independent worktrees. The Partner
    * manifest owns recovery; no client Session lifecycle operation is created. */
-  async retirePartnerSession(sessionId: string, operationId: string, options?: { readonly deleteIfBlank?: boolean }): Promise<void> {
+  async retirePartnerSession(sessionId: string, operationId: string, options?: { readonly deleteIfBlank?: boolean; readonly forceDelete?: boolean }): Promise<void> {
     this.#assertOpen();
     if (!this.isPartnerSessionRetiring(sessionId)) throw new StoreError("Partner retirement requires a durable owner.");
     const existing = this.#store.findSessionLifecycleCleanup(operationId);
     const disposition = existing?.disposition
-      ?? (options?.deleteIfBlank === true && this.#isPartnerSessionBlank(sessionId) ? "delete" : "archive");
+      ?? (options?.forceDelete === true || (options?.deleteIfBlank === true && this.#isPartnerSessionBlank(sessionId)) ? "delete" : "archive");
     let cleanup = this.#store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition });
     if (cleanup.state === "completed") return;
     try {
@@ -6597,15 +6597,25 @@ export class SessionHost {
     if (this.#store.listQueueItems({ sessionId, limit: 1 }).length > 0) return false;
     if (this.#store.listArtifacts({ sessionId, limit: 1 }).length > 0) return false;
     const events = this.#store.listEvents({ sessionId, limit: 200 });
-    return !events.some((event) =>
-      event.payload.type === "message_complete"
-      || event.payload.type === "tool_start"
-      || event.payload.type === "tool_update"
-      || event.payload.type === "tool_result"
-      || event.payload.type === "artifact"
-      || event.payload.type === "background_task"
-      || event.payload.type === "subagent_run"
-    );
+    return !events.some((event) => {
+      if (event.payload.type === "message_complete") {
+        // Host-authored package welcome opening cards alone do not count as user conversation history.
+        const isHostWelcomeOpening =
+          event.payload.role === "assistant"
+          && event.id.startsWith("import-message-")
+          && event.traceId.startsWith("import-message:")
+          && event.payload.partnerPackageOpening !== undefined;
+        return !isHostWelcomeOpening;
+      }
+      return (
+        event.payload.type === "tool_start"
+        || event.payload.type === "tool_update"
+        || event.payload.type === "tool_result"
+        || event.payload.type === "artifact"
+        || event.payload.type === "background_task"
+        || event.payload.type === "subagent_run"
+      );
+    });
   }
 
   /**

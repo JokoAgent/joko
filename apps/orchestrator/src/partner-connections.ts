@@ -106,14 +106,25 @@ export class PartnerConnectionsManager {
     const matching = new Set<string>();
     const search = query?.trim().toLocaleLowerCase();
     if (this.skillMetadata && value.entries.some(item => item.kind === contract.PartnerConnectionKind.SKILL && item.available)) {
-      const metadata = new Map((await this.skillMetadata(partnerId, signal)).map(item => [item.id, item]));
+      let metadataEntries: readonly { readonly id: string; readonly name: string; readonly nativeName: string; readonly description: string }[] | undefined;
+      try {
+        metadataEntries = await this.skillMetadata(partnerId, signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ConnectError && [Code.Unauthenticated, Code.PermissionDenied, Code.Canceled, Code.Aborted].includes(error.code)) {
+          throw error;
+        }
+      }
       signal.throwIfAborted(); const current = this.read(partnerId);
       if (current.owner!.revision!.value !== value.owner!.revision!.value || current.revision?.value !== value.revision?.value
         || current.catalogRevision !== value.catalogRevision) throw new ConnectError("Connection catalog changed. Refresh before saving.", Code.Aborted);
-      for (const entry of value.entries) if (entry.kind === contract.PartnerConnectionKind.SKILL && metadata.has(entry.id)) {
-        const item = metadata.get(entry.id)!;
-        if (!search || `${entry.id} ${item.name} ${item.description}`.toLocaleLowerCase().includes(search)) matching.add(entry.id);
-        entry.name = item.name.slice(0, 256); entry.description = item.description.slice(0, 1_000);
+      if (metadataEntries) {
+        const metadata = new Map(metadataEntries.map(item => [item.id, item]));
+        for (const entry of value.entries) if (entry.kind === contract.PartnerConnectionKind.SKILL && metadata.has(entry.id)) {
+          const item = metadata.get(entry.id)!;
+          if (!search || `${entry.id} ${item.name} ${item.description}`.toLocaleLowerCase().includes(search)) matching.add(entry.id);
+          entry.name = item.name.slice(0, 256); entry.description = item.description.slice(0, 1_000);
+        }
       }
     }
     if (search) value.entries = value.entries.filter(entry => matching.has(entry.id) || `${entry.id} ${entry.name} ${entry.description}`.toLocaleLowerCase().includes(search));

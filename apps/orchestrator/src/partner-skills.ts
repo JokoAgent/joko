@@ -187,8 +187,26 @@ export class PartnerSkillsManager {
     for (const resource of this.resources.list({ kind: "skill" }).filter(item => item.backendId === backendId || personal.has(item.id))) {
       if (resource.targetId !== undefined && resource.targetId !== target.id || !resource.enabled
         || !["approved", "installed", "loaded"].includes(resource.state)) continue;
+      if (personal.has(resource.id)) {
+        const lease = await this.resources.acquireListedPartnerSkill({
+          resourceId: resource.id,
+          expectedResourceVersion: resource.versionNumber,
+          partnerId,
+          targetId: target.id,
+          assertCurrent: scope.assertCurrent
+        });
+        if (lease === undefined) {
+          scope.assertCurrent();
+          continue;
+        }
+        const file = await this.#readLease({ resource, slug: resource.name, relativeFilePath: "" }, lease, signal, "metadata");
+        scope.assertCurrent();
+        entries.push({ id: resource.id, name: file.name, nativeName: file.slug, description: file.description });
+        continue;
+      }
       const file = await this.#file({ resource, slug: resource.name, relativeFilePath: "" }, signal, "metadata");
-      scope.assertCurrent(); entries.push({ id: resource.id, name: file.name, nativeName: file.slug, description: file.description });
+      scope.assertCurrent();
+      entries.push({ id: resource.id, name: file.name, nativeName: file.slug, description: file.description });
     }
     scope.assertCurrent(); return entries;
   }

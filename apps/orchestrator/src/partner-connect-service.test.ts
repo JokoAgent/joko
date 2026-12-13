@@ -568,6 +568,13 @@ describe("PartnerService", () => {
     } finally { spy.mockRestore(); }
   });
 
+  it("isolates a missing personal skill manifest in referenceMetadata while retaining healthy learned skills", async () => {
+    const { partner, owner, missing, healthy } = await missingManifestFixture();
+    const metadata = await owner.referenceMetadata(partner.id, new AbortController().signal);
+    expect(metadata.map((item) => item.id)).toEqual([healthy.id]);
+    expect(metadata.some((item) => item.id === missing.id)).toBe(false);
+  });
+
   it("pages the complete personal skill catalog by bytes and accepts the full 1024 character metadata query", async () => {
     const f = await createFixture(0, true), partner = await f.manager.createPartner(partnerInput(f.partnerStore, "Paged personal skills"));
     const resources = new PiResourceManager({ store: f.operationalStore, managedRoot: resourcesRoot(f) }); await resources.initialize();
