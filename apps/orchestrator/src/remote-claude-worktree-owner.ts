@@ -6,13 +6,11 @@ import {
   RemoteGitCheckoutDispatchDeniedError,
   RemoteGitCheckoutError,
   RemoteGitCheckoutService,
+  executeRemoteCheckoutProcess,
   type RemoteGitCheckoutAuthority,
-  type RemoteGitCheckoutExecutionOptions,
   type RemoteGitCheckoutInspection,
   type RemoteGitCheckoutLease,
-  type RemoteGitCheckoutPlan,
-  type RemoteProcessTransportPort,
-  type RemoteSshExecutionResult
+  type RemoteGitCheckoutPlan
 } from "@joko/remote-ssh";
 import type { OperationalStore, StoredTarget } from "@joko/store";
 
@@ -165,7 +163,7 @@ export class RemoteClaudeWorktreeOwner {
     let nodeExecutable: string, storageRoot: string;
     if (captured.kind === "device_peer") {
       nodeExecutable = DEVICE_PEER_RUNTIME_EXECUTABLES.node;
-      const location = await executeRemoteProcess(processes, remote.workspaceRoot, {
+      const location = await executeRemoteCheckoutProcess(processes, remote.workspaceRoot, {
         executable: nodeExecutable, args: ["-e", "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').homedir()))"],
         timeoutMs: 5_000, ...(signal === undefined ? {} : { signal })
       }, assertCurrent);
@@ -204,7 +202,7 @@ export class RemoteClaudeWorktreeOwner {
           catch { throw new RemoteGitCheckoutDispatchDeniedError(); }
         };
         assertDispatch?.();
-        const outcome = await executeRemoteProcess(processes, remote.workspaceRoot, options, assertDispatch);
+        const outcome = await executeRemoteCheckoutProcess(processes, remote.workspaceRoot, options, assertDispatch);
         assertCurrent();
         return outcome;
       }
@@ -265,91 +263,4 @@ function sameBinding(
   right: RemoteGitCheckoutAuthority["binding"]
 ): boolean {
   return left.kind === right.kind && JSON.stringify(left) === JSON.stringify(right);
-}
-
-async function executeRemoteProcess(
-  processes: RemoteProcessTransportPort,
-  workspaceRoot: string,
-  options: RemoteGitCheckoutExecutionOptions,
-  assertDispatch?: () => void
-): Promise<RemoteSshExecutionResult> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(new Error("The remote checkout request timed out.")), options.timeoutMs ?? 120_000);
-  timeout.unref?.();
-  const abort = (): void => controller.abort(options.signal?.reason);
-  options.signal?.addEventListener("abort", abort, { once: true });
-  try {
-    if (options.signal?.aborted) abort();
-    controller.signal.throwIfAborted();
-    const handle = await processes.open({
-      executable: options.executable,
-      args: [...options.args],
-      cwd: options.cwd ?? workspaceRoot,
-      signal: controller.signal
-    });
-    const ignoreLateError = () => undefined;
-    handle.on("error", ignoreLateError);
-    for (const stream of [handle.stdin, handle.stdout, handle.stderr]) stream.on("error", ignoreLateError);
-    try { controller.signal.throwIfAborted(); assertDispatch?.(); }
-    catch (error) {
-      // The fixed helper waits for stdin before touching the checkout.
-      const terminate = controller.signal.aborted ? "SIGKILL" : "SIGTERM";
-      controller.abort();
-      try { handle.kill(terminate); } catch { /* The process may already be closed. */ }
-      throw error;
-    }
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    const maximumBytes = 1024 * 1024;
-    const collect = (target: Buffer[], stream: "stdout" | "stderr") => (chunk: Buffer | string): void => {
-      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
-      const current = stream === "stdout" ? stdoutBytes : stderrBytes;
-      const accepted = Math.max(0, Math.min(value.byteLength, maximumBytes - current));
-      if (accepted > 0) target.push(value.subarray(0, accepted));
-      if (stream === "stdout") stdoutBytes += accepted;
-      else stderrBytes += accepted;
-      if (accepted < value.byteLength) {
-        controller.abort(new Error("The remote checkout response exceeded its byte limit."));
-      }
-    };
-    const onStdout = collect(stdout, "stdout"), onStderr = collect(stderr, "stderr");
-    handle.stdout.on("data", onStdout);
-    handle.stderr.on("data", onStderr);
-    return await new Promise<RemoteSshExecutionResult>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        controller.signal.removeEventListener("abort", cancel);
-        for (const stream of [handle.stdin, handle.stdout, handle.stderr]) stream.off("error", fail);
-        handle.stdout.off("data", onStdout);
-        handle.stderr.off("data", onStderr);
-      };
-      const fail = (error: Error): void => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        try { handle.kill("SIGKILL"); } catch { /* The original process may already be gone. */ }
-        reject(error);
-      };
-      const cancel = () => fail(controller.signal.reason);
-      controller.signal.addEventListener("abort", cancel, { once: true });
-      handle.once("error", fail);
-      for (const stream of [handle.stdin, handle.stdout, handle.stderr]) stream.once("error", fail);
-      handle.once("exit", (code, signalCode) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (controller.signal.aborted) { reject(controller.signal.reason); return; }
-        resolve({ stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), exitCode: code,
-          ...(signalCode === null ? {} : { signal: signalCode }), outputCapped: false });
-      });
-      if (controller.signal.aborted) { cancel(); return; }
-      if (options.input === undefined) handle.stdin.end();
-      else handle.stdin.end(options.input, "utf8");
-    });
-  } finally {
-    clearTimeout(timeout);
-    options.signal?.removeEventListener("abort", abort);
-  }
 }

@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { createServer as createTcpServer, connect as connectTcp, type AddressInfo, type Server as TcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ import { RemoteSshConnectionController } from "./connection.js";
 import { isRemoteFileMissing, RemoteSshError } from "./errors.js";
 import { TofuSshHostKeyVerifier } from "./host-keys.js";
 import { SSH_UNICODE_CORPUS } from "./i18n/unicode.test-fixture.js";
+import { executeRemoteCheckoutProcess, RemoteGitCheckoutService, type RemoteGitCheckoutExecutionOptions } from "./remote-git-checkout.js";
 import { Ssh2ResolvedAgentAuthConnector, type Ssh2ResolvedAgentAuthConnectorOptions } from "./ssh2-connector.js";
 import type { RemoteTerminalExit, RemoteTerminalHandle } from "./types.js";
 
@@ -51,6 +53,84 @@ afterEach(async () => {
 });
 
 describe("Ssh2ResolvedAgentAuthConnector", () => {
+  it.skipIf(process.platform === "win32")("recovers a cancelled checkout over a new SSH connection after a lost derive receipt", { timeout: 60_000 }, async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-ssh-checkout-")));
+    agentDirectories.push(root);
+    const workspaceRoot = join(root, "owner's project");
+    const nodeExecutable = await realpath(process.execPath);
+    await mkdir(workspaceRoot);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: workspaceRoot, encoding: "utf8", timeout: 10_000 });
+    git("init", "--initial-branch=main");
+    git("-c", "user.name=Joko", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial");
+    const original = git("worktree", "list", "--porcelain");
+    const cancel = new AbortController();
+    const received: string[] = [];
+    let active: RemoteGitCheckoutExecutionOptions | undefined;
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+    const server = await startSshServer({ checkout: (command, stream) => {
+      // Only run the in-flight product helper. Never execute a shell command from the channel.
+      const request = active;
+      const chunks: Buffer[] = [];
+      stream.on("error", () => undefined);
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+      stream.once("end", () => {
+        const input = Buffer.concat(chunks).toString("utf8");
+        if (!request || !input || request.input !== input || request.executable !== nodeExecutable
+          || command !== "cd -- " + quote(workspaceRoot) + " && exec " + [nodeExecutable, ...request.args].map(quote).join(" ")) {
+          stream.exit(1);
+          stream.end();
+          return;
+        }
+        const operation = (JSON.parse(input) as { operation: string }).operation;
+        received.push(operation);
+        try {
+          const output = execFileSync(nodeExecutable, request.args, { cwd: workspaceRoot, input, encoding: "utf8", timeout: 15_000 });
+          if (operation === "derive" && JSON.parse(output).status === "active") {
+            cancel.abort();
+            stream.end();
+            return;
+          }
+          stream.write(output);
+          stream.exit(0);
+        } catch {
+          stream.exit(1);
+        }
+        stream.end();
+      });
+    } });
+    const authority = { targetId: "target", executionIdentity: "sha256:" + "a".repeat(64), targetRevision: "1",
+      binding: { kind: "ssh" as const, hostTargetId: "host-target", hostId: "host", workspaceRoot } };
+    const service = (connection: Awaited<ReturnType<typeof connect>>) => new RemoteGitCheckoutService({
+      storageRoot: join(root, "worktrees"), pathStyle: "posix", nodeExecutable,
+      assertCurrent: expected => { expect(expected).toEqual(authority); },
+      execute: async request => {
+        active = request;
+        try { return await executeRemoteCheckoutProcess(connection.processes!, workspaceRoot, request); }
+        finally { active = undefined; }
+      }
+    });
+    const first = await connect(server.port);
+    const creator = service(first);
+    const plan = await creator.plan({ sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child",
+      sourceCwd: workspaceRoot, authority });
+    try {
+      await expect(creator.derive(plan, cancel.signal)).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN", stateMayHaveChanged: true });
+      expect(cancel.signal.aborted).toBe(true);
+      expect(git("worktree", "list", "--porcelain")).toContain(plan.path);
+    } finally { await first.close(); }
+    const fresh = await connect(server.port);
+    try {
+      const recovery = service(fresh);
+      const inspected = await recovery.inspectExact(plan);
+      if (inspected.status !== "active") throw new Error("Missing original checkout");
+      expect(inspected.lease).toMatchObject({ id: plan.leaseId, path: plan.path, sessionId: "child", branch: plan.branch });
+      await expect(recovery.releaseExact(inspected.lease)).resolves.toBe("released");
+      await expect(recovery.inspectExact(plan)).resolves.toEqual({ status: "released" });
+      expect(git("worktree", "list", "--porcelain")).toBe(original);
+      expect(received).toEqual(["probe", "derive", "inspect", "release", "inspect"]);
+    } finally { await fresh.close(); }
+  });
+
   it("performs a real private-key handshake, async host verification, bounded exec, streaming process, and close", async () => {
     const server = await startSshServer();
     const authenticationStates: string[] = [];
@@ -715,6 +795,7 @@ async function connect(port: number, options: Ssh2ResolvedAgentAuthConnectorOpti
 }
 
 async function startSshServer(options: {
+  checkout?: (command: string, stream: ServerChannel) => void;
   deferTerminal?: boolean;
   confirmTerminalStop?: boolean;
   holdProcess?: (accept: () => ServerChannel) => void;
@@ -795,6 +876,10 @@ async function startSshServer(options: {
             };
             if (options.deferTerminal) pendingTerminals.push(open);
             else open();
+            return;
+          }
+          if (options.checkout) {
+            options.checkout(info.command, acceptExec());
             return;
           }
           if (options.holdProcess !== undefined) {
