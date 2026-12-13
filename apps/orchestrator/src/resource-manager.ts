@@ -963,7 +963,37 @@ export class PiResourceManager {
     });
   }
 
-  /** Stage an exact Skill snapshot and publish it through Resource authority. */
+  // Only a settings list can omit an absent manifest. Never reinterpret a
+  // failure while reading or revalidating an already issued content lease.
+  async acquireListedPartnerSkill(input: PiSkillContentLeaseInput & {
+    readonly partnerId: string; readonly targetId: string; readonly assertCurrent: () => void;
+  }): Promise<PiSkillContentLease | undefined> {
+    this.#assertInitialized();
+    const record = this.#require(input.resourceId);
+    if (record.targetId !== input.targetId ||
+        (record.partnerSkill?.partnerId !== input.partnerId && record.importedSkill?.partnerId !== input.partnerId)) {
+      throw new Error("Personal Skill owner changed.");
+    }
+    try {
+      return await this.acquireSkillContent(input);
+    } catch (error) {
+      if (!(error instanceof MissingSkillManifest) || !isDirectProjectResource(record)) throw error;
+      const check = () => {
+        input.assertCurrent();
+        if (this.#records.get(record.id) !== record) throw new Error("Personal Skill registration changed.");
+        this.#assertSkillContentAuthority(record, input.expectedResourceVersion);
+      };
+      check();
+      const root = await this.#skillContentRoot(record);
+      if (await optionalLstat(join(root, "SKILL.md")) !== undefined) throw error;
+      const current = await lstat(root);
+      if (!current.isDirectory() || current.isSymbolicLink() ||
+          !sameIdentity(current, error) || current.mtimeMs !== error.mtimeMs) throw error;
+      check();
+      return undefined;
+    }
+  }
+
   listPartnerSkills(partnerId: string, targetId: string): readonly { readonly resource: PiResourceDescriptor; readonly slug: string; readonly relativeFilePath: string }[] {
     this.#assertInitialized();
     return [...this.#records.values()].filter(record => record.kind === "skill" && record.targetId === targetId
@@ -4495,6 +4525,12 @@ async function inspectResource(
   return { canonicalPath, revision: `sha256:${hash.digest("hex")}`, files: budget.files, bytes: budget.bytes };
 }
 
+class MissingSkillManifest extends Error {
+  constructor(readonly dev: number, readonly ino: number, readonly mtimeMs: number) {
+    super("Skill content must contain a regular SKILL.md file.");
+  }
+}
+
 async function inspectSkillPackage(
   sourcePath: string,
   maximumFiles: number,
@@ -4505,7 +4541,12 @@ async function inspectSkillPackage(
   const rootInfo = await lstat(inspection.canonicalPath);
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error("Skill content must be a regular directory.");
   const manifest = join(inspection.canonicalPath, "SKILL.md");
-  const manifestInfo = await lstat(manifest).catch(() => undefined);
+  const manifestInfo = await lstat(manifest).catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new MissingSkillManifest(rootInfo.dev, rootInfo.ino, rootInfo.mtimeMs);
+    }
+    return undefined;
+  });
   if (manifestInfo === undefined || !manifestInfo.isFile() || manifestInfo.isSymbolicLink()) {
     throw new Error("Skill content must contain a regular SKILL.md file.");
   }

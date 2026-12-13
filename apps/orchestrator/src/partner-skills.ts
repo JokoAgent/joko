@@ -10,7 +10,7 @@ import type { OperationalStore, PartnerStore } from "@joko/store";
 import { ConnectionAuthenticationError } from "./connection-manager.js";
 import type { PartnerManager } from "./partner-manager.js";
 import { fromProtoRevision, toProtoRevision } from "./proto-mapper.js";
-import { type PiResourceDescriptor, type PiResourceManager, type PreparedPiResourceMutation } from "./resource-manager.js";
+import { type PiResourceDescriptor, type PiResourceManager, type PiSkillContentLease, type PreparedPiResourceMutation } from "./resource-manager.js";
 import { readSkillFile, renderSkillFile, type SkillFileMetadata } from "./skill-file.js";
 import { SkillMutationCoordinator, skillInstallSlotMutationKey, skillResourceMutationKey } from "./skill-mutation-coordinator.js";
 import type { BridgeToolCallContext, BridgeToolProvider, McpToolDescriptor, PartnerLearningSaveCapture } from "./mcp-router.js";
@@ -125,6 +125,9 @@ export class PartnerSkillsManager {
   }
   async #file(item: PersonalSkill, signal?: AbortSignal, content: "full" | "metadata" = "full"): Promise<SkillFileMetadata> {
     const lease = await this.resources.acquireSkillContent({ resourceId: item.resource.id, expectedResourceVersion: item.resource.versionNumber });
+    return this.#readLease(item, lease, signal, content);
+  }
+  async #readLease(item: PersonalSkill, lease: PiSkillContentLease, signal?: AbortSignal, content: "full" | "metadata" = "full"): Promise<SkillFileMetadata> {
     try {
       const source = await readFile(lease.entryFilePath, { encoding: "utf8", ...(signal ? { signal } : {}) });
       await lease.assertCurrent(signal);
@@ -137,18 +140,32 @@ export class PartnerSkillsManager {
       return projected;
     } finally { await lease.release(); }
   }
-  async list(partnerId: string, query = "", offset = 0, limit = 20, signal?: AbortSignal, assertCaller?: () => void) {
+  async list(partnerId: string, query = "", offset = 0, limit = 20, signal?: AbortSignal, assertCaller?: () => void,
+    mode: "strict" | "settings" = "strict") {
     const scope = this.#capture(partnerId, undefined, false, signal, assertCaller);
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) return fail("Skill page is invalid.", Code.InvalidArgument);
     const terms = field(query, 1_024, false).toLocaleLowerCase("en-US").split(/\s+/u).filter(Boolean);
     const hits: { item: PersonalSkill; file: SkillFileMetadata }[] = [];
+    const omitted: PersonalSkill[] = [];
     for (const item of this.resources.listPartnerSkills(partnerId, scope.owner.homeTargetId)) {
-      const file = await this.#file(item, signal); scope.assertCurrent();
+      const request = { resourceId: item.resource.id, expectedResourceVersion: item.resource.versionNumber };
+      const lease = mode === "settings"
+        ? await this.resources.acquireListedPartnerSkill({ ...request, partnerId, targetId: scope.owner.homeTargetId, assertCurrent: scope.assertCurrent })
+        : await this.resources.acquireSkillContent(request);
+      if (lease === undefined) { scope.assertCurrent(); omitted.push(item); continue; }
+      const file = await this.#readLease(item, lease, signal); scope.assertCurrent();
       const text = `${file.name}\n${file.description}`.toLocaleLowerCase("en-US");
       if (terms.every(term => text.includes(term))) hits.push({ item, file: { ...file, body: "", name: preview(file.name, 64), description: preview(file.description, 280) } });
     }
     hits.sort((a, b) => a.file.name.localeCompare(b.file.name, "en") || a.item.slug.localeCompare(b.item.slug, "en"));
     scope.assertCurrent();
+    if (omitted.length) {
+      const versions = new Map(this.resources.listPartnerSkills(partnerId, scope.owner.homeTargetId)
+        .map(({ resource }) => [resource.id, resource.versionNumber]));
+      if (omitted.some(({ resource }) => versions.get(resource.id) !== resource.versionNumber)) {
+        return fail("Skill changed. Refresh before listing.", Code.Aborted);
+      }
+    }
     const page: typeof hits = []; let bytes = 512;
     for (const hit of hits.slice(offset, offset + limit)) {
       const size = Buffer.byteLength(JSON.stringify({ id: hit.item.resource.id, slug: hit.item.slug, name: hit.file.name,
@@ -459,7 +476,7 @@ export function createPartnerSkillMethods(manager: PartnerSkillsManager | undefi
   };
   return {
     listPartnerSkills: (request, context) => run(context, async (owner, assertCaller) => {
-      const { nativeFiles: _, ...value } = await owner.list(request.partnerId, request.query, request.offset, request.limit || 20, context.signal, assertCaller);
+      const { nativeFiles: _, ...value } = await owner.list(request.partnerId, request.query, request.offset, request.limit || 20, context.signal, assertCaller, "settings");
       return create(contract.ListPartnerSkillsResponseSchema, value);
     }),
     readPartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.ReadPartnerSkillResponseSchema, await owner.read(request.partnerId, request.skillId, context.signal, assertCaller))),

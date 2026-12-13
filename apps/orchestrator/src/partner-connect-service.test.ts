@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { mkdir, mkdtemp, readFile, readdir, lstat, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { mkdir, mkdtemp, readFile, readdir, lstat, rename, rm, writeFile } from "node:fs/promises";
 
 import { create } from "@bufbuild/protobuf";
 import { createClient, Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
@@ -490,6 +490,84 @@ describe("PartnerService", () => {
     f.operationalStore.setSetting("target", task.targetId, "partner-connections.preferences", { format: 1, mcp: { mode: "inherit", ids: [] }, toolsets: { mode: "inherit", ids: [] } });
     expect(() => preferences.read(task.targetId)).toThrow("invalid");
   });
+  it("omits a missing registered manifest only from the authenticated personal skill settings list", async () => {
+    const { partner, owner, caller, service, list, missing, healthy, manifest, held } = await missingManifestFixture();
+    const page = await list();
+    expect(page.skills.map(skill => skill.id)).toEqual([healthy.id]);
+    expect(page.total).toBe(1);
+    expect(page.nextOffset).toBeUndefined();
+    expect((await list("Missing")).total).toBe(0);
+    expect((await list("Healthy")).skills[0]?.id).toBe(healthy.id);
+    await expect(service.readPartnerSkill(create(contract.ReadPartnerSkillRequestSchema,
+      { partnerId: partner.id, skillId: missing.id }), context())).rejects.toMatchObject({ code: Code.Unavailable });
+    await expect(owner.readLearningSnapshot(partner.id, new AbortController().signal, () => undefined)).rejects.toThrow();
+    expect((await new PartnerSkillsToolProvider(owner).callTool("list_partner_skills", {}, undefined, caller)).isError).toBe(true);
+    await rename(held, manifest);
+    expect((await list()).skills.map(skill => skill.id)).toEqual([healthy.id, missing.id]);
+    await writeFile(manifest, "Locally modified file.");
+    await expect(list()).rejects.toMatchObject({ code: Code.Aborted });
+  });
+
+  it("does not omit a denied, linked or late-disappearing personal skill manifest", async () => {
+    const { f, resources, list, missing, manifest, held } = await missingManifestFixture();
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const denied = vi.fn();
+    await vi.mocked(lstat).withImplementation(async (path, options) => {
+      if (path === manifest) {
+        denied();
+        throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      }
+      return fs.lstat(path, options);
+    }, async () => { await expect(list()).rejects.toMatchObject({ code: Code.Unavailable }); });
+    expect(denied).toHaveBeenCalledOnce();
+    const displaced = join(f.directory, "displaced-skill");
+    await rename(dirname(manifest), displaced);
+    await expect(list()).rejects.toMatchObject({ code: Code.Unavailable });
+    await rename(displaced, dirname(manifest));
+    const directory = join(f.directory, "other-skill");
+    await mkdir(directory);
+    await fs.symlink(directory, manifest, "junction");
+    await expect(list()).rejects.toMatchObject({ code: Code.Unavailable });
+    await rename(manifest, join(f.directory, "held-link"));
+    await rename(held, manifest);
+
+    const acquire = resources.acquireListedPartnerSkill.bind(resources);
+    const spy = vi.spyOn(resources, "acquireListedPartnerSkill").mockImplementation(async input => {
+      const lease = await acquire(input);
+      if (lease && input.resourceId === missing.id) {
+        const check = lease.assertCurrent;
+        Object.assign(lease, { assertCurrent: async (signal?: AbortSignal) => {
+          await rename(manifest, held);
+          await check(signal);
+        } });
+      }
+      return lease;
+    });
+    try { await expect(list()).rejects.toMatchObject({ code: Code.Unavailable }); }
+    finally { spy.mockRestore(); }
+    await expect(lstat(manifest)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("rejects a partial personal skill list after revocation, cancellation or a registration change", async () => {
+    const { resources, list, auth, missing } = await missingManifestFixture();
+    const acquire = resources.acquireListedPartnerSkill.bind(resources);
+    let afterMissing: () => void | Promise<void>;
+    const spy = vi.spyOn(resources, "acquireListedPartnerSkill").mockImplementation(async input => {
+      const lease = await acquire(input);
+      if (!lease) await afterMissing();
+      return lease;
+    });
+    try {
+      afterMissing = () => { auth.mockImplementationOnce(() => { throw new ConnectError("Revoked", Code.Unauthenticated); }); };
+      await expect(list()).rejects.toMatchObject({ code: Code.Unauthenticated });
+      const controller = new AbortController();
+      afterMissing = () => controller.abort(new ConnectError("Cancelled", Code.Canceled));
+      await expect(list("", { ...context(), signal: controller.signal })).rejects.toMatchObject({ code: Code.Canceled });
+      afterMissing = async () => { await resources.setEnabled(missing.id, false); };
+      await expect(list()).rejects.toMatchObject({ code: Code.Aborted });
+    } finally { spy.mockRestore(); }
+  });
+
   it("pages the complete personal skill catalog by bytes and accepts the full 1024 character metadata query", async () => {
     const f = await createFixture(0, true), partner = await f.manager.createPartner(partnerInput(f.partnerStore, "Paged personal skills"));
     const resources = new PiResourceManager({ store: f.operationalStore, managedRoot: resourcesRoot(f) }); await resources.initialize();
@@ -1273,6 +1351,25 @@ async function createFixture(streamDelayMs = 0, skillResources = false, addition
     rmSync(directory, { recursive: true, force: true });
   });
   return { manager, partnerStore, sessionHost, operationalStore, directory, workspaceCapture, close };
+}
+
+async function missingManifestFixture() {
+  const f = await createFixture(0, true), partner = await f.manager.createPartner(partnerInput(f.partnerStore, "Skill settings"));
+  const resources = new PiResourceManager({ store: f.operationalStore, managedRoot: resourcesRoot(f) }); await resources.initialize();
+  const owner = new PartnerSkillsManager(f.manager, f.partnerStore, f.operationalStore, resources, new SkillMutationCoordinator());
+  const task = f.operationalStore.getSession(partner.canonicalSessionId!).descriptor;
+  const caller = { sessionId: task.id, targetId: task.targetId, generation: task.binding.generation };
+  const save = async (name: string) => (await owner.saveForCaller(caller, { name, description: "Personal", body: "Instructions." })).skill.summary!;
+  const missing = await save("Missing"), healthy = await save("Healthy");
+  const auth = vi.fn(() => ({ connectionId: "test" }));
+  const service = createPartnerConnectService(f.manager, auth, undefined, undefined, undefined, undefined, owner);
+  const list = async (query = "", ctx = context()) => create(contract.ListPartnerSkillsResponseSchema, await service.listPartnerSkills(
+    create(contract.ListPartnerSkillsRequestSchema, { partnerId: partner.id, query, limit: 20 }), ctx));
+  const lease = await resources.acquireSkillContent({ resourceId: missing.id, expectedResourceVersion: missing.revision!.value });
+  const manifest = lease.entryFilePath, held = join(f.directory, "held.md");
+  await lease.release();
+  await rename(manifest, held);
+  return { f, partner, resources, owner, caller, auth, service, list, missing, healthy, manifest, held };
 }
 
 function resourcesRoot(f: { directory: string }) { return join(f.directory, "resources"); }
