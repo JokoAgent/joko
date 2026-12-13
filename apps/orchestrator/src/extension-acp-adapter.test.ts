@@ -1,4 +1,5 @@
 import { StdioJsonRpcTransport, TransportFault, type JsonRpcRecordChannelHandlers } from "@joko/adapter-codex";
+import { isAssistantStreamBlock } from "@joko/contracts";
 import type { AdapterContext, HostedExecution } from "@joko/core";
 import type { PersistedSessionEvent } from "@joko/store";
 import { expect, it, vi } from "vitest";
@@ -235,6 +236,40 @@ it.each([
       nativeAccounting: { sourceId: expect.stringMatching(/^acp-prompt:/u), tokensComplete: true, costComplete: false, costEstimated: false }
     } }]);
     expect(complete?.usage).toEqual(receipts[0]!.usage);
+  } finally { await f.adapter.dispose(); }
+});
+
+it("marks only an admitted ACP prompt's own text segments for completion replacement", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const chunk = (text: string, sessionUpdate = "agent_message_chunk") => ({ method: "session/update", params: {
+    sessionId: "native", update: { sessionUpdate, messageId: "engine-supplied", content: { type: "text", text } }
+  } });
+  try {
+    await f.start();
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" });
+    f.receive(chunk("First "));
+    f.receive(chunk("answer"));
+    f.receive(chunk("Thinking", "agent_thought_chunk"));
+    f.receive(chunk("Second"));
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const ids = events.flatMap(event => event.type === "text_delta" ? [event.blockId] : []);
+    expect(ids).toHaveLength(3);
+    expect(ids.every(isAssistantStreamBlock)).toBe(true);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(events.flatMap(event => event.type === "thinking_delta" ? [isAssistantStreamBlock(event.blockId)] : [])).toEqual([false]);
+    expect(events.filter(event => event.type === "message_complete")).toMatchObject([{ blocks: [
+      { kind: "text", text: "First answer" }, { kind: "thinking", text: "Thinking" }, { kind: "text", text: "Second" }
+    ] }]);
+    f.emit.mockClear();
+    await f.send();
+    f.receive(chunk("No attempt"));
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    expect(f.emit.mock.calls.flatMap(([event]) => event.type === "text_delta" ? [isAssistantStreamBlock(event.blockId)] : [])).toEqual([false]);
   } finally { await f.adapter.dispose(); }
 });
 

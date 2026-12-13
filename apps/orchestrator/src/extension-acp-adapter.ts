@@ -487,18 +487,18 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       let engineExited = false;
       const transport = owner.transport;
       let delivered = Promise.resolve();
-      const projectionReceipts = new WeakMap<Notification, { resolve: () => void; planOwner?: AcpTurn }>();
+      const projectionReceipts = new WeakMap<Notification, { resolve: () => void; promptOwner?: AcpTurn }>();
       await transport.start({
         onNotificationObserved: notification => {
           // A queued idle or late snapshot must not attach to the next prompt.
           const turn = live?.turn;
-          const planOwner = turn?.dispatched && !turn.responseReceived ? turn : undefined;
-          const projected = new Promise<void>(resolve => projectionReceipts.set(notification, { resolve, planOwner }));
+          const promptOwner = turn?.dispatched && !turn.responseReceived ? turn : undefined;
+          const projected = new Promise<void>(resolve => projectionReceipts.set(notification, { resolve, promptOwner }));
           delivered = delivered.then(() => projected);
         },
         onNotification: async notification => {
           const receipt = projectionReceipts.get(notification);
-          try { if (live !== undefined) await this.onUpdate(live, notification, receipt?.planOwner); }
+          try { if (live !== undefined) await this.onUpdate(live, notification, receipt?.promptOwner); }
           finally { receipt?.resolve(); }
         },
         onRequest: request => this.onRequest(live, transport, request),
@@ -766,7 +766,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     return result;
   }
 
-  private async onUpdate(session: AcpLiveSession, raw: Notification, planOwner?: AcpTurn): Promise<void> {
+  private async onUpdate(session: AcpLiveSession, raw: Notification, promptOwner?: AcpTurn): Promise<void> {
     const params = record(raw.params);
     if (session.closing !== undefined || raw.method !== "session/update" || params === undefined || params["sessionId"] !== session.binding.nativeSessionId) return;
     const update = record(params["update"]);
@@ -793,7 +793,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const turn = session.turn;
     if (turn?.cancelled || this.sessions.get(session.id) !== session) return;
     if (kind === "plan" || kind === "plan_update") {
-      if (!turn || turn !== planOwner || turn.context.signal.aborted) return;
+      if (!turn || turn !== promptOwner || turn.context.signal.aborted) return;
       const input = acpPlanInput(update);
       const previous = turn.plan;
       if (input === undefined || previous?.input === input) return;
@@ -857,8 +857,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         : { kind: "thinking" as const, text: nextText, redacted: false };
       if (previous?.kind === blockKind) reply.blocks[reply.blocks.length - 1] = block;
       else reply.blocks.push(block);
+      // Only text observed on the admitted prompt is replaced by its same-attempt completion.
+      // The namespace is local, never an engine-supplied message ID.
+      const ownedText = blockKind === "text" && turn !== undefined && turn === promptOwner && !turn.context.signal.aborted
+        && turn.context.runtimePolicy === undefined && turn.context.inputQueueItemId && turn.context.inputAttemptId;
+      const blockId = ownedText ? `assistant-${reply.blockId}-1-${reply.blocks.length - 1}` : `${reply.blockId}-${reply.blocks.length}`;
       const event = { type: blockKind === "text" ? "text_delta" as const : "thinking_delta" as const,
-        blockId: `${reply.blockId}-${reply.blocks.length}`, delta: text, nativeHistory: {} };
+        blockId, delta: text, nativeHistory: {} };
       if (turn) await turn.context.emit(event);
       else {
         clearTimeout(session.replyTimer);

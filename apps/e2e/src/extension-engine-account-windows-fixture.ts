@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { fromBinary } from "@bufbuild/protobuf";
 import { chromium } from "playwright-core";
 import { expect } from "vitest";
-import { GetPluginEngineAccountsRequestSchema, OperationState } from "@joko/contracts";
-import { pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
+import { GetPluginEngineAccountsRequestSchema, MessageRole, OperationState, RunState } from "@joko/contracts";
+import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { abortRunMutation, createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import type { RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -74,6 +74,21 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
     expect(result.state, result.error?.message).toBe(OperationState.SUCCEEDED);
     const sessionId = sessionIdFrom(result);
     await observer.page.evaluate(id => { location.hash = "#/tasks/" + id; }, sessionId);
+    const timeline = observer.page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`);
+    await timeline.waitFor();
+    const initial = (await clients.session.getSession({ sessionId })).session!;
+    const prompt = "single ACP response";
+    const replyRun = queueRunIdFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, initial.version!.generation, prompt)));
+    await waitFor(() => clients.run.getRun({ runId: replyRun }), result => result.run?.state === RunState.SUCCEEDED, "the ACP foreground reply");
+    const completion = (await clients.session.listSessionTimeline({ sessionId, limit: 100 })).events.find(event =>
+      event.identity?.runId === replyRun && event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT);
+    if (completion?.payload?.kind.case !== "messageCompleted") throw new Error("Missing the ACP foreground completion.");
+    const finalRow = timeline.locator(`[data-timeline-item-ids~="${completion.payload.kind.value.messageId}"]`);
+    const expectOneReply = async () => {
+      await finalRow.getByText("new: " + prompt, { exact: true }).waitFor();
+      expect(await timeline.getByText("new: " + prompt, { exact: true }).count()).toBe(1);
+    };
+    await expectOneReply();
     await observer.page.getByRole("button", { name: "Task account", exact: true }).click();
     const task = observer.page.getByRole("dialog", { name: "Task account" });
     await task.getByText("Independent identity", { exact: true }).waitFor();
@@ -101,6 +116,7 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
       await observer.page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
         .getByRole("button", { name: "Connect", exact: true }).click();
     }
+    await expectOneReply();
     await taskAccount.click();
     await task.getByText(/Signed out/).waitFor();
     expect(await task.getByText("Independent identity", { exact: true }).count()).toBe(1);

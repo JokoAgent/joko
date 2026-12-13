@@ -4,7 +4,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
   BackendHealth, ExtensionPackageAction, MessageRole, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
-  UsageReportGroup
+  UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { waitFor } from "./fixture.js";
@@ -274,6 +274,26 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     expect((await backgroundMessage())[0]?.identity?.runId).toBe("");
     const next = await send("deliver-tool-result");
     await waitFor(() => clients.run.getRun({ runId: next }), result => result.run?.state === RunState.SUCCEEDED, "the second ACP prompt");
+    const prompts = await timeline();
+    const textStreams = prompts.flatMap(event => event.payload?.kind.case === "textDelta"
+      ? [{ ...event.payload.kind.value, scope: assistantStreamAttempt(event), runId: event.identity?.runId }] : []);
+    const marked = textStreams.filter(item => isAssistantStreamBlock(item.messageId));
+    const scopes = [blocked, next].map(runId => {
+      const completed = prompts.filter(event => event.identity?.runId === runId && event.payload?.kind.case === "messageCompleted"
+        && event.payload.kind.value.role === MessageRole.ASSISTANT);
+      expect(completed).toHaveLength(1);
+      const scope = assistantStreamAttempt(completed[0]!);
+      expect(scope).toBeTruthy();
+      const text = runId === blocked ? "new: allow-once" : "new: deliver-tool-result";
+      expect(completed[0]?.payload?.kind.value).toMatchObject({ blocks: [{ content: { case: "text", value: text } }] });
+      expect(marked.filter(item => item.scope === scope)).toMatchObject([{ runId, delta: text }]);
+      return scope;
+    });
+    expect(scopes[0]).not.toBe(scopes[1]);
+    expect(new Set(marked.map(item => item.messageId)).size).toBe(2);
+    expect(textStreams.filter(item => !isAssistantStreamBlock(item.messageId))).toMatchObject([
+      { runId: "", scope: undefined, delta: "Background " }, { runId: "", scope: undefined, delta: "report" }
+    ]);
     const expectToolOutputs = async () => {
       const results = await completedTools();
       expect(results).toEqual(expect.arrayContaining([
