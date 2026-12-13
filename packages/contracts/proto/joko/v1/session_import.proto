@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package joko.v1;
+
+message ExternalSessionImportSourceSummary {
+  string id = 1;
+  string label = 2;
+  uint32 count = 3;
+}
+
+message ExternalSessionImportSourceError {
+  string id = 1;
+  string message = 2;
+}
+
+message ExternalSessionImportHiddenCounts {
+  uint32 joko = 1;
+  uint32 temp = 2;
+  uint32 internal = 3;
+  uint32 imported = 4;
+}
+
+message ExternalSessionImportCandidate {
+  string key = 1;
+  string source = 2;
+  string source_label = 3;
+  string source_session_id = 4;
+  string title = 5;
+  optional string cwd = 6;
+  string group_key = 7;
+  string group_label = 8;
+  string group_name = 9;
+  optional string group_path = 10;
+  bool dialogue = 11;
+  int64 created_at_ms = 12;
+  int64 updated_at_ms = 13;
+  bool archived = 14;
+  uint64 size_bytes = 15;
+  uint32 estimated_messages = 16;
+  bool native = 17;
+  bool missing_dir = 18;
+  optional string hidden = 19;
+  optional string unsupported_version = 20;
+}
+
+message ScanExternalSessionsRequest {
+  bool include_hidden = 1;
+  bool force = 2;
+  optional string source = 3;
+  optional string project_dir = 4;
+  optional string query = 5;
+}
+
+message ScanExternalSessionsResponse {
+  repeated ExternalSessionImportCandidate candidates = 1;
+  ExternalSessionImportHiddenCounts hidden_counts = 2;
+  repeated ExternalSessionImportSourceSummary sources = 3;
+  repeated ExternalSessionImportSourceError source_errors = 4;
+  int64 scanned_at_ms = 5;
+}
+
+message ExternalSessionImportItem {
+  string key = 1;
+  string source = 2;
+  string title = 3;
+  string status = 4;
+  optional string step = 5;
+  uint32 messages_written = 6;
+  optional string mode = 7;
+  optional string harness = 8;
+  optional string harness_label = 9;
+  optional string issue = 10;
+  optional string session_id = 11;
+}
+
+message ExternalSessionImportJob {
+  string request_id = 1;
+  string status = 2;
+  repeated ExternalSessionImportItem items = 3;
+  int64 started_at_ms = 4;
+  optional int64 finished_at_ms = 5;
+}
+
+message StartExternalSessionImportRequest {
+  repeated string keys = 1;
+}
+
+message StartExternalSessionImportResponse {
+  ExternalSessionImportJob job = 1;
+}
+
+message GetExternalSessionImportJobRequest {
+  optional string request_id = 1;
+}
+
+message GetExternalSessionImportJobResponse {
+  optional ExternalSessionImportJob job = 1;
+}
+
+message CancelExternalSessionImportRequest {
+  string request_id = 1;
+}
+
+message CancelExternalSessionImportResponse {
+  bool cancelled = 1;
+  optional ExternalSessionImportJob job = 2;
+}
+
+message RelocateExternalImportedSessionRequest {
+  string session_id = 1;
+  string working_dir = 2;
+}
+
+message RelocateExternalImportedSessionResponse {
+  string session_id = 1;
+  string target_id = 2;
+  string working_dir = 3;
+}
+
+message WatchExternalSessionImportRequest {
+  string request_id = 1;
+}
+
+service ExternalSessionImportService {
+  rpc ScanExternalSessions(ScanExternalSessionsRequest) returns (ScanExternalSessionsResponse);
+  rpc StartExternalSessionImport(StartExternalSessionImportRequest) returns (StartExternalSessionImportResponse);
+  rpc GetExternalSessionImportJob(GetExternalSessionImportJobRequest) returns (GetExternalSessionImportJobResponse);
+  rpc CancelExternalSessionImport(CancelExternalSessionImportRequest) returns (CancelExternalSessionImportResponse);
+  rpc RelocateExternalImportedSession(RelocateExternalImportedSessionRequest) returns (RelocateExternalImportedSessionResponse);
+  rpc WatchExternalSessionImport(WatchExternalSessionImportRequest) returns (stream ExternalSessionImportJob);
+}

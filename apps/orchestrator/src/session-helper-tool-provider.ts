@@ -27,6 +27,8 @@ import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
+import type { ExternalSessionImportManager } from "./external-session-import.js";
+import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 
 export const SESSION_HELPER_TOOL_PROVIDER_ID = "joko_session_helper";
 export const COLLABORATION_TOOL_POLICY_ID = "joko-collaboration-tools";
@@ -99,7 +101,49 @@ const HISTORY_FILTER_PROPERTIES = {
   }
 } as const;
 
+const EXTERNAL_SESSION_IMPORT_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
+  nestedTool(
+    "scan_importable_sessions",
+    "control",
+    "Read-only local scan of importable tasks from 21 external coding agent tools on this computer. Excludes already-imported, temp, and internal sessions by default; pass keys to import_sessions.",
+    objectSchema({
+      source: { type: "string", enum: IMPORT_SOURCE_IDS },
+      project_dir: { type: "string", minLength: 1, maxLength: 4_096 },
+      query: { type: "string", minLength: 1, maxLength: 512 },
+      include_hidden: { type: "boolean" },
+      force: { type: "boolean" },
+      limit: { type: "integer", minimum: 1, maximum: 200, default: 50 }
+    }),
+    true
+  ),
+  nestedTool(
+    "import_sessions",
+    "control",
+    "Start a background local import of selected external coding agent sessions returned by scan_importable_sessions. Never modifies source history files. Returns request_id immediately for get_session_import_status.",
+    objectSchema({
+      keys: {
+        type: "array",
+        items: { type: "string", minLength: 3, maxLength: 600 },
+        minItems: 1,
+        maxItems: 500,
+        uniqueItems: true
+      }
+    }, ["keys"]),
+    false
+  ),
+  nestedTool(
+    "get_session_import_status",
+    "control",
+    "Inspect progress and per-item results of a local external session import batch. Omit request_id to inspect the most recent import job.",
+    objectSchema({
+      request_id: { type: "string", minLength: 1, maxLength: 256 }
+    }),
+    true
+  )
+]);
+
 export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
+  ...EXTERNAL_SESSION_IMPORT_TOOLS,
   nestedTool(
     "get_capabilities",
     "product",
@@ -417,6 +461,7 @@ export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
   readonly host: () => HelperHost | undefined;
   readonly messageSearch?: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
+  readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
   readonly canSendTaskMessage?: (caller: SessionDescriptor, targetSessionId: string | undefined) => boolean;
@@ -474,6 +519,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #store: OperationalStore;
   readonly #host: () => HelperHost | undefined;
   readonly #messageSearch: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
+  readonly #externalSessionImport: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
@@ -484,12 +530,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#store = options.store;
     this.#host = options.host;
     this.#messageSearch = options.messageSearch ?? (() => undefined);
+    this.#externalSessionImport = options.externalSessionImport ?? (() => undefined);
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
-    if (SESSION_HELPER_NESTED_TOOLS.length !== 27) {
-      throw new Error("The task helper catalog must expose exactly twenty-seven applicable nested tools.");
+    if (SESSION_HELPER_NESTED_TOOLS.length !== 30) {
+      throw new Error("The task helper catalog must expose exactly thirty applicable nested tools.");
     }
   }
 
@@ -617,6 +664,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "stop_session_turn": return this.#stopSessionTurn(input);
       case "get_session_runtime": return this.#getSessionRuntime(input, caller);
       case "set_session_runtime": return this.#setSessionRuntime(input, caller);
+      case "scan_importable_sessions": return this.#scanImportableSessions(input, caller, signal);
+      case "import_sessions": return this.#importSessions(input, caller);
+      case "get_session_import_status": return this.#getSessionImportStatus(input, caller);
       case "list_workdirs": return this.#listWorkdirs(input);
       case "list_sessions": return this.#listSessions(input);
       case "list_session_queue": return this.#listSessionQueue(input);
@@ -625,6 +675,99 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "send_to_session": return this.#sendToSession(input, caller, context);
       default: throw new SessionHelperError("UNKNOWN_TOOL", "The requested nested task helper is unavailable.");
     }
+  }
+
+  #requireLocalSessionImport(caller: SessionDescriptor) {
+    if (caller.hidden || caller.remoteWorkspace !== undefined
+      || isActiveIncomingPairedWorker(this.#store, caller.id)
+      || this.#isPartnerCanonicalTask(caller.id)) {
+      throw new SessionHelperError("PERMISSION_DENIED", "External session import requires an ordinary local owner task.");
+    }
+    const manager = this.#externalSessionImport();
+    if (!manager) {
+      throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "External session import is unavailable on this node.");
+    }
+    return manager;
+  }
+
+  async #scanImportableSessions(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    assertKeys(input, ["source", "project_dir", "query", "include_hidden", "force", "limit"]);
+    const manager = this.#requireLocalSessionImport(caller);
+    const source = optionalText(input["source"], "source", 64);
+    if (source !== undefined && !(IMPORT_SOURCE_IDS as readonly string[]).includes(source)) {
+      throw new SessionHelperError("INVALID_ARGS", `source must be one of: ${IMPORT_SOURCE_IDS.join(", ")}.`);
+    }
+    const projectDir = optionalText(input["project_dir"], "project_dir", 4_096);
+    const query = optionalText(input["query"], "query", 512);
+    const includeHidden = optionalBoolean(input["include_hidden"], "include_hidden") ?? false;
+    const force = optionalBoolean(input["force"], "force") ?? false;
+    const limit = optionalInteger(input["limit"], "limit", 1, 200) ?? 50;
+    const scan = await manager.scan({
+      includeHidden,
+      force,
+      ...(source === undefined ? {} : { source }),
+      ...(projectDir === undefined ? {} : { projectDir }),
+      ...(query === undefined ? {} : { query }),
+      signal
+    });
+    const matched = [...scan.candidates].sort((a, b) => b.updatedAt - a.updatedAt);
+    return {
+      scope: "local",
+      total: matched.length,
+      truncated: matched.length > limit,
+      candidates: matched.slice(0, limit).map(c => ({
+        key: c.key,
+        source: c.source,
+        title: c.title,
+        cwd: c.cwd,
+        updated_at: new Date(c.updatedAt).toISOString(),
+        archived: c.archived,
+        size_bytes: c.sizeBytes,
+        ...(c.missingDir ? { missing_dir: true } : {}),
+        ...(c.hidden ? { hidden: c.hidden } : {}),
+        ...(c.unsupportedVersion ? { unsupported_version: c.unsupportedVersion } : {})
+      })),
+      hidden_counts: scan.hiddenCounts,
+      sources: scan.sources,
+      source_errors: scan.sourceErrors
+    };
+  }
+
+  async #importSessions(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor
+  ): Promise<unknown> {
+    assertKeys(input, ["keys"]);
+    const manager = this.#requireLocalSessionImport(caller);
+    const rawKeys = input["keys"];
+    if (!Array.isArray(rawKeys) || rawKeys.length < 1 || rawKeys.length > 500
+      || !rawKeys.every((k): k is string => typeof k === "string" && k.trim().length >= 3 && k.trim().length <= 600)) {
+      throw new SessionHelperError("INVALID_ARGS", "keys must be an array of 1 to 500 valid session import keys.");
+    }
+    try {
+      const job = await manager.start([...new Set(rawKeys.map(k => k.trim()))]);
+      return { scope: "local", ...summarizeSessionImportJob(job) };
+    } catch (error) {
+      throw new SessionHelperError("IMPORT_FAILED", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  #getSessionImportStatus(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor
+  ): unknown {
+    assertKeys(input, ["request_id"]);
+    const manager = this.#requireLocalSessionImport(caller);
+    const requestId = optionalText(input["request_id"], "request_id", 256);
+    const job = manager.getJob(requestId ?? null);
+    if (!job) {
+      throw new SessionHelperError("NOT_FOUND", "No matching session import job was found.");
+    }
+    return { scope: "local", ...summarizeSessionImportJob(job) };
   }
 
   #getCapabilities(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor): unknown {
@@ -2492,6 +2635,34 @@ function confirmationMatches(value: RenameConfirmation, changes: readonly Rename
       approved.expectedCurrentTitle === (change.expectedCurrentTitle ?? null) &&
       approved.expectedUpdatedAt === (change.expectedUpdatedAt ?? null);
   });
+}
+
+function summarizeSessionImportJob(job: ImportJobView): Readonly<Record<string, unknown>> {
+  const count = (status: string) => job.items.filter(item => item.status === status).length;
+  return {
+    request_id: job.requestId,
+    status: job.status,
+    counts: {
+      total: job.items.length,
+      ready: count("ready"),
+      needs_action: count("action"),
+      failed: count("failed"),
+      cancelled: count("cancelled"),
+      pending: count("queued") + count("running")
+    },
+    items: job.items.map(item => ({
+      key: item.key,
+      source: item.source,
+      title: item.title,
+      status: item.status,
+      continue_mode: item.mode,
+      harness: item.harness,
+      ...(item.harnessLabel ? { harness_label: item.harnessLabel } : {}),
+      issue: item.issue,
+      session_id: item.sessionId,
+      messages_written: item.messagesWritten
+    }))
+  };
 }
 
 function emptySearchHistoryResult(

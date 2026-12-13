@@ -29,10 +29,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(27);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(27);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(30);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(30);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(2);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(16);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(19);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(8);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).not.toContain("submit_github_issue");
@@ -42,7 +42,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 2 },
-        { name: "control", tool_count: 16 },
+        { name: "control", tool_count: 19 },
         { name: "history", tool_count: 8 },
         { name: "handoff", tool_count: 1 }
       ],
@@ -55,6 +55,9 @@ describe("SessionHelperToolBridgeProvider", () => {
       context()
     )) as { tools: readonly Record<string, unknown>[] };
     expect(control.tools.map((tool) => tool["name"])).toEqual([
+      "scan_importable_sessions",
+      "import_sessions",
+      "get_session_import_status",
       "set_current_session_title",
       "rename_sessions",
       "create_task_tag",
@@ -73,6 +76,86 @@ describe("SessionHelperToolBridgeProvider", () => {
       "set_session_runtime"
     ]);
     expect(control.tools.every((tool) => typeof tool["input_schema"] === "object")).toBe(true);
+  });
+
+  it("scans, starts, and reports external session imports only for ordinary local owner tasks", async () => {
+    const { store, hostState } = fixture();
+    const scan = vi.fn(async () => ({
+      candidates: [{
+        key: "cursor:cur-1",
+        source: "cursor" as const,
+        sourceLabel: "Cursor",
+        id: "cur-1",
+        sourceSessionId: "cur-1",
+        title: "Investigate timeout",
+        cwd: "/work/repo",
+        groupKey: "/work/repo",
+        groupLabel: "repo",
+        groupName: "repo",
+        groupPath: "/work/repo",
+        dialogue: false,
+        createdAt: 1000,
+        updatedAt: 2000,
+        archived: false,
+        sizeBytes: 512,
+        estimatedMessages: 4,
+        native: false,
+        missingDir: false,
+        hidden: null,
+        unsupportedVersion: null
+      }],
+      hiddenCounts: { joko: 0, temp: 0, internal: 0, imported: 0 },
+      sources: [{ id: "cursor" as const, label: "Cursor", count: 1 }],
+      sourceErrors: [],
+      scannedAt: 2000
+    }));
+    const job = {
+      requestId: "req-1",
+      status: "running" as const,
+      startedAt: 2000,
+      finishedAt: null,
+      items: [{
+        key: "cursor:cur-1",
+        source: "cursor" as const,
+        title: "Investigate timeout",
+        status: "ready" as const,
+        step: null,
+        messagesWritten: 4,
+        mode: "handoff" as const,
+        harness: "pi" as const,
+        harnessLabel: "Pi",
+        issue: null,
+        sessionId: "imp-cursor-1"
+      }]
+    };
+    const start = vi.fn(async () => job);
+    const getJob = vi.fn((id?: string | null) => (!id || id === "req-1" ? job : null));
+    const provider = new SessionHelperToolBridgeProvider({
+      store,
+      host: () => hostState as unknown as Pick<
+        SessionHost,
+        "abort" | "createServiceSession" | "enqueueServiceInput" | "getSessionRuntimeControl" |
+        "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
+      >,
+      externalSessionImport: () => ({ scan, start, getJob }),
+      isPartnerCanonicalTask: id => id === "session-b"
+    });
+
+    const scanned = resultData(await callNested(provider, "scan_importable_sessions", { source: "cursor" })) as Record<string, unknown>;
+    expect(scanned).toMatchObject({ scope: "local", total: 1, truncated: false });
+    expect(scan).toHaveBeenCalledOnce();
+
+    const started = resultData(await callNested(provider, "import_sessions", { keys: ["cursor:cur-1"] })) as Record<string, unknown>;
+    expect(started).toMatchObject({ scope: "local", request_id: "req-1", counts: { total: 1, ready: 1 } });
+    expect(start).toHaveBeenCalledWith(["cursor:cur-1"]);
+
+    const status = resultData(await callNested(provider, "get_session_import_status", { request_id: "req-1" })) as Record<string, unknown>;
+    expect(status).toMatchObject({ scope: "local", request_id: "req-1", status: "running" });
+
+    // Partner canonical sessions cannot invoke local external session import.
+    const denied = await callNested(provider, "scan_importable_sessions", {}, context("session-b", "target-b"));
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0]).toMatchObject({ text: expect.stringContaining("PERMISSION_DENIED") });
   });
 
   it("manages the owner task-tag catalog, archived associations, ordering, and caller-bound deletion previews", async () => {

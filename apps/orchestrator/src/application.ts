@@ -380,6 +380,7 @@ import {
   COLLABORATION_TOOL_POLICY_ID,
   SessionHelperToolBridgeProvider
 } from "./session-helper-tool-provider.js";
+import { ExternalSessionImportManager } from "./external-session-import.js";
 import { SessionHost, withSessionReferenceCapability } from "./session-host.js";
 import { configuredSessionRuntimeFallback } from "./session-runtime-fallback.js";
 import { readSilentStopAutoResumeEnabled } from "./silent-stop-auto-resume-settings.js";
@@ -511,6 +512,7 @@ export interface OrchestratorApplication {
   readonly workspaces: WorkspaceService;
   readonly workspaceChanges: WorkspaceChangeSetService;
   readonly sessionHost: SessionHost;
+  readonly externalSessionImport?: ExternalSessionImportManager;
   /** Session-scoped isolated workspace owner; never exposes a repository path as target identity. */
   readonly sessionWorktrees: SessionWorktreeCoordinator;
   /** Content-free authority used to preserve the unattended-update quiet period. */
@@ -1338,11 +1340,22 @@ export async function createOrchestratorApplication(
     new PersonalDevelopmentReportTools(() => personalDevelopmentCoordinator)
   );
   let messageSearchForHelperTools: MessageSearchEmbeddingCoordinator | undefined;
+  const externalSessionImport = new ExternalSessionImportManager({
+    store,
+    dataDirectory: config.dataDirectory,
+    ...(dependencies.agentImportSources ? { homeDir: dependencies.agentImportSources.home, env: dependencies.agentImportSources.environment } : {}),
+    jokoPaths: {
+      dataDirectories: [config.dataDirectory],
+      managedRuntimeHomes: [config.piAgentHome]
+    },
+    isBackendEnabled: (backendId) => backendRoutingEnabled(store, backendId)
+  });
   const unregisterSessionHelperTools = mcpRouter.registerBridgeToolProvider(
     new SessionHelperToolBridgeProvider({
       store,
       host: () => sessionHostForHelperTools,
       messageSearch: () => messageSearchForHelperTools,
+      externalSessionImport: () => externalSessionImport,
       canSendTaskMessage: (caller, targetSessionId) => canSendFollowUpTaskMessage(partnerStore, caller, targetSessionId),
       isPartnerCanonicalTask: sessionId => partnerStore.findPartnerByCanonicalSession(sessionId) !== undefined,
       taskSenderPartner: sessionId => {
@@ -3979,6 +3992,7 @@ export async function createOrchestratorApplication(
     await partnerRoutines.start();
     await partnerHomes.recover();
     await partnerImports.recover();
+    externalSessionImport.recoverInterruptedImports();
     globalMemoryTidy.start();
     await extensionRoutineRuntime.start();
     await extensionCardRuntime.start();
@@ -4003,6 +4017,7 @@ export async function createOrchestratorApplication(
     await attempt(closePersonalDevelopment);
     await attempt(() => taskSharingHome.dispose());
     await attempt(() => partnerImports?.close());
+    await attempt(() => externalSessionImport.close());
     await attempt(() => partnerHomes.close());
     await attempt(() => partnerImportRuntime.close());
     await attempt(() => deferredBackendRestarts?.dispose());
@@ -4142,6 +4157,7 @@ export async function createOrchestratorApplication(
     workspaces,
     workspaceChanges,
     sessionHost,
+    externalSessionImport,
     sessionWorktrees,
     runtimeActivity,
     runtimeGovernance,
@@ -4408,6 +4424,7 @@ export async function createOrchestratorApplication(
         await attempt(() => unregisterImageGenerationBridge());
         await attempt(() => unregisterVideoGenerationBridge());
         await attempt(() => unregisterSessionHelperTools());
+        await attempt(() => externalSessionImport.close());
         await attempt(() => unregisterContactTools());
         await attempt(() => unregisterCollaborationGoalTools());
         await attempt(() => unregisterPartnerTools());

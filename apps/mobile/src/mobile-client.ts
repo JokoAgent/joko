@@ -16080,6 +16080,44 @@ export class MobileClient {
     }, combined);
   }
 
+  externalSessionImportApi(): {
+    readonly ownerKey: string;
+    readonly deviceName: string;
+    readonly client: import("@joko/connection-transport").ExternalSessionImportClient;
+  } | undefined {
+    const credential = this.#credential, owner = this.#abort;
+    if (!credential || !owner || owner.signal.aborted || !this.#current(this.#epoch)
+      || this.#state.status !== "connected" || !this.#foreground || this.#joinedTask || !this.#state.owner
+      || !this.network.externalSessionImport) return undefined;
+    const ownerKey = JSON.stringify([credential.profileId, credential.connectionId, credential.serverId, credential.origin,
+      credential.endpointPublicKey, this.#epoch, this.#state.owner.generation.toString()]);
+    const raw = this.network.externalSessionImport(credential, owner.signal);
+    const assertCurrent = () => {
+      owner.signal.throwIfAborted();
+      if (this.#credential !== credential || !this.#current(this.#epoch) || this.#joinedTask || this.#state.status !== "connected") {
+        throw new Error("The paired computer connection changed.");
+      }
+    };
+    return {
+      ownerKey,
+      deviceName: this.#state.node?.displayName || credential.origin,
+      client: {
+        scan: async (req, signal) => { assertCurrent(); const res = await raw.scan(req, signal); assertCurrent(); return res; },
+        start: async (keys, signal) => { assertCurrent(); const res = await raw.start(keys, signal); assertCurrent(); return res; },
+        getJob: async (id, signal) => { assertCurrent(); const res = await raw.getJob(id, signal); assertCurrent(); return res; },
+        cancel: async (id, signal) => { assertCurrent(); const res = await raw.cancel(id, signal); assertCurrent(); return res; },
+        relocate: async (sessionId, workingDir, signal) => { assertCurrent(); const res = await raw.relocate(sessionId, workingDir, signal); assertCurrent(); return res; },
+        async *watch(id, signal) {
+          assertCurrent();
+          for await (const job of raw.watch(id, signal)) {
+            assertCurrent();
+            yield job;
+          }
+        }
+      }
+    };
+  }
+
   taskHeaderSourceKey(): string | undefined {
     if (this.#joinedTask) return this.#taskAuthorityKey();
     if (!this.#taskAuthorityKey()) return undefined;

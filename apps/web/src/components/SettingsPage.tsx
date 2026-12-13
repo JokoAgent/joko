@@ -7,6 +7,7 @@ import { UsageHistorySection } from "./UsageHistorySection.js";
 import { ProviderAccountBalance } from "./ProviderAccountBalance.js";
 import { ProviderAccountResets } from "./ProviderAccountResets.js";
 import { NativeCatalogAdoptionRecovery } from "./NativeCatalogAdoptionRecovery.js";
+import { ExternalSessionImportPanel } from "./ExternalSessionImportPanel.js";
 import { importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { capabilityNames, type ProviderModelWithdrawalReview } from "@joko/contracts";
@@ -2399,6 +2400,14 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
             </footer>
           </>}
     </section>
+    {!project && controller.externalSessionImport && (
+      <ExternalSessionImportPanel
+        getClient={(signal) => controller.externalSessionImport?.(signal)}
+        locale={controller.state.effectiveLocale}
+        onOpenSession={(sessionId) => controller.navigate({ kind: "session", sessionId })}
+        onRefreshSessions={() => controller.refresh()}
+      />
+    )}
     {review && <Modal open size="small" dialogRole="alertdialog"
       title={review.items.length === 1 ? t("settings.sessionImport.reviewOneTitle")
         : t("settings.sessionImport.reviewTitle", { count: review.items.length })}

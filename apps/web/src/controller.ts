@@ -359,6 +359,7 @@ export interface AppController extends OperationApi {
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort | undefined;
   openPairedDraft?(id: string, generation: bigint, signal: AbortSignal): Promise<import("@joko/connection-transport").PairedDraftBinding | undefined>;
   openNewComposerDraft?(signal: AbortSignal): Promise<import("@joko/connection-transport").PairedDraftBinding | undefined>;
+  externalSessionImport?(signal?: AbortSignal): import("@joko/connection-transport").ExternalSessionImportClient | undefined;
   readonly readDesktopMenuBarUsage?: (source: DesktopMenuBarSource, signal: AbortSignal, refreshAccounts?: boolean) => Promise<DesktopMenuBarUsage>;
   readonly taskSharing?: TaskSharingApi;
   readonly inputHandoff?: InputHandoffApi;
@@ -4438,6 +4439,10 @@ export function useAppController(): AppController {
       stop?.();
     };
   }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, linkGatewayGeneration]);
+  const openExternalSessionImport = useCallback<NonNullable<AppController["externalSessionImport"]>>((signal) => {
+    if (state.connectionState !== "connected" || state.sessionAccess || state.taskSource?.kind === "joined") return undefined;
+    return artifactGateway?.externalSessionImport?.(signal);
+  }, [artifactGateway, state.connectionState, state.sessionAccess, state.taskSource?.kind]);
   const readDraft = useCallback<AppController["readDraft"]>(async (sessionId) => {
     if (draftServerId === undefined || draftProfileId === undefined) return Promise.reject(new Error("Connect to Joko before reading a task draft."));
     return withDraftSurface(sessionId, surface => requireLocal(draftStore).readDraft(draftServerId, draftProfileId, sessionId, surface), "current-task");
@@ -5344,6 +5349,7 @@ export function useAppController(): AppController {
     saveDraft,
     openPairedDraft,
     openNewComposerDraft,
+    externalSessionImport: openExternalSessionImport,
     readDraftSnapshot,
     saveDraftIfRevision,
     readPendingMessageFork,

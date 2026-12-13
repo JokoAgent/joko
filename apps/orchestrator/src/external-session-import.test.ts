@@ -1,0 +1,283 @@
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
+import { defaultClassifyEnv, type NormalizedMessage, type SourceAdapter } from "@joko/agent-import";
+import { ExternalSessionImportService } from "@joko/contracts";
+import { OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { ConnectionManager } from "./connection-manager.js";
+import { ExternalSessionImportManager, createExternalSessionImportService } from "./external-session-import.js";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+  }
+});
+
+async function makeTempDir(prefix = "joko-ext-import-"): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function registerLocalBackends(store: OperationalStore) {
+  store.upsertBackend({
+    id: "pi",
+    displayName: "Pi",
+    version: "1.0.0",
+    health: "healthy",
+    adapterKind: "pi",
+    instanceGeneration: 1,
+    installationState: "installed",
+    authenticationState: "not_required",
+    capabilities: new Map(),
+    models: [{ providerId: "anthropic", modelId: "claude-sonnet", displayName: "Claude Sonnet", available: true }],
+    tools: [],
+    diagnostics: []
+  });
+  store.upsertBackend({
+    id: "claude-code",
+    displayName: "Claude Code",
+    version: "1.0.0",
+    health: "healthy",
+    adapterKind: "claude-code",
+    instanceGeneration: 1,
+    installationState: "installed",
+    authenticationState: "authenticated",
+    capabilities: new Map(),
+    models: [{ providerId: "anthropic", modelId: "claude-sonnet", displayName: "Claude Sonnet", available: true }],
+    tools: [],
+    diagnostics: []
+  });
+}
+
+function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?: () => Promise<void>): SourceAdapter[] {
+  const claudeAdapter: SourceAdapter = {
+    id: "claude",
+    label: "Claude Code",
+    native: "claude",
+    async scan() {
+      return {
+        sessions: [
+          {
+            source: "claude",
+            sourceSessionId: "cl-1",
+            title: "Fix login race",
+            cwd: projectDir,
+            createdAt: 1000,
+            updatedAt: 2000,
+            archived: false,
+            sizeBytes: 2048,
+            locator: "synthetic:cl-1"
+          }
+        ],
+        internalCount: 0,
+        unreadableCount: 0
+      };
+    },
+    async *parse(): AsyncGenerator<NormalizedMessage> {
+      if (onParseDelay) await onParseDelay();
+      yield { key: "m1", role: "user", content: "Please fix login race", createdAt: 1000 };
+      yield { key: "m2", role: "assistant", content: "Fixed in auth.ts.", createdAt: 1500 };
+    }
+  };
+  const cursorAdapter: SourceAdapter = {
+    id: "cursor",
+    label: "Cursor",
+    async scan() {
+      return {
+        sessions: [
+          {
+            source: "cursor",
+            sourceSessionId: "cur-missing",
+            title: "Refactor billing",
+            cwd: missingDir,
+            createdAt: 1100,
+            updatedAt: 2100,
+            archived: false,
+            sizeBytes: 4096,
+            locator: "synthetic:cur-missing"
+          },
+          {
+            source: "cursor",
+            sourceSessionId: "cur-empty",
+            title: "Empty chat",
+            cwd: projectDir,
+            createdAt: 1200,
+            updatedAt: 1900,
+            archived: false,
+            sizeBytes: 128,
+            locator: "synthetic:cur-empty"
+          }
+        ],
+        internalCount: 1,
+        unreadableCount: 0
+      };
+    },
+    async *parse(session): AsyncGenerator<NormalizedMessage> {
+      if (session.sourceSessionId === "cur-empty") return;
+      yield { key: "c1", role: "user", content: "Refactor billing service", createdAt: 1100 };
+      yield { key: "c2", role: "tool_use", toolUseId: "tc-1", content: { name: "read", input: { path: "billing.ts" } }, createdAt: 1200 };
+      yield { key: "c3", role: "tool_result", toolUseId: "tc-1", content: { name: "read", output: "export const ok = true;", isError: false }, createdAt: 1300 };
+      yield { key: "c4", role: "assistant", content: "Refactored cleanly.", createdAt: 1400 };
+    }
+  };
+  return [claudeAdapter, cursorAdapter];
+}
+
+describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it("scans, imports native and handoff sessions, relocates missing directories, and prevents duplicates", async () => {
+    const root = await makeTempDir();
+    const projectDir = join(root, "repo-a");
+    const relocatedDir = join(root, "repo-relocated");
+    const missingDir = join(root, "deleted-repo");
+    await mkdir(projectDir, { recursive: true });
+    await mkdir(relocatedDir, { recursive: true });
+
+    const store = new OperationalStore(":memory:");
+    try {
+      registerLocalBackends(store);
+      const connections = new ConnectionManager(store);
+      const device = { kind: "web" as const, defaultName: "Web" };
+      const issue = connections.issuePairing("web", device);
+      const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: "web" });
+      const auth = { headers: { authorization: `Bearer ${paired.authKey}` } };
+
+      const classifyEnv = { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] };
+      const manager = new ExternalSessionImportManager({
+        store,
+        dataDirectory: join(root, "data"),
+        homeDir: root,
+        classifyEnv,
+        adapters: syntheticAdapters(projectDir, missingDir)
+      });
+      const client = createClient(
+        ExternalSessionImportService,
+        createRouterTransport(router => router.service(
+          ExternalSessionImportService,
+          createExternalSessionImportService({ manager, connections, store })
+        ))
+      );
+
+      // Unauthenticated scan is rejected.
+      await expect(client.scanExternalSessions({})).rejects.toThrow();
+
+      const scan = await client.scanExternalSessions({}, auth);
+      expect(scan.candidates.map(c => c.key).sort()).toEqual(["claude:cl-1", "cursor:cur-empty", "cursor:cur-missing"]);
+      expect(scan.candidates.find(c => c.key === "cursor:cur-missing")?.missingDir).toBe(true);
+      expect(scan.hiddenCounts?.internal).toBe(1);
+
+      const started = await client.startExternalSessionImport({ keys: ["claude:cl-1", "cursor:cur-missing", "cursor:cur-empty"] }, auth);
+      expect(started.job?.requestId).toBeTruthy();
+
+      const finalJob = await manager.waitForJob(started.job!.requestId);
+      expect(finalJob?.status).toBe("done");
+
+      const claudeItem = finalJob!.items.find(i => i.key === "claude:cl-1")!;
+      expect(claudeItem).toMatchObject({ status: "ready", mode: "native", harness: "claude", messagesWritten: 2 });
+      expect(claudeItem.sessionId).toBeTruthy();
+
+      const cursorItem = finalJob!.items.find(i => i.key === "cursor:cur-missing")!;
+      expect(cursorItem).toMatchObject({ status: "action", mode: "handoff", issue: "missing-dir", messagesWritten: 4 });
+      expect(cursorItem.sessionId).toBeTruthy();
+      expect(store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, cursorItem.sessionId!)?.value).toBeDefined();
+
+      const emptyItem = finalJob!.items.find(i => i.key === "cursor:cur-empty")!;
+      expect(emptyItem).toMatchObject({ status: "failed", issue: "empty", sessionId: null });
+
+      // Subsequent scan hides already-imported sessions.
+      const rescan = await client.scanExternalSessions({}, auth);
+      expect(rescan.candidates.map(c => c.key)).toEqual(["cursor:cur-empty"]);
+      expect(rescan.hiddenCounts?.imported).toBe(2);
+
+      // Relocating missing-dir session rebinds Target, advances generation, and transitions item action -> ready.
+      await expect(client.relocateExternalImportedSession({ sessionId: cursorItem.sessionId!, workingDir: missingDir }, auth))
+        .rejects.toMatchObject({ code: Code.InvalidArgument });
+      const relocated = await client.relocateExternalImportedSession({ sessionId: cursorItem.sessionId!, workingDir: relocatedDir }, auth);
+      expect(relocated.sessionId).toBe(cursorItem.sessionId);
+      expect(store.getSession(cursorItem.sessionId!).descriptor.binding.generation).toBe(2);
+
+      const refreshed = await client.getExternalSessionImportJob({ requestId: started.job!.requestId }, auth);
+      expect(refreshed.job?.items.find(i => i.key === "cursor:cur-missing")).toMatchObject({ status: "ready" });
+      expect(refreshed.job?.items.find(i => i.key === "cursor:cur-missing")?.issue).toBeUndefined();
+
+      // Revoked device is rejected.
+      connections.revokeDevice(paired.connection.deviceId);
+      await expect(client.scanExternalSessions({}, auth)).rejects.toThrow();
+
+      manager.close();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("resumes interrupted running import jobs across orchestrator restarts and supports cancellation", async () => {
+    const root = await makeTempDir();
+    const projectDir = join(root, "repo-b");
+    await mkdir(projectDir, { recursive: true });
+    const store = new OperationalStore(":memory:");
+    try {
+      registerLocalBackends(store);
+      let releaseParse!: () => void;
+      const pause = new Promise<void>(resolve => { releaseParse = resolve; });
+
+      const classifyEnv = { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] };
+      // First manager instance starts a job and closes mid-import.
+      const first = new ExternalSessionImportManager({
+        store,
+        dataDirectory: join(root, "data"),
+        homeDir: root,
+        classifyEnv,
+        adapters: syntheticAdapters(projectDir, join(root, "missing"), () => pause)
+      });
+      const started = await first.start(["claude:cl-1"]);
+      expect(started.status).toBe("running");
+      first.close();
+      releaseParse();
+      await first.waitForJob(started.requestId);
+
+      // Simulate persisted interrupted running job (as if process crashed before commit).
+      store.setSetting("service", "external-session-import-jobs", "interrupted-req", {
+        keys: ["claude:cl-1"],
+        view: {
+          requestId: "interrupted-req",
+          status: "running",
+          startedAt: 1000,
+          finishedAt: null,
+          items: [{
+            key: "claude:cl-1",
+            source: "claude",
+            title: "Fix login race",
+            status: "running",
+            step: "messages",
+            messagesWritten: 0,
+            mode: null,
+            harness: null,
+            issue: null,
+            sessionId: null
+          }]
+        }
+      });
+
+      const recovered = new ExternalSessionImportManager({
+        store,
+        dataDirectory: join(root, "data"),
+        homeDir: root,
+        classifyEnv,
+        adapters: syntheticAdapters(projectDir, join(root, "missing"))
+      });
+      recovered.recoverInterruptedImports();
+      const finished = await recovered.waitForJob("interrupted-req");
+      expect(finished?.status).toBe("done");
+      expect(finished?.items[0]).toMatchObject({ key: "claude:cl-1", status: "ready", messagesWritten: 2 });
+      recovered.close();
+    } finally {
+      store.close();
+    }
+  });
+});

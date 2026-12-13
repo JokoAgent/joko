@@ -1,0 +1,365 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { create } from "@bufbuild/protobuf";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ExternalSessionImportCandidateSchema,
+  ExternalSessionImportItemSchema,
+  ExternalSessionImportJobSchema,
+  ExternalSessionImportSourceSummarySchema,
+  ScanExternalSessionsResponseSchema,
+  type ExternalSessionImportCandidate,
+  type ExternalSessionImportJob
+} from "@joko/contracts";
+import type { ExternalSessionImportClient } from "@joko/connection-transport";
+import { MobileSessionImportSheet, MOBILE_IMPORT_SOURCE_LABELS } from "./MobileSessionImportSheet";
+import type { MobileSettingsColors } from "./MobileSettingsScreen";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock("react-native", async () => {
+  const React = await import("react");
+  const element = (tag: string) => ({
+    accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
+    testID,
+    onPress,
+    disabled,
+    numberOfLines: _numberOfLines,
+    contentContainerStyle: _contentContainerStyle,
+    style: _style,
+    ...props
+  }: Record<string, unknown> & {
+    children?: React.ReactNode;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean; disabled?: boolean };
+    testID?: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => React.createElement(tag, {
+    ...props,
+    ...(testID ? { "data-testid": testID } : {}),
+    ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
+    ...(accessibilityRole ? { role: accessibilityRole } : {}),
+    ...(accessibilityState?.checked === undefined ? {} : { "aria-checked": accessibilityState.checked }),
+    ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
+    ...(onPress ? { onClick: onPress } : {}),
+    ...(disabled ? { disabled: true } : {})
+  }, props.children);
+  return {
+    Pressable: element("button"),
+    ScrollView: element("div"),
+    StyleSheet: { create: <T,>(value: T) => value },
+    Text: element("span"),
+    TextInput: ({
+      accessibilityLabel,
+      testID,
+      value,
+      onChangeText,
+      placeholder,
+      placeholderTextColor: _placeholderTextColor,
+      style: _style
+    }: {
+      accessibilityLabel?: string;
+      testID?: string;
+      value?: string;
+      onChangeText?: (value: string) => void;
+      placeholder?: string;
+      placeholderTextColor?: string;
+      style?: unknown;
+    }) => React.createElement("input", {
+      "data-testid": testID,
+      "aria-label": accessibilityLabel,
+      placeholder,
+      value,
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value)
+    }),
+    View: element("div")
+  };
+});
+
+const colors: MobileSettingsColors = {
+  background: "#fafafa",
+  surface: "#ffffff",
+  ink: "#17120a",
+  muted: "#666666",
+  border: "#dddddd",
+  accent: "#ff9800",
+  negative: "#b00020",
+  brandBackground: "#fff2dc"
+};
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => {
+      root?.unmount();
+    });
+    root = undefined;
+  }
+  host?.remove();
+  host = undefined;
+});
+
+function makeCandidate(overrides: Partial<{
+  key: string;
+  source: string;
+  sourceLabel: string;
+  title: string;
+  groupKey: string;
+  groupName: string;
+  cwd: string;
+  dialogue: boolean;
+  missingDir: boolean;
+  unsupportedVersion: boolean;
+  sizeBytes: bigint;
+}>): ExternalSessionImportCandidate {
+  const key = overrides.key ?? "claude:sess-1";
+  return create(ExternalSessionImportCandidateSchema, {
+    key,
+    source: overrides.source ?? "claude",
+    sourceLabel: overrides.sourceLabel ?? "Claude Code",
+    sourceSessionId: key.split(":")[1] ?? key,
+    title: overrides.title ?? "Fix gateway retry loop",
+    updatedAtMs: BigInt(Date.now()),
+    sizeBytes: overrides.sizeBytes ?? 4096n,
+    cwd: overrides.cwd ?? "/work/alpha",
+    groupKey: overrides.groupKey ?? "/work/alpha",
+    groupLabel: overrides.groupName ?? "alpha",
+    groupName: overrides.groupName ?? "alpha",
+    groupPath: overrides.cwd ?? "/work/alpha",
+    dialogue: overrides.dialogue ?? false,
+    missingDir: overrides.missingDir ?? false,
+    unsupportedVersion: overrides.unsupportedVersion ?? false,
+    archived: false
+  });
+}
+
+function makeClient(overrides: Partial<ExternalSessionImportClient> = {}): ExternalSessionImportClient {
+  return {
+    scan: vi.fn(async () => create(ScanExternalSessionsResponseSchema, { candidates: [], sources: [], scannedAtMs: BigInt(Date.now()) })),
+    start: vi.fn(async () => create(ExternalSessionImportJobSchema, { requestId: "job-1", status: "done", startedAtMs: 1n, finishedAtMs: 2n, items: [] })),
+    getJob: vi.fn(async () => undefined),
+    cancel: vi.fn(async () => ({ cancelled: true, job: undefined })),
+    relocate: vi.fn(async () => ({ sessionId: "sess-1", targetId: "target-1", workingDir: "/work/alpha" })),
+    watch: vi.fn(async function* () {}),
+    ...overrides
+  };
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function renderSheet(props: Partial<Parameters<typeof MobileSessionImportSheet>[0]> & { client?: ExternalSessionImportClient }) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const client = props.client ?? makeClient();
+  const onBack = props.onBack ?? vi.fn();
+  const onOpenSession = props.onOpenSession ?? vi.fn();
+  const onRefresh = props.onRefresh ?? vi.fn();
+  await act(async () => {
+    root?.render(createElement(MobileSessionImportSheet, {
+      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client },
+      colors,
+      locale: props.locale ?? "en",
+      online: props.online ?? true,
+      onBack,
+      onOpenSession,
+      onRefresh
+    }));
+  });
+  await flush();
+  return { host, client, onBack, onOpenSession, onRefresh };
+}
+
+describe("MobileSessionImportSheet", () => {
+  it("lists all 21 supported external coding tools when scan finds no candidates", async () => {
+    const { host } = await renderSheet({});
+    expect(MOBILE_IMPORT_SOURCE_LABELS).toHaveLength(21);
+    expect(host.textContent).toContain("No importable tasks found");
+    expect(host.textContent).toContain("Claude Code");
+    expect(host.textContent).toContain("Codex");
+    expect(host.textContent).toContain("Antigravity");
+    expect(host.textContent).toContain("Paseo");
+  });
+
+  it("filters cross-project candidates, runs batch import with live watch, and opens ready session", async () => {
+    const alpha = makeCandidate({ key: "claude:a", source: "claude", sourceLabel: "Claude Code", title: "Fix auth handshake", groupKey: "/work/alpha", groupName: "alpha" });
+    const dialogue = makeCandidate({ key: "codex:b", source: "codex", sourceLabel: "Codex", title: "Draft architecture memo", groupKey: "__dialogue__", groupName: "Dialogue", dialogue: true });
+    const runningJob: ExternalSessionImportJob = create(ExternalSessionImportJobSchema, {
+      requestId: "req-42",
+      status: "running",
+      startedAtMs: 1n,
+      items: [
+        create(ExternalSessionImportItemSchema, {
+          key: "claude:a",
+          source: "claude",
+          title: "Fix auth handshake",
+          status: "running",
+          messagesWritten: 7
+        })
+      ]
+    });
+    const doneJob: ExternalSessionImportJob = create(ExternalSessionImportJobSchema, {
+      requestId: "req-42",
+      status: "done",
+      startedAtMs: 1n,
+      finishedAtMs: 3n,
+      items: [
+        create(ExternalSessionImportItemSchema, {
+          key: "claude:a",
+          source: "claude",
+          title: "Fix auth handshake",
+          status: "ready",
+          sessionId: "imported-session-a",
+          mode: "native",
+          harness: "claude",
+          harnessLabel: "Claude Code",
+          messagesWritten: 14
+        })
+      ]
+    });
+    let resolveWatch!: (job: ExternalSessionImportJob) => void;
+    const watchDone = new Promise<ExternalSessionImportJob>(resolve => { resolveWatch = resolve; });
+    const client = makeClient({
+      scan: vi.fn(async () => create(ScanExternalSessionsResponseSchema, {
+        candidates: [alpha, dialogue],
+        sources: [
+          create(ExternalSessionImportSourceSummarySchema, { id: "claude", label: "Claude Code", count: 1 }),
+          create(ExternalSessionImportSourceSummarySchema, { id: "codex", label: "Codex", count: 1 })
+        ],
+        scannedAtMs: BigInt(Date.now())
+      })),
+      start: vi.fn(async () => runningJob),
+      watch: vi.fn(async function* () {
+        yield await watchDone;
+      })
+    });
+
+    const { host, onBack, onOpenSession, onRefresh } = await renderSheet({ client });
+    expect(host.textContent).toContain("Found 2 importable tasks on Studio Mac");
+    expect(host.textContent).toContain("Dialogue");
+
+    const search = host.querySelector('[data-testid="mobile-session-import-search"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "auth");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="mobile-session-import-row-claude:a"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="mobile-session-import-row-codex:b"]')).toBeNull();
+
+    await act(async () => {
+      (host.querySelector('[data-testid="mobile-session-import-row-claude:a"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="mobile-session-import-start"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(client.start).toHaveBeenCalledWith(["claude:a"]);
+    expect(host.textContent).toContain("Importing 1 tasks");
+    expect(host.textContent).toContain("7 messages written");
+
+    await act(async () => {
+      resolveWatch(doneJob);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onRefresh).toHaveBeenCalled();
+    expect(host.textContent).toContain("Imported 1 tasks");
+    expect(host.textContent).toContain("Native resume · Claude Code");
+
+    await act(async () => {
+      (host.querySelector('[data-testid="mobile-session-import-result-claude:a"]') as HTMLButtonElement).click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith("imported-session-a");
+    expect(onBack).toHaveBeenCalled();
+  });
+
+  it("requires second-tap confirmation for large batches (>50 tasks) and supports cancelling running jobs", async () => {
+    const candidates = Array.from({ length: 51 }, (_, index) =>
+      makeCandidate({
+        key: `claude:s-${index}`,
+        title: `Task ${index}`,
+        sizeBytes: 1024n
+      })
+    );
+    const runningJob = create(ExternalSessionImportJobSchema, {
+      requestId: "req-big",
+      status: "running",
+      startedAtMs: 1n,
+      items: [
+        create(ExternalSessionImportItemSchema, {
+          key: "claude:s-0",
+          source: "claude",
+          title: "Task 0",
+          status: "queued"
+        })
+      ]
+    });
+    const cancelledJob = create(ExternalSessionImportJobSchema, {
+      requestId: "req-big",
+      status: "cancelled",
+      startedAtMs: 1n,
+      finishedAtMs: 3n,
+      items: [
+        create(ExternalSessionImportItemSchema, {
+          key: "claude:s-0",
+          source: "claude",
+          title: "Task 0",
+          status: "cancelled"
+        })
+      ]
+    });
+    const client = makeClient({
+      scan: vi.fn(async () => create(ScanExternalSessionsResponseSchema, {
+        candidates,
+        sources: [create(ExternalSessionImportSourceSummarySchema, { id: "claude", label: "Claude Code", count: 51 })],
+        scannedAtMs: BigInt(Date.now())
+      })),
+      start: vi.fn(async () => runningJob),
+      cancel: vi.fn(async () => ({ cancelled: true, job: cancelledJob })),
+      watch: vi.fn(async function* (_id, signal) {
+        await new Promise<void>(resolve => {
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      })
+    });
+
+    const { host } = await renderSheet({ client });
+    await act(async () => {
+      for (const candidate of candidates) {
+        (host.querySelector(`[data-testid="mobile-session-import-row-${candidate.key}"]`) as HTMLButtonElement).click();
+      }
+    });
+
+    const startButton = host.querySelector('[data-testid="mobile-session-import-start"]') as HTMLButtonElement;
+    await act(async () => {
+      startButton.click();
+    });
+    expect(client.start).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Confirm import (51)");
+
+    await act(async () => {
+      startButton.click();
+    });
+    await flush();
+    expect(client.start).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      (host.querySelector('[data-testid="mobile-session-import-stop"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(client.cancel).toHaveBeenCalledWith("req-big");
+    expect(host.textContent).toContain("Cancelled");
+  });
+});

@@ -1,0 +1,520 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { JSX } from "react";
+import { AlertTriangle, Check, CheckCircle2, Clock, FolderOpen, RefreshCw, XCircle } from "lucide-react";
+import type { ExternalSessionImportCandidate, ExternalSessionImportJob, ScanExternalSessionsResponse } from "@joko/contracts";
+import type { ExternalSessionImportClient } from "@joko/connection-transport";
+import { Button, CheckboxControl } from "./ui.js";
+
+const CONFIRM_COUNT = 50;
+const CONFIRM_BYTES = 1024 * 1024 * 1024;
+const MAX_IMPORT_KEYS = 500;
+
+interface Copy {
+  readonly title: string;
+  readonly description: string;
+  readonly scan: string;
+  readonly scanning: string;
+  readonly showHidden: string;
+  readonly searchPlaceholder: string;
+  readonly allSources: string;
+  readonly dialogue: string;
+  readonly missingDir: string;
+  readonly unsupported: string;
+  readonly archived: string;
+  readonly empty: string;
+  readonly noMatch: string;
+  readonly selectAll: (count: number) => string;
+  readonly selectedSummary: (count: number, size: string) => string;
+  readonly confirmLarge: (count: number, size: string) => string;
+  readonly importButton: (count: number) => string;
+  readonly confirmImport: string;
+  readonly cancelImport: string;
+  readonly done: string;
+  readonly running: (done: number, total: number) => string;
+  readonly finished: (ready: number, action: number, failed: number) => string;
+  readonly openTask: string;
+  readonly relocatePlaceholder: string;
+  readonly relocateButton: string;
+  readonly relocated: string;
+  readonly hiddenNote: (imported: number, joko: number, temp: number) => string;
+  readonly statusQueued: string;
+  readonly statusRunning: (messages: number) => string;
+  readonly statusReady: (mode: string, harness: string) => string;
+  readonly statusAction: string;
+  readonly statusFailed: (issue: string) => string;
+  readonly statusCancelled: string;
+}
+
+function externalImportCopy(locale: string): Copy {
+  if (locale === "zh-CN") {
+    return {
+      title: "从其他 AI 编程工具导入",
+      description: "扫描本机 21 款外部编码工具的历史任务并批量导入 Joko。仅复制历史，绝不修改原记录。",
+      scan: "扫描外部历史",
+      scanning: "正在扫描…",
+      showHidden: "显示 Joko / 临时目录记录",
+      searchPlaceholder: "按标题、项目或路径筛选",
+      allSources: "全部来源",
+      dialogue: "对话",
+      missingDir: "原目录缺失",
+      unsupported: "暂不支持此格式",
+      archived: "已归档",
+      empty: "未在本机发现可导入的外部工具历史任务。",
+      noMatch: "当前筛选条件下没有匹配项。",
+      selectAll: count => `全选当前列表 (${count})`,
+      selectedSummary: (count, size) => `已选 ${count} 个任务 · ${size}`,
+      confirmLarge: (count, size) => `将批量导入 ${count} 个任务（约 ${size}），确认继续？`,
+      importButton: count => count > 0 ? `导入选中 (${count})` : "导入选中",
+      confirmImport: "确认批量导入",
+      cancelImport: "停止导入",
+      done: "完成并重新扫描",
+      running: (done, total) => `正在后台导入：${done} / ${total}`,
+      finished: (ready, action, failed) => `导入结束：${ready} 个就绪 · ${action} 个需重定位目录 · ${failed} 个失败`,
+      openTask: "打开任务",
+      relocatePlaceholder: "输入本机已存在的绝对目录路径",
+      relocateButton: "重定位目录",
+      relocated: "目录已重新绑定并就绪。",
+      hiddenNote: (imported, joko, temp) => `默认已隐藏：已导入 ${imported} · Joko 运行 ${joko} · 临时目录 ${temp}`,
+      statusQueued: "排队中",
+      statusRunning: n => n > 0 ? `正在写入消息 (${n})` : "正在读取",
+      statusReady: (mode, harness) => mode === "native" ? `原生续做 · ${harness}` : `上下文交接 · ${harness}`,
+      statusAction: "原项目目录不存在，请指定新目录",
+      statusFailed: issue => `导入失败 (${issue || "read-failed"})`,
+      statusCancelled: "已取消"
+    };
+  }
+  return {
+    title: "Import from other AI coding tools",
+    description: "Scan local histories across 21 external coding agents and import batches into Joko without modifying source files.",
+    scan: "Scan external tools",
+    scanning: "Scanning…",
+    showHidden: "Show Joko / temp sessions",
+    searchPlaceholder: "Filter by title, project, or path",
+    allSources: "All sources",
+    dialogue: "Dialogue",
+    missingDir: "Folder missing",
+    unsupported: "Unsupported format",
+    archived: "Archived",
+    empty: "No importable external coding agent sessions were found on this machine.",
+    noMatch: "No sessions match the current filters.",
+    selectAll: count => `Select all visible (${count})`,
+    selectedSummary: (count, size) => `${count} selected · ${size}`,
+    confirmLarge: (count, size) => `Import ${count} sessions (~${size}) in one batch?`,
+    importButton: count => count > 0 ? `Import selected (${count})` : "Import selected",
+    confirmImport: "Confirm batch import",
+    cancelImport: "Stop import",
+    done: "Done & rescan",
+    running: (done, total) => `Importing in background: ${done} / ${total}`,
+    finished: (ready, action, failed) => `Import finished: ${ready} ready · ${action} need folder · ${failed} failed`,
+    openTask: "Open task",
+    relocatePlaceholder: "Enter an existing local directory path",
+    relocateButton: "Relocate folder",
+    relocated: "Folder updated and task is ready.",
+    hiddenNote: (imported, joko, temp) => `Hidden by default: ${imported} imported · ${joko} Joko-run · ${temp} temp`,
+    statusQueued: "Queued",
+    statusRunning: n => n > 0 ? `Writing messages (${n})` : "Reading transcript",
+    statusReady: (mode, harness) => mode === "native" ? `Native resume · ${harness}` : `Handoff · ${harness}`,
+    statusAction: "Original folder is missing — choose a local folder to continue",
+    statusFailed: issue => `Failed (${issue || "read-failed"})`,
+    statusCancelled: "Cancelled"
+  };
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= CONFIRM_BYTES) return `${(bytes / CONFIRM_BYTES).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+export interface ExternalSessionImportPanelProps {
+  readonly getClient: (signal?: AbortSignal) => ExternalSessionImportClient | undefined;
+  readonly locale: string;
+  readonly onOpenSession: (sessionId: string) => void;
+  readonly onRefreshSessions?: () => Promise<void> | void;
+}
+
+export function ExternalSessionImportPanel({
+  getClient,
+  locale,
+  onOpenSession,
+  onRefreshSessions
+}: ExternalSessionImportPanelProps): JSX.Element {
+  const copy = useMemo(() => externalImportCopy(locale), [locale]);
+  const [scan, setScan] = useState<ScanExternalSessionsResponse>();
+  const [job, setJob] = useState<ExternalSessionImportJob>();
+  const [scanning, setScanning] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const [includeHidden, setIncludeHidden] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirming, setConfirming] = useState(false);
+  const [relocateInputs, setRelocateInputs] = useState<Readonly<Record<string, string>>>({});
+  const [relocatingId, setRelocatingId] = useState<string>();
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  const runScan = useCallback(async (force: boolean, hidden = includeHidden) => {
+    const client = getClient();
+    if (!client) return;
+    setScanning(true);
+    setError(undefined);
+    try {
+      const latest = await client.getJob(undefined).catch(() => undefined);
+      if (alive.current && latest?.status === "running") setJob(latest);
+      const result = await client.scan({ includeHidden: hidden, force });
+      if (!alive.current) return;
+      setScan(result);
+      const validKeys = new Set(result.candidates.map(c => c.key));
+      setSelected(prev => new Set([...prev].filter(k => validKeys.has(k))));
+    } catch (err) {
+      if (alive.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (alive.current) setScanning(false);
+    }
+  }, [getClient, includeHidden]);
+
+  useEffect(() => {
+    void runScan(false, includeHidden);
+  }, [runScan, includeHidden]);
+
+  useEffect(() => {
+    if (!job || job.status !== "running") return;
+    const abort = new AbortController();
+    const client = getClient(abort.signal);
+    if (!client) return;
+    void (async () => {
+      try {
+        for await (const update of client.watch(job.requestId, abort.signal)) {
+          if (!alive.current || abort.signal.aborted) return;
+          setJob(update);
+          if (update.status !== "running") {
+            void onRefreshSessions?.();
+            return;
+          }
+        }
+      } catch {
+        if (!alive.current || abort.signal.aborted) return;
+        const latest = await client.getJob(job.requestId, abort.signal).catch(() => undefined);
+        if (alive.current && latest) {
+          setJob(latest);
+          if (latest.status !== "running") void onRefreshSessions?.();
+        }
+      }
+    })();
+    return () => abort.abort();
+  }, [job?.requestId, job?.status, getClient, onRefreshSessions]);
+
+  const visibleCandidates = useMemo(() => {
+    const kw = query.trim().toLowerCase();
+    return (scan?.candidates ?? []).filter(c => {
+      if (sourceFilter !== "all" && c.source !== sourceFilter) return false;
+      if (kw && !c.title.toLowerCase().includes(kw) && !c.groupName.toLowerCase().includes(kw)
+        && !(c.cwd ?? "").toLowerCase().includes(kw)) return false;
+      return true;
+    });
+  }, [scan, sourceFilter, query]);
+
+  const groups = useMemo(() => {
+    const map = new Map<string, ExternalSessionImportCandidate[]>();
+    for (const c of visibleCandidates) {
+      const list = map.get(c.groupKey) ?? [];
+      list.push(c);
+      map.set(c.groupKey, list);
+    }
+    return [...map.entries()].sort(([, a], [, b]) => Number(a[0]?.dialogue) - Number(b[0]?.dialogue));
+  }, [visibleCandidates]);
+
+  const selectableVisible = useMemo(() => visibleCandidates.filter(c => !c.unsupportedVersion), [visibleCandidates]);
+  const byKey = useMemo(() => new Map((scan?.candidates ?? []).map(c => [c.key, c] as const)), [scan]);
+  const picked = useMemo(() => [...selected].map(k => byKey.get(k)).filter((c): c is ExternalSessionImportCandidate => c !== undefined), [selected, byKey]);
+  const pickedBytes = useMemo(() => picked.reduce((sum, c) => sum + Number(c.sizeBytes), 0), [picked]);
+  const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every(c => selected.has(c.key));
+
+  const toggleKey = (key: string) => {
+    setConfirming(false);
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleAllVisible = () => {
+    setConfirming(false);
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const c of selectableVisible) next.delete(c.key);
+      } else {
+        for (const c of selectableVisible) next.add(c.key);
+      }
+      return next;
+    });
+  };
+
+  const startBatch = async () => {
+    const client = getClient();
+    if (!client || starting || picked.length === 0) return;
+    if (!confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) {
+      setConfirming(true);
+      return;
+    }
+    setStarting(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const nextJob = await client.start(picked.map(c => c.key).slice(0, MAX_IMPORT_KEYS));
+      if (!alive.current) return;
+      setJob(nextJob);
+      setSelected(new Set());
+      setConfirming(false);
+      if (nextJob.status !== "running") void onRefreshSessions?.();
+    } catch (err) {
+      if (alive.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (alive.current) setStarting(false);
+    }
+  };
+
+  const cancelBatch = async () => {
+    const client = getClient();
+    if (!client || !job) return;
+    try {
+      const res = await client.cancel(job.requestId);
+      if (alive.current && res.job) setJob(res.job);
+    } catch (err) {
+      if (alive.current) setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRelocate = async (sessionId: string) => {
+    const dir = (relocateInputs[sessionId] ?? "").trim();
+    const client = getClient();
+    if (!client || !dir) return;
+    setRelocatingId(sessionId);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      await client.relocate(sessionId, dir);
+      if (!alive.current) return;
+      setNotice(copy.relocated);
+      if (job) {
+        const refreshed = await client.getJob(job.requestId).catch(() => undefined);
+        if (alive.current && refreshed) setJob(refreshed);
+      }
+      void onRefreshSessions?.();
+    } catch (err) {
+      if (alive.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (alive.current) setRelocatingId(undefined);
+    }
+  };
+
+  const countStatus = (status: string) => job?.items.filter(i => i.status === status).length ?? 0;
+  const completedCount = job ? job.items.length - countStatus("queued") - countStatus("running") : 0;
+
+  return (
+    <section className="task-import-surface" data-testid="external-session-import-panel" style={{ marginTop: 16 }}>
+      <header className="task-import-header" style={{ padding: "12px 14px", borderBottom: "1px solid var(--line)" }}>
+        <div>
+          <h3 style={{ margin: 0, fontSize: "var(--text-14)", fontWeight: 600 }}>{copy.title}</h3>
+          <p style={{ margin: "4px 0 0", color: "var(--text-soft)", fontSize: "var(--text-12)" }}>{copy.description}</p>
+        </div>
+        <div className="task-import-header__actions">
+          <Button disabled={scanning || job?.status === "running"} onClick={() => void runScan(true)}>
+            <RefreshCw className={scanning ? "is-spinning" : undefined} aria-hidden="true" />
+            {scanning ? copy.scanning : copy.scan}
+          </Button>
+        </div>
+      </header>
+
+      {error && <div role="alert" style={{ padding: "8px 14px", color: "var(--red)", fontSize: "var(--text-12)" }}>{error}</div>}
+      {notice && <div role="status" style={{ padding: "8px 14px", color: "var(--accent)", fontSize: "var(--text-12)" }}>{notice}</div>}
+
+      {job ? (
+        <div style={{ padding: 14, display: "grid", gap: 10 }} data-testid="external-import-job">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <strong style={{ fontSize: "var(--text-13)" }}>
+              {job.status === "running"
+                ? copy.running(completedCount, job.items.length)
+                : copy.finished(countStatus("ready"), countStatus("action"), countStatus("failed"))}
+            </strong>
+            {job.status === "running" ? (
+              <Button onClick={() => void cancelBatch()}>{copy.cancelImport}</Button>
+            ) : (
+              <Button tone="primary" onClick={() => { setJob(undefined); void runScan(true); }}>{copy.done}</Button>
+            )}
+          </div>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }}>
+            {job.items.map(item => (
+              <li key={item.key} data-testid={`external-import-item-${item.key}`} style={{
+                padding: "8px 10px",
+                border: "1px solid var(--line)",
+                borderRadius: "var(--radius-sm)",
+                display: "grid",
+                gap: 6
+              }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    {item.status === "ready" ? <CheckCircle2 size={14} aria-hidden="true" />
+                      : item.status === "action" ? <AlertTriangle size={14} aria-hidden="true" />
+                        : item.status === "failed" ? <XCircle size={14} aria-hidden="true" />
+                          : <Clock size={14} aria-hidden="true" />}
+                    <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.title}</span>
+                    <small style={{ color: "var(--text-faint)" }}>{item.source}</small>
+                  </div>
+                  {item.status === "ready" && item.sessionId && (
+                    <Button onClick={() => onOpenSession(item.sessionId!)}>{copy.openTask}</Button>
+                  )}
+                </div>
+                <small style={{ color: "var(--text-soft)" }}>
+                  {item.status === "queued" ? copy.statusQueued
+                    : item.status === "running" ? copy.statusRunning(item.messagesWritten)
+                      : item.status === "ready" ? copy.statusReady(item.mode ?? "handoff", item.harnessLabel || item.harness || "Joko")
+                        : item.status === "action" ? copy.statusAction
+                          : item.status === "cancelled" ? copy.statusCancelled
+                            : copy.statusFailed(item.issue ?? "read-failed")}
+                </small>
+                {item.status === "action" && item.sessionId && (
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      type="text"
+                      className="task-import-search"
+                      aria-label={copy.relocatePlaceholder}
+                      placeholder={copy.relocatePlaceholder}
+                      value={relocateInputs[item.sessionId] ?? ""}
+                      onChange={e => setRelocateInputs(prev => ({ ...prev, [item.sessionId!]: e.target.value }))}
+                    />
+                    <Button
+                      disabled={relocatingId === item.sessionId || !(relocateInputs[item.sessionId] ?? "").trim()}
+                      onClick={() => void handleRelocate(item.sessionId!)}
+                    >
+                      <FolderOpen size={14} aria-hidden="true" />
+                      {copy.relocateButton}
+                    </Button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <div style={{ padding: 14, display: "grid", gap: 10 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <input
+              type="search"
+              className="task-import-search"
+              aria-label={copy.searchPlaceholder}
+              placeholder={copy.searchPlaceholder}
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+            />
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "var(--text-12)" }}>
+              <CheckboxControl checked={includeHidden} onChange={() => setIncludeHidden(v => !v)} />
+              <span>{copy.showHidden}</span>
+            </label>
+          </div>
+
+          {scan && scan.sources.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              <Button tone={sourceFilter === "all" ? "primary" : undefined} onClick={() => setSourceFilter("all")}>
+                {copy.allSources} ({scan.candidates.length})
+              </Button>
+              {scan.sources.map(src => (
+                <Button key={src.id} tone={sourceFilter === src.id ? "primary" : undefined} onClick={() => setSourceFilter(src.id)}>
+                  {src.label} ({src.count})
+                </Button>
+              ))}
+            </div>
+          )}
+
+          {scan?.hiddenCounts && (scan.hiddenCounts.imported > 0 || scan.hiddenCounts.joko > 0 || scan.hiddenCounts.temp > 0) && (
+            <small style={{ color: "var(--text-faint)" }}>
+              {copy.hiddenNote(scan.hiddenCounts.imported, scan.hiddenCounts.joko, scan.hiddenCounts.temp)}
+            </small>
+          )}
+
+          {!scan ? (
+            <p style={{ margin: 0, color: "var(--text-soft)", fontSize: "var(--text-12)" }}>{copy.scanning}</p>
+          ) : scan.candidates.length === 0 ? (
+            <p style={{ margin: 0, color: "var(--text-soft)", fontSize: "var(--text-12)" }}>{copy.empty}</p>
+          ) : visibleCandidates.length === 0 ? (
+            <p style={{ margin: 0, color: "var(--text-soft)", fontSize: "var(--text-12)" }}>{copy.noMatch}</p>
+          ) : (
+            <>
+              <label className="task-import-select-all">
+                <CheckboxControl
+                  checked={allVisibleSelected}
+                  disabled={selectableVisible.length === 0}
+                  onChange={toggleAllVisible}
+                />
+                <span>{copy.selectAll(selectableVisible.length)}</span>
+              </label>
+
+              {groups.map(([groupKey, items]) => (
+                <div key={groupKey} style={{ display: "grid", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "var(--text-12)", color: "var(--text-soft)" }}>
+                    <strong>{items[0]?.dialogue ? copy.dialogue : items[0]?.groupName}</strong>
+                    <span>{items.length}</span>
+                  </div>
+                  <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 4 }}>
+                    {items.map(c => {
+                      const disabled = Boolean(c.unsupportedVersion);
+                      return (
+                        <li key={c.key} style={{
+                          padding: "6px 10px",
+                          border: "1px solid var(--line)",
+                          borderRadius: "var(--radius-sm)",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8
+                        }}>
+                          <CheckboxControl
+                            checked={!disabled && selected.has(c.key)}
+                            disabled={disabled}
+                            onChange={() => toggleKey(c.key)}
+                            aria-label={c.title}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</div>
+                            <small style={{ color: "var(--text-faint)" }}>
+                              {c.sourceLabel} · {formatBytes(Number(c.sizeBytes))}
+                              {c.missingDir ? ` · ${copy.missingDir}` : ""}
+                              {c.archived ? ` · ${copy.archived}` : ""}
+                              {c.unsupportedVersion ? ` · ${copy.unsupported}` : ""}
+                            </small>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+
+              <footer style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
+                <small style={{ color: "var(--text-soft)" }}>
+                  {confirming
+                    ? copy.confirmLarge(picked.length, formatBytes(pickedBytes))
+                    : picked.length > 0 ? copy.selectedSummary(picked.length, formatBytes(pickedBytes)) : ""}
+                </small>
+                <Button tone="primary" disabled={picked.length === 0 || starting} onClick={() => void startBatch()}>
+                  <Check aria-hidden="true" />
+                  {confirming ? copy.confirmImport : copy.importButton(picked.length)}
+                </Button>
+              </footer>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,1181 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join } from "node:path";
+
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
+import {
+  MAX_TOOL_RESULT_DISPLAY_BYTES,
+  SESSION_IMPORT_KEY_RE,
+  adapterFor,
+  buildSessionHandoffContext,
+  normalizeWorkingDirForStorage,
+  repairImportedSessionTitle,
+  scanImportableSessions,
+  sessionImportKey,
+  type ClassifyEnv,
+  type ImportCandidate,
+  type ImportItemIssue,
+  type ImportItemView,
+  type ImportJobView,
+  type ImportScanResult,
+  type ImportSourceId,
+  type ImportTargetHarness,
+  type JokoPaths,
+  type NativeHarness,
+  type NormalizedMessage,
+  type SourceAdapter,
+  type SourceSession
+} from "@joko/agent-import";
+import {
+  ExternalSessionImportCandidateSchema,
+  ExternalSessionImportHiddenCountsSchema,
+  ExternalSessionImportItemSchema,
+  ExternalSessionImportJobSchema,
+  ExternalSessionImportService,
+  ExternalSessionImportSourceErrorSchema,
+  ExternalSessionImportSourceSummarySchema,
+  GetExternalSessionImportJobResponseSchema,
+  RelocateExternalImportedSessionResponseSchema,
+  ScanExternalSessionsResponseSchema,
+  StartExternalSessionImportResponseSchema,
+  CancelExternalSessionImportResponseSchema,
+  type ExternalSessionImportJob
+} from "@joko/contracts";
+import type { EventPayload, MessageBlock, NativeSessionBinding } from "@joko/core";
+import {
+  OperationalStore,
+  SESSION_RUNTIME_HANDOFF_SCOPE,
+  readRuntimeHandoffRecord,
+  type StoredBackend,
+  type StoredTarget
+} from "@joko/store";
+
+import type { ConnectionManager } from "./connection-manager.js";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
+
+const IMPORT_RECORDS_OWNER = "external-session-import-records";
+const IMPORT_JOBS_OWNER = "external-session-import-jobs";
+const IMPORT_CONCURRENCY = 2;
+const IMPORT_MAX_KEYS = 500;
+const IMPORT_JOB_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface StoredImportRecord {
+  readonly key: string;
+  readonly sessionId: string;
+  readonly source: ImportSourceId;
+  readonly sourceSessionId: string;
+  readonly originalCwd: string | null;
+  readonly mode: "native" | "handoff";
+  readonly harness: ImportTargetHarness;
+  readonly harnessLabel: string | null;
+  readonly status: "ready" | "action";
+  readonly issue: ImportItemIssue | null;
+  readonly importedAt: number;
+}
+
+interface StoredImportJob {
+  readonly keys: readonly string[];
+  readonly view: ImportJobView;
+}
+
+interface ActiveJob {
+  view: ImportJobView;
+  readonly keys: readonly string[];
+  readonly controller: AbortController;
+  readonly done: Promise<void>;
+}
+
+export interface ExternalSessionImportManagerOptions {
+  readonly store: OperationalStore;
+  readonly dataDirectory: string;
+  readonly homeDir?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
+  readonly jokoPaths?: JokoPaths;
+  readonly classifyEnv?: ClassifyEnv;
+  readonly adapters?: readonly SourceAdapter[];
+  readonly now?: () => number;
+  readonly isBackendEnabled?: (backendId: string) => boolean;
+}
+
+export interface ExternalSessionScanFilter {
+  readonly includeHidden?: boolean;
+  readonly force?: boolean;
+  readonly source?: string;
+  readonly projectDir?: string;
+  readonly query?: string;
+  readonly signal?: AbortSignal;
+}
+
+function stableId(prefix: string, seed: string): string {
+  return `${prefix}-${createHash("sha256").update(seed).digest("hex").slice(0, 24)}`;
+}
+
+function directoryExists(dir: string | null | undefined): boolean {
+  if (!dir) return false;
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function nativeHarnessForBackend(backend: StoredBackend): NativeHarness | undefined {
+  const kind = backend.descriptor.adapterKind;
+  const id = backend.descriptor.id.toLowerCase();
+  if (kind === "claude-code" || id === "claude-code" || id === "claude") return "claude";
+  if (kind === "codex" || id === "codex") return "codex";
+  if (kind === "pi" || id === "pi") return "pi";
+  return undefined;
+}
+
+function isLocalUsableBackend(backend: StoredBackend, isEnabled: (id: string) => boolean): boolean {
+  const d = backend.descriptor;
+  if (!isEnabled(d.id)) return false;
+  if (d.health === "unavailable") return false;
+  if (d.adapterKind === "hosted") return false;
+  if (d.capabilities.get("model.remote_execution")?.supported === true) return false;
+  return true;
+}
+
+function stringifyMessageContent(content: unknown, maxBytes: number): string {
+  let raw = "";
+  if (typeof content === "string") raw = content;
+  else if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      if (typeof part === "string") {
+        if (part) parts.push(part);
+        continue;
+      }
+      if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+      const rec = part as Record<string, unknown>;
+      if (typeof rec["text"] === "string" && rec["text"]) parts.push(rec["text"]);
+      else if (typeof rec["content"] === "string" && rec["content"]) parts.push(rec["content"]);
+    }
+    raw = parts.join("\n");
+  } else if (content && typeof content === "object") {
+    const rec = content as Record<string, unknown>;
+    if (typeof rec["text"] === "string") raw = rec["text"];
+    else if (typeof rec["output"] === "string") raw = rec["output"];
+    else {
+      try { raw = JSON.stringify(content); } catch { raw = ""; }
+    }
+  }
+  const clean = raw.replace(/\0/gu, "");
+  if (Buffer.byteLength(clean, "utf8") <= maxBytes) return clean;
+  let clipped = clean.slice(0, maxBytes);
+  while (clipped.length > 0 && Buffer.byteLength(clipped, "utf8") > maxBytes) {
+    clipped = clipped.slice(0, Math.floor(clipped.length * 0.9));
+  }
+  return `${clipped}\n[truncated]`;
+}
+
+function normalizedMessageToEventPayload(
+  message: NormalizedMessage,
+  index: number,
+  maxToolResultBytes: number
+): EventPayload | undefined {
+  if (message.role === "user" || message.role === "assistant") {
+    const text = stringifyMessageContent(message.content, 256 * 1024).trim();
+    if (!text) return undefined;
+    const blocks: MessageBlock[] = [{ kind: "text", text }];
+    return { type: "message_complete", role: message.role, blocks };
+  }
+  if (message.role === "thinking") {
+    const text = stringifyMessageContent(message.content, 64 * 1024).trim();
+    if (!text) return undefined;
+    return { type: "message_complete", role: "assistant", blocks: [{ kind: "thinking", text, redacted: false }] };
+  }
+  if (message.role === "tool_use") {
+    const rec = message.content && typeof message.content === "object" && !Array.isArray(message.content)
+      ? message.content as Record<string, unknown>
+      : undefined;
+    const name = typeof rec?.["name"] === "string" && rec["name"].trim() ? rec["name"].trim().slice(0, 128) : "tool";
+    const callId = (message.toolUseId && message.toolUseId.trim()) ? message.toolUseId.trim().slice(0, 256) : `imp-call-${index}`;
+    const inputSource = rec?.["input"] ?? rec?.["arguments"] ?? message.content;
+    const input = stringifyMessageContent(inputSource, 32 * 1024);
+    return { type: "tool_start", callId, name, input };
+  }
+  if (message.role === "tool_result") {
+    const rec = message.content && typeof message.content === "object" && !Array.isArray(message.content)
+      ? message.content as Record<string, unknown>
+      : undefined;
+    const name = typeof rec?.["name"] === "string" && rec["name"].trim() ? rec["name"].trim().slice(0, 128) : "tool";
+    const callId = (message.toolUseId && message.toolUseId.trim()) ? message.toolUseId.trim().slice(0, 256) : `imp-call-${index}`;
+    const output = stringifyMessageContent(rec?.["output"] ?? rec?.["content"] ?? message.content, maxToolResultBytes);
+    const isError = rec?.["isError"] === true || rec?.["is_error"] === true;
+    return { type: "tool_result", callId, name, output, isError };
+  }
+  return undefined;
+}
+
+function cloneJobView(view: ImportJobView): ImportJobView {
+  return {
+    ...view,
+    items: view.items.map(item => ({ ...item }))
+  };
+}
+
+export class ExternalSessionImportManager {
+  readonly #store: OperationalStore;
+  readonly #dataDirectory: string;
+  readonly #homeDir: string;
+  readonly #env: NodeJS.ProcessEnv;
+  readonly #platform: NodeJS.Platform;
+  readonly #jokoPaths: JokoPaths;
+  readonly #classifyEnv?: ClassifyEnv;
+  readonly #adapters?: readonly SourceAdapter[];
+  readonly #now: () => number;
+  readonly #isBackendEnabled: (backendId: string) => boolean;
+  readonly #jobs = new Map<string, ActiveJob>();
+  readonly #reservedKeys = new Set<string>();
+  readonly #listeners = new Map<string, Set<(view: ImportJobView) => void>>();
+  #recovered = false;
+  #disposed = false;
+
+  constructor(options: ExternalSessionImportManagerOptions) {
+    this.#store = options.store;
+    this.#dataDirectory = options.dataDirectory;
+    this.#homeDir = options.homeDir ?? homedir();
+    this.#env = options.env ?? process.env;
+    this.#platform = options.platform ?? process.platform;
+    this.#jokoPaths = options.jokoPaths ?? { dataDirectories: [options.dataDirectory] };
+    this.#classifyEnv = options.classifyEnv;
+    this.#adapters = options.adapters;
+    this.#now = options.now ?? Date.now;
+    this.#isBackendEnabled = options.isBackendEnabled ?? (() => true);
+  }
+
+  close(): void {
+    this.#disposed = true;
+    for (const job of this.#jobs.values()) {
+      job.controller.abort();
+    }
+    this.#listeners.clear();
+  }
+
+  #readImportRecords(): StoredImportRecord[] {
+    const records: StoredImportRecord[] = [];
+    for (const row of this.#store.listSettings("service", IMPORT_RECORDS_OWNER)) {
+      const value = row.value as Partial<StoredImportRecord> | null;
+      if (value && typeof value === "object" && typeof value.key === "string" && typeof value.sessionId === "string") {
+        records.push(value as StoredImportRecord);
+      }
+    }
+    return records;
+  }
+
+  #findImportRecordBySession(sessionId: string): StoredImportRecord | undefined {
+    return this.#readImportRecords().find(record => record.sessionId === sessionId);
+  }
+
+  #liveImportedMap(): Map<string, StoredImportRecord> {
+    const map = new Map<string, StoredImportRecord>();
+    for (const record of this.#readImportRecords()) {
+      const session = this.#store.findSession(record.sessionId);
+      if (session && session.descriptor.deletedAt === undefined) {
+        map.set(record.key, record);
+      }
+    }
+    return map;
+  }
+
+  #nativeDeletedKeys(): Set<string> {
+    const deleted = new Set<string>();
+    const backends = new Map(this.#store.listBackends().map(b => [b.descriptor.id, b] as const));
+    for (const session of this.#store.listSessions({ includeArchived: true, includeDeleted: true, excludeHidden: false })) {
+      if (session.descriptor.deletedAt === undefined) continue;
+      const nativeId = session.descriptor.binding.nativeSessionId;
+      if (!nativeId) continue;
+      const backend = backends.get(session.descriptor.backendId);
+      const harness = backend ? nativeHarnessForBackend(backend) : undefined;
+      if (harness) deleted.add(sessionImportKey(harness, nativeId));
+    }
+    return deleted;
+  }
+
+  async scan(filter: ExternalSessionScanFilter = {}): Promise<ImportScanResult> {
+    filter.signal?.throwIfAborted();
+    const liveImported = this.#liveImportedMap();
+    const result = await scanImportableSessions({
+      homeDir: this.#homeDir,
+      env: this.#env,
+      platform: this.#platform,
+      jokoPaths: this.#jokoPaths,
+      ...(this.#classifyEnv ? { classifyEnv: this.#classifyEnv } : {}),
+      ...(this.#adapters ? { adapters: this.#adapters } : {}),
+      importedKeys: new Set(liveImported.keys()),
+      nativeDeletedKeys: this.#nativeDeletedKeys(),
+      force: filter.force,
+      now: this.#now(),
+      signal: filter.signal
+    });
+    const kw = filter.query?.trim().toLowerCase() ?? "";
+    const dir = filter.projectDir?.trim().replace(/[\\/]+$/u, "").toLowerCase() ?? "";
+    const sourceFilter = filter.source?.trim().toLowerCase() ?? "";
+    const candidates = result.candidates.filter((c) => {
+      if (!filter.includeHidden && c.hidden !== null) return false;
+      if (sourceFilter && c.source !== sourceFilter) return false;
+      if (dir && (c.groupPath ?? "").toLowerCase() !== dir && !(c.cwd ?? "").toLowerCase().startsWith(dir)) return false;
+      if (kw && !c.title.toLowerCase().includes(kw) && !(c.cwd ?? "").toLowerCase().includes(kw)
+        && !c.groupName.toLowerCase().includes(kw)) return false;
+      return true;
+    });
+    const countsBySource = new Map<ImportSourceId, number>();
+    for (const c of candidates) {
+      countsBySource.set(c.source, (countsBySource.get(c.source) ?? 0) + 1);
+    }
+    const sources = result.sources
+      .map(s => ({ ...s, count: countsBySource.get(s.id) ?? 0 }))
+      .filter(s => s.count > 0);
+    return {
+      candidates,
+      hiddenCounts: result.hiddenCounts,
+      sources,
+      sourceErrors: result.sourceErrors,
+      scannedAt: result.scannedAt
+    };
+  }
+
+  #persistJob(job: StoredImportJob): void {
+    if (this.#disposed) return;
+    try {
+      this.#store.setSetting("service", IMPORT_JOBS_OWNER, job.view.requestId, job, this.#now());
+    } catch {
+      // Store may already be closed during teardown.
+    }
+  }
+
+  #readPersistedJobs(): StoredImportJob[] {
+    const out: StoredImportJob[] = [];
+    for (const row of this.#store.listSettings("service", IMPORT_JOBS_OWNER)) {
+      const val = row.value as Partial<StoredImportJob> | null;
+      if (val && typeof val === "object" && Array.isArray(val.keys) && val.view && typeof val.view.requestId === "string") {
+        out.push(val as StoredImportJob);
+      }
+    }
+    return out;
+  }
+
+  #emit(view: ImportJobView): void {
+    const listeners = this.#listeners.get(view.requestId);
+    if (!listeners || listeners.size === 0) return;
+    const snapshot = cloneJobView(view);
+    for (const listener of [...listeners]) {
+      try { listener(snapshot); } catch { /* Listener errors cannot abort background import. */ }
+    }
+  }
+
+  subscribeJob(requestId: string, listener: (view: ImportJobView) => void): () => void {
+    let set = this.#listeners.get(requestId);
+    if (!set) {
+      set = new Set();
+      this.#listeners.set(requestId, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.#listeners.delete(requestId);
+    };
+  }
+
+  getJob(requestId?: string | null): ImportJobView | null {
+    if (requestId) {
+      const active = this.#jobs.get(requestId);
+      if (active) return cloneJobView(active.view);
+      const saved = this.#store.findSetting("service", IMPORT_JOBS_OWNER, requestId)?.value as StoredImportJob | undefined;
+      return saved?.view ? cloneJobView(saved.view) : null;
+    }
+    let latest: ImportJobView | null = null;
+    for (const job of this.#jobs.values()) {
+      if (!latest || job.view.startedAt > latest.startedAt) latest = job.view;
+    }
+    for (const saved of this.#readPersistedJobs()) {
+      if (!latest || saved.view.startedAt > latest.startedAt) latest = saved.view;
+    }
+    return latest ? cloneJobView(latest) : null;
+  }
+
+  async waitForJob(requestId: string): Promise<ImportJobView | null> {
+    const active = this.#jobs.get(requestId);
+    if (active) await active.done;
+    return this.getJob(requestId);
+  }
+
+  recoverInterruptedImports(): void {
+    if (this.#recovered || this.#disposed) return;
+    this.#recovered = true;
+    const now = this.#now();
+    for (const saved of this.#readPersistedJobs()) {
+      if (this.#jobs.has(saved.view.requestId)) continue;
+      if (saved.view.status !== "running") {
+        if (saved.view.finishedAt !== null && now - saved.view.finishedAt > IMPORT_JOB_RETENTION_MS) {
+          this.#store.deleteSetting("service", IMPORT_JOBS_OWNER, saved.view.requestId);
+        }
+        continue;
+      }
+      const resumedView: ImportJobView = {
+        ...cloneJobView(saved.view),
+        items: saved.view.items.map(item => item.status === "running"
+          ? { ...item, status: "queued", step: null }
+          : { ...item })
+      };
+      this.#launchJob(resumedView, [...saved.keys]);
+    }
+  }
+
+  async start(rawKeys: readonly string[]): Promise<ImportJobView> {
+    const normalizedKeys: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawKeys) {
+      const key = typeof raw === "string" ? raw.trim() : "";
+      if (!key || !SESSION_IMPORT_KEY_RE.test(key)) {
+        throw new Error(`Invalid session import key: ${raw}`);
+      }
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalizedKeys.push(key);
+      if (normalizedKeys.length > IMPORT_MAX_KEYS) {
+        throw new Error(`At most ${IMPORT_MAX_KEYS} sessions can be imported in a single batch.`);
+      }
+    }
+    if (normalizedKeys.length === 0) {
+      throw new Error("Select at least one session to import.");
+    }
+
+    const inFlight = new Set<string>(this.#reservedKeys);
+    for (const other of this.#jobs.values()) {
+      if (other.view.status !== "running") continue;
+      for (const item of other.view.items) {
+        if (item.status === "queued" || item.status === "running") inFlight.add(item.key);
+      }
+    }
+    const unique = normalizedKeys.filter(k => !inFlight.has(k));
+    if (unique.length === 0) {
+      const running = [...this.#jobs.values()].find(
+        j => j.view.status === "running" && normalizedKeys.some(k => j.keys.includes(k))
+      );
+      if (running) return cloneJobView(running.view);
+    }
+
+    for (const k of unique) this.#reservedKeys.add(k);
+    try {
+      const scan = await scanImportableSessions({
+        homeDir: this.#homeDir,
+        env: this.#env,
+        platform: this.#platform,
+        jokoPaths: this.#jokoPaths,
+        ...(this.#adapters ? { adapters: this.#adapters } : {}),
+        now: this.#now()
+      });
+      const liveImported = this.#liveImportedMap();
+      const now = this.#now();
+      const items: ImportItemView[] = unique.map((key) => {
+        const already = liveImported.get(key);
+        const found = scan.byKey.get(key);
+        if (already) {
+          return {
+            key,
+            source: already.source,
+            title: found?.candidate.title ?? key,
+            status: already.status,
+            step: null,
+            messagesWritten: 0,
+            mode: already.mode,
+            harness: already.harness,
+            harnessLabel: already.harnessLabel,
+            issue: already.issue,
+            sessionId: already.sessionId
+          };
+        }
+        const sourceId = (found?.session.source ?? key.split(":")[0]) as ImportSourceId;
+        if (!found) {
+          return {
+            key,
+            source: sourceId,
+            title: key,
+            status: "failed",
+            step: null,
+            messagesWritten: 0,
+            mode: null,
+            harness: null,
+            harnessLabel: null,
+            issue: "not-found",
+            sessionId: null
+          };
+        }
+        if (found.session.unsupportedVersion) {
+          return {
+            key,
+            source: sourceId,
+            title: found.candidate.title,
+            status: "failed",
+            step: null,
+            messagesWritten: 0,
+            mode: null,
+            harness: null,
+            harnessLabel: null,
+            issue: "unsupported-version",
+            sessionId: null
+          };
+        }
+        return {
+          key,
+          source: sourceId,
+          title: found.candidate.title,
+          status: "queued",
+          step: null,
+          messagesWritten: 0,
+          mode: null,
+          harness: null,
+          harnessLabel: null,
+          issue: null,
+          sessionId: null
+        };
+      });
+      const hasWork = items.some(item => item.status === "queued");
+      const view: ImportJobView = {
+        requestId: randomUUID(),
+        status: hasWork ? "running" : "done",
+        items,
+        startedAt: now,
+        finishedAt: hasWork ? null : now
+      };
+      if (!hasWork) {
+        this.#persistJob({ keys: unique, view });
+        return cloneJobView(view);
+      }
+      this.#launchJob(view, unique, scan.byKey);
+      return cloneJobView(view);
+    } finally {
+      for (const k of unique) this.#reservedKeys.delete(k);
+    }
+  }
+
+  cancel(requestId: string): { readonly cancelled: boolean; readonly job: ImportJobView | null } {
+    const job = this.#jobs.get(requestId);
+    if (!job || job.view.status !== "running") {
+      return { cancelled: false, job: this.getJob(requestId) };
+    }
+    job.controller.abort();
+    for (const item of job.view.items) {
+      if (item.status === "queued") {
+        item.status = "cancelled";
+        item.step = null;
+      }
+    }
+    this.#persistJob({ keys: job.keys, view: job.view });
+    this.#emit(job.view);
+    return { cancelled: true, job: cloneJobView(job.view) };
+  }
+
+  async relocateImportedSession(sessionId: string, rawWorkingDir: string): Promise<{
+    readonly sessionId: string;
+    readonly targetId: string;
+    readonly workingDir: string;
+  }> {
+    const trimmed = rawWorkingDir.trim();
+    if (!trimmed || trimmed.includes("\0") || !isAbsolute(trimmed)) {
+      throw new Error("A valid absolute local directory path is required.");
+    }
+    if (!directoryExists(trimmed)) {
+      throw new Error("The selected directory does not exist on this computer.");
+    }
+    const realDir = normalizeWorkingDirForStorage(realpathSync(trimmed)) ?? realpathSync(trimmed);
+    const record = this.#findImportRecordBySession(sessionId);
+    if (!record) {
+      throw new Error("The specified task is not an imported external session.");
+    }
+    const session = this.#store.findSession(sessionId);
+    if (!session || session.descriptor.deletedAt !== undefined) {
+      throw new Error("The imported task is no longer available.");
+    }
+    const destTarget = this.#ensureLocalTarget(session.descriptor.backendId, realDir, false);
+    const nextGeneration = session.descriptor.binding.generation + 1;
+    const nextBinding: NativeSessionBinding = {
+      ...session.descriptor.binding,
+      generation: nextGeneration
+    };
+    if (session.descriptor.targetId !== destTarget.descriptor.id) {
+      this.#store.relocateSessionTarget({
+        sessionId,
+        expectedRevision: session.revision,
+        expectedGeneration: session.descriptor.binding.generation,
+        targetId: destTarget.descriptor.id,
+        projectId: destTarget.descriptor.id,
+        binding: nextBinding,
+        movedAt: this.#now()
+      });
+      const existingHandoff = this.#store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId)?.value;
+      if (existingHandoff !== undefined) {
+        try {
+          const parsed = readRuntimeHandoffRecord(existingHandoff);
+          if (parsed.injection) {
+            this.#store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, {
+              ...parsed,
+              generation: nextGeneration,
+              injection: { ...parsed.injection, generation: nextGeneration, binding: nextBinding }
+            }, this.#now());
+          }
+        } catch {
+          // Leave malformed handoff untouched.
+        }
+      }
+    }
+    const updatedRecord: StoredImportRecord = {
+      ...record,
+      originalCwd: realDir,
+      status: "ready",
+      issue: null
+    };
+    this.#store.setSetting("service", IMPORT_RECORDS_OWNER, record.key, updatedRecord, this.#now());
+    for (const job of this.#jobs.values()) {
+      const item = job.view.items.find(i => i.sessionId === sessionId);
+      if (item) {
+        item.status = "ready";
+        item.issue = null;
+        this.#persistJob({ keys: job.keys, view: job.view });
+        this.#emit(job.view);
+      }
+    }
+    for (const saved of this.#readPersistedJobs()) {
+      if (this.#jobs.has(saved.view.requestId)) continue;
+      const item = saved.view.items.find(i => i.sessionId === sessionId);
+      if (item && (item.status !== "ready" || item.issue !== null)) {
+        item.status = "ready";
+        item.issue = null;
+        this.#persistJob(saved);
+      }
+    }
+    return { sessionId, targetId: destTarget.descriptor.id, workingDir: realDir };
+  }
+
+  #launchJob(
+    view: ImportJobView,
+    keys: readonly string[],
+    preScanned?: ReadonlyMap<string, { readonly candidate: ImportCandidate; readonly session: SourceSession }>
+  ): void {
+    const controller = new AbortController();
+    const job: ActiveJob = {
+      view,
+      keys,
+      controller,
+      done: Promise.resolve()
+    };
+    this.#jobs.set(view.requestId, job);
+    this.#persistJob({ keys, view });
+    const run = this.#runJob(job, preScanned).catch(() => undefined);
+    (job as { done: Promise<void> }).done = run;
+  }
+
+  async #runJob(
+    job: ActiveJob,
+    preScanned?: ReadonlyMap<string, { readonly candidate: ImportCandidate; readonly session: SourceSession }>
+  ): Promise<void> {
+    let byKey = preScanned;
+    if (!byKey) {
+      try {
+        const scanned = await scanImportableSessions({
+          homeDir: this.#homeDir,
+          env: this.#env,
+          platform: this.#platform,
+          jokoPaths: this.#jokoPaths,
+          ...(this.#adapters ? { adapters: this.#adapters } : {}),
+          now: this.#now(),
+          signal: job.controller.signal
+        });
+        byKey = scanned.byKey;
+      } catch {
+        byKey = new Map();
+      }
+    }
+    const queue = job.keys.filter((key) => {
+      const item = job.view.items.find(i => i.key === key);
+      if (!item || (item.status !== "queued" && item.status !== "running")) return false;
+      if (!byKey!.has(key)) {
+        item.status = "failed";
+        item.issue = "not-found";
+        item.step = null;
+        return false;
+      }
+      return true;
+    });
+    const workers = Array.from({ length: Math.min(IMPORT_CONCURRENCY, queue.length) }, async () => {
+      for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
+        const item = job.view.items.find(i => i.key === key);
+        if (!item) continue;
+        if (this.#disposed || job.controller.signal.aborted) {
+          item.status = "cancelled";
+          item.step = null;
+          continue;
+        }
+        const entry = byKey!.get(key);
+        if (!entry) {
+          item.status = "failed";
+          item.issue = "not-found";
+          item.step = null;
+          continue;
+        }
+        await this.#importOne(job, item, entry.session, entry.candidate);
+      }
+    });
+    await Promise.all(workers);
+    if (this.#disposed) {
+      this.#persistJob({ keys: job.keys, view: job.view });
+      return;
+    }
+    for (const item of job.view.items) {
+      if (item.status === "queued" || item.status === "running") {
+        item.status = job.controller.signal.aborted ? "cancelled" : "failed";
+        item.step = null;
+      }
+    }
+    job.view.status = job.controller.signal.aborted ? "cancelled" : "done";
+    job.view.finishedAt = this.#now();
+    this.#persistJob({ keys: job.keys, view: job.view });
+    this.#emit(job.view);
+  }
+
+  #resolveBackend(adapter: SourceAdapter): {
+    readonly backend: StoredBackend;
+    readonly harness: ImportTargetHarness;
+    readonly harnessLabel: string;
+    readonly nativeMatch: boolean;
+  } | undefined {
+    const usable = this.#store.listBackends().filter(b => isLocalUsableBackend(b, this.#isBackendEnabled));
+    if (usable.length === 0) return undefined;
+
+    if (adapter.native) {
+      const exact = usable.find(b => nativeHarnessForBackend(b) === adapter.native);
+      if (exact) {
+        return { backend: exact, harness: adapter.native, harnessLabel: exact.descriptor.displayName, nativeMatch: true };
+      }
+    }
+    if (adapter.preferredPluginEngine) {
+      const needle = adapter.preferredPluginEngine;
+      const plugin = usable.find(b => b.descriptor.adapterKind === ACP_ENGINE_KIND
+        && `${b.descriptor.id} ${b.descriptor.displayName}`.toLowerCase().includes(needle));
+      if (plugin) {
+        return { backend: plugin, harness: "acp", harnessLabel: plugin.descriptor.displayName, nativeMatch: false };
+      }
+    }
+    const preferredOrder: readonly NativeHarness[] = ["pi", "claude", "codex"];
+    for (const h of preferredOrder) {
+      const candidate = usable.find(b => nativeHarnessForBackend(b) === h);
+      if (candidate) {
+        return { backend: candidate, harness: h, harnessLabel: candidate.descriptor.displayName, nativeMatch: false };
+      }
+    }
+    const fallback = usable[0]!;
+    const harness: ImportTargetHarness = nativeHarnessForBackend(fallback) ?? "acp";
+    return { backend: fallback, harness, harnessLabel: fallback.descriptor.displayName, nativeMatch: false };
+  }
+
+  #ensureLocalTarget(backendId: string, workspaceRoot: string, dialogue: boolean): StoredTarget {
+    const existing = this.#store.listTargets().find((t) => {
+      const meta = t.metadata as Record<string, unknown> | undefined;
+      const active = (meta?.["state"] === undefined || meta?.["state"] === "active") && meta?.["deletedAt"] === undefined;
+      return active && t.descriptor.backendId === backendId && t.descriptor.remoteWorkspace === undefined
+        && t.descriptor.trusted && t.descriptor.workspaceRoot === workspaceRoot;
+    });
+    if (existing) return existing;
+    const now = this.#now();
+    const id = stableId("target-import", `${backendId}\0${workspaceRoot}`);
+    const displayName = dialogue ? "Dialogue" : (basename(workspaceRoot) || workspaceRoot);
+    return this.#store.upsertTarget({
+      id,
+      backendId,
+      displayName,
+      workspaceRoot,
+      managed: dialogue,
+      trusted: true
+    }, dialogue ? { kind: "dialogue" } : {}, now);
+  }
+
+  async #importOne(
+    job: ActiveJob,
+    item: ImportItemView,
+    source: SourceSession,
+    candidate: ImportCandidate
+  ): Promise<void> {
+    const adapter = this.#adapters?.find(a => a.id === source.source) ?? adapterFor(source.source);
+    if (!adapter) {
+      item.status = "failed";
+      item.issue = "read-failed";
+      item.step = null;
+      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#emit(job.view);
+      return;
+    }
+    if (source.unsupportedVersion) {
+      item.status = "failed";
+      item.issue = "unsupported-version";
+      item.step = null;
+      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#emit(job.view);
+      return;
+    }
+
+    const existingLive = this.#liveImportedMap().get(item.key);
+    if (existingLive) {
+      item.status = existingLive.status;
+      item.issue = existingLive.issue;
+      item.mode = existingLive.mode;
+      item.harness = existingLive.harness;
+      item.harnessLabel = existingLive.harnessLabel;
+      item.sessionId = existingLive.sessionId;
+      item.step = null;
+      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#emit(job.view);
+      return;
+    }
+
+    const route = this.#resolveBackend(adapter);
+    if (!route) {
+      item.status = "failed";
+      item.issue = "read-failed";
+      item.step = null;
+      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#emit(job.view);
+      return;
+    }
+
+    const signal = job.controller.signal;
+    item.status = "running";
+    item.step = "messages";
+    item.harness = route.harness;
+    item.harnessLabel = route.harnessLabel;
+    this.#emit(job.view);
+
+    const now = this.#now();
+    const baseSessionId = stableId(`imp-${source.source}`, `${source.source}\0${source.sourceSessionId}`);
+    const existingRow = this.#store.findSession(baseSessionId);
+    const sessionId = existingRow && existingRow.descriptor.deletedAt !== undefined
+      ? `${baseSessionId}-${now.toString(36)}`
+      : baseSessionId;
+
+    try {
+      const messages: NormalizedMessage[] = [];
+      const payloads: Array<{ readonly payload: EventPayload; readonly emittedAt: number }> = [];
+      for await (const msg of adapter.parse(source, {
+        jokoSessionId: sessionId,
+        signal,
+        maxToolResultBytes: MAX_TOOL_RESULT_DISPLAY_BYTES
+      })) {
+        if (signal.aborted || this.#disposed) throw new Error("cancelled");
+        messages.push(msg);
+        const payload = normalizedMessageToEventPayload(msg, payloads.length, MAX_TOOL_RESULT_DISPLAY_BYTES);
+        if (payload) {
+          payloads.push({ payload, emittedAt: Number.isFinite(msg.createdAt) && msg.createdAt > 0 ? msg.createdAt : now });
+          item.messagesWritten = payloads.length;
+          if (payloads.length % 25 === 0) this.#emit(job.view);
+        }
+      }
+      if (signal.aborted || this.#disposed) throw new Error("cancelled");
+      if (payloads.length === 0) {
+        item.status = "failed";
+        item.issue = "empty";
+        item.step = null;
+        this.#persistJob({ keys: job.keys, view: job.view });
+        this.#emit(job.view);
+        return;
+      }
+
+      item.step = "verify";
+      this.#emit(job.view);
+
+      const normalizedCwd = normalizeWorkingDirForStorage(source.cwd);
+      const dialogue = candidate.dialogue || source.dialogue === true || normalizedCwd === null;
+      const missingDir = !dialogue && normalizedCwd !== null && !directoryExists(normalizedCwd);
+
+      let targetWorkspaceRoot: string;
+      if (!dialogue && !missingDir && normalizedCwd !== null) {
+        targetWorkspaceRoot = normalizeWorkingDirForStorage(realpathSync(normalizedCwd)) ?? normalizedCwd;
+      } else {
+        targetWorkspaceRoot = join(this.#dataDirectory, "imported-dialogue", route.backend.descriptor.id);
+        mkdirSync(targetWorkspaceRoot, { recursive: true });
+      }
+      const target = this.#ensureLocalTarget(route.backend.descriptor.id, targetWorkspaceRoot, dialogue || missingDir);
+
+      const mode: "native" | "handoff" = route.nativeMatch && !missingDir && Boolean(source.sourceSessionId)
+        ? "native"
+        : "handoff";
+      const binding: NativeSessionBinding = mode === "native"
+        ? { opaqueRef: source.sourceSessionId, nativeSessionId: source.sourceSessionId, generation: 1 }
+        : { opaqueRef: `import:${sessionId}`, generation: 1 };
+
+      const title = repairImportedSessionTitle(candidate.title, adapter.label, messages);
+      const handoffText = buildSessionHandoffContext(messages, {
+        sourceLabel: adapter.label,
+        title,
+        cwd: normalizedCwd
+      });
+
+      const firstModel = route.backend.descriptor.models.find(m => m.available);
+      const createdAt = source.createdAt > 0 ? source.createdAt : now;
+      const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
+
+      let committed: StoredImportRecord | undefined;
+      this.#store.transaction((store) => {
+        const raced = this.#liveImportedMap().get(item.key);
+        if (raced) {
+          committed = raced;
+          return;
+        }
+        store.createSession({
+          id: sessionId,
+          backendId: route.backend.descriptor.id,
+          targetId: target.descriptor.id,
+          ...(dialogue || missingDir ? {} : { projectId: target.descriptor.id }),
+          title,
+          binding,
+          pinned: false,
+          archived: source.archived,
+          permissionMode: "ask",
+          planMode: false,
+          fastMode: false,
+          ...(firstModel ? { providerId: firstModel.providerId, modelId: firstModel.modelId } : {}),
+          createdAt,
+          updatedAt
+        });
+        for (const [index, entry] of payloads.entries()) {
+          store.appendEventIfAbsent({
+            id: `imp-${sessionId}-${index}`,
+            backendId: route.backend.descriptor.id,
+            targetId: target.descriptor.id,
+            sessionId,
+            generation: binding.generation,
+            emittedAt: entry.emittedAt,
+            traceId: `external-import:${job.view.requestId}:${index}`,
+            payload: entry.payload,
+            metadata: {
+              namespace: "joko.external_import",
+              fields: {
+                source: source.source,
+                sourceSessionId: source.sourceSessionId,
+                mode,
+                messageIndex: index
+              }
+            }
+          });
+        }
+        if (mode === "handoff" && handoffText.trim().length > 0) {
+          store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, {
+            format: 1,
+            generation: binding.generation,
+            parked: [],
+            injection: {
+              generation: binding.generation,
+              binding,
+              text: handoffText
+            }
+          }, now);
+        }
+        const record: StoredImportRecord = {
+          key: item.key,
+          sessionId,
+          source: source.source,
+          sourceSessionId: source.sourceSessionId,
+          originalCwd: normalizedCwd,
+          mode,
+          harness: route.harness,
+          harnessLabel: route.harnessLabel,
+          status: missingDir ? "action" : "ready",
+          issue: missingDir ? "missing-dir" : null,
+          importedAt: now
+        };
+        store.setSetting("service", IMPORT_RECORDS_OWNER, item.key, record, now);
+        committed = record;
+      });
+
+      const finalRecord = committed!;
+      item.title = title;
+      item.sessionId = finalRecord.sessionId;
+      item.mode = finalRecord.mode;
+      item.messagesWritten = payloads.length;
+      item.status = finalRecord.status;
+      item.issue = finalRecord.issue;
+      item.step = null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const cancelled = signal.aborted || this.#disposed;
+      item.status = cancelled ? "cancelled" : "failed";
+      item.step = null;
+      item.sessionId = null;
+      item.issue = cancelled ? null : /ENOSPC/u.test(message) ? "disk-full" : "read-failed";
+    } finally {
+      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#emit(job.view);
+    }
+  }
+}
+
+function toProtoJob(view: ImportJobView): ExternalSessionImportJob {
+  return create(ExternalSessionImportJobSchema, {
+    requestId: view.requestId,
+    status: view.status,
+    startedAtMs: BigInt(view.startedAt),
+    ...(view.finishedAt === null ? {} : { finishedAtMs: BigInt(view.finishedAt) }),
+    items: view.items.map(item => create(ExternalSessionImportItemSchema, {
+      key: item.key,
+      source: item.source,
+      title: item.title,
+      status: item.status,
+      ...(item.step === null ? {} : { step: item.step }),
+      messagesWritten: item.messagesWritten,
+      ...(item.mode === null ? {} : { mode: item.mode }),
+      ...(item.harness === null ? {} : { harness: item.harness }),
+      ...(item.harnessLabel ? { harnessLabel: item.harnessLabel } : {}),
+      ...(item.issue === null ? {} : { issue: item.issue }),
+      ...(item.sessionId === null ? {} : { sessionId: item.sessionId })
+    }))
+  });
+}
+
+export function createExternalSessionImportService(
+  dependencies: {
+    readonly manager: ExternalSessionImportManager;
+    readonly connections: ConnectionManager;
+    readonly store: OperationalStore;
+  },
+  shutdownSignal?: AbortSignal
+): ServiceImpl<typeof ExternalSessionImportService> {
+  const assertActiveEditor = (deviceId: string) => {
+    const device = dependencies.store.getDevice(deviceId);
+    if (device.state !== "active" || !["web", "desktop", "mobile"].includes(device.kind)) {
+      throw new ConnectError("An active paired editor is required.", Code.PermissionDenied);
+    }
+  };
+  const authenticate = (context: HandlerContext): string => {
+    context.signal.throwIfAborted();
+    const actor = dependencies.connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+    assertActiveEditor(actor.deviceId);
+    return actor.deviceId;
+  };
+  return {
+    async scanExternalSessions(request, context) {
+      authenticate(context);
+      const scan = await dependencies.manager.scan({
+        includeHidden: request.includeHidden,
+        force: request.force,
+        ...(request.source === undefined ? {} : { source: request.source }),
+        ...(request.projectDir === undefined ? {} : { projectDir: request.projectDir }),
+        ...(request.query === undefined ? {} : { query: request.query }),
+        signal: context.signal
+      });
+      return create(ScanExternalSessionsResponseSchema, {
+        candidates: scan.candidates.map(c => create(ExternalSessionImportCandidateSchema, {
+          key: c.key,
+          source: c.source,
+          sourceLabel: c.sourceLabel,
+          sourceSessionId: c.sourceSessionId,
+          title: c.title,
+          ...(c.cwd === null ? {} : { cwd: c.cwd }),
+          groupKey: c.groupKey,
+          groupLabel: c.groupLabel,
+          groupName: c.groupName,
+          ...(c.groupPath === null ? {} : { groupPath: c.groupPath }),
+          dialogue: c.dialogue,
+          createdAtMs: BigInt(c.createdAt),
+          updatedAtMs: BigInt(c.updatedAt),
+          archived: c.archived,
+          sizeBytes: BigInt(Math.max(0, Math.trunc(c.sizeBytes))),
+          estimatedMessages: c.estimatedMessages,
+          native: c.native,
+          missingDir: c.missingDir,
+          ...(c.hidden === null ? {} : { hidden: c.hidden }),
+          ...(c.unsupportedVersion === null ? {} : { unsupportedVersion: c.unsupportedVersion })
+        })),
+        hiddenCounts: create(ExternalSessionImportHiddenCountsSchema, scan.hiddenCounts),
+        sources: scan.sources.map(s => create(ExternalSessionImportSourceSummarySchema, s)),
+        sourceErrors: scan.sourceErrors.map(e => create(ExternalSessionImportSourceErrorSchema, e)),
+        scannedAtMs: BigInt(scan.scannedAt)
+      });
+    },
+    async startExternalSessionImport(request, context) {
+      authenticate(context);
+      try {
+        const job = await dependencies.manager.start(request.keys);
+        return create(StartExternalSessionImportResponseSchema, { job: toProtoJob(job) });
+      } catch (error) {
+        throw new ConnectError(error instanceof Error ? error.message : String(error), Code.InvalidArgument);
+      }
+    },
+    getExternalSessionImportJob(request, context) {
+      authenticate(context);
+      const job = dependencies.manager.getJob(request.requestId ?? null);
+      return create(GetExternalSessionImportJobResponseSchema, {
+        ...(job ? { job: toProtoJob(job) } : {})
+      });
+    },
+    cancelExternalSessionImport(request, context) {
+      authenticate(context);
+      if (!request.requestId.trim()) throw new ConnectError("request_id is required.", Code.InvalidArgument);
+      const result = dependencies.manager.cancel(request.requestId.trim());
+      return create(CancelExternalSessionImportResponseSchema, {
+        cancelled: result.cancelled,
+        ...(result.job ? { job: toProtoJob(result.job) } : {})
+      });
+    },
+    async relocateExternalImportedSession(request, context) {
+      authenticate(context);
+      if (!request.sessionId.trim() || !request.workingDir.trim()) {
+        throw new ConnectError("session_id and working_dir are required.", Code.InvalidArgument);
+      }
+      try {
+        const result = await dependencies.manager.relocateImportedSession(request.sessionId.trim(), request.workingDir.trim());
+        return create(RelocateExternalImportedSessionResponseSchema, result);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const code = message.includes("not an imported") || message.includes("no longer available")
+          ? Code.NotFound
+          : Code.InvalidArgument;
+        throw new ConnectError(message, code);
+      }
+    },
+    async *watchExternalSessionImport(request, context) {
+      const deviceId = authenticate(context);
+      const requestId = request.requestId.trim();
+      if (!requestId) throw new ConnectError("request_id is required.", Code.InvalidArgument);
+      const initial = dependencies.manager.getJob(requestId);
+      if (!initial) throw new ConnectError("Import job not found.", Code.NotFound);
+      const queue: ImportJobView[] = [];
+      let wake: (() => void) | undefined;
+      const notify = () => { const resolve = wake; wake = undefined; resolve?.(); };
+      const unsubscribe = dependencies.manager.subscribeJob(requestId, (next) => {
+        queue.push(next);
+        notify();
+      });
+      const unsubscribeRevoked = typeof dependencies.connections.onDeviceRevoked === "function"
+        ? dependencies.connections.onDeviceRevoked(deviceId, notify)
+        : () => {};
+      const onAbort = () => notify();
+      context.signal.addEventListener("abort", onAbort, { once: true });
+      shutdownSignal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        yield toProtoJob(initial);
+        if (initial.status !== "running") return;
+        while (!context.signal.aborted && !shutdownSignal?.aborted) {
+          if (queue.length === 0) {
+            await new Promise<void>((resolve) => { wake = resolve; });
+            if (context.signal.aborted || shutdownSignal?.aborted) break;
+          }
+          assertActiveEditor(deviceId);
+          while (queue.length > 0) {
+            const next = queue.shift()!;
+            yield toProtoJob(next);
+            if (next.status !== "running") return;
+          }
+        }
+      } finally {
+        unsubscribe();
+        unsubscribeRevoked();
+        context.signal.removeEventListener("abort", onAbort);
+        shutdownSignal?.removeEventListener("abort", onAbort);
+      }
+    }
+  };
+}

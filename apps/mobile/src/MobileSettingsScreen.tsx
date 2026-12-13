@@ -38,6 +38,7 @@ import { MobileVoiceDictionaryReadOnlyScreen } from "./MobileVoiceDictionaryRead
 import { MobileAccountUsageSummary } from "./MobileAccountUsageSummary";
 import { MobileHandheldSettingsSection } from "./MobileHandheldSettingsSection";
 import { MobileSavedMemoryScreen } from "./MobileSavedMemoryScreen";
+import { MobileSessionImportSheet } from "./MobileSessionImportSheet";
 import { MobileSpeakerFilterScreen } from "./MobileSpeakerFilterScreen";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";
 import type { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dictionary-readonly-controller";
@@ -69,7 +70,7 @@ export interface MobileSettingsColors {
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
-  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi">>;
+  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
 
 export interface MobileSettingsScreenProps {
   readonly wallpaper?: MobileWallpaperStore;
@@ -102,6 +103,7 @@ export interface MobileSettingsScreenProps {
   readonly onConnections: () => void;
   readonly onDevices: () => void;
   readonly onTaskSharing?: () => void;
+  readonly onOpenSession?: (sessionId: string) => void;
   readonly appVersion?: string;
 }
 
@@ -193,6 +195,12 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   useEffect(() => {
     if (memoryOwner && memoryApi?.ownerKey !== memoryOwner) setMemoryOwner(undefined);
   }, [memoryApi?.ownerKey, memoryOwner]);
+  const [importOwner, setImportOwner] = useState<string>();
+  const importApi = foreground && current && state.taskSource?.kind !== "joined" && state.status === "connected"
+    ? client.externalSessionImportApi?.() : undefined;
+  useEffect(() => {
+    if (importOwner && importApi?.ownerKey !== importOwner) setImportOwner(undefined);
+  }, [importApi?.ownerKey, importOwner]);
   const usageLabels = usageCopy(locale.effectiveLocale);
   const saveGeneration = useRef(0);
   const unknownReceiptSeen = useRef(false);
@@ -365,6 +373,12 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     return <MobileSavedMemoryScreen key={memoryOwner} api={memoryApi} colors={colors} locale={locale.effectiveLocale}
       pending={state.pending.some(item => item.kind === "memory-settings")} onBack={() => setMemoryOwner(undefined)} />;
   }
+  if (importApi && importOwner === importApi.ownerKey) {
+    return <MobileSessionImportSheet key={importOwner} api={importApi} colors={colors} locale={locale.effectiveLocale}
+      online={online} onBack={() => setImportOwner(undefined)}
+      onOpenSession={props.onOpenSession}
+      onRefresh={() => client.refresh?.()} />;
+  }
   if (usageOpen && client.readComputerUsage && state.taskSource?.kind !== "joined") {
     const scope = JSON.stringify([foreground, state.status, state.activeProfileId, state.owner?.generation.toString(),
       current?.ownerKey, current?.profile.entryId, current?.device.version?.revision?.value.toString()]);
@@ -524,6 +538,9 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     {memoryApi && <NavigationRow label={locale.effectiveLocale === "zh-CN" ? "记忆设置" : "Memory settings"}
       description={locale.effectiveLocale === "zh-CN" ? "管理此节点上的个人与项目记忆" : "Manage personal and project memories on this node"}
       colors={colors} onPress={() => setMemoryOwner(memoryApi.ownerKey)} />}
+    {importApi && <NavigationRow label={locale.effectiveLocale === "zh-CN" ? "导入其他 AI 工具历史" : "Import from other AI tools"}
+      description={locale.effectiveLocale === "zh-CN" ? "跨项目扫描并批量导入 21 款编码工具的任务" : "Scan across projects and batch import tasks from 21 coding tools"}
+      colors={colors} onPress={() => setImportOwner(importApi.ownerKey)} />}
 
     {props.onTaskSharing && <>
       <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.sharing.title")}</Text>

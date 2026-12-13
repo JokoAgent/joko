@@ -1301,6 +1301,7 @@ export function App() {
                   onBack={() => { setSharingSessionId(undefined); void client.select().then(() => setPage("settings")); }} onOpenTask={() => setPage("task")} /> :
                 page === "settings" ? <MobileSettingsScreen colors={colors} state={state} foreground={foreground} wallpaper={mobileWallpaper}
                   onTaskSharing={() => { setSharingSessionId(undefined); setPage("task-sharing"); }}
+                  onOpenSession={(sessionId) => { void client.refresh().then(() => client.select(sessionId)).then(() => setPage("task")); }}
                   theme={theme} locale={locale} diagnostics={diagnostics} voiceDictionary={voiceDictionary}
                   readOnlyDictionary={readOnlyDictionary}
                   updates={updates} updateActions={mobileUpdateActions} push={push} client={client}

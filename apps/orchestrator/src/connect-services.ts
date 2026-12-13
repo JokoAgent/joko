@@ -171,6 +171,7 @@ import {
 } from "./artifact-maintenance.js";
 import { NATIVE_PI_SETTINGS_DEFAULTS, type OrchestratorApplication, type SessionContextDefaultsResolver } from "./application.js";
 import { composerDraftService } from "./composer-draft-service.js";
+import { createExternalSessionImportService } from "./external-session-import.js";
 import { projectBackgroundTaskHistory } from "./background-task-history.js";
 import { withObservedNativeUserPresentation } from "./native-history.js";
 import {
@@ -1312,6 +1313,16 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
   const services = createConnectServices(application, projectionShutdownSignal);
   router.service(contract.ComposerDraftService, withConnectErrors(composerDraftService(application, projectionShutdownSignal)),
     { readMaxBytes: contract.pairedDraftWireBytes + 8192, writeMaxBytes: contract.pairedDraftWireBytes + 8192 });
+  if (application.externalSessionImport) {
+    router.service(
+      contract.ExternalSessionImportService,
+      withConnectErrors(createExternalSessionImportService({
+        manager: application.externalSessionImport,
+        connections: application.connections,
+        store: application.store
+      }, projectionShutdownSignal))
+    );
+  }
   if (application.hostedAgents) router.service(contract.HostedAgentService, createHostedAgentConnectService(application.hostedAgents.connectOptions()),
     { readMaxBytes: HOSTED_AGENT_WIRE_ENVELOPE_BYTES, writeMaxBytes: HOSTED_AGENT_WIRE_ENVELOPE_BYTES });
   if (application.inputHandoff && application.nativeInputHandoff && application.devicePeers) router.service(contract.InputHandoffService,
