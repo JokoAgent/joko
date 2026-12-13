@@ -23,6 +23,67 @@ const reference: CodeHostPullRequestReference = {
 };
 
 describe("authenticated code-host Provider", () => {
+  it("loads script detail pages, thread replies and branch rules only for the original authorized head", async () => {
+    const sha = "a".repeat(40);
+    let active = true;
+    const finished = { hasNextPage: false, endCursor: null };
+    const more = (endCursor: string) => ({ hasNextPage: true, endCursor });
+    const routes: string[] = [];
+    const graph = (pull: object, node?: object) => jsonResponse({ data: {
+      repository: { pullRequest: { headRefOid: sha, ...pull } }, node
+    } });
+    const provider = new AuthenticatedCodeHostProvider({
+      authorization: authorization(), credentialSource: credentialSource("gho_in_memory", () => active),
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+        routes.push(url.pathname + url.search);
+        if (url.pathname.includes("/rules/branches/")) return jsonResponse([{
+          ruleset_id: 7, type: "required_status_checks", parameters: {
+            required_status_checks: [{ context: "build", private_key: "never return" }], unrecognized: "never return"
+          }
+        }]);
+        if (url.pathname !== "/graphql") return jsonResponse({
+          state: "open", draft: false, merged: false, merged_at: null, title: "PR", head: { ref: "topic", sha }, base: { ref: "stable/v1" }
+        });
+        const vars = JSON.parse(String(init?.body)).variables;
+        if (vars.after === "comments-1") return graph({ comments: { nodes: [{ id: "c2", body: "Second" }], pageInfo: finished } });
+        if (vars.thread === "t1" && vars.after === "replies-1") return graph({}, {
+          id: "t1", comments: { nodes: [{ id: "r2", body: "Another reply", email: "never return" }], pageInfo: finished }
+        });
+        if (vars.after === "reviews-1") return graph({
+          headRefOid: "b".repeat(40), reviews: { nodes: [{ id: "other-head" }], pageInfo: finished }
+        });
+        return graph({
+          comments: { nodes: [{ id: "c1", body: "First" }], pageInfo: more("comments-1") },
+          reviews: { nodes: [{ id: "review" }], pageInfo: more("reviews-1") },
+          reviewThreads: { nodes: [{ id: "t1", isResolved: false, comments: {
+            nodes: [{ id: "r1", body: "Original" }], pageInfo: more("replies-1"), totalCount: 2
+          } }], pageInfo: finished }
+        });
+      }
+    });
+    const options = { ...requestOptions(), purpose: "follow" as const, scriptObservation: true };
+    const { scriptObservation } = await provider.getPullRequest(reference, options);
+    const load = scriptObservation!.loadDetails!;
+    expect(routes).toHaveLength(2);
+    const comments = await load("comments", options.signal, false);
+    expect(comments).toMatchObject({ partial: false, items: [{ id: "c1" }, { id: "c2" }] });
+    expect(await load("comments", options.signal, false)).toEqual(comments);
+    expect(routes).toHaveLength(3);
+    const threads = await load("threads", options.signal, false);
+    expect(threads).toMatchObject({ partial: false, items: [
+      { id: "t1", comments: [{ id: "r1", body: "Original" }, { id: "r2", body: "Another reply" }] }
+    ] });
+    expect(await load("reviews", options.signal, false)).toMatchObject({ partial: true, items: [{ id: "review" }] });
+    const rules = await load("rules", options.signal, false);
+    expect(routes.at(-1)).toBe("/repos/acme/private-repository/rules/branches/stable%2Fv1?per_page=100&page=1");
+    expect(rules).toMatchObject({ partial: false, items: [{ ruleset_id: 7, checks: [{ context: "build" }] }] });
+    expect(JSON.stringify({ threads, rules })).not.toMatch(/never return|gho_in_memory/u);
+    active = false;
+    await expect(load("comments", options.signal, false)).rejects.toThrow();
+    expect(routes).toHaveLength(6);
+  });
+
   it("limits script observations to the exact GitHub head and rechecks the credential before reuse", async () => {
     const sha = "a".repeat(40);
     let active = true;

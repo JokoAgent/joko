@@ -4,7 +4,7 @@ import {
   boundedCodeHostChecks, boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle,
   isSupportedPublicReference, parseCodeHostPullRequestReference,
   type CodeHostProvider, type CodeHostProviderResult, type CodeHostPullRequestReference,
-  type CodeHostScriptDetailKind, type CodeHostScriptFact, type CodeHostSessionAuthorizationPort
+  type CodeHostScriptDetailKind, type CodeHostScriptFact, type CodeHostScriptFields, type CodeHostSessionAuthorizationPort
 } from "@joko/code-host";
 import { redactSecrets } from "@joko/core";
 import { operationBodyHash, scheduleGithubJournalPrefix, type OperationalStore } from "@joko/store";
@@ -39,15 +39,19 @@ function parameters(params: Readonly<Record<string, unknown>>, method: string) {
   if (Object.keys(params).some(key => !["pr", "device", "kind", "after", "freshness", "limit", "item", "view"].includes(key)) ||
     !record(pr) || device !== undefined && device !== "local" || typeof limit !== "number" || !Number.isInteger(limit) ||
     limit < 1 || limit > 100 || freshness !== undefined && freshness !== "refresh" && freshness !== "cached_or_refresh" ||
-    view !== undefined && view !== "panel" || after !== undefined && (typeof after !== "string" || tooLarge(after)) ||
+    view !== undefined && (view !== "panel" || kind !== "checks" && kind !== "reviews") ||
+    after !== undefined && (typeof after !== "string" || tooLarge(after)) ||
     item !== undefined && (typeof item !== "string" || tooLarge(item)) ||
     method === "github.get_pr_details" && kind === undefined || kind !== undefined && !kinds.some(candidate => candidate === kind)) return invalid();
-  const url = typeof pr.url === "string" && Object.keys(pr).length === 1 ? pr.url
+  if (pr.provider !== undefined && pr.provider !== "github" || pr.host !== undefined && pr.host !== "github.com") return invalid();
+  const keys = Object.keys(pr).filter(key => key !== "provider" && key !== "host");
+  const url = typeof pr.url === "string" && keys.length === 1 ? pr.url
     : typeof pr.repo === "string" && /^[a-z0-9-]+\/[a-z0-9_.-]+$/iu.test(pr.repo) &&
-      Number.isSafeInteger(pr.number) && Object.keys(pr).length === 2 ? `https://github.com/${pr.repo}/pull/${pr.number}` : "";
+      Number.isSafeInteger(pr.number) && keys.length === 2 ? `https://github.com/${pr.repo}/pull/${pr.number}` : "";
   const reference = parseCodeHostPullRequestReference(url);
-  if (!reference || !isSupportedPublicReference(reference) || url.toLowerCase().replace(/\/$/u, "") !== reference.webUrl) return invalid();
-  return { reference, kind: kind as CodeHostScriptDetailKind | undefined, after, item, limit, refresh: freshness === "refresh" };
+  if (!reference || !isSupportedPublicReference(reference) || !/^https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+\/pull\/[1-9]\d*(?:\/(?:files|commits|checks))?\/?(?:[?#].*)?$/iu.test(url)) return invalid();
+  return { reference, kind: kind as CodeHostScriptDetailKind | undefined, after, item,
+    panel: view === "panel", limit: view === "panel" && method === "github.get_pr_details" ? 300 : limit, refresh: freshness === "refresh" };
 }
 
 function cursor(value: unknown): string { return Buffer.from(JSON.stringify(value)).toString("base64url"); }
@@ -69,19 +73,23 @@ type Observation = { result: CodeHostProviderResult; at: number; refreshAt: numb
 type Cache = { observation?: Observation; retryAt?: number; journal?: Journal; account?: number };
 type StoredJournal = Omit<Journal, "signatures"> & { format: 1; observedAt: number; signatures: [string, string][] };
 const maxPageBytes = 180 * 1024;
-function page<T>(items: readonly T[], limit: number) {
+function page<T>(items: readonly T[], limit: number, maximum = maxPageBytes) {
   const output: T[] = [];
   let size = 0;
   for (const item of items) {
     size += Buffer.byteLength(JSON.stringify(item)) + 1;
-    if (output.length >= limit || size > maxPageBytes) break;
+    if (output.length >= limit || size > maximum) break;
     output.push(item);
   }
   return output;
 }
 function cleanFact(row: CodeHostScriptFact): CodeHostScriptFact {
-  const clean: Record<string, string | number | boolean> = {};
-  for (const [key, value] of Object.entries(row)) clean[key] = typeof value === "string" ? redactSecrets(value) : value;
+  const clean: Record<string, string | number | boolean | readonly CodeHostScriptFields[]> = {};
+  for (const [key, value] of Object.entries(row)) {
+    clean[key] = typeof value === "string" ? redactSecrets(value) : typeof value === "object"
+      ? value.map(child => Object.fromEntries(Object.entries(child).map(([field, item]) =>
+        [field, typeof item === "string" ? redactSecrets(item) : item]))) : value;
+  }
   return { ...clean, id: redactSecrets(row.id) };
 }
 
@@ -116,11 +124,24 @@ export class ScheduleScriptGithub {
       this.#cache.delete(scope);
       this.#cache.set(scope, cache);
       while (this.#cache.size > 64) this.#cache.delete(this.#cache.keys().next().value!);
-      const observation = await this.#observe(cache, reference, authorization?.sessionOwnerId, signal, guard, args.refresh);
+      let observation = await this.#observe(cache, reference, authorization?.sessionOwnerId, signal, guard, args.refresh);
       guard();
       if (!observation) return { ok: false, errorCode: "GITHUB_UNAVAILABLE", source_device: "local" };
       const source = observation.result.scriptObservation;
       source?.assertCurrent();
+      if (source?.loadDetails && method !== "github.get_pr_status") {
+        const details = { ...source.details };
+        const requested = method === "github.get_pr_changes" ? kinds.slice(0, 4) : [args.kind!];
+        for (const kind of requested) {
+          guard();
+          const loaded = await source.loadDetails(kind, signal, args.panel && method === "github.get_pr_details", guard);
+          guard();
+          source.assertCurrent();
+          if (loaded) details[kind] = loaded;
+          else delete details[kind];
+        }
+        observation = { ...observation, result: { ...observation.result, scriptObservation: { ...source, details } } };
+      }
       if (method === "github.get_pr_changes" && authorization && this.options.vault && source?.journalScope) {
         const key = scheduleGithubJournalPrefix + scope;
         const aad = JSON.stringify([key, source.journalScope()]);
@@ -243,14 +264,15 @@ function present(method: string, scope: string, args: ReturnType<typeof paramete
     if (!source) return { ok: false, errorCode: "DETAILS_UNAVAILABLE", kind, snapshot };
     const facts = source.items.map(cleanFact).filter(fact => !item ||
       fact.id === item || String(fact.databaseId ?? "") === item || fact.context === item);
-    const revision = hash([scope, cache.account, activity?.headSha, kind, item, facts]);
+    const revision = hash([scope, cache.account, activity?.headSha, kind, item, args.panel, source.partial, facts]);
     const start = after ? decode(after) : undefined;
     const offset = start ? start["offset"] : 0;
     if (start && start["revision"] !== revision || typeof offset !== "number" || !Number.isSafeInteger(offset) ||
       offset < 0 || offset > facts.length) return { ok: false, errorCode: "RESYNC_REQUIRED", snapshot };
     const items = page(facts.slice(offset), limit), end = offset + items.length;
     return { ok: true, snapshot, kind, items, partial: source.partial, observed_at: at, has_more: end < facts.length,
-      next_cursor: end < facts.length ? cursor({ revision, offset: end }) : null };
+      source_device: "local", head_sha: activity?.headSha ?? null, errors: source.partial ? ["GITHUB_DETAILS_INCOMPLETE"] : [],
+      next_cursor: cursor({ revision, offset: end }) };
   }
   const facts = new Map<string, { kind: string; fact: CodeHostScriptFact }>();
   const add = (kind: string, fact: CodeHostScriptFact) => facts.set(JSON.stringify([kind, fact.id]), { kind, fact });
@@ -281,7 +303,7 @@ function present(method: string, scope: string, args: ReturnType<typeof paramete
   }
   journal.signatures = signatures;
   // A stale or evicted cursor always requires a new baseline, never a partial replay.
-  journal.events = page(journal.events.reverse(), 1_000).reverse();
+  journal.events = page(journal.events.reverse(), 1_000, 4 * 1024 * 1024).reverse();
   cache.journal = journal;
   const next = (sequence: number) => cursor({ scope, generation: journal.generation, sequence });
   const start = after ? decode(after) : undefined;

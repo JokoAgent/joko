@@ -115,7 +115,8 @@ describe("GitHub script observations", () => {
     const { call, anonymous, authorized } = fixture();
     await expect(call("status", {}, false)).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
     for (const params of [{ device: "peer" }, { pr: { url: "https://gitlab.com/group/name/-/merge_requests/3" } },
-      { pr: { url: "https://github.com/acme/project/pull/7", number: 2 } }, { limit: 101 }, { token: "secret" }]) {
+      { pr: { url: "https://github.com/acme/project/pull/7", number: 2 } }, { limit: 101 }, { token: "secret" },
+      { view: "panel", kind: "threads" }, { pr: { host: "invalid.example", repo: "Acme/Project", number: 7 } }]) {
       await expect(call("status", params)).rejects.toMatchObject({ code: "INVALID_ARGS" });
     }
     expect(anonymous).not.toHaveBeenCalled();
@@ -125,10 +126,32 @@ describe("GitHub script observations", () => {
     });
     expect(anonymous).toHaveBeenCalledTimes(1);
     expect(await call("status")).toMatchObject({ pr: { title: "Bound PR" }, partial: false });
+    expect(await call("status", { pr: { provider: "github", url: "https://github.com/acme/project/pull/7/files#diff" } }))
+      .toMatchObject({ pr: { title: "Bound PR", url: "https://github.com/acme/project/pull/7" } });
     await call("status", { freshness: "refresh" });
     expect(authorized).toHaveBeenCalledTimes(1);
     expect(authorized).toHaveBeenCalledWith(expect.objectContaining({ number: 7 }),
       expect.objectContaining({ sessionOwnerId: "task", scriptObservation: true }));
+  });
+
+  it("rechecks the grant between detail pages and redacts nested replies before presentation", async () => {
+    const f = fixture();
+    const source = f.result();
+    const loadDetails = vi.fn(async (_kind: string, _signal: AbortSignal, _panel: boolean, assertAccess?: () => void) => {
+      assertAccess?.();
+      return { partial: false, items: [{ id: "thread", comments: [{ id: "reply", body: "Authorization: Bearer private" }] }] };
+    });
+    f.authorized.mockResolvedValueOnce({ ...source, scriptObservation: { ...source.scriptObservation, loadDetails } });
+    const value = await f.call("details", { kind: "threads" });
+    expect(value).toMatchObject({ items: [{ id: "thread", comments: [{ id: "reply", body: "Authorization: [REDACTED]" }] }] });
+    expect(JSON.stringify(value)).not.toContain("private");
+    loadDetails.mockImplementationOnce(async (_kind, _signal, _panel, assertAccess) => {
+      f.capabilities.length = 0;
+      assertAccess!();
+      throw new Error("A second page must not start.");
+    });
+    await expect(f.call("changes")).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    expect(loadDetails).toHaveBeenCalledTimes(2);
   });
 
   it("rejects association changes and revoked grants during a read", async () => {
@@ -144,7 +167,9 @@ describe("GitHub script observations", () => {
     const f = fixture();
     const first = await f.call("details", { kind: "comments", limit: 1 });
     expect(first).toMatchObject({ items: [{ id: "c1" }], has_more: true });
-    expect(await f.call("details", { kind: "comments", after: first.next_cursor })).toMatchObject({ items: [{ id: "c2" }], has_more: false });
+    const last = await f.call("details", { kind: "comments", after: first.next_cursor });
+    expect(last).toMatchObject({ items: [{ id: "c2" }], has_more: false, head_sha: "a".repeat(40), source_device: "local", errors: [] });
+    expect(await f.call("details", { kind: "comments", after: last.next_cursor })).toMatchObject({ items: [], has_more: false });
     const baseline = await f.call("changes");
     expect(baseline).toMatchObject({ baseline: true, events: [] });
     f.advance();

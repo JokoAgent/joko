@@ -14,7 +14,7 @@ import {
   type GhCliTokenSource
 } from "./gh-cli-token-source.js";
 import { isSupportedPublicReference } from "./public-provider.js";
-import { githubScriptObservation } from "./github-script-observation.js";
+import { githubScriptObservation, type ScriptPageRequest } from "./github-script-observation.js";
 import { githubGraphQlActivity, githubGraphQlChecks, githubPullRequestActivity, githubRestHasConflicts } from "./github-pull-request-activity.js";
 import { boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle } from "./validation.js";
 
@@ -37,7 +37,7 @@ const PULL_REQUEST_CHECK_FIELDS = (script: boolean) => `
             totalCount
             checkRunCountsByState { state count }
             statusContextCountsByState { state count }
-            pageInfo { hasNextPage }
+            pageInfo { hasNextPage ${script ? "endCursor" : ""} }
             nodes {
               __typename
               ... on CheckRun {
@@ -54,14 +54,14 @@ const PULL_REQUEST_REVIEW_QUERY = (follow: boolean, script = false) => `query($o
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       reviewThreads(first: 100) {
-        nodes { isResolved ${script ? "id isOutdated path line comments(last: 1) { nodes { body updatedAt author { login } } totalCount }" : ""} }
-        pageInfo { hasNextPage }
+        nodes { isResolved ${script ? "id isOutdated path line comments(first: 1) { nodes { id databaseId body createdAt updatedAt author { login } } totalCount pageInfo { hasNextPage endCursor } }" : ""} }
+        pageInfo { hasNextPage ${script ? "endCursor" : ""} }
       }
       ${PULL_REQUEST_CHECK_FIELDS(script)}
       ${script ? `
       baseRef { name branchProtectionRule { id requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks } }
-      comments(first: 100) { nodes { id databaseId body createdAt updatedAt author { login } } pageInfo { hasNextPage } }
-      reviews(first: 100) { nodes { id databaseId body state submittedAt updatedAt author { login } } pageInfo { hasNextPage } }
+      comments(first: 100) { nodes { id databaseId body createdAt updatedAt author { login } } pageInfo { hasNextPage endCursor } }
+      reviews(first: 100) { nodes { id databaseId body state submittedAt updatedAt author { login } } pageInfo { hasNextPage endCursor } }
       ` : ""}
       ${follow ? "mergeStateStatus reviewDecision" : ""}
     }
@@ -239,7 +239,10 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       ...(checks?.summary === undefined ? {} : { checks: checks.summary }),
       ...(options.scriptObservation ? { scriptObservation: {
         ...githubScriptObservation(raw, currentReview, observedCredential.generation,
-          () => this.#assertFences(authorization, observedCredential, reference)),
+          () => this.#assertFences(authorization, observedCredential, reference), {
+            query: (page, signal) => this.#readReview(reference, observedCredential, signal, true, true, page),
+            rules: (branch, page, signal) => this.#readPullRequest(reference, observedCredential, signal, { branch, page })
+          }),
         journalScope: () => {
           this.#assertFences(authorization, observedCredential, reference);
           // A renewed lease may have a new generation for the same credential.
@@ -277,13 +280,14 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
   async #readPullRequest(
     reference: CodeHostPullRequestReference,
     credential: GhCliCredentialLease,
-    signal: AbortSignal
+    signal: AbortSignal,
+    rules?: { branch: string; page: number }
   ): Promise<unknown> {
     const request = combinedAbortSignal(signal, this.#restTimeoutMs, "REST");
     try {
       let response: Response;
       try {
-        response = await this.#fetch(restApiUrl(reference), {
+        response = await this.#fetch(rules ? branchRulesUrl(reference, rules.branch, rules.page) : restApiUrl(reference), {
           method: "GET",
           headers: authenticatedHeaders(credential.token, false),
           credentials: "omit",
@@ -317,13 +321,15 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
     credential: GhCliCredentialLease,
     signal: AbortSignal,
     follow: boolean,
-    script = false
+    script = false,
+    page?: ScriptPageRequest
   ): Promise<Readonly<Record<string, unknown>> | undefined> {
     const request = combinedAbortSignal(signal, this.#graphQlTimeoutMs, "GraphQL");
     try {
       const body = JSON.stringify({
-        query: PULL_REQUEST_REVIEW_QUERY(follow, script),
+        query: page?.query ?? PULL_REQUEST_REVIEW_QUERY(follow, script),
         variables: {
+          ...page?.variables,
           owner: reference.repositoryOwner,
           repo: reference.repositoryName,
           number: reference.number
@@ -353,7 +359,9 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       if (root === undefined) return undefined;
       if (isGraphqlSamlSsoErrorPayload(root)) throw new GithubSamlSsoError(undefined);
       if (root["errors"] !== undefined) return undefined;
-      return objectValue(objectValue(objectValue(root["data"])?.["repository"])?.["pullRequest"]);
+      const data = objectValue(root["data"]);
+      const pull = objectValue(objectValue(data?.["repository"])?.["pullRequest"]);
+      return pull && page && data?.["node"] ? { ...pull, thread: data["node"] } : pull;
     } finally {
       request.dispose();
     }
@@ -423,6 +431,18 @@ function restApiUrl(reference: CodeHostPullRequestReference): URL {
     API_ORIGIN
   );
   assertApiUrl(url, "rest");
+  return url;
+}
+
+function branchRulesUrl(reference: CodeHostPullRequestReference, branch: string, page: number): URL {
+  if (!boundedCodeHostHeadBranch(branch) || !Number.isSafeInteger(page) || page < 1 || page > 100) {
+    throw new Error("Invalid branch rules request.");
+  }
+  const url = restApiUrl(reference);
+  const repository = url.pathname.slice(0, url.pathname.lastIndexOf("/pulls/"));
+  url.pathname = `${repository}/rules/branches/${encodeURIComponent(branch)}`;
+  url.searchParams.set("per_page", "100");
+  url.searchParams.set("page", String(page));
   return url;
 }
 
