@@ -32,7 +32,15 @@ import { mobileMessage } from "./mobile-messages";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const native = vi.hoisted(() => ({ platform: "ios", back: undefined as undefined | (() => boolean), dismiss: undefined as undefined | (() => void), viewable: undefined as undefined | ((items: unknown) => void), composer: undefined as MobileComposerRichInputProps | undefined }));
+type GroupListEvents = {
+  onScroll?: (event: { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } }) => void;
+  onContentSizeChange?: () => void;
+};
+const native = vi.hoisted(() => ({
+  platform: "ios", back: undefined as undefined | (() => boolean), dismiss: undefined as undefined | (() => void),
+  viewable: undefined as undefined | ((items: unknown) => void), composer: undefined as MobileComposerRichInputProps | undefined,
+  groupList: undefined as GroupListEvents | undefined, scrollToEnd: vi.fn()
+}));
 vi.mock("./MobileComposerRichInput", async () => {
   const React = await import("react");
   return { MobileComposerRichInput: React.forwardRef((props: MobileComposerRichInputProps, ref) => {
@@ -109,15 +117,22 @@ vi.mock("react-native", async () => {
       native.back = handler;
       return { remove: () => { if (native.back === handler) native.back = undefined; } };
     } },
-    FlatList: ({ data, renderItem, ListEmptyComponent, ListHeaderComponent, ListFooterComponent, onViewableItemsChanged }: {
+    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListHeaderComponent, ListFooterComponent, onViewableItemsChanged,
+      onScroll, onContentSizeChange, testID }: GroupListEvents & {
+      testID?: string;
       data: readonly unknown[];
       renderItem: (value: { item: unknown; index: number }) => React.ReactNode;
       ListEmptyComponent?: React.ReactNode;
       ListHeaderComponent?: React.ReactNode;
       ListFooterComponent?: React.ReactNode;
       onViewableItemsChanged?: (items: unknown) => void;
-    }) => { if (onViewableItemsChanged) native.viewable = onViewableItemsChanged; return React.createElement("div", {}, ListHeaderComponent, data.length === 0 ? ListEmptyComponent
-      : data.map((item, index) => React.createElement(React.Fragment, { key: index }, renderItem({ item, index }))), ListFooterComponent); },
+    }, ref) => {
+      React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd }), []);
+      if (testID === "partnerGroups.messages") native.groupList = { onScroll, onContentSizeChange };
+      if (onViewableItemsChanged) native.viewable = onViewableItemsChanged;
+      return React.createElement("div", {}, ListHeaderComponent, data.length === 0 ? ListEmptyComponent
+        : data.map((item, index) => React.createElement(React.Fragment, { key: index }, renderItem({ item, index }))), ListFooterComponent);
+    }),
     Alert: { alert: vi.fn() },
     Pressable: element("button"),
     Modal: ({ visible, children, onDismiss }: { visible: boolean; children: React.ReactNode; onDismiss?: () => void }) => {
@@ -236,6 +251,8 @@ afterEach(() => {
   native.back = undefined;
   native.dismiss = undefined;
   native.viewable = undefined;
+  native.groupList = undefined;
+  native.scrollToEnd.mockClear();
   native.composer = undefined;
   onBack.mockReset();
   onOpenTask.mockReset();
@@ -405,6 +422,36 @@ it("creates a group from the actual mixed directory and recovers its durable unk
   await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${m.create}"]`)).at(-1)!.click());
   expect(f.api.create).toHaveBeenCalledTimes(1); expect(f.receipts.size).toBe(1); expect(container.textContent).toContain(m.pendingCreate);
   await press(m.checkCreate); expect(f.receipts.size).toBe(0); expect(container.querySelector('[data-testid="partnerGroups.composer"]')).not.toBeNull(); expect(f.api.markRead).not.toHaveBeenCalled();
+});
+it("follows the group tail across growth, pauses at the reading boundary and resumes on return or an accepted send", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const scroll = (distance: number) => native.groupList!.onScroll!({ nativeEvent: {
+    contentOffset: { y: 1_000 - distance }, contentSize: { height: 1_600 }, layoutMeasurement: { height: 600 }
+  } });
+  const grow = () => native.groupList!.onContentSizeChange!();
+  grow();
+  expect(native.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+  scroll(48);
+  grow();
+  expect(native.scrollToEnd).toHaveBeenCalledOnce();
+  scroll(47);
+  grow();
+  expect(native.scrollToEnd).toHaveBeenCalledTimes(2);
+  scroll(500);
+  grow();
+  expect(native.scrollToEnd).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    const field = container.querySelector<HTMLInputElement>('[data-testid="partnerGroups.composer"] input')!;
+    field.value = "Next message";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press(m.send);
+  expect(f.api.send).toHaveBeenCalledOnce();
+  expect(native.scrollToEnd).toHaveBeenCalledTimes(3);
+  grow();
+  expect(native.scrollToEnd).toHaveBeenCalledTimes(4);
 });
 it("keeps the group draft through settings and reconnection while binding visible reads and failed-step actions to the current owner", async () => {
   const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");

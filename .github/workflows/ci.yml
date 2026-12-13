@@ -395,6 +395,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retires only the original Home drafts|opens and shares images from a joined task|while the diagram owns gestures' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/interaction-draft-store.test.ts src/MobileInteractionSheet.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDirectoryScreen.test.tsx src/App.runtime-resource-command.test.tsx -t 'follows the group tail|hands an accepted ordinary send|holds the measured long reply|preserves older reading until|follows the measured ordinary tail|releases an unmeasured reply anchor'
       - name: Verify remote Pi mirror limits and local publication
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
