@@ -6,6 +6,8 @@ import {
   type SyncCrossProcessLockOptions
 } from "./cross-process-file-lock.js";
 
+const WORKSPACE_SLOT_PREFIX = "workspace-slot:";
+
 export interface SkillMutationLease {
   readonly id: string;
   readonly keys: readonly string[];
@@ -16,6 +18,8 @@ export interface SkillMutationLease {
 export interface SkillMutationCoordinatorOptions extends SyncCrossProcessLockOptions {
   /** Optional directory for sorted cross-process `.lock` files keyed by skill mutation ownership key. */
   readonly lockDirectory?: string;
+  /** Shared by local service profiles which may write the same project files. */
+  readonly workspaceLockDirectory?: string;
 }
 
 /**
@@ -29,10 +33,12 @@ export interface SkillMutationCoordinatorOptions extends SyncCrossProcessLockOpt
 export class SkillMutationCoordinator {
   readonly #holders = new Map<string, { readonly id: string; readonly token: symbol }>();
   readonly #lockDirectory: string | undefined;
+  readonly #workspaceLockDirectory: string | undefined;
   readonly #lockOptions: SyncCrossProcessLockOptions;
 
   constructor(options: SkillMutationCoordinatorOptions = {}) {
     this.#lockDirectory = options.lockDirectory;
+    this.#workspaceLockDirectory = options.workspaceLockDirectory ?? options.lockDirectory;
     this.#lockOptions = {
       ...(options.staleMs === undefined ? {} : { staleMs: options.staleMs }),
       ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
@@ -46,14 +52,12 @@ export class SkillMutationCoordinator {
     if (normalized.length === 0) throw new Error("Skill mutation requires at least one ownership key.");
     if (normalized.some((key) => this.#holders.has(key))) return undefined;
 
-    let fileLocks: ReturnType<typeof acquireCrossProcessFileLocksSync>;
-    if (this.#lockDirectory !== undefined) {
-      const lockPaths = normalized.map((key) =>
-        join(this.#lockDirectory!, `${createHash("sha256").update(key, "utf8").digest("hex")}.lock`)
-      );
-      fileLocks = acquireCrossProcessFileLocksSync(lockPaths, this.#lockOptions);
-      if (fileLocks === undefined) return undefined;
-    }
+    const lockPaths = normalized.flatMap(key => {
+      const directory = key.startsWith(WORKSPACE_SLOT_PREFIX) ? this.#workspaceLockDirectory : this.#lockDirectory;
+      return directory === undefined ? [] : [join(directory, `${createHash("sha256").update(key, "utf8").digest("hex")}.lock`)];
+    });
+    const fileLocks = acquireCrossProcessFileLocksSync(lockPaths, this.#lockOptions);
+    if (fileLocks === undefined) return undefined;
 
     const id = `skill_mutation_${randomUUID().replaceAll("-", "")}`;
     const token = Symbol(id);
@@ -63,7 +67,7 @@ export class SkillMutationCoordinator {
       id,
       keys: normalized,
       assertActive: () => {
-        if (!active || normalized.some((key) => this.#holders.get(key)?.token !== token) || fileLocks?.isHeld() === false) {
+        if (!active || normalized.some((key) => this.#holders.get(key)?.token !== token) || !fileLocks.isHeld()) {
           throw new Error("Skill mutation lease is no longer active.");
         }
       },
@@ -73,7 +77,7 @@ export class SkillMutationCoordinator {
         for (const key of normalized) {
           if (this.#holders.get(key)?.token === token) this.#holders.delete(key);
         }
-        fileLocks?.release();
+        fileLocks.release();
       }
     });
   }
@@ -91,6 +95,11 @@ export function skillMutationKeys(keys: readonly string[]): readonly string[] {
 
 export function skillResourceMutationKey(resourceId: string): string {
   return `resource:${resourceId}`;
+}
+
+export function skillWorkspaceSlotMutationKey(canonicalPath: string): string {
+  const identity = process.platform === "win32" ? canonicalPath.toLocaleLowerCase("en-US") : canonicalPath;
+  return WORKSPACE_SLOT_PREFIX + createHash("sha256").update(identity, "utf8").digest("hex");
 }
 
 export function skillInstallSlotMutationKey(input: {

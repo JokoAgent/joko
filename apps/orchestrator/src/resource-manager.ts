@@ -12,7 +12,7 @@ import { operationBodyHash, readWorkerWorkspaceBinding, SessionRuntimeHandoffSto
 import { readSkillFile } from "./skill-file.js";
 import { workerDirectoryCurrent } from "./collaboration-worker-workspace.js";
 import { resolvePiSkillRoots } from "./project-skill-roots.js";
-import { skillInstallSlotMutationKey, skillResourceMutationKey } from "./skill-mutation-coordinator.js";
+import { skillInstallSlotMutationKey, skillResourceMutationKey, skillWorkspaceSlotMutationKey } from "./skill-mutation-coordinator.js";
 import type { BuiltinSkillCatalog } from "./builtin-skills.js";
 import { RemoteSkillSourceOwner, remoteProjectSkillSourceIdentity, validateRemoteProjectSkillSource,
   type StoredRemoteProjectSkillSource } from "./remote-skill-source.js";
@@ -1090,7 +1090,16 @@ export class PiResourceManager {
       : { backendId: record.backendId, scope: "global" as const };
     keys.push(skillInstallSlotMutationKey({ ...slot, name: project ? basename(record.canonicalPath) : record.name }));
     if (requestedName !== undefined) keys.push(skillInstallSlotMutationKey({ ...slot, name: requestedName }));
+    if (project) {
+      keys.push(skillWorkspaceSlotMutationKey(record.canonicalPath));
+      if (requestedName !== undefined) keys.push(skillWorkspaceSlotMutationKey(join(dirname(record.canonicalPath), requestedName)));
+    }
     return keys;
+  }
+
+  projectSkillMutationKey(input: PiMarketSkillTargetInput, name: string): string {
+    const root = this.#assertTrustedProjectTarget(input.backendId, input.targetId);
+    return skillWorkspaceSlotMutationKey(join(root, input.relativeParent ?? ".agents/skills", name));
   }
 
   assertSkillRenameAvailable(resourceId: string, name: string): void {

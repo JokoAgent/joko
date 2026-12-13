@@ -1383,6 +1383,7 @@ export class SkillMarketManager {
           : {}),
         name: plan.preview.name
       }),
+      ...(plan.preview.scope === "project" ? [resources.projectSkillMutationKey(plan.target, plan.preview.name)] : []),
       ...(plan.preview.currentResource === undefined || plan.preview.currentResource.resourceId === plan.preview.resourceId
         ? []
         : [skillResourceMutationKey(plan.preview.currentResource.resourceId)])

@@ -1170,7 +1170,8 @@ export async function createOrchestratorApplication(
   });
   await piResources.initialize();
   const skillMutations = new SkillMutationCoordinator({
-    lockDirectory: join(config.dataDirectory, "skill-mutation-locks")
+    lockDirectory: join(config.dataDirectory, "skill-mutation-locks"),
+    workspaceLockDirectory: config.workspaceSkillLockDirectory ?? join(config.dataDirectory, "workspace-skill-mutation-locks")
   });
   const collaboration = new CollaborationManager({ store });
   collaboration.initialize();

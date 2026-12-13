@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   SkillMutationCoordinator,
   skillInstallSlotMutationKey,
-  skillResourceMutationKey
+  skillResourceMutationKey,
+  skillWorkspaceSlotMutationKey
 } from "./skill-mutation-coordinator.js";
 
 const roots: string[] = [];
@@ -74,21 +75,22 @@ describe("SkillMutationCoordinator", () => {
   });
 
   it("keeps an aged live lock exclusive across processes and fences a replaced nonce", async () => {
-    const lockDirectory = await mkdtemp(join(tmpdir(), "joko-skill-live-owner-"));
-    roots.push(lockDirectory);
-    const key = skillResourceMutationKey("shared");
-    const coordinator = new SkillMutationCoordinator({ lockDirectory, heartbeatMs: 120_000 });
-    const lease = coordinator.acquire([key]);
+    const root = await mkdtemp(join(tmpdir(), "joko-skill-live-owner-"));
+    roots.push(root);
+    const workspaceLockDirectory = join(root, "shared-locks");
+    const slot = join(root, "workspace", ".agents", "skills", "shared");
+    const coordinator = new SkillMutationCoordinator({ lockDirectory: join(root, "profile-a"), workspaceLockDirectory, heartbeatMs: 120_000 });
+    const lease = coordinator.acquire([skillResourceMutationKey("first-resource"), skillWorkspaceSlotMutationKey(slot)]);
     expect(lease).toBeDefined();
-    const [lockName] = await readdir(lockDirectory);
-    const lock = join(lockDirectory, lockName!);
+    const [lockName] = await readdir(workspaceLockDirectory);
+    const lock = join(workspaceLockDirectory, lockName!);
     const contender = () => promisify(execFile)(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", `
-      const { SkillMutationCoordinator } = await import(process.argv[1]);
-      const contender = new SkillMutationCoordinator({ lockDirectory: process.argv[2] });
-      const lease = contender.acquire([process.argv[3]]);
+      const { SkillMutationCoordinator, skillResourceMutationKey, skillWorkspaceSlotMutationKey } = await import(process.argv[1]);
+      const contender = new SkillMutationCoordinator({ lockDirectory: process.argv[2], workspaceLockDirectory: process.argv[3] });
+      const lease = contender.acquire([skillResourceMutationKey("second-resource"), skillWorkspaceSlotMutationKey(process.argv[4])]);
       process.stdout.write(lease ? "held" : "busy");
       lease?.release();
-    `, new URL("./skill-mutation-coordinator.ts", import.meta.url).href, lockDirectory, key], { timeout: 10_000 });
+    `, new URL("./skill-mutation-coordinator.ts", import.meta.url).href, join(root, "profile-b"), workspaceLockDirectory, slot], { timeout: 10_000 });
     try {
       const old = new Date(Date.now() - 60_000);
       await utimes(lock, old, old);

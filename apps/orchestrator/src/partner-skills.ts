@@ -312,8 +312,11 @@ export class PartnerSkillsManager {
     if (item && (input.expectedRevision !== undefined && item.resource.versionNumber !== input.expectedRevision
       || input.expectedContentRevision !== undefined && item.resource.discoveredRevision !== input.expectedContentRevision)) return fail("Skill changed. Refresh before saving.", Code.Aborted);
     const backendId = this.store.getTarget(scope.owner.homeTargetId).descriptor.backendId;
-    const slot = skillInstallSlotMutationKey({ backendId, targetId: scope.owner.homeTargetId, scope: "project", parentKey: ".agents/skills", name: item?.slug ?? input.slug });
-    const mutationLease = this.mutations.acquire([slot, ...(item ? [skillResourceMutationKey(item.resource.id)] : [])]);
+    const target = { backendId, targetId: scope.owner.homeTargetId, scope: "project" as const, relativeParent: ".agents/skills" };
+    const slug = item?.slug ?? input.slug;
+    const slot = skillInstallSlotMutationKey({ ...target, parentKey: target.relativeParent, name: slug });
+    const mutationLease = this.mutations.acquire([slot, this.resources.projectSkillMutationKey(target, slug),
+      ...(item ? [skillResourceMutationKey(item.resource.id)] : [])]);
     if (!mutationLease) return fail("Skill is being changed. Refresh before saving.", Code.Aborted);
     let draft: string | undefined;
     let prepared: PreparedPiResourceMutation<unknown> | undefined;
@@ -370,7 +373,7 @@ export class PartnerSkillsManager {
       || item.resource.discoveredRevision !== request.expectedContentRevision) return fail("Skill changed. Refresh before deleting.", Code.Aborted);
     const file = await this.#file(item, signal); scope.assertCurrent();
     if (detail(item, file, scope.owner.readOnly).readOnly) return fail("This skill is read-only.");
-    const mutationLease = this.mutations.acquire([skillResourceMutationKey(item.resource.id)]);
+    const mutationLease = this.mutations.acquire(this.resources.skillContentMutationKeys(item.resource.id));
     if (!mutationLease) return fail("Skill is being changed.", Code.Aborted);
     let recovery: string | undefined;
     let prepared: PreparedPiResourceMutation<PiResourceDescriptor> | undefined;

@@ -17,6 +17,7 @@ export interface OrchestratorConfig {
   /** Private service-to-service endpoint. Never derived from the advertised public origin. */
   readonly internalOrigin: string;
   readonly dataDirectory: string;
+  readonly workspaceSkillLockDirectory?: string;
   readonly databasePath: string;
   readonly tls?: { readonly certificatePath: string; readonly privateKeyPath: string };
   readonly allowInsecureLoopback: boolean;
@@ -156,6 +157,10 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Orches
   const devicePeerAgent = readDevicePeerAgentConfig(environment, dataDirectory, allowInsecureLan, workspaceRoot);
   const udpEntry = environment.JOKO_REMOTE_DESKTOP_UDP_ENTRY_ID;
   if (udpEntry !== undefined && (!/^[a-z][a-z0-9-]{0,63}$/u.test(udpEntry) || environment.JOKO_LINKSPAN_CONNECTORS_FILE === undefined)) throw new Error("JOKO_REMOTE_DESKTOP_UDP_ENTRY_ID requires a valid entry in the private Linkspan deployment file.");
+  const defaultSkillLocks = canonicalizePotentialPath(join(defaultDataDirectory(environment), "workspace-skill-mutation-locks"));
+  const workspaceSkillLockDirectory = isWithin(canonicalizePotentialPath(workspaceRoot), defaultSkillLocks)
+    || jokoSourceRoots().some(root => isWithin(root, defaultSkillLocks))
+    ? join(dataDirectory, "workspace-skill-mutation-locks") : defaultSkillLocks;
   return {
     host,
     port,
@@ -163,6 +168,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Orches
     publicOrigin,
     internalOrigin,
     dataDirectory,
+    workspaceSkillLockDirectory,
     databasePath: resolve(environment.JOKO_DATABASE_PATH ?? resolve(dataDirectory, "orchestrator.db")),
     ...(tls === undefined ? {} : { tls }),
     allowInsecureLoopback,
