@@ -168,6 +168,64 @@ describe("WorkspaceFilesSidebar search clearing", () => {
     expect(host.container.querySelector('[role="tree"]')?.textContent).toContain("note.txt");
     expect(search).not.toHaveBeenCalled();
   });
+
+  it.each(["sibling inserted", "anchor removed", "owner rebound", "view changed", "result selected"])(
+    "keeps the filename filter viewport anchored only on a same-tree return: %s", async change => {
+      const host = mountDirectoryHost();
+      const file = (path: string) => ({ path, name: path, kind: "file" as const });
+      const entries = Array.from({ length: 10 }, (_, index) => file(`f${index}.txt`));
+      await host.render("workspace-a");
+      await act(async () => host.requests[0]!.resolve(entries));
+      const tree = () => host.container.querySelector<HTMLDivElement>('[role="tree"]')!;
+      const input = host.container.querySelector<HTMLInputElement>('input[aria-label="Filter files"]')!;
+      const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        const viewport = this.closest<HTMLElement>('[role="tree"]');
+        if (viewport === null) return new DOMRect();
+        if (this === viewport) return new DOMRect(10, 100, 200, 60);
+        const index = Array.from(viewport.querySelectorAll("[data-workspace-tree-row]")).indexOf(this);
+        return new DOMRect(10, 108 + index * 29 - viewport.scrollTop, 200, 28);
+      });
+      try {
+        tree().scrollTop = 8 + 2 * 29 + 6; // f2.txt is clipped by six pixels.
+        await type(input, "f");
+        await type(input, "f7");
+        expect(tree()).toBeNull();
+        if (change === "result selected") {
+          const frames: FrameRequestCallback[] = [];
+          vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+          vi.stubGlobal("matchMedia", () => ({ matches: true }));
+          await act(async () => host.container.querySelector<HTMLButtonElement>('[role="option"]')!.click());
+          expect(tree().scrollTop).toBe(0);
+          const reveal = vi.fn();
+          tree().querySelector<HTMLElement>('[data-relative-path="f7.txt"]')!.scrollIntoView = reveal;
+          await act(async () => { frames.shift()!(0); frames.shift()!(0); });
+          expect(reveal).toHaveBeenCalledOnce();
+          expect(host.requests).toHaveLength(1);
+          return;
+        }
+        if (change === "owner rebound") {
+          const read = vi.fn(async () => entries);
+          await host.render("workspace-a", undefined, { loadDirectory: read });
+          expect(read).toHaveBeenCalledOnce();
+        } else {
+          if (change === "view changed") {
+            await host.render("workspace-a", undefined, { ignoredDirectories: { shown: true, onToggle: vi.fn() } });
+          } else {
+            await act(async () => host.container.querySelector<HTMLButtonElement>('button[aria-label="Refresh files"]')!.click());
+          }
+          const updated = change === "sibling inserted" ? [file("a.txt"), ...entries]
+            : change === "anchor removed" ? entries.filter(entry => entry.path !== "f2.txt") : entries;
+          await act(async () => host.requests[1]!.resolve(updated));
+        }
+        await type(input, "");
+        expect(tree().scrollTop).toBe(change === "sibling inserted" ? 8 + 3 * 29 + 6 : 0);
+        expect(host.requests).toHaveLength(change === "owner rebound" ? 1 : 2);
+      } finally {
+        geometry.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 });
 
 describe("WorkspaceFilesSidebar directory refresh lifecycle", () => {
@@ -429,13 +487,14 @@ function mountDirectoryHost(searchWorkspace: WorkspaceFilesSidebarProps["searchW
   return {
     container,
     requests,
-    render: async (workspaceId: string, selectedPath?: string) => {
+    render: async (workspaceId: string, selectedPath?: string, overrides: Partial<Pick<WorkspaceFilesSidebarProps, "loadDirectory" | "ignoredDirectories">> = {}) => {
       await act(async () => root.render(<WorkspaceFilesSidebar
         ref={ref}
         workspaceId={workspaceId}
         {...(selectedPath === undefined ? {} : { selectedPath })}
         workspaceDisplayName={workspaceId}
         loadDirectory={loadDirectory}
+        {...overrides}
         searchWorkspace={searchWorkspace}
         onSelectFile={() => undefined}
         onOpenSearchMatch={() => undefined}

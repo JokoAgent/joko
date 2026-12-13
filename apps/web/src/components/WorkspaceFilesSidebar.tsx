@@ -392,6 +392,8 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   const labels = useMemo(() => ({ ...DEFAULT_LABELS, ...labelOverrides }), [labelOverrides]);
   const rootRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const treeViewportRef = useRef<HTMLDivElement>(null);
+  const filterAnchorRef = useRef<ReturnType<typeof captureTreeFilterAnchor>>(undefined);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const [mode, setMode] = useState<"tree" | "search">("tree");
@@ -555,6 +557,28 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   );
   const filterTruncated = fileIndex.truncated || filteredPaths.length >= WORKSPACE_FILTER_RESULT_LIMIT;
 
+  // The filename filter replaces the tree DOM. Keep its anchor only for this
+  // round trip; the route rebinds loadDirectory on a change of read owner.
+  const changeFilter = (value: string): void => {
+    if (value !== "" && treeViewportRef.current !== null) {
+      filterAnchorRef.current = captureTreeFilterAnchor(treeViewportRef.current);
+    }
+    setFilterQuery(value);
+  };
+  useLayoutEffect(() => {
+    filterAnchorRef.current = undefined;
+  }, [loadDirectory, ignoredDirectories?.shown, selectedPath]);
+  useLayoutEffect(() => {
+    if (filterQuery !== "") return;
+    const anchor = filterAnchorRef.current;
+    filterAnchorRef.current = undefined;
+    const viewport = treeViewportRef.current;
+    if (anchor === undefined || viewport === null) return;
+    const row = rowRefs.current.get(anchor.path);
+    if (row === undefined) return;
+    viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset;
+  }, [filterQuery]);
+
   const openContextMenu = useCallback((event: ReactMouseEvent, entry?: WorkspaceFilesEntryView): void => {
     if (!hasWorkspaceContextActions(documentActions, entry)) return;
     event.preventDefault();
@@ -617,6 +641,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
 
   const selectFilteredPath = useCallback(async (path: string): Promise<void> => {
     if (!(await selectFile(path))) return;
+    filterAnchorRef.current = undefined;
     setFilterQuery("");
     await tree.revealPath(path);
   }, [selectFile, tree]);
@@ -745,7 +770,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
 
     <div className="workspace-files-sidebar__body">
       <section className={cx("workspace-files-sidebar__tree-mode", mode !== "tree" && "is-hidden")} aria-hidden={mode !== "tree"}>
-        <WorkspaceFileFilter value={filterQuery} labels={labels} onChange={setFilterQuery} />
+        <WorkspaceFileFilter value={filterQuery} labels={labels} onChange={changeFilter} />
         {filterQuery !== "" ? <WorkspaceFilterResults
           query={filterQuery}
           paths={filteredPaths}
@@ -756,6 +781,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
           onRetry={fileIndex.retry}
           onSelect={selectFilteredPath}
         /> : <div
+          ref={treeViewportRef}
           className="workspace-files-tree"
           role="tree"
           aria-label={labels.files}
@@ -1411,6 +1437,24 @@ function WorkspaceClearQueryButton({ label, inputRef, onChange }: {
     onChange("");
     inputRef.current?.focus({ preventScroll: true });
   }}><X aria-hidden="true" size={14} /></IconButton>;
+}
+
+function captureTreeFilterAnchor(viewport: HTMLElement): { path: string; offset: number } | undefined {
+  if (viewport.scrollTop <= 0) return undefined;
+  const bounds = viewport.getBoundingClientRect();
+  const rows = viewport.querySelectorAll<HTMLElement>("[data-workspace-tree-row]");
+  // Empty-folder and inline rows vary in height; find the first visible file
+  // or directory without measuring every preceding row in a large tree.
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (rows[middle]!.getBoundingClientRect().bottom <= bounds.top) low = middle + 1;
+    else high = middle;
+  }
+  const row = rows[low];
+  if (row?.dataset.relativePath === undefined) return undefined;
+  const top = row.getBoundingClientRect().top;
+  return top < bounds.bottom ? { path: row.dataset.relativePath, offset: top - bounds.top } : undefined;
 }
 
 function WorkspaceFileFilter({ value, labels, onChange }: {
