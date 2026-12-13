@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
-import { Code } from "@connectrpc/connect";
+import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import { ClaudeCodeAdapter } from "@joko/adapter-claude-code";
 import * as contract from "@joko/contracts";
 import {
@@ -19,7 +19,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
-import { createConnectServices } from "./connect-services.js";
+import { createConnectServices, registerConnectServices } from "./connect-services.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
@@ -56,7 +56,16 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       }));
       router.setNativeToolAdmission((...args) => host.authorizeNativeBridgeTool(...args));
 
-      const connection = store.createConnection({ id: owner.id, name: owner.name, authKeyDigest: owner.authKeyDigest });
+      const ownerKey = randomUUID();
+      const connection = store.createConnection({ id: owner.id, name: owner.name, authKeyDigest: digestAuthKey(ownerKey) });
+      const application = stubApplication({ store, makerMemory: memory, sessionHost: host, connections: new ConnectionManager(store) });
+      const settings = createClient(contract.SettingsService, createRouterTransport(connect => registerConnectServices(connect, application), {
+        transport: { interceptors: [next => request => {
+          if (!request.header.has("authorization")) request.header.set("authorization", "Bearer " + ownerKey);
+          return next(request);
+        }] }
+      }));
+      const api = contract.createSavedMemoryApi(settings, signal => signal.throwIfAborted());
       const backendId = "memory-codex", targetId = "memory-workspace", sessionId = "memory-task";
       store.upsertBackend({ id: backendId, displayName: "Codex", adapterKind: "codex", version: "test", instanceGeneration: 1,
         health: "healthy", installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
@@ -99,8 +108,10 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       } } });
       expect(JSON.stringify(repeated)).not.toContain(preference.body);
       await expect(read(true)).resolves.toMatchObject(full);
-      const visible = (id = sessionId, runs = [runId], authorize = () => {}) => listSavedMemoryReads(store, memory,
-        create(contract.ListSavedMemoryReadsRequestSchema, { sessionId: id, runIds: runs }), authorize, new AbortController().signal);
+      const visible = (id = sessionId, runs = [runId]) => settings.listSavedMemoryReads({ sessionId: id, runIds: runs });
+      await expect(settings.listSavedMemoryReads({ sessionId, runIds: [runId] }, { headers: { authorization: "Bearer invalid" } }))
+        .rejects.toMatchObject({ code: Code.Unauthenticated });
+      await expect(visible(sessionId, Array.from({ length: 129 }, () => runId))).rejects.toMatchObject({ code: Code.InvalidArgument });
       await expect(visible()).resolves.toMatchObject({ reads: [
         { runId, scope: { targetRevision: 0n }, entryId: preference.id, title: preference.title }
       ] });
@@ -119,8 +130,16 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       }
       await expect(visible("other-task")).resolves.toMatchObject({ reads: [] });
       await expect(visible(sessionId, ["other-turn"])).resolves.toMatchObject({ reads: [] });
+      const signal = new AbortController().signal;
+      const turns = await api.reads(sessionId, [...Array.from({ length: 128 }, (_, i) => "other-" + i), runId, runId], signal);
+      expect([...turns.keys()]).toEqual([runId]);
+      expect(turns.get(runId)).toEqual(receipts.reads);
+      const open = (index: number) => contract.openSavedMemoryRead(api, sessionId, receipts.reads[index]!, signal);
+      await expect(open(0)).resolves.toMatchObject({ detail: { entryId: preference.id, body: preference.body } });
+      await expect(open(1)).resolves.toMatchObject({ detail: { entryId: release.id, body: release.body } });
       let ownerChecks = 0;
-      await expect(visible(sessionId, [runId], () => { if (++ownerChecks === 2) throw new Error("Owner disconnected"); }))
+      await expect(listSavedMemoryReads(store, memory, create(contract.ListSavedMemoryReadsRequestSchema, { sessionId, runIds: [runId] }),
+        () => { if (++ownerChecks === 2) throw new Error("Owner disconnected"); }, signal))
         .rejects.toThrow("Owner disconnected");
 
       const waitForApproval = () => vi.waitFor(() => {
@@ -186,6 +205,8 @@ describe("Connect Maker Memory owner and reset scopes", () => {
         entryId: promoted.id, scope: "user", deletedSources: [source.id], operation_id: mergeOperation.id
       } } });
       expect(store.findMakerMemoryEntry(targetId, "project", "release")).toBeUndefined();
+      await expect(visible()).resolves.toMatchObject({ reads: [{ entryId: preference.id }] });
+      await expect(open(1)).rejects.toThrow("no longer available for this turn");
       await expect(promote("private-promotion")).resolves.toEqual(merged);
       expect(store.listInteractions({ sessionId })).toHaveLength(2);
 
@@ -235,6 +256,7 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       await expect(read()).resolves.toMatchObject(full);
       shares.end(share.shareId);
       await expect(visible()).resolves.toMatchObject({ reads: [] });
+      await expect(open(0)).rejects.toThrow("no longer available for this turn");
       await expect(pendingPromotion("sharing-transition")).rejects.toThrow("private owner");
       await expect(pendingPromotion("formerly-shared-promotion")).rejects.toThrow("private owner");
       expect(store.getOperation(claimed.id)).toEqual(failure);
@@ -242,6 +264,7 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       expect(await save("formerly-shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       store.revokeConnection(connection.id);
+      await expect(visible()).rejects.toMatchObject({ code: Code.Unauthenticated });
       await expect(read()).rejects.toThrow(/invalid or revoked/u);
       await expect(review()).rejects.toThrow(/invalid or revoked/u);
       expect(run).toHaveBeenCalledOnce();
