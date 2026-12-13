@@ -1669,7 +1669,8 @@ describe("actual Home navigation hosts", () => {
       targets: ["east", "west"].map(targetId => create(TargetSchema, { targetId, displayName: "Twin", state: TargetState.ACTIVE })),
       workspaces: ["east", "west"].map(targetId => create(WorkspaceDescriptorSchema, { targetId, workspaceId: "ws-" + targetId,
         kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: "/" + targetId })),
-      backends: [{ backendId: "codex", displayName: "Codex" }, { backendId: "pi", displayName: "Pi" }],
+      backends: [create(BackendDescriptorSchema, { backendId: "codex", displayName: "Codex" }),
+        create(BackendDescriptorSchema, { backendId: "pi", displayName: "Pi" })],
       sessions: [
         task("title", "Needle title", "east", "codex", 10), task("body", "Body hit", "east", "codex", 86_400),
         task("old", "Needle pinned", "east", "codex", 86_401), task("missing", "Needle unknown time", "east", "codex"),
@@ -1718,13 +1719,13 @@ describe("actual Home navigation hosts", () => {
 
   it("does not resolve missing projects as Dialogue or retain a search sheet across pairings and stale results", async () => {
     const owner = create(SnapshotSchema, { ...state.owner!,
-      targets: [{ targetId: "chat", displayName: "Chat", state: TargetState.ACTIVE }],
-      workspaces: [{ workspaceId: "chat", targetId: "chat", kind: WorkspaceKind.MANAGED_DIALOGUE }],
-      backends: [{ backendId: "codex", displayName: "Codex" }],
+      targets: [create(TargetSchema, { targetId: "chat", displayName: "Chat", state: TargetState.ACTIVE })],
+      workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "chat", targetId: "chat", kind: WorkspaceKind.MANAGED_DIALOGUE })],
+      backends: [create(BackendDescriptorSchema, { backendId: "codex", displayName: "Codex" })],
       sessions: [
-        { sessionId: "chat", targetId: "chat", backendId: "codex", displayName: "Needle chat" },
-        { sessionId: "unknown", targetId: "gone", projectId: "gone", backendId: "codex", displayName: "Needle unresolved" },
-        { sessionId: "body", targetId: "chat", backendId: "codex", displayName: "Earlier result" }
+        create(SessionSchema, { sessionId: "chat", targetId: "chat", backendId: "codex", displayName: "Needle chat" }),
+        create(SessionSchema, { sessionId: "unknown", targetId: "gone", projectId: "gone", backendId: "codex", displayName: "Needle unresolved" }),
+        create(SessionSchema, { sessionId: "body", targetId: "chat", backendId: "codex", displayName: "Earlier result" })
       ] });
     const result = { sessionId: "body", eventId: "old-message" };
     await render({ state: { ...state, owner, homeSearchQuery: "needle", homeSearchStatus: "ready", homeSearchMatches: [result] } });
