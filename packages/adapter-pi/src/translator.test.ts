@@ -629,8 +629,7 @@ describe("PiEventTranslator", () => {
     ["exhausted", "error", ""], ["recovered", "error", "sensitive"], ["aborted", "error", "refusal"]
   ])("settles the final Pi provider refusal after native retry and cancellation (%s)", async (mode, stopReason, rawStopReason) => {
     const events: EventPayload[] = [], metadata: AdapterEventMetadata[] = [];
-    const directory = await mkdtemp(join(tmpdir(), "joko-pi-refusal-"));
-    const translator = new PiEventTranslator({ context: context(directory, events, metadata), artifactDirectory: directory,
+    const translator = new PiEventTranslator({ context: context(tmpdir(), events, [], metadata), artifactDirectory: tmpdir(),
       wasAbortRequested: () => mode === "aborted" });
     const translate = (event: object) => translator.translate(event as PiRpcEvent);
     await translate({ type: "agent_start" });
