@@ -2492,8 +2492,11 @@ export function useAppController(): AppController {
     if (active && remoteMachineProfileKey(active) === profileKey && connectionStateRef.current === "connected") return snapshotRef.current;
     if (preferLive) {
       const live = remoteMachineGatewaysRef.current.get(profile.id);
+      const presence = machinePresenceByProfileRef.current[profile.id];
       if (live?.connected && live.profileKey === profileKey && live.gateway !== undefined && live.liveEpoch !== undefined
-        && live.snapshot !== undefined && machinePresenceByProfileRef.current[profile.id] === "online") return live.snapshot;
+        && live.snapshot !== undefined && presence !== "identityMismatch" && presence !== "accessDenied" && presence !== "offline") {
+        return live.snapshot;
+      }
     }
     const local = requireLocal(localRef.current);
     await local.loadEndpointTransport(profile);

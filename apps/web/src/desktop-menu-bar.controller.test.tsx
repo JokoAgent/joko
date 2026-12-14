@@ -96,8 +96,9 @@ it("a menu action completes its own connection handoff but keeps the exact Sessi
   await vi.waitFor(() => expect(view.app().state.route).toMatchObject({ kind: "session", profileId: second.id, sessionId: session.id }));
   expect(view.activeConnections).toEqual([first.id, second.id]);
   const targetGateways = vi.mocked(createOrchestratorGateway).mock.calls.slice(before).filter(([profile]) => profile?.id === second.id);
-  expect(targetGateways).toHaveLength(1);
-  expect(targetGateways[0]?.[2].onExtensionUiEffect).toEqual(expect.any(Function));
+  expect(targetGateways.map(([, , callbacks]) => Object.keys(callbacks))).toEqual([
+    expect.arrayContaining(["onExtensionUiEffect", "onSnapshot"]),
+  ]);
   await expect(view.app().openMachineSession(second.id, session.id, { expectedGeneration: 99n })).rejects.toThrow("no longer exists");
   expect(view.activeConnections).toEqual([first.id, second.id]);
 });
