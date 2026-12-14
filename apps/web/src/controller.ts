@@ -137,6 +137,7 @@ import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./c
 import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
 import { bindTaskDeletions, confirmedScheduleDraftDeletions } from "./task-deletion-receipt.js";
 import { bindTaskInputRecovery, offlineTaskInputSessionKey, replayOfflineTaskInputs, type TaskInputRecoveryApi } from "./task-input-admission.js";
+import { offlineCreationTargetKey, queuedTaskCreationView, replayQueuedTaskCreations, type QueuedTaskCreationView } from "./offline-task-creation.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
 import { isSessionApplicationWindow, validSessionWindowId } from "./session-window-navigation.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
@@ -497,6 +498,14 @@ export interface AppController extends OperationApi {
   readNewSessionDraft(): Promise<NewSessionLocalDraft | undefined>;
   saveNewSessionDraft(draft: NewSessionLocalDraft, paired?: PairedNewDraftOrigin): Promise<void>;
   clearNewSessionDraft(): Promise<void>;
+  readonly queuedTaskCreations?: {
+    canQueue(targetId: string): boolean;
+    queue(draft: NewSessionDraft, source: NewSessionLocalDraft, lastSaved?: NewSessionLocalDraft): Promise<void>;
+    list(): Promise<readonly QueuedTaskCreationView[]>;
+    subscribe(update: () => void): () => void;
+    cancel(operationId: string): Promise<void>;
+    restore(operationId: string): Promise<void>;
+  };
   prepareContactsDialogue(...args: Parameters<OrchestratorGateway["prepareContactsDialogue"]>): ReturnType<OrchestratorGateway["prepareContactsDialogue"]>;
   readRecentProjects(): Promise<readonly RecentProject[]>;
   recordRecentProject(entry: RecentProject): Promise<readonly RecentProject[]>;
@@ -4313,7 +4322,50 @@ export function useAppController(): AppController {
       });
       return operation;
     };
+    const profile = state.activeProfile;
+    const queuedTaskCreations: AppController["queuedTaskCreations"] = !draftStore || !profile || state.sessionAccess || state.taskSource?.kind === "joined"
+      ? undefined : ((): NonNullable<AppController["queuedTaskCreations"]> => {
+        const owner = extensionSettingsProfileKey(profile);
+        const active = () => {
+          const current = activeProfileRef.current, route = routeRef.current, query = new URLSearchParams(window.location.search);
+          return !!current && extensionSettingsProfileKey(current) === owner && route.kind === "newSession" && !route.contactsDraft
+            && !route.recommendationNonce && !partnerWindowOwnerRef.current && !query.has("partnerWindow") && !query.has("sessionWindow");
+        };
+        const requireOwner = () => { if (!active()) throw new Error("The original new-task editor is no longer active."); };
+        const targetKey = (id: string) => active() && connectionStateRef.current === "offline" ? offlineCreationTargetKey(snapshotRef.current, id) : undefined;
+        return {
+          canQueue: id => targetKey(id) !== undefined,
+          queue: (draft, source, lastSaved) => {
+            const key = targetKey(draft.targetId), expected = draft.expectedTargetRevision;
+            const target = snapshotRef.current.targets.find(item => item.id === draft.targetId);
+            if (!key || !target || expected === undefined || target.revision !== expected) throw new Error("The original project is unavailable for offline creation.");
+            const ownedDraft = sessionDraftWithPersonalization(draft, personalizationPromptForOwner(preferencesRef.current.personalizationPrompts, profile.serverId));
+            return enqueue(scope(), () => {
+              if (targetKey(draft.targetId) !== key) throw new Error("The original paired project changed before the task could be queued.");
+              return draftStore.queueTaskCreation(profile, { revision: 1, operationId: randomUuid(), firstInputOperationId: randomUuid(),
+                draft: { ...ownedDraft, expectedTargetRevision: expected }, targetKey: key, backendId: target.backendId, enqueuedAt: Date.now(),
+                preparation: source.preparation }, source, lastSaved);
+            });
+          },
+          list: async () => {
+            if (!active()) return [];
+            const rows = await draftStore.listQueuedTaskCreations(profile);
+            return active() ? rows.map(item => queuedTaskCreationView(item.record, item.form)) : [];
+          },
+          subscribe: update => {
+            draftStore.queuedTaskCreationChanges.addEventListener("change", update);
+            window.addEventListener("focus", update);
+            return () => { draftStore.queuedTaskCreationChanges.removeEventListener("change", update); window.removeEventListener("focus", update); };
+          },
+          cancel: async operationId => { requireOwner(); await draftStore.updateQueuedTaskCreation(profile, operationId, "cancel"); },
+          restore: operationId => {
+            requireOwner();
+            return enqueue(scope(), () => { requireOwner(); return draftStore.restoreQueuedTaskCreation(profile, operationId); });
+          }
+        };
+      })();
     return {
+      queuedTaskCreations,
       readNewSessionDraft: async (): Promise<NewSessionLocalDraft | undefined> => {
         const selectedScope = draftScope();
         await newTaskDraftOperationTailsRef.current.get(selectedScope);
@@ -4360,7 +4412,7 @@ export function useAppController(): AppController {
         }
       }
     };
-  }, [draftStore, newTaskDraftScope, composerDraftScope, artifactGateway]);
+  }, [draftStore, newTaskDraftScope, composerDraftScope, state.activeProfile, state.sessionAccess, state.taskSource?.kind]);
   const openNewComposerDraft = useCallback<NonNullable<AppController["openNewComposerDraft"]>>(async signal => {
     const profile = state.activeProfile, active = activeProfileRef.current, route = routeRef.current;
     const query = new URLSearchParams(window.location.search);
@@ -4754,14 +4806,27 @@ export function useAppController(): AppController {
       if (!active()) return;
       if (running) { requested = true; return; }
       running = true;
-      const retry = await replayOfflineTaskInputs(draftStore, profile, lifetime.signal, {
+      const createRetry = await (client.prepareQueuedTaskCreation && client.readQueuedTaskCreation && client.submitQueuedTaskCreation && client.cancelQueuedTaskCreation
+        && replayQueuedTaskCreations(draftStore, profile, lifetime.signal, {
+        preparationApi: client,
+        current: () => !!active(),
+        targetCurrent: row => offlineCreationTargetKey(snapshotRef.current, row.draft.targetId) === row.targetKey,
+        firstInputKey: (row, binding) => snapshotRef.current.sessions.some(item => item.id === binding.sessionId && item.generation === binding.generation
+          && item.backendId === binding.backendId && item.targetId === row.draft.targetId)
+          ? offlineOrdinaryInputKey(snapshotRef.current, binding.sessionId, binding.generation) : undefined,
+        prepare: (draft, signal) => client.prepareQueuedTaskCreation!(draft, signal),
+        read: (row, signal) => client.readQueuedTaskCreation!(row, signal),
+        submit: (row, signal) => client.submitQueuedTaskCreation!(row, signal),
+        cancel: (row, signal) => client.cancelQueuedTaskCreation!(row, signal)
+      }).catch(() => true));
+      const inputRetry = await replayOfflineTaskInputs(draftStore, profile, lifetime.signal, {
         current: record => !!active() && offlineOrdinaryInputKey(snapshotRef.current, record.sessionId, record.generation) === record.offline?.sessionKey,
         read: (record, signal) => client.readTaskInput!(record, signal),
         send: (id, draft, admission) => client.send(id, draft, admission),
         restored: publishRecoveredDraft
       }).catch(() => true);
       running = false;
-      if (active() && (retry || requested)) {
+      if (active() && (createRetry || inputRetry || requested)) {
         timer = setTimeout(run, requested ? 200 : delay);
         delay = requested ? 2000 : Math.min(delay * 2, 60_000);
       }
@@ -4771,10 +4836,12 @@ export function useAppController(): AppController {
     wake();
     window.addEventListener("online", wake);
     window.addEventListener("focus", wake);
+    draftStore.queuedTaskCreationChanges.addEventListener("change", wake);
     return () => {
       lifetime.abort(); clearTimeout(timer);
       window.removeEventListener("online", wake);
       window.removeEventListener("focus", wake);
+      draftStore.queuedTaskCreationChanges.removeEventListener("change", wake);
     };
   }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, draftStore,
     linkGatewayGeneration, publishRecoveredDraft]);

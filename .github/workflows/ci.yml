@@ -290,11 +290,11 @@ jobs:
       - name: Verify the owner approval and native permission of plugin tasks
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts
-      - name: Verify the original task deletion receipt and staged files after a browser restart
+      - name: Verify task deletion, queued creation and queued input across browser restarts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run src/gateway.task-deletion.test.ts src/local-state.drafts.test.ts src/controller.draft-surface.test.tsx src/offline-task-input.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.task-deletion.test.ts src/local-state.drafts.test.ts src/controller.draft-surface.test.tsx src/offline-task-input.test.ts src/offline-task-creation.test.ts
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build

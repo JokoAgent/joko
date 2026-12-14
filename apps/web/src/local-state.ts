@@ -9,6 +9,7 @@ import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, 
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
 import { savedTaskDeletion, type PendingTaskDeletion } from "./task-deletion-receipt.js";
 import { validTaskInput, type PendingTaskInput, type TaskInputRecovery } from "./task-input-admission.js";
+import { canCancelQueuedTaskCreation, type QueuedTaskCreation } from "./offline-task-creation.js";
 import { setupGroupIds, type SetupGroupId, type SetupGroupOperation } from "./setup-migration.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";
 import { normalizeExtensionRecommendation, sameExtensionRecommendation } from "./extension-suggestion-handoff.js";
@@ -32,7 +33,7 @@ import { validSetupExtensionOperation, type SetupExtensionOperation } from "./se
 import { validSetupGitOperation, type SetupGitOperation } from "./setup-extension-git.js";
 import { validSetupMcpOperation, type SetupMcpOperation } from "./setup-mcp-migration.js";
 import { validSetupProviderOperation, type SetupProviderOperation } from "./setup-provider-migration.js";
-import { composerDocumentPlainText, normalizeComposerDocument } from "./composer-quote-document.js";
+import { composerDocumentIsEmpty, composerDocumentPlainText, emptyComposerDocument, normalizeComposerDocument } from "./composer-quote-document.js";
 import { normalizeComposerInlineMentionRanges } from "./composer-mention-ranges.js";
 import { normalizeSelectionQuoteDrafts } from "./selection-quote.js";
 import { appendQuoteToComposerDocument } from "./composer-quote-document.js";
@@ -672,6 +673,19 @@ function taskInputProfilePrefix(profile: ConnectionProfile): string {
   return `input-admission-v1:${extensionSettingsProfileKey(profile)}\u0000`;
 }
 
+function taskCreationProfilePrefix(profile: ConnectionProfile): string {
+  return `task-creation-outbox-v1:${extensionSettingsProfileKey(profile)}\u0000`;
+}
+
+interface StoredTaskCreation {
+  readonly record: QueuedTaskCreation;
+  readonly form: PersistedNewSessionLocalDraft;
+}
+
+function newTaskFormHasInput(form: NewSessionLocalDraft): boolean {
+  return !composerDocumentIsEmpty(form.editorDocument) || form.attachments.length > 0 || !!form.browserComments?.length || !!form.extraDirectoryIds?.length;
+}
+
 function isJoinedComposerDraftKey(key: IDBValidKey, guestProfilePrefix: string): boolean {
   if (typeof key !== "string" || !key.includes(',"shared:[')) return false;
   try {
@@ -708,7 +722,7 @@ function removeProfileDrafts(store: IDBObjectStore, profile: ConnectionProfile):
     `task-sharing-actions\u0000${JSON.stringify([profile.serverId, profile.id])}\u0000`,
     `task-sharing-actions\u0000${arrayPrefix(["guest-leave", profile.serverId, profile.id])}`,
     `task-sharing-operations\u0000${joined}`,
-    `iroh-relay-request\u0000${arrayPrefix([profile.id])}`, `input-admission-v1:${settings}`,
+    `iroh-relay-request\u0000${arrayPrefix([profile.id])}`, `input-admission-v1:${settings}`, `task-creation-outbox-v1:${settings}`,
     ...["task-deletion-v1", "setup-settings-group", "setup-skill", "setup-extension", "setup-git", "setup-mcp",
       "setup-provider", "extension-settings-operation", "memory-tidy", "setup-first-preview"].map(key => `${key}\u0000${settings}`)
   ]) store.delete(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
@@ -791,6 +805,7 @@ function validSessionDraftSurface(surface: string): surface is SessionDraftSurfa
 export class LocalState {
   readonly pairedDraftChanges = new EventTarget();
   readonly offlineTaskInputChanges = new EventTarget();
+  readonly queuedTaskCreationChanges = new EventTarget();
   readonly #volatileMachineCaches = new Map<string, MachineCacheView>();
   #entryChanges: Promise<unknown> = Promise.resolve();
   async withConnectionEntryLock<T>(profileId: string, action: () => Promise<T>): Promise<T> {
@@ -1860,6 +1875,116 @@ export class LocalState {
 
   async readNewSessionDraft(scope: string): Promise<NewSessionLocalDraft | undefined> {
     return restoreNewSessionLocalDraft(await this.get<unknown>(DRAFT_STORE, newSessionDraftKey(scope)));
+  }
+
+  async queueTaskCreation(profile: ConnectionProfile, record: QueuedTaskCreation, form: NewSessionLocalDraft, lastSaved?: NewSessionLocalDraft): Promise<void> {
+    const source = normalizeNewSessionLocalDraft(form);
+    if (!source || !newTaskFormHasInput(source) || source.attachments.length !== form.attachments.length
+      || source.nativeStart.kind !== "fresh" || source.contactsDialogue || source.builtinSkillIntent || source.preparation?.adoptOperationId
+      || source.selection.kind !== "target" || source.selection.targetId !== record.draft.targetId
+      || record.draft.nativeStart.kind !== "fresh" || record.draft.expectedTargetRevision < 1n || record.revision !== 1
+      || record.mutation || record.cancelRequested || record.failure) throw new Error("This new-task draft cannot be queued offline.");
+    const prefix = taskCreationProfilePrefix(profile), key = prefix + record.operationId;
+    const draftKey = newSessionDraftKey(`${profile.serverId}\u0000${profile.id}`);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const [owner, storedForm, existing, count] = await Promise.all([
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)), requestResult(store.get(draftKey)),
+      requestResult(store.get(key)), requestResult(store.count(IDBKeyRange.bound(prefix, prefix + "\uffff")))
+    ]);
+    const previous = restoreNewSessionLocalDraft(storedForm), known = normalizeNewSessionLocalDraft(lastSaved);
+    const sameEditor = !!previous && (sameNewSessionLocalDraft(previous, source) || !!known && sameNewSessionLocalDraft(previous, known));
+    if (!owner || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile) || existing !== undefined
+      || source.preparation && (!sameEditor || previous?.preparation?.draftId !== source.preparation.draftId)) {
+      await done;
+      throw new Error("The original new-task editor or paired node changed before it could be queued.");
+    }
+    if (count >= 32) { await done; throw new Error("The new-task outbox is full. Resolve a retained task before starting another."); }
+    const stored: StoredTaskCreation = { record, form: persistNewSessionLocalDraft(source) };
+    store.add(stored, key);
+    if (!previous || sameEditor) {
+      store.put(persistNewSessionLocalDraft({ ...source, preparation: undefined, text: "", editorDocument: emptyComposerDocument(),
+        mentions: [], inlineMentionRanges: [], attachments: [], browserComments: [], extraDirectoryIds: [], voiceDictation: undefined }), draftKey);
+    }
+    await done;
+    this.queuedTaskCreationChanges.dispatchEvent(new Event("change"));
+  }
+
+  async listQueuedTaskCreations(profile: ConnectionProfile): Promise<readonly { record: QueuedTaskCreation; form: NewSessionLocalDraft }[]> {
+    const prefix = taskCreationProfilePrefix(profile), tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE]), done = transactionDone(tx);
+    const [owner, rows] = await Promise.all([
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      requestResult<StoredTaskCreation[]>(tx.objectStore(DRAFT_STORE).getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")))
+    ]);
+    await done;
+    if (!owner || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile)) return [];
+    return rows.flatMap(({ record, form }) => {
+      const restored = restoreNewSessionLocalDraft(form);
+      return restored && record ? [{ record, form: restored }] : [];
+    }).sort((a, b) => a.record.enqueuedAt - b.record.enqueuedAt);
+  }
+
+  async updateQueuedTaskCreation(profile: ConnectionProfile, record: QueuedTaskCreation | string,
+    patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure">> | "cancel"
+  ): Promise<QueuedTaskCreation | undefined> {
+    const key = taskCreationProfilePrefix(profile) + (typeof record === "string" ? record : record.operationId);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const [owner, saved] = await Promise.all([requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      requestResult<StoredTaskCreation | undefined>(store.get(key))]);
+    const prior = saved?.record;
+    if (!owner || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile) || !prior || prior.failure
+      || (typeof record === "string" ? patch !== "cancel" || !canCancelQueuedTaskCreation(prior) : prior.revision !== record.revision)) { await done; return; }
+    const next = { ...prior, ...(patch === "cancel" ? prior.mutation ? { cancelRequested: true } : { failure: "cancelled" as const } : patch), revision: prior.revision + 1 };
+    store.put({ ...saved, record: next }, key);
+    await done;
+    this.queuedTaskCreationChanges.dispatchEvent(new Event("change"));
+    return next;
+  }
+
+  async restoreQueuedTaskCreation(profile: ConnectionProfile, operationId: string): Promise<void> {
+    const key = taskCreationProfilePrefix(profile) + operationId, draftKey = newSessionDraftKey(`${profile.serverId}\u0000${profile.id}`);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const [owner, saved, previous] = await Promise.all([requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      requestResult<StoredTaskCreation | undefined>(store.get(key)), requestResult(store.get(draftKey))]);
+    if (!owner || !saved?.record.failure || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile)) {
+      await done;
+      throw new Error("The queued task is no longer available for editing.");
+    }
+    const current = restoreNewSessionLocalDraft(previous);
+    if (current && (newTaskFormHasInput(current) || current.preparation || current.contactsDialogue)) {
+      await done;
+      throw new Error("Finish the current new-task draft before restoring this one.");
+    }
+    const retained = saved.record.preparation;
+    const preparation = retained?.adoptOperationId === operationId ? { ...retained, adoptOperationId: undefined } : retained;
+    store.put({ ...saved.form, preparation, pairedOutbox: undefined }, draftKey);
+    store.delete(key);
+    await done;
+    this.queuedTaskCreationChanges.dispatchEvent(new Event("change"));
+  }
+
+  async finishQueuedTaskCreation(profile: ConnectionProfile, creation: QueuedTaskCreation, firstInput: PendingTaskInput): Promise<boolean> {
+    const input = validTaskInput(firstInput), queued = taskCreationProfilePrefix(profile) + creation.operationId;
+    const prefix = taskInputPrefix(profile, input.sessionId, "application"), key = prefix + "\u0000" + input.operationId;
+    const ownerPrefix = taskInputProfilePrefix(profile);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const [owner, saved, existing, previousPosition, retired, keys] = await Promise.all([
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)), requestResult<StoredTaskCreation | undefined>(store.get(queued)),
+      requestResult(store.get(key)), requestResult(store.get(prefix)), readDraftRetirement(store, profile.serverId, profile.id, input.sessionId),
+      requestResult<IDBValidKey[]>(store.getAllKeys(IDBKeyRange.bound(ownerPrefix, ownerPrefix + "\uffff")))
+    ]);
+    if (!owner || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile) || saved?.record.revision !== creation.revision
+      || !saved.record.mutation || saved.record.cancelRequested || saved.record.failure || saved.record.firstInputOperationId !== input.operationId
+      || input.offline?.surface !== "application" || retired || existing !== undefined
+      || keys.filter(item => typeof item === "string" && /\u0000[0-9a-f-]{36}$/iu.test(item)).length >= 128) { await done; return false; }
+    const form = restoreNewSessionLocalDraft(saved.form), position = (previousPosition ?? 0) + 1;
+    if (!form || !Number.isSafeInteger(position) || position < 1) { await done; return false; }
+    store.put(position, prefix);
+    store.add({ record: input, draft: persistComposerDraft({ ...form, deliveryMode: "prompt" }), position }, key);
+    store.delete(queued);
+    await done;
+    this.queuedTaskCreationChanges.dispatchEvent(new Event("change"));
+    this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: input.sessionId }));
+    return true;
   }
 
   async readRecentProjects(scope: string): Promise<readonly RecentProject[]> {

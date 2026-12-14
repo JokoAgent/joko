@@ -85,6 +85,7 @@ import type {
 } from "../model.js";
 import type { TargetDraft } from "../model.js";
 import type { DelayedNewSessionDraft, FirstInputAcceptance, FirstInputDisposition, NewSessionSubmissionOwner, RegionCaptureTaskAttachment } from "../new-session-flow.js";
+import type { QueuedTaskCreationView } from "../offline-task-creation.js";
 import { applyProjectConfiguration, inspectProjectConfiguration, localProjectConversion,
   type ProjectConversionCandidate, type ProjectConversionPlanner } from "../project-configuration-conversion.js";
 import { ProjectConfigurationDialog, type ProjectConfigurationDecision } from "./ProjectConfigurationDialog.js";
@@ -350,6 +351,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [hydratedProfileScope, setHydratedProfileScope] = useState<string>();
   const [pairedHydration, setPairedHydration] = useState<string>();
   const [hydrationRevision, setHydrationRevision] = useState(0);
+  const [restoredQueueRevision, setRestoredQueueRevision] = useState(0);
+  const [queuedCreations, setQueuedCreations] = useState<readonly QueuedTaskCreationView[]>([]);
   const [recommendationReturn, setRecommendationReturn] = useState<PendingExtensionSuggestionView>();
   const [recommendationBusy, setRecommendationBusy] = useState(false);
   const [recommendationRetry, setRecommendationRetry] = useState(false);
@@ -394,6 +397,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const draftSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const latestDraftRef = useRef<{ readonly controller: AppController; readonly draft: NewSessionLocalDraft;
     readonly paired?: PairedNewDraftOrigin } | undefined>(undefined);
+  const lastSavedDraftRef = useRef<NewSessionLocalDraft | undefined>(undefined);
+  const queuedEmptyDocumentRef = useRef<JSONContent | undefined>(undefined);
   const contactsDialogueRef = useRef<NewSessionLocalDraft["contactsDialogue"]>(undefined);
   const restoredExecutionRef = useRef<NewSessionLocalDraft | undefined>(undefined);
   const consumedModelRequestRef = useRef<string | undefined>(undefined);
@@ -443,10 +448,24 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const pairedPin = controller.state.activeProfile && extensionSettingsProfileKey(controller.state.activeProfile);
   const preparationOwner = useMemo(() => ({}), [profileScope, controller.state.connectionGeneration]);
   const preparationOwnerRef = useRef(preparationOwner); preparationOwnerRef.current = preparationOwner;
+  const taskQueue = controller.queuedTaskCreations;
+  useEffect(() => {
+    setQueuedCreations([]);
+    if (!taskQueue || contactsDraft || recommendationNonce) return;
+    let active = true;
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
+      void taskQueue.list().then(rows => { if (active && request === revision) setQueuedCreations(rows); }).catch(() => undefined);
+    };
+    const unsubscribe = taskQueue.subscribe(refresh);
+    refresh();
+    return () => { active = false; unsubscribe(); };
+  }, [taskQueue, contactsDraft, recommendationNonce]);
   const provisionalTask = useMemo(() => new ProvisionalDraftTask({
     api: controller,
     read: () => preparationRef.current,
-    isCurrent: () => preparationOwnerRef.current === preparationOwner,
+    isCurrent: () => preparationOwnerRef.current === preparationOwner && controllerRef.current.state.connectionState === "connected",
     save: async receipt => {
       if (preparationOwnerRef.current !== preparationOwner) throw new Error("The new task draft owner changed.");
       const current = latestDraftRef.current;
@@ -457,6 +476,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       latestDraftRef.current = { ...current, draft };
       await enqueueNewSessionDraftSave(draftSaveChainRef, { current: current.controller }, draft, current.paired);
       if (preparationOwnerRef.current !== preparationOwner) throw new Error("The new task draft owner changed.");
+      lastSavedDraftRef.current = draft;
     }
   }), [preparationOwner]);
   const modelSelectionScope = useMemo(() => ({}), [selection, profileScope, controller.state.connectionGeneration]);
@@ -743,7 +763,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const currentWorkspacePreparationError = workspacePreparationCurrent && workspacePreparationState === "error"
     ? workspacePreparationError
     : undefined;
-  const usableWorkspace = targetWorkspaceReady ? workspace : undefined;
+  const offlineTargetReady = targetStaticReady && selected !== undefined && taskQueue?.canQueue(selected.id) === true;
+  const usableWorkspace = targetWorkspaceReady || offlineTargetReady ? workspace : undefined;
   const workspacePathStyle = workspacePathStyleForRoot(usableWorkspace?.serverPath);
   const workspaceIdRef = useRef(usableWorkspace?.id); workspaceIdRef.current = usableWorkspace?.id;
   const discoveryAvailability = nativeSessionDiscoveryAvailability(selected === undefined ? undefined : backend?.capabilities);
@@ -824,7 +845,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && taskModelsApi !== undefined && contactsDraft === undefined && startKind === "fresh"
     && (selection?.kind === "dialogue" || selected?.trusted === true && selected.remoteWorkspace === undefined);
   useEffect(() => {
-    if (!taskModelsApi || !taskModelGroupsAllowed) return;
+    if (controller.state.connectionState !== "connected" || !taskModelsApi || !taskModelGroupsAllowed) return;
     const request = new AbortController();
     void taskModelsApi.list(request.signal).then(value => {
       if (!request.signal.aborted) setTaskModelGroupList({ scope: taskModelGroupScope, value });
@@ -832,7 +853,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!request.signal.aborted) setTaskModelGroupList(undefined);
     });
     return () => request.abort();
-  }, [taskModelsApi, taskModelGroupsAllowed, taskModelGroupScope]);
+  }, [controller.state.connectionState, taskModelsApi, taskModelGroupsAllowed, taskModelGroupScope]);
   const groupList = taskModelGroupsAllowed && taskModelGroupList?.scope === taskModelGroupScope ? taskModelGroupList.value : undefined;
   const selectableGroups = groupList && selectableTaskModelGroupConfig(groupList)?.groups;
   const targetModelGroup = selectableGroups?.find(group => group.groupId === taskModelGroupId);
@@ -842,12 +863,12 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const groupPreviewKey = JSON.stringify([taskModelGroupScope, selectedGroupId, groupRevision?.toString(), groupHasImages]);
   const groupPreview = taskModelGroupPreview?.key === groupPreviewKey ? taskModelGroupPreview.value : undefined;
   useEffect(() => {
-    if (!taskModelsApi || !selectedGroupId || groupRevision === undefined) return;
+    if (controller.state.connectionState !== "connected" || !taskModelsApi || !selectedGroupId || groupRevision === undefined) return;
     const request = new AbortController();
     void taskModelsApi.preview({ groupId: selectedGroupId, expectedRevision: groupRevision, hasImages: groupHasImages }, request.signal)
       .then(value => { if (!request.signal.aborted) setTaskModelGroupPreview({ key: groupPreviewKey, value }); }).catch(() => undefined);
     return () => request.abort();
-  }, [taskModelsApi, selectedGroupId, groupRevision, groupHasImages, groupPreviewKey]);
+  }, [controller.state.connectionState, taskModelsApi, selectedGroupId, groupRevision, groupHasImages, groupPreviewKey]);
   const groupVisionCandidate = targetModelGroup?.preferVisionWithImages !== true ? undefined : groupList?.sources.find(source =>
     source.available && source.supportsImages && targetModelGroup.candidates.some(candidate => !candidate.disabled
       && candidate.source?.sourceKey === source.source?.sourceKey && candidate.source?.modelId === source.source?.modelId));
@@ -1220,6 +1241,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const requestController = new AbortController();
     const hydrationOwnerScope = profileScope;
     setHydrated(false);
+    lastSavedDraftRef.current = undefined;
+    queuedEmptyDocumentRef.current = undefined;
     setHydratedProfileScope(undefined);
     setPairedHydration(undefined);
     contactsDialogueRef.current = undefined;
@@ -1249,6 +1272,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         recommendationNonce === undefined ? Promise.resolve(undefined) : controllerRef.current.readPendingExtensionSuggestion(recommendationNonce)
       ]);
       if (cancelled) return;
+      if (draftResult.status === "fulfilled") lastSavedDraftRef.current = draftResult.value;
       const suggestion = suggestionResult.status === "fulfilled" ? suggestionResult.value : undefined;
       const draft = suggestion?.draft ?? (draftResult.status === "fulfilled" ? draftResult.value : undefined);
       const restoredPreparation = contactsDraft === undefined ? draft?.preparation : undefined;
@@ -1368,7 +1392,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       cancelled = true;
       requestController.abort();
     };
-  }, [initialDialogueBackendId, initialTargetId, profileScope, pairedPin, recommendationNonce, recommendationHydrationRetryRevision, contactsDraft, contactsOwnerCurrent]);
+  }, [initialDialogueBackendId, initialTargetId, profileScope, pairedPin, recommendationNonce, recommendationHydrationRetryRevision, contactsDraft, contactsOwnerCurrent, restoredQueueRevision]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -1585,6 +1609,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setWorktreeError(undefined);
       return;
     }
+    if (controller.state.connectionState === "offline") {
+      setWorktreeLoading(false);
+      return;
+    }
     const abort = new AbortController();
     setWorktreeProbe(undefined);
     setWorktreeSources([]);
@@ -1629,7 +1657,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!abort.signal.aborted && sequence === worktreeProbeSequenceRef.current) setWorktreeLoading(false);
     });
     return () => abort.abort();
-  }, [hydrated, hydrationRevision, selected?.id, startKind, worktreeCandidate, worktreeApplicable, worktreeOwnerKey, worktreeProbeRevision]);
+  }, [controller.state.connectionState, hydrated, hydrationRevision, selected?.id, startKind, worktreeCandidate, worktreeApplicable, worktreeOwnerKey, worktreeProbeRevision]);
 
   useEffect(() => {
     if (selectedModel === undefined) return;
@@ -1644,6 +1672,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && !submitting && !voice.active && !pastedTextTarget && (selection?.kind !== "target" || selected?.trusted === true && !selected.archived);
   useEffect(() => {
     if (!hydrated || hydratedProfileScope !== profileScope || submitting) return;
+    if (queuedEmptyDocumentRef.current === editorDocument && attachments.length === 0 && browserComments.length === 0) return;
     const draft: NewSessionLocalDraft = {
       ...(taskModelGroupId === undefined || !taskModelGroupsAllowed ? {} : { taskModelGroupId }),
       ...(contactsDialogueRef.current === undefined ? {} : { contactsDialogue: contactsDialogueRef.current }),
@@ -1681,8 +1710,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     latestDraftRef.current = { controller: sourceControllerRef.current, draft, paired };
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      if (latestDraftRef.current?.draft !== draft) return;
-      void enqueueNewSessionDraftSave(draftSaveChainRef, sourceControllerRef, draft, paired).then(() => { if (!cancelled) setDraftError(undefined); }).catch((error: unknown) => { if (!cancelled) setDraftError(messageOf(error)); });
+      if (latestDraftRef.current?.draft !== draft || submittingRef.current) return;
+      void enqueueNewSessionDraftSave(draftSaveChainRef, sourceControllerRef, draft, paired).then(() => {
+        if (latestDraftRef.current?.draft === draft) lastSavedDraftRef.current = draft;
+        if (!cancelled) setDraftError(undefined);
+      }).catch((error: unknown) => { if (!cancelled) setDraftError(messageOf(error)); });
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
@@ -1700,6 +1732,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? backend !== undefined
     : selection?.kind === "target" && selected !== undefined && backend !== undefined && targetWorkspaceReady
       && (startKind === "fresh" || nativeSelectionReady);
+  const canQueueCreation = offlineTargetReady && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
+    && preparation?.adoptOperationId === undefined && worktreeMode !== "existing" && !worktreePreferenceSaving && !worktreeSourceMissing
+    && !builtinSkillIntentForText(text, builtinSkillIntentRef.current)
+    && !composerBuiltInCommand(text, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
   const modelRouteReady = groupPreview?.selected !== undefined || modelSourceAccess(backend, modelSelection, selectedModel, snapshot.providers).available;
   const worktreeDecisionReady = !worktreePreferenceRelevant || (
     ownsWorktreeState && !worktreePreferenceSaving
@@ -1711,7 +1747,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && contactsTrust.backendId === backend?.id);
   const groupCatalogReady = !taskModelGroupsAllowed || !taskModelGroupId || groupRevision !== undefined;
   const canCreateTask = contactsReady && hydrated && controller.state.connectionState === "connected" && validContext && modelRouteReady && groupCatalogReady && worktreeDecisionReady && fullAccessConfirmation === undefined && !submitting;
-  const canFinishVoiceSend = canCreateTask && !externalHistorySelected && attachmentsAllowed && mentionsAllowed;
+  const canFinishVoiceSend = (canCreateTask || canQueueCreation && hydrated && modelRouteReady && groupCatalogReady && !submitting
+    && fullAccessConfirmation === undefined) && !externalHistorySelected && attachmentsAllowed && mentionsAllowed;
   const personalDraft = contactsDraft === undefined && composerBuiltInCommand(text, commandOptions)?.kind === "personalDevelopment";
   const canSend = !externalHistorySelected && (canFinishVoiceSend || personalDraft && personalDevelopmentSupported && hydrated && !submitting)
     && hasInput && !voice.active;
@@ -2411,6 +2448,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   ): Promise<void> => {
     const capture = options.captureAttachment;
     const importing = options.importHistoryOnly === true;
+    const queueOffline = controller.state.connectionState === "offline";
     if (!capture && externalHistorySelected !== importing) return;
     const sourceEditorDocument = importing ? emptyComposerDocument() : normalizeComposerDocument(activeDocument, textRef.current);
     const sourceText = composerDocumentPlainText(sourceEditorDocument);
@@ -2430,13 +2468,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const personalCommand = parsedCommand?.kind === "personalDevelopment" ? parsedCommand : undefined;
     const activeCanSend = personalCommand !== undefined
       ? personalDevelopmentSupported && hydrated && hydratedProfileScope === profileScope && !submitting && !voice.isActive()
-      : validContext
+      : (queueOffline ? canQueueCreation && !options.firstInputDisposition && useComposer : validContext)
       && modelRouteReady
       && (options.allowEmpty === true || !composerDocumentIsEmpty(sourceEditorDocument) || sourceAttachments.length > 0 || sourceBrowserComments.length > 0)
       && sourceAttachmentsAllowed
       && newTaskMentionsAllowed(sourceMentions, mentionPolicy, usableWorkspace?.id)
       && composerDirectoryReferencesAllowed(sourceEditorDocument, mentionPolicy.directories, usableWorkspace?.id)
-      && worktreeDecisionReady
+      && (queueOffline || worktreeDecisionReady)
       && !(worktreePreferenceRelevant && worktreePreferenceSavingRef.current)
       && fullAccessConfirmationRef.current === undefined
       && !submitting && !voice.isActive();
@@ -2515,11 +2553,18 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               text: objectiveCommand.text ?? ""
             });
     const clearDraftOnAccepted = options.clearDraftOnAccepted === true || objectiveCommand !== undefined || personalCommand !== undefined;
-    const clearAcceptedSource = (): void => {
-      if (!clearDraftOnAccepted || !mountedRef.current
+    const clearAcceptedSource = (queued = false): void => {
+      if ((!clearDraftOnAccepted && !queued) || !mountedRef.current
         || editorDocumentRef.current !== sourceDraft || attachmentsRef.current !== sourceAttachments
         || browserCommentsRef.current !== sourceBrowserComments) return;
       const clearedDocument = emptyComposerDocument();
+      if (queued) {
+        queuedEmptyDocumentRef.current = clearedDocument;
+        latestDraftRef.current = undefined;
+        lastSavedDraftRef.current = undefined;
+        preparationRef.current = undefined;
+        setPreparation(undefined);
+      }
       revokeAttachments([...sourceAttachments, ...sourceBrowserComments.map((item) => item.screenshot)]);
       editorDocumentRef.current = clearedDocument;
       textRef.current = "";
@@ -2536,6 +2581,56 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setDraftError(undefined);
       voiceDictionaryLearning.clear();
     };
+    const allowedPermissions = execution.permissionModes;
+    const resolvedPermission = allowedPermissions.includes(permissionMode) ? permissionMode : allowedPermissions[0] ?? "ask";
+    const worktree = (queueOffline ? worktreeRequested && !worktreeConfirmedIneligible : effectiveWorktreeEnabled)
+      ? {
+          ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
+          refreshRemote: refreshWorktreeRemote && (queueOffline || currentWorktreeProbe?.canRefreshRemote === true)
+        }
+      : undefined;
+    const taskModelGroup = selectedGroupId !== undefined && groupRevision !== undefined
+      && (firstInputDisposition === undefined || firstInputDisposition.kind === "send") ? {
+        groupId: selectedGroupId, expectedRevision: groupRevision,
+        hasImages: sourceAttachments.some(attachment => attachment.kind === "image") || sourceBrowserComments.length > 0
+      } : undefined;
+    if (queueOffline) {
+      const current = latestDraftRef.current;
+      if (!taskQueue || !current || !selected || !useComposer || firstInputDisposition || beforeFirstInput || !groupCatalogReady
+        || composerBuiltInCommand(sourceText, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true })) return;
+      const attempt = {};
+      submissionRef.current = attempt;
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        await draftSaveChainRef.current;
+        if (!mountedRef.current || submissionRef.current !== attempt || submissionScopeRef.current !== sourceScope
+          || submissionEpochRef.current !== sourceEpoch || editorDocumentRef.current !== sourceDraft
+          || attachmentsRef.current !== draftAttachments || browserCommentsRef.current !== draftComments) return;
+        await taskQueue.queue({
+          targetId: selected.id, expectedTargetRevision: selected.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
+          providerId: selectedModel?.providerId ?? "", modelId: selectedModel?.modelId ?? "",
+          ...(execution.effortSelectable && effort.length > 0 ? { effort } : {}), fastMode: execution.fastModeSelectable && fastMode,
+          permissionMode: resolvedPermission, planMode: execution.planModeSupported && planMode,
+          ...(taskModelGroup === undefined ? {} : { taskModelGroup }), ...(worktree === undefined ? {} : { worktree })
+        }, { ...current.draft, text: sourceText, editorDocument: sourceEditorDocument, mentions: sourceMentions, inlineMentionRanges: sourceRanges,
+          attachments: sourceAttachments, browserComments: sourceBrowserComments, extraDirectoryIds: sourceInput.extraDirectoryIds,
+          voiceDictation: sourceInput.voiceDictation }, lastSavedDraftRef.current);
+        if (submissionScopeRef.current === sourceScope && editorDocumentRef.current === sourceDraft) {
+          clearAcceptedSource(true);
+        }
+      } catch (error) {
+        if (mountedRef.current && submissionScopeRef.current === sourceScope) setDraftError(messageOf(error));
+        if (options.propagateError) throw error;
+      } finally {
+        if (submissionRef.current === attempt) {
+          submissionRef.current = undefined;
+          submittingRef.current = false;
+          if (mountedRef.current) setSubmitting(false);
+        }
+      }
+      return;
+    }
     const clearPaired = pairedReady && useComposer && !firstInputDisposition && controller.openNewComposerDraft
       && sourceDraft === pairedInput.editorDocument && sourceText === pairedInput.text
       ? prepareNewComposerClear(controller.openNewComposerDraft, signal => encodeNewComposerDraft(pairedInput, signal), sha256HexSync)
@@ -2615,14 +2710,6 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       return;
     }
     if (selection === undefined) return;
-    const allowedPermissions = execution.permissionModes;
-    const resolvedPermission = allowedPermissions.includes(permissionMode) ? permissionMode : allowedPermissions[0] ?? "ask";
-    const worktree = effectiveWorktreeEnabled
-      ? {
-          ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
-          refreshRemote: refreshWorktreeRemote && currentWorktreeProbe?.canRefreshRemote === true
-        }
-      : undefined;
     try {
       await draftSaveChainRef.current;
       if (!owner.isCurrent()) return;
@@ -2645,11 +2732,6 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         });
         if (!owner.isCurrent()) return;
       }
-      const taskModelGroup = selectedGroupId !== undefined && groupRevision !== undefined
-        && (firstInputDisposition === undefined || firstInputDisposition.kind === "send") ? {
-          groupId: selectedGroupId, expectedRevision: groupRevision,
-          hasImages: sourceAttachments.some(attachment => attachment.kind === "image") || sourceBrowserComments.length > 0
-        } : undefined;
       if (!capture && contactsDialogue === undefined && taskModelGroup === undefined && projectConversion && configurationPlanner) {
         const preview = await inspectProjectConfiguration(controller, projectConversion, configurationPlanner, owner.isCurrent).catch(() => undefined);
         if (!owner.isCurrent()) return;
@@ -3247,6 +3329,25 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         </section>}
 
         <div className="new-task-composer-wrap">
+          {taskQueue && queuedCreations.length > 0 && <section className="new-task-outbox" aria-label={t("newTask.outbox.title")}>
+            <ul>
+              {queuedCreations.map(item => <li key={item.operationId}>
+                <span><strong>{item.preview}</strong><small>{t(`newTask.outbox.${item.state}`)}</small></span>
+                {item.canCancel && <Button type="button" disabled={submitting} onClick={() => {
+                  void taskQueue.cancel(item.operationId).catch(error => setDraftError(messageOf(error)));
+                }}>{t("common.cancel")}</Button>}
+                {(!item.canCancel && item.state !== "creating" && item.state !== "cancelling") && <Button
+                  type="button" disabled={submitting || hasInput || !!preparation} onClick={() => {
+                    void taskQueue.restore(item.operationId).then(() => {
+                      if (!mountedRef.current) return;
+                      latestDraftRef.current = undefined;
+                      if (initialTargetId !== undefined || initialDialogueBackendId !== undefined) controller.navigate({ kind: "newSession" });
+                      else setRestoredQueueRevision(value => value + 1);
+                    }).catch(error => setDraftError(messageOf(error)));
+                  }}>{t("composer.restoreQueuedInput")}</Button>}
+              </li>)}
+            </ul>
+          </section>}
           {submitting && effectiveWorktreeEnabled && <div className="new-task-worktree__creating" role="status" aria-live="polite" aria-atomic="true"><GitBranch aria-hidden="true" /><span><strong>{t("worktree.creating")}</strong><small>{t("worktree.creatingDescription")}</small></span></div>}
           <div
             ref={bindComposer}
@@ -3587,7 +3688,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                 {execution.permissionSelectable ? <PermissionSelector value={permissionMode} modes={execution.permissionModes} disabled={submitting} disabledReason={submitting ? t("common.working") : undefined} onChange={selectPermissionMode} t={t} /> : <Pill tone="neutral"><Shield aria-hidden="true" />{permissionLabel(execution.permissionModes[0] ?? "ask", t)}</Pill>}
                 {execution.planModeSupported && <button className={cx("new-task-composer__toggle", planMode && "is-active")} type="button" disabled={submitting} aria-pressed={planMode} onClick={() => setPlanMode((value) => !value)}><Sparkles aria-hidden="true" />{t("controls.plan")}</button>}
               </div>
-              <IconButton buttonRef={bindVoiceSend} className={cx("send-button", heldVoice.sendTargetActive && "is-voice-target")} tooltipOpen={heldVoice.sendTargetActive ? true : undefined} label={voice.active ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : t("composer.send")} disabled={voice.active ? !canFinishVoiceSend : !canSend} disabledReason={!canSend ? submitting ? t("common.working") : !hasInput ? t("composer.placeholder") : t("composer.inputUnavailable") : undefined} onClick={() => { if (voice.isActive()) finishVoiceAndSend(); else void submit(); }}><Send aria-hidden="true" /></IconButton>
+              <IconButton buttonRef={bindVoiceSend} className={cx("send-button", heldVoice.sendTargetActive && "is-voice-target")} tooltipOpen={heldVoice.sendTargetActive ? true : undefined} label={voice.active ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : t(canQueueCreation ? "newTask.outbox.queue" : "composer.send")} disabled={voice.active ? !canFinishVoiceSend : !canSend} disabledReason={!canSend ? submitting ? t("common.working") : !hasInput ? t("composer.placeholder") : t("composer.inputUnavailable") : undefined} onClick={() => { if (voice.isActive()) finishVoiceAndSend(); else void submit(); }}><Send aria-hidden="true" /></IconButton>
             </div>
           </div>
           <div className="new-task-composer__meta"><span>{selection?.kind === "dialogue" ? t("newTask.dialogue") : selected?.workspaceName ?? t("session.noProjects")}</span><span role={groupPreview ? "status" : undefined}>

@@ -4622,6 +4622,11 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .new-task-native__recovery button, .new-task-worktree__recovery button { min-height: 28px; flex: none; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0 10px; background: var(--surface); color: var(--text); }
 @media (any-hover: hover) { .new-task-native__recovery button:hover:not(:disabled), .new-task-worktree__recovery button:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-hover); } }
 .new-task-composer-wrap { width: min(100%, 934px); margin: 0 auto; }
+.new-task-outbox { margin-bottom: 10px; }
+.new-task-outbox ul { display: grid; gap: 4px; padding: 0; margin: 0; list-style: none; }
+.new-task-outbox li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.new-task-outbox li > span { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.new-task-outbox small { color: var(--text-soft); }
 .new-task-worktree__creating { width: 100%; height: 90px; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: var(--radius); padding: 0 16px; background: var(--surface); }
 .new-task-worktree__creating > svg { width: 32px; height: 32px; flex: 0 0 auto; border-radius: var(--radius-sm); padding: 8px; background: var(--surface-hover); color: var(--text-soft); animation: spin 1.2s linear infinite; }
 .new-task-worktree__creating > span { min-width: 0; display: grid; flex: 1; gap: 2px; }

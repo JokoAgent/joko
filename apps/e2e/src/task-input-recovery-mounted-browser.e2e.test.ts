@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
+import { OperationState } from "@joko/contracts";
 import { OrchestratorE2eFixture, pairMountedNode } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -125,6 +127,105 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
     expect(await reopened.locator(".composer-rich-editor__content").count()).toBe(0);
   } finally { release?.(); await context?.close(); await fixture.close(); }
 });
+
+mountedIt("creates independent queued tasks and submits their first messages after reconnecting outside the editor", { timeout: 120_000 }, async () => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "offline-creation-browser"), {
+    executablePath: browserPath, headless: true, locale: "en-US", viewport: { width: 1440, height: 900 }
+  });
+  let context: BrowserContext | undefined, release: (() => void) | undefined;
+  try {
+    const manager = await fixture.pair("Offline creation inspector"), browserName = "Offline task creator";
+    const targetId = fixture.targetId(), route = `#/tasks/new?target=${encodeURIComponent(targetId)}`;
+    context = await openBrowser();
+    const page = await context.newPage();
+    await page.goto(`${fixture.baseUrl}/${route}`);
+    await pairMountedNode(page, fixture, browserName);
+    const pane = page.locator(".new-task-page"), editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
+    await editor.waitFor();
+    const paired = fixture.application.store.listConnections().filter(connection => connection.state === "active" && connection.name === browserName);
+    expect(paired).toHaveLength(1);
+    await context.setOffline(true);
+    release = fixture.suspendPublicClientConnection(paired[0]!.id);
+    await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
+    const queue = page.getByRole("button", { name: "Create task on reconnect", exact: true });
+    const outbox = page.getByRole("region", { name: "Queued tasks", exact: true });
+    const messages = ["First deferred task with an attachment", "Second deferred task", "Cancel this deferred task"];
+    for (const [index, message] of messages.entries()) {
+      await editor.fill(message);
+      if (index === 0) {
+        await pane.locator(".composer-add-menu__trigger").click();
+        const picker = page.waitForEvent("filechooser");
+        await page.getByRole("menuitem", { name: /Attach image or file/u }).click();
+        await (await picker).setFiles({ name: "offline-note.txt", mimeType: "text/plain", buffer: Buffer.from("original offline note") });
+      }
+      await queue.click();
+      await outbox.getByText(message, { exact: true }).waitFor();
+      await expect.poll(() => editor.textContent()).toBe("");
+    }
+    await outbox.getByRole("listitem").filter({ hasText: messages[2] }).getByRole("button", { name: "Cancel", exact: true }).click();
+    await outbox.getByText("Creation stopped. The first message is available as a draft.", { exact: true }).waitFor();
+    const retained = await retainedCreations(page);
+    expect(retained.map(item => item.text)).toEqual(messages);
+    expect(retained[0]?.file).toBe("offline-note.txt");
+    expect(new Set(retained.flatMap(item => [item.createId, item.firstInputId])).size).toBe(6);
+    expect(retained.every(item => !fixture.application.store.findOperation(item.createId))).toBe(true);
+    await context.close(); context = undefined;
+
+    release(); release = undefined;
+    context = await openBrowser();
+    const reopened = await context.newPage();
+    await reopened.goto(`${fixture.baseUrl}/#/settings`);
+    const saved = reopened.getByRole("button", { name: "Saved nodes", exact: true });
+    const connect = reopened.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl }).getByRole("button", { name: "Connect", exact: true });
+    await saved.or(connect).or(reopened.locator(".sidebar")).first().waitFor();
+    if (await saved.isVisible()) await saved.click();
+    if (await connect.isVisible()) await connect.click();
+    for (const row of retained.slice(0, 2)) {
+      const readOperation = async () => (await manager.clients.operation.getOperation({ operationId: row.createId }).catch(() => undefined))?.operation;
+      await expect.poll(async () => (await readOperation())?.state, { timeout: 25_000 }).toBe(OperationState.SUCCEEDED);
+      const operation = (await readOperation())!;
+      expect(operation.connectionId).toBe(paired[0]!.id);
+      const id = sessionIdFrom(operation);
+      expect(fixture.application.store.getSession(id).descriptor.targetId).toBe(targetId);
+      await expect.poll(() => fixture.application.store.listQueueItems({ sessionId: id }).map(item => [item.operationId, item.body.text]), { timeout: 25_000 })
+        .toEqual([[row.firstInputId, row.text]]);
+      if (row.file) {
+        const { operation: input } = await manager.clients.operation.getOperation({ operationId: row.firstInputId });
+        const payload = input?.mutation?.payload;
+        expect(payload?.case === "sendInput" && payload.value.input?.parts.flatMap(({ content }) =>
+          content.case === "file" ? [content.value.sha256Hex] : [])).toEqual([createHash("sha256").update("original offline note").digest("hex")]);
+      }
+    }
+    expect(new URL(reopened.url()).hash).toContain("/settings");
+    expect(fixture.application.store.findOperation(retained[2]!.createId)).toBeUndefined();
+    await reopened.evaluate(value => { location.hash = value; }, route);
+    await reopened.getByRole("button", { name: "Restore to draft", exact: true }).click();
+    await expect.poll(() => reopened.locator(".new-task-page [contenteditable=true]").textContent()).toBe(messages[2]);
+    expect(await retainedCreations(reopened)).toEqual([]);
+  } finally { release?.(); await context?.close(); await fixture.close(); }
+});
+
+function retainedCreations(page: Page) {
+  return page.evaluate(() => new Promise<readonly { createId: string; firstInputId: string; text: string; file?: string }[]>((resolve, reject) => {
+    const opening = indexedDB.open("joko-ui");
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result, tx = db.transaction("drafts"), cursor = tx.objectStore("drafts").openCursor();
+      const rows: { createId: string; firstInputId: string; text: string; file?: string; enqueued: number }[] = [];
+      cursor.onsuccess = () => {
+        const row = cursor.result;
+        if (!row) return;
+        if (String(row.key).startsWith("task-creation-outbox-v1:")) rows.push({ createId: row.value.record.operationId,
+          firstInputId: row.value.record.firstInputOperationId, enqueued: row.value.record.enqueuedAt, text: row.value.form.text,
+          file: row.value.form.attachments[0]?.name });
+        row.continue();
+      };
+      tx.oncomplete = () => { db.close(); resolve(rows.sort((a, b) => a.enqueued - b.enqueued)); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  }));
+}
 
 function inputDraft(page: Page, id: string, operationId?: string, originalText?: string) {
   return page.evaluate(({ task, operationId, originalText }) => new Promise<{ current?: string; operationId?: string; digest?: string; original?: string; file?: string }>((resolve, reject) => {

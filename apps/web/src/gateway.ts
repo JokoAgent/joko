@@ -1080,6 +1080,7 @@ import { setupProviderMutation, setupProviderRuntimeSupported, type SetupProvide
 import type { SetupExtensionPackage } from "@joko/contracts";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputObservation, type TaskInputSubmission } from "./task-input-admission.js";
+import { queuedTaskCreationReceipt, type QueuedTaskCreation, type TaskCreationObservation } from "./offline-task-creation.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
@@ -1256,6 +1257,10 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   retryDesktopSetupOperation?(operation: Operation, signal: AbortSignal): Promise<Operation | undefined>;
   readTaskDeletion?(record: PendingTaskDeletion, signal?: AbortSignal): Promise<TaskDeletionReceipt>;
   readTaskInput?(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputObservation>;
+  prepareQueuedTaskCreation?(draft: NewSessionDraft, signal: AbortSignal): Promise<import("@joko/contracts").OperationMutation>;
+  readQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
+  submitQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
+  cancelQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   send(sessionId: string, draft: ComposerDraft, admission: Parameters<OperationApi["send"]>[2] & { readonly original?: TaskInputSubmission }): Promise<void>;
   deleteSession(sessionId: string, deleteNative: boolean, originalOperationId?: string): Promise<void>;
   deleteSchedule(scheduleId: string, disposition: ScheduleGeneratedSessionDispositionView, originalOperationId?: string): Promise<ScheduleDeletionResultView>;
@@ -3703,6 +3708,21 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async createSession(draft: NewSessionDraft): Promise<{ readonly sessionId: string; readonly generation: bigint }> {
+    const mutation = this.sessionCreationMutation(draft);
+    await this.prepareTargetWorkspace(draft.targetId, mutation.preconditions[0]!.expectedRevision!.value);
+    const operation = await this.submit(mutation.payload, true, mutation.preconditions, undefined, undefined, draft.operationId);
+    const payload = operation.result?.payload;
+    if (payload?.case !== "session" || payload.value.sessionId.length === 0) {
+      throw new GatewayError("Orchestrator completed task creation without a typed task result.");
+    }
+    const generation = payload.value.nativeBinding?.runtimeGeneration;
+    if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new GatewayError("Orchestrator completed task creation without a valid task generation.");
+    }
+    return { sessionId: payload.value.sessionId, generation };
+  }
+
+  private sessionCreationMutation(draft: NewSessionDraft): import("@joko/contracts").OperationMutation {
     const targetId = draft.targetId;
     const target = this.#rawSnapshot?.targets.find((candidate) => candidate.targetId === targetId);
     if (target === undefined) throw new GatewayError("The selected target is no longer available.");
@@ -3728,14 +3748,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (draft.catalogImport !== undefined && !validCatalogSnapshotToken(draft.catalogImport.snapshotToken)) {
       throw new GatewayError("Catalog import presentation has an invalid snapshot token.");
     }
-    await this.prepareTargetWorkspace(targetId, expectedTargetRevision);
     const nativeStart = create(
       NativeSessionStartSchema,
       draft.nativeStart.kind === "attach"
         ? { kind: { case: "attach", value: { opaqueNativeReference: draft.nativeStart.reference } } }
         : { kind: { case: "newSession", value: { parentNativeReference: "" } } }
     );
-    const operation = await this.submit({
+    return create(OperationMutationSchema, { payload: {
       case: "createSession",
       value: {
         backendId: target.backendId,
@@ -3767,26 +3786,64 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           ? { appendSystemPrompt: draft.appendSystemPrompt }
           : {})
       }
-    }, true, [{
+    }, preconditions: [{
       entity: { kind: EntityKind.TARGET, id: targetId },
       expectedRevision: { value: expectedTargetRevision }
-    }], undefined, undefined, draft.operationId);
-    const payload = operation.result?.payload;
-    if (payload?.case !== "session" || payload.value.sessionId.length === 0) {
-      throw new GatewayError("Orchestrator completed task creation without a typed task result.");
+    }] });
+  }
+
+  async prepareQueuedTaskCreation(draft: NewSessionDraft, signal: AbortSignal): Promise<import("@joko/contracts").OperationMutation> {
+    if (this.#taskSharing || !this.#profile || draft.nativeStart.kind !== "fresh" || draft.expectedTargetRevision === undefined) {
+      throw new GatewayError("Queued task creation requires the original paired project.");
     }
-    const generation = payload.value.nativeBinding?.runtimeGeneration;
-    if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new GatewayError("Orchestrator completed task creation without a valid task generation.");
+    const mutation = this.sessionCreationMutation(draft);
+    await this.prepareTargetWorkspace(draft.targetId, draft.expectedTargetRevision, signal);
+    return mutation;
+  }
+
+  async readQueuedTaskCreation(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation> {
+    if (this.#taskSharing || !this.#profile) throw new GatewayError("Queued task recovery requires the original paired connection.");
+    const connectionId = this.#profile.id, scope = this.captureActionScope(signal);
+    try {
+      const { operation } = await createClient(OperationService, scope.transport).getOperation({ operationId: row.operationId }, { signal: scope.signal, timeoutMs: 15_000 });
+      scope.signal.throwIfAborted();
+      return queuedTaskCreationReceipt(row, connectionId, operation);
+    } catch (error) {
+      scope.signal.throwIfAborted();
+      if (ConnectError.from(error).code === Code.NotFound) return { state: "missing" };
+      throw error;
     }
-    return { sessionId: payload.value.sessionId, generation };
+  }
+
+  async submitQueuedTaskCreation(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation> {
+    const mutation = row.mutation;
+    if (!this.#profile || this.#taskSharing || mutation?.payload.case !== "createSession") throw new GatewayError("The queued task mutation is unavailable.");
+    const connectionId = this.#profile.id;
+    const result = await this.submit(mutation.payload, true, mutation.preconditions, signal, undefined, row.operationId, true);
+    return queuedTaskCreationReceipt(row, connectionId, result);
+  }
+
+  async cancelQueuedTaskCreation(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation> {
+    const mutation = row.mutation;
+    if (!this.#profile || this.#taskSharing || mutation?.payload.case !== "createSession") throw new GatewayError("The queued task mutation is unavailable.");
+    const connectionId = this.#profile.id, scope = this.captureActionScope(signal);
+    const response = await createClient(OperationService, scope.transport).cancelSessionCreation({
+      original: { operationId: row.operationId, connectionId, mutation }
+    }, { signal: scope.signal, timeoutMs: 15_000 });
+    scope.signal.throwIfAborted();
+    return queuedTaskCreationReceipt(row, connectionId, response.operation);
   }
 
   async readSessionPreparation(operationId: string, signal?: AbortSignal): Promise<import("./model.js").SessionPreparationView> {
-    const transport = this.requireTransport();
+    const scope = this.captureActionScope(signal);
+    const connectionId = this.#profile?.id;
     try {
-      const response = await createClient(OperationService, transport).getOperation({ operationId }, { signal: combinedAbortSignal(signal, this.#abort?.signal) });
+      const response = await createClient(OperationService, scope.transport).getOperation({ operationId }, { signal: scope.signal });
+      scope.signal.throwIfAborted();
       const operation = response.operation;
+      if (operation && (operation.operationId !== operationId || operation.connectionId !== connectionId || operation.mutation?.payload.case !== "createSession")) {
+        throw new GatewayError("The prepared task receipt belongs to a different creation operation.");
+      }
       if (!operation || !TERMINAL_OPERATION_STATES.has(operation.state)) return { state: "pending" };
       if (operation.state !== OperationState.SUCCEEDED) return { state: "failed", error: operation.error?.message,
         stateMayHaveChanged: !operation.error || [operation.error.queueImpact, operation.error.workspaceImpact, operation.error.nativeSessionImpact]
@@ -3796,6 +3853,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       return { state: "succeeded", sessionId: result.value.sessionId, generation: result.value.nativeBinding.runtimeGeneration,
         provisionalDraftId: result.value.provisionalDraftId || undefined };
     } catch (error) {
+      scope.signal.throwIfAborted();
       if (ConnectError.from(error).code === Code.NotFound) return { state: "pending" };
       throw error;
     }

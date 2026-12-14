@@ -1,7 +1,7 @@
 import type { NewSessionDraft, OperationApi, ProvisionalTaskReceipt } from "./model.js";
 import { randomUuid } from "./web-crypto.js";
 
-type PreparationApi = Pick<OperationApi, "createSession" | "readSessionPreparation" | "prewarmSession" | "discardProvisionalSession">;
+export type PreparationApi = Pick<OperationApi, "createSession" | "readSessionPreparation" | "prewarmSession" | "discardProvisionalSession">;
 export function provisionalDraftConfiguration(draft: NewSessionDraft): string {
   return JSON.stringify([draft.targetId, draft.expectedTargetRevision?.toString(), draft.providerId, draft.modelId,
     draft.effort ?? "", draft.fastMode, draft.permissionMode, draft.planMode, draft.initialPlacement ?? "project",
@@ -47,7 +47,7 @@ export class ProvisionalDraftTask {
 
   /** The first real input consumes the exact prepared task through CreateSession's
    * adoption branch. With no preparation, the normal cold creation is unchanged. */
-  take(draft: NewSessionDraft): Promise<Pick<NewSessionDraft, "provisionalDraftId" | "reuseProvisionalSessionId" | "operationId">> {
+  take(draft: NewSessionDraft, adoptionOperationId?: string): Promise<Pick<NewSessionDraft, "provisionalDraftId" | "reuseProvisionalSessionId" | "operationId">> {
     return this.#serial(async () => {
       this.#assertCurrent();
       const receipt = await this.#reconcile();
@@ -57,7 +57,10 @@ export class ProvisionalDraftTask {
         return {};
       }
       if (!receipt.sessionId) throw new Error("Task preparation is still unresolved. Retry to check the original operation.");
-      const adopting = { ...receipt, adoptOperationId: receipt.adoptOperationId ?? randomUuid() };
+      if (adoptionOperationId && receipt.adoptOperationId && receipt.adoptOperationId !== adoptionOperationId) {
+        throw new Error("Check the original task adoption before starting another operation.");
+      }
+      const adopting = { ...receipt, adoptOperationId: receipt.adoptOperationId ?? adoptionOperationId ?? randomUuid() };
       await this.options.save(adopting); this.#assertCurrent();
       return { provisionalDraftId: receipt.draftId, reuseProvisionalSessionId: receipt.sessionId, operationId: adopting.adoptOperationId };
     });

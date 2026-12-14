@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+import { Blob, File } from "node:buffer";
+import { create } from "@bufbuild/protobuf";
+import { EntityKind, OperationMutationSchema, OperationSchema, OperationState, StateImpact } from "@joko/contracts";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LocalState } from "./local-state.js";
+import type { ConnectionProfile, NewSessionDraft, NewSessionLocalDraft } from "./model.js";
+import { queuedTaskCreationReceipt, replayQueuedTaskCreations, type QueuedTaskCreation, type TaskCreationObservation } from "./offline-task-creation.js";
+
+const profile: ConnectionProfile = { id: "pair", serverId: "node", deviceId: "desktop", origin: "https://node.example", name: "Home" };
+const options = { nativeStart: { kind: "fresh" as const }, providerId: "model-provider", modelId: "model", fastMode: false, permissionMode: "ask" as const, planMode: false };
+const makeRow = (n: number): QueuedTaskCreation => ({ operationId: `00000000-0000-4000-8000-00000000000${n}`,
+  firstInputOperationId: `10000000-0000-4000-8000-00000000000${n}`, draft: { ...options, targetId: "project", name: `Task ${n}`,
+    expectedTargetRevision: 5n }, targetKey: "original-project", backendId: "backend", enqueuedAt: n, revision: 1 });
+const form = (text: string): NewSessionLocalDraft => ({ ...options, selection: { kind: "target", targetId: "project" }, text,
+  editorDocument: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, mentions: [], attachments: [] });
+const mutation = (draft: NewSessionDraft) => create(OperationMutationSchema, {
+  payload: { case: "createSession", value: { targetId: draft.targetId, backendId: "backend", displayName: draft.name } },
+  preconditions: [{ entity: { kind: EntityKind.TARGET, id: draft.targetId }, expectedRevision: { value: draft.expectedTargetRevision } }]
+});
+
+beforeEach(() => {
+  vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  vi.stubGlobal("Blob", Blob); vi.stubGlobal("File", File);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it("keeps independent creations and atomically transfers the original attachment and first operation after a lost creation receipt", async () => {
+  const first = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const scope = `${profile.serverId}\u0000${profile.id}`, a = makeRow(1), b = makeRow(2), c = makeRow(3);
+  const attachment = { id: "notes", kind: "file" as const, file: new globalThis.File(["original bytes"], "notes.txt", { lastModified: 37, type: "text/plain" }) };
+  const original = { ...form("Original attachment"), attachments: [attachment] };
+  await first.saveNewSessionDraft(scope, original);
+  await first.queueTaskCreation(profile, a, original);
+  expect((await first.readNewSessionDraft(scope))?.text).toBe("");
+  await first.queueTaskCreation(profile, b, form("Rejected draft"));
+  await first.queueTaskCreation(profile, c, form("Cancelled draft"));
+  await first.updateQueuedTaskCreation(profile, c.operationId, "cancel");
+  await first.saveNewSessionDraft(scope, form("New editor content"));
+  const cold = await LocalState.open(), signal = new AbortController().signal;
+  expect(await cold.listQueuedTaskCreations({ ...profile, deviceId: "other-device" })).toEqual([]);
+  let lost = true;
+  const submit = vi.fn(async (row: QueuedTaskCreation): Promise<TaskCreationObservation> => {
+    if (row.operationId === a.operationId) throw new Error("The original create response was lost");
+    return { state: "rejected" };
+  });
+  const access = { current: () => true, targetCurrent: () => true, firstInputKey: () => "created-task",
+    preparationApi: { createSession: vi.fn() }, prepare: async (draft: NewSessionDraft) => mutation(draft),
+    read: async (): Promise<TaskCreationObservation> => lost ? { state: "missing" } : { state: "created", sessionId: "created", backendId: "backend", generation: 7n },
+    submit, cancel: vi.fn() };
+  expect(await replayQueuedTaskCreations(first, profile, signal, access)).toBe(true);
+  expect((await cold.listQueuedTaskCreations(profile)).map(item => [item.record.operationId, item.record.failure])).toEqual([
+    [a.operationId, undefined], [b.operationId, "rejected"], [c.operationId, "cancelled"]
+  ]);
+  lost = false;
+  await Promise.all([first, cold].map(local => replayQueuedTaskCreations(local, profile, signal, access)));
+  expect(submit.mock.calls.map(([row]) => row.operationId)).toEqual([a.operationId, b.operationId]);
+  const pending = await cold.listOfflineTaskInputs(profile);
+  expect(pending).toHaveLength(1);
+  expect(pending[0]?.record).toMatchObject({ operationId: a.firstInputOperationId, sessionId: "created", generation: 7n });
+  expect(pending[0]?.draft.text).toBe(original.text);
+  expect(await pending[0]?.draft.attachments[0]?.file.text()).toBe("original bytes");
+  expect((await cold.readNewSessionDraft(scope))?.text).toBe("New editor content");
+  await expect(cold.restoreQueuedTaskCreation(profile, b.operationId)).rejects.toThrow("current new-task draft");
+  await cold.clearNewSessionDraft(scope);
+  await cold.restoreQueuedTaskCreation(profile, b.operationId);
+  expect((await cold.readNewSessionDraft(scope))?.text).toBe("Rejected draft");
+});
+
+it("requires the original creation mutation, paired connection and typed nonprovisional Session", () => {
+  const row = makeRow(1), issued = { ...row, mutation: mutation(row.draft) };
+  const result = create(OperationSchema, { operationId: row.operationId, connectionId: profile.id, state: OperationState.SUCCEEDED,
+    mutation: issued.mutation, result: { createdTaskRuntimeGeneration: 7n, payload: { case: "session", value: {
+      targetId: "project", backendId: "backend", sessionId: "created", nativeBinding: { runtimeGeneration: 7n }
+    } } } });
+  expect(queuedTaskCreationReceipt(issued, profile.id, result)).toEqual({ state: "created", sessionId: "created", backendId: "backend", generation: 7n });
+  expect(queuedTaskCreationReceipt(issued, "other-pair", result)).toEqual({ state: "unconfirmed" });
+  expect(queuedTaskCreationReceipt(issued, profile.id, { ...result, mutation: mutation({ ...row.draft, name: "Other request" }) })).toEqual({ state: "unconfirmed" });
+  expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result, result: { ...result.result, createdTaskRuntimeGeneration: 6n } })))
+    .toEqual({ state: "bindingChanged" });
+  expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result, state: OperationState.CANCELLED, result: undefined,
+    error: { nativeSessionImpact: StateImpact.UNCHANGED, queueImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED } })))
+    .toEqual({ state: "rejected" });
+});
