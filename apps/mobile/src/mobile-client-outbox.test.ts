@@ -727,10 +727,12 @@ describe("durable ordinary mobile task inputs", () => {
   it("restores the original accepted input before its own early reply on a cold offline open without resending", async () => {
     const f = await fixture(), first = f.makeClient();
     const operationId = "reply-before-history";
-    f.detail.scope = create(SnapshotScopeSchema, { kind: { case: "session", value: { sessionId: "session", recentTimelineItems: 0 } } });
+    f.detail.sessions[0]!.state = SessionState.RUNNING;
     await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
     await first.client.start();
     await first.client.send(plainTextMobileComposerDraft("Sent from this phone"), { operationId });
+    expect(first.client.taskOutboxItems()[0]?.timelineAnchor).toBeUndefined();
+    f.detail.sessions[0]!.state = SessionState.IDLE;
     f.publishHistory(false);
     f.online();
     await first.client.refresh();
