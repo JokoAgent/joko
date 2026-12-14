@@ -2,7 +2,7 @@ import type { BrowserWindow, Rectangle, Screen } from "electron";
 import type windowStateKeeper from "electron-window-state";
 import type { WindowGeometryDefaults } from "./window-layout-reset.js";
 
-const mainMinimum = { minWidth: 800, minHeight: 600 };
+const windowsMainMinimum = { minWidth: 800, minHeight: 600 };
 const fillTolerance = 2;
 
 function validBounds(bounds: Rectangle): boolean {
@@ -16,7 +16,7 @@ function fillsWorkArea(bounds: Rectangle, area: Rectangle): boolean {
 }
 
 function usableRestoreBounds(bounds: Rectangle, area: Rectangle): boolean {
-  return validBounds(bounds) && bounds.width >= mainMinimum.minWidth && bounds.height >= mainMinimum.minHeight
+  return validBounds(bounds) && bounds.width >= windowsMainMinimum.minWidth && bounds.height >= windowsMainMinimum.minHeight
     && bounds.x >= area.x && bounds.y >= area.y && bounds.x + bounds.width <= area.x + area.width
     && bounds.y + bounds.height <= area.y + area.height && !fillsWorkArea(bounds, area);
 }
@@ -42,8 +42,8 @@ export function planMainWindowStartup(
     try { area = options.workArea(saved); } catch { return; }
     if (!validBounds(area) || !fillsWorkArea(saved, area)) return;
     // A user restoring this frame and quitting must not trigger the same repair again.
-    const w = Math.max(mainMinimum.minWidth, Math.min(options.defaults.width, area.width - fillTolerance - 1));
-    const h = Math.max(mainMinimum.minHeight, Math.min(options.defaults.height, area.height - fillTolerance - 1));
+    const w = Math.max(windowsMainMinimum.minWidth, Math.min(options.defaults.width, area.width - fillTolerance - 1));
+    const h = Math.max(windowsMainMinimum.minHeight, Math.min(options.defaults.height, area.height - fillTolerance - 1));
     const bounds = {
       x: Math.max(area.x, Math.min(x, area.x + area.width - w)),
       y: Math.max(area.y, Math.min(y, area.y + area.height - h)),
@@ -53,7 +53,7 @@ export function planMainWindowStartup(
   };
   const repair = replacement();
   return {
-    bounds: { ...(repair?.bounds ?? saved), ...mainMinimum },
+    bounds: { ...(repair?.bounds ?? saved), ...windowsMainMinimum, minWidth: options.platform === "darwin" ? 360 : windowsMainMinimum.minWidth },
     manage(view: BrowserWindow): void {
       state.manage(view);
       if ((!explicitRestore && !repair) || view.isDestroyed() || view.isMaximized() || view.isFullScreen() || view.isMinimized()) return;

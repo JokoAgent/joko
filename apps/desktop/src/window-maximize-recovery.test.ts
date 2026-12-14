@@ -144,6 +144,10 @@ function startupFixture(options: {
   return { live, native, match, manage, saveState, saved, startup, view: geometry.persistenceView };
 }
 
+it.each([["darwin", 360], ["linux", 800], ["win32", 800]] as const)("sets the %s main window minimum width to %i", (platform, minWidth) => {
+  expect(startupFixture({ platform, saved: { width: 900 } }).startup.bounds).toMatchObject({ minWidth, minHeight: 600 });
+});
+
 it("repairs a Windows main window startup on the matched display through the real Inspector persistence view", () => {
   const old = { x: -1534, y: 17, width: 1537, height: 846 };
   const app = startupFixture({ saved: old });

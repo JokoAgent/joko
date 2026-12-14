@@ -544,8 +544,8 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 .desktop-task-visit-controls { position: fixed; z-index: 880; top: 9px; right: var(--desktop-window-controls-inset, 98px); display: flex; gap: 2px; -webkit-app-region: no-drag; }
 .desktop-task-visit-controls > .icon-button { width: 28px; height: 28px; }
 :root[data-desktop-platform="darwin"] .desktop-task-visit-controls { right: auto; left: 78px; }
-:root[data-desktop-platform="darwin"] .app[data-task-visit-history]:is(.navigation-hidden, .navigation-rail, :not(.has-navigation)) :is(.session-header, .new-task-page__header, .empty-session-page > header, .route-header) { padding-left: max(78px, calc(142px - var(--sidebar-width, 0px))); }
-:root[data-desktop-platform="darwin"] .app[data-task-visit-history]:is(.navigation-hidden, :not(.has-navigation)) :is(.session-header, .new-task-page__header, .empty-session-page > header, .route-header) { padding-left: 142px; }
+:root[data-desktop-platform="darwin"] .app[data-task-visit-history]:is(.navigation-hidden, .navigation-rail, :not(.has-navigation)) :is(.session-header, .new-task-page__header, .empty-session-page > header, .route-header) { padding-left: var(--mac-compact-header-padding, max(78px, calc(142px - var(--sidebar-width, 0px)))); }
+:root[data-desktop-platform="darwin"] .app[data-task-visit-history]:is(.navigation-hidden, :not(.has-navigation)) :is(.session-header, .new-task-page__header, .empty-session-page > header, .route-header) { padding-left: var(--mac-compact-header-padding, 142px); }
 :root[data-desktop-platform]:not([data-desktop-platform="darwin"]) .app[data-task-visit-history] :is(.session-header, .new-task-page__header, .route-header, .inspector__header) { padding-right: calc(var(--desktop-window-controls-inset, 98px) + 64px); }
 :root[data-desktop-platform]:not([data-desktop-platform="darwin"]) .app[data-task-visit-history]:has(> .inspector.is-open:not(.is-left):not(.is-detached)) .session-header { padding-right: 10px; }
 :root[data-desktop-platform="darwin"] .sidebar { padding-top: 46px; }
@@ -571,8 +571,8 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 :root[data-desktop-platform="darwin"] .connection-screen::before { right: 0; }
 :root[data-desktop-platform="darwin"] .app.navigation-hidden .session-header,
 :root[data-desktop-platform="darwin"] .app.navigation-hidden .new-task-page__header,
-:root[data-desktop-platform="darwin"] .app.navigation-hidden .empty-session-page > header { padding-left: 78px; }
-:root[data-desktop-platform="darwin"] .app.navigation-hidden .route-header { padding-left: max(78px, clamp(22px, 4vw, 52px)); }
+:root[data-desktop-platform="darwin"] .app.navigation-hidden .empty-session-page > header { padding-left: var(--mac-compact-header-padding, 78px); }
+:root[data-desktop-platform="darwin"] .app.navigation-hidden .route-header { padding-left: var(--mac-compact-header-padding, max(78px, clamp(22px, 4vw, 52px))); }
 :root[data-desktop-platform="darwin"] .inspector__header { height: 46px; min-height: 46px; align-items: end; }
 :root[data-desktop-platform="darwin"] .inspector-tabs__sortable { align-items: end; }
 :root[data-desktop-platform="darwin"] .inspector__header > .icon-button,
@@ -2020,6 +2020,12 @@ details[open] > summary .details-chevron { transform: rotate(180deg); }
 .objective-dialog__limit { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(128px, 156px); align-items: center; gap: 12px; color: var(--text); font-size: var(--text-11); font-weight: 600; }
 .objective-dialog__limit .select-control { width: 100%; }
 .objective-dialog__error { margin: 0; color: var(--red); font-size: var(--text-11); overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  :root[data-desktop-platform="darwin"] .app { --mac-compact-header-padding: 8px; }
+  :root[data-desktop-platform="darwin"] .app__main { padding-top: 46px; }
+  :root[data-desktop-platform="darwin"] .app__main::before { content: ""; position: absolute; inset: 0 0 auto; height: 46px; background: var(--surface); -webkit-app-region: drag; }
+}
+
 @media (max-width: 720px) {
   .objective-host { width: calc(100% - 24px); }
   .objective-indicator { flex-wrap: wrap; }

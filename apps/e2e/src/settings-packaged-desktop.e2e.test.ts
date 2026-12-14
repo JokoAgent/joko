@@ -71,6 +71,46 @@ packagedIt("imports original histories from the packaged Home and the current pr
   });
 });
 
+macPackagedIt("navigates and sends from the packaged macOS main window at its narrow split size", { timeout: 120_000 }, async () => {
+  fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE] });
+  const active = fixture, owner = await active.pair("Narrow window task owner");
+  const title = "Original narrow-window task";
+  const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+    backendId: PI_LIKE_PROFILE.id, targetId: active.targetId(), displayName: title, providerId: "vision", modelId: "multimodal"
+  })));
+  const { application } = await launchSettingsDesktop(), page = await application.firstWindow();
+  await pairSettingsDesktop(page, active);
+  const native = await application.browserWindow(page);
+  expect(await native.evaluate(window => window.getMinimumSize())).toEqual([360, 600]);
+  await native.evaluate(window => { window.setSize(360, 660); });
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(360);
+  await native.evaluate(window => { window.minimize(); });
+  await expect.poll(() => native.evaluate(window => window.isMinimized())).toBe(true);
+  await native.evaluate(window => { window.restore(); window.focus(); });
+  await expect.poll(() => native.evaluate(window => window.isMinimized())).toBe(false);
+
+  const sidebar = page.locator(".sidebar");
+  if (!await sidebar.evaluate(element => element.classList.contains("is-open"))) {
+    await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  }
+  await sidebar.getByText(title, { exact: true }).click();
+  const pane = page.getByRole("main", { name: title, exact: true });
+  await expect.poll(() => pane.getAttribute("data-input-session-id")).toBe(sessionId);
+  if (await sidebar.evaluate(element => element.classList.contains("is-open"))) await page.keyboard.press("Escape");
+  await expect.poll(() => sidebar.evaluate(element => element.classList.contains("is-open"))).toBe(false);
+  const frame = await page.locator(".app__main").evaluate(element => ({
+    drag: getComputedStyle(element, "::before").getPropertyValue("-webkit-app-region"),
+    inset: getComputedStyle(element).paddingTop,
+    editor: getComputedStyle(element.querySelector('[contenteditable="true"]')!).getPropertyValue("-webkit-app-region"),
+    overflow: Math.max(document.documentElement.scrollWidth, element.scrollWidth) - window.innerWidth
+  }));
+  expect(frame).toEqual({ drag: "drag", inset: "46px", editor: "no-drag", overflow: 0 });
+  const text = "Send from the narrow macOS task";
+  await pane.locator('.composer-rich-editor__content[contenteditable="true"]').fill(text);
+  await pane.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => active.application.store.listQueueItems({ sessionId }).map(item => item.body.text), { timeout: 30_000 }).toEqual([text]);
+});
+
 macPackagedIt("displays the duration-selected quota in the packaged native system menu bar", { timeout: 45_000 }, async () => {
   const executable = await realpath(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
   const bundledHelper = resolve(dirname(executable), "../Resources/native-menu-bar/joko-macos-menu-bar-helper");
