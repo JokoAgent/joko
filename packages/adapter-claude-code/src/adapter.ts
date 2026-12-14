@@ -1745,6 +1745,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const projectDirectoryName = this.#environment["CLAUDE_CODE_PROJECT_DIR_NAME"];
     const staged = await stageClaudePortableTranscript({ profile: this.#nativeMemoryConfigDirectory, workspace: target.workspaceRoot,
       bytes: input.bytes, assertCurrent, ...(projectDirectoryName === undefined ? {} : { projectDirectoryName }),
+      ...(input.localSidecars === undefined ? {} : { localSidecars: input.localSidecars }),
       ...(input.nativeSessionId === undefined ? {} : { operationIdentity: input.nativeSessionId }) });
     try {
       const info = await this.#sessionInfo(staged.sessionId, target, signal);
@@ -1774,6 +1775,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       assertSessionInfo(confirmed, staged.sessionId, target.workspaceRoot);
       return { ...bindingFor(staged.sessionId, input.generation),
         ...(input.reportImportedEntryIds ? { importedEntryIds: [...new Set(projection.events.map(event => event.nativeEntryId))] } : {}),
+        ...(input.localSidecars === undefined ? {} : { rollbackUnadopted: staged.rollback }),
         ...(input.messageIdentities === undefined ? {} : { confirmedMessageIdentities: input.messageIdentities
           .filter(message => messages.has(`${message.role}\0${message.entryId}`)) }) };
     } catch (error) {

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readClaudePortableTranscript, repairClaudeStoredTranscript } from "./portable-transcript.js";
+import { readClaudePortableTranscript, repairClaudeStoredTranscript, stageClaudePortableTranscript } from "./portable-transcript.js";
 import { repairClaudeToolIds } from "./transcript-tool-ids.js";
 
 async function backupFixture() {
@@ -25,6 +26,51 @@ async function backupFixture() {
 }
 
 describe("Claude portable transcript project ownership", () => {
+  it("stages Claude subagent and tool results beside the isolated transcript and retires only its owned files", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-sidecars-")));
+    try {
+      const profile = join(root, "profile");
+      const directory = join(profile, "projects", "sidecar-test");
+      await mkdir(directory, { recursive: true });
+      const sessionId = randomUUID();
+      const transcript = Buffer.from(JSON.stringify({ type: "user", sessionId, cwd: "/old/workspace", message: { content: "Keep this run" } }) + "\n");
+      const row = { type: "assistant", uuid: randomUUID(), sessionId, cwd: "/old/workspace", message: { content: "Child result" } };
+      const toolBytes = Buffer.from([0x00, 0xe7, 0xff]);
+      const localSidecars = [
+        { path: ["subagents", "agent-1.jsonl"], bytes: Buffer.from(JSON.stringify(row) + "\n") },
+        { path: ["tool-results", "opaque.bin"], bytes: toolBytes },
+        { path: ["tool-results", "empty.txt"], bytes: Buffer.alloc(0) }
+      ];
+      const input = { profile, workspace: root, projectDirectoryName: "sidecar-test", operationIdentity: "original-import",
+        bytes: transcript, localSidecars, assertCurrent: () => undefined };
+      const originalTranscript = join(directory, `${sessionId}.jsonl`);
+      await writeFile(originalTranscript, transcript);
+      const staged = await stageClaudePortableTranscript(input);
+      const sidecarRoot = join(directory, staged.sessionId);
+      expect(staged.sessionId).not.toBe(sessionId);
+      expect(JSON.parse(await readFile(join(sidecarRoot, "subagents", "agent-1.jsonl"), "utf8"))).toEqual({
+        ...row, sessionId: staged.sessionId, cwd: root
+      });
+      expect(await readFile(join(sidecarRoot, "tool-results", "opaque.bin"))).toEqual(toolBytes);
+      expect(await readFile(join(sidecarRoot, "tool-results", "empty.txt"))).toEqual(Buffer.alloc(0));
+
+      const repeated = await stageClaudePortableTranscript({ ...input, localSidecars: [...localSidecars].reverse() });
+      expect(repeated.sessionId).toBe(staged.sessionId);
+      await repeated.rollback();
+      expect(await readFile(join(sidecarRoot, "tool-results", "opaque.bin"))).toEqual(toolBytes);
+      await staged.rollback();
+      expect(await readdir(directory)).toEqual([`${sessionId}.jsonl`]);
+      expect(await readFile(originalTranscript)).toEqual(transcript);
+
+      await expect(stageClaudePortableTranscript({ ...input, operationIdentity: "cancelled-import", assertCurrent: () => {
+        if (readdirSync(directory, { withFileTypes: true }).some(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
+          throw new Error("Import cancelled after publishing its sidecars");
+        }
+      } })).rejects.toThrow("Import cancelled after publishing its sidecars");
+      expect(await readdir(directory)).toEqual([`${sessionId}.jsonl`]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.each(["short", "configured", "long"])("reads the exact native project directory for a %s workspace", async (kind) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-project-")));
     try {

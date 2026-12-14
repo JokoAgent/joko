@@ -399,9 +399,16 @@ export interface PortableNativeMessageIdentity {
   readonly role: "user" | "assistant";
 }
 
+/** Local native workspace data captured by the import owner, outside the portable package contract. */
+export interface LocalNativeImportSidecar {
+  readonly path: readonly string[];
+  readonly bytes: Uint8Array;
+}
+
 export interface ImportPortableNativeSessionInput {
   readonly target: TargetDescriptor;
   readonly bytes: Uint8Array;
+  readonly localSidecars?: readonly LocalNativeImportSidecar[];
   readonly generation: number;
   /** Receiving task's approved route, when it has an explicit model selection. */
   readonly modelSelection?: { readonly providerId: string; readonly modelId: string };
@@ -419,6 +426,8 @@ export interface ImportPortableNativeSessionResult extends NativeSessionBinding 
   /** Requested identities observed with the same role in the materialized native history. */
   readonly confirmedMessageIdentities?: readonly PortableNativeMessageIdentity[];
   readonly importedEntryIds?: readonly string[];
+  /** Discard only files newly staged by this invocation before the task adopts the binding. */
+  readonly rollbackUnadopted?: () => Promise<void>;
 }
 
 /**

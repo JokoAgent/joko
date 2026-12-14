@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import type { PortableNativeSession } from "@joko/core";
+import type { LocalNativeImportSidecar, PortableNativeSession } from "@joko/core";
 import { claudeCodeError } from "./errors.js";
 import { record } from "./projection.js";
 import { repairClaudeTranscriptText } from "./transcript-tool-ids.js";
@@ -214,6 +214,7 @@ export async function stageClaudePortableTranscript(input: {
   readonly profile: string;
   readonly workspace: string;
   readonly bytes: Uint8Array;
+  readonly localSidecars?: readonly LocalNativeImportSidecar[];
   readonly projectDirectoryName?: string;
   readonly operationIdentity?: string;
   readonly assertCurrent: () => void;
@@ -227,8 +228,10 @@ export async function stageClaudePortableTranscript(input: {
       "session", { recovery: "Choose a destination with a shorter workspace path." });
   }
   const profile = await realpath(input.profile);
+  const sidecars = validateSidecars(input.localSidecars ?? [], input.bytes.byteLength);
   const target = createHash("sha256").update(JSON.stringify([
-    "claude-native-portable-session-v1", input.operationIdentity ?? randomUUID(), source, digest(input.bytes)
+    "claude-native-portable-session-v1", input.operationIdentity ?? randomUUID(), source, digest(input.bytes),
+    ...sidecars.map(file => [file.path, digest(file.bytes)])
   ])).digest("hex");
   const sessionId = `${target.slice(0, 8)}-${target.slice(8, 12)}-4${target.slice(13, 16)}-a${target.slice(17, 20)}-${target.slice(20, 32)}`;
   const bytes = Buffer.from(rows.map(row => {
@@ -248,10 +251,14 @@ export async function stageClaudePortableTranscript(input: {
   const path = join(directory, `${sessionId}.jsonl`);
   const staging = join(directory, `.${randomUUID()}.portable.tmp`);
   let published: Stats | undefined;
+  let rollbackSidecars: (() => Promise<void>) | undefined;
   const rollback = async (): Promise<void> => {
-    if (published === undefined) return;
-    const current = await optionalStat(path);
-    if (current !== undefined && sameFile(published, current) && await realpath(path) === path) await unlink(path);
+    try {
+      if (published !== undefined) {
+        const current = await optionalStat(path);
+        if (current !== undefined && sameFile(published, current) && await realpath(path) === path) await unlink(path);
+      }
+    } finally { await rollbackSidecars?.(); }
   };
   const handle = await open(staging, "wx", 0o600);
   try {
@@ -259,6 +266,10 @@ export async function stageClaudePortableTranscript(input: {
     finally { await handle.close(); }
     await assertDirectory(directory);
     input.assertCurrent();
+    if (sidecars.length) {
+      const rewritten = sidecars.map(file => rewriteSidecar(file, source, sessionId, workspace));
+      rollbackSidecars = await stageSidecars(directory, sessionId, validateSidecars(rewritten, bytes.byteLength), input.assertCurrent);
+    }
     try { await link(staging, path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -277,6 +288,109 @@ export async function stageClaudePortableTranscript(input: {
     throw error;
   } finally {
     await unlink(staging).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+  }
+}
+
+function validateSidecars(files: readonly LocalNativeImportSidecar[], transcriptBytes: number): readonly LocalNativeImportSidecar[] {
+  if (files.length > 512) throw invalidTranscript();
+  const seen = new Set<string>();
+  let total = transcriptBytes;
+  for (const { path, bytes } of files) {
+    total += bytes.byteLength;
+    const key = path.join("/").normalize("NFC").toLowerCase();
+    if (total > MAXIMUM_BYTES || path.length < 1 || path.length > 4 || seen.has(key) || path.some(part => part.length < 1 || part.length > 255
+      || /[\0-\x1f<>:"/\\|?*]|[. ]$/u.test(part) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part))) throw invalidTranscript();
+    seen.add(key);
+  }
+  return [...files].sort((first, second) => Buffer.compare(Buffer.from(first.path.join("/")), Buffer.from(second.path.join("/"))));
+}
+
+function rewriteSidecar(file: LocalNativeImportSidecar, source: string, sessionId: string, workspace: string): LocalNativeImportSidecar {
+  if (!file.path.at(-1)?.endsWith(".jsonl") || !Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength).includes(source)) return file;
+  const rows = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(file.bytes).split("\n");
+  const bytes = Buffer.from(rows.map(line => {
+    if (!line.includes(source)) return line;
+    let row: Record<string, unknown> | undefined;
+    try { row = record(JSON.parse(line)); } catch { return line; }
+    if (row?.["sessionId"] !== source) return line;
+    row["sessionId"] = sessionId;
+    if (typeof row["cwd"] === "string") row["cwd"] = workspace;
+    return JSON.stringify(row);
+  }).join("\n"));
+  return { path: file.path, bytes };
+}
+
+async function stageSidecars(directory: string, sessionId: string, files: readonly LocalNativeImportSidecar[], assertCurrent: () => void): Promise<() => Promise<void>> {
+  const destination = join(directory, sessionId);
+  const scratch = await mkdtemp(join(directory, ".portable-sidecars-"));
+  const identity = await lstat(scratch);
+  let published = false;
+  const rollback = async () => {
+    if (!published) return;
+    const current = await optionalStat(destination);
+    if (current?.dev !== identity.dev || current.ino !== identity.ino) return;
+    await assertSidecars(destination, files);
+    await rm(destination, { recursive: true });
+    published = false;
+  };
+  try {
+    for (const file of files) {
+      assertCurrent();
+      const path = join(scratch, ...file.path);
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      const handle = await open(path, "wx", 0o600);
+      try { await handle.writeFile(file.bytes); await handle.sync(); }
+      finally { await handle.close(); }
+    }
+    await assertDirectory(directory);
+    assertCurrent();
+    if (await optionalStat(destination) === undefined) {
+      try {
+        await rename(scratch, destination);
+        published = true;
+      } catch (error) {
+        if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")
+          || await optionalStat(destination) === undefined) throw error;
+      }
+    }
+    await assertSidecars(destination, files);
+    assertCurrent();
+    return rollback;
+  } catch (error) {
+    try { await rollback(); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], "The receiving Claude history files could not be retired."); }
+    throw error;
+  } finally {
+    const current = await optionalStat(scratch);
+    if (current?.dev === identity.dev && current.ino === identity.ino) {
+      await assertDirectory(scratch);
+      await rm(scratch, { recursive: true });
+    }
+  }
+}
+
+async function assertSidecars(root: string, files: readonly LocalNativeImportSidecar[]): Promise<void> {
+  const directories = new Map<string, Set<string>>();
+  for (const file of files) {
+    let directory = root;
+    for (const part of file.path) {
+      const entries = directories.get(directory) ?? new Set<string>();
+      entries.add(part);
+      directories.set(directory, entries);
+      directory = join(directory, part);
+    }
+  }
+  for (const [directory, entries] of directories) {
+    await assertDirectory(directory);
+    let count = 0;
+    for await (const entry of await opendir(directory)) {
+      if (++count > entries.size || !entries.has(entry.name)) throw invalidTranscript();
+    }
+    if (count !== entries.size) throw invalidTranscript();
+  }
+  for (const file of files) {
+    const snapshot = await readTranscriptSnapshot(join(root, ...file.path), true);
+    if (!snapshot.bytes.equals(file.bytes)) throw invalidTranscript();
   }
 }
 
@@ -307,10 +421,10 @@ async function readStableTranscript(path: string): Promise<Buffer> {
   return (await readTranscriptSnapshot(path)).bytes;
 }
 
-async function readTranscriptSnapshot(path: string): Promise<{ readonly bytes: Buffer; readonly identity: Stats }> {
+async function readTranscriptSnapshot(path: string, allowEmpty = false): Promise<{ readonly bytes: Buffer; readonly identity: Stats }> {
   if (await realpath(path) !== resolve(path)) throw invalidTranscript();
   const observed = await lstat(path);
-  if (!observed.isFile() || observed.isSymbolicLink() || observed.nlink !== 1 || observed.size < 1 || observed.size > MAXIMUM_BYTES) {
+  if (!observed.isFile() || observed.isSymbolicLink() || observed.nlink !== 1 || (!allowEmpty && observed.size < 1) || observed.size > MAXIMUM_BYTES) {
     throw invalidTranscript();
   }
   const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;

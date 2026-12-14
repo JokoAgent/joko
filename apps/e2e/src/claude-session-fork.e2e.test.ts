@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -60,6 +60,45 @@ const sdkTransport = vi.hoisted(() => ({
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => sdkTransport);
+
+it("loads the isolated Claude transcript with its subagent and tool-results from the published SDK store", { timeout: 60_000 }, async () => {
+  const seed = await seedNativeHistory("external-claude-copy");
+  let fixture: OrchestratorE2eFixture | undefined;
+  try {
+    const { fixture: running, adapter, runtime } = await start(seed, undefined, storageName);
+    fixture = running;
+    const target = { id: "claude-external-copy", backendId, displayName: "Imported Claude workspace",
+      workspaceRoot: seed.workspace, managed: false, trusted: true };
+    await fixture.application.sessionHost.registerTarget(target);
+    const subagent = { type: "assistant", uuid: randomUUID(), sessionId: seed.sourceId, cwd: seed.workspace,
+      message: { role: "assistant", content: [{ type: "text", text: "Native child output" }] } };
+    const toolBytes = Buffer.from([0x00, 0x7f, 0xff]);
+    const imported = await adapter.importPortableNativeSession({ target, generation: 1, bytes: Buffer.from(seed.transcript),
+      nativeSessionId: "external-claude-product-fixture", reportImportedEntryIds: true,
+      localSidecars: [
+        { path: ["subagents", "agent-72.jsonl"], bytes: Buffer.from(JSON.stringify(subagent) + "\n") },
+        { path: ["tool-results", "tool-result.dat"], bytes: toolBytes }
+      ] }, new AbortController().signal);
+    const nativeSessionId = imported.nativeSessionId;
+    if (!nativeSessionId) throw new Error("Claude did not confirm the copied session.");
+    expect(nativeSessionId).not.toBe(seed.sourceId);
+    expect(imported.importedEntryIds).toEqual(expect.arrayContaining(seed.messageIds));
+    const messages = await runtime.getSessionMessages(nativeSessionId, { dir: seed.workspace, limit: 10, offset: 0, includeSystemMessages: true });
+    expect(JSON.stringify(messages)).toContain("first answer");
+    const sidecars = join(seed.profile, "projects", storageName, nativeSessionId);
+    expect(JSON.parse(await readFile(join(sidecars, "subagents", "agent-72.jsonl"), "utf8"))).toMatchObject({
+      ...subagent, sessionId: nativeSessionId, cwd: await realpath(seed.workspace)
+    });
+    expect(await readFile(join(sidecars, "tool-results", "tool-result.dat"))).toEqual(toolBytes);
+    if (!imported.rollbackUnadopted) throw new Error("The unadopted copy did not have a retirement receipt.");
+    await imported.rollbackUnadopted();
+    await expect(access(sidecars)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(seed.sourcePath, "utf8")).toBe(seed.transcript);
+  } finally {
+    try { await fixture?.close(); }
+    finally { await rm(seed.root, { recursive: true, force: true }); }
+  }
+});
 
 it("hydrates all 10,001 messages of an ordinary Claude catalog import on first activation", { timeout: 180_000 }, async () => {
   const beganAt = performance.now();
@@ -1010,14 +1049,16 @@ async function seedNativeHistory(workspaceName = "workspace") {
   return { root, workspace, profile, sourceId, messageIds, sourcePath, transcript };
 }
 
-async function start(seed: Awaited<ReturnType<typeof seedNativeHistory>>, createQuery?: (params: ClaudeSdkQueryParams) => ClaudeSdkQuery) {
+async function start(seed: Awaited<ReturnType<typeof seedNativeHistory>>, createQuery?: (params: ClaudeSdkQueryParams) => ClaudeSdkQuery,
+  projectDirectoryName?: string) {
   const runtime = new LocalSessionRuntime(seed.profile, createQuery);
   let adapter: ClaudeCodeAdapter | undefined;
   const fixture = await OrchestratorE2eFixture.start({
     rootDirectory: seed.root, profiles: [],
     backendFactories: [{ instanceId: backendId, adapterKind: "claude-agent-sdk-stdio", displayName: "Local Claude fixture",
       create: ({ generation }) => { return adapter = new ClaudeCodeAdapter({ instanceGeneration: generation, runtime,
-        environment: { CLAUDE_CONFIG_DIR: seed.profile }, initializationTimeoutMs: 5_000, teardownTimeoutMs: 100 }); } }]
+        environment: { CLAUDE_CONFIG_DIR: seed.profile, ...(projectDirectoryName === undefined ? {} : { CLAUDE_CODE_PROJECT_DIR_NAME: projectDirectoryName }) },
+        initializationTimeoutMs: 5_000, teardownTimeoutMs: 100 }); } }]
   });
   if (adapter === undefined) throw new Error("The Claude fixture Adapter did not start.");
   return { fixture, runtime, adapter };

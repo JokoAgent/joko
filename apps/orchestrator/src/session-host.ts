@@ -2080,11 +2080,13 @@ export class SessionHost {
       if (this.#store.getTarget(target.id).revision !== input.target.revision) throw new StoreError("The destination workspace changed during native import.");
     };
     let disposable: NativeSessionBinding | undefined;
+    let rollbackCopy: (() => Promise<void>) | undefined;
     const release = async (adopted: boolean) => {
       try {
         if (!adopted && disposable && !this.#store.findLiveSessionByNativeBinding(target.backendId, disposable.opaqueRef)) {
           const context = this.makeContext(input.sessionId, target, 1, disposable);
-          if (adapter.deleteUnboundPortableNativeSession) await adapter.deleteUnboundPortableNativeSession(disposable, context);
+          if (rollbackCopy) await rollbackCopy();
+          else if (adapter.deleteUnboundPortableNativeSession) await adapter.deleteUnboundPortableNativeSession(disposable, context);
           else await adapter.deleteSession(disposable, context);
         }
       } catch (error) { this.recordFailure("external_native_import_cleanup", error); }
@@ -2092,8 +2094,9 @@ export class SessionHost {
     };
     try {
       assertCurrent();
-      const { importedEntryIds, confirmedMessageIdentities: _unused, ...binding } = await adapter.importPortableNativeSession({
+      const { importedEntryIds, confirmedMessageIdentities: _unused, rollbackUnadopted, ...binding } = await adapter.importPortableNativeSession({
         target, bytes: input.bytes, generation: 1, nativeSessionId: stableId("external-native", input.sessionId),
+        ...(input.localSidecars === undefined ? {} : { localSidecars: input.localSidecars }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }), reportImportedEntryIds: true
       }, input.signal);
       if (!binding.opaqueRef || !binding.nativeSessionId || binding.nativeSessionId === input.originalNativeId
@@ -2101,6 +2104,7 @@ export class SessionHost {
         throw new StoreError("The Backend did not confirm an independent native copy.");
       }
       disposable = binding;
+      rollbackCopy = rollbackUnadopted;
       assertCurrent();
       if (binding.generation !== 1 || importedEntryIds === undefined || importedEntryIds.length < 1 || importedEntryIds.length > 50_000
         || importedEntryIds.some(id => !id.trim() || id.length > 4096 || id.includes("\0"))) {

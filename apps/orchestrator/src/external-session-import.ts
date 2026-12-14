@@ -1056,7 +1056,7 @@ export class ExternalSessionImportManager {
         this.#emit(job.view);
         try {
           stagedNative = await this.#stageNativeHistory({ sessionId, originalNativeId: source.sourceSessionId,
-            backendGeneration: route.backend.descriptor.instanceGeneration, target, bytes: await nativeSource.read(), signal,
+            backendGeneration: route.backend.descriptor.instanceGeneration, target, ...await nativeSource.read(), signal,
             ...(firstModel ? { modelSelection: { providerId: firstModel.providerId, modelId: firstModel.modelId } } : {}) });
           await nativeSource.assertCurrent();
           if (!this.#isBackendEnabled(route.backend.descriptor.id)) throw new Error("The destination Backend was disabled.");

@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ConnectionManager } from "./connection-manager.js";
+import { captureExternalNativeSource } from "./external-import-native-source.js";
 import { ExternalSessionImportManager, createExternalSessionImportService } from "./external-session-import.js";
 import { fromProtoEvent, toProtoEvent } from "./proto-mapper.js";
 import { WorkspaceService } from "./workspace-service.js";
@@ -158,6 +160,35 @@ function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?
 }
 
 describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it("captures Claude subagent transcripts and tool bytes from the exact source and rejects changes during staging", async () => {
+    const root = await realpath(await makeTempDir());
+    const id = randomUUID();
+    const transcript = join(root, `${id}.jsonl`);
+    const sidecars = join(root, id);
+    const tool = join(sidecars, "tool-results", "original.dat");
+    const subagent = Buffer.from(JSON.stringify({ type: "assistant", sessionId: id }) + "\n");
+    const toolBytes = Buffer.from([0x00, 0xcb, 0xde]);
+    const transcriptBytes = Buffer.from(JSON.stringify({ type: "user", sessionId: id, message: { content: "Keep the source message" } }) + "\n");
+    await writeFile(transcript, transcriptBytes);
+    await mkdir(join(sidecars, "subagents"), { recursive: true });
+    await mkdir(join(sidecars, "tool-results"));
+    await writeFile(join(sidecars, "subagents", "trace.jsonl"), subagent);
+    await writeFile(tool, toolBytes);
+    const stats = await lstat(transcript);
+    const source = await captureExternalNativeSource({
+      source: "claude", sourceSessionId: id, title: "Imported discussion", cwd: root,
+      createdAt: stats.birthtimeMs, updatedAt: stats.mtimeMs, archived: false,
+      sizeBytes: stats.size + subagent.byteLength + toolBytes.byteLength, locator: "source-test",
+      nativeTranscript: { profileRoot: root, path: transcript, size: stats.size, modifiedAt: stats.mtimeMs }
+    }, new AbortController().signal);
+    if (!source) throw new Error("The source locator was absent.");
+    expect(await source.read()).toEqual({ bytes: transcriptBytes, localSidecars: expect.arrayContaining([
+      { path: ["subagents", "trace.jsonl"], bytes: subagent }, { path: ["tool-results", "original.dat"], bytes: toolBytes }
+    ]) });
+    await writeFile(tool, Buffer.from([0xaa, 0xbb, 0xcc]));
+    await expect(source.assertCurrent()).rejects.toThrow("changed during import");
+  });
+
   it.each(["active", "archived", "cancelled"] as const)("keeps imported image bytes and ownership consistent for %s history", async outcome => {
     const archived = outcome === "archived";
     const root = await realpath(await makeTempDir());
