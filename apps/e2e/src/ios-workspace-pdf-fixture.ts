@@ -3,14 +3,15 @@ import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { capabilityNames, RunState } from "@joko/contracts";
+import { equals } from "@bufbuild/protobuf";
+import { capabilityNames, decodeModelSpeed, ModelSelectionSchema, RunState } from "@joko/contracts";
 import type { AdapterContext, PromptInput } from "@joko/core";
-import { PI_LIKE_PROFILE } from "@joko/testkit";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { mobileFavoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
-class PdfTaskAdapter extends InstrumentedFakeAdapter {
+class PdfTaskAdapter extends NativeMobileModelAdapter {
   override async send(_input: PromptInput, context: AdapterContext): Promise<void> {
     await context.emit({ type: "message_complete", role: "assistant", blocks: [
       { kind: "text", text: "[Reference PDF](./docs/manual.pdf)" }
@@ -26,10 +27,7 @@ async function observePdfTask(): Promise<void> {
     if (process.connected) process.send?.({ kind: "setupStep", step });
   };
   setupStep("child-started");
-  const profile = { ...PI_LIKE_PROFILE, capabilities: [
-    ...PI_LIKE_PROFILE.capabilities,
-    { key: capabilityNames.workspaceFiles, supported: true as const }
-  ] };
+  const profile = nativeMobileModelProfile([{ key: capabilityNames.workspaceFiles, supported: true }]);
   let openedForSimulator = false;
   const fixture = await OrchestratorE2eFixture.start({ profiles: [profile], serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     createAdapter: entry => new PdfTaskAdapter(entry),
@@ -39,6 +37,7 @@ async function observePdfTask(): Promise<void> {
   });
   let observePairing: ReturnType<typeof setInterval> | undefined;
   let removePairingListener: (() => void) | undefined;
+  let observeModelPicker: ((message: unknown) => void) | undefined;
   const openForSimulator = (message: unknown): void => {
     if (openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "openSimulatorPairingWindow") return;
@@ -64,7 +63,9 @@ async function observePdfTask(): Promise<void> {
     if (!index.relativePaths.includes("docs/manual.pdf")) throw new Error("The paired Workspace index did not include the original PDF.");
     setupStep("workspace-index-ready");
     const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
-      createSessionMutation({ backendId: profile.id, targetId, displayName: "Original workspace PDF task" })));
+      createSessionMutation({ backendId: profile.id, targetId, displayName: "Original workspace PDF task",
+        ...mobileFavoriteModel, effortId: "off", fastMode: false })));
+    await provisionMobileModelFavorites(manager, profile.id);
     const generation = BigInt(application.store.getSession(sessionId).descriptor.binding.generation);
     await submit(manager.clients.operation, manager.connectionId,
       sendInputMutation(sessionId, generation, "Show the original Workspace PDF."));
@@ -76,6 +77,28 @@ async function observePdfTask(): Promise<void> {
 
     const headerAccess = await manager.clients.collaboration.listCollaborationGoals({ sessionId, includeArchived: true });
     if (headerAccess.access.length !== 0) throw new Error("The original PDF task must have ordinary task header access.");
+    const baseline = (await manager.clients.session.getSession({ sessionId })).session?.model;
+    if (baseline?.model?.providerId !== mobileFavoriteModel.providerId || baseline.model.modelId !== mobileFavoriteModel.modelId
+      || baseline.effortId !== "off" || decodeModelSpeed(baseline) !== false) throw new Error("The iOS model picker fixture requires the original standard-speed route.");
+    observeModelPicker = message => {
+      if (!openedForSimulator || !process.connected || !message || typeof message !== "object" || !("kind" in message)
+        || message.kind !== "model-picker-read" || !("phase" in message)) return;
+      const { phase } = message;
+      if (phase !== "staged" && phase !== "applied" && phase !== "new-task") return;
+      void (async () => {
+        const session = (await manager.clients.session.getSession({ sessionId })).session;
+        const model = session?.model;
+        const modelMatches = phase === "staged" ? model !== undefined && equals(ModelSelectionSchema, baseline, model)
+          : model?.model?.providerId === mobileFavoriteModel.providerId && model.model.modelId === mobileFavoriteModel.modelId
+            && model.effortId === "medium" && decodeModelSpeed(model) === true;
+        const sessions = (await manager.clients.session.listSessions({ targetId })).sessions;
+        const onlyOriginalTask = sessions.length === 1 && sessions[0]?.sessionId === sessionId;
+        const singleRun = application.store.listRuns({ sessionId }).length === 1;
+        if (process.connected) process.send?.({ kind: "model-picker-receipt", phase, modelMatches, onlyOriginalTask, singleRun });
+      })().catch(() => {
+        if (process.connected) process.send?.({ kind: "model-picker-receipt", phase, modelMatches: false, onlyOriginalTask: false, singleRun: false });
+      });
+    };
     if (!process.connected) return;
     setupStep("original-task-completed");
     setupStep("original-task-header-access-ready");
@@ -91,11 +114,13 @@ async function observePdfTask(): Promise<void> {
       process.send?.({ kind: "paired" });
     }, 150);
     process.on("message", openForSimulator);
+    process.on("message", observeModelPicker);
     process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex") });
     await disconnected;
   } finally {
     clearInterval(observePairing);
     process.off("message", openForSimulator);
+    if (observeModelPicker) process.off("message", observeModelPicker);
     removePairingListener?.();
     fixture.dropPublicConnections();
     await fixture.close();

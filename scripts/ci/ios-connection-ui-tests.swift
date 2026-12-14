@@ -431,7 +431,7 @@ final class JokoConnectionUITests: XCTestCase {
         let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(path)"))
         let deadline = Date().addingTimeInterval(20)
         repeat {
-            let completed = XCTestExpectation(description: "Read the owned PDF task fixture")
+            let completed = XCTestExpectation(description: "Read the owned paired task fixture")
             var input: [String: String]?
             var status: Int?
             var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
@@ -451,7 +451,7 @@ final class JokoConnectionUITests: XCTestCase {
             task.cancel()
             Thread.sleep(forTimeInterval: 0.25)
         } while Date() < deadline
-        return try XCTUnwrap(nil as [String: String]?, "The owned PDF task fixture must return the expected input.")
+        return try XCTUnwrap(nil as [String: String]?, "The owned paired task fixture must return the expected input for \(path).")
     }
 
     private func visibleTextMenuAction(_ label: String, timeout: TimeInterval = 10) -> XCUIElement? {
@@ -632,6 +632,57 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Quartz'")
         XCTAssertEqual(composer.value as? String, "Quartz")
         screenshot("13-pdf-word-pasted")
+        try checkPairedModelFavorites()
+    }
+
+    private func tapModelControl(_ element: XCUIElement) {
+        wait(element, "exists == true AND enabled == true", timeout: 15)
+        element.tap()
+    }
+
+    private func inspectModelFavorites() -> XCUIElement {
+        let vision = app.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", #"Show models: .*\bVision\b.*"#)).firstMatch
+        let test = app.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", #"Show models: .*\bTest\b.*"#)).firstMatch
+        let multimodal = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Test Multimodal")).firstMatch
+        tapModelControl(vision)
+        XCTAssertTrue(multimodal.waitForExistence(timeout: 10), "The other provider must have its own visible model.")
+        tapModelControl(test)
+        wait(test, "selected == true")
+        let base = app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES[c] %@", "Test Text.*Saved favorite.*Effort Off.*")).firstMatch
+        let fast = app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES[c] %@", "Test Text.*Saved favorite.*Effort Medium.*Fast.*")).firstMatch
+        XCTAssertTrue(base.waitForExistence(timeout: 10), "The selected provider must expose the saved standard-speed favorite.")
+        XCTAssertTrue(fast.waitForExistence(timeout: 10), "It must also expose the favorite's medium effort and fast mode.")
+        XCTAssertFalse(multimodal.exists, "The selected provider must exclude the other provider's model.")
+        return fast
+    }
+
+    private func requireModelPickerReceipt(_ phase: String) throws {
+        let observed = try XCTUnwrap(pdfFixtureInput("ci-model-picker/\(phase)"))
+        XCTAssertEqual(observed["modelMatches"], "true", "The original task's model settings must match \(phase).")
+        XCTAssertEqual(observed["onlyOriginalTask"], "true", "The picker must not create another task.")
+        XCTAssertEqual(observed["singleRun"], "true", "The picker must not send the pending draft or start another run.")
+    }
+
+    private func checkPairedModelFavorites() throws {
+        tapModelControl(app.buttons["Task actions"].firstMatch)
+        tapModelControl(app.buttons["Controls"].firstMatch)
+        let fast = inspectModelFavorites()
+        screenshot("14-task-model-favorites")
+        tapModelControl(fast)
+        let apply = app.buttons["Apply model settings"].firstMatch
+        wait(apply, "exists == true AND enabled == true")
+        try requireModelPickerReceipt("staged")
+        tapModelControl(apply)
+        wait(app.buttons["Close task controls"].firstMatch, "exists == false", timeout: 20)
+        try requireModelPickerReceipt("applied")
+
+        tapModelControl(app.buttons["Back to Tasks"].firstMatch)
+        let newTask = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "New task", "New")).firstMatch
+        tapModelControl(newTask)
+        tapModelControl(app.buttons["Model"].firstMatch)
+        _ = inspectModelFavorites()
+        screenshot("15-new-task-model-favorites")
+        try requireModelPickerReceipt("new-task")
     }
 
     private func checkNarrowPartnerDirectory(returningTo task: XCUIElement) {

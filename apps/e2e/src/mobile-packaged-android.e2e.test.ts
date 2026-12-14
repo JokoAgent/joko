@@ -5,15 +5,14 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import { create } from "@bufbuild/protobuf";
-import { capabilityNames, decodeModelSpeed, OperationMutationSchema, OperationState, RunState } from "@joko/contracts";
+import { capabilityNames, decodeModelSpeed, RunState } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree } from "@joko/core";
-import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
@@ -111,16 +110,8 @@ const taskName = "Android resource task";
 const answer = "![Workspace image](images/pixel.png)\n\n`README.md:2:4`";
 const plainAnswer = "Read this plain assistant response";
 
-class AndroidResourceAdapter extends InstrumentedFakeAdapter {
+class AndroidResourceAdapter extends NativeMobileModelAdapter {
   readonly #trees = new Map<string, SessionTree>();
-
-  override async describe() {
-    const backend = await super.describe();
-    return { ...backend, providers: [
-      { providerId: "test", displayName: "Test" }, { providerId: "vision", displayName: "Vision" }
-    ].map(provider => ({ ...provider, api: "test", authenticationState: "not_required" as const,
-      loginMethods: [], supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false })) };
-  }
 
   override async send(input: PromptInput, context: AdapterContext): Promise<void> {
     this.sendCalls.push(input);
@@ -252,12 +243,9 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
 
   await beginStep("prepare-fixture");
-  const profile = { ...PI_LIKE_PROFILE, models: PI_LIKE_PROFILE.models.map(model => model.providerId === "test" ? { ...model, supportsFastMode: true } : model), capabilities: [
-    ...PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "model.fast_mode" ? { key: capability.key, supported: true as const } : capability),
-    { key: capabilityNames.modelList, supported: true as const },
-    { key: capabilityNames.inputFile, supported: true as const },
-    { key: capabilityNames.workspaceFiles, supported: true as const }
-  ] };
+  const profile = nativeMobileModelProfile([
+    { key: capabilityNames.inputFile, supported: true }, { key: capabilityNames.workspaceFiles, supported: true }
+  ]);
   fixture = await OrchestratorE2eFixture.start({ profiles: [profile], createAdapter: (entry) => new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
@@ -273,16 +261,7 @@ async function runNativeScenario(): Promise<void> {
   const manager = await current.pair("Android fixture manager");
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
     createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: taskName })));
-  const favoriteModel = { providerId: "test", modelId: "text" };
-  for (const [favoriteId, effortId, fastMode] of [["native-off", "off", false], ["native-medium-fast", "medium", true]] as const) {
-    const revision = (await manager.clients.settings.getSettings({})).settings?.modelFavorites?.revision?.value ?? 0n;
-    const saved = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
-      payload: { case: "updateModelFavorites", value: { expectedRevision: { value: revision }, change: {
-        case: "add", value: { favoriteId, backendId: profile.id, selection: { model: favoriteModel, effortId, fastMode } }
-      } } }
-    }));
-    expect(saved.state, saved.error?.message).toBe(OperationState.SUCCEEDED);
-  }
+  await provisionMobileModelFavorites(manager, profile.id);
   const { mobileNetwork } = await vi.importActual<{ mobileNetwork: {
     listWorkspaceDirectory(credential: { origin: string; authKey: string }, workspaceId: string, parent: string): Promise<{ entries: readonly unknown[] }>;
     listWorkspaceFileIndex(credential: { origin: string; authKey: string }, workspaceId: string): Promise<{ paths: readonly string[] }>;

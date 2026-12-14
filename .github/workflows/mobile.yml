@@ -750,7 +750,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/joko-ios-simulator-app"
           tar -xzf "$RUNNER_TEMP/joko-ios-artifact/joko-ios-simulator-debug.tar.gz" -C "$RUNNER_TEMP/joko-ios-simulator-app"
 
-      - name: Observe actual iOS startup, native GUI, and paired PDF copy
+      - name: Observe actual iOS startup, native GUI, paired PDF copy and model favorites
         timeout-minutes: 39
         run: node scripts/ci/mobile-ios-simulator-runtime.mjs
         env:
@@ -803,4 +803,5 @@ jobs:
           printf '%s\n' 'The Simulator app passed startup, termination, reopen and the connection-page checks.' >> "$GITHUB_STEP_SUMMARY"
           if [ '${{ inputs.sdk_runtime || 'relay' }}' = relay ]; then
             printf '%s\n' 'The paired workspace task opened the original PDF and pasted the word copied from its native text menu.' >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' 'The task controls and new-task picker showed the same provider-scoped favorites. The explicit apply changed the original task model and started no run.' >> "$GITHUB_STEP_SUMMARY"
           fi

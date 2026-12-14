@@ -484,6 +484,8 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
     screenshotExported: screen !== undefined, hierarchyExported: tree !== undefined });
 }
 
+const modelPickerPhases = ["staged", "applied", "new-task"];
+
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
     cwd: root, execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "inherit", "ipc"]
@@ -491,6 +493,7 @@ function startWorkspacePdfFixture() {
   let inputs, pairingCode, paired = false, exit, childError, pairingWindow;
   let pairingWindowRequested = false;
   const issuedCodes = [], steps = [];
+  const modelPickerRequests = new Set(), modelPickerReceipts = new Map();
   let linkspanUpgrades = 0;
   const serverInfoResponses = [];
   const setupSteps = new Set(["child-started", "node-started", "manager-paired", "workspace-index-ready", "original-task-completed",
@@ -521,6 +524,9 @@ function startWorkspacePdfFixture() {
     } else if (message.kind === "paired") {
       paired = true;
       pdfPairingFormActive = false;
+    } else if (message.kind === "model-picker-receipt" && modelPickerRequests.has(message.phase)) {
+      modelPickerReceipts.set(message.phase, { modelMatches: message.modelMatches === true,
+        onlyOriginalTask: message.onlyOriginalTask === true, singleRun: message.singleRun === true });
     }
   });
   return {
@@ -536,6 +542,17 @@ function startWorkspacePdfFixture() {
     get pairingCode() { return pairingCode; },
     get paired() { return paired; },
     get pairingRequests() { return issuedCodes.length; },
+    modelPickerReceipt(phase) {
+      if (!paired || exit || childError) return undefined;
+      const observed = modelPickerReceipts.get(phase);
+      if (observed) return observed;
+      if (!modelPickerRequests.has(phase)) {
+        modelPickerRequests.add(phase);
+        child.send({ kind: "model-picker-read", phase }, error => { if (error) childError = error; });
+      }
+      return undefined;
+    },
+    modelPickerObservations: () => Object.fromEntries(modelPickerReceipts),
     identityTransport() { return { linkspanUpgrades, serverInfoStatuses: serverInfoResponses.map(response => response.status), serverInfoResponses }; },
     async ready() {
       const deadline = started + 120_000;
@@ -586,10 +603,11 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   stage = "UI-test reopened application identity verification";
   await assertIdentity("pre-ui-build");
   const pdfScreenshots = ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"];
+  const modelPickerScreenshots = ["14-task-model-favorites", "15-new-task-model-favorites"];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
-    ...(verifyWorkspacePdf ? pdfScreenshots : []),
+    ...(verifyWorkspacePdf ? [...pdfScreenshots, ...modelPickerScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : [])];
   const progressNames = new Set([...names, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
@@ -605,6 +623,14 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   let testAttempt = 0, testStartedAt;
   const progress = [];
   const probe = createHttpServer((request, response) => {
+    const modelPhase = request.url?.startsWith("/ci-model-picker/") ? request.url.slice("/ci-model-picker/".length) : undefined;
+    if (request.method === "GET" && modelPickerPhases.includes(modelPhase)) {
+      const receipt = workspacePdf?.modelPickerReceipt(modelPhase);
+      if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(Object.fromEntries(Object.entries(receipt).map(([field, value]) => [field, String(value)]))));
+      return;
+    }
     if (request.method === "GET" && (request.url === "/ci-pdf-fixture" || request.url === "/ci-pdf-pairing-code")) {
       const value = request.url === "/ci-pdf-fixture" ? workspacePdf?.inputsForSimulator()
         : workspacePdf?.pairingCode ? { code: workspacePdf.pairingCode } : undefined;
@@ -707,11 +733,17 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: workspacePdf.pairingWindow?.open === true && workspacePdf.paired && workspacePdf.pairingRequests === 1
         && pdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported))
     };
+    const modelPickerObservations = workspacePdf?.modelPickerObservations();
+    const modelPicker = modelPickerObservations === undefined ? undefined : { observations: modelPickerObservations,
+      passed: modelPickerPhases.every(phase => {
+        const receipt = modelPickerObservations[phase];
+        return receipt?.modelMatches && receipt.onlyOriginalTask && receipt.singleRun;
+      }) && modelPickerScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
-      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask,
+      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
-        && (!verifyWorkspacePdf || pdfTask?.passed === true) });
+        && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -723,7 +755,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (executionError) throw executionError;
     if (summary.result !== "Passed" || summary.passedTests !== 1 || summary.failedTests !== 0 || summary.skippedTests !== 0
       || !steps.every(step => step.screenshotExported) || requests !== 2 || unexpectedRequests !== 0
-      || (verifyWorkspacePdf && pdfTask?.passed !== true)) {
+      || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement
@@ -731,8 +763,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     stage = "UI-tested application process identity lookup";
     const pid = await assertIdentity("post-ui-test");
     return { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
-      executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask,
-      scope: pdfTask ? "Connection-page checks and native copy/paste from a paired task's original workspace PDF."
+      executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker,
+      scope: pdfTask ? "Connection-page checks, native PDF copy and paste, and the paired task and new-task model pickers."
         : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." };
   } catch (error) {
     uiFailed = true;
@@ -1013,6 +1045,7 @@ async function main() {
       process.stdout.write(startupDiagnosticsOnly ? "Owned Simulator startup commands and framebuffer capture passed; no application GUI was tested.\n"
         : "Actual Joko Simulator startup, reopen and connection-page UI operations passed.\n");
       if (result.gui?.pdfTask?.passed) process.stdout.write("An actual paired task copied Quartz from its original workspace PDF and pasted Quartz into the same task.\n");
+      if (result.gui?.modelPicker?.passed) process.stdout.write("Both native model pickers showed provider-scoped favorites. Confirming the fast medium favorite changed only the paired task and started no run.\n");
     }
     else if (result) throw new Error("Simulator observations passed but owned cleanup failed; see cleanup.json.");
   }
