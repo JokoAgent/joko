@@ -1183,11 +1183,14 @@ describe("SessionHost", () => {
     expect(firstSend.mock.calls.at(-1)![0].text).toContain("while-away");
     expect(firstSend.mock.calls.at(-1)![0].text).toContain("[Historical plan review]\nRequested a revised plan\nReview the docs and the relevant fixtures.\nInclude reference links.");
     expect(f.store.getSession(sessionId).descriptor.binding.opaqueRef).toBe(original.binding.opaqueRef);
-    expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")
-      .map(event => event.payload)).toEqual([
-        { type: "runtime_handoff", fromBackendId: first.id, toBackendId: second.id, modelId: "text", resumed: false },
-        { type: "runtime_handoff", fromBackendId: second.id, toBackendId: first.id, modelId: "text", resumed: true }
-      ]);
+    const handoffs = f.store.listEvents({ sessionId }).flatMap(({ payload }) => payload.type === "runtime_handoff" ? [payload] : []);
+    const metrics = { handoffCoverage: "complete", handoffTokens: expect.any(Number), workLedgerCount: 0 };
+    expect(handoffs).toEqual([
+      { type: "runtime_handoff", fromBackendId: first.id, toBackendId: second.id, modelId: "text", resumed: false, metrics },
+      { type: "runtime_handoff", fromBackendId: second.id, toBackendId: first.id, modelId: "text", resumed: true, metrics }
+    ]);
+    expect(handoffs[0]!.metrics!.handoffTokens).toBeGreaterThan(0);
+    expect(handoffs[1]!.metrics!.handoffTokens).toBeGreaterThan(handoffs[0]!.metrics!.handoffTokens!);
   });
 
   it.each([
