@@ -51,6 +51,25 @@ export interface TimelineDerivationOriginRenderItem extends TimelineRenderItemBa
 
 export type TimelineRenderItem = TimelineLeafRenderItem | TimelineWorkRenderItem | TimelineDerivationOriginRenderItem;
 
+/** Use the latest contiguous visible answer, after the last user or work boundary. */
+export function latestTimelineReplySpan(rows: readonly TimelineRenderItem[]): { readonly start: number; readonly end: number } | undefined {
+  let start: number | undefined, end: number | undefined, runId: string | undefined;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index]!;
+    if (row.type !== "item") break;
+    const item = row.item;
+    if (item.kind === "user" || item.kind === "interaction" || item.kind === "error" || item.kind === "runtimeHandoff"
+      || item.runTerminal === "failed" || item.runTerminal === "aborted" || item.samplingInterrupted) break;
+    if (end !== undefined && (item.runTerminal || runId && item.runId && runId !== item.runId)) break;
+    if (item.kind === "assistant" && item.text?.trim()) {
+      if (end === undefined) { end = index; runId = item.runId; }
+      start = index;
+    }
+    if (row.historyGapBefore || row.unloadedGapBefore) break;
+  }
+  return start !== undefined && end !== undefined ? { start, end } : undefined;
+}
+
 export interface TimelineRenderProjectionOptions {
   /** True while the owning session is running, waiting, or retrying. */
   readonly sessionActive?: boolean;

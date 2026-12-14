@@ -79,8 +79,8 @@ import { MAXIMUM_RENDERED_SHARE_MESSAGES, ShareRenderedMessageImageUnavailableEr
 import { RENDERED_SHARE_CONTENT_PENDING_ATTRIBUTE, RENDERED_SHARE_EXCLUDE_ATTRIBUTE, RENDERED_SHARE_MESSAGE_ATTRIBUTE, RenderedShareSelectionContext, useRenderedShareSelection } from "./rendered-share-dom.js";
 import { projectInlinePlanTimeline, projectPinnedPlan } from "./pinned-plan-behavior.js";
 import { collectTimelineGalleryImages, moveTimelineGalleryIndex, timelineArtifactGalleryId, timelineMessageAttachmentGalleryId, type TimelineGalleryImage } from "./timeline-image-gallery.js";
-import { findTimelineRenderItemIndex, insertTimelineDerivationOrigin, projectTimelineRenderItems, timelineRenderChildIndex, type TimelineRenderItem, type TimelineWorkRenderItem } from "./timeline-render-items.js";
-import { TimelineViewportStore, countUnreadTimelineItems, isTimelineNearBottom, maximumTimelineSequence, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds, type TimelineViewportState } from "./timeline-behavior.js";
+import { findTimelineRenderItemIndex, insertTimelineDerivationOrigin, latestTimelineReplySpan, projectTimelineRenderItems, timelineRenderChildIndex, type TimelineRenderItem, type TimelineWorkRenderItem } from "./timeline-render-items.js";
+import { TimelineViewportStore, countUnreadTimelineItems, isTimelineNearBottom, maximumTimelineSequence, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineReplyPin, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds, type TimelineViewportState } from "./timeline-behavior.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal, Pill, Spinner, Tip, TipSummary, cx, formatBytes, formatDateTime } from "./ui.js";
 import { UserMessageEditBox, type ControlledUserMessageEditDraft, type UserMessageEditDraft } from "./UserMessageEditBox.js";
@@ -419,6 +419,16 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
   const [focusedItemId, setFocusedItemId] = useState<string>();
   const [nearHistoryStart, setNearHistoryStart] = useState(true);
   const followingRef = useRef(restoredViewport.following);
+  const latestReply = useMemo(() => partnerPresentation ? undefined : latestTimelineReplySpan(renderItems), [partnerPresentation, renderItems]);
+  const replyStart = latestReply === undefined ? undefined : renderItems[latestReply.start];
+  const replyKey = replyStart?.type === "item" ? JSON.stringify([viewportOwnerKey, replyStart.item.runId ?? replyStart.item.messageId ?? replyStart.key]) : undefined;
+  const currentReplyRef = useRef<{ key: string; first: string; last: string; bottomInset: number } | undefined>(undefined);
+  currentReplyRef.current = latestReply && replyKey ? { key: replyKey, first: renderItems[latestReply.start]!.key, last: renderItems[latestReply.end]!.key, bottomInset } : undefined;
+  const explicitBottomRef = useRef<string | undefined>(undefined);
+  const topPinnedRef = useRef<string | undefined>(undefined);
+  const [topPinned, setTopPinned] = useState<string>();
+  if (explicitBottomRef.current !== replyKey) explicitBottomRef.current = undefined;
+  if (topPinnedRef.current !== replyKey) topPinnedRef.current = undefined;
   const nearBottomRef = useRef(restoredViewport.following || restoredViewport.nearBottom === true);
   const unreadCountRef = useRef(restoredViewport.unreadCount);
   const knownUnreadItemIdsRef = useRef<ReadonlySet<string>>(restoredViewport.knownUnreadItemIds);
@@ -524,12 +534,14 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
   const ordinaryWindowRowsRef = useRef<ReadonlySet<number>>(new Set());
   const extractTimelineRange = useCallback((range: Parameters<typeof defaultRangeExtractor>[0]): number[] => {
     const visible = defaultRangeExtractor(range);
-    if (pinnedEditRow === undefined && pinnedShareRows.length === 0 && pageSearchRows.size === 0) return visible;
+    const pinnedReply = following ? latestReply : undefined;
+    if (!pinnedReply && pinnedEditRow === undefined && pinnedShareRows.length === 0 && pageSearchRows.size === 0) return visible;
     const ordinaryWindowRows = new Set([...visible, ...pinnedShareRows]);
+    if (pinnedReply) { ordinaryWindowRows.add(pinnedReply.start); ordinaryWindowRows.add(pinnedReply.end); }
     if (pinnedEditRow !== undefined) ordinaryWindowRows.add(pinnedEditRow);
     ordinaryWindowRowsRef.current = ordinaryWindowRows;
     return [...new Set([...ordinaryWindowRows, ...pageSearchRows])].sort((left, right) => left - right);
-  }, [pageSearchRows, pinnedEditRow, pinnedShareRows]);
+  }, [following, latestReply?.start, latestReply?.end, pageSearchRows, pinnedEditRow, pinnedShareRows]);
   const virtualizer = useVirtualizer({
     count: renderItems.length,
     getScrollElement: () => scrollRef.current,
@@ -860,6 +872,10 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
   const setTimelineFollowing = useCallback((next: boolean): void => {
     followingRef.current = next;
     setFollowing(next);
+    if (!next) {
+      topPinnedRef.current = undefined;
+      setTopPinned(undefined);
+    }
     if (next) {
       unreadCountRef.current = 0;
       setUnreadCount(0);
@@ -938,19 +954,28 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
     jumpToMessageNavEntry(id);
   }, [jumpToMessageNavEntry, previousMessageJump.displayId, previousMessageJump.suppressAfterClick]);
 
-  const pinToLatest = useCallback((behavior: ScrollBehavior = "auto"): void => {
+  const pinToLatest = useCallback((behavior: ScrollBehavior = "auto", fromUser = false): boolean => {
     const node = scrollRef.current;
-    if (node === null) return;
+    if (node === null) return false;
     const drag = scrollbarDragRef.current;
-    if (drag?.node === node && drag.owner === navigationOwnerRef.current) return;
+    if (drag?.node === node && drag.owner === navigationOwnerRef.current) return false;
     workGroupAnchorRef.current = undefined;
-    writeScrollTop(resolveTimelineResizeScrollTop({
-      following: true,
-      currentScrollTop: node.scrollTop,
-      scrollHeight: node.scrollHeight,
-      clientHeight: node.clientHeight,
-      anchorOffsetDelta: 0
-    }), behavior);
+    const reply = currentReplyRef.current;
+    if (fromUser) explicitBottomRef.current = reply?.key;
+    let bounds: { top: number; bottom: number } | undefined;
+    if (reply && explicitBottomRef.current !== reply.key) {
+      const rows = [...node.querySelectorAll<HTMLElement>(MEASURED_TIMELINE_ROW)];
+      const first = rows.find(row => row.dataset.timelineItemId === reply.first)?.getBoundingClientRect();
+      const last = reply.first === reply.last ? first : rows.find(row => row.dataset.timelineItemId === reply.last)?.getBoundingClientRect();
+      if (first && last) bounds = { top: first.top, bottom: last.bottom };
+    }
+    const pin = resolveTimelineReplyPin(node.scrollHeight, node.clientHeight, node.scrollTop, node.getBoundingClientRect().top, bounds, reply?.bottomInset);
+    const anchored = pin.atReplyStart ? reply?.key : undefined;
+    topPinnedRef.current = anchored;
+    setTopPinned(anchored);
+    if (Math.abs(pin.top - node.scrollTop) < 0.5) return false;
+    writeScrollTop(pin.top, behavior);
+    return true;
   }, [writeScrollTop]);
 
   const observeScrollbarMovement = useCallback((node: HTMLDivElement): boolean => {
@@ -962,9 +987,12 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
     if (scrollDelta === 0) return true;
     restoreAnchorRef.current = undefined;
     const upwardDelta = scrollDelta < 0 ? Math.min(scrollDelta, node.scrollTop - drag.startScrollTop) : scrollDelta;
-    if (followingRef.current && shouldUnpinTimelineOnScrollbarDrag({ scrollDelta: upwardDelta }) && shouldUnpinTimelineOnUpIntent(node)) setTimelineFollowing(false);
     const distanceFromEnd = node.scrollHeight - node.scrollTop - node.clientHeight;
-    const nextFollowing = scrollDelta > 0 && shouldRepinTimelineOnDownIntent({ distanceFromEnd })
+    const reachedEnd = scrollDelta > 0 && shouldRepinTimelineOnDownIntent({ distanceFromEnd });
+    if (reachedEnd) explicitBottomRef.current = currentReplyRef.current?.key;
+    if (followingRef.current && (topPinnedRef.current !== undefined && !reachedEnd
+      || shouldUnpinTimelineOnScrollbarDrag({ scrollDelta: upwardDelta }) && shouldUnpinTimelineOnUpIntent(node))) setTimelineFollowing(false);
+    const nextFollowing = reachedEnd
       || resolveTimelineFollowingOnScroll({ wasFollowing: followingRef.current, distanceFromEnd, scrollDelta });
     if (nextFollowing !== followingRef.current) setTimelineFollowing(nextFollowing);
     captureViewportAnchor();
@@ -1057,7 +1085,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
   useLayoutEffect(() => {
     if (!following || items.length === 0) return;
     pinToLatest();
-  }, [following, items.length, lastItem?.id, pinToLatest, viewportOwnerKey]);
+  }, [following, items.length, lastItem?.id, pinToLatest, replyKey, viewportOwnerKey]);
 
   useLayoutEffect(() => {
     if (followLatestSignalRef.current === followLatestSignal) return;
@@ -1066,7 +1094,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
     setFocusedItemId(undefined);
     restoreAnchorRef.current = undefined;
     setTimelineFollowing(true);
-    if (items.length > 0) pinToLatest();
+    if (items.length > 0) pinToLatest("auto", true);
   }, [cancelTimelineNavigation, followLatestSignal, items.length, pinToLatest, setTimelineFollowing]);
 
   useEffect(() => {
@@ -1273,9 +1301,13 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
           alignMergedHistoryPage(node);
           return;
         }
+        if (followingRef.current) {
+          if (!pinToLatest()) { captureViewportAnchor(); saveViewport(); }
+          return;
+        }
         const anchor = viewportAnchorRef.current;
         let anchorOffsetDelta = 0;
-        if (!followingRef.current && anchor !== undefined) {
+        if (anchor !== undefined) {
           const viewportTop = node.getBoundingClientRect().top;
           for (const row of node.querySelectorAll<HTMLElement>(MEASURED_TIMELINE_ROW)) {
             if (row.dataset.timelineItemId !== anchor.itemId) continue;
@@ -1284,7 +1316,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
           }
         }
         const nextScrollTop = resolveTimelineResizeScrollTop({
-          following: followingRef.current,
+          following: false,
           currentScrollTop: node.scrollTop,
           scrollHeight: node.scrollHeight,
           clientHeight: node.clientHeight,
@@ -1305,7 +1337,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
       if (frame !== undefined) cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [alignMergedHistoryPage, captureViewportAnchor, getWorkGroupAnchor, measuredRowsKey, ownerKey, saveViewport, sessionId, writeScrollTop]);
+  }, [alignMergedHistoryPage, captureViewportAnchor, getWorkGroupAnchor, measuredRowsKey, ownerKey, pinToLatest, saveViewport, sessionId, writeScrollTop]);
 
   useEffect(() => () => {
     if (viewportOwnerRef.current !== viewportOwnerKey) return;
@@ -1347,11 +1379,14 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
       saveViewport();
       return;
     }
-    const nextFollowing = resolveTimelineFollowingOnScroll({
+    const distanceFromEnd = node.scrollHeight - currentScrollTop - node.clientHeight;
+    const movedFromReplyStart = topPinnedRef.current !== undefined && Math.abs(scrollDelta) > 1;
+    const nextFollowing = movedFromReplyStart ? scrollDelta > 0 && shouldRepinTimelineOnDownIntent({ distanceFromEnd }) : resolveTimelineFollowingOnScroll({
       wasFollowing: followingRef.current,
-      distanceFromEnd: node.scrollHeight - currentScrollTop - node.clientHeight,
+      distanceFromEnd,
       scrollDelta
     });
+    if (nextFollowing && (movedFromReplyStart || !followingRef.current)) explicitBottomRef.current = currentReplyRef.current?.key;
     if (nextFollowing !== followingRef.current) setTimelineFollowing(nextFollowing);
     captureViewportAnchor();
     const pendingRestore = restoreAnchorRef.current;
@@ -1373,6 +1408,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
   };
 
   const resumeFollowingForDownIntent = (): void => {
+    explicitBottomRef.current = currentReplyRef.current?.key;
     if (followingRef.current) return;
     cancelTimelineNavigation();
     setFocusedItemId(undefined);
@@ -1404,6 +1440,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
       deltaY,
       distanceFromEnd: node.scrollHeight - node.scrollTop - node.clientHeight
     })) resumeFollowingForDownIntent();
+    else if (topPinnedRef.current !== undefined && Math.abs(deltaY) >= Math.abs(deltaX)) setTimelineFollowing(false);
   };
 
   useAppInputTimelineOwner(scrollRef, ownerKey, (deltaY) => {
@@ -1483,6 +1520,13 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
           if (event.defaultPrevented || isEditableTimelineKeyboardTarget(event.target)) return;
           if (!TIMELINE_HISTORY_NAVIGATION_KEYS.has(event.key)) {
             if (TIMELINE_FORWARD_SCROLL_KEYS.has(event.key)) deletionReadingRequestRef.current = undefined;
+            if (topPinnedRef.current !== undefined && TIMELINE_FORWARD_SCROLL_KEYS.has(event.key)
+              && !hasNestedTimelineScrollerThatCanMoveDown(event.currentTarget, event.target)) {
+              if (event.key === "End") {
+                event.preventDefault();
+                pinToLatest(timelineJumpBehavior(reducedMotion), true);
+              } else setTimelineFollowing(false);
+            }
             if (workGroupAnchorRef.current !== undefined && TIMELINE_FORWARD_SCROLL_KEYS.has(event.key)) {
               const nestedCanScroll = event.key === " " && event.shiftKey ? hasNestedTimelineScrollerThatCanMoveUp : hasNestedTimelineScrollerThatCanMoveDown;
               if (!nestedCanScroll(event.currentTarget, event.target)) retireWorkGroupAnchorForScroll();
@@ -1528,6 +1572,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
             if (hasNestedTimelineScrollerThatCanMoveDown(event.currentTarget, event.target)) return;
             retireWorkGroupAnchorForScroll();
             if (shouldRepinTimelineOnDownIntent({ distanceFromEnd: event.currentTarget.scrollHeight - event.currentTarget.scrollTop - event.currentTarget.clientHeight })) resumeFollowingForDownIntent();
+            else if (topPinnedRef.current !== undefined) setTimelineFollowing(false);
           }
         }}
         onTouchEnd={() => { touchYRef.current = undefined; }}
@@ -1599,8 +1644,8 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
         onCommit={(quote) => onAddSelectionToComposer([quote])}
         onCommitMessageRange={partnerConversation === undefined || partnerConversation.kind === "task" ? onAddSelectionToComposer : undefined}
         onAskSideChat={onAskSideChat} sideChatLabel={t("session.sideChat")} />}
-      {!following && (
-        <Button className="jump-latest" tone="secondary" aria-label={unreadCount > 0 ? `${t("timeline.jumpLatest")} (${unreadCount})` : t("timeline.jumpLatest")} onClick={() => { cancelTimelineNavigation(); setFocusedItemId(undefined); restoreAnchorRef.current = undefined; setTimelineFollowing(true); pinToLatest(timelineJumpBehavior(reducedMotion)); }}>
+      {(!following || topPinned !== undefined && topPinned === replyKey) && (
+        <Button className="jump-latest" tone="secondary" aria-label={unreadCount > 0 ? `${t("timeline.jumpLatest")} (${unreadCount})` : t("timeline.jumpLatest")} onClick={() => { cancelTimelineNavigation(); setFocusedItemId(undefined); restoreAnchorRef.current = undefined; setTimelineFollowing(true); pinToLatest(timelineJumpBehavior(reducedMotion), true); }}>
           <ChevronDown aria-hidden="true" />{t("timeline.jumpLatest")}{unreadCount > 0 && <span className="jump-latest__count">{unreadCount}</span>}
         </Button>
       )}

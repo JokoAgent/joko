@@ -5,9 +5,15 @@ import { describe, expect, it } from "vitest";
 import { translate } from "../i18n.js";
 import type { TimelineItemView } from "../model.js";
 import { AutomationOriginBadge, CollapsibleUserMessageContent, ObjectiveLifecycleBlock, compactionTimelineCopy, windowedTextRows } from "./Timeline.js";
-import { TIMELINE_NEAR_BOTTOM_THRESHOLD_PX, TimelineViewportStore, countUnreadTimelineItems, isTimelineNearBottom, maximumTimelineSequence, mergeTimelineWindows, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds } from "./timeline-behavior.js";
+import { TIMELINE_NEAR_BOTTOM_THRESHOLD_PX, TimelineViewportStore, countUnreadTimelineItems, isTimelineNearBottom, maximumTimelineSequence, mergeTimelineWindows, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineReplyPin, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds } from "./timeline-behavior.js";
 import { projectTimelineRenderItems } from "./timeline-render-items.js";
 
+it("keeps short replies at the end and measures a long reply from the current viewport after reflow", () => {
+  expect(resolveTimelineReplyPin(1500, 500, 300, 70, { top: 350, bottom: 620 })).toEqual({ top: 1000, atReplyStart: false });
+  expect(resolveTimelineReplyPin(1500, 500, 300, 70, { top: 350, bottom: 900 })).toEqual({ top: 564, atReplyStart: true });
+  expect(resolveTimelineReplyPin(1700, 500, 564, 70, { top: 86, bottom: 910 })).toEqual({ top: 564, atReplyStart: true });
+  expect(resolveTimelineReplyPin(1700, 500, 564, 70)).toEqual({ top: 1200, atReplyStart: false });
+});
 describe("timeline following", () => {
   it("unpins on upward intent and resumes only on a downward return to the end", () => {
     expect(resolveTimelineFollowingOnScroll({ wasFollowing: true, distanceFromEnd: 20, scrollDelta: -2 })).toBe(true);

@@ -8,7 +8,7 @@ import { TerminalProvider } from "@joko/tool-terminal";
 import { chromium, type Browser, type Locator, type Page } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim()
@@ -26,6 +26,78 @@ describe("mounted Timeline Markdown documents", () => {
       await fixture?.close({ removeRoot: true });
       fixture = undefined;
     }
+  });
+
+  mountedIt("holds an oversized streaming reply at its start and honors manual reading and jump to latest", { timeout: 100_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!,
+      profiles: [{ ...PI_LIKE_PROFILE, streamDelayMs: 0 }], createAdapter: profile => new MarkdownAdapter(profile) });
+    const active = fixture, adapter = active.adapter() as MarkdownAdapter, manager = await active.pair("Reply follow manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ backendId: adapter.id, targetId: active.targetId(), displayName: "Reply follow task" })));
+    const session = active.application.store.getSession(sessionId).descriptor;
+    for (let index = 0; index < 24; index++) {
+      active.application.store.appendEvent({ id: `backlog-${index}`, backendId: session.backendId, targetId: session.targetId, sessionId,
+        generation: session.binding.generation, traceId: `backlog-${index}`,
+        payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: `Original history message ${index}` }] } });
+    }
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1200, height: 740 }, locale: "en-US", reducedMotion: "reduce" });
+    await page.goto(`${active.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`);
+    await pairMountedNode(page, active, "Reply follow browser");
+    const timeline = page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`);
+    await timeline.waitFor();
+    const state = () => timeline.evaluate(node => ({ top: node.scrollTop, end: node.scrollHeight - node.clientHeight - node.scrollTop }));
+    const begin = async (input: string) => {
+      const previous = adapter.context;
+      await submit(manager.clients.operation, manager.connectionId, sendInputMutation(sessionId, BigInt(session.binding.generation), input));
+      const next = await waitFor(async () => adapter.context, value => value !== undefined && value !== previous, input);
+      if (!next) throw new Error("Missing controlled Markdown run.");
+      return next;
+    };
+    const short = await begin("Short reply input"), shortText = "The short reply follows the bottom.";
+    await short.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: shortText }] });
+    await short.emit({ type: "done", outcome: "completed" });
+    await timeline.getByText(shortText, { exact: true }).waitFor();
+    await expect.poll(async () => (await state()).end).toBeLessThan(3);
+
+    const long = await begin("Long reply input");
+    const title = "Start of the oversized reply.";
+    const body = timeline.getByText(title, { exact: true });
+    const anchor = () => body.evaluate(node => {
+      const row = node.closest<HTMLElement>(".timeline__row")!;
+      return Math.round(row.getBoundingClientRect().top - row.closest(".timeline")!.getBoundingClientRect().top);
+    });
+    let text = `${title}\n\n`;
+    const append = async (next: string) => { text += next; await long.emit({ type: "text_delta", blockId: "long-reply", delta: next }); };
+    const lines = (first: number, count: number) => Array.from({ length: count }, (_, index) => `Details paragraph ${first + index}.\n\n`).join("");
+    await long.emit({ type: "text_delta", blockId: "long-reply", delta: text });
+    await append(lines(1, 38));
+    await expect.poll(anchor, { timeout: 15_000 }).toBeCloseTo(16, 0);
+    expect((await state()).end).toBeGreaterThan(100);
+    await append(lines(39, 26));
+    await page.setViewportSize({ width: 980, height: 690 });
+    await expect.poll(anchor).toBeCloseTo(16, 0);
+
+    const atStart = (await state()).top;
+    const bounds = await timeline.boundingBox();
+    if (!bounds) throw new Error("The original timeline has no visible bounds.");
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.wheel(0, 245);
+    await expect.poll(async () => (await state()).top).toBeGreaterThan(atStart + 180);
+    await frames(page);
+    const manual = (await state()).top;
+    await append(lines(65, 24));
+    await timeline.getByText("Details paragraph 88.", { exact: true }).waitFor({ state: "attached" });
+    await frames(page);
+    expect((await state()).top).toBeCloseTo(manual, 0);
+    await page.getByRole("button", { name: /Jump to latest/u }).click();
+    await expect.poll(async () => (await state()).end).toBeLessThan(3);
+    await append(lines(89, 15));
+    await timeline.getByText("Details paragraph 103.", { exact: true }).waitFor({ state: "attached" });
+    await expect.poll(async () => (await state()).end).toBeLessThan(3);
+    await long.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] });
+    await long.emit({ type: "done", outcome: "completed" });
+    await expect.poll(async () => (await state()).end).toBeLessThan(3);
   });
 
   mountedIt("copies message text, its canonical link and a terminal selection on an explicitly enabled private HTTP node", { timeout: 90_000 }, async (context) => {
