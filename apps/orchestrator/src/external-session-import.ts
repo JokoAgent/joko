@@ -446,6 +446,7 @@ export class ExternalSessionImportManager {
     this.#recovered = true;
     const now = this.#now();
     const repaired = this.#repairLegacyNativeImports(now);
+    const records = new Map(this.#readImportRecords().map(record => [record.key, record]));
     for (const saved of this.#readPersistedJobs()) {
       if (this.#jobs.has(saved.view.requestId)) continue;
       let updated = false;
@@ -463,13 +464,35 @@ export class ExternalSessionImportManager {
         continue;
       }
       const resumedView: ImportJobView = {
-        ...cloneJobView(saved.view),
-        items: saved.view.items.map(item => item.status === "running"
-          ? { ...item, status: "queued", step: null }
-          : { ...item })
+        ...saved.view,
+        items: saved.view.items.map(item => {
+          if (item.status !== "running" && item.status !== "queued") return { ...item };
+          const record = records.get(item.key);
+          const completed = record && this.#recoverCommittedItem(saved.view.requestId, item, record);
+          return completed ?? { ...item, status: "queued", step: null };
+        })
       };
       this.#launchJob(resumedView, [...saved.keys]);
     }
+  }
+
+  #recoverCommittedItem(requestId: string, item: ImportItemView, record: StoredImportRecord): ImportItemView | undefined {
+    const { sessionId } = record;
+    const eventId = `imp-${sessionId}`, traceId = `external-import:${requestId}`;
+    const start = this.#store.findEvent(`${eventId}-start`, { includeTombstoned: true });
+    const end = this.#store.findEvent(`${eventId}-end`, { includeTombstoned: true });
+    if (start?.sessionId !== sessionId || end?.sessionId !== sessionId || start.traceId !== traceId || end.traceId !== traceId
+      || start.payload.type !== "external_history_import_boundary" || start.payload.finished
+      || end.payload.type !== "external_history_import_boundary" || !end.payload.finished) return undefined;
+    // Older writers committed the timeline before persisting the job result. Its exact original markers own the receipt.
+    const messagesWritten = Number(end.sequence - start.sequence - 1n);
+    if (!Number.isSafeInteger(messagesWritten) || messagesWritten < 1) return undefined;
+    const last = this.#store.findEvent(`${eventId}-${messagesWritten - 1}`, { includeTombstoned: true });
+    const session = this.#store.findSession(sessionId)?.descriptor;
+    if (!session || last?.sessionId !== sessionId || last.sequence + 1n !== end.sequence
+      || last.traceId !== `${traceId}:${messagesWritten - 1}`) return undefined;
+    return { ...item, title: session.title, sessionId, status: record.status, mode: record.mode, harness: record.harness,
+      harnessLabel: record.harnessLabel, issue: record.issue, messagesWritten, step: null };
   }
 
   #repairLegacyNativeImports(now: number): Set<string> {
@@ -766,7 +789,7 @@ export class ExternalSessionImportManager {
     preScanned?: ReadonlyMap<string, { readonly candidate: ImportCandidate; readonly session: SourceSession }>
   ): Promise<void> {
     let byKey = preScanned;
-    if (!byKey) {
+    if (!byKey && job.view.items.some(item => item.status === "queued" || item.status === "running")) {
       try {
         const scanned = await scanImportableSessions({
           homeDir: this.#homeDir,
@@ -782,6 +805,7 @@ export class ExternalSessionImportManager {
         byKey = new Map();
       }
     }
+    byKey ??= new Map();
     const queue = job.keys.filter((key) => {
       const item = job.view.items.find(i => i.key === key);
       if (!item || (item.status !== "queued" && item.status !== "running")) return false;
@@ -1090,14 +1114,18 @@ export class ExternalSessionImportManager {
       const createdAt = source.createdAt > 0 ? source.createdAt : now;
       const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
 
-      let committed: StoredImportRecord | undefined;
-      adopted = this.#store.transaction((store) => {
+      const completion = this.#store.transaction((store) => {
         signal.throwIfAborted();
+        const recordReceipt = (record: StoredImportRecord) => {
+          const receipt = { ...item, title, sessionId: record.sessionId, mode: record.mode, messagesWritten: payloads.length,
+            status: record.status, issue: record.issue, step: null };
+          // The job's original result must survive even if the source disappears before cleanup finishes.
+          store.setSetting("service", IMPORT_JOBS_OWNER, job.view.requestId, { keys: job.keys,
+            view: { ...job.view, items: job.view.items.map(other => other === item ? receipt : other) } }, this.#now());
+          return receipt;
+        };
         const raced = this.#liveImportedMap().get(item.key);
-        if (raced) {
-          committed = raced;
-          return false;
-        }
+        if (raced) return { adopted: false, receipt: recordReceipt(raced) };
         stagedNative?.assertCurrent();
         for (const image of stagedImages) {
           if (image.assertProjectCurrent && sourceRoot !== imageRoot) throw new Error("The imported image project changed.");
@@ -1177,18 +1205,11 @@ export class ExternalSessionImportManager {
           importedAt: now
         };
         store.setSetting("service", IMPORT_RECORDS_OWNER, item.key, record, now);
-        committed = record;
-        return true;
+        return { adopted: true, receipt: recordReceipt(record) };
       });
 
-      const finalRecord = committed!;
-      item.title = title;
-      item.sessionId = finalRecord.sessionId;
-      item.mode = finalRecord.mode;
-      item.messagesWritten = payloads.length;
-      item.status = finalRecord.status;
-      item.issue = finalRecord.issue;
-      item.step = null;
+      adopted = completion.adopted;
+      Object.assign(item, completion.receipt);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const cancelled = signal.aborted || this.#disposed;

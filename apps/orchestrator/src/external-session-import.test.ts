@@ -486,6 +486,70 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     }
   });
 
+  it.each(["atomic", "older writer"] as const)("recovers the %s committed receipt without its source after interruption during native cleanup", async strategy => {
+    const root = await realpath(await makeTempDir()), projectDir = join(root, "project"), nativeId = randomUUID();
+    const sourceFile = join(root, `${nativeId}.jsonl`), key = `claude:${nativeId}`;
+    await mkdir(projectDir);
+    await writeFile(sourceFile, JSON.stringify({ type: "user", uuid: randomUUID(), sessionId: nativeId, cwd: projectDir,
+      message: { role: "user", content: "original" } }) + "\n");
+    const { size, mtimeMs } = await lstat(sourceFile);
+    const databasePath = join(root, "operations.db");
+    const store = new OperationalStore(databasePath);
+    registerLocalBackends(store);
+    const [original] = syntheticAdapters(projectDir, join(root, "missing"));
+    let sourceAvailable = true, scans = 0;
+    const adapter: SourceAdapter = { ...original!, async scan(options) {
+      scans++;
+      const observed = await original!.scan(options);
+      return { ...observed, sessions: sourceAvailable ? observed.sessions.map(session => ({ ...session, sourceSessionId: nativeId, locator: sourceFile,
+        nativeTranscript: { profileRoot: root, path: sourceFile, size, modifiedAt: mtimeMs } })) : [] };
+    } };
+    let cleanupStarted!: (adopted: boolean) => void, finishCleanup!: () => void;
+    const reachedCleanup = new Promise<boolean>(resolve => { cleanupStarted = resolve; });
+    const cleanup = new Promise<void>(resolve => { finishCleanup = resolve; });
+    const options = { dataDirectory: join(root, "data"), homeDir: root, adapters: [adapter],
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] } };
+    const binding = { generation: 1, opaqueRef: "claude-code:session:owned-import", nativeSessionId: "owned-import" };
+    const first = new ExternalSessionImportManager({ ...options, store, stageNativeHistory: async () => ({ binding,
+      entryIds: ["native-1"], assertCurrent() {}, async release(adopted) { cleanupStarted(adopted); await cleanup; } }) });
+    let restoredStore: OperationalStore | undefined, reopened: ExternalSessionImportManager | undefined;
+    try {
+      const originalJob = await first.start([key]);
+      expect(await Promise.race([reachedCleanup, first.waitForJob(originalJob.requestId)])).toBe(true);
+      const [originalSession] = store.listSessions().map(row => row.descriptor);
+      if (!originalSession) throw new Error("The imported native Session was not committed.");
+      const expectedEvents = store.listEvents({ sessionId: originalSession.id });
+      expect(originalSession.binding).toEqual(binding);
+      expect(expectedEvents).toHaveLength(4);
+      if (strategy === "older writer") {
+        store.setSetting("service", "external-session-import-jobs", originalJob.requestId, { keys: [key], view: originalJob });
+      } else {
+        expect(store.findSetting("service", "external-session-import-jobs", originalJob.requestId)?.value).toMatchObject({
+          view: { items: [{ status: "ready", mode: "native", messagesWritten: 2, sessionId: originalSession.id }] }
+        });
+      }
+      first.close();
+      sourceAvailable = false;
+      await rm(sourceFile);
+      finishCleanup();
+      await first.waitForJob(originalJob.requestId);
+      store.close();
+      const scansBeforeRecovery = scans;
+
+      restoredStore = new OperationalStore(databasePath);
+      reopened = new ExternalSessionImportManager({ ...options, store: restoredStore });
+      reopened.recoverInterruptedImports();
+      const restored = await reopened.waitForJob(originalJob.requestId);
+      expect(restored).toMatchObject({ status: "done", items: [{ key, title: "Fix login race", status: "ready",
+        mode: "native", messagesWritten: 2, step: null, issue: null, sessionId: originalSession.id }] });
+      expect(scans).toBe(scansBeforeRecovery);
+      expect(restoredStore.listSessions().map(row => row.descriptor.id)).toEqual([originalSession.id]);
+      expect(restoredStore.listEvents({ sessionId: originalSession.id })).toEqual(expectedEvents);
+    } finally {
+      first.close(); finishCleanup(); reopened?.close(); restoredStore?.close(); store.close();
+    }
+  });
+
   it("repairs an unused legacy source ID without replacing a managed native import or changing the transcript", async () => {
     const root = await makeTempDir();
     const store = new OperationalStore(":memory:");
