@@ -157,8 +157,9 @@ export class PartnerSourceDirectory {
   #foreground = true;
   #epoch = 0;
   constructor(dependencies: PartnerSourceDependencies) { this.#dependencies = dependencies; }
-  sync(profiles: readonly ConnectionProfile[]): void {
+  sync(profiles: readonly ConnectionProfile[]): readonly string[] {
     const eligible = new Map(profiles.filter(profile => profile.id && profile.serverId && profile.deviceId && profile.origin).map(profile => [partnerSourceKey(profile), profile]));
+    const changed: string[] = [];
     for (const [key, source] of this.#sources) if (!eligible.has(key)) { this.#retire(source); this.#sources.delete(key); this.#removeCache(key); }
     this.#pruneCache(new Set(eligible.keys()));
     for (const [key, profile] of eligible) {
@@ -169,6 +170,7 @@ export class PartnerSourceDirectory {
           current.rows = [];
           current.status = this.#foreground ? "loading" : "offline";
           this.#removeCache(key);
+          changed.push(key);
         }
         current.profile = profile;
       }
@@ -176,9 +178,11 @@ export class PartnerSourceDirectory {
         let rows: readonly PartnerSourceRow[] = [];
         try { rows = parsePartnerSourceCache(this.#dependencies.storage?.getItem(CACHE_PREFIX + key) ?? null, key); } catch { /* display cache is optional */ }
         this.#sources.set(key, { key, profile, epoch: ++this.#epoch, status: "loading", rows, reads: new Set() });
+        changed.push(key);
       }
     }
     this.#publish();
+    return changed;
   }
   getSources(): readonly PartnerSourceView[] { return [...this.#sources.values()].map(source => ({ key: source.key, profileId: source.profile.id, name: source.profile.name, epoch: source.epoch, status: source.status, rows: source.rows })); }
   getProfile(key: string): ConnectionProfile | undefined { return this.#sources.get(key)?.profile; }
@@ -188,8 +192,7 @@ export class PartnerSourceDirectory {
     if (!foreground) for (const source of this.#sources.values()) { this.#retire(source); if (!["accessDenied", "identityMismatch"].includes(source.status)) source.status = "offline"; }
     this.#publish();
   }
-  async refreshAll(): Promise<void> {
-    const keys = [...this.#sources.keys()];
+  async refreshAll(keys: readonly string[] = [...this.#sources.keys()]): Promise<void> {
     for (let offset = 0; offset < keys.length && this.#foreground; offset += 2) await Promise.allSettled(keys.slice(offset, offset + 2).map(key => this.refresh(key)));
   }
   refresh(key: string): Promise<void> {

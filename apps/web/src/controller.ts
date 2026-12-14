@@ -2367,8 +2367,8 @@ export function useAppController(): AppController {
   useEffect(() => {
     if (!state.ready) return;
     const directory = partnerDirectoryRef.current!;
-    directory.sync(state.profiles);
-    void directory.refreshAll();
+    const changed = directory.sync(state.profiles);
+    if (changed.length > 0) void directory.refreshAll(changed);
   }, [state.ready, state.profiles]);
 
   useEffect(() => {
