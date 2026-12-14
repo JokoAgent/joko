@@ -315,6 +315,8 @@ fn authorized_worker() -> bool {
 #[cfg(test)]
 mod input_batch_tests {
     use super::{input_batch, worker_desktop::InputDesktop};
+    use std::{io::Error, ptr::null_mut, time::Instant};
+    use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
     fn accepts_zero_movement() -> bool {
@@ -332,6 +334,75 @@ mod input_batch_tests {
             },
         };
         unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 }
+    }
+
+    struct DesktopRoundTrip {
+        original: HDESK,
+        alternate: HDESK,
+    }
+
+    impl Drop for DesktopRoundTrip {
+        fn drop(&mut self) {
+            unsafe {
+                SwitchDesktop(self.original);
+                if !self.alternate.is_null() {
+                    CloseDesktop(self.alternate);
+                }
+                CloseDesktop(self.original);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "temporarily switches the foreground desktop on an isolated GitHub-hosted runner"]
+    fn exercises_a_real_input_desktop_round_trip() {
+        assert_eq!(
+            std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        let original = unsafe { OpenInputDesktop(0, 0, DESKTOP_SWITCHDESKTOP) };
+        assert!(!original.is_null(), "open original desktop: {}", Error::last_os_error());
+        let mut desktops = DesktopRoundTrip { original, alternate: null_mut() };
+        let thread_desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+        assert!(!thread_desktop.is_null(), "read thread desktop: {}", Error::last_os_error());
+        let name: Vec<_> = format!("JokoInputFixture{}\0", std::process::id()).encode_utf16().collect();
+        desktops.alternate = unsafe {
+            CreateDesktopW(
+                name.as_ptr(),
+                null_mut(),
+                null_mut(),
+                0,
+                DESKTOP_CREATEWINDOW | DESKTOP_SWITCHDESKTOP,
+                null_mut(),
+            )
+        };
+        assert!(!desktops.alternate.is_null(), "create isolated desktop: {}", Error::last_os_error());
+        assert_ne!(unsafe { SetThreadDesktop(thread_desktop) }, 0,
+            "restore test thread: {}", Error::last_os_error());
+
+        let mut previous = InputDesktop::new();
+        assert_eq!(previous.bind(), Ok(false));
+        assert_eq!(previous.bind(), Ok(false));
+        let started = Instant::now();
+        assert_ne!(unsafe { SwitchDesktop(desktops.alternate) }, 0,
+            "switch to isolated desktop: {}", Error::last_os_error());
+        let changed = previous.bind().expect("bind the newly active desktop");
+        assert!(changed);
+        let pending_input = br#"[{"kind":"move","x":0,"y":0}]"#;
+        assert!(input_batch(pending_input, changed, false).is_none());
+        assert!(input_batch(b"[]", changed, true).is_none());
+        assert_eq!(input_batch(b"[]", changed, false), Some(vec![]));
+        drop(previous);
+
+        let mut reattached = InputDesktop::new();
+        assert_eq!(reattached.bind(), Ok(false));
+        assert!(input_batch(pending_input, false, false).is_some());
+        assert_ne!(unsafe { SwitchDesktop(desktops.original) }, 0,
+            "restore original desktop: {}", Error::last_os_error());
+        assert_eq!(reattached.bind(), Ok(true));
+        assert_eq!(reattached.bind(), Ok(false));
+        println!("Windows input desktop round trip observed in {} ms", started.elapsed().as_millis());
     }
 
     #[test]
