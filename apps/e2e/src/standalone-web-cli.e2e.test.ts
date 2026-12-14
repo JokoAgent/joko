@@ -820,6 +820,7 @@ for (const backendId of ["codex", "claude-code"] as const) {
     try {
       await mkdir(workspace);
       const anthropic = backendId === "claude-code";
+      const compaction = anthropic ? undefined : { enabled: true, thresholdPct: 80.4 };
       const text = "Native standalone " + backendId + " reply";
       let rejectRequest = false;
       server = await startLocalProvider(requests, undefined, undefined, [], () => rejectRequest ? { kind: "invalidRequest" } : { kind: "text", text },
@@ -828,7 +829,8 @@ for (const backendId of ["codex", "claude-code"] as const) {
       const modelEndpoint = anthropic ? origin : origin + "/v1";
       const runtime = { backendId, endpoint: origin + "/unused-runtime", apiKeyEnvironment: "JOKO_NATIVE_FIXTURE_KEY",
         apiCompatibility: anthropic ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
-        models: [{ modelId: REAL_PI_MODEL_ID, endpoint: modelEndpoint }, { modelId: "other-model" }] };
+        models: [{ modelId: REAL_PI_MODEL_ID, endpoint: modelEndpoint, ...(compaction ? { contextWindowTokens: "64000" } : {}) },
+          { modelId: "other-model" }] };
       await writeFile(join(root, "manifest.json"), JSON.stringify({ providerId: "standalone-local", displayName: "Standalone",
         runtimes: [runtime, { ...runtime, backendId: "pi", apiKeyEnvironment: "UNSET_OTHER_KEY" }] }));
       await expect(invoke("profile", "validate", "--profile", "manifest.json")).rejects.toMatchObject({ code: 1 });
@@ -852,7 +854,7 @@ for (const backendId of ["codex", "claude-code"] as const) {
       await writeFile(join(root, "private-checklist.md"), operatorPrompt);
       const defaultFile = join(root, "with-default.json");
       await writeFile(defaultFile, JSON.stringify({ ...JSON.parse(await readFile(defaultFile, "utf8")), systemPromptFile: "bundle:private-checklist.md",
-        makerMemory: false, nativeMemory: true, planMode: true }));
+        makerMemory: false, nativeMemory: true, planMode: true, ...(compaction ? { compaction } : {}) }));
       await invoke("profile", "generate", "--manifest", defaultFile, "--backend", backendId, "--bundle-dir", root, "--output", "planned.json");
       const saved = await invoke("capabilities", "--profile", "planned.json", "--bundle-dir", root);
       expect(saved).toMatchObject({ defaultModelId: REAL_PI_MODEL_ID, selectedModelId: REAL_PI_MODEL_ID, supportedModelIds: [REAL_PI_MODEL_ID, "other-model"],
@@ -901,6 +903,7 @@ for (const backendId of ["codex", "claude-code"] as const) {
       const result = await invoke(...taskFlags, "--output-dir", output);
       expect(result).toMatchObject({ backendId, status: "completed", modelId: REAL_PI_MODEL_ID, permissionMode: "ask", planMode: true,
         configuredRoute: saved.configuredRoute, turns: [{ state: "completed", text }] });
+      if (compaction) expect(result.compaction).toEqual({ status: "configured", requestedPercent: compaction.thresholdPct, thresholdPercent: 80 });
       expect(result).not.toHaveProperty("reward");
       expect(result).not.toHaveProperty("grading");
       if (rejected) {
