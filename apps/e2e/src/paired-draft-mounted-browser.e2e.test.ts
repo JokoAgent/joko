@@ -3,10 +3,10 @@ import { resolve } from "node:path";
 
 import { Code } from "@connectrpc/connect";
 import { DeviceKind } from "@joko/contracts";
-import { chromium } from "playwright-core";
+import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 
-import { OrchestratorE2eFixture, pairMountedNode } from "./fixture.js";
+import { OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -90,7 +90,10 @@ mounted("keeps consecutive paired revisions, clears and structured route referen
 
 mounted("publishes the retained draft on the original task after leaving the offline editor and reopening Chromium", { timeout: 120_000 }, async () => {
   const fixture = await OrchestratorE2eFixture.start({ webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!) });
-  let release: (() => void) | undefined;
+  const openBrowser = () => chromium.launchPersistentContext(resolve(fixture.rootDirectory, "background-draft-browser"), {
+    executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true, viewport: { width: 1440, height: 900 }, locale: "en-US"
+  });
+  let context: BrowserContext | undefined, release: (() => void) | undefined;
   try {
     const manager = await fixture.pair("Background draft observer", DeviceKind.WEB);
     const targetId = fixture.targetId(), { backendId } = fixture.application.store.getTarget(targetId).descriptor;
@@ -99,42 +102,66 @@ mounted("publishes the retained draft on the original task after leaving the off
       createSessionMutation({ targetId, backendId, displayName: title })));
     const generation = BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation);
     const read = async () => (await manager.clients.composerDraft.getComposerDraft({ sessionId, generation, includeDraft: true })).state;
-    const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
-    try {
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
-      const page = await context.newPage();
-      await page.goto(`${fixture.baseUrl}/#/tasks/new`, { waitUntil: "domcontentloaded" });
-      const browserName = "Background Chromium editor";
-      await pairMountedNode(page, fixture, browserName);
-      const openTask = () => page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, sessionId);
-      const leaveTask = () => page.evaluate(() => { location.hash = "/settings"; });
-      await openTask();
-      const editor = page.getByRole("main", { name: title, exact: true }).locator(".composer-rich-editor__content[contenteditable=true]");
-      await editor.waitFor();
-      const paired = fixture.application.store.listConnections().filter(connection => connection.name === browserName && connection.state === "active");
-      expect(paired).toHaveLength(1);
-      await context.setOffline(true);
-      release = fixture.suspendPublicClientConnection(paired[0]!.id);
-      await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
-      const text = "Save this edit while the original node is offline";
-      await editor.fill(text);
-      await leaveTask();
-      await editor.waitFor({ state: "detached" });
-      await openTask();
-      await expect.poll(() => editor.textContent(), { timeout: 10_000 }).toBe(text);
-      await leaveTask();
-      await editor.waitFor({ state: "detached" });
-      await page.close();
-      expect(await read()).toMatchObject({ revision: 0n, digest: "" });
+    const baseline = "Original draft from the paired node";
+    const revision = await nativeMobileDraftFixture(fixture, manager, sessionId).write(0n, baseline);
+    context = await openBrowser();
+    const page = await context.newPage();
+    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
+    const browserName = "Background Chromium editor";
+    await pairMountedNode(page, fixture, browserName);
+    const openTask = () => page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, sessionId);
+    const leaveTask = () => page.evaluate(() => { location.hash = "/settings"; });
+    const editor = page.getByRole("main", { name: title, exact: true }).locator(".composer-rich-editor__content[contenteditable=true]");
+    await expect.poll(() => editor.textContent(), { timeout: 15_000 }).toBe(baseline);
+    await expect.poll(() => retainedPairedDraft(page, sessionId)).toMatchObject({ checkpoint: revision.toString() });
+    const paired = fixture.application.store.listConnections().filter(connection => connection.name === browserName && connection.state === "active");
+    expect(paired).toHaveLength(1);
+    await context.setOffline(true);
+    release = fixture.suspendPublicClientConnection(paired[0]!.id);
+    await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
+    const text = "Save this edit while the original node is offline";
+    await editor.fill(text);
+    await leaveTask();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(() => retainedPairedDraft(page, sessionId)).toMatchObject({ pending: { id: sessionId, backendId, targetId, generation } });
+    await openTask();
+    await expect.poll(() => editor.textContent(), { timeout: 10_000 }).toBe(text);
+    await leaveTask();
+    await editor.waitFor({ state: "detached" });
+    await context.close(); context = undefined;
+    expect(await read()).toMatchObject({ revision, draft: { spans: [{ value: { case: "text", value: baseline } }] } });
 
-      release(); release = undefined;
-      await context.setOffline(false);
-      const reopened = await context.newPage();
-      await reopened.goto(`${fixture.baseUrl}/#/settings`, { waitUntil: "domcontentloaded" });
-      await expect.poll(read, { timeout: 20_000 }).toMatchObject({ revision: 1n, writerDeviceId: paired[0]!.deviceId,
-        draft: { spans: [{ value: { case: "text", value: text } }] } });
-      expect(await reopened.locator(".composer-rich-editor__content").count()).toBe(0);
-      expect(fixture.application.store.listRuns({ sessionId })).toEqual([]);
-    } finally { await browser.close(); }
-  } finally { release?.(); await fixture.close(); }
+    release(); release = undefined;
+    context = await openBrowser();
+    const reopened = await context.newPage();
+    await reopened.goto(`${fixture.baseUrl}/#/settings`, { waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(reopened, fixture.baseUrl);
+    await expect.poll(read, { timeout: 20_000 }).toMatchObject({ revision: revision + 1n, writerDeviceId: paired[0]!.deviceId,
+      draft: { spans: [{ value: { case: "text", value: text } }] } });
+    await expect.poll(() => retainedPairedDraft(reopened, sessionId)).toEqual({ checkpoint: (revision + 1n).toString() });
+    expect(new URL(reopened.url()).hash).toContain("/settings");
+    expect(await reopened.locator(".composer-rich-editor__content").count()).toBe(0);
+    expect(fixture.application.store.listRuns({ sessionId })).toEqual([]);
+  } finally { release?.(); await context?.close(); await fixture.close(); }
 });
+
+function retainedPairedDraft(page: Page, sessionId: string) {
+  return page.evaluate(id => new Promise<{ checkpoint?: string; pending?: unknown }>((resolve, reject) => {
+    const opening = indexedDB.open("joko-ui");
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result, transaction = db.transaction("drafts"), request = transaction.objectStore("drafts").openCursor();
+      const state: { checkpoint?: string; pending?: unknown } = {};
+      request.onsuccess = () => {
+        const row = request.result;
+        if (!row) return;
+        const key = String(row.key), checkpoint = key.indexOf("\u0000paired:");
+        if (key.startsWith("paired-outbox:") && row.value.id === id) state.pending = row.value;
+        if (key.startsWith("[") && checkpoint > 0 && JSON.parse(key.slice(0, checkpoint))[2] === id) state.checkpoint = row.value.revision;
+        row.continue();
+      };
+      transaction.oncomplete = () => { db.close(); resolve(state); };
+      transaction.onerror = () => { db.close(); reject(transaction.error); };
+    };
+  }), sessionId);
+}
