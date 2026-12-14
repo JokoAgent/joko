@@ -231,9 +231,14 @@ async function pairPage(page: Page, system: RealPiSystemFixture) {
   await page.getByRole("region", { name: "Group conversations", exact: true }).waitFor({ state: "visible", timeout: 30_000 });
 }
 function planWorkDirectory(system: RealPiSystemFixture, room: wire.PartnerNetworkRoom, plan: wire.PartnerNetworkPlan): string {
-  const workspaces = system.application.partnerNetwork!.options.planWorkspaces!;
-  const saved = workspaces.store.findSetting<{ localPlanId: string }>("service", "partner-network-plan-workspaces", networkHash([room.hostServerId, room.id, plan.id]))!;
-  const directory = workspaces.lanes.getPlan(saved.value.localPlanId).workDir;
+  const { host, planWorkspaces: workspaces } = system.application.partnerNetwork!.options;
+  const ownerExecution = host.storage.executions(room.id).find(job => job.planId === plan.id && job.accessMode === "owner");
+  expect(ownerExecution, "the original owner execution for the group plan").toBeDefined();
+  const scope = `owner:${ownerExecution!.accessRevision}`;
+  const settingKey = networkHash([room.hostServerId, room.id, plan.id, scope]);
+  const saved = workspaces!.store.getSetting<{ localPlanId: string; accessScope: string }>("service", "partner-network-plan-workspaces", settingKey);
+  expect(saved.value.accessScope).toBe(scope);
+  const directory = workspaces!.lanes.getPlan(saved.value.localPlanId).workDir;
   expect(directory).toBeTruthy(); return directory!;
 }
 function record(value: unknown): Record<string, unknown> | undefined { return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
