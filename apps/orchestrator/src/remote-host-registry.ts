@@ -398,11 +398,11 @@ export class RemoteHostRegistry {
     const attempts = this.#store.listRemoteHosts(this.#ownerId)
       // Earlier builds could clear the pin while retaining this failure.
       .filter((host) => host.autoConnect && (host.trust !== undefined || host.status.failure?.code !== "host_key_changed"))
-      .map((host) => host.authenticationMode === "node_key" && host.nodeKey !== undefined
-        ? this.connect(host.targetId, host.id, host.revision)
-        : Promise.resolve().then(() => {
+      .map((host) => host.authenticationMode === "node_key" && host.nodeKey === undefined
+        ? Promise.resolve().then(() => {
             this.persistConnectionAdmissionFailure(host, "node_key_unavailable");
-          }));
+          })
+        : this.connect(host.targetId, host.id, host.revision));
     this.#autoConnectFlight = Promise.allSettled(attempts).then(() => undefined);
     return this.#autoConnectFlight;
   }
@@ -423,6 +423,13 @@ export class RemoteHostRegistry {
       );
     }
     const current = this.get(targetId, id);
+    if (current.authenticationMode === "node_key" && current.nodeKey === undefined) {
+      throw new RemoteSshError(
+        "NODE_KEY_UNAVAILABLE",
+        "The selected node key is unavailable.",
+        false
+      );
+    }
     if (authenticationIsIncomplete(current)) {
       throw new RemoteSshError(
         "AUTHENTICATION_FAILED",
@@ -698,6 +705,10 @@ export class RemoteHostRegistry {
     assertCurrent?.();
     let host = this.get(targetId, id);
     assertRevision(host, expectedRevision);
+    if (host.authenticationMode === "node_key" && host.nodeKey === undefined) {
+      host = this.persistConnectionAdmissionFailure(host, "node_key_unavailable");
+      return Object.freeze({ ok: false, host, failure: host.status.failure! });
+    }
     if (authenticationIsIncomplete(host)) {
       host = this.persistMissingCredentialFailure(host);
       return Object.freeze({ ok: false, host, failure: host.status.failure! });
@@ -733,6 +744,9 @@ export class RemoteHostRegistry {
     const key = controllerKey(host.targetId, host.id);
     const existing = this.#controllers.get(key);
     if (existing !== undefined) return existing;
+    if (host.authenticationMode === "node_key" && host.nodeKey === undefined) {
+      throw new StoreError("Remote Host node key is not configured.");
+    }
     if (authenticationIsIncomplete(host)) throw new StoreError("Remote Host authentication is incomplete.");
     const pinStore = new OperationalHostKeyPinStore({
       store: this.#store,

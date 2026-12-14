@@ -863,24 +863,34 @@ describe("RemoteHostRegistry restart and shutdown", () => {
       .toBe("ready");
   });
 
-  it("auto-connects only enabled Hosts once and isolates their outcomes", async () => {
+  it("auto-connects enabled Hosts across node_key, system_agent, and private_key modes and isolates their outcomes", async () => {
     const fixture = createFixture();
-    const resolve = vi.fn(() => CREDENTIAL_VALUE);
+    const resolve = vi.fn((referenceId: string) => {
+      if (referenceId === "agent:missing") throw new Error("Credential unavailable");
+      return CREDENTIAL_VALUE;
+    });
     const readPublic = vi.fn(async (id: string) => `public:${id}`);
     const connect = vi.fn(async (request: ResolvedAgentAuthConnectorRequest) => {
-      expect(request.authentication.kind).toBe("agent_key");
+      await request.verifyHostKey({
+        algorithm: "ssh-ed25519",
+        key: Buffer.from(`host-key:${request.hostname}`)
+      });
       request.onAuthenticating();
       if (request.hostname === "failing.example.test") {
+        expect(request.authentication.kind).toBe("agent_key");
         throw new RemoteSshError(
           "NODE_KEY_UNAVAILABLE",
           "The selected node key is unavailable in the SSH agent.",
           false
         );
       }
-      await request.verifyHostKey({
-        algorithm: "ssh-ed25519",
-        key: Buffer.from(`host-key:${request.hostname}`)
-      });
+      if (request.hostname === "system-agent.example.test") {
+        expect(request.authentication.kind).toBe("system_agent");
+      } else if (request.hostname === "private-key.example.test") {
+        expect(request.authentication.kind).toBe("private_key");
+      } else {
+        expect(request.authentication.kind).toBe("agent_key");
+      }
       return { close: vi.fn(async () => undefined) };
     });
     const registry = fixture.registry({
@@ -930,7 +940,13 @@ describe("RemoteHostRegistry restart and shutdown", () => {
       authenticationMode: "private_key",
       credentialReferenceId: "agent:private-key"
     }));
-    for (const host of [ready, failing, systemAgent, privateKey]) {
+    const missingCredential = registry.create(hostCreate({
+      id: "missing-credential",
+      hostname: "missing-credential.example.test",
+      authenticationMode: "private_key",
+      credentialReferenceId: "agent:missing"
+    }));
+    for (const host of [ready, failing, systemAgent, privateKey, missingCredential]) {
       registry.setAutoConnect({
         targetId: host.targetId,
         id: host.id,
@@ -946,10 +962,12 @@ describe("RemoteHostRegistry restart and shutdown", () => {
     expect(registry.startAutoConnect()).toBe(firstStartup);
     await firstStartup;
 
-    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenCalledTimes(4);
     expect(connect.mock.calls.map(([request]) => request.hostname).sort()).toEqual([
       "failing.example.test",
-      "ready.example.test"
+      "private-key.example.test",
+      "ready.example.test",
+      "system-agent.example.test"
     ]);
     expect(readPublic).toHaveBeenCalledTimes(2);
     expect(readPublic).toHaveBeenCalledWith(
@@ -962,12 +980,25 @@ describe("RemoteHostRegistry restart and shutdown", () => {
       failing.nodeKey!.expectedFingerprint,
       expect.any(AbortSignal)
     );
-    expect(resolve).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledWith("agent:private-key");
+    expect(resolve).toHaveBeenCalledWith("agent:missing");
+
     const connectedReady = registry.get(ready.targetId, ready.id);
     expect(connectedReady).toMatchObject({
       autoConnect: true,
       status: { state: "ready" }
     });
+    expect(connectedReady.trust).toBeDefined();
+    expect(registry.get(systemAgent.targetId, systemAgent.id)).toMatchObject({
+      autoConnect: true,
+      status: { state: "ready" }
+    });
+    expect(registry.get(systemAgent.targetId, systemAgent.id).trust).toBeDefined();
+    expect(registry.get(privateKey.targetId, privateKey.id)).toMatchObject({
+      autoConnect: true,
+      status: { state: "ready" }
+    });
+    expect(registry.get(privateKey.targetId, privateKey.id).trust).toBeDefined();
     expect(registry.get(failing.targetId, failing.id)).toMatchObject({
       autoConnect: true,
       status: {
@@ -975,29 +1006,27 @@ describe("RemoteHostRegistry restart and shutdown", () => {
         failure: { code: "node_key_unavailable", retryable: false }
       }
     });
+    expect(registry.get(missingCredential.targetId, missingCredential.id)).toMatchObject({
+      autoConnect: true,
+      status: {
+        state: "failed",
+        failure: { code: "authentication_failed", retryable: false }
+      }
+    });
+    expect(changes).toContainEqual(expect.objectContaining({
+      kind: "upserted",
+      host: expect.objectContaining({
+        id: missingCredential.id,
+        status: expect.objectContaining({
+          state: "failed",
+          failure: { code: "authentication_failed", retryable: false }
+        })
+      })
+    }));
     expect(registry.get(disabled.targetId, disabled.id)).toMatchObject({
       autoConnect: false,
       status: { state: "disconnected" }
     });
-    for (const host of [systemAgent, privateKey]) {
-      expect(registry.get(host.targetId, host.id)).toMatchObject({
-        autoConnect: true,
-        status: {
-          state: "failed",
-          failure: { code: "node_key_unavailable", retryable: false }
-        }
-      });
-      expect(changes).toContainEqual(expect.objectContaining({
-        kind: "upserted",
-        host: expect.objectContaining({
-          id: host.id,
-          status: expect.objectContaining({
-            state: "failed",
-            failure: { code: "node_key_unavailable", retryable: false }
-          })
-        })
-      }));
-    }
 
     const preferenceDisabled = registry.setAutoConnect({
       targetId: connectedReady.targetId,
@@ -1016,8 +1045,83 @@ describe("RemoteHostRegistry restart and shutdown", () => {
       preferenceDisabled.id,
       preferenceDisabled.revision
     )).resolves.toMatchObject({ ok: true });
-    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenCalledTimes(4);
   });
+
+  it.each(["node_key", "system_agent", "private_key"] as const)(
+    "reuses persisted trust across cold restart and blocks host key changes before auth for %s auto-connect",
+    async (mode) => {
+      const fixture = createFixture();
+      let presentedKey = Buffer.from(`trusted-key:${mode}`);
+      const authenticated = vi.fn();
+      const connect = vi.fn<ResolvedAgentAuthConnectorPort["connect"]>(async (request) => {
+        await request.verifyHostKey({ algorithm: "ssh-ed25519", key: presentedKey });
+        authenticated(request.authentication.kind);
+        request.onAuthenticating();
+        return { close: async () => undefined };
+      });
+      const options = {
+        credentials: { resolve: () => CREDENTIAL_VALUE },
+        nodeKeys: { readPublic: async () => `public:${mode}` },
+        connector: {
+          connect,
+          capabilities: {
+            commandExecution: false,
+            processStreaming: false,
+            fileTransfer: false,
+            tcpForwarding: false,
+            interactiveTerminal: false
+          }
+        }
+      };
+      const firstRegistry = fixture.registry(options);
+      const created = firstRegistry.create(hostCreate({
+        id: `host-${mode}`,
+        hostname: `${mode}.example.test`,
+        authenticationMode: mode,
+        ...(mode === "node_key"
+          ? { nodeKey: { id: "id_cold", expectedFingerprint: `SHA256:${"d".repeat(43)}` } }
+          : mode === "private_key"
+            ? { credentialReferenceId: "agent:cold-private" }
+            : {})
+      }));
+      const enabled = firstRegistry.setAutoConnect({
+        targetId: created.targetId,
+        id: created.id,
+        expectedRevision: created.revision,
+        expectedAutoConnectRevision: created.autoConnectRevision,
+        enabled: true
+      });
+      // First explicit connect pins the host key.
+      const initial = await firstRegistry.connect(enabled.targetId, enabled.id, enabled.revision);
+      expect(initial.ok).toBe(true);
+      expect(initial.host.trust).toBeDefined();
+      await firstRegistry.close();
+
+      // Cold restart with matching host key reconnects using the same auth mode.
+      const warmRestart = fixture.registry(options);
+      await warmRestart.startAutoConnect();
+      const reconnected = warmRestart.get(created.targetId, created.id);
+      expect(reconnected.status.state).toBe("ready");
+      expect(reconnected.trust).toEqual(initial.host.trust);
+      expect(authenticated).toHaveBeenCalledTimes(2);
+      const expectedAuthKind = mode === "node_key" ? "agent_key" : mode;
+      expect(authenticated).toHaveBeenLastCalledWith(expectedAuthKind);
+      await warmRestart.close();
+
+      // Cold restart with a changed host key refuses before authentication and keeps the original pin.
+      presentedKey = Buffer.from(`rogue-key:${mode}`);
+      const changedRestart = fixture.registry(options);
+      await changedRestart.startAutoConnect();
+      const refused = changedRestart.get(created.targetId, created.id);
+      expect(refused.status).toMatchObject({
+        state: "failed",
+        failure: { code: "host_key_changed", retryable: false }
+      });
+      expect(refused.trust).toEqual(initial.host.trust);
+      expect(authenticated).toHaveBeenCalledTimes(2);
+    }
+  );
 
   it("waits for an in-flight startup connection while closing and closes a late handle", async () => {
     const fixture = createFixture();
