@@ -292,15 +292,18 @@ export class MobileOfflineCache {
       if (detailSessionId !== undefined) {
         let retainedDetail = detail!;
         let detailCachedAt = cachedAt;
+        const regular = regularOwnerSession(owner, detailSessionId);
         let preservePrevious = false;
         const previous = details.find(entry => entry.sessionId === detailSessionId);
-        if (previous && regularOwnerSession(owner, detailSessionId)) {
+        let previousSnapshotJson: JsonValue | undefined;
+        if (previous && regular) {
           try {
             const previousRaw = await this.storage.getItem(previous.key).catch(() => { preservePrevious = true; return null; });
-            if (previousRaw !== null) {
+            if (previousRaw !== null && utf8Size(previousRaw, maximumDetailBytes, "offline task record") === previous.size) {
               const record = readDetail(previousRaw, profile, previous);
               const snapshot = readSnapshot(record.snapshot, "task snapshot");
               assertDetailSnapshot(owner, detailSessionId, snapshot);
+              previousSnapshotJson = record.snapshot;
               const merged = mobilePiHistoryRetired(detail!, snapshot) ? detail! : retainMobileHistoryPrefix(detail!, snapshot);
               // A background read outside the existing budget keeps the last valid offline view.
               if (merged !== detail! && new TextEncoder().encode(JSON.stringify(cacheableSnapshotJson(merged))).byteLength > maximumDetailBytes - 2048) {
@@ -310,34 +313,34 @@ export class MobileOfflineCache {
           } catch { /* A damaged prior copy cannot authorize retaining its history. */ }
         }
         if (!preservePrevious) details = details.filter((entry) => entry.sessionId !== detailSessionId);
-        if (regularOwnerSession(owner, detailSessionId) && !preservePrevious) {
-          const token = this.newId();
-          assertLocalId(token, "cache write");
-          const key = detailKey(profile.profileId, detailSessionId, token);
-          const record: DetailRecord = {
-            version: 1,
-            identity: profileIdentity(profile),
-            sessionId: detailSessionId,
-            sessionGeneration: detail!.sessions[0]!.nativeBinding!.runtimeGeneration.toString(10),
-            cachedAt: detailCachedAt,
-            snapshot: cacheableSnapshotJson(retainedDetail)
-          };
-          const raw = JSON.stringify(record);
-          const size = utf8Size(raw, maximumDetailBytes, "current task");
-          await this.storage.setItem(key, raw);
-          createdKeys.push(key);
-          if (!current()) {
-            await this.storage.removeItem(key).catch(() => undefined);
-            return;
+        if (regular && !preservePrevious) {
+          const snapshot = cacheableSnapshotJson(retainedDetail);
+          const recency = recencyTimestamp(cachedAt, details);
+          let entry: DetailIndexEntry;
+          if (previous && previousSnapshotJson !== undefined && JSON.stringify(snapshot) === JSON.stringify(previousSnapshotJson)) {
+            // The identical snapshot already has a verified durable file. Touch its index entry without rewriting the history.
+            entry = { ...previous, cachedAt: recency };
+          } else {
+            const token = this.newId();
+            assertLocalId(token, "cache write");
+            const key = detailKey(profile.profileId, detailSessionId, token);
+            const sessionGeneration = detail!.sessions[0]!.nativeBinding!.runtimeGeneration.toString(10);
+            const record: DetailRecord = {
+              version: 1, identity: profileIdentity(profile), sessionId: detailSessionId,
+              sessionGeneration, cachedAt: detailCachedAt, snapshot
+            };
+            const raw = JSON.stringify(record);
+            const size = utf8Size(raw, maximumDetailBytes, "current task");
+            await this.storage.setItem(key, raw);
+            createdKeys.push(key);
+            if (!current()) {
+              await this.storage.removeItem(key).catch(() => undefined);
+              return;
+            }
+            entry = { sessionId: detailSessionId, sessionGeneration, cachedAt: recency, key, size };
           }
-          details.unshift({
-            sessionId: detailSessionId,
-            sessionGeneration: detail!.sessions[0]!.nativeBinding!.runtimeGeneration.toString(10),
-            cachedAt: recencyTimestamp(cachedAt, details),
-            key,
-            size
-          });
-          writtenDetail = { key, snapshot: retainedDetail };
+          details.unshift(entry);
+          writtenDetail = { key: entry.key, snapshot: retainedDetail };
         }
       }
       details = boundedDetails(details);

@@ -154,6 +154,34 @@ function cacheFixture() {
 }
 
 describe("current-v1 mobile offline content cache", () => {
+  it("reuses a verified detail file for the same snapshot and rewrites an invalid copy", async () => {
+    const { cache, memory, tick } = cacheFixture();
+    const snapshot = detail();
+    const cacheable = create(SnapshotSchema, { ...snapshot, operations: [] });
+    const projection = owner([session("session-one")]);
+    const detailKeys = () => [...memory.values.keys()].filter(key => key.includes(".detail."));
+    await cache.save(profile, node, projection, snapshot);
+    const [key] = detailKeys();
+    const original = memory.values.get(key!)!;
+
+    tick(50);
+    expect(await cache.save(profile, node, projection, snapshot)).toEqual(snapshot);
+    expect(detailKeys()).toEqual([key]);
+    expect(memory.values.get(key!)).toBe(original);
+    expect(await cache.load(profile, "session-one")).toMatchObject({
+      detail: cacheable, cachedAt: 1_050, detailCachedAt: 1_000
+    });
+
+    memory.values.set(key!, original + " ");
+    tick(50);
+    expect(await cache.save(profile, node, projection, snapshot)).toEqual(snapshot);
+    expect(detailKeys()).toHaveLength(1);
+    expect(detailKeys()).not.toContain(key);
+    expect(await cache.load(profile, "session-one")).toMatchObject({
+      detail: cacheable, cachedAt: 1_100, detailCachedAt: 1_100
+    });
+  });
+
   it("retires the exact task timeline ahead of a reopen while an older write is still pending", async () => {
     const { cache, memory } = cacheFixture();
     const selected = "session-one", other = "session-two";
@@ -167,7 +195,7 @@ describe("current-v1 mobile offline content cache", () => {
     await cache.save(profile, node, projection, before);
     await cache.save(profile, node, projection, detail(other));
     memory.blockNextDetailWrite();
-    const pendingWrite = cache.save(profile, node, projection, before);
+    const pendingWrite = cache.save(profile, node, projection, create(SnapshotSchema, { ...before, snapshotId: "newer-task-snapshot" }));
     await memory.detailReached;
     const retirement = cache.retireTaskTimeline(profile, selected, snapshot =>
       create(SnapshotSchema, { ...snapshot, timeline: snapshot.timeline.filter(item => item.eventId !== removed.eventId) }));
