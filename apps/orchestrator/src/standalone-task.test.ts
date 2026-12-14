@@ -211,13 +211,13 @@ it("applies standalone native compaction threshold overrides for Codex profiles"
       });
     });
     const receipt = await applyStandaloneCompaction(
-      { enabled: true, thresholdPct: 80 },
+      { enabled: true, thresholdPct: 80.4 },
       { backendId: "codex", providerId: "custom", modelId: "custom-codex" },
       { transport, options: {} } as unknown as Parameters<typeof applyStandaloneCompaction>[2],
       new AbortController().signal
     );
     expect(writtenThreshold).toBe(80);
-    expect(receipt).toEqual({ status: "configured", requestedPercent: 80, thresholdPercent: 80 });
+    expect(receipt).toEqual({ status: "configured", requestedPercent: 80.4, thresholdPercent: 80 });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
