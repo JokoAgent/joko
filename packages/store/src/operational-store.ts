@@ -568,6 +568,7 @@ const SESSION_SNOOZE_SETTING_KEY = "task_inbox.snooze";
 const MESSAGE_REWIND_CONTINUATION_SETTING_KEY = "runtime.message_rewind_continuation";
 const CATALOG_ROLLOUT_HISTORY_NAMESPACE = "codex.catalog_rollout_history";
 const RETAINED_CONTEXT_EVENTS_KEY = "runtime.retained_context_events";
+export const EXTERNAL_IMPORT_NATIVE_PREFIX = "history.external-native-prefix";
 export const EXTENSION_USAGE_SETTINGS_PREFIX = "extension-usage.v1:";
 export const SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY = "schedule.pull-request-watch.v1";
 export const SCHEDULE_PLUGIN_EVENT_SCOPE = "schedule.plugin-events";
@@ -13056,7 +13057,10 @@ export class OperationalStore {
   /** Exact Product events carried through a native replacement or runtime handoff. */
   getRetainedSessionContextCursors(sessionId: string): ReadonlySet<bigint> | undefined {
     const setting = this.findSetting<{ format: number; cursors: string[] }>("session", sessionId, RETAINED_CONTEXT_EVENTS_KEY);
-    if (setting === undefined) return undefined;
+    if (setting === undefined) {
+      const imported = this.database.prepare(nativeImportedContextEvents(" AND native_session.id = ?")).all(sessionId) as Row[];
+      return imported.length ? new Set(imported.map(row => toBigInt(row["event_cursor"]))) : undefined;
+    }
     const value = setting.value;
     if (value?.format !== 1 || !Array.isArray(value.cursors)
       || value.cursors.some(cursor => typeof cursor !== "string" || !/^[1-9]\d{0,18}$/u.test(cursor))) {
@@ -14660,6 +14664,8 @@ export class OperationalStore {
           JOIN json_each(retained.value_json, '$.cursors') AS cursor
           WHERE native_session.deleted_at IS NULL AND cursor.type = 'text' AND CAST(cursor.value AS INTEGER) > 0
             AND CAST(CAST(cursor.value AS INTEGER) AS TEXT) = cursor.value${scopeClause}
+          UNION ALL
+          ${nativeImportedContextEvents(scopeClause)}
         ),
         confirmed_native_hydration AS (
           SELECT
@@ -14690,7 +14696,7 @@ export class OperationalStore {
               )
             )
         )`,
-      params: [asSqlInteger(highWater), asSqlInteger(highWater), ...scopeParams, ...scopeParams, ...scopeParams, asSqlInteger(highWater), ...scopeParams],
+      params: [asSqlInteger(highWater), asSqlInteger(highWater), ...scopeParams, ...scopeParams, ...scopeParams, ...scopeParams, asSqlInteger(highWater), ...scopeParams],
       clause: (eventAlias) => ` AND NOT EXISTS (
         SELECT 1 FROM product_sessions AS side_chat
         WHERE side_chat.id = ${eventAlias}.session_id AND side_chat.derivation_kind = 'side_chat'
@@ -22684,6 +22690,24 @@ function nativeBindingFingerprint(opaqueReference: string): string {
 
 function nativeBindingFingerprintIsValid(value: string): boolean {
   return /^sha256:[a-f0-9]{64}$/u.test(value);
+}
+
+/** Recover the materialized import prefix while its exact native transcript is still the active binding. */
+function nativeImportedContextEvents(scopeClause: string): string {
+  return `
+    SELECT native_session.id AS session_id, imported.global_cursor AS event_cursor
+    FROM product_sessions AS native_session
+    JOIN settings AS prefix ON prefix.scope_type = 'session' AND prefix.scope_id = native_session.id
+      AND prefix.key = '${EXTERNAL_IMPORT_NATIVE_PREFIX}'
+      AND json_extract(prefix.value_json, '$.bindingFingerprint') = native_session.native_binding_fingerprint
+    JOIN events AS opening ON opening.session_id = native_session.id AND opening.id = 'imp-' || native_session.id || '-start'
+    JOIN events AS closing ON closing.session_id = native_session.id AND closing.id = 'imp-' || native_session.id || '-end'
+    JOIN events AS imported ON imported.session_id = native_session.id
+      AND imported.global_cursor BETWEEN opening.global_cursor AND closing.global_cursor
+    WHERE native_session.deleted_at IS NULL${scopeClause}
+      AND (imported.namespace = 'joko.external_import' OR imported.id IN (opening.id, closing.id))
+      AND NOT EXISTS (SELECT 1 FROM settings AS retained
+        WHERE retained.scope_type = 'session' AND retained.scope_id = native_session.id AND retained.key = '${RETAINED_CONTEXT_EVENTS_KEY}')`;
 }
 
 function nativeHistoryAncestorCtes(): string {

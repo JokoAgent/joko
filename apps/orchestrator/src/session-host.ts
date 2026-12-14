@@ -96,7 +96,7 @@ import {
   SessionRuntimeHandoffStore,
   StaleGenerationError
 } from "@joko/store";
-import { TaskShareStore } from "@joko/store";
+import { EXTERNAL_IMPORT_NATIVE_PREFIX, TaskShareStore } from "@joko/store";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
 import { isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 import type {
@@ -120,7 +120,7 @@ import type {
   UsageReferenceRequest
 } from "@joko/store";
 import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
-import { EXTERNAL_IMPORT_NATIVE_PREFIX, type ExternalNativeImportRequest, type StagedExternalNativeImport } from "./external-import-native-source.js";
+import type { ExternalNativeImportRequest, StagedExternalNativeImport } from "./external-import-native-source.js";
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";

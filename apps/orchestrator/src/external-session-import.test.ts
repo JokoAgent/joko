@@ -605,7 +605,16 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
         const { id: sessionId, binding: adopted } = sessions[0]!.descriptor;
         expect(job?.items).toMatchObject([{ key, status: "ready", mode: "native", messagesWritten: 2, sessionId }]);
         expect(adopted).toEqual(binding);
-        expect(reopenedStore.listEvents({ sessionId })).toHaveLength(4);
+        const originalEvents = reopenedStore.listEvents({ sessionId });
+        expect(originalEvents).toHaveLength(4);
+        // A cold attach advances the execution fence before the Backend confirms the original native history.
+        const resumed = reopenedStore.updateSession(sessionId, { binding: { ...adopted, generation: adopted.generation + 1 } }, sessions[0]!.revision);
+        const originalIds = originalEvents.map(event => event.id);
+        const visibleOriginals = () => reopenedStore!.listEvents({ sessionId, activeNativeTimeline: true }).filter(event => originalIds.includes(event.id));
+        expect(visibleOriginals()).toEqual(originalEvents);
+        expect(reopenedStore.getRetainedSessionContextCursors(sessionId)).toEqual(new Set(originalEvents.map(event => event.globalCursor)));
+        reopenedStore.updateSession(sessionId, { binding: { opaqueRef: "owned:replacement", nativeSessionId: "replacement", generation: adopted.generation + 2 } }, resumed.revision);
+        expect(visibleOriginals()).toEqual([]);
         expect(reopenedStore.countRuns({ sessionId, includeCleared: true })).toBe(0);
         expect(adoption).toEqual([false, true]);
         expect(await readFile(path, "utf8")).toBe(original);

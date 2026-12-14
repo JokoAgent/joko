@@ -48,6 +48,7 @@ import {
 import type { BlobRef, EventPayload, MessageBlock, NativeSessionBinding } from "@joko/core";
 import { isWithin } from "@joko/core/policy";
 import {
+  EXTERNAL_IMPORT_NATIVE_PREFIX,
   OperationalStore,
   SESSION_RUNTIME_HANDOFF_SCOPE,
   readRuntimeHandoffRecord,
@@ -60,7 +61,7 @@ import type { ArtifactStore } from "./artifact-store.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { sniffMediaMime } from "./extension-cards/media-sniff.js";
 import type { WorkspaceService } from "./workspace-service.js";
-import { captureExternalNativeSource, EXTERNAL_IMPORT_NATIVE_PREFIX, type ExternalNativeImportRequest,
+import { captureExternalNativeSource, type ExternalNativeImportRequest,
   type StagedExternalNativeImport } from "./external-import-native-source.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 

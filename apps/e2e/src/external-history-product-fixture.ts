@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import type { Page } from "playwright-core";
+import { fromBinary } from "@bufbuild/protobuf";
+import { ListSessionTimelineRequestSchema, ListSessionTimelineResponseSchema, MessageRole } from "@joko/contracts";
+import type { Locator, Page, Response } from "playwright-core";
 import { expect } from "vitest";
 
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
@@ -73,8 +75,8 @@ async function verifyHomeImport(page: Page, fixture: RealPiSystemFixture): Promi
   const historyTitle = "History from project task 4";
   const imported = fixture.application.store.listSessions().find(session => session.descriptor.title === historyTitle);
   expect(imported).toBeDefined();
-  await panel.getByTestId("external-import-item-pi:home-4").getByRole("button", { name: "Open task", exact: true }).click();
-  await verifyOpenHistory(page, historyTitle, imported!.descriptor.id);
+  await verifyOpenHistory(page, fixture, panel.getByTestId("external-import-item-pi:home-4").getByRole("button", { name: "Open task", exact: true }),
+    historyTitle, imported!.descriptor.id);
   expect(fixture.application.store.listSessions()).toHaveLength(3);
 }
 
@@ -104,13 +106,54 @@ async function verifyProjectImport(page: Page, fixture: RealPiSystemFixture): Pr
   expect(imported?.descriptor).toMatchObject({
     backendId: "pi", targetId: "workspace-real-pi"
   });
-  await batch.getByTestId("external-import-item-pi:scoped-recent").getByRole("button", { name: "Open task", exact: true }).click();
-  await verifyOpenHistory(page, historyTitle, imported!.descriptor.id);
+  await verifyOpenHistory(page, fixture, batch.getByTestId("external-import-item-pi:scoped-recent").getByRole("button", { name: "Open task", exact: true }),
+    historyTitle, imported!.descriptor.id);
 }
 
-async function verifyOpenHistory(page: Page, title: string, sessionId: string): Promise<void> {
+async function verifyOpenHistory(page: Page, fixture: RealPiSystemFixture, open: Locator, title: string, sessionId: string): Promise<void> {
   const task = page.getByRole("main", { name: title, exact: true });
-  await task.waitFor();
-  expect(await task.getAttribute("data-input-session-id")).toBe(sessionId);
-  await task.locator(".timeline").getByText(title, { exact: true }).waitFor();
+  const timeline = task.locator(".timeline");
+  const receipts: { status: number; events?: number; original?: boolean }[] = [];
+  const recordTimelinePage = (response: Response) => {
+    if (new URL(response.url()).pathname !== "/joko.v1.SessionService/ListSessionTimeline") return;
+    const body = response.request().postDataBuffer();
+    if (!body) return;
+    try { if (fromBinary(ListSessionTimelineRequestSchema, body).sessionId !== sessionId) return; }
+    catch { return; }
+    const receipt: typeof receipts[number] = { status: response.status() };
+    receipts.push(receipt);
+    if (!response.ok()) return;
+    void response.body().then(bytes => {
+      const { events } = fromBinary(ListSessionTimelineResponseSchema, bytes);
+      receipt.events = events.length;
+      receipt.original = events.some(event => {
+        const message = event.payload?.kind;
+        return message?.case === "messageStarted" && message.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === title)
+          || message?.case === "messageCompleted" && message.value.role === MessageRole.USER
+          && message.value.blocks.some(block => block.content.case === "text" && block.content.value === title);
+      });
+    }).catch(() => {});
+  };
+  page.on("response", recordTimelinePage);
+  try {
+    await open.click();
+    await task.waitFor();
+    expect(await task.getAttribute("data-input-session-id")).toBe(sessionId);
+    await timeline.getByText(title, { exact: true }).waitFor();
+  } catch (error) {
+    const store = fixture.application.store;
+    const storedEvents = store.listEvents({ sessionId });
+    const visibleEvents = store.listEvents({ sessionId, activeNativeTimeline: true });
+    const originalInStore = (events: typeof storedEvents) => events.some(event =>
+      event.payload.type === "message_complete" && event.payload.role === "user"
+      && event.payload.blocks.some(block => block.kind === "text" && block.text === title));
+    const current = store.getSession(sessionId).descriptor;
+    const view = await timeline.evaluate(node => ({ text: node.textContent?.slice(0, 1000), busy: node.getAttribute("aria-busy"),
+      height: node.clientHeight, rows: node.querySelectorAll(".timeline__virtual > *").length }), undefined, { timeout: 1000 }).catch(() => undefined);
+    throw new Error(`Imported task ${sessionId} did not show its original user message. ${JSON.stringify({
+      generation: current.binding.generation, stored: originalInStore(storedEvents), visibleInStore: originalInStore(visibleEvents),
+      events: storedEvents.map(event => [event.payload.type, event.generation, visibleEvents.some(visible => visible.id === event.id),
+        event.payload.type === "native_session_changed" ? event.payload.opaqueRef === current.binding.opaqueRef : undefined]), receipts, view
+    })}`, { cause: error });
+  } finally { page.off("response", recordTimelinePage); }
 }

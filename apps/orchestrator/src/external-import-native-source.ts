@@ -12,7 +12,6 @@ import type { StoredTarget } from "@joko/store";
 const MAXIMUM_NATIVE_HISTORY_BYTES = 96 * 1024 * 1024;
 const MAXIMUM_CLAUDE_SIDECAR_ENTRIES = 512;
 const CLAUDE_SIDECAR_DEPTH = 3;
-export const EXTERNAL_IMPORT_NATIVE_PREFIX = "history.external-native-prefix";
 
 export interface ExternalNativeImportRequest {
   readonly sessionId: string;
