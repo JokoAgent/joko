@@ -7,6 +7,7 @@ import { createServer as createHttpServer, type IncomingMessage } from "node:htt
 import type { Duplex } from "node:stream";
 import type { BrowserContext, Page } from "playwright-core";
 import { replaceEndpointTrust, type EndpointTransport } from "@joko/connection-transport/trust";
+import type { DeviceKind } from "@joko/contracts";
 
 import type { AdapterContext, BlobRef, PromptInput } from "@joko/core";
 import {
@@ -79,7 +80,7 @@ type FixtureAuxiliaryServices = Pick<OrchestratorApplication,
   "auxiliaryText" | "subagentModels" | "runtimeGovernance" | "sessionNavigation" | "providers" | "providerAuth"
   | "refreshPiGeneration" | "mcpRouter" | "sshKeys" | "credentials" | "remoteHosts" | "browser"
   | "messageSearch" | "providerAccountBalance"
-  | "browserSettings" | "browserState" | "voiceInput" | "diagnosticsBundles">;
+  | "browserSettings" | "browserState" | "voiceInput" | "diagnosticsBundles" | "externalSessionImport">;
 
 export interface FixtureOptions {
   readonly taskModelGroups?: boolean;
@@ -89,6 +90,7 @@ export interface FixtureOptions {
   readonly collaborationGoals?: boolean;
   readonly serverId?: string;
   readonly rootDirectory?: string;
+  readonly rootParent?: string;
   readonly webDirectory?: string;
   readonly corsOrigins?: readonly string[];
   /** Exercise the real private signaling backend, never a public cleartext route. */
@@ -263,7 +265,7 @@ export class OrchestratorE2eFixture {
     const publicPort = options.publicPort ?? (options.taskSharing || options.tls || options.publicLanHost ? await freeFixturePort(publicHost) : 0);
     if (!Number.isInteger(publicPort) || publicPort < 0 || publicPort > 65_535) throw new Error("Invalid fixture public port.");
     const ownsRoot = options.rootDirectory === undefined;
-    const requestedRoot = options.rootDirectory ?? await mkdtemp(join(tmpdir(), "joko-e2e-"));
+    const requestedRoot = options.rootDirectory ?? await mkdtemp(join(options.rootParent ?? tmpdir(), "joko-e2e-"));
     const rootDirectory = process.env.GITHUB_ACTIONS === "true"
       ? await realpath(requestedRoot)
       : requestedRoot;
@@ -630,6 +632,7 @@ export class OrchestratorE2eFixture {
         await attempt(() => serverAccess?.close());
         await attempt(() => taskSharingHome?.dispose());
         await attempt(() => collaborationGoals?.close());
+        await attempt(() => auxiliaryServices?.externalSessionImport?.close());
         await attempt(() => scheduler.stop());
         await attempt(() => auxiliaryServices?.sessionNavigation?.dispose());
         await attempt(() => auxiliaryServices?.auxiliaryText?.dispose());
@@ -730,13 +733,14 @@ export class OrchestratorE2eFixture {
   get httpConnectTransport(): Extract<EndpointTransport, { readonly kind: "http-connect" }> | undefined { return this.#httpConnect?.transport; }
   get httpConnectRequests(): number { return this.#httpConnect?.requests() ?? 0; }
 
-  async pair(displayName = "E2E client"): Promise<PairedClient> {
+  async pair(displayName = "E2E client", deviceKind?: DeviceKind): Promise<PairedClient> {
     const begun = await this.anonymous.connection.beginPairing({ deviceDisplayName: displayName });
     if (begun.challenge === undefined) throw new Error("Orchestrator did not return a pairing challenge.");
     const completed = await this.anonymous.connection.completePairing({
       challengeId: begun.challenge.challengeId,
       humanCode: this.pairingCode(begun.challenge.challengeId),
-      deviceDisplayName: displayName
+      deviceDisplayName: displayName,
+      ...(deviceKind === undefined ? {} : { deviceKind })
     });
     const authKey = completed.result?.authKey;
     const connectionId = completed.result?.connection?.connectionId;

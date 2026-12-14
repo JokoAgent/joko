@@ -426,7 +426,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTFail("The second native identity request did not reach the owned local server.")
     }
 
-    private func pdfFixtureInput(_ path: String, waitForCode: Bool = false) throws -> [String: String]? {
+    private func pdfFixtureInput(_ path: String, waitForCode: Bool = false, method: String = "GET") throws -> [String: String]? {
         let port = try XCTUnwrap(ProcessInfo.processInfo.environment["JOKO_CI_PROBE_PORT"])
         let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(path)"))
         let deadline = Date().addingTimeInterval(20)
@@ -435,7 +435,7 @@ final class JokoConnectionUITests: XCTestCase {
             var input: [String: String]?
             var status: Int?
             var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
-            request.httpMethod = "GET"
+            request.httpMethod = method
             let task = URLSession.shared.dataTask(with: request) { data, response, _ in
                 status = (response as? HTTPURLResponse)?.statusCode
                 if let data, status == 200 {
@@ -633,6 +633,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Quartz")
         screenshot("13-pdf-word-pasted")
         try checkPairedModelFavorites()
+        try checkPairedExternalImport()
     }
 
     private func tapModelControl(_ element: XCUIElement) {
@@ -683,6 +684,48 @@ final class JokoConnectionUITests: XCTestCase {
         _ = inspectModelFavorites()
         screenshot("15-new-task-model-favorites")
         try requireModelPickerReceipt("new-task")
+    }
+
+    private func requireExternalImportReceipt(_ phase: String) throws {
+        let observed = try XCTUnwrap(pdfFixtureInput("ci-external-import/\(phase)", method: phase == "running" ? "POST" : "GET"))
+        XCTAssertEqual(observed["verified"], "true", "The real paired node must confirm external import phase \(phase).")
+    }
+
+    private func checkPairedExternalImport() throws {
+        tapModelControl(app.buttons["Model"].firstMatch)
+        tapModelControl(app.buttons["Back to Tasks"].firstMatch)
+        tapModelControl(app.buttons["Open menu"].firstMatch)
+        tapModelControl(app.buttons["Settings"].firstMatch)
+        let open = app.buttons["Import from other AI tools"].firstMatch
+        for _ in 0..<6 where !open.exists || !open.isHittable { app.swipeUp() }
+        wait(open, "exists == true AND hittable == true", timeout: 15)
+        open.tap()
+
+        let piTitle = "Pi project history checkpoint"
+        let codexTitle = "Codex project history checkpoint"
+        let pi = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND identifier BEGINSWITH 'mobile-session-import-row-'", piTitle)).firstMatch
+        let codex = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND identifier BEGINSWITH 'mobile-session-import-row-'", codexTitle)).firstMatch
+        tapModelControl(app.buttons["Pi (1)"].firstMatch)
+        tapModelControl(pi)
+        XCTAssertFalse(codex.exists)
+        tapModelControl(app.buttons["Codex (1)"].firstMatch)
+        tapModelControl(codex)
+        XCTAssertFalse(pi.exists)
+        tapModelControl(app.buttons["Import (2)"].firstMatch)
+        try requireExternalImportReceipt("staged")
+        tapModelControl(app.buttons["Confirm import (2)"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Importing 2 tasks"].firstMatch.waitForExistence(timeout: 20))
+        screenshot("16-cross-project-import-progress")
+        try requireExternalImportReceipt("running")
+        XCTAssertTrue(app.staticTexts["Imported 2 tasks"].firstMatch.waitForExistence(timeout: 20))
+        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "mobile-session-import-result-codex:")).firstMatch
+        wait(result, "exists == true AND enabled == true", timeout: 15)
+        try requireExternalImportReceipt("completed")
+        screenshot("17-cross-project-import-result")
+        result.tap()
+        XCTAssertTrue(app.buttons["Back to Tasks"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts[codexTitle].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["The original Codex reply describes the copper key."].firstMatch.waitForExistence(timeout: 15))
     }
 
     private func checkNarrowPartnerDirectory(returningTo task: XCUIElement) {

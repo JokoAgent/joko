@@ -5,13 +5,14 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import { capabilityNames, decodeModelSpeed, RunState } from "@joko/contracts";
+import { capabilityNames, decodeModelSpeed, DeviceKind, RunState } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree } from "@joko/core";
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -41,7 +42,9 @@ const evidenceSteps = {
   "browse-workspace-html": { action: "resource-navigation", assertions: ["canonical-html-link", "child-document-fragment", "back-and-forward", "document-reload"] },
   "open-isolated-html-website": { action: "native-address", assertions: ["native-address-entry", "website-request-received", "website-rendered", "no-node-credentials", "return-to-file-history"] },
   "choose-task-model-favorite": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "explicit-model-receipt", "no-extra-run"] },
-  "inspect-new-task-model-favorites": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "no-new-session"] }
+  "inspect-new-task-model-favorites": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "no-new-session"] },
+  "confirm-cross-project-import": { action: "external-import", assertions: ["source-filters", "two-projects-selected", "no-adoption-before-confirmation", "running-batch-visible"] },
+  "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -53,7 +56,8 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "native-user-quote-menu" | "native-assistant-quote-menu"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
-  | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error";
+  | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
+  | "cross-project-import-progress" | "cross-project-import-result";
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -174,7 +178,7 @@ afterEach(async () => {
 
 nativeIt("pairs with a trusted node key, sends through native rich input, opens canonical resources, and resumes without resending", {
   // Leave time for the final website request, render, and diagnostic deadlines after the device workflow.
-  timeout: 600_000
+  timeout: 720_000
 }, async () => {
   if (!serial || !/^emulator-\d+$/u.test(serial) || !avd?.startsWith("joko-")
     || !adbExecutable || !isAbsolute(adbExecutable) || !apkPath || !isAbsolute(apkPath)) {
@@ -246,7 +250,9 @@ async function runNativeScenario(): Promise<void> {
   const profile = nativeMobileModelProfile([
     { key: capabilityNames.inputFile, supported: true }, { key: capabilityNames.workspaceFiles, supported: true }
   ]);
-  fixture = await OrchestratorE2eFixture.start({ profiles: [profile], createAdapter: (entry) => new AndroidResourceAdapter(entry), collaborationGoals: true,
+  const externalImport = nativeMobileImportFixture();
+  fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: [profile],
+    createAdapter: (entry) => new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
   await mkdir(join(current.workspaceDirectory, "images"));
@@ -258,7 +264,7 @@ async function runNativeScenario(): Promise<void> {
     '<meta name="viewport" content="width=device-width"><a style="display:block;padding:20px;font-size:24px" href="./details.html#chapter">Open the guide</a>');
   await writeFile(join(current.workspaceDirectory, "html-guide", "details.html"),
     '<meta name="viewport" content="width=device-width"><h1 id="chapter">Workspace guide chapter</h1>');
-  const manager = await current.pair("Android fixture manager");
+  const manager = await current.pair("Android fixture manager", DeviceKind.WEB);
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
     createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: taskName })));
   await provisionMobileModelFavorites(manager, profile.id);
@@ -709,6 +715,49 @@ async function runNativeScenario(): Promise<void> {
   await inspectAndroidModelFavorites("new-task-model-favorites");
   const tasks = await manager.clients.session.listSessions({ targetId: current.targetId(profile.id) });
   expect(tasks.sessions.map(task => task.sessionId)).toEqual([sessionId]);
+  await completeStep();
+
+  await beginStep("confirm-cross-project-import");
+  await tap("Back to Tasks", true);
+  await tap("Open menu");
+  await tap("Settings", true);
+  await tap("Import from other AI tools", true);
+  await tap("Pi (1)", true);
+  const pi = await waitNode(node => node.enabled && node.clickable && node.contentDescription === mobileImportPiTitle,
+    "Pi task in its project and source filter");
+  expect((await nodes()).some(node => node.contentDescription === mobileImportCodexTitle)).toBe(false);
+  await interaction("tap", () => tapNode(pi));
+  await tap("Codex (1)", true);
+  const codex = await waitNode(node => node.enabled && node.clickable && node.contentDescription === mobileImportCodexTitle,
+    "Codex task in its separate project and source filter");
+  expect((await nodes()).some(node => node.contentDescription === mobileImportPiTitle)).toBe(false);
+  await interaction("tap", () => tapNode(codex));
+  await tap("Import (2)");
+  expect((await manager.clients.session.listSessions({})).sessions.map(task => task.sessionId)).toEqual([sessionId]);
+  await tap("Confirm import (2)");
+  await waitNode(node => node.text === "Importing 2 tasks", "running cross-project batch");
+  const { job: importing } = await manager.clients.externalSessionImport.getExternalSessionImportJob({});
+  expect(importing).toMatchObject({ status: "running", requestId: expect.any(String) });
+  expect(importing?.items.map(item => item.source).sort()).toEqual(["codex", "pi"]);
+  await screenshot("cross-project-import-progress");
+  await completeStep();
+
+  await beginStep("open-imported-history");
+  externalImport.release();
+  await waitNode(node => node.text === "Imported 2 tasks", "two completed items in the original import batch");
+  const { job: completed } = await manager.clients.externalSessionImport.getExternalSessionImportJob({ requestId: importing!.requestId });
+  expect(completed?.status).toBe("done");
+  expect(completed?.items.map(item => item.status)).toEqual(["ready", "ready"]);
+  await externalImport.verify(current, manager, sessionId);
+  const imported = await waitNode(node => node.enabled && node.clickable && node.resourceId?.endsWith(`mobile-session-import-result-${mobileImportCodexKey}`) === true,
+    "the imported Codex task action");
+  await screenshot("cross-project-import-result");
+  await interaction("tap", () => tapNode(imported));
+  await waitFor(nodes, items => items.some(node => node.contentDescription === "Back to Tasks")
+    && items.some(node => node.text === mobileImportCodexTitle)
+    && items.some(node => node.text === mobileImportCodexAnswer || node.contentDescription === mobileImportCodexAnswer),
+    "the original Codex title and reply after opening the import receipt", 25_000);
+  expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
   await completeStep();
 }
 

@@ -4,10 +4,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { equals } from "@bufbuild/protobuf";
-import { capabilityNames, decodeModelSpeed, ModelSelectionSchema, RunState } from "@joko/contracts";
+import { capabilityNames, decodeModelSpeed, DeviceKind, ModelSelectionSchema, RunState } from "@joko/contracts";
 import type { AdapterContext, PromptInput } from "@joko/core";
 
 import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -28,8 +29,10 @@ async function observePdfTask(): Promise<void> {
   };
   setupStep("child-started");
   const profile = nativeMobileModelProfile([{ key: capabilityNames.workspaceFiles, supported: true }]);
+  const externalImport = nativeMobileImportFixture();
   let openedForSimulator = false;
-  const fixture = await OrchestratorE2eFixture.start({ profiles: [profile], serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
+  const fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: [profile],
+    serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     createAdapter: entry => new PdfTaskAdapter(entry),
     observeIdentityTransport: (effect, status) => {
       if (openedForSimulator && process.connected) process.send?.({ kind: "simulatorIdentityTransport", effect, status });
@@ -38,6 +41,7 @@ async function observePdfTask(): Promise<void> {
   let observePairing: ReturnType<typeof setInterval> | undefined;
   let removePairingListener: (() => void) | undefined;
   let observeModelPicker: ((message: unknown) => void) | undefined;
+  let observeExternalImport: ((message: unknown) => void) | undefined;
   const openForSimulator = (message: unknown): void => {
     if (openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "openSimulatorPairingWindow") return;
@@ -57,7 +61,7 @@ async function observePdfTask(): Promise<void> {
     const bytes = pdfPage();
     await mkdir(docs);
     await writeFile(join(docs, "manual.pdf"), bytes);
-    const manager = await fixture.pair("PDF fixture manager");
+    const manager = await fixture.pair("PDF fixture manager", DeviceKind.WEB);
     setupStep("manager-paired");
     const index = await manager.clients.workspace.listWorkspaceFiles({ workspaceId: "workspace-main" });
     if (!index.relativePaths.includes("docs/manual.pdf")) throw new Error("The paired Workspace index did not include the original PDF.");
@@ -99,6 +103,35 @@ async function observePdfTask(): Promise<void> {
         if (process.connected) process.send?.({ kind: "model-picker-receipt", phase, modelMatches: false, onlyOriginalTask: false, singleRun: false });
       });
     };
+    let importRequestId: string | undefined;
+    observeExternalImport = message => {
+      if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
+        || !("kind" in message) || message.kind !== "external-import-read" || !("phase" in message)) return;
+      const { phase } = message;
+      if (phase !== "staged" && phase !== "running" && phase !== "completed") return;
+      const reply = (verified: boolean): void => {
+        if (process.connected) process.send?.({ kind: "external-import-receipt", phase, verified });
+      };
+      void (async () => {
+        const { job } = await manager.clients.externalSessionImport.getExternalSessionImportJob({ requestId: importRequestId });
+        if (phase === "staged") {
+          const { sessions } = await manager.clients.session.listSessions({});
+          return job === undefined && sessions.length === 1 && sessions[0]?.sessionId === sessionId;
+        }
+        if (phase === "running") {
+          if (!job || job.status !== "running" || !job.requestId || job.items.length !== 2
+            || !job.items.some(item => item.source === "pi" && item.status === "running")
+            || !job.items.some(item => item.source === "codex")) return false;
+          importRequestId = job.requestId;
+          externalImport.release();
+          return true;
+        }
+        if (importRequestId === undefined || job?.requestId !== importRequestId || job.status !== "done"
+          || job.items.length !== 2 || !job.items.every(item => item.status === "ready")) return false;
+        await externalImport.verify(fixture, manager, sessionId);
+        return application.store.listRuns({ sessionId }).length === 1;
+      })().then(reply, () => reply(false));
+    };
     if (!process.connected) return;
     setupStep("original-task-completed");
     setupStep("original-task-header-access-ready");
@@ -115,13 +148,16 @@ async function observePdfTask(): Promise<void> {
     }, 150);
     process.on("message", openForSimulator);
     process.on("message", observeModelPicker);
+    process.on("message", observeExternalImport);
     process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex") });
     await disconnected;
   } finally {
     clearInterval(observePairing);
     process.off("message", openForSimulator);
     if (observeModelPicker) process.off("message", observeModelPicker);
+    if (observeExternalImport) process.off("message", observeExternalImport);
     removePairingListener?.();
+    externalImport.release();
     fixture.dropPublicConnections();
     await fixture.close();
   }
