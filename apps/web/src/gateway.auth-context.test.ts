@@ -15,10 +15,12 @@ import {
   GetServerInfoResponseSchema,
   GetSnapshotResponseSchema,
   GitSafetyMode,
+  ListManagedModelRuntimesResponseSchema,
   ListRuntimeCommandsResponseSchema,
   ListBackgroundTasksResponseSchema,
   NativeSessionCandidateState,
   NativeSessionPlacement,
+  OperationState,
   PredictNextPromptResponseSchema,
   RuntimeCommandSource,
   RuntimeCommandInputMode,
@@ -26,7 +28,11 @@ import {
   RuntimeToolSourceScope,
   SessionState,
   ScanNativeSessionCatalogResponseSchema,
-  SnapshotSchema
+  SessionAttentionKind,
+  SnapshotSchema,
+  SubmitOperationResponseSchema,
+  viewedTaskAttentionMutation,
+  type ViewedTaskAttention
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EndpointTrustError, rememberEndpointTransport, rememberEndpointTrust, reportEndpointTrustFailure } from "@joko/connection-transport/trust";
@@ -45,6 +51,51 @@ afterEach(() => {
 });
 
 describe("connection credential lifecycle", () => {
+  it.each(["new receipt", "retained receipt", "wrong owner"] as const)(
+    "reconciles an original task view without its event for a %s", async scenario => {
+      const profile = { id: "receipt-owner", deviceId: "device", serverId: "node", name: "Owner", origin: "https://task-view.example" };
+      const row: ViewedTaskAttention = { operationId: "00000000-0000-4000-8000-000000000002", sessionId: "viewed-task",
+        backendId: "backend", targetId: "target", runtimeGeneration: "2", serviceGeneration: "1", requireOrdinaryTask: true,
+        state: scenario === "retained receipt" ? "accepted" : "issued", cursor: { generation: "1", sequence: "5", opaqueToken: "original-cursor" } };
+      const cursor = { generation: 1n, sequence: 5n, opaqueToken: row.cursor.opaqueToken };
+      let remoteUnread = true;
+      const calls: string[] = [];
+      const snapshots: ReturnType<typeof mapSnapshot>[] = [];
+      const transport = { unary: async (method: Parameters<Transport["unary"]>[0], _signal: unknown, _timeout: unknown, _headers: unknown, input: unknown) => {
+        calls.push(method.localName);
+        if (method.localName === "getSnapshot") return response(method, create(GetSnapshotResponseSchema, { snapshot: {
+          generation: 1n, resumeCursor: cursor, sessions: [{ sessionId: row.sessionId, backendId: row.backendId, targetId: row.targetId,
+            state: SessionState.IDLE, location: { kind: { case: "serviceNode", value: {} } },
+            attention: { kind: SessionAttentionKind.DONE, unread: remoteUnread,
+              attentionCursor: cursor, ...(remoteUnread ? {} : { readThroughCursor: cursor }) } }]
+        } }));
+        if (method.localName === "listManagedModelRuntimes") return response(method, create(ListManagedModelRuntimesResponseSchema));
+        if (method.localName !== "submitOperation") throw new Error(`Unexpected method: ${method.localName}`);
+        expect(input).toMatchObject({ operationId: row.operationId, connectionId: profile.id, mutation: viewedTaskAttentionMutation(row) });
+        remoteUnread = false;
+        return response(method, create(SubmitOperationResponseSchema, { operation: { operationId: row.operationId,
+          connectionId: scenario === "wrong owner" ? "another-connection" : profile.id, mutation: viewedTaskAttentionMutation(row),
+          state: OperationState.SUCCEEDED, result: { payload: { case: "sessionAttention", value: { readThroughCursor: cursor } } }
+        } }));
+      } } as unknown as Transport;
+      const gateway = createOrchestratorGateway(profile, "paired-credential", { onSnapshot: snapshot => snapshots.push(snapshot) }, () => transport);
+      try {
+        await gateway.connect({ snapshotOnly: true });
+        expect(snapshots.at(-1)?.sessions[0]?.attention?.unread).toBe(true);
+        calls.length = 0;
+        if (scenario === "retained receipt") remoteUnread = false;
+        await gateway.viewedTaskAttentionOperation!(profile, row, scenario !== "retained receipt", new AbortController().signal);
+        if (scenario === "wrong owner") {
+          expect(calls).toEqual(["submitOperation"]);
+          expect(snapshots.at(-1)?.sessions[0]?.attention?.unread).toBe(true);
+        } else {
+          await vi.waitFor(() => expect(snapshots.at(-1)?.sessions[0]?.attention).toMatchObject({ unread: false, readThroughCursor: cursor }));
+          expect(calls).toEqual(scenario === "retained receipt"
+            ? ["getSnapshot", "listManagedModelRuntimes"] : ["submitOperation", "getSnapshot", "listManagedModelRuntimes"]);
+        }
+      } finally { gateway.disconnect(); }
+    });
+
   it.each(['https', 'webrtc'] as const)('allows the pinned %s identity handshake to finish after the ordinary discovery budget', async kind => {
     const origin = `https://${kind}-probe.example`, endpointPublicKey = `ed25519:${'3'.repeat(64)}`;
     rememberEndpointTrust({ origin, endpointPublicKey, transportKind: kind });

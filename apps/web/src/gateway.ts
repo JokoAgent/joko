@@ -2,7 +2,7 @@ import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bu
 import { materializeImageAttachment } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, viewedTaskAttentionMutation } from "@joko/contracts";
+import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
@@ -3437,11 +3437,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new GatewayError("The original viewed task connection changed.");
     }
     const scope = this.captureActionScope(signal);
+    if (!submit && row.state === "accepted") {
+      await this.refreshAfterOperation(scope.signal);
+      return undefined;
+    }
     const client = createClient(OperationService, scope.transport), options = { signal: scope.signal };
     try {
       const reply = submit ? await client.submitOperation({ operationId: row.operationId, connectionId: profile.id,
         mutation: viewedTaskAttentionMutation(row) }, options) : await client.getOperation({ operationId: row.operationId }, options);
       scope.signal.throwIfAborted();
+      if (viewedTaskAttentionReceipt(row, profile.id, reply.operation) === "accepted") {
+        // The operation may finish before a reconnecting owner stream delivers its event.
+        void this.refreshAfterOperation(scope.signal).catch(() => undefined);
+      }
       return reply.operation;
     } catch (error) {
       scope.signal.throwIfAborted();

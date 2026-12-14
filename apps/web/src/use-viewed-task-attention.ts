@@ -75,9 +75,10 @@ export function useViewedTaskAttention(controller: AppController, rejected: (row
           };
           if (decision() === "retire") { await remove(); continue; }
           outstanding = true;
-          if (decision() === "wait" || row.state === "accepted") continue;
+          if (decision() === "wait") continue;
           const request = (submit: boolean) => latest.current.controller.viewedTaskAttentionOperation!(profile, row, submit, lifetime.signal);
           try {
+            if (row.state === "accepted") { await request(false); continue; }
             const previous = row.state === "issued" ? await request(false) : undefined;
             if (!connected()) break;
             if (row.state === "queued") {
