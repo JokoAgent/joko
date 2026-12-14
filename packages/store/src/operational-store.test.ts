@@ -900,6 +900,45 @@ describe("OperationalStore", () => {
     }
   });
 
+  it("keeps only the bounded consumption preview of the accepted runtime handoff across reopen", () => {
+    const f = createFixture(), handoffs = new SessionRuntimeHandoffStore(f.store);
+    const sessionId = "session-1", session = f.store.getSession(sessionId).descriptor, binding = session.binding;
+    const claimed = "Original prepared handoff";
+    const applied = { text: `Visible beginning\n${"\u0001".repeat(3_500)}\nVisible end 🚀`, condensed: true, handoffTokens: 910 };
+    const metrics = { handoffCoverage: "complete", workLedgerCount: 7, handoffTokens: 979 } as const;
+    const event = f.store.appendEvent({ id: "original-handoff", sessionId, backendId: session.backendId, targetId: session.targetId,
+      generation: binding.generation, traceId: "runtime-handoff", payload: { type: "runtime_handoff",
+        fromBackendId: "previous", toBackendId: session.backendId, modelId: "text", resumed: false, metrics } });
+    handoffs.save(sessionId, { format: 1, generation: 1, parked: [], injection: { generation: 1, binding, text: claimed, metrics } });
+    expect(handoffs.inspect(sessionId, event!.id)).toEqual({ consumed: false, preview: claimed, characters: claimed.length, metrics });
+    expect(handoffs.inspect("another-session", event!.id)).toBeUndefined();
+    expect(handoffs.claimInjection(sessionId, "original-queue")).toBe(claimed);
+    handoffs.prepareInjection(sessionId, "original-queue", "original-attempt", applied);
+    handoffs.consumeInjection(sessionId, "another-queue", "original-attempt");
+    expect(handoffs.consumption(sessionId, binding.generation)).toBeUndefined();
+    expect(handoffs.read(sessionId)?.injection?.queueItemId).toBe("original-queue");
+
+    const path = f.store.filePath;
+    f.store.close();
+    f.replaceStore(new OperationalStore(path));
+    const reopened = new SessionRuntimeHandoffStore(f.store);
+    reopened.consumeInjection(sessionId, "original-queue", "stale-attempt");
+    expect(reopened.inspect(sessionId, event!.id)?.consumed).toBe(false);
+    reopened.consumeInjection(sessionId, "original-queue", "original-attempt");
+    expect(reopened.claimInjection(sessionId, "next-queue")).toBeUndefined();
+    const receipt = reopened.consumption(sessionId, binding.generation)!;
+    expect(receipt).toMatchObject({ queueItemId: "original-queue", characters: applied.text.length,
+      metrics: { ...metrics, handoffCoverage: "condensed", handoffTokens: applied.handoffTokens } });
+    expect(receipt.preview).toMatch(/^Visible beginning\n[\s\S]*Visible end 🚀$/u);
+    expect(receipt.preview.length).toBeLessThanOrEqual(2_048);
+    expect(Buffer.byteLength(JSON.stringify(receipt.preview))).toBeLessThanOrEqual(6 * 1024);
+    expect(reopened.inspect(sessionId, event!.id)).toMatchObject({ consumed: true, preview: receipt.preview, metrics: receipt.metrics });
+    reopened.consumeInjection(sessionId, "original-queue", "original-attempt");
+    expect(reopened.consumption(sessionId, binding.generation)).toEqual(receipt);
+    reopened.clearConsumptions(sessionId);
+    expect(reopened.inspect(sessionId, event!.id)).toBeUndefined();
+  });
+
   it("publishes immutable owner Device content only after commit and keeps Session routing strict", () => {
     const { store } = createFixture();
     store.createConnection({ id: "name-connection", deviceId: "name-device", name: "Unchanged label",

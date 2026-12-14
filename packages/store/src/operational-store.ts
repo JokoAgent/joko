@@ -9718,7 +9718,8 @@ export class OperationalStore {
       this.appendEvent({ backendId: updated.descriptor.backendId, targetId: updated.descriptor.targetId, sessionId,
         generation: pending.binding.generation, emittedAt: at, traceId: `runtime-handoff:${sessionId}:${generation}`,
         payload: { type: "runtime_handoff", fromBackendId: source.backendId, toBackendId: pending.profile.backendId,
-          modelId: pending.profile.modelId, resumed: pending.resumed === true } });
+          modelId: pending.profile.modelId, resumed: pending.resumed === true,
+          ...(pending.handoff && pending.handoffMetrics ? { metrics: pending.handoffMetrics } : {}) } });
       return updated;
     });
   }
@@ -13822,6 +13823,7 @@ export class OperationalStore {
         const generation = Math.max((handoff?.generation ?? 0) + 1, input.runtimeControlGeneration ?? 0);
         handoffs.save(sessionId, { format: 1, generation, parked: [] });
       }
+      handoffs.clearConsumptions(sessionId);
 
       // Runtime observations/widgets are context state, while user choices
       // such as model, permission mode, and approved directories remain Session
@@ -14035,7 +14037,9 @@ export class OperationalStore {
       this.deleteSetting("session", sessionId, RETAINED_CONTEXT_EVENTS_KEY);
       this.database.prepare("DELETE FROM session_context_rebuilds WHERE session_id = ?").run(sessionId);
       this.database.prepare("DELETE FROM session_context_handoffs WHERE session_id = ?").run(sessionId);
-      new SessionRuntimeHandoffStore(this).save(sessionId, { format: 1, generation: input.runtimeControlGeneration, parked: [] });
+      const handoffs = new SessionRuntimeHandoffStore(this);
+      handoffs.save(sessionId, { format: 1, generation: input.runtimeControlGeneration, parked: [] });
+      handoffs.clearConsumptions(sessionId);
 
       // Exclude this conversation from the generation trigger while the Session
       // changes. The same transaction restores it with the full route snapshot.

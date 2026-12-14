@@ -310,7 +310,7 @@ jobs:
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/queue-attachments-mounted-browser.e2e.test.ts -t 'the original failed input that can be proven undispatched'
-      - name: Verify foreground task attention and long replies in mounted Chromium
+      - name: Verify task attention, long replies and runtime handoff inspection in mounted Chromium
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
@@ -318,7 +318,7 @@ jobs:
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/timeline-markdown.e2e.test.ts -t 'keeps background task attention|persists a viewed cursor while offline|holds an oversized streaming reply'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/timeline-markdown.e2e.test.ts -t 'opens the consumed runtime handoff|keeps background task attention|persists a viewed cursor while offline|holds an oversized streaming reply'
       - name: Verify original mobile viewing receipts across cold reconnect
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view'
@@ -807,7 +807,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-handoff-text.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'sets the first explicit runtime model|hands off at the next send|keeps a closed provider turn out of full and parked runtime handoffs|reserves the assembled prompt before consuming a runtime handoff|discards parked bindings and unsent runtime handoff text when clearing context|clears context in place while switching|fails closed on native reset failure|chooses a fresh runtime or bounded delta for a parked binding|creates a fresh full handoff only when a parked binding|rewinds only the visible conversation|dialogue rewind|atomically rebuilds context and queues an edited latest user message' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
-          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'adopts a runtime binding and all accepted attempts atomically' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'adopts a runtime binding and all accepted attempts atomically|bounded consumption preview of the accepted runtime handoff' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
       - name: Check immutable Side Chat activation and reconnection
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

@@ -124,7 +124,7 @@ import type { ExternalNativeImportRequest, StagedExternalNativeImport } from "./
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
-import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, isPureControlSlashCommand, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, estimateSessionHandoffTokens, fitSessionHandoffForInput, isPureControlSlashCommand, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
@@ -8288,7 +8288,7 @@ export class SessionHost {
         const parked = parkedCandidate !== undefined &&
           (parkedCandidate.providerId === undefined || parkedCandidate.providerId === profile.providerId) &&
           !shouldReplaceParkedHandoff(targetContextWindow, parkedCandidate.contextTokens) ? parkedCandidate : undefined;
-        const handoff = (resumed: boolean) => buildSessionHandoffText(resumed && parked
+        const handoff = (resumed: boolean) => buildSessionHandoff(resumed && parked
           ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), findInteraction }) : all,
           { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
             toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
@@ -8314,7 +8314,7 @@ export class SessionHost {
               ? binding.nativeSessionId === previous.nativeSessionId : binding.opaqueRef.toLowerCase() === previous.opaqueRef.toLowerCase();
             if (reused) throw new StoreError("The new runtime reused the parked native session.");
           }
-          update({ ...pending!, phase: "effect", effect: "configure", binding: { ...binding, generation }, resumed: false, handoff: handoff(false) });
+          update({ ...pending!, phase: "effect", effect: "configure", binding: { ...binding, generation }, resumed: false, ...handoff(false) });
           return { ...binding, generation };
         };
         let binding: NativeSessionBinding;
@@ -8327,14 +8327,14 @@ export class SessionHost {
           const prepared = fork ? await adapter.forkSessionForModel!(origin.binding, createInput, context) : await adapter.createSession(createInput, context);
           binding = { ...prepared, generation };
           update({ ...pending, phase: "effect", effect: "configure", binding, resumed: fork,
-            ...(carried === undefined ? {} : { handoff: carried.text }) });
+            ...(carried === undefined ? {} : { handoff: carried.text, handoffMetrics: carried.metrics }) });
         } else if (parked) {
           update({ ...pending, phase: "effect", effect: "resume", binding: { ...parked.binding, generation }, backendInstanceGeneration: targetBackendGeneration });
           try {
             const state = await adapter.resumeSession(parked.binding, { ...context, binding: { ...parked.binding, generation } });
             if (state.binding.opaqueRef !== parked.binding.opaqueRef || state.binding.nativeSessionId !== parked.binding.nativeSessionId) throw new StoreError("Parked runtime resume changed its native identity.");
             binding = { ...state.binding, generation };
-            update({ ...pending, phase: "effect", effect: "configure", binding, resumed: true, handoff: handoff(true) });
+            update({ ...pending, phase: "effect", effect: "configure", binding, resumed: true, ...handoff(true) });
           } catch (error) {
             if (!blankContinuityGapWithoutSideEffects(error)) throw error;
             const probeBinding = { ...parked.binding, generation };
@@ -18618,7 +18618,6 @@ export class SessionHost {
         let releaseMcpAppSignal: (() => void) | undefined;
         let releaseTelegramHistorySignal: (() => void) | undefined;
         let telegramHistory: PreparedTelegramHistory | undefined;
-        let preparingCommandHandoff = false;
         try {
           let active: ActiveSession | undefined;
           try {
@@ -18931,13 +18930,18 @@ export class SessionHost {
             this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
           }
           let handoffAttached = !!handoffText;
+          const prepareHandoff = (text: string) => {
+            if (attemptId === undefined) throw new StoreError("A runtime handoff requires an exact dispatch Attempt.");
+            this.#runtimeHandoffs.prepareInjection(sessionId, item.id, attemptId, {
+              text, condensed: handoffText !== preparedHandoff, handoffTokens: estimateSessionHandoffTokens(text),
+            });
+          };
           let handoffPlacement: "before" | "after" = "before";
           if (handoffText && claimBackend.adapterKind === "pi" && !refreshPrefix && !voiceDictationPrefix && !protectedInput && !reviewReadOnly
             && item.disposition === "prompt" && dispatchBody.text.trimStart().startsWith("/") && dispatchBody.text === originalPrompt.text
             && !dispatchBody.images.length && !dispatchBody.files.length && !dispatchBody.mentions.length
             && this.isOwnerRunInput(item) && this.isOrdinaryLocalSession(stored)) {
             // Only the live Pi adapter knows which leading tokens can run without a model turn.
-            preparingCommandHandoff = true;
             handoffAttached = false;
             sendContext = { ...sendContext, runtimeCommandHandoff: placement => {
               handoffAttached = placement !== "defer";
@@ -18945,7 +18949,9 @@ export class SessionHost {
                 this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
                 return "";
               }
-              return placement === "after" ? trailingSessionHandoff(handoffText) : handoffText;
+              const text = placement === "after" ? trailingSessionHandoff(handoffText) : handoffText;
+              prepareHandoff(text);
+              return text;
             } };
           } else if (handoffText && !protectedInput && !reviewReadOnly && item.disposition === "prompt") {
             if (isPureControlSlashCommand(dispatchBody.text)) {
@@ -18963,7 +18969,8 @@ export class SessionHost {
             assertPromptInlineTextRanges(dispatchBody);
           }
           if (handoffAttached && handoffPlacement === "after") {
-            dispatchBody = { ...dispatchBody, text: `${dispatchBody.text}\n\n${trailingSessionHandoff(handoffText)}` };
+            const text = trailingSessionHandoff(handoffText);
+            dispatchBody = { ...dispatchBody, text: `${dispatchBody.text}\n\n${text}` };
             assertPromptInlineTextRanges(dispatchBody);
           }
           assertGroupRetry?.();
@@ -18989,6 +18996,7 @@ export class SessionHost {
             if (run.descriptor.source === "schedule" && !this.isQueuedProjectScheduleTrusted(item)) {
               throw new JokoError(projectScheduleTrustFailure);
             }
+            if (handoffAttached) prepareHandoff(handoffPlacement === "after" ? trailingSessionHandoff(handoffText) : handoffText);
             if (!reviewReadOnly && sending.adapter.sendWithDurableNativeDispatchFence !== undefined) {
               return sending.adapter.sendWithDurableNativeDispatchFence(dispatchBody, sendContext, async (preparation) => {
                 if (scheduleAccountKey !== undefined) {
@@ -19058,7 +19066,7 @@ export class SessionHost {
               operationId: item.operationId
             });
             markNativeDispatchRecoveryAccepted(store, sessionId, item.id);
-            if (handoffAttached) this.#runtimeHandoffs.consumeInjection(sessionId, item.id);
+            if (handoffAttached && attemptId !== undefined) this.#runtimeHandoffs.consumeInjection(sessionId, item.id, attemptId);
             else if (handoffText) this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
             consumeWorktreeMergedRefreshNotice(store, sessionId, item.id);
             if (!reviewReadOnly) {
@@ -19229,8 +19237,10 @@ export class SessionHost {
               ...(groupRecovery ? { holdTerminalAttention: true } : {})
             });
             if (attemptId !== undefined) store.finishAttempt(attemptId, failure);
-            if (!uncertain && preparingCommandHandoff) this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
-            if (!uncertain) releaseUndispatchedWorktreeMergedRefreshNotice(store, sessionId, item.id);
+            if (!uncertain) {
+              this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
+              releaseUndispatchedWorktreeMergedRefreshNotice(store, sessionId, item.id);
+            }
             if (recoveryTrigger !== undefined) {
               store.armPendingContextRebuild({
                 sessionId,
@@ -22216,6 +22226,7 @@ export class SessionHost {
           ...(error === undefined ? {} : { error }),
           traceId: `native-recovery:${recovered.baseline.queueItemId}:${state}`
         });
+        this.#runtimeHandoffs.consumeInjection(sessionId, recovered.baseline.queueItemId, recovered.baseline.attemptId);
         removeNativeDispatchRecoveryEntry(store, sessionId, recovered.baseline.runId);
         return recovered;
       });

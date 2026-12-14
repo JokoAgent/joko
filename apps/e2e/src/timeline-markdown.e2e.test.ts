@@ -1,7 +1,11 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { fromBinary } from "@bufbuild/protobuf";
-import { GetSnapshotResponseSchema, MessageRole, OperationState, RunState, SessionAttentionAcknowledgementIntent, type ViewedTaskAttention } from "@joko/contracts";
+import { create, fromBinary } from "@bufbuild/protobuf";
+import { Code, createClient } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
+import { GetSnapshotResponseSchema, MessageRole, OperationMutationSchema, OperationState, RunState, SessionAttentionAcknowledgementIntent,
+  SessionService, TaskSharingGuestService, TaskSharingService, type ViewedTaskAttention } from "@joko/contracts";
 import type { AdapterContext, NativeHistoryEventContext, PromptInput } from "@joko/core";
 import { isPrivateLanHost } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -27,6 +31,65 @@ describe("mounted Timeline Markdown documents", () => {
       await fixture?.close({ removeRoot: true });
       fixture = undefined;
     }
+  });
+
+  mountedIt("opens the consumed runtime handoff from its original timeline", { timeout: 90_000 }, async () => {
+    const first = { ...PI_LIKE_PROFILE, id: "handoff-first" }, second = { ...PI_LIKE_PROFILE, id: "handoff-second" };
+    const active = fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, profiles: [first, second], taskSharing: true });
+    const manager = await active.pair("Handoff inspector"), store = active.application.store;
+    const mutate = (mutation: Parameters<typeof submit>[2]) => submit(manager.clients.operation, manager.connectionId, mutation);
+    const createTask = async (displayName: string) => sessionIdFrom(await mutate(createSessionMutation({
+      backendId: first.id, targetId: active.targetId(first.id), providerId: "test", modelId: "text", displayName,
+    })));
+    const sessionId = await createTask("Original handoff task"), other = await createTask("Unrelated handoff task");
+    const send = async (text: string) => {
+      const generation = BigInt(store.getSession(sessionId).descriptor.binding.generation);
+      const runId = queueRunIdFrom(await mutate(sendInputMutation(sessionId, generation, text)));
+      await waitFor(async () => store.getRun(runId).descriptor.state, state => state === "completed", "the original handoff Run");
+    };
+    const before = "Retain the exact previous work in the handoff.";
+    await send(before);
+    const runtime = (await manager.clients.session.getSessionRuntimeControl({ sessionId })).control!;
+    expect(await mutate(create(OperationMutationSchema, { payload: { case: "setSessionRuntime",
+      value: { sessionId, expectedRuntimeGeneration: runtime.generation, backendId: second.id, providerId: "test", modelId: "text" },
+    } }))).toMatchObject({ state: OperationState.SUCCEEDED });
+    await send("Continue from the previous work once.");
+    const boundary = store.readSessionRuntimeHandoffHistory(sessionId).find(event => event.payload.type === "runtime_handoff");
+    expect(boundary?.payload).toMatchObject({ fromBackendId: first.id, toBackendId: second.id,
+      metrics: { workLedgerCount: 0, handoffTokens: expect.any(Number) } });
+    expect((await manager.clients.session.getSessionRuntimeControl({ sessionId: other, handoffEventId: boundary!.id })).handoff).toBeUndefined();
+    const receipt = (await manager.clients.session.getSessionRuntimeControl({ sessionId, handoffEventId: boundary!.id })).handoff;
+    expect(receipt).toMatchObject({ consumed: true, preview: expect.stringContaining(before) });
+    const transport = (authorization: string) => createConnectTransport({ baseUrl: active.baseUrl, httpVersion: "1.1",
+      interceptors: [next => request => { request.header.set("authorization", authorization); return next(request); }] });
+    const shareClient = createClient(TaskSharingService, transport(`Bearer ${manager.authKey}`));
+    const share = (await shareClient.createTaskShare({ sessionId, operationId: randomUUID() })).share!;
+    const invitation = (await shareClient.createTaskShareInvitation({ shareId: share.shareId, operationId: randomUUID() })).invitation;
+    const guestSecret = randomBytes(32).toString("base64url"), guestTransport = transport(`TaskShareGuest ${guestSecret}`);
+    const guest = createClient(TaskSharingGuestService, guestTransport);
+    const joined = (await guest.acceptTaskShareJoin({ intentId: randomUUID(), invitation,
+      credentialSha256Hex: createHash("sha256").update(guestSecret).digest("hex"),
+      displayName: "Handoff guest", homeServerId: "handoff-guest-home", homeDeviceId: "handoff-guest-device" })).member!;
+    const guestSnapshot = await guest.getSharedTaskSnapshot({ scope: { hostServerId: share.hostServerId,
+      shareId: share.shareId, sessionId, shareGeneration: share.shareGeneration, memberId: joined.memberId, memberGeneration: joined.memberGeneration } });
+    expect(guestSnapshot.state?.snapshot?.timeline.find(event => event.eventId === boundary!.id)?.payload?.kind)
+      .toMatchObject({ case: "runtimeHandoff", value: { modelId: "text" } });
+    const guestBoundary = guestSnapshot.state!.snapshot!.timeline.find(event => event.eventId === boundary!.id)?.payload?.kind;
+    expect(guestBoundary?.case === "runtimeHandoff" && guestBoundary.value.metrics).toBeUndefined();
+    await expect(createClient(SessionService, guestTransport).getSessionRuntimeControl({ sessionId, handoffEventId: boundary!.id }))
+      .rejects.toMatchObject({ code: Code.Unauthenticated });
+
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(`${active.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`);
+    await pairMountedNode(page, active, "Handoff browser");
+    const card = page.getByRole("region", { name: "Execution changed", exact: true });
+    await card.getByRole("button", { name: "View handoff", exact: true }).click();
+    await card.getByText("Sent to the runtime", { exact: true }).waitFor();
+    expect(await card.locator("pre").textContent()).toBe(receipt!.preview);
+    await card.getByRole("button", { name: "Hide handoff", exact: true }).click();
+    expect(await card.locator("pre").count()).toBe(0);
+    expect(store.listRuns({ sessionId })).toHaveLength(2);
   });
 
   mountedIt("keeps background task attention visible and preserves the viewed cursor when leaving before its receipt", { timeout: 90_000 }, async () => {

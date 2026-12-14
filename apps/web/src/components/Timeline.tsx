@@ -1,7 +1,7 @@
 import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, CSSProperties, JSX, ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { sessionHandoffMessages as handoffMessages, sessionImportBoundaryCopy } from "@joko/contracts";
+import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { partnerSessionTaskMessages, partnerSessionTaskReceiptLabel, type PartnerSessionTaskReceiptView } from "@joko/contracts";
 import { richAnswerText, splitRichAnswer } from "@joko/contracts";
 import { RichAnswer } from "./RichAnswer.js";
@@ -193,6 +193,7 @@ interface TimelinePersonalizationContextValue {
   readonly workspaceId?: string;
   readonly workspacePathStyle?: WorkspacePathStyle;
   readonly onReadArtifact?: OperationApi["readSessionArtifact"];
+  readonly readRuntimeHandoff?: (eventId: string, signal: AbortSignal) => Promise<RuntimeHandoffInspection | undefined>;
   readonly onOpenHttpLink?: (url: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onOpenWorkspaceHtml?: (path: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onDownloadWorkspaceDirectory?: TimelineWorkspaceDirectoryDownload;
@@ -257,12 +258,13 @@ interface TimelineMessageEditDraft {
   readonly draft: UserMessageEditDraft;
 }
 
-export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, workspacePathStyle, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
+export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, readRuntimeHandoff, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, workspacePathStyle, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
   readonly onSendPartnerStarter?: (text: string, eventId: string) => Promise<boolean>;
   readonly ownerKey: string;
   readonly viewportOwnerKey: string;
   readonly memoryApi?: () => import("@joko/contracts").SavedMemoryApi;
+  readonly readRuntimeHandoff?: TimelinePersonalizationContextValue["readRuntimeHandoff"];
   readonly workerDispatch?: import("@joko/contracts").WorkerDispatchApi;
   readonly onOpenDispatchedWorker?: (sessionId: string) => void;
   readonly answerStateOwnerKey?: string;
@@ -496,12 +498,13 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
     workspaceId,
     ...(workspacePathStyle === undefined ? {} : { workspacePathStyle }),
     onReadArtifact,
+    readRuntimeHandoff,
     ...(mailLinkContext === undefined ? {} : { onOpenHttpLink: mailLinkContext }),
     ...(onOpenWorkspaceHtml === undefined ? {} : { onOpenWorkspaceHtml }),
     onDownloadWorkspaceDirectory,
     ...(onLoadWorkspaceAsset === undefined ? {} : { onLoadWorkspaceAsset }),
     ...(onWorkspaceImageToComposer === undefined ? {} : { onWorkspaceImageToComposer })
-  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, workspaceId, workspacePathStyle, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, locale, reducedMotion, sessionId, streamFadeEnabled]);
+  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, readRuntimeHandoff, workspaceId, workspacePathStyle, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, locale, reducedMotion, sessionId, streamFadeEnabled]);
   const subagentContext = useMemo<TimelineSubagentContextValue>(() => ({
     runs: subagentRuns ?? new Map(),
     details: subagentRunDetails ?? new Map(),
@@ -1755,15 +1758,7 @@ function TimelineBlock({ sessionId, sessionName, item, planAnimated = false, ret
       return <NoticeBlock item={item} icon={<Brain />} title={copy.title} detail={copy.detail} locale={locale} />;
     }
     case "contextRebuild": return <ContextRebuildCard item={item} t={t} />;
-    case "runtimeHandoff": return <div className="context-rebuild-card" role="separator" aria-label={handoffMessages(locale).changed}>
-      <div className="context-rebuild-card__separator">
-        <span className="context-rebuild-card__line" aria-hidden="true" />
-        <span className="context-rebuild-card__trigger runtime-handoff-marker"><RefreshCw aria-hidden="true" />{handoffMessages(locale).changed}
-          <span> {item.runtimeHandoff?.fromBackendId} → {item.runtimeHandoff?.toBackendId} · {item.runtimeHandoff?.modelId}</span>
-          {item.runtimeHandoff?.resumed && <small> · {handoffMessages(locale).resumed}</small>}
-        </span><span className="context-rebuild-card__line" aria-hidden="true" />
-      </div>
-    </div>;
+    case "runtimeHandoff": return <RuntimeHandoffCard item={item} locale={locale} />;
     case "runtimeRecovery": return <RuntimeRecoveryBlock item={item} t={t} />;
     case "objective": return <ObjectiveLifecycleBlock item={item} locale={locale} t={t} />;
     case "interaction": return item.interaction?.kind === "question" && item.interaction.state === "resolved"
@@ -2806,6 +2801,53 @@ export function ContextRebuildCard({ item, t }: { readonly item: TimelineItemVie
       )}
     </div>
   );
+}
+
+function RuntimeHandoffCard({ item, locale }: { readonly item: TimelineItemView; readonly locale: string }): JSX.Element {
+  const { ownerKey, readRuntimeHandoff } = useContext(TimelinePersonalizationContext);
+  const [detail, setDetail] = useState<{ ownerKey: string; loading: boolean; value?: RuntimeHandoffInspection }>();
+  const request = useRef<AbortController>();
+  const panelId = useId();
+  const canRead = readRuntimeHandoff !== undefined;
+  const current = canRead && detail?.ownerKey === ownerKey ? detail : undefined;
+  useEffect(() => () => request.current?.abort(), [ownerKey, canRead, item.id]);
+  const handoff = item.runtimeHandoff;
+  const metrics = current?.value?.metrics ?? handoff?.metrics;
+  const copy = sessionHandoffDetails(locale);
+  const label = handoffMessages(locale);
+  const title = <><RefreshCw aria-hidden="true" /><span>{label.changed} · {handoff?.fromBackendId} → {handoff?.toBackendId} · {handoff?.modelId}
+    {handoff?.resumed && ` · ${label.resumed}`}</span></>;
+  const toggle = () => {
+    request.current?.abort();
+    if (current) { setDetail(undefined); return; }
+    if (!readRuntimeHandoff) return;
+    const load = new AbortController();
+    request.current = load;
+    setDetail({ ownerKey, loading: true });
+    void readRuntimeHandoff(item.id, load.signal).then(value => {
+      if (!load.signal.aborted) setDetail({ ownerKey, loading: false, value });
+    }, () => {
+      if (!load.signal.aborted) setDetail({ ownerKey, loading: false });
+    });
+  };
+  return <section className="context-rebuild-card" aria-label={label.changed}>
+    <div className="context-rebuild-card__separator">
+      <span className="context-rebuild-card__line" aria-hidden="true" />
+      {canRead ? <button type="button" className="context-rebuild-card__trigger" onClick={toggle}
+        aria-label={current ? copy.hide : copy.show} aria-expanded={current !== undefined} aria-controls={current && panelId}>
+        {title}<ChevronRight className={cx("context-rebuild-card__chevron", current && "is-expanded")} aria-hidden="true" />
+      </button> : <span className="context-rebuild-card__trigger runtime-handoff-marker">{title}</span>}
+      <span className="context-rebuild-card__line" aria-hidden="true" />
+    </div>
+    {(metrics || current) && <div id={panelId} className="context-rebuild-card__handoff">
+      {metrics && <strong>{sessionHandoffMetricsLabel(locale, metrics)}</strong>}
+      {current?.loading && <span role="status">{copy.loading}</span>}
+      {current && !current.loading && (current.value ? <>
+        <strong>{current.value.consumed ? copy.consumed : copy.pending}</strong>
+        <pre>{current.value.preview}</pre>
+      </> : <span role="status">{copy.unavailable}</span>)}
+    </div>}
+  </section>;
 }
 
 export function summarizeRuntimeRecoveryError(detail?: string): string | undefined {

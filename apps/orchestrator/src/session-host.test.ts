@@ -1722,6 +1722,9 @@ describe("SessionHost", () => {
     const handoffs = new SessionRuntimeHandoffStore(f.store);
     expect(handoffs.read(sessionId)?.injection?.text).toContain("Keep this earlier history if it fits.");
     expect(handoffs.read(sessionId)?.injection?.queueItemId).toBeUndefined();
+    const boundary = f.store.readSessionRuntimeHandoffHistory(sessionId).find(event => event.payload.type === "runtime_handoff");
+    expect(boundary?.payload).toMatchObject({ metrics: { workLedgerCount: 0, handoffTokens: expect.any(Number) } });
+    expect(handoffs.inspect(sessionId, boundary!.id)).toMatchObject({ consumed: false });
 
     includeContext = false;
     const next = enqueue("handoff-budget-delivery", "Check the earlier work.");
@@ -1729,6 +1732,8 @@ describe("SessionHost", () => {
     expect(sent.mock.calls.at(-1)?.[0].text).toContain("Keep this earlier history if it fits.");
     expect(sent.mock.calls.at(-1)?.[0].text).toMatch(/Check the earlier work\.$/u);
     expect(handoffs.read(sessionId)?.injection).toBeUndefined();
+    expect(handoffs.inspect(sessionId, boundary!.id)).toMatchObject({ consumed: true,
+      preview: expect.stringContaining("Keep this earlier history if it fits."), metrics: { workLedgerCount: 0, handoffTokens: expect.any(Number) } });
 
     const after = enqueue("handoff-budget-consumed", "One more input.");
     await eventually(() => f.store.getRun(after.runId).descriptor.state === "completed");

@@ -1,4 +1,4 @@
-import { isInternalContinuation, redactSecrets, type MessageBlock, type ToolWorkDetails } from "@joko/core";
+import { isInternalContinuation, redactSecrets, type MessageBlock, type RuntimeHandoffMetrics, type ToolWorkDetails } from "@joko/core";
 import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type MessagingChannel, type PersistedEvent } from "@joko/store";
 
 export interface HandoffSourceMessage {
@@ -380,23 +380,34 @@ export function buildSessionHandoffText(
   messages: HandoffSourceMessage[],
   opts: BuildHandoffOptions,
 ): string {
+  return buildSessionHandoff(messages, opts).handoff;
+}
+
+export function buildSessionHandoff(
+  messages: HandoffSourceMessage[],
+  opts: BuildHandoffOptions,
+): { readonly handoff: string; readonly handoffMetrics: RuntimeHandoffMetrics } {
   const providerClosedTurn = messages[0]?.providerRefusal === true || opts.workStateMessages?.[0]?.providerRefusal === true;
   const budget = handoffBudget(opts);
   const footer = handoffFooter(opts.sessionId, providerClosedTurn);
   const work = extractWorkState(opts.workStateMessages ?? messages);
+  const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
+  const result = (handoff: string, handoffCoverage: RuntimeHandoffMetrics["handoffCoverage"]) => ({
+    handoff, handoffMetrics: { handoffCoverage, workLedgerCount, handoffTokens: estimateSessionHandoffTokens(handoff) },
+  });
   const ledgerCharacters = Math.floor(Math.min(budget.characters, budget.bytes, budget.tokenUnits / ASCII_TOKEN_UNITS) * 0.25);
   const header = cleanHandoffText(handoffHeader(opts, providerClosedTurn, work, ledgerCharacters));
   const complete = completeReplay(messages, opts, header, footer, budget);
-  if (complete !== undefined) return complete;
+  if (complete !== undefined) return result(complete, "complete");
 
   const turns = splitTurns(messages, opts);
   for (let recentCount = RECENT_TURNS; recentCount >= 1; recentCount--) {
     const body = cleanHandoffText(compactHistory(turns, opts, recentCount));
     const note = [header, body, footer].filter(Boolean).join("\n\n");
-    if (fitsHandoff(note, budget)) return note;
-    if (recentCount === 1) return clipHandoff(note, footer, budget, providerClosedTurn);
+    if (fitsHandoff(note, budget)) return result(note, "condensed");
+    if (recentCount === 1) return result(clipHandoff(note, footer, budget, providerClosedTurn), "condensed");
   }
-  return "";
+  return result("", "condensed");
 }
 
 const HANDOFF_TERMINATOR = "== End of handoff note; the user's new message follows ==";
@@ -471,6 +482,10 @@ function countHandoffTokenUnits(text: string): number {
   let units = text.length * ASCII_TOKEN_UNITS;
   for (const match of text.matchAll(/[^\x00-\x7f]+/gu)) units += match[0].length * (UNITS_PER_TOKEN - ASCII_TOKEN_UNITS);
   return units;
+}
+
+export function estimateSessionHandoffTokens(text: string): number {
+  return Math.ceil(countHandoffTokenUnits(text) / UNITS_PER_TOKEN);
 }
 
 function fitsHandoff(text: string, budget: HandoffBudget): boolean {

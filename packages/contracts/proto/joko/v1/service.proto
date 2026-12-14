@@ -2285,8 +2285,21 @@ message GetWorkspaceResponse {
   WorkspaceDescriptor workspace = 1;
 }
 
-message GetSessionRuntimeControlRequest { string session_id = 1; }
-message GetSessionRuntimeControlResponse { TaskShareRuntimeControl control = 1; }
+message GetSessionRuntimeControlRequest {
+  string session_id = 1;
+  // Owner-only inspection of a visible runtime handoff from this Session.
+  optional string handoff_event_id = 2;
+}
+message GetSessionRuntimeControlResponse {
+  TaskShareRuntimeControl control = 1;
+  RuntimeHandoffInspection handoff = 2;
+}
+message RuntimeHandoffInspection {
+  string preview = 1;
+  uint32 characters = 2;
+  bool consumed = 3;
+  RuntimeHandoffMetrics metrics = 4;
+}
 
 message OwnerWorkspaceFileChangeScope {}
 

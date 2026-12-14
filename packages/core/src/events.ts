@@ -162,6 +162,12 @@ export interface TaskMessageOrigin {
   readonly senderPartnerName?: string;
 }
 
+export interface RuntimeHandoffMetrics {
+  readonly handoffCoverage: "complete" | "condensed";
+  readonly workLedgerCount: number;
+  readonly handoffTokens: number;
+}
+
 export type EventPayload =
   | { readonly type: "mcp_app_changed"; readonly card: McpAppCardProjection }
   | { readonly type: "extension_card_changed"; readonly card: ExtensionCardProjection }
@@ -357,7 +363,8 @@ export type EventPayload =
   | { readonly type: "session_reset" }
   | { readonly type: "history_pruned"; readonly activeContextReset: boolean }
   | { readonly type: "native_session_changed"; readonly opaqueRef: string; readonly nativeSessionId?: string; readonly leafId?: string }
-  | { readonly type: "runtime_handoff"; readonly fromBackendId: string; readonly toBackendId: string; readonly modelId: string; readonly resumed: boolean }
+  | { readonly type: "runtime_handoff"; readonly fromBackendId: string; readonly toBackendId: string; readonly modelId: string; readonly resumed: boolean;
+      readonly metrics?: RuntimeHandoffMetrics }
   | { readonly type: "app_default_model_requested"; readonly requestId: string; readonly uiOwnerId: string; readonly connectionId: string; readonly expiresAt: number }
   | {
       readonly type: "background_task";

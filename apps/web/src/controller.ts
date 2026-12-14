@@ -5633,6 +5633,8 @@ export function useAppController(): AppController {
     getSessionContextBudget: (sessionId, generation, signal) => gateway().getSessionContextBudget(sessionId, generation, signal),
     setSessionContextBudget: (observed, tokens, signal) => gateway().setSessionContextBudget(observed, tokens, signal),
     readTaskProviderGroupUsage,
+    readRuntimeHandoff: (sessionId, generation, eventId, signal) =>
+      gateway().readRuntimeHandoff?.(sessionId, generation, eventId, signal) ?? Promise.resolve(undefined),
     readTaskProviderGroupRebalance: (sessionId, generation, signal) => gateway().readTaskProviderGroupRebalance?.(sessionId, generation, signal) ?? Promise.resolve(undefined),
     getArtifactStorageStats: (protectedSha256) => gateway().getArtifactStorageStats(protectedSha256),
     scanArtifactStorage: (protectedSha256) => gateway().scanArtifactStorage(protectedSha256),

@@ -4122,6 +4122,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return this.sessionRuntimeGateway().getSessionRuntimeControl(sessionId);
   }
 
+  async readRuntimeHandoff(sessionId: string, generation: bigint, eventId: string, signal: AbortSignal) {
+    if (this.#taskSharing) return undefined;
+    const scope = this.captureActionScope(signal);
+    const current = () => this.#transport === scope.transport && !this.#taskSharing
+      && this.#snapshot?.sessions.some(item => item.id === sessionId && item.generation === generation);
+    if (!current()) return undefined;
+    const result = await createClient(SessionService, scope.transport).getSessionRuntimeControl(
+      { sessionId, handoffEventId: eventId }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return current() ? result.handoff : undefined;
+  }
+
   async getSessionCodeHostReferences(sessionId: string, signal?: AbortSignal) {
     const scope = this.captureActionScope(signal);
     const result = await createClient(SessionService, scope.transport).getSessionCodeHostReferences({ sessionId }, { signal: scope.signal });
@@ -15621,8 +15633,7 @@ function projectTimelineEvent(
     case "runtimeHandoff": {
       const handoff = kind.value;
       if (!handoff.fromBackendId.trim() || !handoff.toBackendId.trim() || !handoff.modelId.trim()) { changed = false; break; }
-      replaceOrAppend({ id: event.eventId, sequence, kind: "runtimeHandoff", createdAt, runtimeHandoff: {
-        fromBackendId: handoff.fromBackendId, toBackendId: handoff.toBackendId, modelId: handoff.modelId, resumed: handoff.resumed } });
+      replaceOrAppend({ id: event.eventId, sequence, kind: "runtimeHandoff", createdAt, runtimeHandoff: handoff });
       break;
     }
     case "externalHistoryImportBoundary": {

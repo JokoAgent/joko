@@ -3018,6 +3018,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         }}
         memoryApi={!guest && !reviewReadOnly && !currentShareSelection && controller.state.connectionState === "connected"
           ? controller.savedMemoryApi : undefined}
+        readRuntimeHandoff={!guest && !reviewReadOnly && !currentShareSelection && controller.state.connectionState === "connected"
+          && controller.readRuntimeHandoff ? (eventId, signal) =>
+            controller.readRuntimeHandoff?.(session.id, session.generation, eventId, signal) ?? Promise.resolve(undefined) : undefined}
         ownerKey={`${timelineResourceOwnerKey}:${session.generation}:${controller.state.connectionState}`}
         viewportOwnerKey={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin, session.id, String(session.generation)])}
         answerStateOwnerKey={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin, richAnswerSourceKey, session.id, session.createdAt])}

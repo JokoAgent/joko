@@ -235,6 +235,7 @@ import type {
   Capability,
   DeviceContentProjection,
   EventPayload,
+  RuntimeHandoffMetrics,
   InlineTextRange as CoreInlineTextRange,
   InputMentionRange as CoreInputMentionRange,
   InputDisposition,
@@ -452,6 +453,13 @@ export function fromProtoTimestamp(timestamp: ProtoTimestamp | undefined, fieldP
 
 export function toProtoRuntimeProfile(value: SessionRuntimeProfile | undefined) {
   return value && { ...value, ...encodeModelSpeed(value.fastMode) };
+}
+
+export function toProtoRuntimeHandoffMetrics(value: RuntimeHandoffMetrics | undefined) {
+  return value && message<contract.RuntimeHandoffMetrics>("joko.v1.RuntimeHandoffMetrics", {
+    ...value, handoffCoverage: value.handoffCoverage === "complete"
+      ? contract.RuntimeHandoffMetrics_Coverage.COMPLETE : contract.RuntimeHandoffMetrics_Coverage.CONDENSED
+  });
 }
 
 export function toProtoDuration(milliseconds: number): ProtoDuration {
@@ -3489,7 +3497,8 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
       }));
     case "runtime_handoff":
       return protoPayload("runtimeHandoff", message<contract.RuntimeHandoffEvent>("joko.v1.RuntimeHandoffEvent", {
-        fromBackendId: payload.fromBackendId, toBackendId: payload.toBackendId, modelId: payload.modelId, resumed: payload.resumed
+        fromBackendId: payload.fromBackendId, toBackendId: payload.toBackendId, modelId: payload.modelId, resumed: payload.resumed,
+        metrics: toProtoRuntimeHandoffMetrics(payload.metrics)
       }));
     case "app_default_model_requested":
       return protoPayload("appDefaultModelRequested", message<contract.AppDefaultModelRequestedEvent>("joko.v1.AppDefaultModelRequestedEvent", {
@@ -4095,10 +4104,15 @@ function fromProtoEventPayload(
       return { type: "external_history_import_boundary",
         sourceLabel: requireText(payload.kind.value.sourceLabel, "event.payload.external_history_import_boundary.source_label"),
         finished: payload.kind.value.finished, nativeSession: payload.kind.value.nativeSession };
-    case "runtimeHandoff":
+    case "runtimeHandoff": {
+      const { metrics } = payload.kind.value;
+      const handoffCoverage = metrics?.handoffCoverage === contract.RuntimeHandoffMetrics_Coverage.COMPLETE ? "complete"
+        : metrics?.handoffCoverage === contract.RuntimeHandoffMetrics_Coverage.CONDENSED ? "condensed" : undefined;
       return { type: "runtime_handoff", fromBackendId: requireText(payload.kind.value.fromBackendId, "event.payload.runtime_handoff.from_backend_id"),
         toBackendId: requireText(payload.kind.value.toBackendId, "event.payload.runtime_handoff.to_backend_id"),
-        modelId: requireText(payload.kind.value.modelId, "event.payload.runtime_handoff.model_id"), resumed: payload.kind.value.resumed };
+        modelId: requireText(payload.kind.value.modelId, "event.payload.runtime_handoff.model_id"), resumed: payload.kind.value.resumed,
+        ...(metrics && handoffCoverage ? { metrics: { handoffCoverage, workLedgerCount: metrics.workLedgerCount, handoffTokens: metrics.handoffTokens } } : {}) };
+    }
     case "contextRebuilt": {
       const rebuilt = payload.kind.value;
       if (rebuilt.productSessionId !== "" && rebuilt.productSessionId !== sessionId) {

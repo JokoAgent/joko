@@ -67,6 +67,7 @@ export class TaskSharingReads {
       kind.value.queueItem = sharedTaskQueueItem(kind.value.queueItem);
     }
     if (kind?.case === "queueControlChanged" && kind.value.queueControl) kind.value.queueControl = sharedTaskQueueControl(kind.value.queueControl);
+    if (kind?.case === "runtimeHandoff") kind.value.metrics = undefined;
     if (kind?.case === "messageStarted") {
       if (kind.value.userInput) kind.value.userInput = sharedTaskInput(kind.value.userInput);
       kind.value.automationOrigin = undefined; kind.value.taskMessageOrigin = undefined; kind.value.collaborationReportOrigin = undefined;

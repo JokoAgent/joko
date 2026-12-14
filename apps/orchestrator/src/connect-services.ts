@@ -11,7 +11,7 @@ import { ExtensionSecretCheckUpstreamError } from "./extension-secret-check.js";
 import type { ExtensionDirectoryPicker, ExtensionDirectoryPage, PickedExtensionDirectory } from "./extension-directory-picker.js";
 import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js";
 import { createServerAccessConnectService } from './server-access-connect-service.js';
-import { TaskShareStore } from "@joko/store";
+import { SessionRuntimeHandoffStore, TaskShareStore } from "@joko/store";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
 import { acceptedInputTrace, inputTraceparent } from "./input-trace.js";
 import { TaskSharingHost } from "./task-sharing-host.js";
@@ -326,6 +326,7 @@ import {
   toProtoContextUsage,
   toProtoDuration,
   toProtoRuntimeProfile,
+  toProtoRuntimeHandoffMetrics,
   toProtoEntityVersion,
   toProtoDeviceContent,
   toProtoEvent,
@@ -3163,10 +3164,13 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const connection = authenticate(context);
       context.signal.throwIfAborted(); dependencies.connections.fence(connection);
       const control = dependencies.sessionHost.getSessionRuntimeControl(request.sessionId);
+      const handoff = request.handoffEventId === undefined ? undefined : new SessionRuntimeHandoffStore(dependencies.store)
+        .inspect(request.sessionId, strictDerivationIdentity(request.handoffEventId, "handoff_event_id"));
       return { control: { generation: BigInt(control.generation), baseline: toProtoRuntimeProfile(control.baseline),
         effective: toProtoRuntimeProfile(control.effective),
         ...(control.pending ? { pending: toProtoRuntimeProfile(control.pending.profile), pendingGeneration: BigInt(control.pending.generation) } : {}),
-        handoffState: control.handoffState ?? "", ...dependencies.sessionHost.taskModelGroupSelectionState(request.sessionId, control) } };
+        handoffState: control.handoffState ?? "", ...dependencies.sessionHost.taskModelGroupSelectionState(request.sessionId, control) },
+        handoff: handoff && { ...handoff, metrics: toProtoRuntimeHandoffMetrics(handoff.metrics) } };
     },
     listSessions: async (request, context) => {
       authenticate(context);

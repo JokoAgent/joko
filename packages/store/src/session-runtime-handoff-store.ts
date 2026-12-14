@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { NativeSessionBinding, PermissionMode } from "@joko/core";
+import { redactSecrets, type NativeSessionBinding, type PermissionMode, type RuntimeHandoffMetrics } from "@joko/core";
 import { StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
 import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
@@ -7,6 +7,10 @@ import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
 export const SESSION_RUNTIME_HANDOFF_SCOPE = "session.runtime-handoffs";
 export const MAXIMUM_RUNTIME_HANDOFF_CHARACTERS = 250_000;
 const RUNTIME_CREATION_SCOPE = "session.runtime-creations";
+const RUNTIME_HANDOFF_PREVIEW_SCOPE = "session.runtime-handoff-previews";
+const HANDOFF_PREVIEW_CHARACTERS = 2_048;
+const HANDOFF_PREVIEW_JSON_BYTES = 6 * 1024;
+const HANDOFF_PREVIEW_MARKER = "\n…\n";
 export interface RuntimeCreationAdmission {
   readonly format: 1; readonly operationId: string; readonly operationBodyHash: string; readonly sessionId: string;
   readonly targetId: string; readonly targetRevision: string; readonly backendId: string; readonly backendInstanceGeneration: number;
@@ -38,6 +42,7 @@ export interface PendingRuntimeHandoff {
   readonly effect?: "close" | "resume" | "create" | "fork" | "configure";
   readonly backendInstanceGeneration?: number;
   readonly binding?: NativeSessionBinding; readonly resumed?: boolean; readonly handoff?: string;
+  readonly handoffMetrics?: RuntimeHandoffMetrics;
   readonly fresh?: boolean;
   readonly nativeProvider?: true;
   /** The original accepted input owns an automatic paired ACP account handoff and its context. */
@@ -47,8 +52,19 @@ export interface RuntimeHandoffRecord {
   readonly format: 1; readonly generation: number;
   readonly parked: readonly ParkedRuntimeBinding[];
   readonly pending?: PendingRuntimeHandoff;
-  readonly injection?: { readonly generation: number; readonly binding: NativeSessionBinding; readonly text: string; readonly queueItemId?: string };
+  readonly injection?: {
+    readonly generation: number; readonly binding: NativeSessionBinding; readonly text: string;
+    readonly metrics?: RuntimeHandoffMetrics; readonly queueItemId?: string;
+    readonly prepared?: { readonly attemptId: string; readonly receipt: RuntimeHandoffConsumption };
+  };
 }
+export interface RuntimeHandoffConsumption {
+  readonly queueItemId: string;
+  readonly preview: string;
+  readonly characters: number;
+  readonly metrics?: RuntimeHandoffMetrics;
+}
+export type RuntimeHandoffInspection = Omit<RuntimeHandoffConsumption, "queueItemId"> & { readonly consumed: boolean };
 export interface RuntimeTargetAdmission {
   readonly sessionId: string; readonly targetId: string; readonly backendId: string;
   readonly generation: number; readonly backendInstanceGeneration: number; readonly workspaceRoot: string;
@@ -194,6 +210,7 @@ export class SessionRuntimeHandoffStore {
       parked: [...current.parked.filter(row => row.backendId !== parked.backendId && row.backendId !== pending.profile.backendId),
         ...(parked.backendId === pending.profile.backendId ? [] : [parked])],
       ...(!pending.handoff ? {} : { injection: { generation, binding, text: pending.handoff,
+        ...(pending.handoffMetrics === undefined ? {} : { metrics: pending.handoffMetrics }),
         ...(pending.pairedAccountQueueItemId === undefined ? {} : { queueItemId: pending.pairedAccountQueueItemId }) } }) });
   }
   claimInjection(sessionId: string, queueItemId: string): string | undefined {
@@ -213,17 +230,91 @@ export class SessionRuntimeHandoffStore {
       this.save(sessionId, { ...current, injection: { ...injection, queueItemId } }); return injection.text;
     });
   }
-  consumeInjection(sessionId: string, queueItemId: string): void {
-    const current = this.read(sessionId); if (current?.injection?.queueItemId !== queueItemId) return;
-    const { injection: _injection, ...remaining } = current; this.save(sessionId, remaining);
+  prepareInjection(sessionId: string, queueItemId: string, attemptId: string, applied: {
+    readonly text: string; readonly condensed: boolean; readonly handoffTokens: number;
+  }): void {
+    this.store.transaction(() => {
+      const current = this.read(sessionId);
+      if (current?.injection?.queueItemId !== queueItemId) throw new StoreError("The original queue no longer owns this runtime handoff.");
+      const { injection } = current;
+      const text = applied.text;
+      if (!text || !handoffText(text)) throw new StoreError("The consumed runtime handoff text is invalid.");
+      const metrics = injection.metrics === undefined ? undefined : {
+        ...injection.metrics, handoffCoverage: applied.condensed ? "condensed" as const : injection.metrics.handoffCoverage,
+        handoffTokens: applied.handoffTokens,
+      };
+      const receipt: RuntimeHandoffConsumption = { queueItemId, preview: handoffPreview(redactSecrets(text)), characters: text.length,
+        ...(metrics === undefined ? {} : { metrics }) };
+      this.save(sessionId, { ...current, injection: { ...injection, prepared: { attemptId, receipt } } });
+    });
+  }
+
+  consumeInjection(sessionId: string, queueItemId: string, attemptId: string): void {
+    this.store.transaction(() => {
+      const current = this.read(sessionId);
+      if (current?.injection?.queueItemId !== queueItemId || current.injection.prepared?.attemptId !== attemptId) return;
+      const { injection, ...remaining } = current;
+      this.store.setSetting("service", runtimeHandoffPreviewScope(sessionId), String(injection.binding.generation), injection.prepared!.receipt);
+      this.save(sessionId, remaining);
+    });
+  }
+
+  consumption(sessionId: string, runtimeGeneration: number): RuntimeHandoffConsumption | undefined {
+    const setting = this.store.findSetting("service", runtimeHandoffPreviewScope(sessionId), String(runtimeGeneration));
+    if (!setting) return undefined;
+    const reset = this.store.findSessionResetBoundary(sessionId);
+    if (reset && setting.revision <= reset.revision) return undefined;
+    if (!validConsumption(setting.value)) throw invalid();
+    return setting.value;
+  }
+
+  inspect(sessionId: string, eventId: string): RuntimeHandoffInspection | undefined {
+    const event = this.store.findEvent(eventId);
+    if (event?.sessionId !== sessionId || event.payload.type !== "runtime_handoff") return;
+    const session = this.store.getSession(sessionId).descriptor;
+    if (session.deletedAt !== undefined || this.store.listEvents({ sessionId, activeNativeTimeline: true,
+      afterCursor: event.globalCursor - 1n, limit: 1 })[0]?.id !== eventId) return;
+    const receipt = this.consumption(sessionId, event.generation);
+    if (receipt) {
+      const { queueItemId: _queue, ...inspection } = receipt;
+      return { ...inspection, consumed: true };
+    }
+    const pending = this.read(sessionId)?.injection;
+    if (pending?.binding.generation === event.generation) {
+      return { preview: handoffPreview(redactSecrets(pending.text)), characters: pending.text.length,
+        ...(pending.metrics === undefined ? {} : { metrics: pending.metrics }), consumed: false };
+    }
+  }
+
+  clearConsumptions(sessionId: string): void {
+    const scope = runtimeHandoffPreviewScope(sessionId);
+    for (const setting of this.store.listSettings("service", scope)) this.store.deleteSetting("service", scope, setting.key);
   }
 
   releaseUndispatchedInjection(sessionId: string, queueItemId: string): void {
     const current = this.read(sessionId);
     if (current?.injection?.queueItemId !== queueItemId) return;
-    const { queueItemId: _retired, ...injection } = current.injection;
+    const { queueItemId: _retired, prepared: _prepared, ...injection } = current.injection;
     this.save(sessionId, { ...current, injection });
   }
+}
+
+function runtimeHandoffPreviewScope(sessionId: string): string {
+  return `${RUNTIME_HANDOFF_PREVIEW_SCOPE}:${sessionId}`;
+}
+
+function handoffPreview(text: string): string {
+  const excerpt = (limit: number): string => {
+    if (text.length <= limit) return text;
+    const first = Math.floor((limit - HANDOFF_PREVIEW_MARKER.length) / 2);
+    const last = limit - HANDOFF_PREVIEW_MARKER.length - first;
+    const head = text.slice(0, first).replace(/[\uD800-\uDBFF]$/u, "");
+    const tail = text.slice(-last).replace(/^[\uDC00-\uDFFF]/u, "");
+    return head + HANDOFF_PREVIEW_MARKER + tail;
+  };
+  const preview = excerpt(HANDOFF_PREVIEW_CHARACTERS);
+  return Buffer.byteLength(JSON.stringify(preview)) <= HANDOFF_PREVIEW_JSON_BYTES
+    ? preview : excerpt(Math.floor((HANDOFF_PREVIEW_JSON_BYTES - 2) / 6));
 }
 
 export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
@@ -231,7 +322,7 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || value["format"] !== 1 || !integer(value["generation"]) || !Array.isArray(value["parked"])
     || !value["parked"].every(parked) || new Set(value["parked"].map(row => row.backendId)).size !== value["parked"].length) throw invalid();
   const pending = value["pending"];
-  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "fresh", "nativeProvider", "pairedAccountQueueItemId"])
+  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "fresh", "nativeProvider", "pairedAccountQueueItemId"])
     || pending["generation"] !== value["generation"] || !["agent", "fallback"].includes(String(pending["source"]))
     || !profile(pending["profile"]) || !["pending", "closed", "effect", "ready", "unknown"].includes(String(pending["phase"]))
     || pending["origin"] !== undefined && !origin(pending["origin"])
@@ -247,12 +338,17 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || pending["nativeProvider"] !== undefined && (pending["nativeProvider"] !== true || pending["fresh"] === true
       || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
     || pending["handoff"] !== undefined && !handoffText(pending["handoff"])
+    || pending["handoffMetrics"] !== undefined && (!handoffText(pending["handoff"]) || !validMetrics(pending["handoffMetrics"]))
     || pending["phase"] === "ready" && (!binding(pending["binding"]) || !integer(pending["backendInstanceGeneration"])
       || typeof pending["resumed"] !== "boolean" || pending["nativeProvider"] !== true && !handoffText(pending["handoff"])))) throw invalid();
   const injection = value["injection"];
-  if (injection !== undefined && (!object(injection) || !keys(injection, ["generation", "binding", "text", "queueItemId"])
+  if (injection !== undefined && (!object(injection) || !keys(injection, ["generation", "binding", "text", "metrics", "queueItemId", "prepared"])
     || !integer(injection["generation"]) || !binding(injection["binding"]) || !handoffText(injection["text"]) || injection["text"] === ""
-    || injection["queueItemId"] !== undefined && !boundedText(injection["queueItemId"], 512))) throw invalid();
+    || injection["queueItemId"] !== undefined && !boundedText(injection["queueItemId"], 512)
+    || injection["prepared"] !== undefined && (!object(injection["prepared"]) || !keys(injection["prepared"], ["attemptId", "receipt"])
+      || !boundedText(injection["prepared"]["attemptId"], 512) || !validConsumption(injection["prepared"]["receipt"])
+      || injection["prepared"]["receipt"].queueItemId !== injection["queueItemId"])
+    || injection["metrics"] !== undefined && !validMetrics(injection["metrics"]))) throw invalid();
   return value as unknown as RuntimeHandoffRecord;
 }
 function invalid() { return new StoreError("Stored native runtime handoff is not a valid current-v1 record."); }
@@ -262,6 +358,19 @@ function integer(value: unknown): value is number { return typeof value === "num
 function boundedText(value: unknown, cap: number): value is string { return typeof value === "string" && value.length > 0 && value.length <= cap && !value.includes("\0"); }
 function handoffText(value: unknown): value is string {
   return value === "" || boundedText(value, MAXIMUM_RUNTIME_HANDOFF_CHARACTERS);
+}
+function validConsumption(value: unknown): value is RuntimeHandoffConsumption {
+  return object(value) && keys(value, ["queueItemId", "preview", "characters", "metrics"]) && boundedText(value["queueItemId"], 512)
+    && boundedText(value["preview"], HANDOFF_PREVIEW_CHARACTERS) && Buffer.byteLength(JSON.stringify(value["preview"])) <= HANDOFF_PREVIEW_JSON_BYTES
+    && (value["metrics"] === undefined || validMetrics(value["metrics"]))
+    && integer(value["characters"]) && value["characters"] > 0 && value["characters"] <= MAXIMUM_RUNTIME_HANDOFF_CHARACTERS;
+}
+
+function validMetrics(value: unknown): value is RuntimeHandoffMetrics {
+  return object(value) && keys(value, ["handoffCoverage", "workLedgerCount", "handoffTokens"])
+    && (value["handoffCoverage"] === "complete" || value["handoffCoverage"] === "condensed")
+    && integer(value["workLedgerCount"]) && value["workLedgerCount"] <= 0xffff_ffff
+    && integer(value["handoffTokens"]) && value["handoffTokens"] <= MAXIMUM_RUNTIME_HANDOFF_CHARACTERS;
 }
 function binding(value: unknown): value is NativeSessionBinding {
   return object(value) && keys(value, ["opaqueRef", "nativeSessionId", "generation"]) && boundedText(value["opaqueRef"], 8192)

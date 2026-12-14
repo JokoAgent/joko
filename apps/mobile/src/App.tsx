@@ -36,7 +36,7 @@ import {
 } from "@joko/contracts";
 import type { PartnerLearningSettingsDestination } from "@joko/contracts";
 import { inboxCompletionTime, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
-import { sessionHandoffMessages as handoffMessages, sessionImportBoundaryCopy } from "@joko/contracts";
+import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
 import { mobileEntrySupported, mobileEntryIrohMode } from './mobile-entry-capabilities';
@@ -8346,6 +8346,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           </Pressable>}
         </View>}
         <View pointerEvents={conversationShare.active ? "none" : "auto"}>
+        {item.runtimeHandoff && <MobileRuntimeHandoff eventId={item.eventId} locale={locale} colors={colors}
+          client={client} metrics={item.runtimeHandoff.metrics} interactive={!conversationShare.active} />}
         {item.automationOrigin && <Text numberOfLines={1} style={[styles.caption, { color: colors.muted }]}
           testID="message.automationOrigin">{item.automationOrigin.scheduleName
             ? mobileMessage(locale, "task.automationSourceNamed", { name: item.automationOrigin.scheduleName })
@@ -9947,6 +9949,44 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
         }
       }}
       onClose={imageGallery.close} onSave={imageGallery.save} />}
+  </View>;
+}
+
+function MobileRuntimeHandoff({ eventId, locale, colors, client, metrics, interactive }: {
+  eventId: string; locale: string; colors: Colors; client: MobileClient; interactive: boolean;
+  metrics?: import("@joko/contracts").RuntimeHandoffMetrics;
+}) {
+  const owner = interactive ? client.runtimeHandoffReadOwner() : undefined;
+  const [detail, setDetail] = useState<{ owner: string; loading: boolean; value?: RuntimeHandoffInspection }>();
+  const request = useRef<AbortController | undefined>(undefined);
+  const current = owner !== undefined && detail?.owner === owner ? detail : undefined;
+  useEffect(() => () => request.current?.abort(), [owner, eventId]);
+  const copy = sessionHandoffDetails(locale);
+  const summary = current?.value?.metrics ?? metrics;
+  const toggle = () => {
+    if (!owner) return;
+    request.current?.abort();
+    if (current) { setDetail(undefined); return; }
+    const load = new AbortController();
+    request.current = load;
+    setDetail({ owner, loading: true });
+    void client.readRuntimeHandoff(owner, eventId, load.signal).then(value => {
+      if (!load.signal.aborted) setDetail({ owner, loading: false, value });
+    }, () => {
+      if (!load.signal.aborted) setDetail({ owner, loading: false });
+    });
+  };
+  return <View>
+    {summary && <Text style={[styles.caption, { color: colors.muted }]}>{sessionHandoffMetricsLabel(locale, summary)}</Text>}
+    {owner && <Pressable style={styles.inlineTouchAction} accessibilityRole="button"
+      accessibilityState={{ expanded: current !== undefined }} onPress={toggle}>
+      <Text style={[styles.label, { color: colors.accent }]}>{current ? copy.hide : copy.show}</Text>
+    </Pressable>}
+    {current?.loading && <Text accessibilityLiveRegion="polite" style={[styles.caption, { color: colors.muted }]}>{copy.loading}</Text>}
+    {current && !current.loading && (current.value ? <>
+      <Text style={[styles.caption, { color: colors.muted }]}>{current.value.consumed ? copy.consumed : copy.pending}</Text>
+      <Text selectable style={[styles.label, { color: colors.ink }]}>{current.value.preview}</Text>
+    </> : <Text accessibilityLiveRegion="polite" style={[styles.caption, { color: colors.muted }]}>{copy.unavailable}</Text>)}
   </View>;
 }
 

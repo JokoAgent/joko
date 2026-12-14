@@ -153,6 +153,18 @@ message RuntimeHandoffEvent {
   string to_backend_id = 2;
   string model_id = 3;
   bool resumed = 4;
+  RuntimeHandoffMetrics metrics = 5;
+}
+
+message RuntimeHandoffMetrics {
+  enum Coverage {
+    COVERAGE_UNSPECIFIED = 0;
+    COVERAGE_COMPLETE = 1;
+    COVERAGE_CONDENSED = 2;
+  }
+  Coverage handoff_coverage = 1;
+  uint32 work_ledger_count = 2;
+  uint32 handoff_tokens = 3;
 }
 
 message ProjectionInvalidatedEvent {

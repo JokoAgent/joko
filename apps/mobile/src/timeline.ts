@@ -46,7 +46,7 @@ export interface TimelineRow {
   readonly partnerTaskReceipt?: PartnerSessionTaskReceiptView;
   readonly learning?: PartnerLearningFeedbackView;
   readonly assistantBodyPresent?: boolean;
-  readonly runtimeHandoff?: { readonly fromBackendId: string; readonly toBackendId: string; readonly modelId: string; readonly resumed: boolean };
+  readonly runtimeHandoff?: Omit<import("@joko/contracts").RuntimeHandoffEvent, "$typeName">;
   readonly externalHistoryImportBoundary?: import("@joko/contracts").ExternalHistoryImportBoundaryEvent;
   readonly id: string;
   readonly label: string;

@@ -16515,6 +16515,18 @@ export class MobileClient {
       session.sessionId, session.backendId, session.targetId, session.nativeBinding!.runtimeGeneration.toString(), this.#epoch.toString()].join("\u001f");
   }
 
+  runtimeHandoffReadOwner(): string | undefined {
+    return !this.#joinedTask && this.network.readRuntimeHandoff ? this.taskHeaderSourceKey() : undefined;
+  }
+
+  async readRuntimeHandoff(owner: string, eventId: string, signal: AbortSignal) {
+    if (this.runtimeHandoffReadOwner() !== owner || signal.aborted) return undefined;
+    const credential = this.#ready(), sessionId = this.#state.selectedId!;
+    const combined = AbortSignal.any([this.#abort!.signal, signal]);
+    const result = await this.network.readRuntimeHandoff?.(credential, sessionId, eventId, combined);
+    return !combined.aborted && this.runtimeHandoffReadOwner() === owner ? result : undefined;
+  }
+
   async readTaskHeaderRole(sourceKey: string, signal: AbortSignal): Promise<import("./mobile-task-header-role").MobileTaskHeaderRole> {
     if (!sourceKey || this.taskHeaderSourceKey() !== sourceKey) throw new Error("The task header source is no longer current.");
     const credential = this.#ready(), epoch = this.#epoch, sessionId = this.#state.selectedId!;

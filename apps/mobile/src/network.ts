@@ -228,6 +228,8 @@ export interface MobileNetwork {
   listModelSourceDevicePeers?(credential: PairedCredential, signal?: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
   getSessionRuntimeControl?(credential: PairedCredential, sessionId: string,
     signal?: AbortSignal): Promise<import("@joko/contracts").TaskShareRuntimeControl>;
+  readRuntimeHandoff?(credential: PairedCredential, sessionId: string, eventId: string,
+    signal: AbortSignal): Promise<import("@joko/contracts").RuntimeHandoffInspection | undefined>;
   inputHandoffApi?(credential: PairedCredential, scope: MobileInputHandoffScope): MobileInputHandoffApi;
   listInputHandoffTasks?(credential: PairedCredential, signal: AbortSignal): Promise<readonly MobileInputHandoffTask[]>;
   mcpAppApi?(credential: PairedCredential, ownerKey: string): MobileMcpAppApi;
@@ -3254,6 +3256,11 @@ export const mobileNetwork: MobileNetwork = {
       .getSessionRuntimeControl({ sessionId }, options(signal));
     if (!result.control) throw new Error("The task runtime selection is unavailable.");
     return result.control;
+  },
+  async readRuntimeHandoff(credential, sessionId, eventId, signal) {
+    const result = await createClient(SessionService, credentialTransport(credential))
+      .getSessionRuntimeControl({ sessionId, handoffEventId: eventId }, options(signal));
+    return result.handoff;
   },
   async listRuntimeCommands(credential, sessionId, signal) {
     if (!validCatalogIdentity(sessionId, 1_024)) throw new Error("A current task is required for its runtime command catalog.");
