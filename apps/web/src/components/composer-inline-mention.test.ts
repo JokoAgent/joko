@@ -218,6 +218,21 @@ describe("composer mention catalog and ranking", () => {
     expect(items.some((entry) => entry.path === "docs/readme.md")).toBe(true);
   });
 
+  it("keeps literal backslashes and directory case in POSIX workspace mention results", () => {
+    const items = workspaceFileIndexCatalog(["docs\\readme.md", "docs/readme.md", "Src/One.txt", "src\\/Two.txt", "src/Three.txt"], "workspace-1", "posix");
+    const state = { kind: "ready" as const, items, truncated: false };
+    const paths = (query: string) => resolveComposerMentionResults(state, query, undefined, "posix").items.map(entry => entry.mention?.reference);
+    expect(items.filter(entry => entry.kind === "file").map(entry => entry.path)).toEqual([
+      "docs\\readme.md", "docs/readme.md", "Src/One.txt", "src\\/Two.txt", "src/Three.txt"
+    ]);
+    expect(paths("docs\\readme.md")[0]).toBe("docs\\readme.md");
+    expect(paths("docs/")).toEqual(["docs/readme.md"]);
+    expect(paths("Src/")).toEqual(["Src/One.txt"]);
+    expect(paths("src/")).toEqual(["src/Three.txt"]);
+    expect(paths("src\\/")).toEqual(["src\\/Two.txt"]);
+    expect(items.find(entry => entry.kind === "directory" && entry.name === "src\\")?.mention?.token).toBe("@src\\/");
+  });
+
   it("uses the required name-prefix, contains, fuzzy-name, then fuzzy-path weights", () => {
     expect(scoreComposerMentionItem(item("alpha.ts", "src/alpha.ts"), "alp")).toBe(1000 - "alpha.ts".length);
     expect(scoreComposerMentionItem(item("my-alpha.ts", "src/my-alpha.ts"), "alpha")).toBe(500 - "my-alpha.ts".length);

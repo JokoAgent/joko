@@ -249,15 +249,15 @@ export function canonicalWorkspacePath(value: string, allowRoot = false, allowLi
   return value;
 }
 
-export function workspaceParentPath(value: string): string {
-  const path = canonicalWorkspacePath(value, true);
+export function workspaceParentPath(value: string, allowLiteralBackslash = false): string {
+  const path = canonicalWorkspacePath(value, true, allowLiteralBackslash);
   if (path === "") return "";
   const slash = path.lastIndexOf("/");
   return slash < 0 ? "" : path.slice(0, slash);
 }
 
-export function workspaceBasename(value: string): string {
-  const path = canonicalWorkspacePath(value);
+export function workspaceBasename(value: string, allowLiteralBackslash = false): string {
+  const path = canonicalWorkspacePath(value, false, allowLiteralBackslash);
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
@@ -273,12 +273,13 @@ export function workspaceSearchEntryRevision(match: WorkspaceSearchMatch): FileR
   return match.entryRevision ?? match.revision;
 }
 
-export function sortWorkspaceEntries(entries: readonly WorkspaceEntry[]): WorkspaceEntry[] {
+export function sortWorkspaceEntries(entries: readonly WorkspaceEntry[], allowLiteralBackslash = false): WorkspaceEntry[] {
   return [...entries].sort((left, right) => {
     const leftDirectory = left.kind === FileKind.DIRECTORY;
     const rightDirectory = right.kind === FileKind.DIRECTORY;
     if (leftDirectory !== rightDirectory) return leftDirectory ? -1 : 1;
-    return compareDisplay(left.displayName || workspaceBasename(left.relativePath), right.displayName || workspaceBasename(right.relativePath));
+    return compareDisplay(left.displayName || workspaceBasename(left.relativePath, allowLiteralBackslash),
+      right.displayName || workspaceBasename(right.relativePath, allowLiteralBackslash));
   });
 }
 

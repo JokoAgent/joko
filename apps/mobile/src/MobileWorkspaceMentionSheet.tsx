@@ -203,7 +203,7 @@ export function MobileWorkspaceMentionSheet({
     if (disabled) return;
     const path = directory?.parentPath ?? "";
     if (path) {
-      load(workspaceParentPath(path), false);
+      load(workspaceParentPath(path, controls.allowLiteralBackslash), false);
       return;
     }
     onClose();
@@ -243,7 +243,7 @@ export function MobileWorkspaceMentionSheet({
         <View style={styles.searchRow}>
           {(directory?.parentPath ?? "") !== "" && <IconButton label={mobileMessage(locale, "mention.workspace.parent")} text="‹"
             disabled={disabled || loading} colors={colors}
-            onPress={() => load(workspaceParentPath(directory!.parentPath), false)} />}
+            onPress={() => load(workspaceParentPath(directory!.parentPath, controls.allowLiteralBackslash), false)} />}
           <TextInput ref={searchRef} accessibilityLabel={mobileMessage(locale, "mention.workspace.searchLabel")} value={query}
             onChangeText={setQuery} editable={!disabled && !loading} autoCapitalize="none" autoCorrect={false}
             placeholder={mobileMessage(locale, controls.policy.files

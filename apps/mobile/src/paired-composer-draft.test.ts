@@ -140,22 +140,22 @@ it("restores mixed paired references and sends original artifact IDs and source 
   expect(() => pairedDraftBytes("destination", wire)).toThrow(LocalOnlyDraft);
 });
 
-it("sends the original paired workspace directory and an exact file line range", async () => {
+it.each(["src tree", "src tree\\"])("sends the original paired workspace directory %s and an exact file line range", async path => {
   const files = new MobileAttachmentFiles(), signal = new AbortController().signal;
-  const dirToken = "@src tree/", fileToken = "@guide file.md:21–27", text = `🔎 ${dirToken}\nRead ${fileToken}`;
+  const dirToken = `@${path}/`, fileToken = "@guide file.md:21–27", text = `🔎 ${dirToken}\nRead ${fileToken}`;
   const directory = text.indexOf(dirToken), file = text.indexOf(fileToken);
   const wire = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }],
-    workspaceMentions: [{ workspaceId: "work", relativePath: "src tree", label: "src tree", directory: true,
+    workspaceMentions: [{ workspaceId: "work", relativePath: path, label: path, directory: true,
       start: directory, end: directory + dirToken.length },
-    { workspaceId: "work", relativePath: "src tree/guide file.md", label: "guide file.md", lineRange: { startLine: 21, endLine: 27 },
+    { workspaceId: "work", relativePath: `${path}/guide file.md`, label: "guide file.md", lineRange: { startLine: 21, endLine: 27 },
       start: file, end: file + fileToken.length }] });
   let id = 0;
   const { draft } = await decodeMobileDraft(wire, "profile", files, undefined, () => `mention-${++id}`, signal);
   expect(draft.text).toBe(text);
   expect(await encodeMobileDraft(draft, "profile", files, signal)).toEqual(wire);
   expect(mobileComposerInput(draft).parts.slice(1).map(part => part.content)).toMatchObject([
-    { case: "workspaceMention", value: { workspaceId: "work", relativePath: "src tree", directory: true } },
-    { case: "workspaceMention", value: { workspaceId: "work", relativePath: "src tree/guide file.md", directory: false,
+    { case: "workspaceMention", value: { workspaceId: "work", relativePath: path, directory: true } },
+    { case: "workspaceMention", value: { workspaceId: "work", relativePath: `${path}/guide file.md`, directory: false,
       lineRange: { startLine: 21, endLine: 27 } } }
   ]);
 });

@@ -1807,7 +1807,7 @@ function normalizeWorkspaceMention(
   displayText: string
 ): Omit<MobileComposerWorkspaceMention, "mentionId" | "start" | "end"> {
   assertIdentity(mention.workspaceId, "workspace");
-  const relativePath = canonicalWorkspacePath(mention.relativePath);
+  const relativePath = canonicalWorkspacePath(mention.relativePath, false, true);
   if (typeof mention.directory !== "boolean") throw new Error("The local Joko workspace reference kind is invalid.");
   const lineRange = normalizeWorkspaceLineRange(mention.lineRange, mention.directory);
   return {
@@ -1983,7 +1983,7 @@ function validInputWorkspaceMention(mention: {
 }): boolean {
   try {
     assertIdentity(mention.workspaceId, "workspace");
-    canonicalWorkspacePath(mention.relativePath);
+    canonicalWorkspacePath(mention.relativePath, false, true);
     normalizeWorkspaceLineRange(mention.lineRange, mention.directory);
     return true;
   } catch {

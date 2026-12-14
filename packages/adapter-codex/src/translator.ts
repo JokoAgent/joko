@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat, open, realpath } from "node:fs/promises";
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   JokoError,
   NATIVE_PROMPT_IMAGE_MEDIA_TYPES,
@@ -1349,7 +1349,7 @@ async function resolveWorkspacePath(workspaceRoot: string, value: string): Promi
   });
   const path = await validateRegularFile(resolve(root, value));
   const rel = relative(root, path);
-  if (rel.startsWith("..") || isAbsolute(rel)) {
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw adapterError({
       code: "CODEX_WORKSPACE_PATH_DENIED",
       message: "A workspace attachment resolves outside the active Target.",

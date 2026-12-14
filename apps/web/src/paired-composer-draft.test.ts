@@ -112,20 +112,20 @@ it("keeps original artifact owners when the draft mixes equal artifact and task 
   expect(await encodeNewComposerDraft(decoded, signal)).toEqual(wire);
 });
 
-it("keeps workspace ownership, a directory and an exact file line range across paired drafts", async () => {
-  const treeToken = "@src tree/", fileToken = "@guide file.md:21–27", text = `🔎 ${treeToken}\nRead ${fileToken}`;
+it.each(["src tree", "src tree\\"])("keeps workspace ownership, directory %s and an exact file line range across paired drafts", async path => {
+  const treeToken = `@${path}/`, fileToken = "@guide file.md:21–27", text = `🔎 ${treeToken}\nRead ${fileToken}`;
   const directory = text.indexOf(treeToken), file = text.indexOf(fileToken);
   const wire = create(PairedComposerDraftSchema, {
     spans: [{ value: { case: "text", value: text } }],
-    workspaceMentions: [{ workspaceId: "work", relativePath: "src tree", label: "src tree", directory: true,
+    workspaceMentions: [{ workspaceId: "work", relativePath: path, label: path, directory: true,
       start: directory, end: directory + treeToken.length },
-    { workspaceId: "work", relativePath: "src tree/guide file.md", label: "guide file.md", lineRange: { startLine: 21, endLine: 27 },
+    { workspaceId: "work", relativePath: `${path}/guide file.md`, label: "guide file.md", lineRange: { startLine: 21, endLine: 27 },
       start: file, end: file + fileToken.length }]
   });
   const restored = decodeWebDraft(wire, "prompt", { images: false, files: false });
-  expect(restored.text).toBe('🔎 @"src tree/"\nRead @"src tree/guide file.md":21–27');
-  expect(restored.mentions).toMatchObject([{ kind: "workspace", workspaceId: "work", directory: true, reference: "src tree" },
-    { kind: "workspace", workspaceId: "work", reference: "src tree/guide file.md", lineRange: { startLine: 21, endLine: 27 } }]);
+  expect(restored.text).toBe(`🔎 @"${path}/"\nRead @"${path}/guide file.md":21–27`);
+  expect(restored.mentions).toMatchObject([{ kind: "workspace", workspaceId: "work", directory: true, reference: path },
+    { kind: "workspace", workspaceId: "work", reference: `${path}/guide file.md`, lineRange: { startLine: 21, endLine: 27 } }]);
   const signal = new AbortController().signal;
   expect(await encodeWebDraft(restored, signal)).toEqual(wire);
   expect(await encodeNewComposerDraft(restored, signal)).toEqual(wire);

@@ -179,6 +179,31 @@ describe("mobile Workspace mention ownership", () => {
     expect(() => projectMobileWorkspaceMentionFileIndex(controls, ["src/../secret"], "index-r2", false)).toThrow(/path/u);
   });
 
+  it("keeps literal POSIX workspace paths through search, editing and source revalidation", () => {
+    const owner = snapshot();
+    owner.workspaces[0]!.serverPathDisplay = "/original/work";
+    const controls = createMobileWorkspaceMentionControls("authority", owner, owner, "session")!;
+    const windows = snapshot();
+    windows.workspaces[0]!.serverPathDisplay = "C:\\original\\work";
+    const windowsControls = createMobileWorkspaceMentionControls("authority", windows, windows, "session")!;
+    expect(createMobileWorkspaceMentionControls("authority", owner, windows, "session")).toBeUndefined();
+
+    const literal = "reports\\guide.md", paths = [literal, "reports/guide.md"];
+    const index = projectMobileWorkspaceMentionFileIndex(controls, paths, "index-r1", false);
+    expect(index.paths).toEqual(paths);
+    const hits = filterMobileWorkspaceMentionCandidates(controls, undefined, index, "reports\\guide");
+    expect(hits.items).toMatchObject([{ relativePath: literal, displayText: literal }]);
+    const directory = projectMobileWorkspaceMentionDirectory(controls, "", [create(WorkspaceEntrySchema, {
+      workspaceId: "workspace", relativePath: literal, kind: FileKind.REGULAR
+    })], "directory-r1");
+    expect(assertMobileWorkspaceMentionCandidate(controls, directory.entries[0]!)).toEqual(hits.items[0]);
+
+    const { draft } = insertMobileWorkspaceMention(plainTextMobileComposerDraft("Use "), { start: 4, end: 4 }, hits.items[0]!, "source");
+    expect(assertMobileWorkspaceMentionDraft(controls, draft)).toEqual(draft);
+    expect(() => assertMobileWorkspaceMentionDraft(windowsControls, draft)).toThrow(/path/u);
+    expect(() => projectMobileWorkspaceMentionFileIndex(windowsControls, paths, "index-r1", false)).toThrow(/path/u);
+  });
+
   it("rejects capability loss, Workspace drift, and invalid paired line ranges while retaining the document", () => {
     const owner = snapshot();
     const controls = createMobileWorkspaceMentionControls("authority", owner, owner, "session")!;

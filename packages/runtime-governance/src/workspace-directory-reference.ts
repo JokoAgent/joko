@@ -9,7 +9,8 @@ export async function prepareWorkspaceDirectoryReference(workspaceRoot: string, 
 }> {
   const parts = reference.split("/");
   if (!isAbsolute(workspaceRoot) || Buffer.byteLength(reference, "utf8") > 4_096
-    || /[\\:\u0000-\u001f\u007f]/u.test(reference) || parts.some(part => part === "" || part === "." || part === "..")) {
+    || /[:\u0000-\u001f\u007f]/u.test(reference) || process.platform === "win32" && reference.includes("\\")
+    || parts.some(part => part === "" || part === "." || part === "..")) {
     throw new Error("The directory reference must use a bounded relative path within its workspace.");
   }
   const path = resolve(workspaceRoot, ...parts);

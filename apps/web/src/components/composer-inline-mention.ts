@@ -2,6 +2,7 @@ import type { JSONContent } from "@tiptap/core";
 import { normalizeComposerDocument } from "../composer-quote-document.js";
 import { serializeComposerMentionPath, withDirectorySlash } from "../composer-mention-path.js";
 import { normalizeComposerInlineMentionRanges } from "../composer-mention-ranges.js";
+import type { WorkspacePathStyle } from "./workspace-tree-state.js";
 import {
   COMPOSER_PASTED_TEXT_NODE_TYPE,
   COMPOSER_ROUTE_REFERENCE_NODE_TYPE
@@ -86,10 +87,11 @@ export function composerMentionCatalog(
   indexedPaths: readonly string[] = [],
   artifacts: readonly ArtifactReferenceCatalogItemView[] = [],
   sessions: readonly SessionView[] = [],
-  artifactSourceSessions: readonly SessionView[] = sessions
+  artifactSourceSessions: readonly SessionView[] = sessions,
+  pathStyle: WorkspacePathStyle = "win32"
 ): readonly ComposerMentionCatalogItem[] {
-  const result = flattenWorkspaceCatalog(entries, workspaceId);
-  result.push(...workspaceFileIndexCatalog(indexedPaths, workspaceId));
+  const result = flattenWorkspaceCatalog(entries, workspaceId, pathStyle);
+  result.push(...workspaceFileIndexCatalog(indexedPaths, workspaceId, pathStyle));
   for (const resource of resources) {
     const token = serializeComposerMentionPath(resource.name);
     const identity = `resource:${resource.id}:${resource.resourceVersion}:${resource.runtimeGeneration}`;
@@ -149,19 +151,20 @@ export function composerMentionCatalog(
       }
     });
   }
-  return uniqueCatalog(result);
+  return uniqueCatalog(result, pathStyle);
 }
 
 /** Expand the generated, bounded filename index into the same navigable
  * directory/file grammar as visible workspace entries. */
 export function workspaceFileIndexCatalog(
   paths: readonly string[],
-  workspaceId: string | undefined
+  workspaceId: string | undefined,
+  pathStyle: WorkspacePathStyle = "win32"
 ): readonly ComposerMentionCatalogItem[] {
   const result: ComposerMentionCatalogItem[] = [];
   const directories = new Set<string>();
   for (const rawPath of paths) {
-    const path = normalizedPath(rawPath).replace(/^\.\//u, "").replace(/^\/+|\/+$/gu, "");
+    const path = normalizedPath(rawPath, pathStyle).replace(/^\.\//u, "").replace(/^\/+|\/+$/gu, "");
     if (path === "") continue;
     const parts = path.split("/").filter(Boolean);
     for (let index = 1; index < parts.length; index += 1) directories.add(parts.slice(0, index).join("/"));
@@ -190,30 +193,32 @@ export function workspaceFileIndexCatalog(
       id: `directory:${workspaceId ?? ""}:${path}`,
       kind: "directory",
       name: parts.at(-1) ?? path,
-      path: withDirectorySlash(path),
-      meta: withDirectorySlash(path),
-      mention: directoryMention(path, parts.at(-1) ?? path, workspaceId)
+      path: withDirectorySlash(path, pathStyle === "posix"),
+      meta: withDirectorySlash(path, pathStyle === "posix"),
+      mention: directoryMention(path, parts.at(-1) ?? path, workspaceId, pathStyle)
     });
   }
-  return uniqueCatalog(result);
+  return uniqueCatalog(result, pathStyle);
 }
 
 export function resolveComposerMentionResults(
   state: ComposerMentionProviderState,
   query: string,
-  limit = COMPOSER_MENTION_RESULT_LIMIT
+  limit = COMPOSER_MENTION_RESULT_LIMIT,
+  pathStyle: WorkspacePathStyle = "win32"
 ): ComposerMentionResults {
   const boundedLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : COMPOSER_MENTION_RESULT_LIMIT;
   const candidates = state.items ?? [];
-  const scoped = scopedMentionCandidates(candidates, query);
+  const scoped = scopedMentionCandidates(candidates, query, pathStyle);
+  const leaf = scopedQueryLeaf(query, pathStyle);
   const scored = scoped.map((item, ordinal) => ({
     item,
     ordinal,
-    score: scoreComposerMentionItem(item, scopedQueryLeaf(query))
+    score: scoreComposerMentionItem(item, leaf, pathStyle)
   })).filter((candidate) => candidate.score >= 0);
   scored.sort((left, right) => {
     if (left.score !== right.score) return right.score - left.score;
-    if (scopedQueryLeaf(query) === "" && left.item.kind !== right.item.kind) {
+    if (leaf === "" && left.item.kind !== right.item.kind) {
       if (left.item.kind === "directory") return -1;
       if (right.item.kind === "directory") return 1;
     }
@@ -227,11 +232,11 @@ export function resolveComposerMentionResults(
   };
 }
 
-export function scoreComposerMentionItem(item: ComposerMentionCatalogItem, rawQuery: string): number {
-  const query = normalizedPath(rawQuery.trim()).toLocaleLowerCase();
+export function scoreComposerMentionItem(item: ComposerMentionCatalogItem, rawQuery: string, pathStyle: WorkspacePathStyle = "win32"): number {
+  const query = normalizedPath(rawQuery.trim(), pathStyle).toLocaleLowerCase();
   if (query === "") return 1;
   const name = item.name.toLocaleLowerCase();
-  const path = normalizedPath(item.path).toLocaleLowerCase();
+  const path = normalizedPath(item.path, pathStyle).toLocaleLowerCase();
   if (name.startsWith(query)) return 1000 - name.length;
   if (name.includes(query)) return 500 - name.length;
   if (fuzzyInOrder(name, query)) return 100 - name.length;
@@ -511,13 +516,13 @@ function parseMentionRun(text: string, from: number, caret: number): ComposerInl
   return { from, to: caret, query: afterAt, quoted: false };
 }
 
-function directoryMention(path: string, label: string, workspaceId: string | undefined): ComposerTokenMentionDraft {
+function directoryMention(path: string, label: string, workspaceId: string | undefined, pathStyle: WorkspacePathStyle): ComposerTokenMentionDraft {
   return {
     id: `workspace-directory:${workspaceId ?? ""}:${path}`,
     kind: "workspace",
     reference: path,
     label,
-    token: serializeComposerMentionPath(path, true),
+    token: serializeComposerMentionPath(path, true, pathStyle === "posix"),
     directory: true,
     ...(workspaceId === undefined ? {} : { workspaceId })
   };
@@ -526,6 +531,7 @@ function directoryMention(path: string, label: string, workspaceId: string | und
 function flattenWorkspaceCatalog(
   entries: readonly WorkspaceEntryView[],
   workspaceId: string | undefined,
+  pathStyle: WorkspacePathStyle,
   parent = ""
 ): ComposerMentionCatalogItem[] {
   const result: ComposerMentionCatalogItem[] = [];
@@ -535,12 +541,12 @@ function flattenWorkspaceCatalog(
       result.push({
         id: `directory:${workspaceId ?? ""}:${path}`,
         kind: "directory",
-        name: trimTrailingSeparators(entry.name),
-        path: withDirectorySlash(path),
-        meta: withDirectorySlash(path),
-        mention: directoryMention(path, trimTrailingSeparators(entry.name), workspaceId)
+        name: trimTrailingSeparators(entry.name, pathStyle),
+        path: withDirectorySlash(path, pathStyle === "posix"),
+        meta: withDirectorySlash(path, pathStyle === "posix"),
+        mention: directoryMention(path, trimTrailingSeparators(entry.name, pathStyle), workspaceId, pathStyle)
       });
-      result.push(...flattenWorkspaceCatalog(entry.children ?? [], workspaceId, path));
+      result.push(...flattenWorkspaceCatalog(entry.children ?? [], workspaceId, pathStyle, path));
       continue;
     }
     const token = serializeComposerMentionPath(path);
@@ -563,47 +569,50 @@ function flattenWorkspaceCatalog(
   return result;
 }
 
-function trimTrailingSeparators(value: string): string {
-  let end = value.length;
-  while (end > 0 && (value.charCodeAt(end - 1) === 47 || value.charCodeAt(end - 1) === 92)) end -= 1;
-  return value.slice(0, end);
+function trimTrailingSeparators(value: string, pathStyle: WorkspacePathStyle): string {
+  return value.replace(pathStyle === "posix" ? /\/+$/u : /[\\/]+$/u, "");
 }
 
 function scopedMentionCandidates(
   items: readonly ComposerMentionCatalogItem[],
-  query: string
+  query: string,
+  pathStyle: WorkspacePathStyle
 ): readonly ComposerMentionCatalogItem[] {
-  const normalized = normalizedPath(query.replace(/^"/u, ""));
+  const normalized = workspacePathIdentity(query.replace(/^"/u, ""), pathStyle);
   const separator = normalized.lastIndexOf("/");
   if (separator < 0) return items;
-  const scope = normalized.slice(0, separator + 1).toLocaleLowerCase();
+  const scope = normalized.slice(0, separator + 1);
   return items.filter((item) => {
-    const path = trimTrailingSeparators(normalizedPath(item.path));
-    if (!path.toLocaleLowerCase().startsWith(scope)) return false;
+    const path = trimTrailingSeparators(workspacePathIdentity(item.path, pathStyle), pathStyle);
+    if (!path.startsWith(scope)) return false;
     const remainder = path.slice(scope.length);
     return remainder !== "" && !remainder.includes("/");
   });
 }
 
-function scopedQueryLeaf(query: string): string {
-  const normalized = normalizedPath(query.replace(/^"/u, ""));
+function scopedQueryLeaf(query: string, pathStyle: WorkspacePathStyle): string {
+  const normalized = normalizedPath(query.replace(/^"/u, ""), pathStyle);
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-function uniqueCatalog(items: readonly ComposerMentionCatalogItem[]): ComposerMentionCatalogItem[] {
+function uniqueCatalog(items: readonly ComposerMentionCatalogItem[], pathStyle: WorkspacePathStyle): ComposerMentionCatalogItem[] {
   const seen = new Set<string>();
   return items.filter((item) => {
     const key = item.kind === "artifact" || item.kind === "session"
       ? item.id
-      : `${item.kind}:${normalizedPath(item.path).toLocaleLowerCase()}`;
+      : `${item.kind}:${workspacePathIdentity(item.path, item.kind === "resource" ? "win32" : pathStyle)}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
 }
 
-function normalizedPath(path: string): string {
-  return path.replace(/\\/gu, "/");
+function workspacePathIdentity(path: string, pathStyle: WorkspacePathStyle): string {
+  return pathStyle === "posix" ? path : normalizedPath(path, pathStyle).toLocaleLowerCase();
+}
+
+function normalizedPath(path: string, pathStyle: WorkspacePathStyle): string {
+  return pathStyle === "posix" ? path : path.replace(/\\/gu, "/");
 }
 
 function fuzzyInOrder(haystack: string, needle: string): boolean {

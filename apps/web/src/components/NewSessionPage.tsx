@@ -168,6 +168,7 @@ import {
   type ComposerMentionCatalogItem,
   type ComposerMentionProviderState
 } from "./composer-inline-mention.js";
+import { workspacePathStyleForRoot } from "./workspace-tree-state.js";
 import { isComposerBlankPointerTarget } from "./composer-blank-focus.js";
 import { resolveComposerRouteReferenceFromRuntime } from "./composer-route-reference-runtime.js";
 import { classifyComposerInternalDrop } from "./composer-internal-drop.js";
@@ -734,6 +735,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? workspacePreparationError
     : undefined;
   const usableWorkspace = targetWorkspaceReady ? workspace : undefined;
+  const workspacePathStyle = workspacePathStyleForRoot(usableWorkspace?.serverPath);
   const workspaceIdRef = useRef(usableWorkspace?.id); workspaceIdRef.current = usableWorkspace?.id;
   const discoveryAvailability = nativeSessionDiscoveryAvailability(selected === undefined ? undefined : backend?.capabilities);
   const canDiscover = discoveryAvailability.visible;
@@ -873,11 +875,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       [],
       matchingWorkspaceMentionIndex?.paths ?? [],
       [],
-      mentionPolicy.sessions ? snapshot.sessions : []
+      mentionPolicy.sessions ? snapshot.sessions : [],
+      undefined,
+      workspacePathStyle
     ).filter((item) => item.kind === "directory"
       || item.kind === "file" && mentionPolicy.files
       || item.kind === "session" && mentionPolicy.sessions),
-    [matchingWorkspaceMentionIndex?.paths, mentionPolicy.files, mentionPolicy.sessions, snapshot.sessions, usableWorkspace?.entries, usableWorkspace?.id, workspaceMentionNavigation]
+    [matchingWorkspaceMentionIndex?.paths, mentionPolicy.files, mentionPolicy.sessions, snapshot.sessions, usableWorkspace?.entries, usableWorkspace?.id, workspaceMentionNavigation, workspacePathStyle]
   );
   const inlineMentionProviderState = useMemo<ComposerMentionProviderState>(
     () => matchingWorkspaceMentionIndex?.status === "loading"
@@ -893,8 +897,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     [inlineMentionCatalogItems, matchingWorkspaceMentionIndex, t]
   );
   const inlineMentionResults = useMemo(
-    () => resolveComposerMentionResults(inlineMentionProviderState, inlineMentionActivation?.query ?? ""),
-    [inlineMentionActivation?.query, inlineMentionProviderState]
+    () => resolveComposerMentionResults(inlineMentionProviderState, inlineMentionActivation?.query ?? "", undefined, workspacePathStyle),
+    [inlineMentionActivation?.query, inlineMentionProviderState, workspacePathStyle]
   );
   const mentionItemCount = mentionPolicy.directories
     ? inlineMentionCatalogItems.filter((item) => item.disabled !== true).length
@@ -2065,7 +2069,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const selectedItem = inlineMentionCatalogItems.find((candidate) => candidate.id === item.id);
     if (activation === undefined || selectedItem === undefined || selectedItem.disabled === true) return;
     const directoryToken = selectedItem.kind === "directory" && !reference
-      ? composerDirectoryQueryToken(selectedItem.path)
+      ? composerDirectoryQueryToken(selectedItem.path, workspacePathStyle === "posix")
       : undefined;
     const mention = selectedItem.mention;
     if (directoryToken === undefined) {

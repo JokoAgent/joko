@@ -300,7 +300,7 @@ function webWorkspaceMentionPresentation(mention: {
   relativePath: string; label: string; directory: boolean; lineRange?: WorkspaceDraftLineRange;
 }) {
   const suffix = workspaceLineSuffix(mention.lineRange);
-  return { label: mention.label + suffix, token: serializeComposerMentionPath(mention.relativePath, mention.directory) + suffix };
+  return { label: mention.label + suffix, token: serializeComposerMentionPath(mention.relativePath, mention.directory, true) + suffix };
 }
 
 function restoreInlineMentions(body: PairedComposerDraft, quoteId: () => string = randomUuid) {

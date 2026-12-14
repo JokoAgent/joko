@@ -1421,13 +1421,13 @@ describe("CodexBackendAdapter", () => {
     expect(setup.fake.transport?.requests.filter((request) => request.method === "turn/start")).toEqual([]);
   });
 
-  it("rechecks the selected local directory after persisting the native dispatch fence", async () => {
+  it.each(process.platform === "win32" ? ["docs"] : ["docs", "docs\\archive"])("rechecks the selected local directory after persisting the native dispatch fence for %s", async reference => {
     const setup = await createSetup();
-    const selected = join(setup.target.workspaceRoot, "docs");
+    const selected = join(setup.target.workspaceRoot, reference);
     await mkdir(selected);
     const binding = await setup.adapter.createSession(sessionInput(setup.target), context(setup.target, [], { backendInstanceGeneration: 7 }));
     const owner = context(setup.target, [], { binding, backendInstanceGeneration: 7, operationId: "retired-directory" });
-    const input = { ...prompt("Summarize @docs/."), mentions: [{ kind: "workspace_directory" as const, label: "docs", reference: "docs" }] };
+    const input = { ...prompt(`Summarize @${reference}/.`), mentions: [{ kind: "workspace_directory" as const, label: reference, reference }] };
     const persist = vi.fn(async () => {
       await rename(selected, join(setup.target.workspaceRoot, "original-docs"));
       await writeFile(selected, "A regular file at the selected directory's old path.");
@@ -1581,7 +1581,7 @@ describe("CodexBackendAdapter", () => {
     expect(setup.fake.transport?.requests.filter((request) => request.method === "turn/start")).toEqual([]);
   });
 
-  it("probes stable account/models, drains pre-subscription events, and translates a complete turn", async () => {
+  it.each(process.platform === "win32" ? ["notes.txt"] : ["notes.txt", "..notes\\original.txt"])("probes stable account/models, drains pre-subscription events, and translates a complete turn with %s", async reference => {
     const setup = await createSetup();
     setup.fake.emitNameBeforeStartResponse = true;
     const descriptor = await setup.adapter.describe();
@@ -1627,7 +1627,7 @@ describe("CodexBackendAdapter", () => {
     const binding = await setup.adapter.createSession(sessionInput(setup.target), createContext);
     expect(events).toContainEqual({ type: "session_changed" });
 
-    const attachmentPath = join(setup.target.workspaceRoot, "notes.txt");
+    const attachmentPath = join(setup.target.workspaceRoot, reference);
     await writeFile(attachmentPath, "notes", "utf8");
     const sendContext = context(setup.target, events, {
       binding,
@@ -1639,9 +1639,9 @@ describe("CodexBackendAdapter", () => {
       images: [],
       files: [{
         blob: { id: "blob-file", sha256: createHash("sha256").update("notes").digest("hex"), byteLength: 5, mimeType: "text/plain", fileName: "notes\"\n.txt" },
-        workspacePath: "notes.txt"
+        workspacePath: reference
       }],
-      mentions: [{ kind: "workspace_file", label: "Notes\"\nreference", reference: "notes.txt" }],
+      mentions: [{ kind: "workspace_file", label: "Notes\"\nreference", reference }],
       disposition: "prompt"
     }, sendContext);
     const turnStart = setup.fake.transport?.requests.find((request) => request.method === "turn/start");

@@ -318,8 +318,24 @@ it.each(["task", "new composer"] as const)("keeps workspace references within th
       change: { case: "clear", value: true } }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     const { state } = await client.getComposerDraft({ ...supported, includeDraft: true }, auth);
     expect(state).toMatchObject({ revision: 1n, supportsWorkspaceMentions: true, draft: make("workspace-original") });
+    const literal = make("workspace-original");
+    literal.workspaceMentions[0]!.relativePath = "docs\\guide.md";
+    const newer = { ...supported, supportsLiteralWorkspaceMentionPaths: true };
+    const saveLiteral = client.writeComposerDraft({ ...newer, expectedRevision: 1n,
+      change: { case: "save", value: literal } }, auth);
+    if (process.platform === "win32") {
+      await expect(saveLiteral).rejects.toMatchObject({ code: Code.InvalidArgument });
+    } else {
+      await saveLiteral;
+      await expect(client.getComposerDraft({ ...supported, includeDraft: true }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(client.writeComposerDraft({ ...supported, expectedRevision: 2n,
+        change: { case: "clear", value: true } }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect((await client.getComposerDraft({ ...newer, includeDraft: true }, auth)).state).toMatchObject({
+        revision: 2n, supportsLiteralWorkspaceMentionPaths: true, draft: literal
+      });
+    }
     store.upsertTarget({ ...project, trusted: false }, { workspaceId: "workspace-original" });
-    await expect(client.getComposerDraft({ ...supported, includeDraft: true }, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.getComposerDraft({ ...newer, includeDraft: true }, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
   } finally { store.close(); }
 });
 

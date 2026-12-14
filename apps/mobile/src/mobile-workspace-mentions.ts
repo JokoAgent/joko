@@ -36,6 +36,7 @@ export interface MobileWorkspaceMentionControls {
   readonly backendId: string;
   readonly workspaceId: string;
   readonly workspaceDisplayName: string;
+  readonly allowLiteralBackslash: boolean;
   readonly policy: MobileWorkspaceMentionPolicy;
 }
 
@@ -51,6 +52,7 @@ export function createMobileNewTaskWorkspaceMentionControls(
   const workspace = unique(owner.workspaces, (item) => item.workspaceId === target.workspaceId);
   const policy = mobileWorkspaceMentionPolicy(backend, workspace);
   if (!backend || !workspace || workspace.targetId !== target.targetId || !policy) return undefined;
+  const allowLiteralBackslash = usesPosixWorkspacePaths(workspace);
   return {
     authorityKey,
     surfaceOwnerKey: [
@@ -59,6 +61,7 @@ export function createMobileNewTaskWorkspaceMentionControls(
       workspace.workspaceId,
       entityKey(workspace.version),
       workspace.displayName,
+      allowLiteralBackslash ? "posix" : "win32",
       policy.files ? "file" : "",
       policy.directories ? "directory" : "",
       policy.queueDirectories ? "queue-directory" : "",
@@ -68,6 +71,7 @@ export function createMobileNewTaskWorkspaceMentionControls(
     backendId: backend.backendId,
     workspaceId: workspace.workspaceId,
     workspaceDisplayName: safeWorkspaceLabel(workspace.displayName, workspace.workspaceId),
+    allowLiteralBackslash,
     policy
   };
 }
@@ -133,7 +137,9 @@ export function createMobileWorkspaceMentionControls(
     || entityKey(ownerWorkspace.version) !== entityKey(detailWorkspace.version)) return undefined;
   const ownerPolicy = mobileWorkspaceMentionPolicy(ownerBackend, ownerWorkspace);
   const detailPolicy = mobileWorkspaceMentionPolicy(detailBackend, detailWorkspace);
-  if (!ownerPolicy || !detailPolicy || !samePolicy(ownerPolicy, detailPolicy)) return undefined;
+  const allowLiteralBackslash = usesPosixWorkspacePaths(ownerWorkspace);
+  if (!ownerPolicy || !detailPolicy || !samePolicy(ownerPolicy, detailPolicy)
+    || usesPosixWorkspacePaths(detailWorkspace) !== allowLiteralBackslash) return undefined;
 
   const surfaceOwnerKey = [
     authorityKey,
@@ -141,6 +147,7 @@ export function createMobileWorkspaceMentionControls(
     ownerWorkspace.workspaceId,
     entityKey(ownerWorkspace.version),
     ownerWorkspace.displayName,
+    allowLiteralBackslash ? "posix" : "win32",
     ownerPolicy.files ? "file" : "",
     ownerPolicy.directories ? "directory" : "",
     ownerPolicy.queueDirectories ? "queue-directory" : "",
@@ -154,6 +161,7 @@ export function createMobileWorkspaceMentionControls(
     backendId: detailBackend.backendId,
     workspaceId: detailWorkspace.workspaceId,
     workspaceDisplayName: safeWorkspaceLabel(detailWorkspace.displayName, detailWorkspace.workspaceId),
+    allowLiteralBackslash,
     policy: detailPolicy
   };
 }
@@ -184,18 +192,19 @@ export function projectMobileWorkspaceMentionDirectory(
   entries: readonly WorkspaceEntry[],
   revision: string
 ): MobileWorkspaceMentionDirectory {
-  const parent = canonicalWorkspacePath(parentPath, true);
+  const { allowLiteralBackslash } = controls;
+  const parent = canonicalWorkspacePath(parentPath, true, allowLiteralBackslash);
   if (!revision) throw new Error("The Joko node returned an unfenced Workspace directory.");
-  const projected = sortWorkspaceEntries(entries).flatMap((entry) => {
+  const projected = sortWorkspaceEntries(entries, allowLiteralBackslash).flatMap((entry) => {
     let path: string;
-    try { path = canonicalWorkspacePath(entry.relativePath); }
+    try { path = canonicalWorkspacePath(entry.relativePath, false, allowLiteralBackslash); }
     catch { throw new Error("The Joko node returned an invalid Workspace reference candidate."); }
-    if (entry.workspaceId !== controls.workspaceId || workspaceParentPath(path) !== parent) {
+    if (entry.workspaceId !== controls.workspaceId || workspaceParentPath(path, allowLiteralBackslash) !== parent) {
       throw new Error("The Joko node returned a Workspace reference candidate outside the current directory.");
     }
-    if (entry.kind === FileKind.DIRECTORY) return [candidate(controls.workspaceId, path, entry.displayName, true)];
+    if (entry.kind === FileKind.DIRECTORY) return [candidate(controls, path, entry.displayName, true)];
     if (entry.kind === FileKind.REGULAR && controls.policy.files) {
-      return [candidate(controls.workspaceId, path, entry.displayName, false)];
+      return [candidate(controls, path, entry.displayName, false)];
     }
     return [];
   });
@@ -212,7 +221,7 @@ export function projectMobileWorkspaceMentionFileIndex(
 ): MobileWorkspaceMentionFileIndex {
   if (!controls.policy.files) throw new Error("This Backend does not support Workspace file references.");
   if (!revision) throw new Error("The Joko node returned an unfenced Workspace file index.");
-  const canonical = paths.map((path) => canonicalWorkspacePath(path));
+  const canonical = paths.map((path) => canonicalWorkspacePath(path, false, controls.allowLiteralBackslash));
   if (new Set(canonical).size !== canonical.length) throw new Error("The Joko node returned duplicate Workspace file paths.");
   return { paths: canonical, revision, truncated };
 }
@@ -229,8 +238,8 @@ export function filterMobileWorkspaceMentionCandidates(
   const directories = (directory?.entries ?? []).filter((entry) => entry.directory
     && (`${entry.displayText}\u0000${entry.relativePath}`).normalize("NFC").toLocaleLowerCase().includes(needle));
   const files = controls.policy.files
-    ? (fileIndex?.paths ?? []).filter((path) => (`${workspaceBasename(path)}\u0000${path}`).normalize("NFC").toLocaleLowerCase().includes(needle))
-      .map((path) => candidate(controls.workspaceId, path, "", false))
+    ? (fileIndex?.paths ?? []).filter((path) => (`${workspaceBasename(path, controls.allowLiteralBackslash)}\u0000${path}`).normalize("NFC").toLocaleLowerCase().includes(needle))
+      .map((path) => candidate(controls, path, "", false))
     : [];
   const items = [...directories, ...files].slice(0, maximumVisibleResults);
   const indexTruncated = controls.policy.files && (fileIndex?.truncated ?? false);
@@ -249,11 +258,10 @@ export function assertMobileWorkspaceMentionCandidate(
   if (!controls || value.workspaceId !== controls.workspaceId || typeof value.directory !== "boolean") {
     throw new Error("The Workspace reference owner changed. Reopen the reference list and try again.");
   }
-  const path = canonicalWorkspacePath(value.relativePath);
   if (value.directory ? !controls.policy.directories : !controls.policy.files) {
     throw new Error(`This Backend no longer supports Workspace ${value.directory ? "directory" : "file"} references.`);
   }
-  return candidate(value.workspaceId, path, value.displayText, value.directory);
+  return candidate(controls, value.relativePath, value.displayText, value.directory);
 }
 
 export function assertMobileWorkspaceMentionDraft(
@@ -268,6 +276,7 @@ export function assertMobileWorkspaceMentionDraft(
     if (mention.workspaceId !== controls.workspaceId) {
       throw new Error("A Workspace reference belongs to an earlier task Workspace. Remove or replace it before sending.");
     }
+    canonicalWorkspacePath(mention.relativePath, false, controls.allowLiteralBackslash);
     if (mention.directory ? !controls.policy.directories : !controls.policy.files) {
       throw new Error(`This Backend no longer supports Workspace ${mention.directory ? "directory" : "file"} references. The draft was retained.`);
     }
@@ -290,14 +299,18 @@ export function normalizeMobileWorkspaceLineRange(
 }
 
 function candidate(
-  workspaceId: string,
+  controls: MobileWorkspaceMentionControls,
   relativePath: string,
   displayName: string,
   directory: boolean
 ): MobileWorkspaceMentionCandidate {
-  const path = canonicalWorkspacePath(relativePath);
-  const displayText = safeWorkspaceLabel(displayName, workspaceBasename(path));
-  return { workspaceId, relativePath: path, displayText, directory };
+  const path = canonicalWorkspacePath(relativePath, false, controls.allowLiteralBackslash);
+  const displayText = safeWorkspaceLabel(displayName, workspaceBasename(path, controls.allowLiteralBackslash));
+  return { workspaceId: controls.workspaceId, relativePath: path, displayText, directory };
+}
+
+function usesPosixWorkspacePaths(workspace: WorkspaceDescriptor): boolean {
+  return workspace.serverPathDisplay.startsWith("/") && !workspace.serverPathDisplay.startsWith("//");
 }
 
 function safeWorkspaceLabel(value: string, fallback: string): string {

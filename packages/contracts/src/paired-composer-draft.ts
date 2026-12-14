@@ -88,6 +88,10 @@ export function pairedDraftHasLiteralFileQuotePaths(body: PairedComposerDraft): 
   return body.spans.some(({ value }) => value.case === "fileQuote" && value.value.sourcePath.includes("\\"));
 }
 
+export function pairedDraftHasLiteralWorkspaceMentionPaths(body: PairedComposerDraft): boolean {
+  return body.workspaceMentions.some(mention => mention.relativePath.includes("\\"));
+}
+
 export function pairedDraftInlineMentions(body: PairedComposerDraft) {
   return [
     ...body.sessionMentions.map(value => ({ kind: "session" as const, value })),
@@ -158,7 +162,7 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
           if (!isValidDraftSessionId(mention.value.sourceSessionId) || !isValidDraftSessionId(mention.value.artifactId)) throw invalid();
           break;
         case "workspace":
-          if (!isValidDraftSessionId(mention.value.workspaceId) || !isValidPairedDraftFileQuotePath(mention.value.relativePath)) throw invalid();
+          if (!isValidDraftSessionId(mention.value.workspaceId) || !isValidPairedDraftFileQuotePath(mention.value.relativePath, true)) throw invalid();
           break;
         case "resource": {
           const { resourceId, discoveredRevision, resourceVersion, runtimeGeneration } = mention.value;

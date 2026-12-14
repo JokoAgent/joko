@@ -13689,7 +13689,7 @@ export class MobileClient {
     signal?: AbortSignal
   ): Promise<MobileWorkspaceMentionDirectory> {
     const context = this.#newTaskWorkspaceMentionContext(targetId, expectedSurfaceOwnerKey);
-    const parent = canonicalWorkspacePath(parentPath, true);
+    const parent = canonicalWorkspacePath(parentPath, true, context.controls.allowLiteralBackslash);
     const result = await this.network.listWorkspaceDirectory(
       context.credential,
       context.controls.workspaceId,
@@ -14825,7 +14825,7 @@ export class MobileClient {
     signal?: AbortSignal
   ): Promise<MobileWorkspaceMentionDirectory> {
     const context = this.#workspaceMentionContext(expectedSurfaceOwnerKey);
-    const parent = canonicalWorkspacePath(parentPath, true);
+    const parent = canonicalWorkspacePath(parentPath, true, context.controls.allowLiteralBackslash);
     const result = await this.network.listWorkspaceDirectory(
       context.credential,
       context.controls.workspaceId,
@@ -17486,7 +17486,7 @@ export class MobileClient {
     const mentions = draft.mentions.filter((mention) => mention.kind === "workspace");
     const byParent = new Map<string, typeof mentions>();
     for (const mention of mentions) {
-      const parent = workspaceParentPath(mention.relativePath);
+      const parent = workspaceParentPath(mention.relativePath, controls.allowLiteralBackslash);
       byParent.set(parent, [...(byParent.get(parent) ?? []), mention]);
     }
     for (const [parent, expected] of byParent) {
@@ -17563,7 +17563,7 @@ export class MobileClient {
     const mentions = draft.mentions.filter((mention) => mention.kind === "workspace");
     const byParent = new Map<string, typeof mentions>();
     for (const mention of mentions) {
-      const parent = workspaceParentPath(mention.relativePath);
+      const parent = workspaceParentPath(mention.relativePath, controls.allowLiteralBackslash);
       byParent.set(parent, [...(byParent.get(parent) ?? []), mention]);
     }
     for (const [parent, expected] of byParent) {

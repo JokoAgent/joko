@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
 import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, composerDraftFileDigest, pairedDraftBytes, pairedDraftHasIndexedMentions,
   pairedDraftHasLiteralFileQuotePaths,
+  pairedDraftHasLiteralWorkspaceMentionPaths,
   type ComposerDraftPatch, type ComposerDraftState, type ComposerDraftSummary, type PairedComposerDraft } from "@joko/contracts";
 
 export interface DraftCheckpoint {
@@ -37,7 +38,7 @@ function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; 
   signal: AbortSignal): PairedDraftPort {
   const client = createClient(ComposerDraftService, transport);
   const editor = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true,
-    supportsIndexedMentions: true, supportsLiteralFileQuotePaths: true };
+    supportsIndexedMentions: true, supportsLiteralFileQuotePaths: true, supportsLiteralWorkspaceMentionPaths: true };
   function checked(state?: ComposerDraftState) {
     signal.throwIfAborted();
     if (!state || state.digest !== "" && !/^[a-f0-9]{64}$/u.test(state.digest)) throw new Error("Invalid draft receipt.");
@@ -371,7 +372,8 @@ export function assertNodeSupportsPairedDraftReferences(node: ComposerDraftState
     || draft.workspaceMentions.length && !node.supportsWorkspaceMentions
     || draft.resourceMentions.length && !node.supportsResourceMentions
     || !node.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft)
-    || !node.supportsLiteralFileQuotePaths && pairedDraftHasLiteralFileQuotePaths(draft))) {
+    || !node.supportsLiteralFileQuotePaths && pairedDraftHasLiteralFileQuotePaths(draft)
+    || !node.supportsLiteralWorkspaceMentionPaths && pairedDraftHasLiteralWorkspaceMentionPaths(draft))) {
     throw new LocalOnlyDraft("This node cannot keep structured references in paired drafts.");
   }
 }

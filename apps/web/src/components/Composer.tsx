@@ -51,6 +51,7 @@ import { ComposerAddMenu } from "./ComposerAddMenu.js";
 import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
 import { editImageAttachment } from "../image-attachment.js";
 import { composerCaretTextOffset, composerDirectoryQueryToken, composerMentionCatalog, composerMentionNeedsTrailingSeparator, composerMentionsFromRanges, composerSelectionTextRange, detectComposerInlineMention, firstEnabledComposerMentionIndex, remapComposerInlineMentionRanges, replaceComposerDocumentTextRange, resolveComposerInlineMentionKey, resolveComposerMentionResults, restoreComposerInlineMentionRanges, setComposerCaretTextOffset, type ComposerInlineMentionActivation, type ComposerInlineMentionRange, type ComposerMentionCatalogItem, type ComposerMentionProviderState } from "./composer-inline-mention.js";
+import { workspacePathStyleForRoot } from "./workspace-tree-state.js";
 import { composerMentionsAllowed, resolveComposerMentionPolicy } from "../composer-mention-policy.js";
 import { ContextCapacityRing } from "./ContextCapacityRing.js";
 import { SessionUsageChip } from "./SessionUsageChip.js";
@@ -295,6 +296,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const selectionQuotes = useMemo(() => composerDocumentQuotes(editorDocument), [editorDocument]);
   const mentionCapability = backend?.capabilities.get("input.mention");
   const trustedLocalWorkspace = workspace?.trusted === true && workspace.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
+  const workspacePathStyle = workspacePathStyleForRoot(workspace?.serverPath);
   const mentionPolicy = useMemo(() => resolveComposerMentionPolicy(mentionCapability, trustedLocalWorkspace), [mentionCapability, trustedLocalWorkspace]);
   const directoryReferencesAllowed = composerDirectoryReferencesAllowed(editorDocument, mentionPolicy.directories, workspace?.id);
   const workspaceMentionsAvailable = mentionPolicy.files || mentionPolicy.directories;
@@ -2467,7 +2469,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     if (composerLocked || item.disabled === true || !canMention) return;
     const activation = inlineMentionActivationRef.current;
     if (activation === undefined) return;
-    const directoryToken = item.kind === "directory" && !reference ? composerDirectoryQueryToken(item.path) : undefined;
+    const directoryToken = item.kind === "directory" && !reference ? composerDirectoryQueryToken(item.path, workspacePathStyle === "posix") : undefined;
     const mention = item.mention;
     if (directoryToken !== undefined ? !workspaceMentionsAvailable : mention !== undefined && !composerMentionsAllowed([mention], mentionPolicy, resources)) return;
     if (directoryToken === undefined && mention === undefined) return;
@@ -2695,9 +2697,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       matchingWorkspaceMentionIndex?.paths ?? [],
       mentionPolicy.artifacts ? artifacts ?? [] : [],
       mentionPolicy.sessions ? sessions ?? [] : [],
-      controller.state.snapshot.sessions
+      controller.state.snapshot.sessions,
+      workspacePathStyle
     ).filter((item) => item.kind !== "file" || mentionPolicy.files),
-    [controller.state.snapshot.sessions, matchingWorkspaceMentionIndex?.paths, resources, artifacts, sessions, mentionPolicy, workspaceMentionsAvailable, workspace?.entries, workspace?.id]
+    [controller.state.snapshot.sessions, matchingWorkspaceMentionIndex?.paths, resources, artifacts, sessions, mentionPolicy, workspaceMentionsAvailable, workspace?.entries, workspace?.id, workspacePathStyle]
   );
   const knownWorkspacePaths = useMemo(() => workspace === undefined
     ? []
@@ -2733,8 +2736,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     [matchingWorkspaceMentionIndex, mentionCatalogItems, t]
   );
   const mentionResults = useMemo(
-    () => resolveComposerMentionResults(mentionProviderState, inlineMentionActivation?.query ?? ""),
-    [inlineMentionActivation?.query, mentionProviderState]
+    () => resolveComposerMentionResults(mentionProviderState, inlineMentionActivation?.query ?? "", undefined, workspacePathStyle),
+    [inlineMentionActivation?.query, mentionProviderState, workspacePathStyle]
   );
 
   useEffect(() => {
