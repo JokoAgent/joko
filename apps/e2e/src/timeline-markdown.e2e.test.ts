@@ -125,6 +125,11 @@ describe("mounted Timeline Markdown documents", () => {
     expect((await state()).end).toBeGreaterThan(100);
     await append(lines(39, 26));
     await page.setViewportSize({ width: 980, height: 690 });
+    const navigation = page.locator(".sidebar.is-open").getByRole("button", { name: "Close navigation", exact: true });
+    if (await navigation.isVisible()) {
+      await navigation.click();
+      await navigation.waitFor({ state: "hidden" });
+    }
     await timeline.getByText("Details paragraph 64.", { exact: true }).waitFor({ state: "attached" });
     await expect.poll(anchor).toBeCloseTo(16, 0);
 
