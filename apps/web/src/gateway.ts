@@ -1063,7 +1063,7 @@ import type {
 } from "./model.js";
 import { messageMentionWireText } from "./message-reference.js";
 import { composerDocumentPlainText, normalizeComposerDocument, serializeComposerDocument } from "./composer-quote-document.js";
-import { workspacePathBasename } from "./components/workspace-tree-state.js";
+import { canonicalWorkspaceRelativePath, workspacePathBasename, workspacePathStyleForRoot, type WorkspacePathStyle } from "./components/workspace-tree-state.js";
 import { validInputMessageReferences } from "@joko/contracts";
 import { normalizeComposerInlineMentionRanges } from "./composer-mention-ranges.js";
 import { equalQueueItemTextEdit, queueItemEditProjection } from "./queue-item-edit.js";
@@ -2706,7 +2706,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         if (mentionIndex === undefined) {
           mentionIndex = nextMentionIndex++;
           directoryIndices.set(identity, mentionIndex);
-          mentions.push({ kind: "workspace", id: identity, reference: reference.path, label: workspacePathBasename(reference.path),
+          mentions.push({ kind: "workspace", id: identity, reference: reference.path,
+            label: workspacePathBasename(reference.path, this.workspacePathStyle(reference.workspaceId)),
             workspaceId: reference.workspaceId, directory: true, token: serialized.text.slice(reference.start, reference.end) });
         }
         mentionRanges.push({ start: bodyStart + reference.start, end: bodyStart + reference.end, mentionIndex });
@@ -8807,13 +8808,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (response.relativePaths.length > 30_000) {
       throw new GatewayError("Orchestrator returned an oversized workspace file index.");
     }
-    const paths = response.relativePaths.map(workspaceFileChangeRelativePath);
+    const pathStyle = this.workspacePathStyle(workspaceId);
+    const paths = response.relativePaths.map(path => workspaceFileChangeRelativePath(path, pathStyle));
     if (new Set(paths).size !== paths.length) {
       throw new GatewayError("Orchestrator returned duplicate workspace file-index paths.");
     }
     const revision = response.revision?.etag || response.revision?.value.toString(10) || "";
     if (revision === "") throw new GatewayError("Orchestrator returned an unfenced workspace file index.");
     return { paths, truncated: response.truncated, revision };
+  }
+
+  private workspacePathStyle(workspaceId: string): WorkspacePathStyle {
+    return workspacePathStyleForRoot(this.#rawSnapshot?.workspaces.find(workspace => workspace.workspaceId === workspaceId)?.serverPathDisplay);
   }
 
   async *watchWorkspaceFileChanges(
@@ -8832,7 +8838,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     for await (const response of stream) {
       throwIfAborted(combinedSignal);
       if (response.change === undefined) throw new GatewayError("Orchestrator returned an empty workspace file change.");
-      const change = mapWorkspaceFileChange(response.change);
+      const change = mapWorkspaceFileChange(response.change, this.workspacePathStyle(response.change.workspaceId));
       if (scope.kind === "workspace" && change.workspaceId !== scope.workspaceId) {
         throw new GatewayError("Orchestrator returned a workspace file change outside the requested scope.");
       }
@@ -18512,15 +18518,15 @@ function mapWorkspaceEntry(entry: WorkspaceEntry, statuses: ReadonlyMap<string, 
   };
 }
 
-function mapWorkspaceFileChange(change: WorkspaceFileChange): WorkspaceFileChangeView {
+function mapWorkspaceFileChange(change: WorkspaceFileChange, pathStyle: WorkspacePathStyle): WorkspaceFileChangeView {
   if (change.workspaceId.trim() === "") {
     throw new GatewayError("Orchestrator returned a workspace file change without a workspace ID.");
   }
   const kind = workspaceFileChangeKind(change.kind);
-  const path = change.relativePath === "" ? undefined : workspaceFileChangeRelativePath(change.relativePath);
+  const path = change.relativePath === "" ? undefined : workspaceFileChangeRelativePath(change.relativePath, pathStyle);
   const previousPath = change.previousRelativePath === ""
     ? undefined
-    : workspaceFileChangeRelativePath(change.previousRelativePath);
+    : workspaceFileChangeRelativePath(change.previousRelativePath, pathStyle);
   if ((kind === "overflow" || kind === "resync") && (path !== undefined || previousPath !== undefined)) {
     throw new GatewayError("Orchestrator returned a path on a workspace resync event.");
   }
@@ -18563,19 +18569,12 @@ function workspaceFileChangeKind(value: WorkspaceFileChangeKind): WorkspaceFileC
   }
 }
 
-function workspaceFileChangeRelativePath(value: string): string {
-  if (
-    value === "" ||
-    value.startsWith("/") ||
-    /^[a-z]:[\\/]/iu.test(value) ||
-    value.includes("\\") ||
-    /[\0-\x1f\x7f]/u.test(value)
-  ) throw new GatewayError("Orchestrator returned a non-canonical workspace file change path.");
-  const parts = value.split("/");
-  if (parts.some((part) => part === "" || part === "." || part === "..")) {
-    throw new GatewayError("Orchestrator returned a non-canonical workspace file change path.");
+function workspaceFileChangeRelativePath(value: string, pathStyle: WorkspacePathStyle): string {
+  try {
+    return canonicalWorkspaceRelativePath(value, false, pathStyle);
+  } catch (cause) {
+    throw new GatewayError("Orchestrator returned a non-canonical workspace file change path.", { cause });
   }
-  return value;
 }
 
 function protoWorkspaceEntryListingPolicy(

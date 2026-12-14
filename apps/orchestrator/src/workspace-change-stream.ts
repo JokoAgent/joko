@@ -666,12 +666,11 @@ function workspaceMetadataMilliseconds(value: bigint): number {
 }
 
 function canonicalWatcherPath(raw: string): string | undefined {
-  const value = raw.split(sep).join("/").replace(/\\/gu, "/");
+  const value = slash(raw);
   if (
     value === "" ||
     Buffer.byteLength(value, "utf8") > 4_096 ||
     isAbsolute(value) ||
-    /^[a-z]:\//iu.test(value) ||
     /[\0-\x1f\x7f]/u.test(value) ||
     (process.platform === "win32" && /[:*?"<>|]/u.test(value))
   ) return undefined;

@@ -4648,7 +4648,7 @@ function isGeneratedPath(path: string): boolean {
 }
 
 function toSlash(value: string): string {
-  return value.replace(/\\/g, "/");
+  return value.split(sep).join("/");
 }
 
 function normalizeRelativePath(value: string): string {

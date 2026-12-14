@@ -31,6 +31,28 @@ describe("WorkspaceService", () => {
     await expect(service.preview("workspace", "../outside.txt")).rejects.toThrow(/escapes/);
   });
 
+  it.skipIf(process.platform === "win32")("uses POSIX backslashes literally in workspace listing, search and preview", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-workspace-literal-"));
+    await mkdir(join(root, "\\notes"));
+    await mkdir(join(root, "notes"));
+    await writeFile(join(root, "\\notes", "file.txt"), "literal marker\n");
+    await writeFile(join(root, "notes", "file.txt"), "sibling marker\n");
+    const service = new WorkspaceService();
+    await service.register({ id: "posix", root, displayName: "Literal paths", trusted: true });
+    await expect(service.list("posix", "", { listingPolicy: "document_tree" })).resolves.toEqual([
+      expect.objectContaining({ path: "\\notes", name: "\\notes" }),
+      expect.objectContaining({ path: "notes", name: "notes" })
+    ]);
+    await expect(service.list("posix", "\\notes", { listingPolicy: "document_tree" })).resolves.toEqual([
+      expect.objectContaining({ path: "\\notes/file.txt", name: "file.txt" })
+    ]);
+    await expect(service.search("posix", "literal marker")).resolves.toEqual([
+      expect.objectContaining({ path: "\\notes/file.txt", line: 1 })
+    ]);
+    await expect(service.preview("posix", "\\notes/file.txt")).resolves.toMatchObject({ text: "literal marker\n" });
+    await expect(service.preview("posix", "notes/file.txt")).resolves.toMatchObject({ text: "sibling marker\n" });
+  });
+
   it("keeps supported code extensions in the truncated text path beyond the UTF-8 probe limit", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-workspace-baseline-code-"));
     const names = ["Component.vue", "main.zig", "events.jsonl", "movie.srt", "Gemfile", ".gitignore",

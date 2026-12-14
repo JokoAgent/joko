@@ -1114,8 +1114,7 @@ function validateRelativeFilePath(path: string): string[] {
   if (
     path === ""
     || path.includes("\0")
-    || path.includes("\\")
-    || (process.platform === "win32" && path.includes(":"))
+    || (process.platform === "win32" && /[\\:]/u.test(path))
     || isAbsolute(path)
   ) {
     throw new Error("Workspace rewind path is not a canonical relative file path.");
@@ -1586,7 +1585,7 @@ function boundedErrorMessage(error: unknown): string {
 }
 
 function toSlash(value: string): string {
-  return value.replace(/\\/g, "/");
+  return value.split(sep).join("/");
 }
 
 function errorMessage(error: unknown): string {

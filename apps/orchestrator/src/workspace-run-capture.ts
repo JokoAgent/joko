@@ -309,7 +309,7 @@ function projectDiff(changeSet: WorkspaceChangeSetRecord): WorkspaceDiffProjecti
 function projectUpsertedEntries(changeSet: WorkspaceChangeSetRecord): readonly WorkspaceEntryProjection[] {
   return changeSet.changes.flatMap((change) => {
     if (change.after === undefined) return [];
-    const path = change.path.replace(/\\/gu, "/");
+    const path = change.path;
     return [{
       workspaceId: changeSet.workspaceId,
       relativePath: path,
@@ -342,8 +342,8 @@ function projectGit(state: GitState): WorkspaceGitProjection {
     dirty: state.dirty,
     operationInProgress: false,
     changes: state.changes.map((change) => ({
-      relativePath: change.path.replace(/\\/gu, "/"),
-      ...(change.originalPath === undefined ? {} : { oldRelativePath: change.originalPath.replace(/\\/gu, "/") }),
+      relativePath: change.path,
+      ...(change.originalPath === undefined ? {} : { oldRelativePath: change.originalPath }),
       indexStatus: gitStatus(change.index),
       workingTreeStatus: gitStatus(change.worktree),
       binary: false

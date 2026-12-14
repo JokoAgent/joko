@@ -180,10 +180,10 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
   await mkdir(join(root, "qa-backslash"));
   await writeFile(join(root, "\\qa-backslash", "note.txt"), "literal baseline\n");
   await writeFile(join(root, "qa-backslash", "note.txt"), "sibling baseline\n");
-  await git("add", "--", "\\qa-backslash/note.txt", "qa-backslash/note.txt");
+  await git("add", "--", ":(top,literal)\\qa-backslash/note.txt", ":(top,literal)qa-backslash/note.txt");
   await git("commit", "-m", "Baseline");
   await writeFile(join(root, "\\qa-backslash", "note.txt"), "literal backslash content\n");
-  await git("add", "--", "\\qa-backslash/note.txt");
+  await git("add", "--", ":(top,literal)\\qa-backslash/note.txt");
 
   const manager = await fixture.pair("Literal manager");
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
@@ -201,11 +201,13 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
   await page.getByLabel("Device name").fill("Literal Web");
   await page.locator("form.pair-form button[type=submit]").click();
 
-  const literalDir = page.locator('[data-workspace-tree-row][data-relative-path="\\\\qa-backslash"]');
-  await literalDir.waitFor({ state: "visible" });
+  const literalDir = page.getByRole("treeitem", { name: "\\qa-backslash", exact: true });
+  const plainDir = page.getByRole("treeitem", { name: "qa-backslash", exact: true });
+  await expect.poll(() => literalDir.getAttribute("data-relative-path")).toBe("\\qa-backslash");
+  expect(await plainDir.getAttribute("data-relative-path")).toBe("qa-backslash");
   await literalDir.click();
-  const literalFile = page.locator('[data-workspace-tree-row][data-relative-path="\\\\qa-backslash/note.txt"]');
-  await literalFile.waitFor({ state: "visible" });
+  const literalFile = page.getByRole("treeitem", { name: "note.txt", exact: true });
+  expect(await literalFile.getAttribute("data-relative-path")).toBe("\\qa-backslash/note.txt");
   await literalFile.click();
   await page.locator(".workspace-files-route__document").getByText("literal backslash content").waitFor({ state: "visible" });
   expect(await page.locator(".workspace-files-route__document").textContent()).not.toContain("sibling baseline");

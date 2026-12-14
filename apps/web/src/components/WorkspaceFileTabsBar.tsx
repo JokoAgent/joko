@@ -482,7 +482,7 @@ export function workspaceFileTabCloseSet(action: CloseAction, tabs: readonly str
 }
 
 function workspaceFileName(path: string): string {
-  return path.replaceAll("\\", "/").split("/").at(-1) ?? path;
+  return path.split("/").at(-1) ?? path;
 }
 
 function workspaceFileIcon(path: string): LucideIcon {

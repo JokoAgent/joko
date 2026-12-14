@@ -410,6 +410,26 @@ describe("formal Workspace Files gateway", () => {
     renameGateway.disconnect();
   });
 
+  it("keeps literal POSIX workspace paths in the filename index and rename events", async () => {
+    const previousPath = "\\notes/file.txt", path = "\\notes/renamed.txt";
+    const gateway = await connectedGateway(transportFor(async (method) => {
+      expect(method.localName).toBe("listWorkspaceFiles");
+      return create(ListWorkspaceFilesResponseSchema, {
+        relativePaths: [previousPath, "notes/file.txt"], revision: { etag: "index-1" }
+      });
+    }, snapshotWithWorkspace("/project"), (method) => method.localName === "watchWorkspaceFileChanges"
+      ? workspaceChanges([create(WatchWorkspaceFileChangesResponseSchema, { change: {
+        kind: WorkspaceFileChangeKind.RENAMED, workspaceId: "workspace-1", sequence: 1n,
+        streamRevision: "stream-1", relativePath: path, previousRelativePath: previousPath
+      } })]) : idleStream()));
+    try {
+      await expect(gateway.listWorkspaceFiles("workspace-1")).resolves.toMatchObject({ paths: [previousPath, "notes/file.txt"] });
+      const watcher = gateway.watchWorkspaceFileChanges({ kind: "workspace", workspaceId: "workspace-1" });
+      await expect(watcher.next()).resolves.toMatchObject({ value: { kind: "renamed", previousPath, path } });
+      await watcher.return(undefined);
+    } finally { gateway.disconnect(); }
+  });
+
   it("forwards one directory page and preserves every public entry field", async () => {
     const calls: any[] = [];
     const transport = transportFor(async (method, input) => {
@@ -1086,12 +1106,13 @@ function blobResponse(path: string) {
   } });
 }
 
-function snapshotWithWorkspace(): ReturnType<typeof create<typeof SnapshotSchema>> {
+function snapshotWithWorkspace(serverPathDisplay = ""): ReturnType<typeof create<typeof SnapshotSchema>> {
   return create(SnapshotSchema, {
     workspaces: [{
       workspaceId: "workspace-1",
       targetId: "target-1",
       displayName: "Workspace",
+      serverPathDisplay,
       location: { kind: { case: "serviceNode", value: {} } },
       git: {
         changes: [{
