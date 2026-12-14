@@ -13,7 +13,7 @@ import { QueueInputPreview } from "./QueueInputPreview.js";
 import { canEditSharedQueueItem } from "../task-sharing.js";
 import { classifyComposerInternalDrop } from "./composer-internal-drop.js";
 import { standaloneComposerWorkspacePath } from "./composer-paste-pipeline.js";
-import { canonicalWorkspaceRelativePath, WORKSPACE_ENTRY_DRAG_MIME } from "./workspace-tree-state.js";
+import { canonicalWorkspaceRelativePath, workspacePathStyleForRoot, WORKSPACE_ENTRY_DRAG_MIME } from "./workspace-tree-state.js";
 
 interface QueueEditLock {
   readonly queueItemId: string;
@@ -631,7 +631,7 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
                   event.dataTransfer.dropEffect = "copy";
                 }} onDrop={(event) => {
                   if (editUnavailable || guest || !directoryWorkspace || editLockRef.current?.queueItemId !== item.id) return;
-                  const source = classifyComposerInternalDrop(event.dataTransfer, directoryWorkspace.id, true);
+                  const source = classifyComposerInternalDrop(event.dataTransfer, directoryWorkspace.id, true, workspacePathStyleForRoot(directoryWorkspace.serverPath));
                   if (source.kind !== "ready" || source.insertion.attrs.directoryWorkspaceId !== directoryWorkspace.id) return;
                   event.preventDefault();
                   event.stopPropagation();
@@ -644,7 +644,7 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
                   const candidate = standaloneComposerWorkspacePath(text, directoryWorkspace.serverPath);
                   if (candidate === undefined) return;
                   let path: string;
-                  try { path = canonicalWorkspaceRelativePath(candidate); } catch { return; }
+                  try { path = canonicalWorkspaceRelativePath(candidate, false, workspacePathStyleForRoot(directoryWorkspace.serverPath)); } catch { return; }
                   const editor = event.currentTarget;
                   const { selectionStart: start, selectionEnd: end, value } = editor;
                   const plain = `${value.slice(0, start)}${text}${value.slice(end)}`;

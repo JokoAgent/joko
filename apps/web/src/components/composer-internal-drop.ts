@@ -10,7 +10,7 @@ import {
 } from "./composer-route-reference-resolution.js";
 import {
   WORKSPACE_ENTRY_DRAG_MIME,
-  decodeWorkspaceEntryDragPayload
+  decodeWorkspaceEntryDragPayload, type WorkspacePathStyle
 } from "./workspace-tree-state.js";
 
 export const SESSION_LINK_DRAG_MIME = "application/x-joko-session-link";
@@ -41,9 +41,9 @@ export type ComposerInternalDropState =
 export function resolveComposerInternalDrop(
   dataTransfer: ComposerInternalDropDataTransfer,
   workspaceId: string | undefined,
-  directoryMentionsSupported = false
+  directoryMentionsSupported = false, pathStyle: WorkspacePathStyle = "win32"
 ): ComposerInternalDropInsertion | undefined {
-  const state = classifyComposerInternalDrop(dataTransfer, workspaceId, directoryMentionsSupported);
+  const state = classifyComposerInternalDrop(dataTransfer, workspaceId, directoryMentionsSupported, pathStyle);
   return state.kind === "ready" ? state.insertion : undefined;
 }
 
@@ -55,7 +55,7 @@ export function resolveComposerInternalDrop(
 export function classifyComposerInternalDrop(
   dataTransfer: ComposerInternalDropDataTransfer,
   workspaceId: string | undefined,
-  directoryMentionsSupported = false
+  directoryMentionsSupported = false, pathStyle: WorkspacePathStyle = "win32"
 ): ComposerInternalDropState {
   const workspaceRaw = readDropData(dataTransfer, WORKSPACE_ENTRY_DRAG_MIME);
   const sessionRaw = readDropData(dataTransfer, SESSION_LINK_DRAG_MIME).trim();
@@ -64,7 +64,7 @@ export function classifyComposerInternalDrop(
   if (!claimsWorkspace && !claimsSession) return { kind: "none" };
 
   if (workspaceRaw !== "") {
-    const workspace = decodeWorkspaceEntryDragPayload(workspaceRaw);
+    const workspace = decodeWorkspaceEntryDragPayload(workspaceRaw, pathStyle);
     if (workspace === undefined || workspaceId === undefined || workspace.workspaceId !== workspaceId) return { kind: "invalid" };
     const directoryMention = workspace.kind === "directory" && directoryMentionsSupported;
     return {

@@ -254,12 +254,15 @@ export function resolveWorkspaceTreeKeyboardAction(
   return undefined;
 }
 
-export function normalizeWorkspaceFileIndex(paths: readonly string[]): readonly string[] {
+export function normalizeWorkspaceFileIndex(
+  paths: readonly string[],
+  pathStyle: WorkspacePathStyle = "win32"
+): readonly string[] {
   if (!Array.isArray(paths)) throw new TypeError("Workspace file index must be an array.");
   const seen = new Set<string>();
   const normalized: string[] = [];
   for (const value of paths) {
-    const path = canonicalWorkspaceRelativePath(value);
+    const path = canonicalWorkspaceRelativePath(value, false, pathStyle);
     if (seen.has(path)) continue;
     seen.add(path);
     normalized.push(path);
@@ -270,7 +273,8 @@ export function normalizeWorkspaceFileIndex(paths: readonly string[]): readonly 
 export function filterWorkspaceFiles(
   query: string,
   paths: readonly string[],
-  limit = WORKSPACE_FILTER_RESULT_LIMIT
+  limit = WORKSPACE_FILTER_RESULT_LIMIT,
+  pathStyle: WorkspacePathStyle = "win32"
 ): readonly string[] {
   const normalizedLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : WORKSPACE_FILTER_RESULT_LIMIT;
   const needle = query.trim().toLocaleLowerCase();
@@ -278,7 +282,7 @@ export function filterWorkspaceFiles(
   const basenameMatches: string[] = [];
   const pathMatches: string[] = [];
   for (const path of paths) {
-    const canonical = canonicalWorkspaceRelativePath(path);
+    const canonical = canonicalWorkspaceRelativePath(path, false, pathStyle);
     const lower = canonical.toLocaleLowerCase();
     if (!lower.includes(needle)) continue;
     const basename = lower.slice(lower.lastIndexOf("/") + 1);
@@ -289,11 +293,12 @@ export function filterWorkspaceFiles(
 }
 
 export function groupWorkspaceSearchMatches(
-  matches: readonly WorkspaceFilesSearchMatch[]
+  matches: readonly WorkspaceFilesSearchMatch[],
+  pathStyle: WorkspacePathStyle = "win32"
 ): readonly WorkspaceFilesSearchGroup[] {
   const grouped = new Map<string, WorkspaceFilesSearchMatch[]>();
   for (const match of matches) {
-    const path = canonicalWorkspaceRelativePath(match.path);
+    const path = canonicalWorkspaceRelativePath(match.path, false, pathStyle);
     const values = grouped.get(path) ?? [];
     values.push(match);
     grouped.set(path, values);
@@ -311,26 +316,33 @@ function workspaceSearchSubmatchIdentity(values: readonly WorkspaceFilesSearchSu
 
 export function createWorkspaceEntryDragPayload(
   workspaceId: string,
-  entry: WorkspaceFilesEntryView
+  entry: WorkspaceFilesEntryView,
+  pathStyle: WorkspacePathStyle = "win32"
 ): WorkspaceEntryDragPayload {
   const safeWorkspaceId = canonicalWorkspaceId(workspaceId);
-  const path = canonicalWorkspaceRelativePath(entry.path);
-  const name = canonicalWorkspaceBasename(entry.name);
-  if (workspacePathBasename(path) !== name) throw new TypeError("Workspace drag entry name does not match its path.");
+  const path = canonicalWorkspaceRelativePath(entry.path, false, pathStyle);
+  const name = canonicalWorkspaceBasename(entry.name, pathStyle);
+  if (workspacePathBasename(path, pathStyle) !== name) throw new TypeError("Workspace drag entry name does not match its path.");
   if (entry.kind !== "file" && entry.kind !== "directory") throw new TypeError("Workspace drag entry kind is invalid.");
   return { version: 1, workspaceId: safeWorkspaceId, kind: entry.kind, path, name };
 }
 
-export function encodeWorkspaceEntryDragPayload(payload: WorkspaceEntryDragPayload): string {
+export function encodeWorkspaceEntryDragPayload(
+  payload: WorkspaceEntryDragPayload,
+  pathStyle: WorkspacePathStyle = "win32"
+): string {
   return JSON.stringify(createWorkspaceEntryDragPayload(payload.workspaceId, {
     path: payload.path,
     name: payload.name,
     kind: payload.kind
-  }));
+  }, pathStyle));
 }
 
 /** Decode only the bounded, canonical payload emitted by the workspace tree. */
-export function decodeWorkspaceEntryDragPayload(raw: string): WorkspaceEntryDragPayload | undefined {
+export function decodeWorkspaceEntryDragPayload(
+  raw: string,
+  pathStyle: WorkspacePathStyle = "win32"
+): WorkspaceEntryDragPayload | undefined {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > MAXIMUM_PATH_BYTES * 2) return undefined;
   try {
     const value: unknown = JSON.parse(raw);
@@ -347,7 +359,7 @@ export function decodeWorkspaceEntryDragPayload(raw: string): WorkspaceEntryDrag
       kind: record.kind,
       path: record.path,
       name: record.name
-    });
+    }, pathStyle);
   } catch {
     return undefined;
   }
@@ -356,26 +368,37 @@ export function decodeWorkspaceEntryDragPayload(raw: string): WorkspaceEntryDrag
 export function loadWorkspaceExpandedPaths(
   workspaceId: string,
   storage: WorkspaceFilesStorage | undefined,
-  showIgnored = false
+  showIgnored = false,
+  pathStyle: WorkspacePathStyle = "win32"
 ): ReadonlySet<string> {
   const safeWorkspaceId = canonicalWorkspaceId(workspaceId);
   const bag = loadExpandedBag(storage, expandedStorageKey(showIgnored));
   const record = bag.workspaces.find((workspace) => workspace.workspaceId === safeWorkspaceId);
   if (record === undefined) return new Set();
-  return new Set(record.paths);
+  const valid: string[] = [];
+  for (const path of record.paths) {
+    try {
+      const canonical = canonicalWorkspaceRelativePath(path, false, pathStyle);
+      if (canonical === path) valid.push(canonical);
+    } catch {
+      // Ignore persisted paths incompatible with the workspace's current platform style.
+    }
+  }
+  return new Set(valid);
 }
 
 export function saveWorkspaceExpandedPaths(
   workspaceId: string,
   expanded: ReadonlySet<string>,
   storage: WorkspaceFilesStorage | undefined,
-  showIgnored = false
+  showIgnored = false,
+  pathStyle: WorkspacePathStyle = "win32"
 ): void {
   if (storage === undefined) return;
   const safeWorkspaceId = canonicalWorkspaceId(workspaceId);
   const paths = [...expanded]
     .filter((path) => path !== "")
-    .map((path) => canonicalWorkspaceRelativePath(path))
+    .map((path) => canonicalWorkspaceRelativePath(path, false, pathStyle))
     .slice(0, MAXIMUM_EXPANDED_PATHS);
   const key = expandedStorageKey(showIgnored);
   const bag = loadExpandedBag(storage, key);
@@ -392,13 +415,14 @@ export function saveWorkspaceExpandedPaths(
 export function rewriteWorkspacePathPrefix(
   paths: ReadonlySet<string>,
   oldPath: string,
-  newPath: string
+  newPath: string,
+  pathStyle: WorkspacePathStyle = "win32"
 ): ReadonlySet<string> {
-  const oldCanonical = canonicalWorkspaceRelativePath(oldPath);
-  const newCanonical = canonicalWorkspaceRelativePath(newPath);
+  const oldCanonical = canonicalWorkspaceRelativePath(oldPath, false, pathStyle);
+  const newCanonical = canonicalWorkspaceRelativePath(newPath, false, pathStyle);
   const rewritten = new Set<string>();
   for (const path of paths) {
-    const canonical = canonicalWorkspaceRelativePath(path);
+    const canonical = canonicalWorkspaceRelativePath(path, false, pathStyle);
     if (canonical === oldCanonical) rewritten.add(newCanonical);
     else if (canonical.startsWith(`${oldCanonical}/`)) rewritten.add(`${newCanonical}/${canonical.slice(oldCanonical.length + 1)}`);
     else rewritten.add(canonical);
@@ -406,8 +430,12 @@ export function rewriteWorkspacePathPrefix(
   return rewritten;
 }
 
-export function removeWorkspacePathPrefix(paths: ReadonlySet<string>, prefix: string): ReadonlySet<string> {
-  const canonicalPrefix = canonicalWorkspaceRelativePath(prefix);
+export function removeWorkspacePathPrefix(
+  paths: ReadonlySet<string>,
+  prefix: string,
+  pathStyle: WorkspacePathStyle = "win32"
+): ReadonlySet<string> {
+  const canonicalPrefix = canonicalWorkspaceRelativePath(prefix, false, pathStyle);
   return new Set([...paths].filter((path) => path !== canonicalPrefix && !path.startsWith(`${canonicalPrefix}/`)));
 }
 
@@ -454,7 +482,9 @@ function loadExpandedBag(storage: WorkspaceFilesStorage | undefined, key: string
         const seenPaths = new Set<string>();
         for (const path of value.paths as unknown[]) {
           if (typeof path !== "string" || path === "") return { version: 1, workspaces: [] };
-          const canonical = canonicalWorkspaceRelativePath(path);
+          // The shared bag spans both POSIX and Windows workspaces; validate structurally here
+          // and enforce each workspace's exact platform pathStyle when reading that entry.
+          const canonical = canonicalWorkspaceRelativePath(path, false, "posix");
           if (canonical !== path || seenPaths.has(canonical)) return { version: 1, workspaces: [] };
           paths.push(canonical);
           seenPaths.add(canonical);

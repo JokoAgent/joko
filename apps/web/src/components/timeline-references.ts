@@ -1,5 +1,5 @@
 import { parseComposerRouteReference } from "./composer-paste-pipeline.js";
-import { canonicalWorkspaceRelativePath } from "./workspace-tree-state.js";
+import { canonicalWorkspaceRelativePath, type WorkspacePathStyle } from "./workspace-tree-state.js";
 import { workspaceFilesHash } from "../workspace-files-navigation.js";
 import { scanChatUrls } from "../chat-url-boundary.js";
 import type { TimelineInputMentionRangeView, TimelineInputMentionView } from "../model.js";
@@ -17,7 +17,7 @@ export type SentMessageReferenceSegment =
 const SENT_REFERENCE_PATTERN = /\[([^\]\n]{1,240})\]\(([^)\s]{1,2048})\)|(?:joko:\/\/app[^\s"'<>]*?#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+|https?:\/\/)/giu;
 const TRAILING_REFERENCE_PUNCTUATION = /[.,;:!?]+$/u;
 
-export function resolveTimelineReference(rawValue: string, sessionId: string): TimelineReferenceTarget | undefined {
+export function resolveTimelineReference(rawValue: string, sessionId: string, pathStyle: WorkspacePathStyle = "win32"): TimelineReferenceTarget | undefined {
   const value = rawValue.trim();
   const external = safeExternalUrl(value);
   if (external !== undefined) return { kind: "external", href: external };
@@ -37,7 +37,7 @@ export function resolveTimelineReference(rawValue: string, sessionId: string): T
       : { kind: "project", href, projectId: route.projectId };
   }
 
-  const local = normalizeWorkspaceReference(value);
+  const local = normalizeWorkspaceReference(value, pathStyle);
   if (local === undefined) return undefined;
   return {
     kind: "workspace",
@@ -50,7 +50,7 @@ export function resolveTimelineReference(rawValue: string, sessionId: string): T
   };
 }
 
-export function parseSentMessageReferences(text: string, sessionId: string): readonly SentMessageReferenceSegment[] {
+export function parseSentMessageReferences(text: string, sessionId: string, pathStyle: WorkspacePathStyle = "win32"): readonly SentMessageReferenceSegment[] {
   const result: SentMessageReferenceSegment[] = [];
   SENT_REFERENCE_PATTERN.lastIndex = 0;
   let cursor = 0;
@@ -78,7 +78,7 @@ export function parseSentMessageReferences(text: string, sessionId: string): rea
       rawTarget = trimmed;
       SENT_REFERENCE_PATTERN.lastIndex = match.index + consumedText.length;
     }
-    const target = resolveTimelineReference(rawTarget, sessionId);
+    const target = resolveTimelineReference(rawTarget, sessionId, pathStyle);
     if (target === undefined) continue;
     if (match.index > cursor) result.push({ kind: "text", text: text.slice(cursor, match.index) });
     result.push({
@@ -135,11 +135,12 @@ export function sentInputMentionSegments(
 export function resolveSentWorkspaceMention(
   mention: Extract<TimelineInputMentionView, { readonly kind: "workspace" }>,
   sessionId: string,
-  workspaceId: string | undefined
+  workspaceId: string | undefined,
+  pathStyle: WorkspacePathStyle = "win32"
 ): TimelineReferenceTarget | undefined {
   if (workspaceId === undefined || mention.workspaceId !== workspaceId) return undefined;
   try {
-    const path = canonicalWorkspaceRelativePath(mention.relativePath);
+    const path = canonicalWorkspaceRelativePath(mention.relativePath, false, pathStyle);
     if (path !== mention.relativePath) return undefined;
     const lineRange = mention.lineRange;
     if (lineRange !== undefined && (mention.directory || !Number.isSafeInteger(lineRange.startLine)
@@ -192,7 +193,7 @@ export function safeExternalUrl(value: string | undefined): string | undefined {
 
 const LINE_ANCHOR_SUFFIX_RE = /#L([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?(?:-L?([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?)?$/u;
 
-function normalizeWorkspaceReference(value: string): { readonly path: string; readonly directory: boolean; readonly line?: number; readonly column?: number } | undefined {
+function normalizeWorkspaceReference(value: string, pathStyle: WorkspacePathStyle = "win32"): { readonly path: string; readonly directory: boolean; readonly line?: number; readonly column?: number } | undefined {
   if (value === "" || value.startsWith("#")) return undefined;
   if (/^[A-Za-z][A-Za-z\d+.-]*:/u.test(value) && !/^[^/\\:]+\.[A-Za-z\d_-]+:[1-9]\d*(?::[1-9]\d*)?$/u.test(value)) return undefined;
   let decoded: string;
@@ -225,7 +226,7 @@ function normalizeWorkspaceReference(value: string): { readonly path: string; re
   const directory = /\/$/u.test(decoded);
   const candidate = decoded.replace(/^\.\//u, "").replace(/\/$/u, "");
   try {
-    const path = canonicalWorkspaceRelativePath(candidate);
+    const path = canonicalWorkspaceRelativePath(candidate, false, pathStyle);
     const rawLine = anchorLine ?? (lineSuffix?.[1] === undefined ? undefined : Number(lineSuffix[1]));
     const line = rawLine;
     // line already numeric

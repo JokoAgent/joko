@@ -43,6 +43,7 @@ import { InteractionDialog } from "./InteractionDialog.js";
 import { InteractionPromptHost } from "./InteractionPortal.js";
 import { InputHandoffPanel } from "./InputHandoffCard.js";
 import { MessageDeleteDialog } from "./MessageDeleteDialog.js";
+import { workspacePathStyleForRoot } from "./workspace-tree-state.js";
 import { MessageForkDialog } from "./MessageForkDialog.js";
 import { MessageRewindDialog, type MessageRewindPreviewState } from "./MessageRewindDialog.js";
 import { canRestoreRewindFiles, RewindFilePaths } from "./RewindFilePaths.js";
@@ -3026,6 +3027,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         scheduleProfile={controller.state.activeProfile === undefined ? undefined : { profileId: controller.state.activeProfile.id, serverId: controller.state.activeProfile.serverId }}
         sessionName={session.name}
         workspaceId={canOpenWorkspaceReferences && controller.state.connectionState === "connected" ? workspace?.id : undefined}
+        workspacePathStyle={workspacePathStyleForRoot(workspace?.serverPath)}
         onReadArtifact={controller.state.connectionState === "connected" ? controller.readSessionArtifact : undefined}
         items={timelineWithPersonalReports}
         sessionActive={running}

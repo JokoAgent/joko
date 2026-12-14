@@ -13,6 +13,7 @@ import type { ArtifactDownloadContext, ArtifactDownloadOutcome, ArtifactView, Op
 import type { Translator } from "./types.js";
 import { WorkspaceImageLightbox } from "./WorkspaceImageLightbox.js";
 import { parseSentMessageReferences, resolveSentSessionMention, resolveSentWorkspaceMention, resolveTimelineReference, sentInputMentionSegments, type TimelineReferenceTarget } from "./timeline-references.js";
+import type { WorkspacePathStyle } from "./workspace-tree-state.js";
 import "./timeline-references.css";
 
 export const TimelineLinkSourceContext = createContext("");
@@ -33,6 +34,7 @@ export interface TimelineReferenceActions {
   readonly t: Translator;
   readonly sourceKey?: string;
   readonly workspaceId?: string;
+  readonly workspacePathStyle?: WorkspacePathStyle;
   readonly onReadArtifact?: OperationApi["readSessionArtifact"];
   readonly renderArtifactPreview?: (artifact: ArtifactView, trigger: HTMLElement, onClose: () => void) => ReactNode;
   readonly onOpenHttpLink?: (url: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
@@ -51,7 +53,7 @@ export function SentMessageReferenceText({ text, inputMentions = [], mentionRang
   const segments = useMemo(() => sentInputMentionSegments(text, inputMentions, mentionRanges), [text, inputMentions, mentionRanges]);
   return <span className="message-user__text">{segments.map((segment, index) => segment.kind === "mention"
     ? <SentInputMention key={`mention:${index}`} mention={segment.mention} actions={{ ...actions, sourceKey: actions.sourceKey ?? text }}>{segment.text}</SentInputMention>
-    : parseSentMessageReferences(segment.text, actions.sessionId).map((reference, referenceIndex) => reference.kind === "text"
+    : parseSentMessageReferences(segment.text, actions.sessionId, actions.workspacePathStyle).map((reference, referenceIndex) => reference.kind === "text"
       ? <span key={`text:${index}:${referenceIndex}`}>{reference.text}</span>
       : <TimelineReferenceLink
         target={reference.target}
@@ -79,7 +81,7 @@ function SentInputMention({ mention, actions, children }: {
 }): JSX.Element {
   if (mention.kind === "artifact") return <TimelineArtifactMention mention={mention} actions={actions}>{children}</TimelineArtifactMention>;
   const target = mention.kind === "workspace"
-    ? resolveSentWorkspaceMention(mention, actions.sessionId, actions.workspaceId)
+    ? resolveSentWorkspaceMention(mention, actions.sessionId, actions.workspaceId, actions.workspacePathStyle)
     : mention.kind === "session"
       ? resolveSentSessionMention(mention, actions.sessionId)
       : undefined;
@@ -159,7 +161,7 @@ export function TimelineMarkdownLink({ href, children, actions, anchorProps }: {
   readonly actions: TimelineReferenceActions;
   readonly anchorProps?: Omit<JSX.IntrinsicElements["a"], "children" | "href">;
 }): JSX.Element {
-  const target = href === undefined ? undefined : resolveTimelineReference(href, actions.sessionId);
+  const target = href === undefined ? undefined : resolveTimelineReference(href, actions.sessionId, actions.workspacePathStyle);
   if (target === undefined) return <span>{children}</span>;
   return <TimelineReferenceLink
     target={target}
@@ -174,7 +176,7 @@ export function TimelineMarkdownImage({ src, alt, actions, t }: {
   readonly actions: TimelineReferenceActions;
   readonly t: Translator;
 }): JSX.Element {
-  const target = src === undefined ? undefined : resolveTimelineReference(src, actions.sessionId);
+  const target = src === undefined ? undefined : resolveTimelineReference(src, actions.sessionId, actions.workspacePathStyle);
   if (target?.kind === "workspace" && !target.directory && actions.onLoadWorkspaceAsset !== undefined) {
     return <TimelineWorkspaceImage key={JSON.stringify([actions.ownerKey, target.path])} path={target.path} alt={alt} actions={actions} t={t} />;
   }

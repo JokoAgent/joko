@@ -96,7 +96,8 @@ export function questionWorkspaceReference(raw: string, workspaceRoot?: string):
   } else {
     try { path = decodeURIComponent(path); } catch { return undefined; }
   }
-  const windows = /^[A-Za-z]:[\\/]/u.test(path) || /^[A-Za-z]:[\\/]/u.test(workspaceRoot ?? "");
+  const windows = workspaceRoot === undefined || workspaceRoot === ""
+    || /^[A-Za-z]:[\\/]/u.test(path) || /^[A-Za-z]:[\\/]/u.test(workspaceRoot) || workspaceRoot.startsWith("\\\\");
   if (windows) path = path.replace(/\\/gu, "/");
   if (path.startsWith("/") || /^[A-Za-z]:\//u.test(path)) {
     if (!workspaceRoot) return undefined;
@@ -109,7 +110,7 @@ export function questionWorkspaceReference(raw: string, workspaceRoot?: string):
   for (const segment of path.split("/")) {
     if (!segment || segment === ".") continue;
     if (segment === "..") { if (!segments.length) return undefined; segments.pop(); }
-    else { if (/[\\:\u0000-\u001f\u007f]/u.test(segment)) return undefined; segments.push(segment); }
+    else { if ((windows ? /[\\:\u0000-\u001f\u007f]/u : /[\u0000-\u001f\u007f]/u).test(segment)) return undefined; segments.push(segment); }
   }
   if (!segments.length) return undefined;
   return segments.map(encodeURIComponent).join("/") + (suffix ? `:${suffix[1]}${suffix[3] ? `:${suffix[3]}` : ""}` : "");

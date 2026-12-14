@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -161,4 +161,62 @@ mountedIt("keeps the Review and Files inspector usable across focus, collapse, r
       && panel.right <= innerWidth && panel.bottom <= innerHeight
       && main !== undefined && Math.abs(main.right - panel.left) <= 1 && node.contains(hit);
   }), visible => visible, "the attached inspector and task side by side within the 900px viewport");
+});
+
+mountedIt.skipIf(process.platform === "win32")("opens and reviews a POSIX literal-backslash path in Files and Changes without conflating sibling directories", { timeout: 120_000 }, async () => {
+  fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [{
+    ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
+      { key: "workspace.diff", supported: true }, { key: "workspace.diff.sources", supported: true },
+      { key: "workspace.files", supported: true }]
+  }] });
+  const root = fixture.workspaceDirectory;
+  const git = (...args: string[]) => execute("git", args, { cwd: root, windowsHide: true });
+  await git("init", "-b", "main");
+  await git("config", "user.name", "Literal Owner");
+  await git("config", "user.email", "literal@example.test");
+  await git("config", "core.autocrlf", "false");
+  await mkdir(join(root, "\\qa-backslash"));
+  await mkdir(join(root, "qa-backslash"));
+  await writeFile(join(root, "\\qa-backslash", "note.txt"), "literal baseline\n");
+  await writeFile(join(root, "qa-backslash", "note.txt"), "sibling baseline\n");
+  await git("add", "--", "\\qa-backslash/note.txt", "qa-backslash/note.txt");
+  await git("commit", "-m", "Baseline");
+  await writeFile(join(root, "\\qa-backslash", "note.txt"), "literal backslash content\n");
+  await git("add", "--", "\\qa-backslash/note.txt");
+
+  const manager = await fixture.pair("Literal manager");
+  const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+    backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), displayName: "POSIX backslash review"
+  })));
+  const challenge = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Literal Web" });
+  if (!challenge.challenge) throw new Error("Pairing did not return a challenge.");
+  browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1366, height: 960 }, reducedMotion: "reduce" });
+  await page.goto(`${fixture.baseUrl}/#/files/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
+  await page.locator(".connection-tabs > button").nth(2).click();
+  await page.locator("details.device-authorization__manual > summary").click();
+  await page.getByLabel("Joko node address").fill(fixture.baseUrl);
+  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challenge.challengeId));
+  await page.getByLabel("Device name").fill("Literal Web");
+  await page.locator("form.pair-form button[type=submit]").click();
+
+  const literalDir = page.locator('[data-workspace-tree-row][data-relative-path="\\\\qa-backslash"]');
+  await literalDir.waitFor({ state: "visible" });
+  await literalDir.click();
+  const literalFile = page.locator('[data-workspace-tree-row][data-relative-path="\\\\qa-backslash/note.txt"]');
+  await literalFile.waitFor({ state: "visible" });
+  await literalFile.click();
+  await page.locator(".workspace-files-route__document").getByText("literal backslash content").waitFor({ state: "visible" });
+  expect(await page.locator(".workspace-files-route__document").textContent()).not.toContain("sibling baseline");
+
+  await page.evaluate(hash => { location.hash = hash; }, `#/tasks/${encodeURIComponent(sessionId)}`);
+  await page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Add tab", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Changes", exact: true }).click();
+  await page.getByRole("combobox", { name: "Review source", exact: true }).click();
+  await page.getByRole("option", { name: "Staged changes", exact: true }).click();
+  const added = page.locator(".review-diff-line--added").filter({ hasText: "literal backslash content" });
+  await added.waitFor({ state: "visible" });
+  expect(await page.locator(".workspace-review-file").textContent()).toContain("\\qa-backslash/note.txt");
+  expect(await page.locator(".workspace-review-file").textContent()).not.toContain("sibling baseline");
 });

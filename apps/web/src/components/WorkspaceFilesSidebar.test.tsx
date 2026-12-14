@@ -487,18 +487,18 @@ function mountDirectoryHost(searchWorkspace: WorkspaceFilesSidebarProps["searchW
   return {
     container,
     requests,
-    render: async (workspaceId: string, selectedPath?: string, overrides: Partial<Pick<WorkspaceFilesSidebarProps, "loadDirectory" | "ignoredDirectories">> = {}) => {
+    render: async (workspaceId: string, selectedPath?: string, overrides: Partial<Pick<WorkspaceFilesSidebarProps, "loadDirectory" | "ignoredDirectories" | "pathStyle" | "onSelectFile" | "initialFileIndex">> = {}) => {
       await act(async () => root.render(<WorkspaceFilesSidebar
         ref={ref}
         workspaceId={workspaceId}
         {...(selectedPath === undefined ? {} : { selectedPath })}
         workspaceDisplayName={workspaceId}
         loadDirectory={loadDirectory}
-        {...overrides}
         searchWorkspace={searchWorkspace}
         onSelectFile={() => undefined}
         onOpenSearchMatch={() => undefined}
         onLeaveDocumentMode={() => undefined}
+        {...overrides}
       />));
     },
     invalidateBurst: async () => {
@@ -542,5 +542,48 @@ describe("splitWorkspaceSearchPreview", () => {
   it("shows a terminal provider reason and only falls back for an empty message", () => {
     expect(workspaceSearchErrorText(" ripgrep is unavailable. ", "Workspace search failed.")).toBe("ripgrep is unavailable.");
     expect(workspaceSearchErrorText("", "Workspace search failed.")).toBe("Workspace search failed.");
+  });
+
+  it("expands, filters, and selects POSIX literal-backslash paths without throwing while keeping win32 strict", async () => {
+    const selected: string[] = [];
+    const posixHost = mountDirectoryHost();
+    await posixHost.render("workspace-posix", undefined, {
+      pathStyle: "posix",
+      initialFileIndex: { paths: ["\\qa-backslash/note.txt", "qa-backslash/note.txt"], truncated: false },
+      onSelectFile: ({ path }) => { selected.push(path); }
+    });
+    expect(posixHost.requests).toHaveLength(1);
+    expect(posixHost.requests[0]?.parentPath).toBe("");
+    await act(async () => {
+      posixHost.requests[0]!.resolve([
+        { path: "\\qa-backslash", name: "\\qa-backslash", kind: "directory" },
+        { path: "qa-backslash", name: "qa-backslash", kind: "directory" }
+      ]);
+    });
+    const literalDir = Array.from(posixHost.container.querySelectorAll<HTMLButtonElement>("[data-workspace-tree-row]"))
+      .find((el) => el.dataset.relativePath === "\\qa-backslash") ?? null;
+    expect(literalDir).not.toBeNull();
+    await act(async () => { literalDir!.click(); });
+    expect(posixHost.requests).toHaveLength(2);
+    expect(posixHost.requests[1]?.parentPath).toBe("\\qa-backslash");
+    await act(async () => {
+      posixHost.requests[1]!.resolve([
+        { path: "\\qa-backslash/note.txt", name: "note.txt", kind: "file" }
+      ]);
+    });
+    const literalFile = Array.from(posixHost.container.querySelectorAll<HTMLButtonElement>("[data-workspace-tree-row]"))
+      .find((el) => el.dataset.relativePath === "\\qa-backslash/note.txt") ?? null;
+    expect(literalFile).not.toBeNull();
+    await act(async () => { literalFile!.click(); });
+    expect(selected).toEqual(["\\qa-backslash/note.txt"]);
+
+    const winHost = mountDirectoryHost();
+    await winHost.render("workspace-win", undefined, { pathStyle: "win32" });
+    await act(async () => {
+      winHost.requests[0]!.resolve([
+        { path: "\\qa-backslash", name: "\\qa-backslash", kind: "directory" }
+      ]);
+    });
+    expect(winHost.container.querySelector(".workspace-files-load-error")).not.toBeNull();
   });
 });

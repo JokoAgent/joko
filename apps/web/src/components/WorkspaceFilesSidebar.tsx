@@ -75,6 +75,7 @@ import {
   type WorkspaceFilesSearchMatch,
   type WorkspaceFilesSearchSubmatch,
   type WorkspaceFilesStorage,
+  type WorkspacePathStyle,
   type WorkspaceVisibleTreeRow
 } from "./workspace-tree-state.js";
 import "./workspace-files-sidebar.css";
@@ -199,6 +200,8 @@ export interface WorkspaceFilesSidebarLabels {
 
 export interface WorkspaceFilesSidebarProps {
   readonly workspaceId: string;
+  /** Platform path rules for the workspace host (POSIX permits literal backslashes). */
+  readonly pathStyle?: WorkspacePathStyle;
   /** Projection fence used to invalidate the lazy filename index after watcher updates. */
   readonly workspaceRevision?: string;
   /** Stable authenticated node and workspace source for reusable filename snapshots. */
@@ -365,6 +368,7 @@ const DEFAULT_LABELS: WorkspaceFilesSidebarLabels = {
 
 const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, WorkspaceFilesSidebarProps>(function WorkspaceFilesSidebarBody({
   workspaceId,
+  pathStyle = "win32",
   workspaceRevision,
   fileIndexCacheKey,
   workspaceDisplayName,
@@ -410,6 +414,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   const reportRevealFailure = useCallback((): void => setNotice(labels.loadFailed), [labels.loadFailed]);
   const tree = useWorkspaceDirectoryTree({
     workspaceId,
+    pathStyle,
     showIgnored: ignoredDirectories?.shown === true,
     selectedPath,
     storage,
@@ -419,7 +424,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
     rowRefs,
     onRevealFailure: reportRevealFailure
   });
-  const fileIndex = useWorkspaceFileIndex({ workspaceId, cacheKey: fileIndexCacheKey, revision: workspaceRevision,
+  const fileIndex = useWorkspaceFileIndex({ workspaceId, pathStyle, cacheKey: fileIndexCacheKey, revision: workspaceRevision,
     initialFileIndex, loadFileIndex, enabled: filterQuery.trim() !== "" });
   const search = useWorkspaceSearch({
     workspaceId,
@@ -513,7 +518,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   }, []);
 
   const visibleRows = tree.rows;
-  const canonicalSelectedPath = useMemo(() => safeCanonicalPath(selectedPath), [selectedPath]);
+  const canonicalSelectedPath = useMemo(() => safeCanonicalPath(selectedPath, pathStyle), [pathStyle, selectedPath]);
   const effectiveFocusPath = visibleRows.some((row) => row.entry.path === focusedPath)
     ? focusedPath
     : visibleRows.some((row) => row.entry.path === canonicalSelectedPath)
@@ -525,7 +530,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   }, [effectiveFocusPath, focusedPath]);
 
   const selectFile = useCallback(async (path: string): Promise<boolean> => {
-    const canonical = canonicalWorkspaceRelativePath(path);
+    const canonical = canonicalWorkspaceRelativePath(path, false, pathStyle);
     setNotice(undefined);
     try {
       return await onSelectFile({ workspaceId, path: canonical }) !== false;
@@ -533,7 +538,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
       setNotice(labels.actionFailed);
       return false;
     }
-  }, [labels.actionFailed, onSelectFile, workspaceId]);
+  }, [labels.actionFailed, onSelectFile, pathStyle, workspaceId]);
 
   const handleTreeKey = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>, row: WorkspaceVisibleTreeRow): void => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -552,8 +557,8 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
     ? fileIndex.paths
     : visibleRows.filter((row) => row.entry.kind === "file").map((row) => row.entry.path);
   const filteredPaths = useMemo(
-    () => filterWorkspaceFiles(filterQuery, indexedPaths),
-    [filterQuery, indexedPaths]
+    () => filterWorkspaceFiles(filterQuery, indexedPaths, undefined, pathStyle),
+    [filterQuery, indexedPaths, pathStyle]
   );
   const filterTruncated = fileIndex.truncated || filteredPaths.length >= WORKSPACE_FILTER_RESULT_LIMIT;
 
@@ -603,15 +608,15 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
       event.preventDefault();
       return;
     }
-    const payload = createWorkspaceEntryDragPayload(workspaceId, entry);
+    const payload = createWorkspaceEntryDragPayload(workspaceId, entry, pathStyle);
     event.dataTransfer.effectAllowed = "copy";
     if (onDragEntry !== undefined) {
       onDragEntry(payload, event.dataTransfer);
       return;
     }
-    event.dataTransfer.setData(WORKSPACE_ENTRY_DRAG_MIME, encodeWorkspaceEntryDragPayload(payload));
+    event.dataTransfer.setData(WORKSPACE_ENTRY_DRAG_MIME, encodeWorkspaceEntryDragPayload(payload, pathStyle));
     event.dataTransfer.setData("text/plain", payload.path);
-  }, [allowEntryDrag, onDragEntry, workspaceId]);
+  }, [allowEntryDrag, onDragEntry, pathStyle, workspaceId]);
 
   const leaveDocumentMode = useCallback(async (): Promise<void> => {
     setNotice(undefined);
@@ -649,8 +654,8 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   const executeOperation = useCallback(async (active: WorkspaceFileOperation, rawName?: string): Promise<void> => {
     if (documentActions === undefined) throw new Error("Document actions are unavailable.");
     if (active.kind === "createFile" || active.kind === "createDirectory") {
-      const name = canonicalWorkspaceBasename(rawName?.trim() ?? "");
-      const path = joinWorkspacePath(active.parentPath, name);
+      const name = canonicalWorkspaceBasename(rawName?.trim() ?? "", pathStyle);
+      const path = joinWorkspacePath(active.parentPath, name, pathStyle);
       if (active.kind === "createFile") {
         if (!canDocumentAction(documentActions, "createFile") || documentActions.createFile === undefined) throw new Error("Create file is unavailable.");
         await documentActions.createFile({ workspaceId, parentPath: active.parentPath, path });
@@ -667,8 +672,8 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
     if (!expectedRevision) throw new Error("The selected workspace entry has no revision.");
     if (active.kind === "rename") {
       if (!canDocumentAction(documentActions, "rename") || documentActions.rename === undefined) throw new Error("Rename is unavailable.");
-      const name = canonicalWorkspaceBasename(rawName?.trim() ?? "");
-      const toPath = joinWorkspacePath(workspacePathParent(active.entry.path), name);
+      const name = canonicalWorkspaceBasename(rawName?.trim() ?? "", pathStyle);
+      const toPath = joinWorkspacePath(workspacePathParent(active.entry.path, pathStyle), name, pathStyle);
       if (toPath === active.entry.path) return;
       const accepted = await documentActions.rename({ workspaceId, fromPath: active.entry.path, toPath, kind: active.entry.kind, expectedRevision });
       if (accepted === false) return;
@@ -681,18 +686,18 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
     if (accepted === false) return;
     fileIndex.invalidate();
     await tree.afterDelete(active.entry.path, active.entry.kind === "directory");
-  }, [documentActions, fileIndex, selectFile, tree, workspaceId]);
+  }, [documentActions, fileIndex, pathStyle, selectFile, tree, workspaceId]);
 
   const copyRelativePath = useCallback(async (entry: WorkspaceFilesEntryView): Promise<void> => {
     closeContextMenu(true);
     if (!canDocumentAction(documentActions, "copyRelativePath") || documentActions?.copyRelativePath === undefined) return;
     try {
-      await documentActions.copyRelativePath({ workspaceId, path: canonicalWorkspaceRelativePath(entry.path) });
+      await documentActions.copyRelativePath({ workspaceId, path: canonicalWorkspaceRelativePath(entry.path, false, pathStyle) });
       setNotice(labels.copied);
     } catch {
       setNotice(labels.actionFailed);
     }
-  }, [closeContextMenu, documentActions, labels.actionFailed, labels.copied, workspaceId]);
+  }, [closeContextMenu, documentActions, labels.actionFailed, labels.copied, pathStyle, workspaceId]);
 
   const beginOperation = useCallback((next: WorkspaceFileOperation): void => {
     closeContextMenu(false);
@@ -774,6 +779,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
         {filterQuery !== "" ? <WorkspaceFilterResults
           query={filterQuery}
           paths={filteredPaths}
+          pathStyle={pathStyle}
           state={fileIndex}
           truncated={filterTruncated}
           selectedPath={canonicalSelectedPath}
@@ -796,6 +802,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
           {rootPending && <WorkspaceFilesInlineInput
             key={inlineOperation.token}
             operation={inlineOperation}
+            pathStyle={pathStyle}
             depth={0}
             labels={labels}
             onCancel={() => cancelOperation(inlineOperation)}
@@ -813,6 +820,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
               return <WorkspaceFilesInlineInput
                 key={`rename:${row.entry.path}:${inlineOperation.token}`}
                 operation={inlineOperation}
+                pathStyle={pathStyle}
                 depth={row.depth}
                 labels={labels}
                 onCancel={() => cancelOperation(inlineOperation)}
@@ -849,6 +857,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
               {pendingChild && <WorkspaceFilesInlineInput
                 key={inlineOperation.token}
                 operation={inlineOperation}
+                pathStyle={pathStyle}
                 depth={row.depth + 1}
                 labels={labels}
                 onCancel={() => cancelOperation(inlineOperation)}
@@ -866,6 +875,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
         <WorkspaceSearchPanel
           query={searchQuery}
           caseSensitive={caseSensitive}
+          pathStyle={pathStyle}
           state={search.state}
           labels={labels}
           inputRef={searchInputRef}
@@ -889,6 +899,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
     />, ownerDocument.body)}
     {operation?.kind === "delete" && createPortal(<WorkspaceFilesDeleteDialog
       operation={operation}
+      pathStyle={pathStyle}
       labels={labels}
       onClose={() => cancelOperation(operation)}
       onExecute={() => executeOperation(operation)}
@@ -903,6 +914,7 @@ export const WorkspaceFilesSidebar = forwardRef<WorkspaceFilesSidebarHandle, Wor
 
 function useWorkspaceDirectoryTree(input: {
   readonly workspaceId: string;
+  readonly pathStyle: WorkspacePathStyle;
   readonly showIgnored: boolean;
   readonly selectedPath?: string;
   readonly storage?: WorkspaceFilesStorage;
@@ -912,7 +924,7 @@ function useWorkspaceDirectoryTree(input: {
   readonly rowRefs: RefObject<Map<string, HTMLButtonElement>>;
   readonly onRevealFailure: () => void;
 }): DirectoryTreeController {
-  const initial = useMemo(() => initialDirectoryState(input.initialDirectories), [input.initialDirectories]);
+  const initial = useMemo(() => initialDirectoryState(input.initialDirectories, input.pathStyle), [input.initialDirectories, input.pathStyle]);
   const [directories, setDirectories] = useState<ReadonlyMap<string, WorkspaceDirectoryView>>(initial);
   const directoriesRef = useRef(directories);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -940,11 +952,11 @@ function useWorkspaceDirectoryTree(input: {
   const persistExpanded = useCallback((next: ReadonlySet<string>): void => {
     expandedRef.current = next;
     setExpanded(next);
-    saveWorkspaceExpandedPaths(input.workspaceId, next, currentStorage(), input.showIgnored);
-  }, [currentStorage, input.showIgnored, input.workspaceId]);
+    saveWorkspaceExpandedPaths(input.workspaceId, next, currentStorage(), input.showIgnored, input.pathStyle);
+  }, [currentStorage, input.pathStyle, input.showIgnored, input.workspaceId]);
 
   const load = useCallback(async (requestedPath: string, force = false): Promise<boolean> => {
-    const parentPath = canonicalWorkspaceRelativePath(requestedPath, true);
+    const parentPath = canonicalWorkspaceRelativePath(requestedPath, true, input.pathStyle);
     const existing = directoriesRef.current.get(parentPath);
     if (!force && existing?.status === "loaded") return true;
     const inflight = inflightRequests.current.get(parentPath);
@@ -968,7 +980,7 @@ function useWorkspaceDirectoryTree(input: {
         }
         try {
           const values = await input.loadDirectory({ workspaceId: input.workspaceId, parentPath });
-          const entries = normalizeWorkspaceDirectoryEntries(parentPath, values);
+          const entries = normalizeWorkspaceDirectoryEntries(parentPath, values, input.pathStyle);
           if (generationRef.current !== generation || requestTokens.current.get(parentPath) !== token) return false;
           replaceDirectories((current) => {
             const next = new Map(current);
@@ -993,7 +1005,7 @@ function useWorkspaceDirectoryTree(input: {
     } finally {
       if (inflightRequests.current.get(parentPath) === flight) inflightRequests.current.delete(parentPath);
     }
-  }, [input.loadDirectory, input.workspaceId, replaceDirectories]);
+  }, [input.loadDirectory, input.pathStyle, input.workspaceId, replaceDirectories]);
 
   useLayoutEffect(() => {
     const generation = ++generationRef.current;
@@ -1003,10 +1015,10 @@ function useWorkspaceDirectoryTree(input: {
     pendingEventParents.current.clear();
     clearTimeout(eventRefreshTimer.current);
     eventRefreshTimer.current = undefined;
-    const seeded = initialDirectoryState(input.initialDirectories);
+    const seeded = initialDirectoryState(input.initialDirectories, input.pathStyle);
     directoriesRef.current = seeded;
     setDirectories(seeded);
-    const restored = loadWorkspaceExpandedPaths(input.workspaceId, currentStorage(), input.showIgnored);
+    const restored = loadWorkspaceExpandedPaths(input.workspaceId, currentStorage(), input.showIgnored, input.pathStyle);
     expandedRef.current = restored;
     setExpanded(restored);
 
@@ -1023,10 +1035,10 @@ function useWorkspaceDirectoryTree(input: {
       }
     };
     void Promise.all(Array.from({ length: Math.min(DIRECTORY_RESTORE_CONCURRENCY, paths.length) }, restore));
-  }, [currentStorage, input.initialDirectories, input.showIgnored, input.workspaceId, load]);
+  }, [currentStorage, input.initialDirectories, input.pathStyle, input.showIgnored, input.workspaceId, load]);
 
   const toggleDirectory = useCallback((requestedPath: string): void => {
-    const path = canonicalWorkspaceRelativePath(requestedPath);
+    const path = canonicalWorkspaceRelativePath(requestedPath, false, input.pathStyle);
     const next = new Set(expandedRef.current);
     if (next.has(path)) next.delete(path);
     else {
@@ -1034,7 +1046,7 @@ function useWorkspaceDirectoryTree(input: {
       if (directoriesRef.current.get(path)?.status !== "loaded") void load(path);
     }
     persistExpanded(next);
-  }, [load, persistExpanded]);
+  }, [input.pathStyle, load, persistExpanded]);
 
   const collapseAll = useCallback((): void => {
     persistExpanded(new Set());
@@ -1089,8 +1101,8 @@ function useWorkspaceDirectoryTree(input: {
     const revealToken = revealTokenRef.current + 1;
     revealTokenRef.current = revealToken;
     const isCurrentReveal = (): boolean => generationRef.current === generation && revealTokenRef.current === revealToken;
-    const path = canonicalWorkspaceRelativePath(requestedPath);
-    const ancestors = workspacePathAncestors(path);
+    const path = canonicalWorkspaceRelativePath(requestedPath, false, input.pathStyle);
+    const ancestors = workspacePathAncestors(path, input.pathStyle);
     const next = new Set(expandedRef.current);
     for (const ancestor of ancestors) next.add(ancestor);
     persistExpanded(next);
@@ -1110,7 +1122,7 @@ function useWorkspaceDirectoryTree(input: {
     }
     const reduceMotion = ownerWindow?.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
     row.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
-  }, [input.onRevealFailure, input.rootRef, input.rowRefs, load, persistExpanded]);
+  }, [input.onRevealFailure, input.pathStyle, input.rootRef, input.rowRefs, load, persistExpanded]);
 
   useEffect(() => {
     if (input.selectedPath === undefined) return;
@@ -1118,31 +1130,31 @@ function useWorkspaceDirectoryTree(input: {
   }, [input.onRevealFailure, input.selectedPath, revealPath]);
 
   const afterRename = useCallback(async (oldPath: string, newPath: string, directory: boolean): Promise<void> => {
-    const oldCanonical = canonicalWorkspaceRelativePath(oldPath);
-    const newCanonical = canonicalWorkspaceRelativePath(newPath);
+    const oldCanonical = canonicalWorkspaceRelativePath(oldPath, false, input.pathStyle);
+    const newCanonical = canonicalWorkspaceRelativePath(newPath, false, input.pathStyle);
     if (directory) {
       // Rewrite the durable expansion paths so the preference survives a
       // remount, but intentionally leaves the renamed directory collapsed in
       // the current tree. That also prevents stale descendants flashing under
       // the new basename before their listing is fetched again.
-      const rewritten = rewriteWorkspacePathPrefix(expandedRef.current, oldCanonical, newCanonical);
-      saveWorkspaceExpandedPaths(input.workspaceId, rewritten, currentStorage(), input.showIgnored);
-      const collapsed = removeWorkspacePathPrefix(expandedRef.current, oldCanonical);
+      const rewritten = rewriteWorkspacePathPrefix(expandedRef.current, oldCanonical, newCanonical, input.pathStyle);
+      saveWorkspaceExpandedPaths(input.workspaceId, rewritten, currentStorage(), input.showIgnored, input.pathStyle);
+      const collapsed = removeWorkspacePathPrefix(expandedRef.current, oldCanonical, input.pathStyle);
       expandedRef.current = collapsed;
       setExpanded(collapsed);
       replaceDirectories((current) => new Map([...current].filter(([path]) => path !== oldCanonical && !path.startsWith(`${oldCanonical}/`))));
     }
-    await load(workspacePathParent(oldCanonical), true);
-  }, [currentStorage, input.showIgnored, input.workspaceId, load, replaceDirectories]);
+    await load(workspacePathParent(oldCanonical, input.pathStyle), true);
+  }, [currentStorage, input.pathStyle, input.showIgnored, input.workspaceId, load, replaceDirectories]);
 
   const afterDelete = useCallback(async (path: string, directory: boolean): Promise<void> => {
-    const canonical = canonicalWorkspaceRelativePath(path);
+    const canonical = canonicalWorkspaceRelativePath(path, false, input.pathStyle);
     if (directory) {
-      persistExpanded(removeWorkspacePathPrefix(expandedRef.current, canonical));
+      persistExpanded(removeWorkspacePathPrefix(expandedRef.current, canonical, input.pathStyle));
       replaceDirectories((current) => new Map([...current].filter(([key]) => key !== canonical && !key.startsWith(`${canonical}/`))));
     }
-    await load(workspacePathParent(canonical), true);
-  }, [load, persistExpanded, replaceDirectories]);
+    await load(workspacePathParent(canonical, input.pathStyle), true);
+  }, [input.pathStyle, load, persistExpanded, replaceDirectories]);
 
   const invalidateChange = useCallback(async (change: WorkspaceFilesExternalChange): Promise<void> => {
     if (change.kind === "overflow" || change.kind === "resync") {
@@ -1163,10 +1175,10 @@ function useWorkspaceDirectoryTree(input: {
         replaceDirectories((current) => new Map([...current].filter(([path]) => path !== removed && !path.startsWith(`${removed}/`))));
       }
     }
-    const parents = new Set(paths.map((path) => workspacePathParent(path)));
+    const parents = new Set(paths.map((path) => workspacePathParent(path, input.pathStyle)));
     queueEventRefresh([...parents]
       .filter((parent) => parent === "" || directoriesRef.current.has(parent) || expandedRef.current.has(parent)));
-  }, [queueEventRefresh, replaceDirectories]);
+  }, [input.pathStyle, queueEventRefresh, replaceDirectories]);
 
   return {
     directories,
@@ -1185,6 +1197,7 @@ function useWorkspaceDirectoryTree(input: {
 
 function useWorkspaceFileIndex(input: {
   readonly workspaceId: string;
+  readonly pathStyle: WorkspacePathStyle;
   readonly cacheKey?: string;
   readonly revision?: string;
   readonly initialFileIndex?: WorkspaceFilesFileIndexPage;
@@ -1195,7 +1208,7 @@ function useWorkspaceFileIndex(input: {
   readonly refresh: () => void;
   readonly retry: () => void;
 } {
-  const initial = useMemo(() => normalizeInitialFileIndex(input.initialFileIndex), [input.initialFileIndex]);
+  const initial = useMemo(() => normalizeInitialFileIndex(input.initialFileIndex, input.pathStyle), [input.initialFileIndex, input.pathStyle]);
   const [state, setState] = useState<FileIndexViewState>(initial);
   const generationRef = useRef(0);
   const revisionRef = useRef(input.revision);
@@ -1213,7 +1226,7 @@ function useWorkspaceFileIndex(input: {
     if (!force && cached !== undefined && workspaceFileIndexSnapshotFresh(cached, Date.now())) {
       setState({
         status: "loaded",
-        paths: normalizeWorkspaceFileIndex(cached.paths),
+        paths: normalizeWorkspaceFileIndex(cached.paths, input.pathStyle),
         truncated: cached.truncated,
         ...(cached.revision === undefined ? {} : { revision: cached.revision })
       });
@@ -1226,7 +1239,7 @@ function useWorkspaceFileIndex(input: {
     setState((current) => ({ ...current, status: "loading" }));
     try {
       const result = await input.loadFileIndex({ workspaceId: input.workspaceId }, controller.signal);
-      const paths = normalizeWorkspaceFileIndex(result.paths);
+      const paths = normalizeWorkspaceFileIndex(result.paths, input.pathStyle);
       if (controller.signal.aborted || generationRef.current !== generation) return;
       const snapshot: FileIndexCacheSnapshot = {
         paths,
@@ -1246,7 +1259,7 @@ function useWorkspaceFileIndex(input: {
         setState((current) => ({ ...current, status: "error" }));
       }
     }
-  }, [input.cacheKey, input.loadFileIndex, input.workspaceId]);
+  }, [input.cacheKey, input.loadFileIndex, input.pathStyle, input.workspaceId]);
   useLayoutEffect(() => {
     abortRef.current?.abort();
     generationRef.current += 1;
@@ -1254,12 +1267,12 @@ function useWorkspaceFileIndex(input: {
     setState(input.initialFileIndex === undefined && cached !== undefined
       ? {
           status: workspaceFileIndexSnapshotFresh(cached, Date.now()) ? "loaded" : "idle",
-          paths: normalizeWorkspaceFileIndex(cached.paths),
+          paths: normalizeWorkspaceFileIndex(cached.paths, input.pathStyle),
           truncated: cached.truncated,
           ...(cached.revision === undefined ? {} : { revision: cached.revision })
         }
-      : normalizeInitialFileIndex(input.initialFileIndex));
-  }, [input.cacheKey, input.initialFileIndex, input.loadFileIndex, input.workspaceId]);
+      : normalizeInitialFileIndex(input.initialFileIndex, input.pathStyle));
+  }, [input.cacheKey, input.initialFileIndex, input.loadFileIndex, input.pathStyle, input.workspaceId]);
   useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => {
     if (revisionRef.current === input.revision) return;
@@ -1470,9 +1483,10 @@ function WorkspaceFileFilter({ value, labels, onChange }: {
   </div>;
 }
 
-function WorkspaceFilterResults({ paths, state, truncated, selectedPath, labels, onRetry, onSelect }: {
+function WorkspaceFilterResults({ paths, pathStyle, state, truncated, selectedPath, labels, onRetry, onSelect }: {
   readonly query: string;
   readonly paths: readonly string[];
+  readonly pathStyle: WorkspacePathStyle;
   readonly state: FileIndexViewState;
   readonly truncated: boolean;
   readonly selectedPath?: string;
@@ -1484,14 +1498,15 @@ function WorkspaceFilterResults({ paths, state, truncated, selectedPath, labels,
   if (state.status === "error" && paths.length === 0) return <WorkspaceLoadError label={labels.filterFailed} retryLabel={labels.retry} onRetry={async () => { onRetry(); return true; }} />;
   return <div className="workspace-file-filter-results" role="listbox" aria-label={labels.filterPlaceholder}>
     {paths.length === 0 && <div className="workspace-files-sidebar__empty">{labels.filterEmpty}</div>}
-    {paths.map((path) => <button type="button" role="option" aria-selected={selectedPath === path} className={cx(selectedPath === path && "is-selected")} key={path} onClick={() => { void onSelect(path); }}><File aria-hidden="true" /><span><strong>{workspacePathBasename(path)}</strong>{workspacePathParent(path) !== "" && <small>{workspacePathParent(path)}</small>}</span></button>)}
+    {paths.map((path) => <button type="button" role="option" aria-selected={selectedPath === path} className={cx(selectedPath === path && "is-selected")} key={path} onClick={() => { void onSelect(path); }}><File aria-hidden="true" /><span><strong>{workspacePathBasename(path, pathStyle)}</strong>{workspacePathParent(path, pathStyle) !== "" && <small>{workspacePathParent(path, pathStyle)}</small>}</span></button>)}
     {truncated && <p className="workspace-file-filter-results__truncated">{labels.filterTruncated}</p>}
   </div>;
 }
 
-function WorkspaceSearchPanel({ query, caseSensitive, state, labels, inputRef, onQueryChange, onCaseSensitiveChange, onExit, onRetry, onOpenMatch }: {
+function WorkspaceSearchPanel({ query, caseSensitive, pathStyle, state, labels, inputRef, onQueryChange, onCaseSensitiveChange, onExit, onRetry, onOpenMatch }: {
   readonly query: string;
   readonly caseSensitive: boolean;
+  readonly pathStyle: WorkspacePathStyle;
   readonly state: SearchViewState;
   readonly labels: WorkspaceFilesSidebarLabels;
   readonly inputRef: RefObject<HTMLInputElement | null>;
@@ -1502,7 +1517,7 @@ function WorkspaceSearchPanel({ query, caseSensitive, state, labels, inputRef, o
   readonly onOpenMatch: (match: WorkspaceFilesSearchMatch) => Promise<void>;
 }): JSX.Element {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const groups = useMemo(() => groupWorkspaceSearchMatches(state.matches), [state.matches]);
+  const groups = useMemo(() => groupWorkspaceSearchMatches(state.matches, pathStyle), [pathStyle, state.matches]);
   const summary = query.trim() === "" ? labels.searchEmpty
     : state.status === "loading" && state.matches.length === 0 ? labels.searching
       : state.status === "error" ? workspaceSearchErrorText(state.errorMessage, labels.searchFailed)
@@ -1518,6 +1533,7 @@ function WorkspaceSearchPanel({ query, caseSensitive, state, labels, inputRef, o
     <div className={cx("workspace-files-search-panel__summary", state.status === "error" && "is-error")} aria-live="polite" {...(state.errorCode === undefined ? {} : { "data-error-code": state.errorCode })}><span>{summary}</span>{state.matches.length > 0 && <ListTree aria-hidden="true" />}{state.status === "error" && <button type="button" onClick={onRetry}>{labels.retry}</button>}</div>
     <WorkspaceVirtualSearchResults
       groups={groups}
+      pathStyle={pathStyle}
       collapsed={collapsed}
       onToggle={(path) => setCollapsed((current) => {
         const next = new Set(current);
@@ -1539,8 +1555,9 @@ type WorkspaceSearchFlatRow =
   | { readonly kind: "header"; readonly path: string; readonly count: number }
   | { readonly kind: "match"; readonly path: string; readonly match: WorkspaceFilesSearchMatch };
 
-function WorkspaceVirtualSearchResults({ groups, collapsed, onToggle, onOpenMatch }: {
+function WorkspaceVirtualSearchResults({ groups, pathStyle, collapsed, onToggle, onOpenMatch }: {
   readonly groups: ReturnType<typeof groupWorkspaceSearchMatches>;
+  readonly pathStyle: WorkspacePathStyle;
   readonly collapsed: ReadonlySet<string>;
   readonly onToggle: (path: string) => void;
   readonly onOpenMatch: (match: WorkspaceFilesSearchMatch) => Promise<void>;
@@ -1578,7 +1595,7 @@ function WorkspaceVirtualSearchResults({ groups, collapsed, onToggle, onOpenMatc
           className="workspace-files-search-results__virtual-row"
           style={{ transform: `translateY(${item.start}px)` }}
         >{row.kind === "header"
-            ? <button type="button" className="workspace-files-search-group__header" aria-expanded={!collapsed.has(row.path)} onClick={() => onToggle(row.path)}>{collapsed.has(row.path) ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}<FileCode2 aria-hidden="true" /><strong>{workspacePathBasename(row.path)}</strong>{workspacePathParent(row.path) !== "" && <small>{workspacePathParent(row.path)}</small>}<span>{row.count}</span></button>
+            ? <button type="button" className="workspace-files-search-group__header" aria-expanded={!collapsed.has(row.path)} onClick={() => onToggle(row.path)}>{collapsed.has(row.path) ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}<FileCode2 aria-hidden="true" /><strong>{workspacePathBasename(row.path, pathStyle)}</strong>{workspacePathParent(row.path, pathStyle) !== "" && <small>{workspacePathParent(row.path, pathStyle)}</small>}<span>{row.count}</span></button>
             : <button type="button" className="workspace-files-search-match" title={`Line ${row.match.line}`} onClick={() => { void onOpenMatch(row.match); }}><span>{splitWorkspaceSearchPreview(row.match.preview, row.match.submatches).map((segment) => segment.match
                 ? <mark key={segment.key}>{segment.text}</mark>
                 : <span key={segment.key}>{segment.text}</span>)}</span></button>}
@@ -1798,8 +1815,9 @@ function WorkspaceFilesContextMenu({ state, workspaceId, actions, labels, onClos
   </span>}</div>;
 }
 
-function WorkspaceFilesInlineInput({ operation, depth, labels, onCancel, onError, onSubmit }: {
+function WorkspaceFilesInlineInput({ operation, pathStyle, depth, labels, onCancel, onError, onSubmit }: {
   readonly operation: Exclude<WorkspaceFileOperation, { readonly kind: "delete" }>;
+  readonly pathStyle: WorkspacePathStyle;
   readonly depth: number;
   readonly labels: WorkspaceFilesSidebarLabels;
   readonly onCancel: () => void;
@@ -1844,7 +1862,7 @@ function WorkspaceFilesInlineInput({ operation, depth, labels, onCancel, onError
     }
     let canonical: string;
     try {
-      canonical = canonicalWorkspaceBasename(trimmed);
+      canonical = canonicalWorkspaceBasename(trimmed, pathStyle);
     } catch {
       onError(labels.invalidName);
       refocus();
@@ -1895,8 +1913,9 @@ function WorkspaceFilesInlineInput({ operation, depth, labels, onCancel, onError
   </div>;
 }
 
-function WorkspaceFilesDeleteDialog({ operation, labels, onClose, onExecute }: {
+function WorkspaceFilesDeleteDialog({ operation, pathStyle, labels, onClose, onExecute }: {
   readonly operation: Extract<WorkspaceFileOperation, { readonly kind: "delete" }>;
+  readonly pathStyle: WorkspacePathStyle;
   readonly labels: WorkspaceFilesSidebarLabels;
   readonly onClose: () => void;
   readonly onExecute: () => Promise<void>;
@@ -1950,7 +1969,7 @@ function WorkspaceFilesDeleteDialog({ operation, labels, onClose, onExecute }: {
     <div ref={dialogRef} className="workspace-files-dialog workspace-files-dialog--danger" role="dialog" aria-modal="true" aria-labelledby="workspace-files-dialog-title" tabIndex={-1}>
       <h2 id="workspace-files-dialog-title">{labels.delete}</h2>
       <form onSubmit={(event) => { void submit(event); }}>
-        <p>{labels.deleteConfirmation(workspacePathBasename(operation.entry.path))}</p>
+        <p>{labels.deleteConfirmation(workspacePathBasename(operation.entry.path, pathStyle))}</p>
         {error !== undefined && <div className="workspace-files-dialog__error" role="alert">{error}</div>}
         <div className="workspace-files-dialog__actions"><button type="button" data-cancel="" disabled={busy} onClick={onClose}>{labels.cancel}</button><button type="submit" data-confirm="" className="is-danger" disabled={busy}>{busy ? labels.searching : labels.confirm}</button></div>
       </form>
@@ -1980,21 +1999,27 @@ function WorkspaceFileIcon({ path }: { readonly path: string }): JSX.Element {
     : <File />;
 }
 
-function initialDirectoryState(values: ReadonlyMap<string, readonly WorkspaceFilesEntryView[]> | undefined): ReadonlyMap<string, WorkspaceDirectoryView> {
+function initialDirectoryState(
+  values: ReadonlyMap<string, readonly WorkspaceFilesEntryView[]> | undefined,
+  pathStyle: WorkspacePathStyle
+): ReadonlyMap<string, WorkspaceDirectoryView> {
   const state = new Map<string, WorkspaceDirectoryView>();
   if (values === undefined) return state;
   for (const [parentPath, entries] of values) {
-    const canonicalParent = canonicalWorkspaceRelativePath(parentPath, true);
-    state.set(canonicalParent, { status: "loaded", entries: normalizeWorkspaceDirectoryEntries(canonicalParent, entries) });
+    const canonicalParent = canonicalWorkspaceRelativePath(parentPath, true, pathStyle);
+    state.set(canonicalParent, { status: "loaded", entries: normalizeWorkspaceDirectoryEntries(canonicalParent, entries, pathStyle) });
   }
   return state;
 }
 
-function normalizeInitialFileIndex(value: WorkspaceFilesFileIndexPage | undefined): FileIndexViewState {
+function normalizeInitialFileIndex(
+  value: WorkspaceFilesFileIndexPage | undefined,
+  pathStyle: WorkspacePathStyle
+): FileIndexViewState {
   if (value === undefined) return { status: "idle", paths: [], truncated: false };
   return {
     status: "loaded",
-    paths: normalizeWorkspaceFileIndex(value.paths),
+    paths: normalizeWorkspaceFileIndex(value.paths, pathStyle),
     truncated: value.truncated === true,
     ...(value.revision === undefined ? {} : { revision: value.revision })
   };
@@ -2095,9 +2120,9 @@ function navigateMenu(
   }
 }
 
-function safeCanonicalPath(value: string | undefined): string | undefined {
+function safeCanonicalPath(value: string | undefined, pathStyle: WorkspacePathStyle): string | undefined {
   if (value === undefined) return undefined;
-  try { return canonicalWorkspaceRelativePath(value); } catch { return undefined; }
+  try { return canonicalWorkspaceRelativePath(value, false, pathStyle); } catch { return undefined; }
 }
 
 function safeStatusClass(value: string): string {

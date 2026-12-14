@@ -121,20 +121,27 @@ export function trimComposerPathCandidate(raw: string): string {
   }
 }
 
-function trimTrailingPathSeparators(value: string): string {
+function isWindowsWorkingDirectory(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith("\\\\");
+}
+
+function trimTrailingPathSeparators(value: string, windows = true): string {
   let end = value.length;
-  while (end > 0 && (value.charCodeAt(end - 1) === 47 || value.charCodeAt(end - 1) === 92)) end -= 1;
+  while (end > 0 && (value.charCodeAt(end - 1) === 47 || (windows && value.charCodeAt(end - 1) === 92))) end -= 1;
   return value.slice(0, end);
 }
 
 export function composerPathRelativeToWorkingDirectory(candidate: string, workingDirectory: string): string {
-  const base = trimTrailingPathSeparators(workingDirectory);
-  return candidate.slice(base.length + 1).replace(/\\/gu, "/");
+  const windows = isWindowsWorkingDirectory(workingDirectory);
+  const base = trimTrailingPathSeparators(workingDirectory, windows);
+  const relative = candidate.slice(base.length + 1);
+  return windows ? relative.replace(/\\/gu, "/") : relative;
 }
 
 export function standaloneComposerWorkspacePath(text: string, workingDirectory: string): string | undefined {
-  const base = trimTrailingPathSeparators(workingDirectory.trim());
-  const candidate = trimTrailingPathSeparators(text);
+  const windows = isWindowsWorkingDirectory(workingDirectory.trim());
+  const base = trimTrailingPathSeparators(workingDirectory.trim(), windows);
+  const candidate = trimTrailingPathSeparators(text, windows);
   if (base === "" || !pathWithinWorkingDirectory(candidate, base)) return undefined;
   return composerPathRelativeToWorkingDirectory(candidate, base);
 }
@@ -267,19 +274,19 @@ function segmentPathCandidates(text: string, workingDirectory: string): readonly
 }
 
 function textMayContainWorkingDirectory(text: string, workingDirectory: string): boolean {
-  if (/^[A-Za-z]:[\\/]/u.test(workingDirectory)) {
+  if (isWindowsWorkingDirectory(workingDirectory)) {
     return normalizeWindowsPath(text).includes(normalizeWindowsPath(workingDirectory));
   }
   return text.includes(workingDirectory);
 }
 
 function pathWithinWorkingDirectory(candidate: string, workingDirectory: string): boolean {
-  const windows = /^[A-Za-z]:[\\/]/u.test(workingDirectory);
+  const windows = isWindowsWorkingDirectory(workingDirectory);
   const value = windows ? normalizeWindowsPath(candidate) : candidate;
-  const base = trimTrailingPathSeparators(windows ? normalizeWindowsPath(workingDirectory) : workingDirectory);
+  const base = trimTrailingPathSeparators(windows ? normalizeWindowsPath(workingDirectory) : workingDirectory, windows);
   if (!value.startsWith(base)) return false;
   const separator = value[base.length];
-  return separator === "/" || separator === "\\";
+  return windows ? separator === "/" || separator === "\\" : separator === "/";
 }
 
 function normalizeWindowsPath(value: string): string {

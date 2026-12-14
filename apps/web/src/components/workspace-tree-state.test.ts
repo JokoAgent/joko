@@ -9,6 +9,7 @@ import {
   encodeWorkspaceEntryDragPayload,
   filterWorkspaceFiles,
   flattenWorkspaceTree,
+  groupWorkspaceSearchMatches,
   loadWorkspaceExpandedPaths,
   normalizeWorkspaceDirectoryEntries,
   normalizeWorkspaceFileIndex,
@@ -198,5 +199,36 @@ describe("workspace drag snapshots", () => {
       name: "private.ts",
       kind: "file"
     })).toThrow();
+  });
+
+  it("preserves literal POSIX backslashes across index, filter, search, drag, and shared expanded storage without breaking win32 workspaces", () => {
+    const posixPath = "\\qa-backslash/note.txt";
+    expect(normalizeWorkspaceFileIndex([posixPath, "qa-backslash/note.txt"], "posix")).toEqual([posixPath, "qa-backslash/note.txt"]);
+    expect(() => normalizeWorkspaceFileIndex([posixPath], "win32")).toThrow(/canonical relative path/u);
+    expect(filterWorkspaceFiles("qa-backslash", [posixPath], 10, "posix")).toEqual([posixPath]);
+    expect(groupWorkspaceSearchMatches([{
+      path: posixPath, line: 1, preview: "needle",
+      range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 7, startByte: 0, endByte: 6 },
+      submatches: [], revision: "rev-1"
+    }], "posix")).toMatchObject([{ path: posixPath }]);
+
+    const drag = createWorkspaceEntryDragPayload("workspace-posix", { path: posixPath, name: "note.txt", kind: "file" }, "posix");
+    const encoded = encodeWorkspaceEntryDragPayload(drag, "posix");
+    expect(decodeWorkspaceEntryDragPayload(encoded, "posix")).toEqual(drag);
+    expect(decodeWorkspaceEntryDragPayload(encoded, "win32")).toBeUndefined();
+
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => { backing.set(key, value); }
+    };
+    saveWorkspaceExpandedPaths("workspace-posix", new Set(["\\qa-backslash"]), storage, false, "posix");
+    saveWorkspaceExpandedPaths("workspace-win", new Set(["src/components"]), storage, false, "win32");
+    expect([...loadWorkspaceExpandedPaths("workspace-posix", storage, false, "posix")]).toEqual(["\\qa-backslash"]);
+    expect([...loadWorkspaceExpandedPaths("workspace-posix", storage, false, "win32")]).toEqual([]);
+    expect([...loadWorkspaceExpandedPaths("workspace-win", storage, false, "win32")]).toEqual(["src/components"]);
+    expect([...rewriteWorkspacePathPrefix(new Set(["\\qa-backslash", "\\qa-backslash/sub"]), "\\qa-backslash", "\\qa-renamed", "posix")])
+      .toEqual(["\\qa-renamed", "\\qa-renamed/sub"]);
+    expect([...removeWorkspacePathPrefix(new Set(["\\qa-backslash", "keep"]), "\\qa-backslash", "posix")]).toEqual(["keep"]);
   });
 });

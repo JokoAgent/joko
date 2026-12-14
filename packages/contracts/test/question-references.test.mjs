@@ -30,6 +30,8 @@ test("URL clipping can reuse each client's existing prose boundary", () => {
 test("absolute question file candidates stay within the original Workspace", () => {
   assert.equal(questionWorkspaceReference("D:\\repo\\src\\file.ts:12-14", "D:\\repo"), "src/file.ts:12");
   assert.equal(questionWorkspaceReference("file:///work/my%20project/a.ts:4:2", "/work"), "my%20project/a.ts:4:2");
+  assert.equal(questionWorkspaceReference("/work/\\qa-backslash/note.txt:3", "/work"), "%5Cqa-backslash/note.txt:3");
+  assert.equal(questionWorkspaceReference("\\qa-backslash/note.txt:3", "D:\\repo"), undefined);
   for (const href of ["D:\\other\\a.ts", "D:\\repo-other\\a.ts", "D:\\repo\\..\\private\\a.ts", "../private.ts", "%2e%2e/private.ts", "file://other/work/a.ts"]) {
     assert.equal(questionWorkspaceReference(href, "D:\\repo"), undefined, href);
   }

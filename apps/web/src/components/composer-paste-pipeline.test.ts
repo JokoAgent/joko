@@ -11,7 +11,7 @@ import {
   parseComposerRouteReference,
   sanitizeComposerReferenceLabel,
   segmentComposerPaste,
-  serializeComposerRouteReference,
+  serializeComposerRouteReference, standaloneComposerWorkspacePath,
   trimComposerPathCandidate
 } from "./composer-paste-pipeline.js";
 
@@ -93,6 +93,8 @@ describe("composer working-directory path candidates", () => {
       { kind: "path", path }
     ]);
     expect(composerPathRelativeToWorkingDirectory("C:\\Code\\App\\src\\main.ts", windowsBase)).toBe("src/main.ts");
+    expect(standaloneComposerWorkspacePath(`${workingDirectory}/\\qa-backslash/note.txt`, workingDirectory)).toBe("\\qa-backslash/note.txt");
+    expect(standaloneComposerWorkspacePath(`${workingDirectory}\\outside`, workingDirectory)).toBeUndefined();
   });
 
   it("trims interleaved line suffixes, punctuation, brackets, and directory separators", () => {

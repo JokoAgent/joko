@@ -109,4 +109,21 @@ describe("timeline references", () => {
     expect(resolveTimelineReference("src/app.ts#L20-L12", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts#L20-L12" });
     expect(resolveTimelineReference("src/app.ts#L12C10-L12C5", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts#L12C10-L12C5" });
   });
+
+  it("preserves literal POSIX backslashes in workspace mentions and links only for posix workspaces", () => {
+    const posixPath = "\\qa-backslash/note.txt";
+    const mention: Extract<TimelineInputMentionView, { readonly kind: "workspace" }> = {
+      kind: "workspace", workspaceId: "w-posix", relativePath: posixPath, displayText: posixPath, directory: false
+    };
+    expect(resolveSentWorkspaceMention(mention, "task", "w-posix", "posix")).toMatchObject({
+      kind: "workspace",
+      path: posixPath,
+      href: "#/files/task?file=%5Cqa-backslash%2Fnote.txt"
+    });
+    expect(resolveSentWorkspaceMention(mention, "task", "w-posix", "win32")).toBeUndefined();
+    expect(resolveTimelineReference("%5Cqa-backslash/note.txt#L3", "task", "posix")).toMatchObject({
+      kind: "workspace", path: posixPath, line: 3
+    });
+    expect(resolveTimelineReference("%5Cqa-backslash/note.txt#L3", "task", "win32")).toBeUndefined();
+  });
 });

@@ -2303,7 +2303,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   });
 
   const updateInternalDrop = (dataTransfer: DataTransfer, clientX: number, clientY: number): boolean => {
-    const state = classifyComposerInternalDrop(dataTransfer, usableWorkspace?.id, mentionPolicy.directories);
+    const state = classifyComposerInternalDrop(dataTransfer, usableWorkspace?.id, mentionPolicy.directories, workspacePathStyle);
     if (state.kind === "none") {
       richEditorRef.current?.routeReferenceDrop({ kind: "cancel" });
       return false;
@@ -2319,7 +2319,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   };
 
   const consumeInternalDrop = (dataTransfer: DataTransfer, clientX: number, clientY: number): boolean => {
-    const state = classifyComposerInternalDrop(dataTransfer, usableWorkspace?.id, mentionPolicy.directories);
+    const state = classifyComposerInternalDrop(dataTransfer, usableWorkspace?.id, mentionPolicy.directories, workspacePathStyle);
     if (state.kind === "none") {
       richEditorRef.current?.routeReferenceDrop({ kind: "cancel" });
       return false;

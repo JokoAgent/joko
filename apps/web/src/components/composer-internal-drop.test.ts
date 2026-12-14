@@ -108,6 +108,23 @@ describe("composer private drag payloads", () => {
     expect(classifyComposerInternalDrop(foreignWorkspace, "workspace-1")).toEqual({ kind: "invalid" });
     expect(classifyComposerInternalDrop(dataTransfer({}, ["Files"]), "workspace-1")).toEqual({ kind: "none" });
   });
+
+  it("accepts literal POSIX backslash entries only when the target workspace uses posix paths", () => {
+    const posixTransfer = dataTransfer({
+      [WORKSPACE_ENTRY_DRAG_MIME]: encodeWorkspaceEntryDragPayload({
+        version: 1,
+        workspaceId: "workspace-posix",
+        kind: "file",
+        path: "\\qa-backslash/note.txt",
+        name: "note.txt"
+      }, "posix")
+    });
+    expect(resolveComposerInternalDrop(posixTransfer, "workspace-posix", false, "posix")).toMatchObject({
+      source: "workspace",
+      attrs: { kind: "path", reference: "\\qa-backslash/note.txt" }
+    });
+    expect(classifyComposerInternalDrop(posixTransfer, "workspace-posix", false, "win32")).toEqual({ kind: "invalid" });
+  });
 });
 
 function dataTransfer(values: Readonly<Record<string, string>>, types: readonly string[] = Object.keys(values)): { readonly types: readonly string[]; getData(type: string): string } {

@@ -42,7 +42,7 @@ import {
 } from "./composer-route-reference-resolution.js";
 import { hasComposerInternalDrop, type ComposerInternalDropInsertion } from "./composer-internal-drop.js";
 import { resolveComposerBlankFocusIntent } from "./composer-blank-focus.js";
-import { canonicalWorkspaceRelativePath } from "./workspace-tree-state.js";
+import { canonicalWorkspaceRelativePath, workspacePathStyleForRoot } from "./workspace-tree-state.js";
 import {
   ComposerBulletList,
   ComposerListItem,
@@ -479,7 +479,7 @@ function insertWorkspaceDirectoryPaste(view: EditorView, text: string, root: str
   const candidate = standaloneComposerWorkspacePath(text, root);
   if (candidate === undefined) return false;
   let path: string;
-  try { path = canonicalWorkspaceRelativePath(candidate); }
+  try { path = canonicalWorkspaceRelativePath(candidate, false, workspacePathStyleForRoot(root)); }
   catch { return false; }
   const type = view.state.schema.nodes[ComposerRouteReferenceNode.name];
   if (type === undefined || path.length > 500 || text.length > 4_096) return false;

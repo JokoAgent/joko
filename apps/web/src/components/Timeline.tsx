@@ -134,6 +134,7 @@ import { describeToolPresentation, type ToolPresentationAction } from "@joko/con
 import { WorkspaceImageLightbox } from "./WorkspaceImageLightbox.js";
 import type { ToolPayloadSection } from "@joko/contracts";
 import { SentMessageReferenceChips, SentMessageReferenceText, TimelineLinkSourceContext, TimelineMarkdownImage, TimelineMarkdownLink, type TimelineReferenceActions, type TimelineWorkspaceAsset, type TimelineWorkspaceDirectoryDownload } from "./TimelineReferenceContent.js";
+import type { WorkspacePathStyle } from "./workspace-tree-state.js";
 import { validSentInputMentionRanges } from "./timeline-references.js";
 import { normalizeTimelineMathDelimiters } from "./timeline-markdown-math.js";
 import { TimelineMarkdownDocument } from "./TimelineMarkdownDocument.js";
@@ -190,6 +191,7 @@ interface TimelinePersonalizationContextValue {
   readonly scheduleProfile?: { readonly profileId: string; readonly serverId: string };
   readonly messageById?: (id: string) => TimelineItemView | undefined;
   readonly workspaceId?: string;
+  readonly workspacePathStyle?: WorkspacePathStyle;
   readonly onReadArtifact?: OperationApi["readSessionArtifact"];
   readonly onOpenHttpLink?: (url: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onOpenWorkspaceHtml?: (path: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
@@ -255,7 +257,7 @@ interface TimelineMessageEditDraft {
   readonly draft: UserMessageEditDraft;
 }
 
-export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
+export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, workspacePathStyle, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
   readonly onSendPartnerStarter?: (text: string, eventId: string) => Promise<boolean>;
   readonly ownerKey: string;
@@ -268,6 +270,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
   readonly scheduleProfile?: { readonly profileId: string; readonly serverId: string };
   readonly sessionName: string;
   readonly workspaceId?: string;
+  readonly workspacePathStyle?: WorkspacePathStyle;
   readonly onReadArtifact?: OperationApi["readSessionArtifact"];
   readonly items: readonly TimelineItemView[];
   readonly sessionActive: boolean;
@@ -481,13 +484,14 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
     ...(scheduleProfile === undefined ? {} : { scheduleProfile }),
     messageById: id => items.find(item => (item.messageId ?? item.id) === id && ['user', 'assistant'].includes(item.kind)),
     workspaceId,
+    ...(workspacePathStyle === undefined ? {} : { workspacePathStyle }),
     onReadArtifact,
     ...(mailLinkContext === undefined ? {} : { onOpenHttpLink: mailLinkContext }),
     ...(onOpenWorkspaceHtml === undefined ? {} : { onOpenWorkspaceHtml }),
     onDownloadWorkspaceDirectory,
     ...(onLoadWorkspaceAsset === undefined ? {} : { onLoadWorkspaceAsset }),
     ...(onWorkspaceImageToComposer === undefined ? {} : { onWorkspaceImageToComposer })
-  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, workspaceId, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, locale, reducedMotion, sessionId, streamFadeEnabled]);
+  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, workspaceId, workspacePathStyle, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, locale, reducedMotion, sessionId, streamFadeEnabled]);
   const subagentContext = useMemo<TimelineSubagentContextValue>(() => ({
     runs: subagentRuns ?? new Map(),
     details: subagentRunDetails ?? new Map(),
@@ -1873,6 +1877,7 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
     t,
     sourceKey: JSON.stringify([item.id, item.sourceEventId, item.text, item.inputMentions, item.mentionRanges]),
     workspaceId: personalization.workspaceId,
+    ...(personalization.workspacePathStyle === undefined ? {} : { workspacePathStyle: personalization.workspacePathStyle }),
     onReadArtifact: personalization.onReadArtifact,
     renderArtifactPreview: (artifact, trigger, onClose) => <TimelineArtifactReferencePreview
       artifact={artifact} trigger={trigger} ownerKey={personalization.ownerKey} t={t}

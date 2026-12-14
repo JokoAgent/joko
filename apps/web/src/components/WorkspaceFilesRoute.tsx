@@ -867,6 +867,7 @@ export function WorkspaceFilesRoute({
           ref={sidebarRef}
           className="workspace-files-shell-sidebar__body"
           workspaceId={workspace.id}
+          pathStyle={workspacePathStyle}
           workspaceRevision={workspace.revision}
           fileIndexCacheKey={fileIndexCacheKey}
           workspaceDisplayName={target.name || workspace.name}

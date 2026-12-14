@@ -1445,7 +1445,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   };
 
   const updateInternalDrop = (dataTransfer: DataTransfer, clientX: number, clientY: number): boolean => {
-    const state = classifyComposerInternalDrop(dataTransfer, workspace?.id, mentionPolicy.directories);
+    const state = classifyComposerInternalDrop(dataTransfer, workspace?.id, mentionPolicy.directories, workspacePathStyle);
     if (state.kind === "none") {
       richEditorRef.current?.routeReferenceDrop({ kind: "cancel" });
       return false;
@@ -1461,7 +1461,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   };
 
   const consumeInternalDrop = (dataTransfer: DataTransfer, clientX: number, clientY: number): boolean => {
-    const state = classifyComposerInternalDrop(dataTransfer, workspace?.id, mentionPolicy.directories);
+    const state = classifyComposerInternalDrop(dataTransfer, workspace?.id, mentionPolicy.directories, workspacePathStyle);
     if (state.kind === "none") {
       richEditorRef.current?.routeReferenceDrop({ kind: "cancel" });
       return false;
