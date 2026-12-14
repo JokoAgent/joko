@@ -1437,6 +1437,7 @@ describe("MobileSettingsScreen", () => {
     const makeApi = (ownerKey: string) => ({
       ownerKey,
       deviceName: "Field Mac",
+      openResult: vi.fn(async () => undefined),
       client: {
         scan: vi.fn(async () => scanResponse),
         start: vi.fn(async () => runningJob),
@@ -1477,6 +1478,7 @@ describe("MobileSettingsScreen", () => {
     // Simulate client.refresh() transient "connecting" -> "connected" cycle on the SAME paired computer
     mounted.rerender({ state: mobileState({ status: "connecting" }) });
     expect(mounted.container.textContent).toContain("Imported 2 tasks");
+    expect(mounted.container.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-codex:b"]')?.disabled).toBe(true);
     mounted.rerender({ state: mobileState({ status: "connected" }) });
     expect(mounted.container.textContent).toContain("Imported 2 tasks");
 

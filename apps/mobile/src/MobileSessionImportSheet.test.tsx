@@ -169,7 +169,7 @@ async function renderSheet(props: Partial<Parameters<typeof MobileSessionImportS
   const onRefresh = props.onRefresh ?? vi.fn();
   await act(async () => {
     root?.render(createElement(MobileSessionImportSheet, {
-      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client },
+      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client, openResult: vi.fn(async () => undefined), ...props.api },
       colors,
       locale: props.locale ?? "en",
       online: props.online ?? true,
@@ -246,7 +246,11 @@ describe("MobileSessionImportSheet", () => {
       })
     });
 
-    const { host, onBack, onOpenSession, onRefresh } = await renderSheet({ client });
+    let rejectOpen!: (error: Error) => void;
+    const opening = new Promise<void>((_resolve, reject) => { rejectOpen = reject; });
+    const openResult = vi.fn(async (): Promise<void> => {}).mockImplementationOnce(() => opening);
+    const { host, onBack, onOpenSession, onRefresh } = await renderSheet({ client,
+      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client, openResult } });
     expect(host.textContent).toContain("Found 2 importable tasks on Studio Mac");
     expect(host.textContent).toContain("Dialogue");
 
@@ -278,9 +282,17 @@ describe("MobileSessionImportSheet", () => {
     expect(host.textContent).toContain("Imported 1 tasks");
     expect(host.textContent).toContain("Native resume · Claude Code");
 
-    await act(async () => {
-      (host.querySelector('[data-testid="mobile-session-import-result-claude:a"]') as HTMLButtonElement).click();
-    });
+    const result = host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-claude:a"]')!;
+    await act(async () => { result.click(); });
+    expect(openResult).toHaveBeenCalledExactlyOnceWith("req-42", "claude:a", "imported-session-a", expect.any(AbortSignal));
+    expect(result.disabled).toBe(true);
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+    await act(async () => { rejectOpen(new Error("Original task is still loading")); });
+    expect(host.textContent).toContain("Could not open the imported task. Try again.");
+    expect(result.disabled).toBe(false);
+    await act(async () => { result.click(); });
+    expect(openResult).toHaveBeenLastCalledWith("req-42", "claude:a", "imported-session-a", expect.any(AbortSignal));
     expect(onOpenSession).toHaveBeenCalledWith("imported-session-a");
     expect(onBack).toHaveBeenCalled();
   });
@@ -362,7 +374,7 @@ describe("MobileSessionImportSheet", () => {
     await act(async () => { button("start").click(); });
     expect(button("start").textContent).toContain("Confirm import (2)");
     await act(async () => root?.render(createElement(MobileSessionImportSheet, {
-      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client: { ...client } },
+      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client: { ...client }, openResult: vi.fn(async () => undefined) },
       colors, locale: "en", online: true, onBack
     })));
     expect(client.scan).toHaveBeenCalledOnce();

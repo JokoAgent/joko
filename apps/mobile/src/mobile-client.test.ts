@@ -14,7 +14,7 @@ import { BackgroundTaskSchema, SubagentRunSchema, SubagentRunDetailSchema, Subag
 import { createPartnerMemoryApi, ListPartnerMemoriesResponseSchema, PartnerMemoryKind, ReadPartnerMemoryResponseSchema, UpdatePartnerMemoryResponseSchema, DeletePartnerMemoryResponseSchema,
   GetPartnerMemoryPreferencesResponseSchema, UpdatePartnerMemoryPreferencesResponseSchema } from "@joko/contracts";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
-import { ConnectionService, DeviceAuthorizationState, MemorySettingsSchema } from "@joko/contracts";
+import { ConnectionService, DeviceAuthorizationState, ExternalSessionImportJobSchema, MemorySettingsSchema, ScanExternalSessionsResponseSchema } from "@joko/contracts";
 import { formatDeviceInvitation, type DeviceAuthorizationDraft } from "@joko/connection-transport/device-authorization";
 import type { SavedConnectionEntries } from "@joko/connection-transport/entries";
 import { EndpointTrustError, rememberEndpointTransport, reportEndpointTrustFailure } from "@joko/connection-transport/trust";
@@ -2539,6 +2539,60 @@ describe("ordinary task attention", () => {
     app.setForeground(false);
     await expect(app.acknowledgeSessionAttention(ownerKey, "session", error, manual)).resolves.toBe(false);
     expect(network.submit).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("mobile external history navigation", () => {
+  it("opens the exact imported result only after its original task projection is available", async () => {
+    const network = fakeNetwork(), { storage } = memoryStorage(credential);
+    const sessionId = "imported-codex-task", requestId = "original-import-operation", key = "codex:original";
+    const job = create(ExternalSessionImportJobSchema, { requestId, status: "done",
+      items: [{ key, source: "codex", status: "ready", sessionId, title: "Original Codex history" }] });
+    const getJob = vi.fn(async () => job);
+    network.externalSessionImport = () => ({ getJob,
+      scan: vi.fn(async () => create(ScanExternalSessionsResponseSchema)), start: vi.fn(async () => job),
+      cancel: vi.fn(async () => ({ cancelled: false, job })),
+      relocate: vi.fn(async () => ({ sessionId, targetId: "target", workingDir: "/workspace" })), async *watch() { yield job; }
+    });
+    const app = client(network, storage);
+    await app.start();
+    const api = app.externalSessionImportApi()!;
+    expect(app.state.selectedId).toBe("session");
+    expect(app.state.owner?.sessions.some(item => item.sessionId === sessionId)).toBe(false);
+    vi.mocked(storage.saveSelection).mockClear();
+    vi.mocked(network.readSession).mockClear();
+    await expect(api.openResult(requestId, key, "different-task", new AbortController().signal))
+      .rejects.toThrow("no longer identifies this task");
+    expect(network.readSession).not.toHaveBeenCalled();
+    expect(storage.saveSelection).not.toHaveBeenCalled();
+
+    const imported = create(SessionSchema, { ...snapshot.sessions[0]!, sessionId, displayName: job.items[0]!.title });
+    const owner = create(SnapshotSchema, { ...snapshot, sessions: [...snapshot.sessions, imported] });
+    const detail = create(SnapshotSchema, { ...snapshot, sessions: [imported], scope: {
+      kind: { case: "session", value: { sessionId } }
+    }, timeline: [create(EventSchema, { eventId: "original-codex-reply", sessionId })] });
+    vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: owner });
+    let release!: () => void;
+    vi.mocked(network.readSession).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(detail); }));
+    const aborted = new AbortController();
+    const interrupted = api.openResult(requestId, key, sessionId, aborted.signal);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(app.state.selectedId).toBe("session");
+    expect(storage.saveSelection).not.toHaveBeenCalled();
+    aborted.abort();
+    release();
+    await expect(interrupted).rejects.toMatchObject({ name: "AbortError" });
+    expect(app.state.selectedId).toBe("session");
+
+    vi.mocked(network.readSession).mockResolvedValue(detail);
+    await api.openResult(requestId, key, sessionId, new AbortController().signal);
+    expect(getJob).toHaveBeenLastCalledWith(requestId, expect.any(AbortSignal));
+    expect(network.readSession).toHaveBeenLastCalledWith(expect.objectContaining(credential), sessionId, expect.any(AbortSignal));
+    expect(storage.saveSelection).toHaveBeenCalledExactlyOnceWith(credential.profileId, sessionId);
+    expect(app.state).toMatchObject({ status: "connected", selectedId: sessionId, detail: {
+      sessions: [{ displayName: "Original Codex history" }], timeline: [{ eventId: "original-codex-reply" }]
+    } });
+    expect(network.submit).not.toHaveBeenCalled();
   });
 });
 

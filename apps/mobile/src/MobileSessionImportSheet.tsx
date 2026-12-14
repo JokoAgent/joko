@@ -37,6 +37,7 @@ export interface MobileExternalSessionImportApi {
   readonly ownerKey: string;
   readonly deviceName: string;
   readonly client: ExternalSessionImportClient;
+  openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<void>;
 }
 
 export interface MobileSessionImportSheetProps {
@@ -57,6 +58,7 @@ function copyFor(locale: string) {
       rescan: "重新扫描",
       scanning: "正在扫描电脑上的 21 款编码工具…",
       loadFailed: "无法读取此电脑上的外部历史记录。",
+      openFailed: "暂时无法打开已导入的任务，请重试。",
       offline: (device: string) => `${device} 当前离线。`,
       found: (count: number, device: string) => `在 ${device} 上发现 ${count} 个可导入任务`,
       search: "按标题或项目筛选",
@@ -94,6 +96,7 @@ function copyFor(locale: string) {
     rescan: "Rescan",
     scanning: "Scanning 21 external coding tools on this computer…",
     loadFailed: "Could not load external session history from this computer.",
+    openFailed: "Could not open the imported task. Try again.",
     offline: (device: string) => `${device} is currently offline.`,
     found: (count: number, device: string) => `Found ${count} importable tasks on ${device}`,
     search: "Filter by title or project",
@@ -152,8 +155,11 @@ export function MobileSessionImportSheet({
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [openingKey, setOpeningKey] = useState<string>();
+  const [openingFailed, setOpeningFailed] = useState(false);
   const alive = useRef(true);
   const scanning = useRef<AbortController | null>(null);
+  const opening = useRef<AbortController | null>(null);
   const starting = useRef(false);
   // Settings keys this sheet by connection and generation, but creates new
   // client wrappers on refresh. Keep the current scan and watch for that owner.
@@ -162,17 +168,18 @@ export function MobileSessionImportSheet({
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; scanning.current?.abort(); };
+    return () => { alive.current = false; scanning.current?.abort(); opening.current?.abort(); };
   }, []);
 
   const load = useCallback(async (force: boolean) => {
-    if (starting.current) return;
+    if (starting.current || opening.current) return;
     scanning.current?.abort();
     const abort = new AbortController();
     scanning.current = abort;
     const { client } = handles.current;
     setConfirming(false);
     setError(false);
+    setOpeningFailed(false);
     setLoading(true);
     try {
       const latest = await client.getJob(undefined, abort.signal).catch(() => undefined);
@@ -342,7 +349,25 @@ export function MobileSessionImportSheet({
   };
 
   const running = job?.status === "running";
-  const canScan = online && !loading && !running && !busy;
+  const canScan = online && !loading && !running && !busy && openingKey === undefined;
+  const open = async (requestId: string, key: string, sessionId: string) => {
+    if (opening.current || !online || !onOpenSession) return;
+    const request = new AbortController();
+    opening.current = request;
+    setOpeningKey(key);
+    setOpeningFailed(false);
+    try {
+      await api.openResult(requestId, key, sessionId, request.signal);
+      if (!alive.current || request.signal.aborted) return;
+      onOpenSession(sessionId);
+      onBack();
+    } catch {
+      if (alive.current && !request.signal.aborted) setOpeningFailed(true);
+    } finally {
+      if (opening.current === request) opening.current = null;
+      if (alive.current && !request.signal.aborted) setOpeningKey(undefined);
+    }
+  };
   const canStart = online && !loading && !busy && picked.length > 0;
   const countStatus = (s: string) => job?.items.filter(i => i.status === s).length ?? 0;
   const completedCount = job ? job.items.length - countStatus("queued") - countStatus("running") : 0;
@@ -374,6 +399,7 @@ export function MobileSessionImportSheet({
               {running ? copy.progressTitle(job.items.length) : copy.resultTitle(countStatus("ready") + countStatus("action"))}
             </Text>
             {running && <Text style={[styles.note, { color: colors.muted }]}>{completedCount} / {job.items.length} · {copy.background}</Text>}
+            {openingFailed && <Text accessibilityRole="alert" style={[styles.note, { color: colors.negative }]}>{copy.openFailed}</Text>}
             <View style={[styles.box, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               {job.items.map((item, idx) => {
                 const openable = !running && item.status === "ready" && Boolean(item.sessionId) && onOpenSession !== undefined;
@@ -388,8 +414,9 @@ export function MobileSessionImportSheet({
                     key={item.key}
                     testID={`mobile-session-import-result-${item.key}`}
                     accessibilityRole={openable ? "button" : undefined}
-                    disabled={!openable}
-                    onPress={() => { if (item.sessionId) { onOpenSession?.(item.sessionId); onBack(); } }}
+                    disabled={!openable || !online || openingKey !== undefined}
+                    accessibilityState={{ busy: openingKey === item.key }}
+                    onPress={() => { if (openable && item.sessionId) void open(job.requestId, item.key, item.sessionId); }}
                     style={[styles.row, idx > 0 && { borderTopWidth: 1, borderTopColor: colors.border }]}
                   >
                     <View style={styles.fill}>

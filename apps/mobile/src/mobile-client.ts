@@ -16418,24 +16418,70 @@ export class MobileClient {
     readonly ownerKey: string;
     readonly deviceName: string;
     readonly client: import("@joko/connection-transport").ExternalSessionImportClient;
+    openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<void>;
   } | undefined {
-    const credential = this.#credential, owner = this.#abort;
+    const credential = this.#credential, owner = this.#abort, node = this.#state.node;
     if (!credential || !owner || owner.signal.aborted || !this.#current(this.#epoch)
-      || this.#state.status !== "connected" || !this.#foreground || this.#joinedTask || !this.#state.owner
+      || this.#state.status !== "connected" || !this.#foreground || this.#joinedTask || !this.#state.owner || !node
       || !this.network.externalSessionImport) return undefined;
-    const epoch = this.#epoch;
+    const epoch = this.#epoch, pairing = this.#connectionAttemptEpoch, serviceGeneration = this.#state.owner.generation;
     const ownerKey = JSON.stringify([credential.profileId, credential.connectionId, credential.serverId, credential.origin,
-      credential.endpointPublicKey, this.#state.owner.generation.toString()]);
+      credential.endpointPublicKey, serviceGeneration.toString()]);
     const raw = this.network.externalSessionImport(credential, owner.signal);
+    const current = () => this.#credential === credential && this.#current(epoch) && !this.#joinedTask
+      && this.#state.status === "connected" && this.#state.owner?.generation === serviceGeneration;
     const assertCurrent = () => {
       owner.signal.throwIfAborted();
-      if (this.#credential !== credential || !this.#current(epoch) || this.#joinedTask || this.#state.status !== "connected") {
-        throw new Error("The paired computer connection changed.");
-      }
+      if (!current()) throw new Error("The paired computer connection changed.");
     };
     return {
       ownerKey,
       deviceName: this.#state.node?.displayName || credential.origin,
+      openResult: async (requestId, key, sessionId, caller) => {
+        const signal = AbortSignal.any([owner.signal, caller]);
+        const opening = () => current() && !signal.aborted && this.#connectionAttemptEpoch === pairing;
+        const requireOpening = () => {
+          signal.throwIfAborted();
+          if (!opening()) throw new Error("The imported task's original connection changed.");
+        };
+        requireOpening();
+        const job = await raw.getJob(requestId, signal);
+        requireOpening();
+        const matches = job?.items.filter(item => item.key === key) ?? [];
+        if (job?.requestId !== requestId || job.status === "running" || matches.length !== 1
+          || matches[0]!.status !== "ready" || matches[0]!.sessionId !== sessionId) {
+          throw new Error("The selected import result no longer identifies this task.");
+        }
+        const projection = await this.#readAlignedConnectionProjection(credential, node, sessionId, signal, opening);
+        requireOpening();
+        const snapshot = projection?.owner.snapshot, detail = projection?.detail;
+        const scope = detail?.scope?.kind;
+        const summary = snapshot?.sessions.find(item => item.sessionId === sessionId);
+        const task = detail?.sessions.length === 1 ? detail.sessions[0] : undefined;
+        if (!snapshot || snapshot.generation !== serviceGeneration || projection?.selected !== sessionId
+          || !detail || scope?.case !== "session" || scope.value.sessionId !== sessionId || !summary || !task
+          || detail.server?.serverId !== credential.serverId || task.sessionId !== sessionId
+          || summary.targetId !== task.targetId || summary.backendId !== task.backendId || !task.nativeBinding?.runtimeGeneration
+          || summary.nativeBinding?.runtimeGeneration !== task.nativeBinding.runtimeGeneration) {
+          throw new Error("The original imported task could not be loaded.");
+        }
+        await this.#releaseQueueEditBeforeTransition();
+        requireOpening();
+        await this.storage.saveSelection(credential.profileId, sessionId);
+        requireOpening();
+        const selectedEpoch = this.#retire();
+        this.#partnerRosterNavigation = undefined;
+        this.#lastAuthenticatedAt = this.now();
+        this.#set({ owner: snapshot, detail, selectedId: sessionId, taskSource: { kind: "own" },
+          older: [], window: undefined, before: undefined, historyEnd: false, historyBusy: false, live: [],
+          offlineSnapshotAt: undefined, error: undefined }, false);
+        this.#beginStream(selectedEpoch, credential, snapshot);
+        void this.#recoverViewedAttention(credential, selectedEpoch);
+        if (this.#state.partnerPrivate.open) void this.#resumePartnerPrivate();
+        void this.#persistOfflineProjection(selectedEpoch, credential, node, snapshot, detail);
+        void this.reconcile(selectedEpoch).catch(() => undefined);
+        this.#schedule();
+      },
       client: {
         scan: async (req, signal) => { assertCurrent(); const res = await raw.scan(req, signal); assertCurrent(); return res; },
         start: async (keys, signal) => { assertCurrent(); const res = await raw.start(keys, signal); assertCurrent(); return res; },
