@@ -653,6 +653,7 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
         try checkImportedWallpaper()
+        try checkOriginalRuntimeHandoff()
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {
@@ -852,6 +853,35 @@ final class JokoConnectionUITests: XCTestCase {
             tapModelControl(back, "Back to Tasks to check the next visibility")
             openSettings()
         }
+    }
+
+    private func checkOriginalRuntimeHandoff() throws {
+        let receipt = try XCTUnwrap(pdfFixtureInput("ci-runtime-handoff", method: "POST"))
+        XCTAssertEqual(receipt["verified"], "true")
+        let metrics = try XCTUnwrap(receipt["metrics"])
+        let preview = try XCTUnwrap(receipt["preview"])
+        let words = preview.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
+        let previewLabel = "\\s*" + words.joined(separator: "\\s+") + "\\s*"
+        let previewText = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", previewLabel)).firstMatch
+        tapModelControl(app.buttons["Back to Tasks"].firstMatch, "Back to Tasks to open the original handoff")
+        tapModelControl(app.buttons["Open task Original mobile handoff task"].firstMatch, "the paired task with the original handoff")
+        let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
+        wait(timeline, "exists == true AND hittable == true")
+        let view = app.buttons["View handoff"].firstMatch
+        for _ in 0..<4 where !view.isHittable { timeline.swipeDown() }
+        XCTAssertTrue(app.staticTexts[metrics].firstMatch.exists)
+        XCTAssertFalse(previewText.exists)
+        tapModelControl(view, "View handoff on the original timeline")
+        let status = app.staticTexts["Sent to the runtime"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 20))
+        for _ in 0..<4 where !previewText.isHittable { timeline.swipeUp() }
+        wait(previewText, "exists == true AND hittable == true")
+        screenshot("original-runtime-handoff")
+        let hide = app.buttons["Hide handoff"].firstMatch
+        for _ in 0..<4 where !hide.isHittable { timeline.swipeDown() }
+        tapModelControl(hide, "Hide handoff on the original timeline")
+        wait(view, "exists == true AND hittable == true")
+        XCTAssertFalse(previewText.exists)
     }
 
     private func captureWallpaperFrame(_ name: String, checkReading: Bool) throws {

@@ -499,6 +499,7 @@ function startWorkspacePdfFixture() {
   const modelPickerRequests = new Set(), modelPickerReceipts = new Map();
   const externalImportRequests = new Set(), externalImportReceipts = new Map();
   const pairedDraftRequests = new Set(), pairedDraftReceipts = new Map();
+  let runtimeHandoffRequested = false, runtimeHandoffReceipt;
   let linkspanUpgrades = 0;
   const serverInfoResponses = [];
   const setupSteps = new Set(["child-started", "node-started", "manager-paired", "workspace-index-ready", "original-task-completed",
@@ -536,6 +537,9 @@ function startWorkspacePdfFixture() {
       externalImportReceipts.set(message.phase, { verified: message.verified === true });
     } else if (message.kind === "paired-draft-receipt" && pairedDraftRequests.has(message.phase)) {
       pairedDraftReceipts.set(message.phase, { verified: message.verified === true, text: message.text });
+    } else if (message.kind === "runtime-handoff-receipt" && runtimeHandoffRequested) {
+      runtimeHandoffReceipt = { verified: String(message.verified === true), sessionId: message.sessionId, eventId: message.eventId,
+        metrics: message.metrics, preview: message.preview };
     }
   });
   return {
@@ -584,6 +588,15 @@ function startWorkspacePdfFixture() {
       return undefined;
     },
     pairedDraftObservations: () => Object.fromEntries(pairedDraftReceipts),
+    requestRuntimeHandoff() {
+      if (!paired || exit || childError) return undefined;
+      if (!runtimeHandoffRequested) {
+        runtimeHandoffRequested = true;
+        child.send({ kind: "runtime-handoff-prepare" }, error => { if (error) childError = error; });
+      }
+      return runtimeHandoffReceipt;
+    },
+    get runtimeHandoffReceipt() { return runtimeHandoffReceipt; },
     identityTransport() { return { linkspanUpgrades, serverInfoStatuses: serverInfoResponses.map(response => response.status), serverInfoResponses }; },
     async ready() {
       const deadline = started + 120_000;
@@ -637,12 +650,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const modelPickerScreenshots = ["14-task-model-favorites", "15-new-task-model-favorites"];
   const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result"];
   const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-cleared"];
+  const runtimeHandoffScreenshot = "original-runtime-handoff";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
-    ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots] : []),
+    ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots, runtimeHandoffScreenshot] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots];
   const progressNames = new Set([...names, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
@@ -682,6 +696,14 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify({ verified: String(receipt.verified), text: receipt.text }));
+      return;
+    }
+    if (request.method === "POST" && request.url === "/ci-runtime-handoff") {
+      request.resume();
+      const receipt = workspacePdf?.requestRuntimeHandoff();
+      if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(receipt));
       return;
     }
     if (request.method === "GET" && (request.url === "/ci-pdf-fixture" || request.url === "/ci-pdf-pairing-code")) {
@@ -811,12 +833,16 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, visibility, theme === "dark", words) };
     })) } : undefined;
     if (wallpaper) wallpaper.passed = wallpaper.observations.every(observed => observed.passed);
+    const handoffReceipt = workspacePdf?.runtimeHandoffReceipt;
+    const handoffFrame = steps.find(step => step.name === runtimeHandoffScreenshot && step.screenshotExported);
+    const runtimeHandoff = verifyWorkspacePdf ? { eventId: handoffReceipt?.eventId, sessionId: handoffReceipt?.sessionId,
+      screenshotSha256: handoffFrame?.sha256, passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined } : undefined;
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
-      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper,
+      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
         && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true
-          && pairedDraft?.passed === true && wallpaper?.passed === true) });
+          && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -829,7 +855,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (summary.result !== "Passed" || summary.passedTests !== 1 || summary.failedTests !== 0 || summary.skippedTests !== 0
       || !steps.every(step => step.screenshotExported) || requests !== 2 || unexpectedRequests !== 0
       || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true
-        || pairedDraft?.passed !== true || wallpaper?.passed !== true))) {
+        || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement
@@ -837,8 +863,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     stage = "UI-tested application process identity lookup";
     const pid = await assertIdentity("post-ui-test");
     return { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
-      executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper,
-      scope: pdfTask ? "Connection-page checks, native PDF copy and paste, paired draft revisions, model favorites, cross-project history import, and wallpaper reading appearance."
+      executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
+      scope: pdfTask ? "Connection-page checks, native PDF copy and paste, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, and the original runtime handoff."
         : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." };
   } catch (error) {
     uiFailed = true;

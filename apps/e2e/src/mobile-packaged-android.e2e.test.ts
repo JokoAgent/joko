@@ -12,8 +12,9 @@ import type { AdapterContext, PromptInput, SessionTree, SessionTreeNode } from "
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
+import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffTaskTitle, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
@@ -52,7 +53,8 @@ const evidenceSteps = {
   "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] },
   "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "persisted-input-after-earlier-answer-before-and-after-reopen", "no-dispatch-while-paused"] },
   "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
-  "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] }
+  "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
+  "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -69,7 +71,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
-  | WallpaperFrame;
+  | "original-runtime-handoff" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -143,8 +145,9 @@ class AndroidResourceAdapter extends NativeMobileModelAdapter {
     const parentEntryId = previousTree?.leafId;
     await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }],
       nativeHistory: { identity: { entryId: userId, ...(parentEntryId === undefined ? {} : { parentEntryId }) } } });
-    if (input.text === nativeWallpaperPrompt) {
-      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: nativeWallpaperReply }] });
+    if (input.text === nativeWallpaperPrompt || input.text === nativeHandoffPriorInput) {
+      const text = input.text === nativeWallpaperPrompt ? nativeWallpaperReply : "The obsidian hinge is recorded.";
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] });
       await context.emit({ type: "done", outcome: "completed" });
       return;
     }
@@ -293,8 +296,8 @@ async function runNativeScenario(): Promise<void> {
     { key: capabilityNames.inputFile, supported: true }, { key: capabilityNames.workspaceFiles, supported: true }
   ]);
   const externalImport = nativeMobileImportFixture();
-  fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: [profile],
-    createAdapter: (entry) => new AndroidResourceAdapter(entry), collaborationGoals: true,
+  fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
+    createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
   await mkdir(join(current.workspaceDirectory, "images"));
@@ -935,6 +938,44 @@ async function runNativeScenario(): Promise<void> {
   await tap("Back to Tasks", true);
   await verifyAndroidWallpaper(recoveryTitle);
   await completeStep();
+
+  await beginStep("open-original-runtime-handoff");
+  const handoff = await provisionNativeHandoff(current, manager, profile.id);
+  await tap("Back to Tasks", true);
+  await openFixtureTask(nativeHandoffTaskTitle);
+  const view = await scrollToNode(item => item.clickable && shows(item, "View handoff"), "the original handoff card", "earlier", "task.timeline");
+  await waitNode(item => shows(item, handoff.metrics), "the original coverage, work entries and token estimate");
+  const expectedPreview = handoff.preview.replace(/\s+/gu, " ").trim();
+  const preview = (item: AndroidUiNode) => [item.text, item.contentDescription]
+    .some(text => text?.replace(/\s+/gu, " ").trim().startsWith(expectedPreview.slice(0, 100)));
+  expect(await nativeHandoffPreviewIsVisible(expectedPreview)).toBe(false);
+  await interaction("tap", () => tapNode(view));
+  await scrollToNode(item => shows(item, "Sent to the runtime"), "the consumed handoff status", "later", "task.timeline");
+  await scrollToNode(preview, "the preview from the original handoff event", "later", "task.timeline");
+  await waitFor(() => nativeHandoffPreviewIsVisible(expectedPreview), visible => visible, "the full original preview in the native TextView");
+  await screenshot("original-runtime-handoff");
+  const hide = await scrollToNode(item => item.clickable && shows(item, "Hide handoff"), "the handoff collapse action", "earlier", "task.timeline");
+  await interaction("tap", () => tapNode(hide));
+  await waitFor(nodes, items => items.some(item => shows(item, "View handoff")) && !items.some(preview), "the collapsed original handoff");
+  await completeStep();
+}
+
+async function nativeHandoffPreviewIsVisible(expected: string): Promise<boolean> {
+  const xml = normalizeNativeXmlAttributes(await adb("exec-out", "uiautomator", "dump", "/dev/tty"));
+  const entities: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
+  // Compare the full test fixture in memory. The shared UI tool bounds each returned field to 512 characters.
+  for (const [, node] of xml.matchAll(/<node\b([^>]*)>/gu)) {
+    if (!node?.includes(`package="${packageName}"`)) continue;
+    for (const [, value] of node.matchAll(/\s(?:text|content-desc)="([^"]*)"/gu)) {
+      const text = value?.replace(/&(amp|quot|apos|lt|gt|#\d+|#x[\da-f]+);/giu, (reference, key: string) => {
+        if (key.startsWith("#x")) return String.fromCodePoint(Number.parseInt(key.slice(2), 16));
+        if (key.startsWith("#")) return String.fromCodePoint(Number(key.slice(1)));
+        return entities[key] ?? reference;
+      });
+      if (text?.replace(/\s+/gu, " ").trim() === expected) return true;
+    }
+  }
+  return false;
 }
 
 const wallpaperObserver = fileURLToPath(new URL("../../../scripts/ci/native-wallpaper-observation.mjs", import.meta.url));
