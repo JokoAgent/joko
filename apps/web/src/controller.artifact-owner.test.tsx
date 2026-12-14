@@ -86,6 +86,10 @@ it("keeps resource and auxiliary operations bound to the controller snapshot's g
   const saveDraft = vi.fn(async () => undefined);
   const readDraftSnapshot = vi.fn(async () => ({ revision: 0 }));
   const saveDraftIfRevision = vi.fn(async () => 1);
+  const stageTaskInput = vi.fn<LocalState["stageTaskInput"]>(async () => true);
+  const markTaskInputIssued = vi.fn<LocalState["markTaskInputIssued"]>(async () => undefined);
+  const finishTaskInput = vi.fn<LocalState["finishTaskInput"]>(async () => undefined);
+  const mutationDigest = "1".repeat(64);
   const newDraftMethods = [
     "readNewSessionDraft",
     "saveNewSessionDraft",
@@ -100,6 +104,7 @@ it("keeps resource and auxiliary operations bound to the controller snapshot's g
   let storedPreferences = { ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] } as UiPreferences;
   vi.spyOn(LocalState, "open").mockResolvedValue({
     readDraft, saveDraft, readDraftSnapshot, saveDraftIfRevision, ...newDraftCalls,
+    stageTaskInput, markTaskInputIssued, finishTaskInput,
     listProfiles: async () => [], listMachineCaches: async () => [],
     readPreferences: async () => storedPreferences,
     readAuthKey: async () => "test-key", saveProfile: async () => undefined,
@@ -160,7 +165,10 @@ it("keeps resource and auxiliary operations bound to the controller snapshot's g
     const navigate = vi.fn(async () => { if (disposed) throw new Error("Navigation owner disconnected"); });
     const workspaceOperations = Object.fromEntries(workspaceMethods.map((method) => [method, vi.fn(async () => { if (disposed) throw new Error("Workspace owner disconnected"); })])) as Record<typeof workspaceMethods[number], ReturnType<typeof vi.fn>>;
     const inputOperations = {
-      send: vi.fn(async () => { if (disposed) throw new Error("Input owner disconnected"); }),
+      send: vi.fn<OrchestratorGateway["send"]>(async (_sessionId, _draft, admission) => {
+        if (disposed) throw new Error("Input owner disconnected");
+        await admission.original?.beforeDispatch(mutationDigest);
+      }),
       readSessionArtifact: vi.fn(async () => { if (disposed) throw new Error("Input owner disconnected"); return { id: "artifact", blobId: "blob" }; }),
       createSession: vi.fn(async () => { if (disposed) throw new Error("Input owner disconnected"); return { sessionId: "created", generation: 1n }; }),
       createTarget: vi.fn(async () => { if (disposed) throw new Error("Input owner disconnected"); return "target"; }),
@@ -463,7 +471,11 @@ it("keeps resource and auxiliary operations bound to the controller snapshot's g
   const inputDraft = { text: "Task input", attachments: [], mentions: [], deliveryMode: "prompt" as const };
   const taskDraft = { targetId: "target", name: "Task", nativeStart: { kind: "fresh" as const }, providerId: "", modelId: "", fastMode: false, permissionMode: "ask" as const, planMode: false };
   const targetDraft = { backendId: "backend", name: "Project", workspaceKind: "userProject" as const, serverPath: "project", createIfMissing: false };
-  await expect(firstController.send("shared-session", inputDraft, { expectedGeneration: 1n })).rejects.toThrow("Input owner disconnected");
+  const originalSends = inputCalls.get(first.id)!.send;
+  const priorSendCount = originalSends.mock.calls.length;
+  await expect(firstController.send("shared-session", inputDraft, { expectedGeneration: 1n }))
+    .rejects.toThrow("The original task connection is no longer current.");
+  expect(originalSends).toHaveBeenCalledTimes(priorSendCount);
   await expect(firstController.createSession(taskDraft)).rejects.toThrow("Input owner disconnected");
   await expect(firstController.createTarget(targetDraft)).rejects.toThrow("Input owner disconnected");
   await expect(firstController.prepareTargetWorkspace("target", 1n)).rejects.toThrow("Input owner disconnected");
@@ -474,8 +486,18 @@ it("keeps resource and auxiliary operations bound to the controller snapshot's g
     requestId: "learn", targetId: "target", instruction: "Learn this"
   }, new AbortController().signal)).rejects.toThrow("Input owner disconnected");
   for (const call of Object.values(inputCalls.get(second.id)!)) expect(call).not.toHaveBeenCalled();
+  expect(stageTaskInput).not.toHaveBeenCalled();
   await secondController.send("shared-session", inputDraft, { expectedGeneration: 1n });
-  expect(inputCalls.get(second.id)!.send).toHaveBeenCalledExactlyOnceWith("shared-session", inputDraft, { expectedGeneration: 1n });
+  expect(stageTaskInput).toHaveBeenCalledOnce();
+  const [submittedProfile, surface, staged, keptDraft] = stageTaskInput.mock.calls[0]!;
+  expect(submittedProfile).toMatchObject(second);
+  expect(staged).toMatchObject({ sessionId: "shared-session", generation: 1n, operationId: expect.any(String) });
+  expect(keptDraft).toEqual(inputDraft);
+  expect(inputCalls.get(second.id)!.send).toHaveBeenCalledExactlyOnceWith("shared-session", inputDraft, {
+    expectedGeneration: 1n, original: { operationId: staged.operationId, beforeDispatch: expect.any(Function) }
+  });
+  expect(markTaskInputIssued).toHaveBeenCalledExactlyOnceWith(submittedProfile, surface, staged, mutationDigest);
+  expect(finishTaskInput).toHaveBeenCalledExactlyOnceWith(submittedProfile, surface, { ...staged, mutationDigest }, false);
   expect(secondController.readWorkspaceFile).not.toBe(firstController.readWorkspaceFile);
   expect(secondController.getArtifactUrl).not.toBe(firstController.getArtifactUrl);
   expect(secondController.releaseArtifactUrl).not.toBe(firstController.releaseArtifactUrl);
