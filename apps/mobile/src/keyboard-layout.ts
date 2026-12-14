@@ -5,6 +5,10 @@ export interface MobileKeyboardFrame {
   readonly height: number;
 }
 
+export function usesBottomMobileSearch(platform: string, version: string | number): boolean {
+  return platform === "ios" && Number.parseInt(String(version), 10) >= 26;
+}
+
 export function mobileKeyboardObstructionHeight(input: {
   readonly platform: "ios" | "android" | "other";
   readonly visible: boolean;

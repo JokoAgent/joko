@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { mobileKeyboardAvoidancePadding, mobileKeyboardObstructionHeight } from "./keyboard-layout";
+import { mobileKeyboardAvoidancePadding, mobileKeyboardObstructionHeight, usesBottomMobileSearch } from "./keyboard-layout";
 
 const viewport = { viewportWidth: 390, viewportHeight: 844 };
 
 describe("mobile keyboard geometry", () => {
+  it("uses the bottom search placement on iOS 26 and later", () => {
+    expect(usesBottomMobileSearch("ios", "25.6")).toBe(false);
+    expect(usesBottomMobileSearch("ios", "26.2")).toBe(true);
+    expect(usesBottomMobileSearch("android", 36)).toBe(false);
+  });
+
   it("uses only the viewport obstruction of an iOS docked keyboard", () => {
     expect(mobileKeyboardObstructionHeight({
       platform: "ios", visible: true, frame: { screenX: 0, screenY: 544, width: 390, height: 300 }, ...viewport

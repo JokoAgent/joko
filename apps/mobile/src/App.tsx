@@ -193,6 +193,7 @@ import {
   shouldDismissComposerKeyboard
 } from "./composer-layout";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
+import { usesBottomMobileSearch } from "./keyboard-layout";
 import { mobileCodexReconnect, timelineRows, type TimelineRow } from "./timeline";
 import { mobileAttentionKey, mobileSessionAttention, mobileViewedSessionAttention, type MobileSessionAttention } from "./mobile-session-attention";
 import { MobileThinkingCard } from "./MobileThinkingCard";
@@ -1530,6 +1531,9 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   onPartners?: (entry: MobileHomePartnerEntry) => void;
 }) {
   const activeCollaborationLeadSessionIds = useMobileActiveCollaborationLeads();
+  const searchAtBottom = host === "home" && usesBottomMobileSearch(Platform.OS, Platform.Version);
+  const homeKeyboard = useMobileKeyboardState();
+  const { bottom: homeBottomInset } = useSafeAreaInsets();
   const [localViewState, setLocalViewState] = useState<MobileHomeViewState>({ search: "", statusFilter: "active" });
   const currentView = viewState ?? localViewState;
   const { search, statusFilter, searchSort = "relevance" } = currentView;
@@ -1952,7 +1956,29 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     setRequestedProjectView({ source: homeScopeKey, projectId, statusFilter });
   };
 
-  return <View style={styles.fill}>
+  const searchRow = <View style={styles.searchRow}>
+    <TextInput ref={searchRef} testID="home.search.input" accessibilityLabel={mobileMessage(locale, "home.search")}
+      placeholder={mobileMessage(locale, "home.search")} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
+      placeholderTextColor={colors.muted} value={search} onChangeText={setSearch}
+      style={[styles.input, styles.searchInput, { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />
+    {search !== "" && <Pressable accessibilityRole="button"
+      accessibilityLabel={mobileMessage(locale, "conversationSearch.clear")}
+      onPress={() => setSearch("")}
+      style={[styles.headerIconButton, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+      <Text style={[styles.headerIcon, { color: colors.muted }]}>×</Text>
+    </Pressable>}
+    {searchPending && <ActivityIndicator accessibilityLabel={mobileMessage(locale, "home.search")} color={colors.accent} />}
+    {normalizedSearch ? <Action colors={colors} compact
+      label={mobileMessage(locale, "home.searchFilters") + (searchFilterCount ? ` (${searchFilterCount})` : "")}
+      onPress={() => {
+        if (activeSearchScope.current !== homeScopeKey || mobileHomeSourceKey(client.state) !== homeScopeKey) return;
+        setSearchOptions(current => current === searchOptions ? { source: homeScopeKey, display: searchDisplay, open: true } : current);
+      }} />
+      : <Action label={mobileMessage(locale, "home.display")} colors={colors} compact
+        onPress={() => setDisplaySource(homeScopeKey)} />}
+  </View>;
+  return <MobileKeyboardAvoidingView style={styles.fill} keyboard={homeKeyboard} consumedBottomInset={homeBottomInset}
+    enabled={searchAtBottom && foreground && projectView === undefined}>
     <View style={styles.homeHeader}>
       <Pressable ref={menuButtonRef} accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.openMenu")} onPress={() => navigate({ kind: "menu" })}
         style={[styles.headerIconButton, { borderColor: colors.border, backgroundColor: colors.surface }]}>
@@ -2009,27 +2035,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         state.owner?.targets.find(target => target.targetId === projectWorkspace.targetId)?.displayName || projectWorkspace.displayName
         || mobileMessage(locale, "home.section.project")
       }</Text>
-    </View> : <View style={styles.searchRow}>
-      <TextInput ref={searchRef} accessibilityLabel={mobileMessage(locale, "home.search")}
-        placeholder={mobileMessage(locale, "home.search")}
-        placeholderTextColor={colors.muted} value={search} onChangeText={setSearch}
-        style={[styles.input, styles.searchInput, { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />
-      {search !== "" && <Pressable accessibilityRole="button"
-        accessibilityLabel={mobileMessage(locale, "conversationSearch.clear")}
-        onPress={() => setSearch("")}
-        style={[styles.headerIconButton, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-        <Text style={[styles.headerIcon, { color: colors.muted }]}>×</Text>
-      </Pressable>}
-      {searchPending && <ActivityIndicator accessibilityLabel={mobileMessage(locale, "home.search")} color={colors.accent} />}
-      {normalizedSearch ? <Action colors={colors} compact
-        label={mobileMessage(locale, "home.searchFilters") + (searchFilterCount ? ` (${searchFilterCount})` : "")}
-        onPress={() => {
-          if (activeSearchScope.current !== homeScopeKey || mobileHomeSourceKey(client.state) !== homeScopeKey) return;
-          setSearchOptions(current => current === searchOptions ? { source: homeScopeKey, display: searchDisplay, open: true } : current);
-        }} />
-        : <Action label={mobileMessage(locale, "home.display")} colors={colors} compact
-        onPress={() => setDisplaySource(homeScopeKey)} />}
-    </View>}
+    </View> : !searchAtBottom && searchRow}
     {normalizedSearch !== "" && currentSearch && !searchPending && state.homeSearchPoolCapped === true && <View
       accessibilityLiveRegion="polite"
       style={[styles.searchPartial, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -2067,6 +2073,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     {inboxClear && pendingInboxIds.length === 0 && <InboxCleared
       label={mobileMessage(locale, clearedInbox === inboxClear ? "taskInbox.cleared" : "taskInbox.caughtUp")} celebrate={clearedInbox === inboxClear} colors={colors} />}
     <SectionList ref={listRef} key={scrollKey} sections={listSections} keyExtractor={(item) => item.session.sessionId}
+      keyboardShouldPersistTaps="handled"
       scrollEnabled={reorderProjects.marker === undefined} stickySectionHeadersEnabled={reorderEnabled ? false : undefined}
       onLayout={event => { listScroll.viewportHeight = event.nativeEvent.layout.height; restoreListScroll(); }}
       onContentSizeChange={(_width, height) => { listScroll.contentHeight = height; restoreListScroll(); }}
@@ -2159,6 +2166,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       refreshing={state.status === "connecting"} onRefresh={() => void client.refresh()}
       onScrollBeginDrag={() => { listScroll.pendingOffset = 0; swipeRegistry.closeOpenRow(); }}
       contentContainerStyle={styles.list} />
+    {searchAtBottom && projectView === undefined && searchRow}
     {foreground && searchOptions?.open && searchOptions.source === searchScope && <MobileHomeDisplaySheet
       search state={state} display={searchDisplay} colors={colors} locale={locale}
       onClose={() => setSearchOptions(current => current === searchOptions ? { ...searchOptions, open: false } : current)}
@@ -2238,7 +2246,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       locale={locale}
       onClose={() => setTaskTagSessionId(undefined)}
     />
-  </View>;
+  </MobileKeyboardAvoidingView>;
 }
 
 type SessionOption = "rename" | "mark-read" | "copy-link" | "pin" | "archive" | "delete" | "snooze" | "tags" | `tag:${string}`;

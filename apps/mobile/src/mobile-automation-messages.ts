@@ -19,6 +19,8 @@ const rows = [
   ["automation.filter.accessibility", "{filter} Automations", "{filter}自动化", "{filter}自動化", "{filter}の自動化", "{filter} 자동화"],
   ["automation.markAllRead", "Mark all runs read", "将全部运行标为已读", "將全部執行標為已讀", "すべての実行を既読にする", "모든 실행을 읽음으로 표시"],
   ["automation.loading", "Loading Automations…", "正在加载自动化…", "正在載入自動化…", "自動化を読み込み中…", "자동화 불러오는 중…"],
+  ["automation.search", "Search Automations", "搜索自动化", "搜尋自動化", "自動化を検索", "자동화 검색"],
+  ["automation.empty.search", "No matching Automations", "没有匹配的自动化", "沒有相符的自動化", "一致する自動化はありません", "일치하는 자동화가 없습니다"],
   ["automation.empty.all", "No Automations", "暂无自动化", "沒有自動化", "自動化はありません", "자동화가 없습니다"],
   ["automation.empty.active", "No active Automations", "暂无活跃自动化", "沒有使用中的自動化", "有効な自動化はありません", "활성 자동화가 없습니다"],
   ["automation.empty.paused", "No paused Automations", "暂无已暂停自动化", "沒有已暫停的自動化", "一時停止中の自動化はありません", "일시 중지된 자동화가 없습니다"],

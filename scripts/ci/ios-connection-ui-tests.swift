@@ -510,6 +510,23 @@ final class JokoConnectionUITests: XCTestCase {
         if inputs["narrowPartnerDirectory"] == "1" {
             checkNarrowPartnerDirectory(returningTo: task)
         }
+        if #available(iOS 26.0, *) {
+            let search = app.textFields["home.search.input"].firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            XCTAssertGreaterThan(search.frame.midY, task.frame.midY, "Home search must sit below the task list.")
+            tap(search)
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Home search must bring up the native keyboard.")
+            wait(search, "hittable == true")
+            XCTAssertLessThanOrEqual(search.frame.maxY, keyboard.frame.minY + 2, "Home search must stay above the keyboard.")
+            search.typeText("no match for this fixture")
+            wait(task, "exists == false")
+            replace(search, with: "workspace PDF")
+            XCTAssertTrue(task.waitForExistence(timeout: 15), "Search must expose the exact task while the keyboard is present.")
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertTrue(task.isHittable)
+            reportCheckpoint("11-home-search-above-keyboard")
+        }
         tap(task)
         reportCheckpoint("11-pdf-original-task-tapped")
         let title = app.descendants(matching: .any).matching(NSPredicate(

@@ -3,9 +3,11 @@ import { timedPullRequestCheck, type ProjectAutomationPreview } from "@joko/cont
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
+import { usesBottomMobileSearch } from "./keyboard-layout";
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -113,6 +115,13 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
   const automations = state.automations;
   const pendingProjects = projects.filter(target => automations.pendingProjectTargetIds?.includes(target.targetId));
   const wide = width >= 700;
+  const searchAtBottom = usesBottomMobileSearch(Platform.OS, Platform.Version);
+  const listKeyboard = useMobileKeyboardState();
+  const { bottom: listBottomInset } = useSafeAreaInsets();
+  const searchOwner = JSON.stringify([state.activeProfileId, state.owner?.server?.serverId]);
+  const [search, setSearch] = useState<{ readonly owner: string; readonly query: string }>();
+  const query = search?.owner === searchOwner ? search.query : "";
+  const normalizedQuery = query.trim().toLowerCase();
   const online = state.status === "connected" && automations.open && automations.status === "ready";
   const opening = state.status === "connected" && (!automations.open
     || (automations.status === "loading" && automations.lastSyncedAt === undefined && automations.schedules.length === 0));
@@ -120,10 +129,13 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
     () => opening ? client.openingAutomationSchedules(state) : automations.schedules,
     [client, state, opening, automations.schedules]
   );
-  const groups = useMemo(
-    () => groupMobileAutomationSchedules(schedules, automations.filter),
-    [automations.filter, schedules]
-  );
+  const groups = useMemo(() => {
+    if (!normalizedQuery) return groupMobileAutomationSchedules(schedules, automations.filter);
+    const workspaces = new Map(state.owner?.workspaces.map(workspace => [workspace.targetId, workspace] as const));
+    const filtered = schedules.filter(schedule => [schedule.displayName, schedule.inputText, state.node?.displayName,
+      workspaces.get(schedule.targetId)?.serverPathDisplay].some(value => value?.toLowerCase().includes(normalizedQuery)));
+    return groupMobileAutomationSchedules(filtered, automations.filter);
+  }, [automations.filter, schedules, normalizedQuery, state.node?.displayName, state.owner?.workspaces]);
   const selected = automations.schedules.find((schedule) => schedule.scheduleId === automations.selectedScheduleId);
   const unreadTotal = schedules.reduce((total, schedule) => total + schedule.unreadRunCount, 0);
 
@@ -158,6 +170,15 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
     catch (error) { setLocalError(errorText(error)); }
   };
 
+  const searchLabel = mobileMessage(locale, "automation.search");
+  const searchField = <View style={styles.filterRow}>
+    <TextInput testID="automation.search.input" accessibilityLabel={searchLabel} placeholder={searchLabel}
+      placeholderTextColor={colors.muted} returnKeyType="search" autoCapitalize="none" autoCorrect={false}
+      value={query} onChangeText={value => setSearch({ owner: searchOwner, query: value })}
+      style={[styles.input, styles.searchInput, { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />
+    {query !== "" && <Button compact colors={colors} label={mobileMessage(locale, "conversationSearch.clear")}
+      onPress={() => setSearch({ owner: searchOwner, query: "" })} />}
+  </View>;
   const list = <View style={[styles.listPane, wide && styles.wideListPane]}>
     <View style={styles.headerRow}>
       <Button label={mobileMessage(locale, "common.back")} colors={colors} onPress={leave} />
@@ -175,6 +196,7 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
     {automations.status === "offline" && <Notice colors={colors}
       text={mobileMessage(locale, "automation.offlineSummary")} />}
     {(localError || automations.error) && <Notice colors={colors} danger text={localError || automations.error || ""} />}
+    {!searchAtBottom && searchField}
     <View accessibilityRole="tablist" style={styles.filterRow}>
       {(["all", "active", "paused"] as const).map((filter) => <Pressable key={filter} accessibilityRole="tab"
         accessibilityLabel={mobileMessage(locale, "automation.filter.accessibility", {
@@ -196,15 +218,15 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
       ? <Centered colors={colors} label={mobileMessage(locale, "automation.loading")} loading />
       : groups.length === 0
         ? <View style={styles.emptyState}>
-          <Centered colors={colors} label={automations.filter === "all"
+          <Centered colors={colors} label={normalizedQuery ? mobileMessage(locale, "automation.empty.search") : automations.filter === "all"
             ? mobileMessage(locale, "automation.empty.all")
             : automations.filter === "active"
               ? mobileMessage(locale, "automation.empty.active")
               : mobileMessage(locale, "automation.empty.paused")} />
-          {automations.filter === "all" && <Button label={mobileMessage(locale, "automation.create")} colors={colors} disabled={!online || state.busy}
+          {!normalizedQuery && automations.filter === "all" && <Button label={mobileMessage(locale, "automation.create")} colors={colors} disabled={!online || state.busy}
             onPress={() => openEditor()} />}
         </View>
-        : <ScrollView contentContainerStyle={styles.scheduleList}>
+        : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scheduleList}>
           {groups.map((group) => <View key={group.kind}>
             <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale,
               group.kind === "project" ? "common.project" : "common.dialogue")}</Text>
@@ -213,6 +235,7 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
               onPress={() => select(schedule)} />)}
           </View>)}
         </ScrollView>}
+    {searchAtBottom && searchField}
   </View>;
 
   const detail = <AutomationDetail colors={colors} state={state} schedule={selected} client={client} locale={locale}
@@ -236,10 +259,11 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
   </View>;
 
   if (!wide && narrowDetail && selected) return <View style={[styles.root, { backgroundColor: colors.canvas ?? colors.background }]}>{detail}</View>;
-  return <View style={[styles.root, wide && styles.wide, { backgroundColor: colors.canvas ?? colors.background }]}>
+  return <MobileKeyboardAvoidingView style={[styles.root, wide && styles.wide, { backgroundColor: colors.canvas ?? colors.background }]}
+    keyboard={listKeyboard} consumedBottomInset={listBottomInset} enabled={searchAtBottom}>
     {list}
     {wide && <View style={[styles.detailPane, { borderColor: colors.border }]}>{detail}</View>}
-  </View>;
+  </MobileKeyboardAvoidingView>;
 }
 
 function AutomationReviewPanel({ colors, client, state, locale, targetId, projects, online, select, onClose }: {
@@ -1115,6 +1139,7 @@ const styles = StyleSheet.create({
   editorSection: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 10 },
   field: { gap: 5 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
+  searchInput: { flex: 1 },
   multilineInput: { minHeight: 112, textAlignVertical: "top" },
   optionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   choice: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, justifyContent: "center", paddingHorizontal: 10, paddingVertical: 7 },

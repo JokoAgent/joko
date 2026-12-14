@@ -48,7 +48,7 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
     createElement("div", { "data-keyboard-behavior": behavior }, children)
 }));
 
-const native = vi.hoisted(() => ({ width: 390, alert: vi.fn() }));
+const native = vi.hoisted(() => ({ width: 390, platform: "android", version: "36", alert: vi.fn() }));
 
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -75,6 +75,7 @@ vi.mock("react-native", async () => {
   return {
     ActivityIndicator: () => React.createElement("span", { "data-loading": true }),
     Alert: { alert: native.alert },
+    Platform: { get OS() { return native.platform; }, get Version() { return native.version; } },
     Pressable: element("button"),
     ScrollView: element("div"),
     StyleSheet: { create: <T,>(value: T) => value },
@@ -339,6 +340,8 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   native.width = 390;
+  native.platform = "android";
+  native.version = "36";
   native.alert.mockReset();
 });
 
@@ -428,6 +431,30 @@ describe("MobileAutomationsScreen", () => {
     expect(container.textContent).not.toContain("Project check");
     rerender(mobileState({}, { automations: { ...empty, status: "loading" } }));
     expect(container.textContent).not.toContain("Project check");
+  });
+
+  it("searches the original read-only Automations list and replaces it with the live catalog", () => {
+    native.platform = "ios";
+    native.version = "26.2";
+    const client = mobileClient();
+    const cached = { ...projectSchedule, inputText: "Inspect the staged workspace report" };
+    vi.mocked(client.openingAutomationSchedules).mockReturnValue([cached, dialogueSchedule]);
+    const initial = mobileState({}, { automations: emptyMobileAutomationsState() });
+    const { container, rerender } = mount(initial, client);
+    const search = input(container, "Search Automations");
+    const cachedRow = button(container, "Open Automation Project check");
+    expect(cachedRow.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => changeInput(search, " STAGED WORKSPACE "));
+    expect(button(container, "Open Automation Project check").disabled).toBe(true);
+    expect(container.querySelector('[aria-label="Open Automation Personal reminder"]')).toBeNull();
+    expect(client.selectAutomation).not.toHaveBeenCalled();
+    rerender(mobileState());
+    expect(container.textContent).toContain("No matching Automations");
+    expect(input(container, "Search Automations").value).toBe(" STAGED WORKSPACE ");
+    rerender(mobileState({}, { activeProfileId: "another-home" }));
+    expect(input(container, "Search Automations").value).toBe("");
+    expect(button(container, "Open Automation Project check").disabled).toBe(false);
+    expect(button(container, "Open Automation Personal reminder").disabled).toBe(false);
   });
 
   it("renders grouped filters and uses a narrow list-to-detail selection", async () => {
