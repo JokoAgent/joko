@@ -101,7 +101,7 @@ export class PartnerNetworkPlans {
   }
   #job(room: NetworkRoom, requesterId: string, actor: NetworkActor, sourceMessageId: string, kind: "plan-decision" | "plan-step"): NetworkExecution {
     return { id: randomUUID(), roomId: room.id, actorId: actor.id, requesterId, sourceMessageId, kind,
-      accessMode: actor.ownerId === requesterId ? "owner" : actor.guestAccess as "chat" | "read-only-project" | "tools", accessRevision: actor.accessRevision,
+      accessMode: actor.ownerId === requesterId ? "owner" : actor.guestAccess as "chat" | "read-only-project" | "auto" | "tools", accessRevision: actor.accessRevision,
       status: "queued", lease: 0, leaseExpiresAt: 0, failureCode: "", roundId: randomUUID(), ordinal: 0 };
   }
   #decision(room: NetworkRoom, requesterId: string, organizer: NetworkActor, source: NetworkMessage, mode: "auto" | "forced" | "revise", previousId: string): void {

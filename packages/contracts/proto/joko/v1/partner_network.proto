@@ -126,6 +126,7 @@ message PartnerNetworkRoom {
   bool supports_guest_memory = 24;
   bool supports_idle_guest_reply_limit = 25;
   bool supports_occupied_execution_claims = 26;
+  bool supports_auto_guest_access = 27;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

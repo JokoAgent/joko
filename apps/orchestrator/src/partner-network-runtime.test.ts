@@ -55,6 +55,10 @@ const authority = () => ({ signal: new AbortController().signal, deviceId: "fore
 async function fixture(options: {
   readonly adapterKind?: string;
   readonly withPlanWorkspaces?: boolean;
+  readonly allowPlanPrepare?: boolean;
+  readonly permissionMode?: "ask" | "auto" | "bypassPermissions";
+  readonly extraAdapters?: readonly FakeBackendAdapter[];
+  readonly extraModelChain?: readonly { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly effort?: string; readonly fastMode: boolean }[];
 } = {}) {
   const endpointIdentity = await createIdentity();
   const root = await mkdtemp(join(tmpdir(), "joko-network-runtime-")), serverId = "room-authority";
@@ -62,16 +66,17 @@ async function fixture(options: {
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
   const vault = await CredentialVault.open(join(root, "master.key"));
   const adapter = new ConversationAdapter(profiles, options.adapterKind), workspaces = { register: vi.fn(async (input: Parameters<import("./workspace-service.js").WorkspaceService["register"]>[0]) => input), unregister: vi.fn() };
+  const allAdapters = [adapter, ...(options.extraAdapters ?? [])];
   let lanes: PartnerGroupSessionRuntime;
   let network: PartnerNetworkRuntime | undefined;
-  const sessions = new SessionHost(store, artifacts, [adapter], { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || lanes?.isHeld(id) === true,
+  const sessions = new SessionHost(store, artifacts, allAdapters, { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || lanes?.isHeld(id) === true,
     partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || lanes?.isRetiring(id) === true, partnerTargetRetired: id => profiles.isPartnerTargetRetired(id),
     canUsePrivateMemory: id => network?.permitsPrivateMemory(id) !== false });
   const lanePath = join(root, "lanes.db"), laneStore = new PartnerGroupStore(lanePath); lanes = new PartnerGroupSessionRuntime(laneStore, profiles, store, sessions, workspaces); await sessions.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: sessions, workspaceService: workspaces, homesRoot: join(root, "homes"), ownedIndependentSessions: id => lanes.ownedSessions(id) });
   const partner = await partners.createPartner({ requestId: "network-private-partner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Nova", avatar: "orbit", templateId: "general",
     identitySource: "PRIVATE_OWNER_IDENTITY_DO_NOT_SHARE", description: "A public companion description.", usesDirectoryDefaults: false,
-    capabilities: { modelChain: [{ backendId: profile.id, providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId, effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
+    capabilities: { modelChain: [{ backendId: profile.id, providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId, effort: "medium", fastMode: false }, ...(options.extraModelChain ?? [])], permissionMode: options.permissionMode ?? "ask", planMode: false } });
   expect({ state: partner.initializationState, error: partner.initializationErrorCode }).toEqual({ state: "ready", error: undefined });
   const publicPartner = (id: string) => { const current = profiles.getPartner(id); if (current.lifecycle !== "active") throw new Error(); return { id: current.id, name: current.displayName, description: current.description }; };
   const host = new PartnerNetworkHost({ storage: new PartnerNetworkStore(store), serverId, origin: "http://127.0.0.1", endpointPublicKey: endpointIdentity.publicKey, mediaDirectory: join(root, "media"), partner: publicPartner, artifacts });
@@ -79,13 +84,15 @@ async function fixture(options: {
   const routes: ModelRouteCatalog = { list: () => [], resolve: () => undefined };
   const planWorkspaces = options.withPlanWorkspaces ? new PartnerNetworkPlanWorkspaces(store, laneStore, {
     validateProject: async path => await realpath(path),
-    prepare: async () => { throw new Error("read-only-project must never prepare a mutable plan worktree"); },
+    prepare: options.allowPlanPrepare
+      ? async () => ({ path: await realpath(await mkdtemp(join(root, "plan-worktree-"))), branch: "plan/test" })
+      : async () => { throw new Error("read-only-project must never prepare a mutable plan worktree"); },
     snapshot: async () => new Map(),
     changedFiles: async () => [],
     trashGroup: async () => {}
   }) : undefined;
   const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces,
-    network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => [adapter], artifacts,
+    network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => allAdapters, artifacts,
       memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
   sessions.setExtensionNativeToolAuthorization(id => f.network.nativeToolAuthorization(id));
@@ -1050,5 +1057,67 @@ describe("Built-in conversation authority and execution", () => {
     expect(reply.text).not.toContain(workspacePath);
     expect(reply.attachments).toHaveLength(1);
     expect(reply.attachments[0]?.name).toBe("good.png");
+  }, 15_000);
+
+  it("caps auto guest permission below owner bypassPermissions and isolates work-plan workspaces by access scope", async () => {
+    const f = await fixture({ permissionMode: "bypassPermissions", withPlanWorkspaces: true, allowPlanPrepare: true });
+    const actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
+    const observed: { sessionId: string; permissionMode: string; privateMemory: boolean }[] = [];
+    f.adapter.beforeGroupSend = async context => {
+      const desc = f.store.getSession(context.sessionId).descriptor;
+      observed.push({ sessionId: context.sessionId, permissionMode: desc.permissionMode, privateMemory: f.network.permitsPrivateMemory(context.sessionId) });
+    };
+
+    // Owner turn inherits bypassPermissions + private memory.
+    await f.owner.sendPartnerNetwork({ operationId: "tier-owner", roomId: f.room.id, text: "Owner check", mentions: [actor.id] });
+    await f.network.tick(); await finished(f);
+    expect(observed[0]).toMatchObject({ permissionMode: "bypassPermissions", privateMemory: true });
+
+    // Guest "auto" tier caps bypassPermissions -> auto and denies private memory.
+    await f.manage("set-access", actor.id, "auto");
+    await f.foreignSend("Guest auto check");
+    await f.network.tick(); await finished(f);
+    expect(observed[1]).toMatchObject({ permissionMode: "auto", privateMemory: false });
+    expect(observed[1]!.sessionId).not.toBe(observed[0]!.sessionId);
+
+    // Guest "tools" tier inherits owner bypassPermissions while still denying private memory.
+    await f.manage("set-access", actor.id, "tools");
+    await f.foreignSend("Guest tools check");
+    await f.network.tick(); await finished(f);
+    expect(observed[2]).toMatchObject({ permissionMode: "bypassPermissions", privateMemory: false });
+    expect(observed[2]!.sessionId).not.toBe(observed[1]!.sessionId);
+
+    // Work plan workspaces are strictly scoped by accessMode + accessRevision + guest memory digest.
+    const plan = create(contract.PartnerNetworkPlanSchema, { id: "plan-scope-1", roomId: f.room.id, requestText: "Scoped plan" });
+    const ownerPrep = await f.planWorkspaces!.prepare(f.room, plan, f.partner, () => {}, { accessMode: "owner", accessRevision: 1n });
+    const autoPrep = await f.planWorkspaces!.prepare(f.room, plan, f.partner, () => {}, { accessMode: "auto", accessRevision: 2n });
+    const autoRev3Prep = await f.planWorkspaces!.prepare(f.room, plan, f.partner, () => {}, { accessMode: "auto", accessRevision: 3n });
+    const autoMemPrep = await f.planWorkspaces!.prepare(f.room, plan, f.partner, () => {}, { accessMode: "auto", accessRevision: 3n, memoryDigest: "mem-digest-1" });
+    expect(new Set([ownerPrep.group.id, autoPrep.group.id, autoRev3Prep.group.id, autoMemPrep.group.id]).size).toBe(4);
+    // Same scope reuses the original prepared worktree/group.
+    const autoPrepAgain = await f.planWorkspaces!.prepare(f.room, plan, f.partner, () => {}, { accessMode: "auto", accessRevision: 2n });
+    expect(autoPrepAgain.group.id).toBe(autoPrep.group.id);
+  }, 20_000);
+
+  it("selects a local fallback backend from the Partner model chain for read-only-project when the primary backend is ACP", async () => {
+    const localProfile = { ...profile, id: "local-pi-fallback" };
+    const localAdapter = new FakeBackendAdapter(localProfile);
+    const localSend = vi.spyOn(localAdapter, "send");
+    const f = await fixture({
+      adapterKind: ACP_ENGINE_KIND,
+      withPlanWorkspaces: true,
+      extraAdapters: [localAdapter],
+      extraModelChain: [{ backendId: localProfile.id, providerId: localProfile.models[0]!.providerId, modelId: localProfile.models[0]!.modelId, effort: "medium", fastMode: false }]
+    });
+    const actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
+    const projectDir = await realpath(await mkdtemp(join(f.root, "ro-fallback-project-")));
+    await f.planWorkspaces!.configure(f.room, projectDir, () => {});
+    await f.manage("set-access", actor.id, "read-only-project");
+    await f.foreignSend("Inspect README on local fallback");
+    await f.network.tick(); await finished(f);
+    expect(localSend).toHaveBeenCalledOnce();
+    const lane = f.laneStore.lanes()[0]!;
+    expect(f.store.getSession(lane.sessionId!).descriptor.backendId).toBe("local-pi-fallback");
+    expect(f.store.getSession(lane.sessionId!).descriptor.permissionMode).toBe("ask");
   }, 15_000);
 });

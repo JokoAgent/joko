@@ -7,7 +7,7 @@ import { PartnerNetworkPlans, type NetworkExecutionSettlement } from "./partner-
 export interface NetworkActor {
   id: string; kind: "human" | "partner"; name: string; ownerId: string; homeServerId: string; partnerId: string;
   role: "owner" | "admin" | "member"; state: "joined" | "left" | "removed";
-  guestAccess: "none" | "chat" | "read-only-project" | "tools"; accessRevision: number; description: string; nickname: string;
+  guestAccess: "none" | "chat" | "read-only-project" | "auto" | "tools"; accessRevision: number; description: string; nickname: string;
   credentialDigest: string; readSequence: number; unreadSequence: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
   guestReplyCount?: number;
@@ -43,7 +43,7 @@ export interface NetworkReader { format: 1; actorId: string; threadRootId: strin
 interface NetworkFailureReader { baseline: number; dismissed: string[]; }
 export interface NetworkExecution {
   id: string; roomId: string; actorId: string; requesterId: string; sourceMessageId: string;
-  accessMode: "owner" | "chat" | "read-only-project" | "tools"; accessRevision: number;
+  accessMode: "owner" | "chat" | "read-only-project" | "auto" | "tools"; accessRevision: number;
   status: "queued" | "running" | "completed" | "cancelled" | "failed" | "unknown";
   lease: number; leaseExpiresAt: number; failureCode: string; roundId: string; ordinal: number;
   failedAt?: number;
@@ -133,7 +133,7 @@ export class PartnerNetworkStore {
     if (room.format !== 1 || !Number.isSafeInteger(room.revision) || room.revision < 1 || !Array.isArray(room.members)
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
       || !room.members.every(member => ["human", "partner"].includes(member.kind) && ["joined", "left", "removed"].includes(member.state)
-        && ["owner", "admin", "member"].includes(member.role) && ["none", "chat", "read-only-project", "tools"].includes(member.guestAccess)
+        && ["owner", "admin", "member"].includes(member.role) && ["none", "chat", "read-only-project", "auto", "tools"].includes(member.guestAccess)
         && (member.guestRequests === undefined || member.kind === "partner" && typeof member.guestRequests.trustedOnly === "boolean"
           && Array.isArray(member.guestRequests.trustedMemberIds) && member.guestRequests.trustedMemberIds.length <= 100
           && member.guestRequests.trustedMemberIds.every(id => typeof id === "string")
@@ -266,7 +266,7 @@ export class PartnerNetworkStore {
         case "nickname": if (!target || target.id !== actor.id && target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.nickname = networkText(input.value.trim(), 128, true); break;
         case "add-partner": this.#active(room); if (!input.partner) throw new PartnerNetworkStoreError("invalid"); this.#addPartner(room, actor.id, input.partner); break;
         case "remove-partner": if (!target || target.kind !== "partner" || target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.state = "left"; target.accessRevision++; this.#cancel(room.id, target.id); break;
-        case "set-access": if (!target || target.kind !== "partner" || target.ownerId !== actor.id || target.state !== "joined" || !["none", "chat", "read-only-project", "tools"].includes(input.value)) throw new PartnerNetworkStoreError("denied");
+        case "set-access": if (!target || target.kind !== "partner" || target.ownerId !== actor.id || target.state !== "joined" || !["none", "chat", "read-only-project", "auto", "tools"].includes(input.value)) throw new PartnerNetworkStoreError("denied");
           target.guestAccess = input.value as NetworkActor["guestAccess"]; target.accessRevision++; this.#cancel(room.id, target.id); break;
         case "resume-idle-guest-replies":
         case "set-guest-requests": {
@@ -431,7 +431,7 @@ export class PartnerNetworkStore {
     for (const turn of turns) {
       const actor = room.members.find(member => member.id === turn.actorId && partnerNetworkCanRequestReply(room, member, requesterId)); if (!actor) continue;
       const job: NetworkExecution = { id: networkRoundJobId(roundId, turn.circle, actor.id), roomId: room.id, requesterId, sourceMessageId: message.id,
-        accessMode: actor.ownerId === requesterId ? "owner" : actor.guestAccess as "chat" | "read-only-project" | "tools", accessRevision: actor.accessRevision,
+        accessMode: actor.ownerId === requesterId ? "owner" : actor.guestAccess as "chat" | "read-only-project" | "auto" | "tools", accessRevision: actor.accessRevision,
         status: "queued", lease: 0, leaseExpiresAt: 0, failureCode: "", roundId, ...turn, kind: message.kind === "member-joined" ? "member-joined" : "reply" };
       this.#put(room.id, `execution:${job.id}`, job);
     }

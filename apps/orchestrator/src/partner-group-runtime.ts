@@ -112,7 +112,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     return lane;
   }
   async ensureLane(input: Parameters<PartnerGroupRuntime["ensureLane"]>[0]): Promise<PartnerGroupSession> {
-    const { group, partner, plan, readOnlyProject, sharedGuestMemory } = input;
+    const { group, partner, plan, readOnlyProject, guestAutoPermission, sharedGuestMemory } = input;
     const assertProfile = () => {
       input.signal.throwIfAborted(); input.assertCurrent();
       const current = this.profiles.getPartner(partner.id);
@@ -120,12 +120,18 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
         || current.initializationState !== "ready" || current.pauseCleanupPending || this.profiles.isPartnerSessionRestarting(current.canonicalSessionId ?? "")) throw unavailable();
     };
     assertProfile();
-    const primary = partner.capabilities.modelChain[0]!;
+    let primary = partner.capabilities.modelChain[0]!;
     if (readOnlyProject !== undefined) {
       if (plan !== undefined) throw unavailable();
-      if (!this.#supportsReadOnlyBackend(primary.backendId)) throw new ReadOnlyProjectEngineUnsupported();
+      const localRoute = partner.capabilities.modelChain.find(route => this.#supportsReadOnlyBackend(route.backendId));
+      if (!localRoute) throw new ReadOnlyProjectEngineUnsupported();
+      primary = localRoute;
     }
-    const effectivePermissionMode = readOnlyProject !== undefined ? "ask" : partner.capabilities.permissionMode;
+    const effectivePermissionMode = readOnlyProject !== undefined
+      ? "ask"
+      : guestAutoPermission && partner.capabilities.permissionMode === "bypassPermissions"
+        ? "auto"
+        : partner.capabilities.permissionMode;
     const effectivePlanMode = readOnlyProject !== undefined ? false : partner.capabilities.planMode;
     const effectiveSystemPrompt = readOnlyProject?.systemPrompt ?? [partner.identitySource, sharedGuestMemory].filter(Boolean).join("\n\n");
     const effectiveSavedModelGroupId = readOnlyProject !== undefined ? undefined : primary.taskModelGroupId;
@@ -144,7 +150,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
         this.#held.delete(closed.sessionId!); this.host.releasePrivateSessionCreationReceipt(closed.operationId, closed.sessionId!);
       }
     }
-    const targetId = await this.#target(group, partner, plan, assertProfile, readOnlyProject); assertProfile();
+    const targetId = await this.#target(group, partner, plan, assertProfile, readOnlyProject, primary.backendId); assertProfile();
     const target = this.store.getTarget(targetId);
     const directory = await realpath(target.descriptor.workspaceRoot); assertProfile();
     if (directory !== target.descriptor.workspaceRoot || !(await stat(directory)).isDirectory()) throw unavailable();
@@ -216,7 +222,8 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     partner: PartnerProfileRecord,
     plan: PartnerGroupPlan | undefined,
     assertCurrent: () => void,
-    readOnlyProject?: { readonly projectDir: string; readonly systemPrompt: string }
+    readOnlyProject?: { readonly projectDir: string; readonly systemPrompt: string },
+    targetBackendId = partner.capabilities.modelChain[0]!.backendId
   ): Promise<string> {
     if (readOnlyProject !== undefined) {
       const directory = await realpath(readOnlyProject.projectDir); assertCurrent();
@@ -224,7 +231,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
       const targetId = `group-ro-target:${createHash("sha256").update(JSON.stringify([group.id, partner.id, directory])).digest("hex").slice(0, 32)}`;
       if (!this.store.listTargets().some(item => item.descriptor.id === targetId)) {
         await this.workspaces.register({ id: targetId, root: directory, displayName: group.name, trusted: true }); assertCurrent();
-        await this.host.registerTarget({ id: targetId, backendId: partner.capabilities.modelChain[0]!.backendId, workspaceRoot: directory,
+        await this.host.registerTarget({ id: targetId, backendId: targetBackendId, workspaceRoot: directory,
           displayName: basename(directory), trusted: true, managed: false }, { workspaceId: targetId, kind: "partner_group_ro", groupId: group.id, partnerId: partner.id, projectDir: directory }); assertCurrent();
       }
       const target = this.store.getTarget(targetId).descriptor;

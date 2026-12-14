@@ -232,4 +232,20 @@ describe("conversation authority and foreign membership", () => {
     expect(() => f.store.settle({ roomId: f.room.id, ownerId: f.ownerId, executionId: active.id, lease: active.lease,
       action: "complete", text: "late read-only answer", failureCode: "" })).toThrow();
   });
+  it("supports auto guest access for ordinary replies and work plans while fencing access changes", () => {
+    const f = fixture(); f.invite("auto-join"); f.accept("auto-join");
+    const companion = networkPartnerId("home-a", "helper");
+    expect(() => f.manage("set-access", f.guestId, companion, "auto")).toThrow();
+    f.manage("set-access", f.ownerId, companion, "auto");
+    expect(f.current().members.find(member => member.id === companion)?.guestAccess).toBe("auto");
+
+    f.send("run scoped work", f.guestId, "auto-prompt-1");
+    const replyJob = f.store.claim(f.room.id, f.ownerId, companion)!;
+    expect(replyJob.accessMode).toBe("auto");
+    const prevRevision = replyJob.accessRevision;
+    f.manage("set-access", f.ownerId, companion, "tools");
+    expect(f.current().members.find(member => member.id === companion)?.accessRevision).toBe(prevRevision + 1);
+    expect(() => f.store.settle({ roomId: f.room.id, ownerId: f.ownerId, executionId: replyJob.id, lease: replyJob.lease,
+      action: "complete", text: "stale auto reply", failureCode: "" })).toThrow();
+  });
 });

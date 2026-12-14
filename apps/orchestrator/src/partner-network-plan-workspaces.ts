@@ -7,7 +7,12 @@ import type { ArtifactRecord, ArtifactStore } from "./artifact-store.js";
 import type { PartnerGroupWorkDirectories } from "./partner-group-manager.js";
 import { isShareCredentialPath, textSpellsOutSecret } from "./hosted-agent-credentials.js";
 
-interface LocalPlan { version: 1; hostServerId: string; roomId: string; planId: string; groupId: string; localPlanId: string; }
+interface LocalPlan { version: 1; hostServerId: string; roomId: string; planId: string; groupId: string; localPlanId: string; accessScope?: string; }
+export interface PartnerNetworkPlanAccessScope {
+  readonly accessMode: string;
+  readonly accessRevision: bigint;
+  readonly memoryDigest?: string;
+}
 /** Computer-local project paths never enter the shared room or its public plan record. */
 export class PartnerNetworkPlanWorkspaces {
   constructor(readonly store: OperationalStore, readonly lanes: PartnerGroupStore, readonly work: PartnerGroupWorkDirectories) {}
@@ -28,20 +33,36 @@ export class PartnerNetworkPlanWorkspaces {
       throw new Error("workdir-unavailable");
     }
   }
-  async prepare(room: PartnerNetworkRoom, plan: PartnerNetworkPlan, profile: PartnerProfileRecord, assertCurrent: () => void): Promise<{
+  async prepare(
+    room: PartnerNetworkRoom,
+    plan: PartnerNetworkPlan,
+    profile: PartnerProfileRecord,
+    assertCurrent: () => void,
+    scope?: PartnerNetworkPlanAccessScope
+  ): Promise<{
     group: PartnerGroupRecord; plan: PartnerGroupPlan; path: string; branch: string | null;
   }> {
     assertCurrent(); if (plan.roomId !== room.id) throw new Error("workdir-unavailable");
-    const key = networkHash([room.hostServerId, room.id, plan.id]);
-    let saved = this.store.findSetting<LocalPlan>("service", "partner-network-plan-workspaces", key)?.value;
-    if (saved && (saved.version !== 1 || saved.hostServerId !== room.hostServerId || saved.roomId !== room.id || saved.planId !== plan.id)) throw new Error("workdir-unavailable");
+    const accessScope = scope === undefined
+      ? "owner"
+      : `${scope.accessMode}:${scope.accessRevision.toString()}${scope.memoryDigest ? `:${scope.memoryDigest}` : ""}`;
+    const scopedKey = networkHash([room.hostServerId, room.id, plan.id, accessScope]);
+    const legacyOwnerKey = networkHash([room.hostServerId, room.id, plan.id]);
+    const allowLegacyOwner = scope === undefined || scope.accessMode === "owner";
+    let saved = this.store.findSetting<LocalPlan>("service", "partner-network-plan-workspaces", scopedKey)?.value
+      ?? (allowLegacyOwner ? this.store.findSetting<LocalPlan>("service", "partner-network-plan-workspaces", legacyOwnerKey)?.value : undefined);
+    if (saved && (saved.version !== 1 || saved.hostServerId !== room.hostServerId || saved.roomId !== room.id || saved.planId !== plan.id
+      || (saved.accessScope !== undefined && saved.accessScope !== accessScope)
+      || (saved.accessScope === undefined && !allowLegacyOwner))) {
+      throw new Error("workdir-unavailable");
+    }
     if (!saved) {
-      let group = this.lanes.createExecutionGroup({ requestId: `network-plan:${key}`, partnerId: profile.id });
+      let group = this.lanes.createExecutionGroup({ requestId: `network-plan:${scopedKey}`, partnerId: profile.id });
       group = this.lanes.update(group.id, group.revision, { name: room.name.slice(0, 40) || "Group", projectDir: this.project(room) || null });
       const localPlan = this.lanes.createPlan(group.id, group.revision, { requestText: plan.requestText.slice(0, 8_000), attachments: [],
         organizerPartnerId: profile.id, organizerName: profile.displayName, steps: [{ partnerId: profile.id, partnerName: profile.displayName, task: "Group plan" }] });
-      saved = { version: 1, hostServerId: room.hostServerId, roomId: room.id, planId: plan.id, groupId: group.id, localPlanId: localPlan.id };
-      this.store.setSetting("service", "partner-network-plan-workspaces", key, saved);
+      saved = { version: 1, hostServerId: room.hostServerId, roomId: room.id, planId: plan.id, groupId: group.id, localPlanId: localPlan.id, accessScope };
+      this.store.setSetting("service", "partner-network-plan-workspaces", scopedKey, saved);
     }
     const group = this.lanes.ensureExecutionMember(saved.groupId, profile.id); let localPlan = this.lanes.getPlan(saved.localPlanId);
     try {

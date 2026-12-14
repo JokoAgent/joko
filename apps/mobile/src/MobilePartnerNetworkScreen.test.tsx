@@ -519,6 +519,21 @@ it("offers read-only-project companion authorization in mobile group settings wi
   }), expect.anything());
 });
 
+it("offers auto companion authorization in mobile group settings when supported with confirmation", async () => {
+  const f = fixture();
+  f.room.supportsAutoGuestAccess = true;
+  await mount(f);
+  await click("Shared room");
+  await click("Group settings");
+  await click(contract.partnerNetworkMessages("en").accessAuto);
+  expect(native.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("auto permission mode"), expect.any(Array));
+  const buttons = native.alert.mock.calls.at(-1)![2] as { text?: string; onPress?: () => void }[];
+  await act(async () => { buttons.find(item => item.text === "Confirm")?.onPress?.(); await pause(); });
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({
+    action: "set-access", actorId: "partner", value: "auto"
+  }), expect.anything());
+});
+
 it("sets the companion's trusted member from its original mobile group settings", async () => {
   const f = fixture();
   f.room.supportsGuestRequests = true;

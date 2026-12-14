@@ -621,6 +621,30 @@ describe("Shared conversation UI receipts", () => {
     }), expect.anything());
   });
 
+  it("exposes auto guest access in settings when supported with confirmation warning", async () => {
+    const f = setup();
+    const group = create(wire.PartnerNetworkRoomSchema, { ...room, supportsAutoGuestAccess: true });
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
+    f.api.managePartnerNetwork.mockResolvedValue(create(wire.ManagePartnerNetworkResponseSchema, { room: group }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const select = [...dialog.querySelectorAll<HTMLSelectElement>("select")].find(el =>
+      [...el.options].some(opt => opt.value === "read-only-project")
+    )!;
+    expect([...select.options].map(opt => opt.value)).toEqual(["none", "chat", "read-only-project", "auto", "tools"]);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "auto");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+    });
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("auto permission mode"));
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({
+      action: "set-access", actorId: "partner", value: "auto"
+    }), expect.anything());
+  });
+
   it("sets the companion's trusted member from its original Web group settings", async () => {
     const f = setup();
     const group = create(wire.PartnerNetworkRoomSchema, { ...room, supportsGuestRequests: true, supportsGuestMemory: true,
