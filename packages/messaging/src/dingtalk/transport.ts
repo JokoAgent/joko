@@ -10,6 +10,7 @@ import {
   DINGTALK_MAXIMUM_ATTACHMENT_BYTES,
   DingTalkApi,
   type DingTalkApiOptions,
+  type DingTalkCompletedReplyReceipt,
   type DingTalkOutboundAttachment,
   type DingTalkOutboundTarget
 } from "./api.js";
@@ -177,6 +178,30 @@ export class DingTalkTransport {
     }
     const providerMessageId = await this.#api.sendText(target, input.text, input.signal);
     return { providerMessageId, address: input.address };
+  }
+
+  async sendRichReply(input: {
+    readonly address: MessagingAddress;
+    readonly text: string;
+    readonly attachments: readonly DingTalkOutboundAttachment[];
+    readonly replyToMessageId?: string;
+    readonly signal?: AbortSignal;
+    readonly assertCurrent?: () => void;
+    readonly fallbackAlt?: string;
+  }): Promise<MessagingSendReceipt & { readonly completedReceipt: DingTalkCompletedReplyReceipt }> {
+    const target = this.#target(input.address);
+    const completedReceipt = await this.#api.deliverCompletedReply(target, {
+      text: input.text,
+      attachments: input.attachments,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+      ...(input.assertCurrent === undefined ? {} : { assertCurrent: input.assertCurrent }),
+      ...(input.fallbackAlt === undefined ? {} : { fallbackAlt: input.fallbackAlt })
+    });
+    return {
+      providerMessageId: completedReceipt.providerMessageId,
+      address: input.address,
+      completedReceipt
+    };
   }
 
   async sendAttachments(input: {

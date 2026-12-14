@@ -1,7 +1,20 @@
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 
 import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
-import { dingTalkMarkdownTitle, hasDingTalkMarkdown } from "./text.js";
+import {
+  DINGTALK_MAX_OUTBOUND_IMAGES,
+  collectDingTalkRemoteMarkdownImages,
+  isSafePublicDingTalkImageUrl,
+  replaceUploadedDingTalkRemoteImages
+} from "./outbound.js";
+import {
+  chunkDingTalkMarkdown,
+  dingTalkMarkdownTitle,
+  hasDingTalkMarkdown,
+  splitDingTalkText
+} from "./text.js";
 
 const DEFAULT_API_BASE_URL = "https://api.dingtalk.com";
 const DEFAULT_OAPI_BASE_URL = "https://oapi.dingtalk.com";
@@ -10,14 +23,33 @@ const MAXIMUM_REDIRECTS = 3;
 const REQUEST_TIMEOUT_MS = 30_000;
 export const DINGTALK_MAXIMUM_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
+export type DingTalkRemoteImageFetcher = (
+  url: string,
+  maximumBytes: number,
+  signal?: AbortSignal
+) => Promise<{ readonly bytes: Uint8Array; readonly mimeType?: string; readonly fileName?: string }>;
+
 export interface DingTalkApiOptions {
   readonly appKey: string;
   readonly appSecret: string;
   readonly fetch?: typeof fetch;
+  readonly fetchRemoteImage?: DingTalkRemoteImageFetcher;
   readonly apiBaseUrl?: string;
   readonly oapiBaseUrl?: string;
   readonly now?: () => number;
   readonly idFactory?: () => string;
+}
+
+export interface DingTalkCompletedReplyReceipt {
+  readonly providerMessageId: string;
+  readonly textMessageIds: readonly string[];
+  readonly imageMessageIds: readonly string[];
+  readonly uploadedRemoteUrls: readonly string[];
+  readonly failedRemoteUploadUrls: readonly string[];
+  readonly failedRemoteSendUrls: readonly string[];
+  readonly failedAttachmentCount: number;
+  readonly fallbackMessageId: string | null;
+  readonly markdownDelivered: boolean;
 }
 
 export interface DingTalkGatewayConnection {
@@ -48,6 +80,7 @@ export class DingTalkApi {
   readonly #appKey: string;
   readonly #appSecret: string;
   readonly #fetch: typeof fetch;
+  readonly #fetchRemoteImage: DingTalkRemoteImageFetcher | undefined;
   readonly #apiBaseUrl: URL;
   readonly #oapiBaseUrl: URL;
   readonly #allowLoopbackProvider: boolean;
@@ -62,6 +95,7 @@ export class DingTalkApi {
     this.#appKey = requiredSecret(options.appKey, "app key", 256);
     this.#appSecret = requiredSecret(options.appSecret, "app secret", 512);
     this.#fetch = options.fetch ?? fetch;
+    this.#fetchRemoteImage = options.fetchRemoteImage;
     this.#apiBaseUrl = serviceBase(options.apiBaseUrl ?? DEFAULT_API_BASE_URL, "API");
     this.#oapiBaseUrl = serviceBase(options.oapiBaseUrl ?? DEFAULT_OAPI_BASE_URL, "OAPI");
     this.#allowLoopbackProvider = isLoopback(this.#apiBaseUrl.hostname) && isLoopback(this.#oapiBaseUrl.hostname);
@@ -152,6 +186,172 @@ export class DingTalkApi {
     }
     const payload = await this.#sendProactive(target, msgKey, msgParam, signal);
     return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
+  }
+
+  async uploadImage(
+    bytes: Uint8Array,
+    fileName?: string,
+    signal?: AbortSignal
+  ): Promise<string> {
+    if (bytes.byteLength < 1 || bytes.byteLength > DINGTALK_MAXIMUM_ATTACHMENT_BYTES) {
+      throw tooLarge("DingTalk image attachment size is invalid.");
+    }
+    const detectedMime = detectDingTalkImageMime(bytes);
+    if (detectedMime === null) {
+      throw invalidInput("DingTalk outbound image bytes do not match a supported image format.");
+    }
+    const resolvedFileName = fileName?.trim() || `image.${imageExtensionForMime(detectedMime)}`;
+    const normalized = validateOutboundAttachment({
+      kind: "image",
+      bytes,
+      fileName: resolvedFileName,
+      mimeType: detectedMime
+    });
+    return this.#uploadMedia(normalized, signal);
+  }
+
+  async sendUploadedImage(
+    target: DingTalkOutboundTarget,
+    mediaId: string,
+    signal?: AbortSignal
+  ): Promise<string> {
+    const normalizedId = requiredSecret(mediaId.startsWith("@") ? mediaId.slice(1) : mediaId, "media id", 4_096);
+    const payload = await this.#sendProactive(target, "sampleImageMsg", { photoURL: `@${normalizedId}` }, signal);
+    return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
+  }
+
+  async deliverCompletedReply(
+    target: DingTalkOutboundTarget,
+    input: {
+      readonly text: string;
+      readonly attachments?: readonly DingTalkOutboundAttachment[];
+      readonly signal?: AbortSignal;
+      readonly fallbackAlt?: string;
+      readonly assertCurrent?: () => void;
+    }
+  ): Promise<DingTalkCompletedReplyReceipt> {
+    const signal = input.signal;
+    const assertCurrent = input.assertCurrent;
+    const uploadedMedia: Array<{ readonly mediaId: string; readonly fallbackUrl?: string }> = [];
+    let failedAttachmentCount = 0;
+
+    for (const attachment of input.attachments ?? []) {
+      if (attachment.kind !== "image") continue;
+      if (uploadedMedia.length >= DINGTALK_MAX_OUTBOUND_IMAGES) break;
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      try {
+        const mediaId = await this.uploadImage(attachment.bytes, attachment.fileName, signal);
+        uploadedMedia.push({ mediaId });
+      } catch (error) {
+        if (isCancellationError(error, signal)) throw error;
+        failedAttachmentCount += 1;
+      }
+    }
+
+    const uploadedRemoteUrls = new Set<string>();
+    const failedRemoteUploadUrls: string[] = [];
+    if (uploadedMedia.length < DINGTALK_MAX_OUTBOUND_IMAGES) {
+      const remoteImages = collectDingTalkRemoteMarkdownImages(
+        input.text,
+        DINGTALK_MAX_OUTBOUND_IMAGES - uploadedMedia.length
+      );
+      for (const image of remoteImages) {
+        signal?.throwIfAborted();
+        assertCurrent?.();
+        try {
+          const fetched = await this.#fetchPublicRemoteImage(image.url, signal);
+          const mediaId = await this.uploadImage(fetched.bytes, fetched.fileName, signal);
+          uploadedMedia.push({ mediaId, fallbackUrl: image.url });
+          uploadedRemoteUrls.add(image.url);
+        } catch (error) {
+          if (isCancellationError(error, signal)) throw error;
+          failedRemoteUploadUrls.push(image.url);
+        }
+      }
+    }
+
+    const finalText = replaceUploadedDingTalkRemoteImages(input.text, uploadedRemoteUrls, input.fallbackAlt);
+    const trimmed = finalText.trim();
+    const textMessageIds: string[] = [];
+    const imageMessageIds: string[] = [];
+    let markdownDelivered = false;
+    let deliveredAny = false;
+
+    const sendWithPartialGuard = async <T>(fn: () => Promise<T>): Promise<T> => {
+      try {
+        const result = await fn();
+        deliveredAny = true;
+        return result;
+      } catch (error) {
+        if (deliveredAny && error instanceof MessagingTransportError && error.options.effect === "none") {
+          throw new MessagingTransportError(error.code, error.message, {
+            ...error.options,
+            effect: "unknown"
+          });
+        }
+        throw error;
+      }
+    };
+
+    if (trimmed.length > 0) {
+      const markdownChunks = chunkDingTalkMarkdown(trimmed);
+      if (markdownChunks !== null) {
+        markdownDelivered = true;
+        for (const chunk of markdownChunks) {
+          signal?.throwIfAborted();
+          assertCurrent?.();
+          textMessageIds.push(await sendWithPartialGuard(() => this.sendMarkdown(target, chunk, signal)));
+        }
+      } else {
+        for (const chunk of splitDingTalkText(trimmed)) {
+          signal?.throwIfAborted();
+          assertCurrent?.();
+          textMessageIds.push(await sendWithPartialGuard(() => this.sendText(target, chunk, signal, { plainText: true })));
+        }
+      }
+    }
+
+    const failedRemoteSendUrls: string[] = [];
+    for (const media of uploadedMedia) {
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      try {
+        imageMessageIds.push(await sendWithPartialGuard(() => this.sendUploadedImage(target, media.mediaId, signal)));
+      } catch (error) {
+        if (isCancellationError(error, signal)) throw error;
+        if (media.fallbackUrl !== undefined) {
+          failedRemoteSendUrls.push(media.fallbackUrl);
+        } else {
+          failedAttachmentCount += 1;
+        }
+      }
+    }
+
+    let fallbackMessageId: string | null = null;
+    if (failedRemoteSendUrls.length > 0) {
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      fallbackMessageId = await sendWithPartialGuard(() =>
+        this.sendText(target, failedRemoteSendUrls.join("\n"), signal, { plainText: true })
+      );
+    }
+
+    const firstId = textMessageIds[0] ?? imageMessageIds[0] ?? fallbackMessageId;
+    if (firstId === null) {
+      throw providerRejected("DingTalk completed reply had no deliverable text or image content.");
+    }
+    return {
+      providerMessageId: firstId,
+      textMessageIds,
+      imageMessageIds,
+      uploadedRemoteUrls: Array.from(uploadedRemoteUrls),
+      failedRemoteUploadUrls,
+      failedRemoteSendUrls,
+      failedAttachmentCount,
+      fallbackMessageId,
+      markdownDelivered
+    };
   }
 
   async sendAttachment(
@@ -378,6 +578,44 @@ export class DingTalkApi {
       clearTimeout(timeout);
       this.#active.delete(controller);
     }
+  }
+
+  async #fetchPublicRemoteImage(
+    rawUrl: string,
+    signal?: AbortSignal
+  ): Promise<{ readonly bytes: Uint8Array; readonly mimeType?: string; readonly fileName?: string }> {
+    if (!isSafePublicDingTalkImageUrl(rawUrl)) {
+      throw providerRejected("DingTalk remote image URL is not a safe HTTPS URL.");
+    }
+    if (this.#fetchRemoteImage !== undefined) {
+      const fetched = await this.#fetchRemoteImage(rawUrl, DINGTALK_MAXIMUM_ATTACHMENT_BYTES, signal);
+      if (fetched.bytes.byteLength < 1 || fetched.bytes.byteLength > DINGTALK_MAXIMUM_ATTACHMENT_BYTES) {
+        throw tooLarge("DingTalk remote image size is invalid.");
+      }
+      return fetched;
+    }
+    let current = await assertPublicRemoteImageUrl(rawUrl, this.#fetch === fetch);
+    for (let redirects = 0; redirects <= MAXIMUM_REDIRECTS; redirects += 1) {
+      const response = await this.#request(current, { method: "GET", redirect: "manual" }, signal, "none");
+      if (isRedirect(response.status)) {
+        const location = response.headers.get("location");
+        await response.body?.cancel().catch(() => undefined);
+        if (location === null || redirects === MAXIMUM_REDIRECTS) {
+          throw providerRejected("DingTalk remote image redirect is invalid.");
+        }
+        current = await assertPublicRemoteImageUrl(new URL(location, current).toString(), this.#fetch === fetch);
+        continue;
+      }
+      if (!response.ok) throw responseFailure(response, "DingTalk remote image download failed.", "none");
+      const declared = Number(response.headers.get("content-length") ?? "0");
+      if (Number.isFinite(declared) && declared > DINGTALK_MAXIMUM_ATTACHMENT_BYTES) {
+        throw tooLarge("DingTalk remote image is too large.");
+      }
+      const bytes = await readBodyLimited(response, DINGTALK_MAXIMUM_ATTACHMENT_BYTES);
+      if (bytes.byteLength === 0) throw malformed("DingTalk remote image response was empty.");
+      return { bytes };
+    }
+    throw providerRejected("DingTalk remote image redirect is invalid.");
   }
 
   #usableSessionWebhook(target: DingTalkOutboundTarget): URL | null {
@@ -632,6 +870,111 @@ function providerRejected(message: string): MessagingTransportError {
 
 function tooLarge(message: string): MessagingTransportError {
   return new MessagingTransportError("payload_too_large", message, { retryable: false, effect: "none" });
+}
+
+export function detectDingTalkImageMime(
+  bytes: Uint8Array
+): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {
+  if (bytes.byteLength >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+    return "image/png";
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (bytes.byteLength >= 6) {
+    const header = String.fromCharCode(bytes[0]!, bytes[1]!, bytes[2]!, bytes[3]!, bytes[4]!, bytes[5]!);
+    if (header === "GIF87a" || header === "GIF89a") return "image/gif";
+  }
+  if (bytes.byteLength >= 12) {
+    const riff = String.fromCharCode(bytes[0]!, bytes[1]!, bytes[2]!, bytes[3]!);
+    const webp = String.fromCharCode(bytes[8]!, bytes[9]!, bytes[10]!, bytes[11]!);
+    if (riff === "RIFF" && webp === "WEBP") return "image/webp";
+  }
+  return null;
+}
+
+function imageExtensionForMime(mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"): string {
+  switch (mimeType) {
+    case "image/jpeg": return "jpg";
+    case "image/gif": return "gif";
+    case "image/webp": return "webp";
+    default: return "png";
+  }
+}
+
+async function assertPublicRemoteImageUrl(rawUrl: string, resolveDns: boolean): Promise<URL> {
+  if (!isSafePublicDingTalkImageUrl(rawUrl)) {
+    throw providerRejected("DingTalk remote image URL is not a safe HTTPS URL.");
+  }
+  const url = new URL(rawUrl);
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/gu, "");
+  if (isBlockedRemoteHostname(host)) {
+    throw providerRejected("DingTalk remote image host is not publicly routable.");
+  }
+  if (isIP(host) !== 0) {
+    if (isPrivateOrNonPublicIp(host)) {
+      throw providerRejected("DingTalk remote image IP is not publicly routable.");
+    }
+    return url;
+  }
+  if (resolveDns) {
+    let records: readonly { readonly address: string }[];
+    try {
+      records = await lookup(host, { all: true, verbatim: true });
+    } catch {
+      throw providerRejected("DingTalk remote image host could not be resolved.");
+    }
+    if (records.length === 0 || records.some((record) => isPrivateOrNonPublicIp(record.address))) {
+      throw providerRejected("DingTalk remote image host resolves to a non-public address.");
+    }
+  }
+  return url;
+}
+
+function isBlockedRemoteHostname(host: string): boolean {
+  return host === "localhost"
+    || host.endsWith(".localhost")
+    || host.endsWith(".local")
+    || host.endsWith(".internal")
+    || host.endsWith(".home.arpa");
+}
+
+function isPrivateOrNonPublicIp(address: string): boolean {
+  const normalized = address.toLowerCase().replace(/^\[|\]$/gu, "");
+  if (normalized.startsWith("::ffff:")) {
+    return isPrivateOrNonPublicIp(normalized.slice(7));
+  }
+  if (isIP(normalized) === 4) {
+    const octets = normalized.split(".").map((part) => Number(part));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = octets as [number, number, number, number];
+    return a === 0
+      || a === 10
+      || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 198 && (b === 18 || b === 19))
+      || a >= 224;
+  }
+  if (isIP(normalized) === 6) {
+    return normalized === "::"
+      || normalized === "::1"
+      || normalized.startsWith("fc")
+      || normalized.startsWith("fd")
+      || /^fe[89ab]/u.test(normalized)
+      || normalized.startsWith("ff");
+  }
+  return true;
+}
+
+function isCancellationError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (error instanceof MessagingTransportError && error.code === "cancelled") return true;
+  return error instanceof Error && error.name === "AbortError";
 }
 
 function cancelled(effect: MessagingEffectCertainty = "none"): MessagingTransportError {

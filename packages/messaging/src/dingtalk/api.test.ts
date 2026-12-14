@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { DingTalkApi } from "./api.js";
-import { DINGTALK_TEXT_LIMIT, splitDingTalkCompletedText, splitDingTalkText } from "./text.js";
+import { DingTalkApi, detectDingTalkImageMime } from "./api.js";
+import { collectDingTalkRemoteMarkdownImages, replaceUploadedDingTalkRemoteImages } from "./outbound.js";
+import { DINGTALK_TEXT_LIMIT, chunkDingTalkMarkdown, hasDingTalkMarkdown, splitDingTalkCompletedText, splitDingTalkText } from "./text.js";
+import { DingTalkTransport } from "./transport.js";
 
 const APP_KEY = "ding-app-key";
 const APP_SECRET = "ding-app-secret-value";
@@ -193,22 +195,240 @@ describe("DingTalkApi", () => {
 
     expect(sent.map((body) => body.msgKey)).toEqual(["sampleMarkdown", "sampleMarkdown", "sampleMarkdown"]);
     const chunks = sent.map((body) => (JSON.parse(body.msgParam) as { text: string }).text);
-    expect(chunks).toEqual([heading + open + first + close, open + second + close, open + last + close]);
+    expect(chunks[0]).toBe(heading + open + first + close);
+    expect(chunks[1]).toBe(open + second + "\r\n```");
+    expect(chunks[2]).toBe("```js\r\n  tail  " + close);
     expect(chunks.every((chunk) => chunk.length <= DINGTALK_TEXT_LIMIT)).toBe(true);
+    // Neither UTF-16 surrogate pairs nor CRLF sequences may be cut in half.
+    expect(chunks.some((chunk) => /[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]|\r$/u.test(chunk))).toBe(false);
     expect(splitDingTalkText(answer)).not.toEqual(chunks);
   });
 
-  it("keeps ordinary, ambiguous, extreme and image-bearing answers on the existing text splitter", () => {
+  it("closes and reopens multiple sequential fences, pure fenced blocks, and long Markdown tables across chunks", () => {
+    const line = "const value = '0123456789abcdef0123456789abcdef';";
+    const blockA = Array.from({ length: 85 }, (_, i) => `${line} // a${i}`).join("\n");
+    const blockB = Array.from({ length: 85 }, (_, i) => `${line} // b${i}`).join("\n");
+    const multiFence = `# Multi-fence Report\n\n\`\`\`ts\n${blockA}\n\`\`\`\n\nMiddle summary.\n\n~~~python\n${blockB}\n~~~`;
+    const parts = splitDingTalkCompletedText(multiFence);
+    expect(parts.length).toBeGreaterThanOrEqual(3);
+    expect(parts.every((part) => part.length <= DINGTALK_TEXT_LIMIT)).toBe(true);
+    expect(parts.every((part) => hasDingTalkMarkdown(part))).toBe(true);
+    // Every chunk must have balanced backtick and tilde fences.
+    for (const part of parts) {
+      const backticks = part.match(/^```/gmu)?.length ?? 0;
+      const tildes = part.match(/^~~~/gmu)?.length ?? 0;
+      expect(backticks % 2).toBe(0);
+      expect(tildes % 2).toBe(0);
+    }
+    expect(parts.some((part) => part.includes("```ts\n"))).toBe(true);
+    expect(parts.some((part) => part.includes("~~~python\n"))).toBe(true);
+
+    // Pure fenced block without an outer heading also splits as balanced fenced Markdown.
+    const pureFence = "```js\n" + "x".repeat(7_200) + "\n```";
+    const pureParts = chunkDingTalkMarkdown(pureFence);
+    expect(pureParts).not.toBeNull();
+    expect(pureParts!.length).toBe(3);
+    expect(pureParts!.every((part) => part.startsWith("```js\n") && part.endsWith("\n```") && part.length <= DINGTALK_TEXT_LIMIT)).toBe(true);
+
+    // Multi-chunk Markdown table repeats header + separator on continuation chunks.
+    const tableHeader = "| Service | Status | Notes |\n| --- | --- | --- |";
+    const rows = Array.from({ length: 120 }, (_, i) => `| svc-${i} | healthy | ${"detail ".repeat(6)}|`).join("\n");
+    const tableMd = `# Inventory\n\n${tableHeader}\n${rows}`;
+    const tableParts = chunkDingTalkMarkdown(tableMd);
+    expect(tableParts).not.toBeNull();
+    expect(tableParts!.length).toBeGreaterThanOrEqual(2);
+    expect(tableParts!.every((part) => part.length <= DINGTALK_TEXT_LIMIT && part.includes(tableHeader))).toBe(true);
+  });
+
+  it("keeps ordinary, unclosed, mismatched, extreme and raw image-bearing answers on the plain text splitter", () => {
     const body = "x".repeat(7_200);
     for (const answer of [
-      body, "# Result\n```js\nshort\n```", "```js\n" + body + "\n```",
+      body, "# Result\n```js\nshort\n```",
       "# Result\n```js\n" + body, "# Result\n```js\n" + body + "\n~~~",
-      "# Result\n```" + body + "\ncode\n```", "# Result\n```js\n" + body + "\n```\n```\nextra\n```",
+      "# Result\n```" + body + "\ncode\n```",
       "# Result\n```js\n" + body + "\n![image](https://example.test/x)\n```",
       "# Result\n<img src=\"https://example.test/x\">\n```js\n" + body + "\n```"
     ]) {
       expect(splitDingTalkCompletedText(answer)).toEqual(splitDingTalkText(answer));
     }
+  });
+
+  it("uploads inline HTTPS images and explicit attachments, replaces uploaded alt text, and handles partial failures", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    expect(detectDingTalkImageMime(png)).toBe("image/png");
+    expect(detectDingTalkImageMime(jpeg)).toBe("image/jpeg");
+    expect(detectDingTalkImageMime(new TextEncoder().encode("<html>not an image</html>"))).toBeNull();
+
+    // Only safe public https:// URLs without credentials are collected, deduplicated and capped at 4.
+    const collected = collectDingTalkRemoteMarkdownImages([
+      "![one](https://cdn.example.test/1.png)",
+      "![dup](https://cdn.example.test/1.png)",
+      "![insecure](http://cdn.example.test/2.png)",
+      "![secret](https://user:pass@cdn.example.test/3.png)",
+      "![](https://cdn.example.test/4.jpg)"
+    ].join("\n"));
+    expect(collected).toEqual([
+      { alt: "one", url: "https://cdn.example.test/1.png" },
+      { alt: "", url: "https://cdn.example.test/4.jpg" }
+    ]);
+    expect(replaceUploadedDingTalkRemoteImages(
+      "![one](https://cdn.example.test/1.png) ![](https://cdn.example.test/4.jpg) ![kept](https://cdn.example.test/5.png)",
+      new Set(["https://cdn.example.test/1.png", "https://cdn.example.test/4.jpg"])
+    )).toBe("one Image ![kept](https://cdn.example.test/5.png)");
+
+    const sent: Array<{ readonly msgKey: string; readonly msgParam: Record<string, unknown> }> = [];
+    let uploadCounter = 0;
+    let failSecondImageSend = false;
+    const apiFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/gettoken") return json({ errcode: 0, access_token: "legacy-token", expires_in: 7_200 });
+      if (url.pathname === "/media/upload") {
+        uploadCounter += 1;
+        return json({ errcode: 0, media_id: `@img-${uploadCounter}` });
+      }
+      if (url.pathname === "/v1.0/oauth2/accessToken") return json({ accessToken: "modern-token", expireIn: 7_200 });
+      if (url.pathname === "/v1.0/robot/oToMessages/batchSend") {
+        const parsed = JSON.parse(String(init?.body)) as { msgKey: string; msgParam: string };
+        const param = JSON.parse(parsed.msgParam) as Record<string, unknown>;
+        if (failSecondImageSend && parsed.msgKey === "sampleImageMsg" && param["photoURL"] === "@img-3") {
+          return json({ code: "SendFailed" }, 500);
+        }
+        sent.push({ msgKey: parsed.msgKey, msgParam: param });
+        return json({ processQueryKey: `msg-${sent.length}` });
+      }
+      return json({ code: "NotFound" }, 404);
+    });
+
+    const remoteFetcher = vi.fn(async (url: string) => {
+      if (url === "https://cdn.example.test/chart.png") return { bytes: png, mimeType: "image/png" };
+      if (url === "https://cdn.example.test/photo.jpg") return { bytes: jpeg, mimeType: "image/jpeg" };
+      if (url === "https://cdn.example.test/not-image.png") return { bytes: new TextEncoder().encode("<html>bad</html>"), mimeType: "image/png" };
+      throw new Error("remote fetch failed");
+    });
+
+    const api = new DingTalkApi({
+      appKey: APP_KEY,
+      appSecret: APP_SECRET,
+      apiBaseUrl: BASE,
+      oapiBaseUrl: BASE,
+      fetch: apiFetch,
+      fetchRemoteImage: remoteFetcher
+    });
+    const target = { kind: "direct" as const, id: "owner-1", sessionWebhook: null, sessionWebhookExpiresAt: null };
+
+    // Case 1: Explicit attachment + 2 inline HTTPS images; 2nd remote image send fails -> fallback URL text sent.
+    failSecondImageSend = true;
+    const receipt = await api.deliverCompletedReply(target, {
+      text: "# Chart Summary\n\n![Sales Chart](https://cdn.example.test/chart.png)\n![](https://cdn.example.test/photo.jpg)",
+      attachments: [{ kind: "image", bytes: png, fileName: "local.png", mimeType: "image/png" }]
+    });
+    expect(receipt).toMatchObject({
+      providerMessageId: "msg-1",
+      markdownDelivered: true,
+      uploadedRemoteUrls: ["https://cdn.example.test/chart.png", "https://cdn.example.test/photo.jpg"],
+      failedRemoteUploadUrls: [],
+      failedRemoteSendUrls: ["https://cdn.example.test/photo.jpg"],
+      failedAttachmentCount: 0,
+      fallbackMessageId: "msg-4"
+    });
+    expect(sent).toEqual([
+      {
+        msgKey: "sampleMarkdown",
+        msgParam: {
+          title: "Chart Summary",
+          text: "# Chart Summary\n\nSales Chart\nImage"
+        }
+      },
+      { msgKey: "sampleImageMsg", msgParam: { photoURL: "@img-1" } },
+      { msgKey: "sampleImageMsg", msgParam: { photoURL: "@img-2" } },
+      { msgKey: "sampleText", msgParam: { content: "https://cdn.example.test/photo.jpg" } }
+    ]);
+
+    // Case 2: Remote image returns non-image bytes (magic-byte rejection) -> URL stays literal & body falls back to sampleText.
+    sent.length = 0;
+    failSecondImageSend = false;
+    const rejectedReceipt = await api.deliverCompletedReply(target, {
+      text: "# Broken\n\n![spoof](https://cdn.example.test/not-image.png)"
+    });
+    expect(rejectedReceipt).toMatchObject({
+      markdownDelivered: false,
+      uploadedRemoteUrls: [],
+      failedRemoteUploadUrls: ["https://cdn.example.test/not-image.png"],
+      imageMessageIds: [],
+      fallbackMessageId: null
+    });
+    expect(sent).toEqual([
+      {
+        msgKey: "sampleText",
+        msgParam: { content: "# Broken\n\n![spoof](https://cdn.example.test/not-image.png)" }
+      }
+    ]);
+
+    // Case 3: Built-in guarded fetcher rejects private/loopback remote image URLs without invoking fetch.
+    const guardedFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1.0/oauth2/accessToken") return json({ accessToken: "modern-token", expireIn: 7_200 });
+      if (url.pathname === "/v1.0/robot/oToMessages/batchSend") {
+        sent.push(JSON.parse(String(init?.body)) as { msgKey: string; msgParam: Record<string, unknown> });
+        return json({ processQueryKey: "guarded-1" });
+      }
+      throw new Error(`Unexpected remote fetch to ${url.toString()}`);
+    });
+    const guardedApi = createApi(guardedFetch);
+    const ssrfReceipt = await guardedApi.deliverCompletedReply(target, {
+      text: "# Check\n\n![meta](https://169.254.169.254/latest.png)\n![loop](https://127.0.0.1/local.png)"
+    });
+    expect(ssrfReceipt.failedRemoteUploadUrls).toEqual([
+      "https://169.254.169.254/latest.png",
+      "https://127.0.0.1/local.png"
+    ]);
+    expect(ssrfReceipt.markdownDelivered).toBe(false);
+
+    // Case 4: Partial chunk delivery marks subsequent 4xx failure as effect: "unknown" to prevent silent duplicate replay.
+    let batchCount = 0;
+    const partialApi = createApi(vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1.0/oauth2/accessToken") return json({ accessToken: "modern-token", expireIn: 7_200 });
+      batchCount += 1;
+      return batchCount === 1 ? json({ processQueryKey: "chunk-1" }) : json({ code: "BadRequest" }, 400);
+    }));
+    const longMd = "# Partial\n\n```js\n" + "a".repeat(4_000) + "\n```";
+    await expect(partialApi.deliverCompletedReply(target, { text: longMd })).rejects.toMatchObject({
+      code: "provider_rejected",
+      options: { effect: "unknown" }
+    });
+    expect(batchCount).toBe(2);
+
+    // Case 5: DingTalkTransport.sendRichReply delegates through deliverCompletedReply cleanly.
+    const transport = new DingTalkTransport({
+      connectionId: "conn-1",
+      generation: 1,
+      ownerUserId: "owner-1",
+      groupActivation: "mention",
+      appKey: APP_KEY,
+      appSecret: APP_SECRET,
+      apiBaseUrl: BASE,
+      oapiBaseUrl: BASE,
+      fetch: apiFetch,
+      fetchRemoteImage: remoteFetcher
+    });
+    sent.length = 0;
+    const rich = await transport.sendRichReply({
+      address: {
+        channel: "dingtalk",
+        connectionId: "conn-1",
+        providerConversationId: "owner-1",
+        providerThreadId: null,
+        conversationKind: "direct"
+      },
+      text: "# Transport\n\n![Chart](https://cdn.example.test/chart.png)",
+      attachments: []
+    });
+    expect(rich.completedReceipt.markdownDelivered).toBe(true);
+    expect(rich.completedReceipt.uploadedRemoteUrls).toEqual(["https://cdn.example.test/chart.png"]);
+    expect(rich.completedReceipt.imageMessageIds).toHaveLength(1);
+    await transport.close();
   });
 
   it("uses native markdown msgtype and sampleMarkdown for formatted Markdown replies while keeping raw image syntax literal", async () => {

@@ -3325,6 +3325,39 @@ describe("MessagingManager", () => {
     expect(transport.sentAttachments).toHaveLength(0);
   });
 
+  it("routes DingTalk completed replies with inline HTTPS images through rich reply delivery alongside explicit attachments", async () => {
+    const transport = new FakeDingTalkTransport();
+    const adapter = new AttachmentFakeAdapter();
+    const fixture = await createFixture(undefined, () => adapter, undefined, () => transport);
+    const outboundImage = await fixture.artifacts.ingestBytes(pngBytes(), {
+      fileName: "local-diagram.png",
+      mimeType: "image/png"
+    });
+    const outboundFile = await fixture.artifacts.ingestBytes(new TextEncoder().encode("report body"), {
+      fileName: "summary.txt",
+      mimeType: "text/plain"
+    });
+    adapter.blocks = [
+      { kind: "text", text: "# Build Summary\n\n![Trend](https://cdn.example.test/trend.png)\n\n```ts\nconst ok = true;\n```" },
+      { kind: "image", blob: outboundImage, alt: "Local diagram" },
+      { kind: "artifact", blob: outboundFile, label: "summary.txt" }
+    ];
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createDingTalkConnection({ configuration: dingTalkConfiguration() });
+    await replaceCredential(fixture, created, "dingtalk", true);
+
+    await vi.waitFor(() => {
+      expect(transport.sentRichReplies).toHaveLength(1);
+      expect(transport.sentAttachments).toHaveLength(1);
+    }, { timeout: 5_000 });
+    expect(transport.sentRichReplies[0]).toMatchObject({
+      text: "# Build Summary\n\n![Trend](https://cdn.example.test/trend.png)\n\n```ts\nconst ok = true;\n```",
+      fileNames: ["local-diagram.png"]
+    });
+    expect(transport.sentAttachments[0]?.fileNames).toEqual(["summary.txt"]);
+    expect(transport.sentText).toHaveLength(0);
+  });
+
   it("claims a DingTalk owner and runs approved DM/group media through the durable lane", async () => {
     const transport = new FakeDingTalkTransport(dingTalkInitialBatch(true));
     const adapter = new AttachmentFakeAdapter(true);
@@ -4747,6 +4780,7 @@ class FakeDingTalkTransport {
     readonly replyToMessageId?: string;
   }> = [];
   readonly sentAttachments: Array<{ readonly address: MessagingAddress; readonly fileNames: readonly string[] }> = [];
+  readonly sentRichReplies: Array<{ readonly address: MessagingAddress; readonly text: string; readonly fileNames: readonly string[] }> = [];
   readonly sentInteractionCards: Array<{
     readonly address: MessagingAddress;
     readonly text: string;
@@ -4831,6 +4865,19 @@ class FakeDingTalkTransport {
       ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId })
     });
     return { providerMessageId: `ding-text-${this.sentText.length}`, address: input.address };
+  }
+
+  async sendRichReply(input: {
+    readonly address: MessagingAddress;
+    readonly text: string;
+    readonly attachments: readonly { readonly fileName: string }[];
+  }) {
+    this.sentRichReplies.push({
+      address: input.address,
+      text: input.text,
+      fileNames: input.attachments.map((value) => value.fileName)
+    });
+    return { providerMessageId: `ding-rich-${this.sentRichReplies.length}`, address: input.address };
   }
 
   async sendAttachments(input: {

@@ -21,6 +21,7 @@ import {
   TelegramTransport,
   WeComTransport,
   WeChatTransport,
+  collectDingTalkRemoteMarkdownImages,
   isMessagingStopCommand,
   messagingServiceShutdown,
   splitDingTalkCompletedText,
@@ -1863,8 +1864,11 @@ export class MessagingManager {
           : text;
         const deliveries: Array<{ readonly kind: "text" | "file"; readonly payload: unknown }> = [];
         const feishu = channel === 'feishu' || channel === 'lark';
+        const dingtalkInlineImages = channel === "dingtalk"
+          && text.trim() !== "NO_REPLY"
+          && collectDingTalkRemoteMarkdownImages(text, 1).length > 0;
         const discordImageOnly = channel === "discord" && output.attachments.some(file => file.kind === "image") && (!text.trim() || text.trim() === "NO_REPLY");
-        if (!feishu && (text.trim() !== "NO_REPLY" || discordImageOnly) && (text !== "" || channel === "wecom" || channel === "wechat" || discordImageOnly)) {
+        if (!feishu && !dingtalkInlineImages && (text.trim() !== "NO_REPLY" || discordImageOnly) && (text !== "" || channel === "wecom" || channel === "wechat" || discordImageOnly)) {
           const parts = channel === "slack"
             ? splitSlackText(text)
             : channel === "discord"
@@ -1899,7 +1903,7 @@ export class MessagingManager {
         const files = output.attachments.filter((attachment) => attachment.kind === "file");
         const imageBatchSize = channel === "dingtalk" || channel === "feishu" || channel === "lark"
           || channel === "wecom" || channel === "wechat" || channel === "slack" || channel === "imessage" ? 1 : 10;
-        for (let index = 0; !feishu && index < images.length; index += imageBatchSize) {
+        for (let index = 0; !feishu && !dingtalkInlineImages && index < images.length; index += imageBatchSize) {
           const partIndex = deliveries.length;
           deliveries.push({
             kind: "file",
@@ -1910,6 +1914,21 @@ export class MessagingManager {
               ...shouldQuote(configuration, conversation, partIndex)
                 ? { replyToMessageId: current.providerMessageId }
                 : {}
+            }
+          });
+        }
+        if (dingtalkInlineImages) {
+          deliveries.push({
+            kind: "text",
+            payload: {
+              format: 1,
+              address: addressFor(connection, conversation),
+              text,
+              files: images,
+              dingtalkAnswer: true,
+              ...(shouldQuote(configuration, conversation, 0) && current.providerMessageId
+                ? { replyToMessageId: current.providerMessageId }
+                : {})
             }
           });
         }
@@ -5628,6 +5647,50 @@ async function dispatchMessagingDelivery(
         ...(typeof value['replyToMessageId'] === 'string' ? { replyToMessageId: value['replyToMessageId'] } : {}),
         ...(fallbackProgressMessageId ? { fallbackProgressMessageId } : {}), signal })).providerMessageId;
     }
+  }
+  if (transport.channel === "dingtalk" && isRecord(delivery.payload) && delivery.payload["dingtalkAnswer"] === true) {
+    const value = delivery.payload;
+    if (!validAddress(value["address"]) || value["address"].connectionId !== transport.connectionId
+      || value["address"].channel !== "dingtalk" || typeof value["text"] !== "string"
+      || !Array.isArray(value["files"]) || value["files"].length > MAXIMUM_OUTBOUND_ATTACHMENTS
+      || (value["replyToMessageId"] !== undefined && typeof value["replyToMessageId"] !== "string")) {
+      throw invalid("The DingTalk answer payload is invalid.");
+    }
+    const attachments: Array<{
+      readonly kind: "image" | "file";
+      readonly bytes: Uint8Array;
+      readonly fileName: string;
+      readonly mimeType: string;
+    }> = [];
+    for (const file of value["files"]) {
+      if (!isRecord(file) || file["kind"] !== "image" || !validBlobRef(file["blob"]) || typeof file["fileName"] !== "string"
+        || !file["fileName"] || file["fileName"].length > 256 || /[\u0000-\u001f\u007f]/u.test(file["fileName"])) {
+        throw invalid("The DingTalk answer image is invalid.");
+      }
+      signal.throwIfAborted();
+      const resolved = await artifacts.readBlob({ ...file["blob"] }).catch(() => {
+        throw new MessagingTransportError("invalid_input", "A Messaging attachment is unavailable or changed.", {
+          retryable: false,
+          effect: "none"
+        });
+      });
+      attachments.push({ kind: "image", bytes: resolved.data, fileName: file["fileName"], mimeType: resolved.mimeType });
+    }
+    if (signal.aborted) {
+      throw new MessagingTransportError("cancelled", "Messaging delivery was cancelled before sending DingTalk reply.", {
+        retryable: false, effect: "none"
+      });
+    }
+    assertCurrent();
+    if (!transport.sendRichReply) throw invalid("DingTalk rich reply delivery is unavailable.");
+    return (await transport.sendRichReply({
+      address: value["address"],
+      text: value["text"],
+      attachments,
+      assertCurrent,
+      ...(typeof value["replyToMessageId"] === "string" ? { replyToMessageId: value["replyToMessageId"] } : {}),
+      signal
+    })).providerMessageId;
   }
   if (delivery.kind === "interaction") {
     const interaction = interactionDeliveryPayload(delivery.payload);
