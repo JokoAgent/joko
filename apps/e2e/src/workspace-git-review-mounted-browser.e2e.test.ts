@@ -12,6 +12,7 @@ const execute = promisify(execFile);
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = browserPath && webDirectory ? it : it.skip;
+const mountedPosixIt = browserPath && webDirectory && process.platform !== "win32" ? it : it.skip;
 let fixture: OrchestratorE2eFixture | undefined;
 let browser: Browser | undefined;
 
@@ -163,7 +164,7 @@ mountedIt("keeps the Review and Files inspector usable across focus, collapse, r
   }), visible => visible, "the attached inspector and task side by side within the 900px viewport");
 });
 
-mountedIt.skipIf(process.platform === "win32")("opens and reviews a POSIX literal-backslash path in Files and Changes without conflating sibling directories", { timeout: 120_000 }, async () => {
+mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Changes without conflating sibling directories", { timeout: 120_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [{
     ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
       { key: "workspace.diff", supported: true }, { key: "workspace.diff.sources", supported: true },
