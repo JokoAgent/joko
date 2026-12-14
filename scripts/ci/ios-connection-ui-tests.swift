@@ -773,9 +773,13 @@ final class JokoConnectionUITests: XCTestCase {
         try requireExternalImportReceipt("completed")
         screenshot("17-cross-project-import-result")
         result.tap()
-        XCTAssertTrue(app.buttons["Back to Tasks"].firstMatch.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts[codexTitle].firstMatch.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["The original Codex reply describes the copper key."].firstMatch.waitForExistence(timeout: 15))
+        let taskHeader = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
+        wait(taskHeader, "exists == true AND label == '\(codexTitle)'", timeout: 20)
+        XCTAssertTrue(app.buttons["Back to Tasks"].firstMatch.waitForExistence(timeout: 15), "The import receipt must open the original task view.")
+        let originalReply = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@", "The original Codex reply describes the copper key.")).firstMatch
+        XCTAssertTrue(originalReply.waitForExistence(timeout: 20), "The selected task must display the original Codex reply.")
+        reportCheckpoint("17-cross-project-original-task-opened")
     }
 
     private func checkNarrowPartnerDirectory(returningTo task: XCUIElement) {

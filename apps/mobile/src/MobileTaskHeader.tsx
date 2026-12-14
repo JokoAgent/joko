@@ -92,7 +92,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
       {pinned && <View accessible accessibilityLabel={mobileMessage(locale, "common.pinned")} testID="task.header.pinned">
         <MobileTaskHeaderIcon id="pin" size={14} color={colors.muted} />
       </View>}
-      <Text accessibilityRole="header" numberOfLines={1} ellipsizeMode="tail"
+      <Text accessible accessibilityRole="header" accessibilityLabel={title} testID="task.header.title" numberOfLines={1} ellipsizeMode="tail"
         style={[styles.title, { color: colors.ink }, Platform.OS === "ios" && styles.centeredText]}>{title}</Text>
       {titleAccessory && !detailsOnly && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "taskTags.manage")}
         accessibilityState={{ disabled: actions.find(action => action.id === "tags")?.disabled !== false }}
