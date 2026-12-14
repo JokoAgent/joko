@@ -305,7 +305,7 @@ it.each([claude, codex, pi])("uses the Zen directory and exact model routes for 
   const runtime = providerPresetRuntime(zen, backend, fresh)!;
   const seedIds = ["amazon-ergo-1.0", "deepseek-v4.1-flash-ultra-fast", "tinsel-alpha-free", "subq-savant-1.4-free"];
   const seeds = runtime.models.filter(row => seedIds.includes(row.modelId));
-  expect(runtime).toMatchObject({ endpoint: root, modelsEndpoint: root + "/models", compatibility: "openaiCompletions" });
+  expect(runtime).toMatchObject({ endpoint: root, modelsEndpoint: root + "/models", compatibility: "openaiCompletions", authHeader: false });
   expect(seeds.map(row => row.modelId)).toEqual(seedIds);
   expect(seeds.map(row => row.defaultVisible)).toEqual([true, false, false, false]);
   expect(seeds.map(row => row.inputModalities)).toEqual([

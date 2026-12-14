@@ -236,7 +236,7 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
     ...(spec.modelsUrl !== undefined && spec.baseUrl !== selfHostedEndpoint && supportsProviderField(backend, "modelsEndpoint")
       ? { modelsEndpoint: spec.modelsUrl } : {}),
     keyless,
-    authHeader: !keyless && supportsProviderField(backend, "authHeader") && compatibility !== "anthropic",
+    authHeader: !zen && !keyless && supportsProviderField(backend, "authHeader") && compatibility !== "anthropic",
     models: [...models.map(model => {
       const configured = presetModel(model, preset.id, spec.baseUrl, compatibility, backend, backendId, spec.modelSource);
       if (!zen) return configured;

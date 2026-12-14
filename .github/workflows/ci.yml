@@ -161,6 +161,14 @@ jobs:
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: *mounted_env
         run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/native-catalog-import-mounted-browser.e2e.test.ts
+      - name: Verify Zen model setup and same-origin authentication
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        env: *mounted_env
+        shell: bash
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/provider-presets.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/credential-manager.test.ts -t 'Zen Messages key'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/provider-configuration-mounted-browser.e2e.test.ts -t 'Zen routes|new Zen seeds'
       - name: Verify settings and configuration receipts on two paired nodes
         id: paired_settings
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}

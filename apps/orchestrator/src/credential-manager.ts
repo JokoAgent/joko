@@ -1978,7 +1978,10 @@ export class ProviderCatalogManager {
     if (entry.requestPath === undefined && copilotModelsUrl(baseUrl)) Object.assign(headers, copilotClientHeaders(headers));
     let authorization: string | undefined;
     if (secret !== undefined) {
-      if (!video && api === "anthropic-messages" && entry.provider.authHeader !== true) {
+      // Older Zen wizard entries saved the Chat authorization flag on the whole provider.
+      const zenMessagesKey = entry.provider.catalogPresetId === "opencode" && entry.requestPath === undefined
+        && /^https:\/\/opencode\.ai\/zen(?:\/v1)?\/?$/u.test(baseUrl);
+      if (!video && api === "anthropic-messages" && (entry.provider.authHeader !== true || zenMessagesKey)) {
         headers["x-api-key"] = secret;
         if (!Object.keys(headers).some((name) => name.toLowerCase() === "anthropic-version")) {
           headers["anthropic-version"] = "2023-06-01";

@@ -580,6 +580,36 @@ describe("ProviderCatalogManager", () => {
     store.close();
   });
 
+  it("uses the Zen Messages key with a saved mixed-protocol wizard entry", async () => {
+    const { credentials, store } = await fixture();
+    try {
+      const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      providers.initialize();
+      const ticket = credentials.createUploadTicket({ kind: "api_key" });
+      credentials.upload(ticket.credentialUploadTicketId, "zen-fixture-token");
+      const { credentialReferenceId } = await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId,
+        displayName: "Zen test account", kind: "api_key" });
+      const id = "zen-saved", backendId = "claude-code";
+      await providers.upsertConfiguration({ providerId: id, displayName: "Saved Zen", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId, credentialOrigin: "https://opencode.ai", credentialBindings: { ZEN_TOKEN: credentialReferenceId },
+          provider: { id, catalogPresetId: "opencode", baseUrl: "https://opencode.ai/zen/v1", api: "openai-completions", authHeader: true,
+            apiKeyEnv: "ZEN_TOKEN", models: [
+              { id: "claude-opus-4-7", api: "anthropic-messages", baseUrl: "https://opencode.ai/zen" },
+              { id: "amazon-ergo-1.0", baseUrl: "https://opencode.ai/inference/openai/v1" },
+              { id: "custom-messages", api: "anthropic-messages", baseUrl: "https://opencode.ai/custom" }
+            ] } }] });
+      const messages = providers.resolveInferenceRoute(backendId, id, "claude-opus-4-7");
+      expect(messages).toMatchObject({ api: "anthropic-messages", headers: { "x-api-key": "zen-fixture-token", "anthropic-version": "2023-06-01" } });
+      expect(messages?.authorization).toBeUndefined();
+      for (const modelId of ["amazon-ergo-1.0", "custom-messages"]) {
+        const route = providers.resolveInferenceRoute(backendId, id, modelId);
+        expect(route?.authorization).toBe("Bearer zen-fixture-token");
+        expect(route?.headers["x-api-key"]).toBeUndefined();
+      }
+      expect(providers.get(backendId, id).provider.authHeader).toBe(true);
+    } finally { store.close(); }
+  });
+
   it("reads the xAI subscription access token without requiring a ChatGPT account ID", async () => {
     const { credentials, store, now } = await fixture();
     try {
