@@ -96,10 +96,10 @@ describe("real managed Pi subagent smoke", () => {
         for (const item of batchTasks) {
           const childId = `joko-subagent-smoke-call:${String(item["id"])}`;
           const completed = await sink.waitFor(
-            (event): event is Extract<EventPayload, { type: "subagent_run" }> =>
-              event.type === "subagent_run" && event.run.id === childId && event.run.state === "completed",
+            (event) => event.type === "subagent_run" && event.run.id === childId && event.run.state === "completed",
             `child completion ${childId}`
           );
+          if (completed.type !== "subagent_run") throw new Error(`Expected subagent_run completion for ${childId}`);
           completedRuns.set(childId, completed.run);
         }
         const batchEvent = sink.events.findLast(
