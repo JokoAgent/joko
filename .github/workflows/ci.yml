@@ -458,6 +458,9 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopVoiceConversation.test.tsx -t 'capture and playback lease'
           pnpm --filter @joko/mobile exec vitest run src/mobile-partner-voice.test.ts src/mobile-partner-audio.test.ts src/mobile-realtime-audio.test.ts
           pnpm --filter @joko/mobile exec vitest run src/mobile-client.test.ts -t 'fences paired Partner voice|locked cold CarPlay'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.voice-dictation.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Composer.voice-dictionary.test.tsx src/paired-composer-draft.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-voice-draft.test.ts src/paired-composer-draft.test.ts
           node --test apps/mobile/scripts/partner-carplay-config.test.cjs
       - name: Verify dedicated task creation and the first run in the published Pi worktree
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
@@ -945,7 +948,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts src/provider-proxy.test.ts src/proxy-request-gate.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts src/hosted-agent-claude-web-fetch.test.ts src/personal-development-upstream.test.ts
       - name: Check spreadsheet bounds, presentation packages, LSP detection and realtime transcripts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -970,7 +973,7 @@ jobs:
         run: |
           pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/telegram/transport.test.ts src/discord/transport.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/messaging-store.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts src/feishu-session-notifications.test.ts
       - name: Drain accepted DingTalk, Feishu and WeCom callbacks before terminal disconnects
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/dingtalk/api.test.ts src/dingtalk/stream.test.ts src/feishu/api.test.ts src/feishu/stream.test.ts src/feishu/transport.test.ts src/normalization-limits.test.ts src/slack/socket.test.ts src/slack/transport.test.ts src/telegram/normalize.test.ts src/wechat/media.test.ts src/wechat/transport.test.ts src/wecom/transport.test.ts
@@ -1012,7 +1015,9 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: apps/orchestrator
         shell: bash
-        run: pnpm exec vitest run --reporter=verbose src/remote-workspace-regressions.test.ts src/device-peer-capability-ports.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
+        run: |
+          pnpm exec vitest run --reporter=verbose src/remote-workspace-regressions.test.ts src/device-peer-capability-ports.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
+          pnpm exec vitest run --reporter=verbose src/connect-services.git-review.test.ts -t 'reports omitted file and line counts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/review-omission.log"
       - name: Check native command retirement and plan requester ownership
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os != 'Windows' }}
         shell: bash
