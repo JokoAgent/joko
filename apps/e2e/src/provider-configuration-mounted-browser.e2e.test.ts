@@ -262,6 +262,19 @@ describe("mounted Provider configuration", () => {
     expect(providers.resolveInferenceRoute(backendId, saved.providerId, "minimax-m3")).toMatchObject({
       api: "anthropic-messages", baseUrl: root, headers: { "x-api-key": key }
     });
+    const preview = "hy4-preview", previewEndpoint = root + "/v1";
+    expect(runtime.models.filter(model => model.modelId === preview)).toMatchObject([{
+      endpoint: previewEndpoint, defaultVisible: false, defaultEffort: "high",
+      contextWindowTokens: 1_024_000n, maximumOutputTokens: 64_000n
+    }]);
+    const { provider } = providers.get(backendId, saved.providerId);
+    const previewModel = provider.models.find(model => model.id === preview)!;
+    const descriptor = piProviderModel(provider, previewModel, "anthropic-messages");
+    expect(descriptor.defaultEffort).toBe("high");
+    expect(claudeManagedThinkingLevels(descriptor.thinkingLevels, previewModel.thinkingLevelMap!)).toEqual(["high"]);
+    expect(providers.resolveInferenceRoute(backendId, saved.providerId, preview)).toMatchObject({
+      api: "openai-completions", baseUrl: previewEndpoint, supportsImages: false, authorization: "Bearer " + key
+    });
     expect(settings.providers.find(item => item.providerId === id)?.runtimes).toMatchObject([
       { backendId, models: [{ modelId: "glm-5.4", displayName: "My GLM", defaultVisible: false, contextWindowTokens: 64_000n }] }
     ]);

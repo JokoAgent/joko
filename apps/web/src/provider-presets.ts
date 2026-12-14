@@ -84,6 +84,9 @@ const catalogNames: Readonly<Record<string, string>> = {
 const staticPresetIds = new Set(presets.map(preset => preset.id));
 const huggingFaceRoot = "https://router.huggingface.co/v1";
 const huggingFaceHy4 = "tencent/Hy4-preview";
+const goRoot = "https://opencode.ai/zen/go";
+const goChatEndpoint = goRoot + "/v1";
+const goHy4Preview = "hy4-preview";
 
 const zenRoot = "https://opencode.ai/zen/v1";
 
@@ -239,9 +242,8 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
     authHeader: !zen && !keyless && supportsProviderField(backend, "authHeader") && compatibility !== "anthropic",
     models: [...models.map(model => {
       const configured = presetModel(model, preset.id, spec.baseUrl, compatibility, backend, backendId, spec.modelSource);
-      if (!zen) return configured;
-      const row = { ...configured, compatibility: configured.compatibility ?? compatibility };
-      seeds.add(row);
+      const row = zen ? { ...configured, compatibility: configured.compatibility ?? compatibility } : configured;
+      if (zen || preset.id === "opencode-go" && model.id === goHy4Preview) seeds.add(row);
       return row;
     }),
       ...(zen && backendId === "codex" ? [] : catalogSuggestions(preset.id, spec.baseUrl, compatibility, backend, backendId, new Set(preset.models.map(model => model.id)),
@@ -254,11 +256,19 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
 
 export function applyFreshProviderPresetDefaults(runtime: ProviderRuntimeConfigurationView,
   freshSeeds: WeakSet<ProviderModelConfigurationView>): ProviderRuntimeConfigurationView {
-  if (runtime.catalogPresetId !== "huggingface" || runtime.backendId !== "pi" || runtime.endpoint !== huggingFaceRoot
-    || runtime.compatibility !== "openaiCompletions" || runtime.requestPath !== undefined) return runtime;
+  if (runtime.requestPath !== undefined) return runtime;
+  const huggingFace = runtime.catalogPresetId === "huggingface" && runtime.backendId === "pi"
+    && runtime.endpoint === huggingFaceRoot && runtime.compatibility === "openaiCompletions";
+  const go = runtime.catalogPresetId === "opencode-go" && (runtime.backendId === "claude-code"
+    ? runtime.endpoint === goRoot && runtime.compatibility === "anthropic"
+    : (runtime.backendId === "pi" || runtime.backendId === "codex")
+      && runtime.endpoint === goChatEndpoint && runtime.compatibility === "openaiCompletions");
+  if (!huggingFace && !go) return runtime;
+  const modelId = go ? goHy4Preview : huggingFaceHy4;
+  const endpoint = go ? goChatEndpoint : huggingFaceRoot;
   return { ...runtime, models: runtime.models.map(model => {
-    if (!freshSeeds.has(model) || model.modelId !== huggingFaceHy4 || !model.reasoning || model.defaultEffort !== undefined
-      || (model.endpoint ?? runtime.endpoint) !== huggingFaceRoot || (model.compatibility ?? runtime.compatibility) !== "openaiCompletions"
+    if (!freshSeeds.has(model) || model.modelId !== modelId || !model.reasoning || model.defaultEffort !== undefined
+      || (model.endpoint ?? runtime.endpoint) !== endpoint || (model.compatibility ?? runtime.compatibility) !== "openaiCompletions"
       || !model.thinkingLevels.some(level => level.effortId === "high" && level.nativeLevel === "high")) return model;
     return { ...model, defaultEffort: "high" };
   }) };
@@ -376,10 +386,10 @@ export function updateProviderPresetEndpoint(
   if (candidate === undefined) return { ...runtime, endpoint };
   const supportsCatalog = supportsProviderField(backend, "modelsEndpoint");
   if (candidate.baseUrl !== selfHostedEndpoint) {
-    // Same-origin products (including Go) must not inherit Zen-only defaults.
-    // Only the original objects belong to this wizard. Edits replace the row.
-    if (freshSeeds && preset.id === "opencode" && runtime.endpoint.replace(/\/+$/u, "") === zenRoot
-      && endpoint.replace(/\/+$/u, "") !== zenRoot) {
+    // Drop unchanged route-specific suggestions when the wizard leaves their product.
+    // Editing a row transfers it out of the seed set.
+    if (freshSeeds && (preset.id === "opencode" || preset.id === "opencode-go")
+      && runtime.endpoint.replace(/\/+$/u, "") === candidate.baseUrl && endpoint.replace(/\/+$/u, "") !== candidate.baseUrl) {
       runtime = { ...runtime, models: runtime.models.filter(model => !freshSeeds.has(model)) };
     }
     const oldDefault = preset.id === "opencode" && !freshSeeds ? undefined : candidate.modelsUrl;

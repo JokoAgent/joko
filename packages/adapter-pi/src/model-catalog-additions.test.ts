@@ -34,6 +34,19 @@ describe("Pi model catalog additions", () => {
       }
     }
   });
+  it("uses high for the OpenCode Go Hy4 preview on its catalog routes and preserves the published wire mapping", async () => {
+    const runtime = await nativeRuntime(), additions = createPiModelCatalogAdditions();
+    const models = runtime.getProvider("opencode-go")!.getModels();
+    const preview = models.find(row => row.id === "hy4-preview")!;
+    expect(preview).toMatchObject({ provider: "opencode-go", api: "openai-completions",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1", input: ["text"], thinkingLevelMap: { off: "none", high: "high" } });
+    const high = { defaultEffort: "high", displayThinkingLevels: ["high"] };
+    expect(additions.referenceCatalogMetadata(preview)).toEqual(high);
+    expect(additions.referenceCatalogMetadata({ ...preview, baseUrl: "https://opencode.ai/zen/go/v1" })).toEqual(high);
+    expect(additions.referenceCatalogMetadata({ ...preview, baseUrl: "https://opencode.ai/inference/openai/v1" })).toBeUndefined();
+    expect(additions.referenceCatalogMetadata({ ...preview, baseUrl: "https://relay.example.test" })).toBeUndefined();
+    expect(additions.referenceCatalogMetadata(models.find(row => row.id === "hy4")!)).toBeUndefined();
+  });
   it("provides exact native routes for the additional public models and preserves provider-specific prices", async () => {
     const runtime = await nativeRuntime(), additions = createPiModelCatalogAdditions();
     const models = (providerId: string) => additions.extendProvider(runtime.getProvider(providerId)!).getModels();

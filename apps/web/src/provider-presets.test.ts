@@ -200,6 +200,33 @@ it("configures the Hy4 native off mapping and high reasoning default on both Pi 
   }
 });
 
+it("uses the OpenCode Go Hy4 preview's original text route and recommends only high", () => {
+  const preset = providerPresets.find(item => item.id === "opencode-go")!;
+  const endpoint = "https://opencode.ai/zen/go/v1", modelId = "hy4-preview";
+  for (const backend of [claude, pi, codex]) {
+    const fresh = new WeakSet<ProviderModelConfigurationView>();
+    const draft = providerPresetRuntime(preset, backend, fresh)!;
+    const preview = draft.models.find(row => row.modelId === modelId)!;
+    expect(preview).toMatchObject({ defaultVisible: false, inputModalities: ["text"] });
+    expect(preview.endpoint ?? draft.endpoint).toBe(endpoint);
+    expect(preview.compatibility ?? draft.compatibility).toBe("openaiCompletions");
+    const saved = applyFreshProviderPresetDefaults(draft, fresh).models.find(row => row.modelId === modelId)!;
+    expect(saved.defaultEffort).toBe(backend === codex ? undefined : "high");
+    expect(saved.thinkingLevels.filter(item => item.nativeLevel !== undefined)).toEqual(backend === codex
+      ? [] : [{ effortId: "high", nativeLevel: "high" }]);
+    if (backend !== codex) expect(saved).toMatchObject({ contextWindowTokens: 1_024_000, maximumOutputTokens: 64_000 });
+    expect(draft.models.find(row => row.modelId === "hy4")?.defaultEffort).toBeUndefined();
+    expect(preview.defaultEffort).toBeUndefined();
+    const edited = { ...preview, name: "Original user label" };
+    expect(applyFreshProviderPresetDefaults({ ...draft, models: [edited] }, fresh).models[0]).toBe(edited);
+    expect(applyFreshProviderPresetDefaults({ ...draft, requestPath: "/other" }, fresh).models.find(row => row.modelId === modelId)).toBe(preview);
+    for (const other of ["https://opencode.ai/zen/v1", "https://relay.example.test/v1"]) {
+      expect(updateProviderPresetEndpoint(preset, draft, backend, other, fresh).models.some(row => row.modelId === modelId)).toBe(false);
+      expect(updateProviderPresetEndpoint(preset, { ...draft, models: [edited] }, backend, other, fresh).models[0]?.name).toBe(edited.name);
+    }
+  }
+});
+
 it("offers Step plans, regional M4 limits and the OpenRouter visual model on their declared Backends", () => {
   const runtime = (id: string, backend = pi) => providerPresetRuntime(providerPresets.find(item => item.id === id)!, backend);
   for (const [id, endpoint] of [["stepfun", "https://api.stepfun.com"], ["stepfun-plan-cn", "https://api.stepfun.com/step_plan"]] as const) {

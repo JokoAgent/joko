@@ -478,7 +478,12 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
   ): CatalogMetadata | undefined {
     const provider = model.provider ?? "";
     const route = routes[provider as keyof typeof routes];
-    if (route === undefined || exactBaseUrl(model.baseUrl, provider) !== route.baseUrl) return undefined;
+    const endpoint = exactBaseUrl(model.baseUrl, provider);
+    if (provider === "opencode-go" && model.id === "hy4-preview" && model.reasoning === true && model.api === "openai-completions"
+      && (endpoint === routes["opencode-go"].baseUrl || endpoint === "https://opencode.ai/inference/go/openai/v1")) {
+      return { defaultEffort: "high", displayThinkingLevels: ["high"] };
+    }
+    if (route === undefined || endpoint !== route.baseUrl) return undefined;
     if (isSingleEffortHy4(model)) return { defaultEffort: "high", displayThinkingLevels: ["high"] };
     if (model.id === "gpt-6-astra" && (provider === "openai" || provider === "openai-codex")) {
       return {

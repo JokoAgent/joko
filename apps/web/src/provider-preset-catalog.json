@@ -491,7 +491,6 @@
     ["glm-5.3-flash","GLM-5.3-Flash",1000000,131072,true,true,["low","high","max"]],
     ["hy3","Hy3",256000,128000,false,true,["off","low","high"],{"off":"none"}],
     ["hy4","Hy4",1048576,65536,true,true,["off","high"],{"off":"none"}],
-    ["hy4-preview","Hy4 preview",1024000,64000,false,true,["off","high"],{"off":"none"}],
     ["iceman-contributor-free","Iceman Contributor Free",262144,131072,false,true,["off","minimal","low","medium","high"]],
     ["kimi-k2.7-code","Kimi K2.7 Code",262144,262144,true,true,["off","minimal","low","medium","high"]],
     ["kimi-k3","Kimi K3",1048576,131072,true,true,["max"]],
