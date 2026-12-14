@@ -741,7 +741,8 @@ async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-
 async function verifyAndroidToolFocus(): Promise<void> {
   if (!ownedAvd || !adbExecutable || !serial) throw new Error("Android focus verification requires the owned emulator.");
   const runner = new BoundedAndroidCommandRunner();
-  const focusQueries = ["window windows", "activity activities"];
+  const windowQueries = ["window windows", "window displays"];
+  const focusQueries = [...windowQueries, "activity activities"];
   const observed: string[] = [];
   let useActivityFallback = false;
   const adapter = new AdbCliAdapter({ executablePath: adbExecutable, runner: {
@@ -751,14 +752,15 @@ async function verifyAndroidToolFocus(): Promise<void> {
       const key = args.slice(2, 4).join(" ") === "shell dumpsys" ? args.slice(4).join(" ") : "";
       if (focusQueries.includes(key)) observed.push(key);
       const result = await runner.run(request);
-      return useActivityFallback && key === "window windows" ? { ...result, stdout: "mCurrentFocus=null" } : result;
+      return useActivityFallback && windowQueries.includes(key) ? { ...result, stdout: "mCurrentFocus=null" } : result;
     }
   } });
   const signal = AbortSignal.timeout(30_000);
   const focused = await adapter.snapshot(serial, signal);
   const expected = { packageName, activity: expect.stringMatching(/\.MainActivity$/u) };
   expect(focused.currentApp).toMatchObject(expected);
-  expect(observed).toEqual(["window windows"]);
+  console.info("Android WindowManager focus", JSON.stringify({ queries: observed, component: focused.currentApp }));
+  expect(observed).toEqual(observed.includes("window displays") ? windowQueries : windowQueries.slice(0, 1));
   useActivityFallback = true;
   observed.length = 0;
   const fallback = await adapter.snapshot(serial, signal);

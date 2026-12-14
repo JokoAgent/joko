@@ -167,7 +167,7 @@ export class AdbCliAdapter implements AndroidAdbAdapter {
       return undefined;
     });
     if (display !== undefined && !display.stdoutTruncated) {
-      const primary = display.stdout.split(/^[\t ]*Display:\s+mDisplayId=/mu).slice(1).find(part => /^0\b/u.test(part));
+      const primary = display.stdout.split(DISPLAY_DUMP_HEADER).slice(1).find(part => /^0\b/u.test(part));
       const logicalSize = screenDimensions(/\bcur=([1-9]\d*)x([1-9]\d*)\b/u.exec(primary ?? ""));
       if (logicalSize !== undefined) return logicalSize;
     }
@@ -186,6 +186,16 @@ export class AdbCliAdapter implements AndroidAdbAdapter {
       signal
     );
     let currentApp = parseFocusedAndroidComponent(appResult.stdout);
+    if (currentApp.packageName === null) {
+      try {
+        // Some Android releases report window focus only within their display blocks.
+        const displays = await this.#runDevice(safeSerial, ["shell", "dumpsys", "window", "displays"], signal);
+        if (!displays.stdoutTruncated) currentApp = parseDisplayFocusedAndroidComponent(appResult.stdout, displays.stdout) ?? currentApp;
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        signal?.throwIfAborted();
+      }
+    }
     if (currentApp.packageName === null) {
       try {
         const activityResult = await this.#runDevice(
@@ -592,6 +602,15 @@ function parseScreenState(sizeOutput: string, densityOutput: string): AndroidScr
     ...parseScreenSize(sizeOutput),
     density: density === undefined ? null : Number(density[1])
   };
+}
+
+const DISPLAY_DUMP_HEADER = /^[\t ]*Display:\s+mDisplayId=/mu;
+
+function parseDisplayFocusedAndroidComponent(windows: string, displays: string): AndroidCurrentAppState | undefined {
+  const top = /^[\t ]*mTopFocusedDisplayId=(-?\d+)\b/mu.exec(windows)?.[1];
+  const sections = displays.split(DISPLAY_DUMP_HEADER).slice(1).filter(part => /^\d+\b/u.test(part));
+  const focused = top === undefined ? sections : sections.filter(part => /^\d+\b/u.exec(part)?.[0] === top);
+  return focused.length === 1 ? parseFocusedAndroidComponent(focused[0]!) : undefined;
 }
 
 function parseFocusedAndroidComponent(output: string): AndroidCurrentAppState {

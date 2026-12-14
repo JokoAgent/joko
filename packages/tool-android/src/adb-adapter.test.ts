@@ -229,6 +229,7 @@ describe("AdbCliAdapter", () => {
       result("Physical density: 320"),
       result(""),
       result(""),
+      result(""),
       result("", "", 0, pngBuffer(100, 200)),
       result("", "password=do-not-return", 1)
     ]);
@@ -248,6 +249,8 @@ describe("AdbCliAdapter", () => {
       result("Physical size: 100x200"),
       result("Physical density: 320"),
       result("mCurrentFocus=null"),
+      result("Display: mDisplayId=0\n  mCurrentFocus=Window{abc u0 com.example.other/.WrongDisplay}\n"
+        + "Display: mDisplayId=2\n  mFocusedApp=ActivityRecord{xyz u0 com.example.aux/.Presentation t21}"),
       result(activityFocus),
       result("", "", 0, pngBuffer(100, 200)),
       result('<?xml version="1.0"?><hierarchy></hierarchy>')
@@ -261,6 +264,29 @@ describe("AdbCliAdapter", () => {
       }
     });
     expect(argumentsFor(fallbackRunner)).toContainEqual(["-s", "serial1", "shell", "dumpsys", "activity", "activities"]);
+  });
+
+  it("reads the top focused display from the WindowManager when focus is absent from the window list", async () => {
+    const runner = queuedRunner([
+      result("Physical size: 100x200"),
+      result("Physical density: 320"),
+      result("WINDOW MANAGER WINDOWS (dumpsys window windows)\n  mTopFocusedDisplayId=3"),
+      result("WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n"
+        + " Display: mDisplayId=0\n  mCurrentFocus=Window{abc u0 com.example.other/.WrongDisplay}\n"
+        + " Display: mDisplayId=3 (organized)\n  mCurrentFocus=Window{def u0 com.example.direct/.HomeActivity}\n"
+        + "  mFocusedApp=ActivityRecord{xyz u0 com.example.background/.OtherActivity t20}"),
+      result("", "", 0, pngBuffer(100, 200)),
+      result('<?xml version="1.0"?><hierarchy></hierarchy>')
+    ]);
+    const adapter = new AdbCliAdapter({ executablePath: "adb", runner });
+
+    await expect(adapter.snapshot("serial1")).resolves.toMatchObject({
+      currentApp: { packageName: "com.example.direct", activity: ".HomeActivity" }
+    });
+    expect(argumentsFor(runner).filter(args => args[3] === "dumpsys")).toEqual([
+      ["-s", "serial1", "shell", "dumpsys", "window", "windows"],
+      ["-s", "serial1", "shell", "dumpsys", "window", "displays"]
+    ]);
   });
 
   it("prefers current window focus over the focused app and skips the activity query", async () => {
