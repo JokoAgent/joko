@@ -648,7 +648,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   await assertIdentity("pre-ui-build");
   const pdfScreenshots = ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"];
   const modelPickerScreenshots = ["14-task-model-favorites", "15-new-task-model-favorites"];
-  const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result"];
+  const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result", "17-cross-project-original-task-opened"];
   const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-cleared"];
   const runtimeHandoffScreenshot = "original-runtime-handoff";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
@@ -661,7 +661,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const progressNames = new Set([...names, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
     "11-pdf-address-and-key-confirmed", "11-pdf-identity-check-tapped", "11-pdf-identity-confirmed", "11-pdf-pairing-available",
-    "11-pdf-pairing-request-tapped", "11-pdf-pairing-code-issued", "11-pdf-pairing-submitted", "11-pdf-paired-task-visible",
+    "11-pdf-pairing-request-tapped", "11-pdf-pairing-code-issued", "11-pdf-pairing-submitted", "11-pdf-paired-task-visible", "11-home-search-above-keyboard",
     "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
     "11-pdf-find-opened", "11-pdf-find-submitted",
     "11-pdf-task-read-retried", "11-pdf-header-role-retry-tapped", "11-pdf-partner-read-retry-tapped",

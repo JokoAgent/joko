@@ -798,7 +798,7 @@ final class JokoConnectionUITests: XCTestCase {
         let originalReply = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@", "The original Codex reply describes the copper key.")).firstMatch
         XCTAssertTrue(originalReply.waitForExistence(timeout: 20), "The selected task must display the original Codex reply.")
-        reportCheckpoint("17-cross-project-original-task-opened")
+        screenshot("17-cross-project-original-task-opened")
     }
 
     private func checkImportedWallpaper() throws {
