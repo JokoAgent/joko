@@ -27,7 +27,7 @@ import {
   SnapshotScopeSchema,
   SubmitOperationRequestSchema,
   SubmitOperationResponseSchema,
-  type EventCursor,
+  type Event, type EventCursor,
   type SubmitOperationRequest,
   nativeSessionTreeRoots
 } from "@joko/contracts";
@@ -141,10 +141,20 @@ describe("session host, durable events, and reconnect semantics", () => {
 
   it("keeps an authenticated event stream alive without advancing the durable cursor and resumes from the original owner cursor", { timeout: 45_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start();
-    const active = fixture, paired = await active.pair("Original heartbeat owner");
+    const active = fixture, paired = await active.pair("Original heartbeat owner", DeviceKind.MOBILE);
     const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
-    const before = (await paired.clients.event.getSnapshot({ scope })).snapshot?.resumeCursor;
+    const snapshot = (await paired.clients.event.getSnapshot({ scope })).snapshot!;
+    const before = snapshot.resumeCursor;
     expect(before).toBeDefined();
+    const credential = { origin: active.baseUrl, authKey: paired.authKey, serverId: snapshot.server!.serverId, connectionId: paired.connectionId,
+      deviceId: active.application.store.getConnection(paired.connectionId).deviceId, endpointPublicKey: active.application.linkspanIdentity!.publicKey };
+    const { mobileNetwork } = await vi.importActual<{ mobileNetwork: {
+      streamOwner(owner: typeof credential, after: EventCursor | undefined, signal: AbortSignal, onReady?: () => void): AsyncIterable<Event>
+    } }>("../../mobile/src/network.js");
+    const sleeping = new AbortController();
+    let mobileReady = 0, mobileDelivered = false;
+    const mobile = mobileNetwork.streamOwner(credential, before, sleeping.signal, () => { mobileReady++; })[Symbol.asyncIterator]();
+    const idleMobileRead = mobile.next().then(() => { mobileDelivered = true; }, () => { mobileDelivered = true; });
     const first = new AbortController();
     const connection = paired.clients.event.streamEvents({ scope, afterCursor: before, idleHeartbeat: true },
       { signal: first.signal, timeoutMs: 25_000 })[Symbol.asyncIterator]();
@@ -154,12 +164,15 @@ describe("session host, durable events, and reconnect semantics", () => {
         value: expect.objectContaining({ idleHeartbeat: true }) })));
       expect([ready.value?.event, pulse.value?.event]).toEqual([undefined, undefined]);
       expect(active.application.store.health().globalCursor).toBe(before?.sequence);
-    } finally { first.abort(); await connection.return?.(); }
+      expect(mobileReady).toBe(1);
+      expect(mobileDelivered).toBe(false);
+    } finally { first.abort(); sleeping.abort(); await Promise.all([connection.return?.(), idleMobileRead]); }
 
     const backendId = active.adapter().id, targetId = active.targetId();
     const id = sessionIdFrom(await submit(paired.clients.operation, paired.connectionId, createSessionMutation({ backendId, targetId, displayName: "Task after idle heartbeat" })));
     const second = new AbortController();
     const resumed = paired.clients.event.streamEvents({ scope, afterCursor: before, idleHeartbeat: true }, { signal: second.signal })[Symbol.asyncIterator]();
+    const mobileResumed = mobileNetwork.streamOwner(credential, before, second.signal)[Symbol.asyncIterator]();
     try {
       const consumed: bigint[] = [];
       let found = false;
@@ -174,7 +187,14 @@ describe("session host, durable events, and reconnect semantics", () => {
       expect(found).toBe(true);
       expect(consumed.every(sequence => sequence > before!.sequence)).toBe(true);
       expect(consumed).toEqual([...new Set(consumed)].sort((a, b) => a < b ? -1 : 1));
-    } finally { second.abort(); await resumed.return?.(); }
+      const readThrough: bigint[] = [];
+      for (let count = 0; count < consumed.length; count++) {
+        const event = (await mobileResumed.next()).value;
+        expect(event?.cursor).toBeDefined();
+        readThrough.push(event!.cursor!.sequence);
+      }
+      expect(readThrough).toEqual(consumed);
+    } finally { second.abort(); await Promise.all([resumed.return?.(), mobileResumed.return?.()]); }
   });
 
   it("fences input at atomic admission and replays accepted input after runtime activation", async () => {

@@ -2,12 +2,60 @@ import { mkdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
-import { closeCompactNavigationDrawer, OrchestratorE2eFixture, routeFixtureDiscovery } from "./fixture.js";
+import { closeCompactNavigationDrawer, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 import { conditionTimeoutMs } from "./test-deadlines.js";
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim(), webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = browserPath && webDirectory ? it : it.skip;
+
+mountedIt("recovers the owner feed after a real Chromium document freezes across an idle pulse", { timeout: 75_000 }, async () => {
+  if (!browserPath || !webDirectory || !isAbsolute(browserPath) || !isAbsolute(webDirectory)) throw new Error("Absolute production Web and browser paths are required.");
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory });
+  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+  const protocol = await page.context().newCDPSession(page);
+  const signal = new AbortController();
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    const manager = await fixture.pair("Original idle owner observer");
+    const createTask = async (displayName: string) => sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ backendId: fixture.adapter().id, targetId: fixture.targetId(), displayName })));
+    const original = await createTask("Original task before Chromium sleeps");
+    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(original)}`);
+    await pairMountedNode(page, fixture, "Suspended Chromium owner");
+    const pane = page.locator(`.session-pane[data-input-session-id="${original}"]`);
+    await pane.waitFor();
+    const device = fixture.application.store.listDevices().find(row => row.name === "Suspended Chromium owner")!;
+    expect(device.state).toBe("active");
+    const documentOrigin = await page.evaluate(() => performance.timeOrigin);
+    await protocol.send("Page.setWebLifecycleState", { state: "frozen" });
+    const scope = { kind: { case: "owner" as const, value: {} } };
+    const originalCursor = (await manager.clients.event.getSnapshot({ scope })).snapshot!.resumeCursor!;
+    const pulse = manager.clients.event.streamEvents({ scope, afterCursor: originalCursor, idleHeartbeat: true },
+      { signal: signal.signal, timeoutMs: 25_000 })[Symbol.asyncIterator]();
+    try {
+      expect(await pulse.next()).toMatchObject({ done: false, value: { idleHeartbeat: true } });
+      expect(await pulse.next()).toMatchObject({ done: false, value: { idleHeartbeat: true } });
+      expect(fixture.application.store.health().globalCursor).toBe(originalCursor.sequence);
+    } finally { signal.abort(); await pulse.return?.(); }
+    const added = await createTask("Only task created while Chromium slept");
+    await protocol.send("Page.setWebLifecycleState", { state: "active" });
+
+    const addedRow = page.locator(`.sidebar button[data-session-id="${added}"]`);
+    await addedRow.waitFor({ timeout: 20_000 });
+    expect(await addedRow.count()).toBe(1);
+    expect(await pane.isVisible()).toBe(true);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentOrigin);
+    expect(fixture.application.store.listDevices().filter(row => row.name === device.name).map(row => row.id)).toEqual([device.id]);
+    expect(errors).toEqual([]);
+  } finally {
+    signal.abort();
+    await protocol.send("Page.setWebLifecycleState", { state: "active" }).catch(() => undefined);
+    try { await browser.close(); } finally { await fixture.close(); }
+  }
+});
 
 mountedIt("tracks real task panes across shared-owner tabs and revokes only the Device fixed before confirmation", { timeout: 120_000 }, async () => {
   if (!browserPath || !webDirectory || !isAbsolute(browserPath) || !isAbsolute(webDirectory)) throw new Error("Absolute production Web and browser paths are required.");

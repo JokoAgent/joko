@@ -320,6 +320,7 @@ jobs:
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/timeline-markdown.e2e.test.ts -t 'opens the consumed runtime handoff|keeps background task attention|persists a viewed cursor while offline|holds an oversized streaming reply'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-activity-mounted-browser.e2e.test.ts -t 'recovers the owner feed after a real Chromium document freezes'
       - name: Verify original mobile viewing receipts across cold reconnect
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: |
