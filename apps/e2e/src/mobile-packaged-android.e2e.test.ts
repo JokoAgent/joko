@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import { capabilityNames, decodeModelSpeed, DeviceKind, RunState } from "@joko/contracts";
+import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, RunState } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree } from "@joko/core";
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
@@ -15,7 +15,7 @@ import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
-import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
   "validate-emulator": { action: "validation", assertions: ["owned-avd-name", "emulator-property", "boot-completed"] },
@@ -47,7 +47,9 @@ const evidenceSteps = {
   "choose-task-model-favorite": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "explicit-model-receipt", "no-extra-run"] },
   "inspect-new-task-model-favorites": { action: "model-picker", assertions: ["original-project-selected", "matching-provider-only", "two-effort-and-speed-labels", "no-new-session"] },
   "confirm-cross-project-import": { action: "external-import", assertions: ["source-filters", "two-projects-selected", "no-adoption-before-confirmation", "running-batch-visible"] },
-  "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] }
+  "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] },
+  "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "accepted-input-restored-after-earlier-answer", "no-dispatch-while-paused"] },
+  "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -60,7 +62,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
-  | "cross-project-import-progress" | "cross-project-import-result";
+  | "cross-project-import-progress" | "cross-project-import-result" | "recovered-accepted-input" | "recovered-canonical-input";
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -117,6 +119,11 @@ const taskName = "Android resource task";
 const answer = "![Workspace image](images/pixel.png)\n\n`README.md:2:4`";
 const plainAnswer = "Read this plain assistant response";
 
+const recoverySeed = "Read the earlier answer before sending";
+const recoveryPreviousReply = "This is the earlier visible reply";
+const recoveryInput = "Keep this accepted message in place";
+const recoveryReply = "One reply to the recovered message";
+
 class AndroidResourceAdapter extends NativeMobileModelAdapter {
   readonly #trees = new Map<string, SessionTree>();
 
@@ -124,9 +131,16 @@ class AndroidResourceAdapter extends NativeMobileModelAdapter {
     this.sendCalls.push(input);
     const userId = "resource-user-" + this.sendCalls.length;
     const plainAnswerId = "resource-plain-answer-" + this.sendCalls.length;
-    const answerId = "resource-answer-" + this.sendCalls.length;
     await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }],
       nativeHistory: { identity: { entryId: userId } } });
+    if (input.text === recoverySeed || input.text === recoveryInput) {
+      await context.emit({ type: "message_complete", role: "assistant",
+        blocks: [{ kind: "text", text: input.text === recoverySeed ? recoveryPreviousReply : recoveryReply }],
+        nativeHistory: { identity: { entryId: plainAnswerId, parentEntryId: userId } } });
+      await context.emit({ type: "done", outcome: "completed" });
+      return;
+    }
+    const answerId = "resource-answer-" + this.sendCalls.length;
     await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: plainAnswer }],
       nativeHistory: { identity: { entryId: plainAnswerId, parentEntryId: userId } } });
     await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: answer }],
@@ -180,8 +194,8 @@ afterEach(async () => {
 }, 90_000);
 
 nativeIt("pairs with a trusted node key, sends through native rich input, opens canonical resources, and resumes without resending", {
-  // Leave time for the final website request, render, and diagnostic deadlines after the device workflow.
-  timeout: 720_000
+  // The accepted-input check adds a second isolated process reopen to the native workflow.
+  timeout: 840_000
 }, async () => {
   if (!serial || !/^emulator-\d+$/u.test(serial) || !avd?.startsWith("joko-")
     || !adbExecutable || !isAbsolute(adbExecutable) || !apkPath || !isAbsolute(apkPath)) {
@@ -809,6 +823,56 @@ async function runNativeScenario(): Promise<void> {
     "the original Codex title and reply after opening the import receipt", 25_000);
   expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
   await completeStep();
+
+  await beginStep("restore-accepted-input");
+  const recoveryTitle = "Accepted input recovery";
+  const recoveryTask = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+    createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: recoveryTitle })));
+  const recoveryGeneration = BigInt(current.application.store.getSession(recoveryTask).descriptor.binding.generation);
+  const priorRun = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+    sendInputMutation(recoveryTask, recoveryGeneration, recoverySeed)));
+  await waitFor(() => manager.clients.run.getRun({ runId: priorRun }), result => result.run?.state === RunState.SUCCEEDED, "previous turn in the recovery task");
+  const recoveryQueue = async () => (await manager.clients.queue.getQueueControl({ sessionId: recoveryTask })).queueControl!;
+  expect((await submit(manager.clients.operation, manager.connectionId, pauseQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
+  await tap("Back to Tasks", true);
+  await openFixtureTask(recoveryTitle);
+  await waitNode(item => item.text === recoveryPreviousReply, "the latest visible reply before staging the native input");
+  await fill("Task message", recoveryInput);
+  await tap("Send");
+  const recoveryStore = current.application.store;
+  const acceptedRows = () => recoveryStore.listQueueItems({ sessionId: recoveryTask }).filter(item => item.body.text === recoveryInput);
+  const admitted = (await waitFor(async () => acceptedRows(), rows => rows.length === 1 && rows[0]?.state === "accepted", "one host admission while the queue is paused"))[0]!;
+  expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(mobileConnections[0]!.id);
+  const acceptedPosition = () => waitFor(nodes, items => {
+    const original = items.find(item => item.text === recoveryPreviousReply), input = items.find(item => item.text === recoveryInput);
+    const accepted = items.some(item => item.text === "Accepted by Joko");
+    return !!original && !!input && original.bounds.y1 < input.bounds.y1 && accepted;
+  }, "the original accepted native input below its earlier reply", 25_000);
+  await acceptedPosition();
+  await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
+  expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
+  await launch();
+  await tap("Saved nodes");
+  await tap("Connect", true);
+  await openFixtureTask(recoveryTitle);
+  await acceptedPosition();
+  await screenshot("recovered-accepted-input");
+  expect(acceptedRows().map(item => [item.id, item.operationId, item.runId, item.state]))
+    .toEqual([[admitted.id, admitted.operationId, admitted.runId, "accepted"]]);
+  expect(current.adapter(profile.id).sendCalls.some(input => input.text === recoveryInput)).toBe(false);
+  await completeStep();
+
+  await beginStep("settle-restored-input");
+  expect((await submit(manager.clients.operation, manager.connectionId, resumeQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
+  await waitFor(() => manager.clients.run.getRun({ runId: admitted.runId }), result => result.run?.state === RunState.SUCCEEDED, "the same Run after resuming the recovery queue");
+  await waitFor(nodes, items => {
+    const inputs = items.filter(item => item.text === recoveryInput), reply = items.find(item => item.text === recoveryReply);
+    return inputs.length === 1 && !!reply && inputs[0]!.bounds.y1 < reply.bounds.y1 && !items.some(item => item.text === "Accepted by Joko");
+  }, "one canonical native input followed by its own reply", 25_000);
+  expect(acceptedRows().map(item => [item.id, item.operationId, item.runId])).toEqual([[admitted.id, admitted.operationId, admitted.runId]]);
+  expect(current.adapter(profile.id).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
+  await screenshot("recovered-canonical-input");
+  await completeStep();
 }
 
 async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-task-model-favorites"): Promise<AndroidUiNode> {
@@ -1268,12 +1332,12 @@ async function tap(label: string, scroll = false, leadingText = false): Promise<
   await interaction("tap", () => tapSurface(label, scroll, leadingText));
 }
 
-async function openFixtureTask(): Promise<void> {
+async function openFixtureTask(title = taskName): Promise<void> {
   let previousBounds: string | undefined;
   const task = await waitFor(async () => {
     const items = await nodes();
     const addPartner = items.find((item) => item.enabled && item.clickable && item.contentDescription === "Create Partner or group");
-    const row = items.find((item) => item.enabled && item.clickable && item.contentDescription === "Open task " + taskName);
+    const row = items.find((item) => item.enabled && item.clickable && item.contentDescription === "Open task " + title);
     // The roster above the task is populated after pairing and can move the row.
     if (!addPartner || !row || row.bounds.y1 < addPartner.bounds.y2
       || row.bounds.x1 >= row.bounds.x2 || row.bounds.y1 >= row.bounds.y2) {
