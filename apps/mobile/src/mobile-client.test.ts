@@ -2331,7 +2331,9 @@ describe("ordinary task attention", () => {
     });
     owner.backends[0]!.capabilities!.capabilities.push(create(CapabilitySchema, { name: "session.attention", support: CapabilitySupport.SUPPORTED }));
     const detail = create(SnapshotSchema, {
-      ...owner, scope: create(SnapshotScopeSchema, { kind: { case: "session", value: create(SessionSnapshotScopeSchema, { sessionId: "session" }) } })
+      ...owner, scope: create(SnapshotScopeSchema, { kind: { case: "session", value: create(SessionSnapshotScopeSchema, {
+        sessionId: "session", recentTimelineItems: 120
+      }) } })
     });
     network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
     network.readSession = vi.fn(async () => detail);
@@ -2352,6 +2354,8 @@ describe("ordinary task attention", () => {
 
   async function retainedViews() {
     const fixture = attentionFixture();
+    fixture.owner.snapshotId = "original-attention-owner";
+    fixture.detail.snapshotId = "original-attention-task";
     fixture.owner.sessions[0]!.ordinaryViewedAttention = true;
     fixture.detail.sessions[0]!.ordinaryViewedAttention = true;
     const plain = memoryPlainStorage(), secure = memoryPlainStorage();
@@ -2363,19 +2367,22 @@ describe("ordinary task attention", () => {
     await storage.saveSelection(credential.profileId, "session");
     const make = () => clientWithOfflineCache(fixture.network, open(), cache, () => 2_000, () => operationId);
     const saved = () => open().viewedTaskAttention!(profile, () => true).list();
+    const cached = () => cache.load(profile, "session");
     const record = (app: MobileClient) => {
       const owner = app.state.owner;
       const source = app.viewedTaskAttentionSourceKey();
       expect(source).toBeDefined();
       return app.recordViewedTaskAttention(source!, "session", mobileSessionAttention(owner, owner?.sessions[0])!, new AbortController().signal);
     };
-    return { ...fixture, make, saved, record, operationId };
+    return { ...fixture, make, saved, cached, record, operationId };
   }
 
   it.each(["unchanged cursor", "newer cursor"] as const)("recovers a retained ordinary task view after a cold launch with %s", async freshness => {
-    const { network, owner, detail, operationId, record, make, saved } = await retainedViews();
+    const { network, owner, detail, operationId, record, make, saved, cached } = await retainedViews();
     const warm = make();
     await warm.start();
+    expect(await cached()).toMatchObject({ owner: { snapshotId: owner.snapshotId, sessions: [{ ordinaryViewedAttention: true }] },
+      detail: { snapshotId: detail.snapshotId, sessions: [{ ordinaryViewedAttention: true }] } });
     warm.dispose();
     vi.mocked(network.inspect).mockRejectedValue(new ConnectError("offline", Code.Unavailable));
     const first = make();
