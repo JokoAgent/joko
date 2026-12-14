@@ -1,9 +1,9 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
-import type { ViewedPartnerReply } from "@joko/contracts";
+import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
 import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
-import { createProviderAccountResetApi } from "@joko/connection-transport";
+import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi } from "@joko/connection-transport";
 import { streamLiveEvents, streamTaskActivity } from "@joko/connection-transport";
 import { createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
@@ -108,7 +108,7 @@ import {
   type MobileVoiceDictionarySnapshot
 } from "./mobile-voice-dictionary-service";
 import {
-  projectMobilePartners, projectMobilePrivateDetail, projectMobilePrivateReadResponse,
+  projectMobilePartners, projectMobilePrivateDetail, projectMobilePrivateReadResponse, projectMobilePrivateReadState,
   projectMobilePrivateThreads, validMobilePartnerId,
   type MobilePartner, type MobilePrivateDetail, type MobilePrivateReadState,
   type MobilePrivateThread
@@ -504,6 +504,8 @@ export interface MobileNetwork {
   getPartnerPrivateThread(credential: PairedCredential, partnerId: string, threadId: string, signal?: AbortSignal): Promise<MobilePrivateDetail>;
   markPartnerPrivateThreadRead(credential: PairedCredential, partnerId: string, threadId: string,
     throughSequence: number, maximumSequence: number, signal?: AbortSignal): Promise<MobilePrivateReadState>;
+  acknowledgeViewedPartnerPrivateThread?(credential: PairedCredential, row: ViewedPartnerPrivateThread,
+    signal: AbortSignal): Promise<MobilePrivateReadState>;
   getMobilePushCapability(origin: string, signal?: AbortSignal, platform?: "ios" | "android"): Promise<MobilePushCapabilityResult>;
   registerMobilePush(credential: PairedCredential, input: MobilePushRegistrationInput,
     signal?: AbortSignal): Promise<MobilePushRegistrationResult>;
@@ -2891,6 +2893,10 @@ export const mobileNetwork: MobileNetwork = {
     const response = await createClient(PartnerService, credentialTransport(credential))
       .markPartnerPrivateThreadRead({ partnerId, threadId, throughSequence: BigInt(throughSequence) }, options(signal));
     return projectMobilePrivateReadResponse(partnerId, threadId, response, throughSequence, maximumSequence);
+  },
+  async acknowledgeViewedPartnerPrivateThread(credential, row, signal) {
+    const receipt = await acknowledgeViewedPartnerPrivateThread(createClient(PartnerService, credentialTransport(credential)), row, signal);
+    return projectMobilePrivateReadState(row.partnerId, row.threadId, receipt, Number.MAX_SAFE_INTEGER);
   },
   async getMobilePushCapability(rawOrigin, signal, platform = "ios") {
     const origin = normalizeNodeOrigin(rawOrigin);

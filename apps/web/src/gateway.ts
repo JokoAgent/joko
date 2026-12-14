@@ -6,8 +6,9 @@ import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeM
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
-  acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerGroups, replayViewedPartnerReplies, streamLiveEvents } from "@joko/connection-transport";
-import { ScheduleRunViewJournal, ViewedPartnerGroupJournal, ViewedPartnerReplyJournal, type ViewedPartnerGroup, type ViewedPartnerReply } from "@joko/contracts";
+  acknowledgeViewedPartnerPrivateThread, acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerConversations,
+  replayViewedPartnerReplies, streamLiveEvents } from "@joko/connection-transport";
+import { ScheduleRunViewJournal, ViewedPartnerConversationJournal, ViewedPartnerReplyJournal, type ViewedPartnerConversation, type ViewedPartnerReply } from "@joko/contracts";
 import { withLocalReceiptLock } from "./local-state.js";
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
@@ -1440,7 +1441,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   #scheduleRunViewFlight?: { signal: AbortSignal; requested: boolean };
   #scheduleRunViewTimer?: ReturnType<typeof setTimeout>;
   #viewedPartnerReplyFlight?: AbortSignal;
-  #viewedPartnerGroupFlight?: AbortSignal;
+  #viewedPartnerConversationFlight?: AbortSignal;
   #stopEndpointTrustWatch = () => {};
 
   inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi {
@@ -1463,7 +1464,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope();
     const api = createPartnerNetworkApi(scope.transport, scope.signal, () => { scope.signal.throwIfAborted();
       if (this.#transport !== scope.transport) throw new Error("The group conversation connection changed."); });
-    return { ...api, recordViewedRoom: (row, signal) => this.recordViewedPartnerGroup(row, AbortSignal.any([signal, scope.signal]), (pending, active) => {
+    return { ...api, recordViewedRoom: (row, signal) => this.recordViewedPartnerConversation(row, AbortSignal.any([signal, scope.signal]), (pending, active) => {
       if (pending.kind !== "room") throw new GatewayError("The original group membership changed.");
       return acknowledgeViewedPartnerRoom(api, pending, active);
     }) };
@@ -1675,7 +1676,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         this.watchBrowserNetwork(abort.signal);
         void this.replayScheduleRunViews();
         void this.replayViewedPartnerReplies();
-        void this.replayViewedPartnerGroups();
+        void this.replayViewedPartnerConversations();
         if (this.#taskSharing !== undefined) this.publishLiveSnapshot(true);
         if (!this.#taskSharing && this.#callbacks.onLiveSnapshot) this.#stopInputHandoffWatch = watchInputHandoffTasks({ transport, signal: abort.signal,
           isCurrent: () => this.#abort === abort && this.#transport === transport,
@@ -1801,7 +1802,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (restored) {
       void this.replayScheduleRunViews();
       void this.replayViewedPartnerReplies();
-      void this.replayViewedPartnerGroups();
+      void this.replayViewedPartnerConversations();
     }
   }
 
@@ -1821,7 +1822,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           this.#callbacks.onState?.("connected");
           void this.replayScheduleRunViews();
           void this.replayViewedPartnerReplies();
-          void this.replayViewedPartnerGroups();
+          void this.replayViewedPartnerConversations();
         }
       }, () => undefined);
     };
@@ -7436,37 +7437,39 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (this.#transport !== transport) throw new GatewayError("Group connection owner changed.");
     } });
     return { ...api, markRead: (groupId: string, throughSequence: bigint, signal: AbortSignal) =>
-      this.recordViewedPartnerGroup({ kind: "local", groupId, throughSequence: throughSequence.toString() }, AbortSignal.any([signal, lifetime]), (row, active) => {
+      this.recordViewedPartnerConversation({ kind: "local", groupId, throughSequence: throughSequence.toString() }, AbortSignal.any([signal, lifetime]), (row, active) => {
         if (row.kind !== "local") throw new GatewayError("The original local group changed.");
         return api.markRead(row.groupId, BigInt(row.throughSequence), active);
       }) };
   }
 
-  private async recordViewedPartnerGroup(row: ViewedPartnerGroup, signal: AbortSignal,
-    acknowledge: (row: ViewedPartnerGroup, signal: AbortSignal) => Promise<void>): Promise<void> {
+  private async recordViewedPartnerConversation<Result>(row: ViewedPartnerConversation, signal: AbortSignal,
+    acknowledge: (row: ViewedPartnerConversation, signal: AbortSignal) => Promise<Result>): Promise<Result> {
     const saved = this.pairedViewStorage(), viewing = this.pairedViewStorage(signal);
-    if (!saved || !viewing) throw new GatewayError("The original group connection changed.");
-    const pending = await new ViewedPartnerGroupJournal(viewing.storage, viewing.identity, viewing.lock).queue(row);
+    if (!saved || !viewing) throw new GatewayError("The original Partner connection changed.");
+    const pending = await new ViewedPartnerConversationJournal(viewing.storage, viewing.identity, viewing.lock).queue(row);
     signal.throwIfAborted();
-    await acknowledge(pending, signal);
-    await new ViewedPartnerGroupJournal(saved.storage, saved.identity, saved.lock).remove(pending);
+    const result = await acknowledge(pending, signal);
+    await new ViewedPartnerConversationJournal(saved.storage, saved.identity, saved.lock).remove(pending);
+    return result;
   }
 
-  private async replayViewedPartnerGroups(): Promise<void> {
+  private async replayViewedPartnerConversations(): Promise<void> {
     const signal = this.#abort?.signal, transport = this.#transport, owner = this.pairedViewStorage();
-    if (!signal || !transport || !owner || this.browserReportedOffline() || this.#viewedPartnerGroupFlight === signal) return;
-    this.#viewedPartnerGroupFlight = signal;
+    if (!signal || !transport || !owner || this.browserReportedOffline() || this.#viewedPartnerConversationFlight === signal) return;
+    this.#viewedPartnerConversationFlight = signal;
     const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
     const current = () => this.#abort?.signal === signal && this.#transport === transport && !request.aborted && !this.browserReportedOffline();
-    const local = createClient(PartnerGroupService, transport), rooms = createClient(PartnerNetworkService, transport);
+    const local = createClient(PartnerGroupService, transport), rooms = createClient(PartnerNetworkService, transport), partners = createClient(PartnerService, transport);
     try {
-      await replayViewedPartnerGroups({ journal: new ViewedPartnerGroupJournal(owner.storage, owner.identity, owner.lock), current,
+      await replayViewedPartnerConversations({ journal: new ViewedPartnerConversationJournal(owner.storage, owner.identity, owner.lock), current,
         acknowledge: async row => {
           if (row.kind === "room") await acknowledgeViewedPartnerRoom(rooms, row, request);
+          else if (row.kind === "private") await acknowledgeViewedPartnerPrivateThread(partners, row, request);
           else await local.markPartnerGroupRead({ groupId: row.groupId, throughSequence: BigInt(row.throughSequence) }, { signal: request });
         } });
     } catch { /* Recheck the retained read on the next authenticated connection. */ }
-    finally { if (this.#viewedPartnerGroupFlight === signal) this.#viewedPartnerGroupFlight = undefined; }
+    finally { if (this.#viewedPartnerConversationFlight === signal) this.#viewedPartnerConversationFlight = undefined; }
   }
 
   mcpAppApi(): McpAppApi | undefined {
@@ -11288,10 +11291,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     partnerId: string,
     threadId: string,
     throughSequence: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    otherPartnerId?: string
   ): Promise<PartnerPrivateThreadReadStateView> {
     const scope = this.captureActionScope(signal);
-    const response = await createClient(PartnerService, scope.transport).markPartnerPrivateThreadRead({
+    const api = createClient(PartnerService, scope.transport);
+    if (otherPartnerId !== undefined) {
+      return this.recordViewedPartnerConversation({ kind: "private", partnerId, threadId, otherPartnerId,
+        throughSequence: throughSequence.toString() }, scope.signal, async (row, active) => {
+        if (row.kind !== "private") throw new GatewayError("The original private thread changed.");
+        return mapPartnerPrivateReadState(await acknowledgeViewedPartnerPrivateThread(api, row, active));
+      });
+    }
+    const response = await api.markPartnerPrivateThreadRead({
       partnerId,
       threadId,
       throughSequence: BigInt(throughSequence)

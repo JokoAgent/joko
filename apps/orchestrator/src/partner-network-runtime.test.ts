@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acknowledgeViewedPartnerRoom, replayViewedPartnerGroups } from "@joko/connection-transport";
+import { acknowledgeViewedPartnerRoom, replayViewedPartnerConversations } from "@joko/connection-transport";
 import * as contract from "@joko/contracts";
 import type { AdapterContext, NativeTextInferenceInput, PromptInput } from "@joko/core";
 import { OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, networkHumanId } from "@joko/store";
@@ -575,7 +575,7 @@ describe("Built-in conversation authority and execution", () => {
     const first = await f.foreign.snapshot(route, authority());
     const id = crypto.randomUUID(), row = contract.viewedPartnerRoom(first.room!, root.id, original.sequence, id);
     const stored = new Map<string, string>();
-    const journalFor = (owner: string) => new contract.ViewedPartnerGroupJournal({
+    const journalFor = (owner: string) => new contract.ViewedPartnerConversationJournal({
       getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); }
     }, [owner], async (_key, update) => { await update(); });
     const journal = journalFor("original-pair");
@@ -596,7 +596,7 @@ describe("Built-in conversation authority and execution", () => {
       throw new ConnectError("The remote group read response was lost", Code.Unavailable);
     });
     const signal = new AbortController().signal;
-    await replayViewedPartnerGroups({ journal, current: () => true,
+    await replayViewedPartnerConversations({ journal, current: () => true,
       acknowledge: async pending => { if (pending.kind === "room") await acknowledgeViewedPartnerRoom({ ...api, managePartnerNetwork: initial }, pending, signal); } });
     expect(initial).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operationId: id, threadRootId: root.id,
       throughSequence: original.sequence }), expect.anything());
@@ -606,7 +606,7 @@ describe("Built-in conversation authority and execution", () => {
       text: "A newer unread reply", threadRootId: root.id, mentions: [f.joined.selfId] })).message!;
     const reopened = new PartnerNetworkHome(f.foreignOptions); await reopened.initialize(); cleanups.push(() => reopened.close());
     const recovered = journalFor("original-pair"), restored = reads(reopened), submit = vi.fn(restored.managePartnerNetwork);
-    const replay = () => replayViewedPartnerGroups({ journal: recovered, current: () => true,
+    const replay = () => replayViewedPartnerConversations({ journal: recovered, current: () => true,
       acknowledge: async pending => { if (pending.kind === "room") await acknowledgeViewedPartnerRoom({ ...restored, managePartnerNetwork: submit }, pending, signal); } });
     await replay();
     expect(await recovered.list()).toEqual([]);

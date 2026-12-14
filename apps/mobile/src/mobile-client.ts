@@ -4,7 +4,7 @@ import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
-import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerGroup, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
+import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerConversation, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
@@ -15,7 +15,7 @@ import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@jok
 import { projectProviderGroupRebalance, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import { assertMobileExtensionPackagePreview, type MobileExtensionPackagePreview } from "./mobile-extension-packages";
 import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, publishPairedDraftEdit,
-  acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerGroups, replayViewedPartnerReplies, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
+  acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerConversations, replayViewedPartnerReplies, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import { encodeMobileDraft } from "./paired-composer-draft";
 import type { ProviderDescriptor, SessionArchivePreview } from "@joko/contracts";
@@ -1153,7 +1153,7 @@ export class MobileClient {
   readonly #viewedTaskAttentionFlights = new Map<number, { requested: boolean }>();
   readonly #scheduleRunViewFlights = new Map<number, { requested: boolean }>();
   readonly #viewedPartnerReplyFlights = new Set<number>();
-  readonly #viewedPartnerGroupFlights = new Set<number>();
+  readonly #viewedPartnerConversationFlights = new Set<number>();
   #abort?: AbortController;
   #timer?: ReturnType<typeof setTimeout>;
   #proofTimer?: ReturnType<typeof setTimeout>;
@@ -2757,7 +2757,7 @@ export class MobileClient {
     const api = this.network.partnerGroupApi(context.credential, context.authorityKey, this.newId, signal => {
       signal.throwIfAborted(); if (this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey || this.#credential !== context.credential) throw new Error("Partner group owner changed.");
     });
-    return { ...api, markRead: (groupId, throughSequence, signal) => this.#recordViewedPartnerGroup(context.credential, epoch,
+    return { ...api, markRead: (groupId, throughSequence, signal) => this.#recordViewedPartnerConversation(context.credential, epoch,
       { kind: "local", groupId, throughSequence: throughSequence.toString() }, signal, (row, active) => {
         if (row.kind !== "local") throw new Error("The original local group changed.");
         return api.markRead(row.groupId, BigInt(row.throughSequence), active);
@@ -2770,23 +2770,24 @@ export class MobileClient {
       signal.throwIfAborted(); ownerSignal.throwIfAborted();
       if (!this.#current(epoch) || this.#credential !== context.credential || this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey) throw new Error("The group conversation owner changed.");
     });
-    return { ...api, recordViewedRoom: (row, signal) => this.#recordViewedPartnerGroup(context.credential, epoch, row, signal, (pending, active) => {
+    return { ...api, recordViewedRoom: (row, signal) => this.#recordViewedPartnerConversation(context.credential, epoch, row, signal, (pending, active) => {
       if (pending.kind !== "room") throw new Error("The original group membership changed.");
       return acknowledgeViewedPartnerRoom(api, pending, active);
     }) };
   }
 
-  async #recordViewedPartnerGroup(credential: PairedCredential, epoch: number, row: ViewedPartnerGroup, signal: AbortSignal,
-    acknowledge: (row: ViewedPartnerGroup, signal: AbortSignal) => Promise<void>): Promise<void> {
-    if (!this.storage.viewedPartnerGroups) return acknowledge(row, signal);
+  async #recordViewedPartnerConversation<Result>(credential: PairedCredential, epoch: number, row: ViewedPartnerConversation, signal: AbortSignal,
+    acknowledge: (row: ViewedPartnerConversation, signal: AbortSignal) => Promise<Result>): Promise<Result> {
+    if (!this.storage.viewedPartnerConversations) return acknowledge(row, signal);
     const context = this.#pairedViewContext(credential, epoch);
-    if (!context) throw new Error("The original group connection changed.");
+    if (!context) throw new Error("The original Partner connection changed.");
     const { profile, current } = context;
     const active = AbortSignal.any([signal, context.signal]);
-    const pending = await this.storage.viewedPartnerGroups(profile, () => current() && !active.aborted).queue(row);
+    const pending = await this.storage.viewedPartnerConversations(profile, () => current() && !active.aborted).queue(row);
     active.throwIfAborted();
-    await acknowledge(pending, active);
-    if (current()) await this.storage.viewedPartnerGroups(profile, current).remove(pending);
+    const result = await acknowledge(pending, active);
+    if (current()) await this.storage.viewedPartnerConversations(profile, current).remove(pending);
+    return result;
   }
   partnerIdentityApi(): import("./mobile-partner-identity").MobilePartnerIdentityApi | undefined {
     const context = this.#partnerPrivateContext(), ownerSignal = this.#abort?.signal, epoch = this.#epoch;
@@ -5059,6 +5060,7 @@ export class MobileClient {
     }
     const controller = new AbortController();
     this.#partnerPrivateReadAbort = controller;
+    const epoch = this.#epoch;
     const flight = (async () => {
       while (this.#partnerPrivateReadTarget !== undefined) {
         const current = this.#state.partnerPrivate;
@@ -5071,9 +5073,14 @@ export class MobileClient {
           || current.detailStatus !== "ready" || !exact || !exact.messages.some((item) => item.sequence === target)) return;
         if (target <= (exact.readState?.throughSequence ?? 0)) continue;
         try {
-          const maximum = exact.messages.at(-1)!.sequence;
-          const readState = await this.network.markPartnerPrivateThreadRead(context.credential,
-            partnerId, threadId, target, maximum, controller.signal);
+          const readState = await this.#recordViewedPartnerConversation(context.credential, epoch, {
+            kind: "private", partnerId, threadId, otherPartnerId: exact.thread.otherPartnerId, throughSequence: target.toString()
+          }, controller.signal, (row, active) => {
+            if (row.kind !== "private") throw new Error("The original private thread changed.");
+            if (this.network.acknowledgeViewedPartnerPrivateThread) return this.network.acknowledgeViewedPartnerPrivateThread(context.credential, row, active);
+            return this.network.markPartnerPrivateThreadRead(context.credential, partnerId, threadId,
+              Number(row.throughSequence), exact.messages.at(-1)!.sequence, active);
+          });
           if (controller.signal.aborted || this.#partnerPrivateDetailLease !== lease
             || this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey) return;
           const latest = this.#state.partnerPrivate;
@@ -8067,10 +8074,10 @@ export class MobileClient {
     finally { this.#viewedPartnerReplyFlights.delete(epoch); }
   }
 
-  async #replayViewedPartnerGroups(credential: PairedCredential, epoch: number): Promise<void> {
+  async #replayViewedPartnerConversations(credential: PairedCredential, epoch: number): Promise<void> {
     const context = this.#pairedViewContext(credential, epoch);
-    if (!context || !this.storage.viewedPartnerGroups || this.#viewedPartnerGroupFlights.has(epoch)) return;
-    this.#viewedPartnerGroupFlights.add(epoch);
+    if (!context || !this.storage.viewedPartnerConversations || this.#viewedPartnerConversationFlights.has(epoch)) return;
+    this.#viewedPartnerConversationFlights.add(epoch);
     const { profile, signal, current } = context;
     const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
     const assertCurrent = (active: AbortSignal) => {
@@ -8079,15 +8086,17 @@ export class MobileClient {
     try {
       const local = this.ownerNetwork.partnerGroupApi?.(credential, profile.profileId, this.newId, assertCurrent);
       const rooms = this.ownerNetwork.partnerNetworkApi?.(credential, profile.profileId, assertCurrent);
-      await replayViewedPartnerGroups({ journal: this.storage.viewedPartnerGroups(profile, current),
+      await replayViewedPartnerConversations({ journal: this.storage.viewedPartnerConversations(profile, current),
         current: () => current() && !request.aborted,
-        acknowledge: row => {
-          if (row.kind === "local" && local) return local.markRead(row.groupId, BigInt(row.throughSequence), request);
-          if (row.kind === "room" && rooms) return acknowledgeViewedPartnerRoom(rooms, row, request);
-          throw new Error("The original group read service is unavailable.");
+        acknowledge: async row => {
+          if (row.kind === "local" && local) await local.markRead(row.groupId, BigInt(row.throughSequence), request);
+          else if (row.kind === "room" && rooms) await acknowledgeViewedPartnerRoom(rooms, row, request);
+          else if (row.kind === "private" && this.network.acknowledgeViewedPartnerPrivateThread) {
+            await this.network.acknowledgeViewedPartnerPrivateThread(credential, row, request);
+          } else throw new Error("The original Partner read service is unavailable.");
         } });
     } catch { /* Recheck the retained read on the next authenticated connection. */ }
-    finally { this.#viewedPartnerGroupFlights.delete(epoch); }
+    finally { this.#viewedPartnerConversationFlights.delete(epoch); }
   }
 
   #automationOwnerKey(): string | undefined {
@@ -20469,7 +20478,7 @@ export class MobileClient {
     void this.#replayViewedTaskAttention(credential, epoch);
     void this.#replayScheduleRunViews(credential, epoch);
     void this.#replayViewedPartnerReplies(credential, epoch);
-    void this.#replayViewedPartnerGroups(credential, epoch);
+    void this.#replayViewedPartnerConversations(credential, epoch);
     await this.#replayOfflineInbox(credential, epoch);
     if (!this.#current(epoch)) return;
     if (!this.#joinedTask && this.newTaskDrafts) {

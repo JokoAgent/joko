@@ -2,8 +2,9 @@ import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
   PartnerCapabilitiesSchema, PartnerDraftSchema, PartnerModelRouteSchema,
-  PermissionMode, RunState, type ViewedPartnerReply
+  PermissionMode, RunState, ViewedPartnerConversationJournal, type ViewedPartnerPrivateThread, type ViewedPartnerReply
 } from "@joko/contracts";
+import { replayViewedPartnerConversations } from "@joko/connection-transport";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { waitFor } from "./fixture.js";
@@ -44,6 +45,9 @@ interface MobilePartnerNetwork {
     throughSequence: number, maximumSequence: number): Promise<{
       threadId: string; partnerId: string; throughSequence: number
     }>;
+  acknowledgeViewedPartnerPrivateThread(credential: MobileCredential, row: ViewedPartnerPrivateThread, signal: AbortSignal): Promise<{
+    threadId: string; partnerId: string; throughSequence: number; updatedAt: number;
+  }>;
   acknowledgePartnerReply(credential: MobileCredential, row: ViewedPartnerReply, signal: AbortSignal): Promise<{
     partnerId: string; latestReplyCursor?: bigint; readThroughCursor: bigint; unreadReplyCount: number; readUpdatedAt: number;
   }>;
@@ -134,30 +138,60 @@ describe("mobile Partner private HTTP product chain", () => {
         recipientPartnerId: second.partnerId, content: MESSAGE, deliveryStatus: "delivered" }]
     });
     expect(detail.readState?.throughSequence ?? 0).toBe(0);
-    const read = await mobileNetwork.markPartnerPrivateThreadRead(credential, second.partnerId, threadId, 1, 1);
-    expect(read).toMatchObject({ threadId, partnerId: second.partnerId, throughSequence: 1 });
-    expect((await mobileNetwork.getPartnerPrivateThread(credential, second.partnerId, threadId))
-      .readState?.throughSequence).toBe(1);
+    const visible: ViewedPartnerPrivateThread = { kind: "private", partnerId: second.partnerId, threadId,
+      otherPartnerId: first.partnerId, throughSequence: "1" };
+    const sameThreadOtherReader: ViewedPartnerPrivateThread = { ...visible, partnerId: first.partnerId, otherPartnerId: second.partnerId };
+    const storage = new Map<string, string>();
+    const originalPairing = () => new ViewedPartnerConversationJournal({ getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => { storage.set(key, value); } }, [credential.connectionId, credential.deviceId], (_, action) => action());
+    await originalPairing().queue(visible);
+    await originalPairing().queue(sameThreadOtherReader);
+    const signal = new AbortController().signal;
+    const accepted = await mobileNetwork.acknowledgeViewedPartnerPrivateThread(credential, visible, signal);
+    expect(accepted).toMatchObject({ threadId, partnerId: second.partnerId, throughSequence: 1 });
+    expect(fixture.application.partners?.getPrivateThread(threadId, first.partnerId).readState).toBeUndefined();
+    // Both local rows survive the view. Only the recipient's original request reached the host before the interruption.
+    const activeGeneration = () => BigInt(fixture!.application.store.getSession(first.canonicalSessionId).descriptor.binding.generation);
+    const nextPrivate = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      sendInputMutation(first.canonicalSessionId, activeGeneration(), `${SEND_COMMAND} again`)));
+    const privateDetail = await waitFor(() => mobileNetwork.getPartnerPrivateThread(credential, second.partnerId, threadId),
+      value => value.messages.at(-1)?.sequence === 2, "the later private message to stay unread");
+    expect(privateDetail.readState?.throughSequence).toBe(1);
+    await waitFor(() => manager.clients.run.getRun({ runId: nextPrivate }), result => result.run?.state === RunState.SUCCEEDED,
+      "the next private tool Run", 30_000);
+
+    const recovered = originalPairing();
+    await replayViewedPartnerConversations({ journal: recovered, current: () => !signal.aborted, acknowledge: async row => {
+      if (row.kind !== "private") throw new Error("Expected the two original private readers.");
+      const state = await mobileNetwork.acknowledgeViewedPartnerPrivateThread(credential, row, signal);
+      expect(state).toMatchObject({ threadId, partnerId: row.partnerId, throughSequence: 1 });
+      if (row.partnerId === second.partnerId) expect(state.updatedAt).toBe(accepted.updatedAt);
+    } });
+    expect(await recovered.list()).toEqual([]);
+    await expect(mobileNetwork.acknowledgeViewedPartnerPrivateThread(credential,
+      { ...visible, otherPartnerId: "unrelated-partner", throughSequence: "2" }, signal))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect(fixture.application.partners?.getPrivateThread(threadId, second.partnerId)
+      .readState?.throughSequence).toBe(1);
+    expect(fixture.application.partners?.getPrivateThread(threadId, first.partnerId)
       .readState?.throughSequence).toBe(1);
 
     const activity = async () => (await manager.clients.partner.getPartner({ partnerId: first.partnerId })).partner?.activity;
     const original = await waitFor(activity, value => value?.latestReplyCursor !== undefined, "the original public Partner reply");
     const originalCursor = original!.latestReplyCursor!.value;
-    const activeGeneration = BigInt(fixture.application.store.getSession(first.canonicalSessionId).descriptor.binding.generation);
+    const currentGeneration = activeGeneration();
     const later = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
-      sendInputMutation(first.canonicalSessionId, activeGeneration, "A newer public question for this Partner")));
+      sendInputMutation(first.canonicalSessionId, currentGeneration, "A newer public question for this Partner")));
     await waitFor(() => manager.clients.run.getRun({ runId: later }), result => result.run?.state === RunState.SUCCEEDED,
       "the newer public Partner Run", 30_000);
     const newer = await waitFor(activity, value => (value?.latestReplyCursor?.value ?? 0n) > originalCursor,
       "the newer public reply to stay unread");
     const row: ViewedPartnerReply = { partnerId: first.partnerId, canonicalSessionId: first.canonicalSessionId,
-      expectedRuntimeGeneration: activeGeneration.toString(), throughCursor: originalCursor.toString() };
-    const signal = new AbortController().signal;
+      expectedRuntimeGeneration: currentGeneration.toString(), throughCursor: originalCursor.toString() };
     await expect(mobileNetwork.acknowledgePartnerReply(credential,
       { ...row, canonicalSessionId: second.canonicalSessionId }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     await expect(mobileNetwork.acknowledgePartnerReply(credential,
-      { ...row, expectedRuntimeGeneration: (activeGeneration + 1n).toString() }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      { ...row, expectedRuntimeGeneration: (currentGeneration + 1n).toString() }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     const userEvent = fixture.application.store.listEvents({ sessionId: first.canonicalSessionId, beforeCursor: originalCursor })
       .find(event => event.payload.type === "message_complete" && event.payload.role === "user");
     expect(userEvent).toBeDefined();

@@ -6103,8 +6103,8 @@ export function useAppController(): AppController {
     listPartnerPrivateThreads: (partnerId, signal) => gateway().listPartnerPrivateThreads(partnerId, signal),
     getPartnerPrivateThread: async (partnerId, threadId, signal) =>
       gateway().getPartnerPrivateThread(partnerId, threadId, signal),
-    markPartnerPrivateThreadRead: (partnerId, threadId, throughSequence, signal) =>
-      gateway().markPartnerPrivateThreadRead(partnerId, threadId, throughSequence, signal),
+    markPartnerPrivateThreadRead: (partnerId, threadId, throughSequence, signal, otherPartnerId) =>
+      gateway().markPartnerPrivateThreadRead(partnerId, threadId, throughSequence, signal, otherPartnerId),
     listPartnerDelegations: (partnerId, signal) => gateway().listPartnerDelegations(partnerId, signal),
     getPartnerDelegation: (partnerId, delegationId, signal) =>
       gateway().getPartnerDelegation(partnerId, delegationId, signal),

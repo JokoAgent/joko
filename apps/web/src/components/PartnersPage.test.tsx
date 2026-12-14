@@ -42,6 +42,31 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function observePrivateThreadHeaders() {
+  type Entry = Pick<IntersectionObserverEntry, "target" | "isIntersecting" | "intersectionRatio">;
+  const observers = new Set<{ elements: Set<Element>; callback: (entries: Entry[]) => void }>();
+  vi.stubGlobal("IntersectionObserver", class {
+    private readonly subscription: { elements: Set<Element>; callback: (entries: Entry[]) => void };
+    constructor(callback: (entries: Entry[]) => void) {
+      this.subscription = { elements: new Set(), callback };
+      observers.add(this.subscription);
+    }
+    observe(target: Element) { this.subscription.elements.add(target); }
+    disconnect() { observers.delete(this.subscription); }
+  });
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  return {
+    focused,
+    show: (...sequences: number[]) => {
+      for (const { elements, callback } of observers) callback([...elements].map(target => {
+        const isIntersecting = sequences.includes(Number((target as HTMLElement).dataset.privateReadSequence));
+        return { target, isIntersecting, intersectionRatio: isIntersecting ? 1 : 0 };
+      }));
+    }
+  };
+}
+
 describe("PartnersPage", () => {
   it("defaults private input handoff on and autosaves the independent owner switch both ways", async () => {
     vi.useFakeTimers(); const view = await mountPermissionProfile();
@@ -968,6 +993,7 @@ describe("PartnersPage", () => {
   });
 
   it("refreshes the selected private thread body together with its activity count", async () => {
+    const viewport = observePrivateThreadHeaders();
     const source = partner(), target = partner({ id: "partner-two", displayName: "Nova" });
     let thread = privateThread();
     const first: PartnerPrivateMessageView = {
@@ -987,6 +1013,9 @@ describe("PartnersPage", () => {
     const detail = required(view.host.querySelector(".partner-private-thread"));
     expect(detail.textContent).toContain(first.content);
     expect(readThread).toHaveBeenCalledExactlyOnceWith(source.id, thread.id, expect.any(AbortSignal));
+    expect(markRead).not.toHaveBeenCalled();
+    await act(async () => { viewport.show(1); await settle(); });
+    expect(markRead).toHaveBeenCalledExactlyOnceWith(source.id, thread.id, 1, expect.any(AbortSignal), target.id);
 
     const second = { ...first, id: "message-two", sequence: 2, content: "New delivered private message", createdAt: 8_000, deliveredAt: 8_100 };
     thread = { ...thread, messageCount: 2, updatedAt: 8_100 };
@@ -997,10 +1026,16 @@ describe("PartnersPage", () => {
     expect(detail.textContent).toContain(second.content);
     expect(readThread).toHaveBeenCalledTimes(2);
     expect(readThread).toHaveBeenLastCalledWith(source.id, thread.id, expect.any(AbortSignal));
-    expect(markRead).toHaveBeenLastCalledWith(source.id, thread.id, 2, expect.any(AbortSignal));
+    viewport.focused.mockReturnValue(false);
+    await act(async () => { viewport.show(2); await settle(); });
+    expect(markRead).toHaveBeenCalledTimes(1);
+    viewport.focused.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event("focus")); await settle(); });
+    expect(markRead).toHaveBeenLastCalledWith(source.id, thread.id, 2, expect.any(AbortSignal), target.id);
   });
 
   it("shows durable history, private reads, delegated work, and source-attributed files", async () => {
+    const viewport = observePrivateThreadHeaders();
     const source = partner({
       activity: {
         partnerId: "partner-one",
@@ -1082,7 +1117,8 @@ describe("PartnersPage", () => {
     const privateConversation = required(view.host.querySelector<HTMLButtonElement>(".partner-private-list button"));
     await act(async () => { privateConversation.click(); await settle(); });
     expect(view.host.textContent).toContain("Private result");
-    expect(markThreadRead).toHaveBeenCalledWith(source.id, thread.id, 1, expect.any(AbortSignal));
+    await act(async () => { viewport.show(1); await settle(); });
+    expect(markThreadRead).toHaveBeenCalledWith(source.id, thread.id, 1, expect.any(AbortSignal), target.id);
 
     await act(async () => { button(view.host, "partners.stopDelegation").click(); await settle(); });
     expect(cancelDelegation).toHaveBeenCalledWith(source.id, delegation.id, 1n);

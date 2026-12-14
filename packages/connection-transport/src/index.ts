@@ -36,4 +36,4 @@ export * from "./queue-retry.js";
 export * from "./event-stream.js";
 export * from "./schedule-run-view.js";
 export * from "./viewed-partner-reply.js";
-export * from "./viewed-partner-group.js";
+export * from "./viewed-partner-conversation.js";

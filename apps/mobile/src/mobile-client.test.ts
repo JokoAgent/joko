@@ -5715,7 +5715,7 @@ describe("mobile Partner private authority", () => {
     expect(app.state.partnerPrivate.detailStatus).toBe("error");
   });
 
-  it("opens authenticated detail without marking read and retires a late visible-read response on background", async () => {
+  it("opens authenticated private detail without marking read and recovers only the original visible row after a cold reopen", async () => {
     const network = fakeNetwork();
     const thread = {
       threadId: "private-thread", firstPartnerId: "partner-a", secondPartnerId: "partner-b",
@@ -5733,29 +5733,51 @@ describe("mobile Partner private authority", () => {
       canonicalSessionId: "session" }]);
     network.listPartnerPrivateThreads = vi.fn(async () => [thread]);
     network.getPartnerPrivateThread = vi.fn(async () => detail);
-    let resolveRead!: (value: Awaited<ReturnType<MobileNetwork["markPartnerPrivateThreadRead"]>>) => void;
+    type Read = NonNullable<MobileNetwork["acknowledgeViewedPartnerPrivateThread"]>;
+    let resolveRead!: (value: Awaited<ReturnType<Read>>) => void;
     let readSignal: AbortSignal | undefined;
-    network.markPartnerPrivateThreadRead = vi.fn((_credential, _partnerId, _threadId, _through, _maximum, signal) => {
-      readSignal = signal;
-      return new Promise<Awaited<ReturnType<MobileNetwork["markPartnerPrivateThreadRead"]>>>(
-        (resolve) => { resolveRead = resolve; }
-      );
-    });
-    const app = client(network, memoryStorage(credential).storage);
+    const receipt = { threadId: thread.threadId, partnerId: "partner-a", throughSequence: 1, updatedAt: 3_000 };
+    const acknowledge = network.acknowledgeViewedPartnerPrivateThread = vi.fn<Read>()
+      .mockImplementationOnce((_credential, _row, signal) => {
+        readSignal = signal;
+        return new Promise(resolve => { resolveRead = resolve; });
+      }).mockResolvedValue(receipt);
+    const plain = memoryOfflineCache().driver;
+    const secure = { ...memoryOfflineCache().driver, isAvailable: async () => true };
+    const storage = createMobileStorage(plain, secure);
+    await storage.saveConnection(credential);
+    await storage.saveAutomaticProfile(credential.profileId);
+    const app = client(network, storage);
     await app.start();
     await app.openPartnerDirectory();
     await app.selectPartnerPrivatePartner("partner-a");
     await app.openPartnerPrivateThread("partner-a", thread.threadId);
     expect(app.state.partnerPrivate.detail?.messages[0]?.content).toBe("Private text");
-    expect(network.markPartnerPrivateThreadRead).not.toHaveBeenCalled();
+    await app.markPartnerPrivateVisible("partner-a", thread.threadId, 2);
+    expect(acknowledge).not.toHaveBeenCalled();
     const mark = app.markPartnerPrivateVisible("partner-a", thread.threadId, 1);
     await vi.waitFor(() => expect(readSignal).toBeDefined());
     app.setForeground(false);
     expect(readSignal?.aborted).toBe(true);
-    resolveRead({ threadId: thread.threadId, partnerId: "partner-a", throughSequence: 1, updatedAt: 3_000 });
+    resolveRead(receipt);
     await mark;
     expect(app.state.partnerPrivate.detail).toBeUndefined();
     expect(app.state.partnerPrivate.status).toBe("offline");
+    const original = { kind: "private", partnerId: "partner-a", otherPartnerId: "partner-b", threadId: thread.threadId, throughSequence: "1" };
+    const owner = profileFromCredential(credential);
+    expect(await storage.viewedPartnerConversations!(owner, () => true).list()).toEqual([original]);
+    app.dispose();
+    const coldStorage = createMobileStorage(plain, secure), reopened = client(network, coldStorage);
+    await reopened.start();
+    await reopened.reconcile();
+    await vi.waitFor(async () => expect(await coldStorage.viewedPartnerConversations!(owner, () => true).list()).toEqual([]));
+    expect(reopened.state.partnerPrivate.open).toBe(false);
+    expect(acknowledge).toHaveBeenCalledTimes(2);
+    for (const [source, row] of acknowledge.mock.calls) {
+      expect(source.connectionId).toBe(credential.connectionId);
+      expect(row).toEqual(original);
+    }
+    expect(network.markPartnerPrivateThreadRead).not.toHaveBeenCalled();
   });
 });
 

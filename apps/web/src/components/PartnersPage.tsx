@@ -969,6 +969,7 @@ function PartnerActivityPanel({ partner, partners, controller, ownerKey, t, init
   const [threadReload, setThreadReload] = useState(0);
   const [cancellingId, setCancellingId] = useState<string>();
   const [actionError, setActionError] = useState<string>();
+  const privateThreadViewport = useRef<HTMLDivElement>(null);
   const ownerRef = useRef(ownerKey);
   ownerRef.current = ownerKey;
   const requestRef = useRef(0);
@@ -1062,22 +1063,9 @@ function PartnerActivityPanel({ partner, partners, controller, ownerKey, t, init
     const expectedOwner = ownerRef.current;
     setThreadLoading(true);
     setThreadError(undefined);
-    void controller.getPartnerPrivateThread(partner.id, selectedThreadId, abort.signal).then(async (detail) => {
+    void controller.getPartnerPrivateThread(partner.id, selectedThreadId, abort.signal).then((detail) => {
       if (abort.signal.aborted || expectedOwner !== ownerRef.current) return;
-      const lastSequence = detail.messages.at(-1)?.sequence ?? 0;
-      const through = detail.readState?.throughSequence ?? 0;
-      if (lastSequence > through) {
-        const readState = await controller.markPartnerPrivateThreadRead(
-          partner.id,
-          selectedThreadId,
-          lastSequence,
-          abort.signal
-        );
-        if (abort.signal.aborted || expectedOwner !== ownerRef.current) return;
-        setThreadDetail({ ...detail, readState });
-      } else {
-        setThreadDetail(detail);
-      }
+      setThreadDetail(detail);
     }).catch((caught: unknown) => {
       if (!abort.signal.aborted && expectedOwner === ownerRef.current) {
         setThreadError(errorMessage(caught, t("partners.privateThreadLoadFailed")));
@@ -1087,6 +1075,47 @@ function PartnerActivityPanel({ partner, partners, controller, ownerKey, t, init
     });
     return () => abort.abort();
   }, [ownerKey, partner.id, selectedThreadId, threadReload]);
+
+  const privateMessages = threadDetail?.messages;
+  useEffect(() => {
+    const viewport = privateThreadViewport.current, detail = threadDetail;
+    const ownerDocument = viewport?.ownerDocument, ownerWindow = ownerDocument?.defaultView;
+    if (!viewport || !ownerDocument || !ownerWindow?.IntersectionObserver || threadLoading || threadError
+      || !detail || detail.thread.id !== selectedThreadId || !privateMessages?.length) return;
+    const otherPartnerId = detail.thread.firstPartnerId === partner.id ? detail.thread.secondPartnerId : detail.thread.firstPartnerId;
+    const abort = new AbortController();
+    const visible = new Set<number>();
+    let confirmed = detail.readState?.throughSequence ?? 0, submitted = confirmed;
+    const record = () => {
+      if (abort.signal.aborted || ownerRef.current !== ownerKey || ownerWindow.closed
+        || ownerDocument.visibilityState !== "visible" || !ownerDocument.hasFocus()) return;
+      const through = Math.max(confirmed, ...visible);
+      if (through <= submitted) return;
+      submitted = through;
+      void controller.markPartnerPrivateThreadRead(partner.id, detail.thread.id, through, abort.signal, otherPartnerId).then(readState => {
+        if (abort.signal.aborted || ownerRef.current !== ownerKey) return;
+        confirmed = Math.max(confirmed, readState.throughSequence);
+        setThreadDetail(current => current?.thread.id === detail.thread.id && current.messages === privateMessages
+          && (current.readState?.throughSequence ?? 0) < readState.throughSequence ? { ...current, readState } : current);
+      }).catch(() => {
+        if (submitted === through) submitted = confirmed;
+      });
+    };
+    const observer = new ownerWindow.IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const sequence = Number((entry.target as HTMLElement).dataset.privateReadSequence);
+        if (!privateMessages.some(message => message.sequence === sequence)) continue;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.5) visible.add(sequence);
+        else visible.delete(sequence);
+      }
+      record();
+    }, { threshold: 0.5 });
+    viewport.querySelectorAll("[data-private-read-sequence]").forEach(element => observer.observe(element));
+    ownerWindow.addEventListener("focus", record);
+    ownerDocument.addEventListener("visibilitychange", record);
+    return () => { abort.abort(); observer.disconnect(); ownerWindow.removeEventListener("focus", record);
+      ownerDocument.removeEventListener("visibilitychange", record); };
+  }, [ownerKey, partner.id, selectedThreadId, threadLoading, threadError, privateMessages]);
 
   useEffect(() => {
     if (threadDetail?.messages.some((message) => message.deliveryStatus === "pending") !== true) return;
@@ -1181,13 +1210,13 @@ function PartnerActivityPanel({ partner, partners, controller, ownerKey, t, init
             <span>{t(`partners.privateState.${thread.status}`)} · {thread.messageCount}/{thread.maxMessages}</span>
           </button>;
         })}</div>
-        <div className="partner-private-thread" aria-live="polite">
+        <div className="partner-private-thread" aria-live="polite" ref={privateThreadViewport}>
           {threadLoading ? <Spinner /> : threadError !== undefined ? <div role="alert"><p>{threadError}</p><Button onClick={() => setThreadReload((current) => current + 1)}>{t("common.retry")}</Button></div>
             : threadDetail === undefined ? <p>{t("partners.selectPrivateConversation")}</p>
               : <>{threadDetail.messages.map((message) => {
                 const sender = partnerById(partners, message.senderPartnerId);
                 return <article key={message.id} className={cx("partner-private-message", message.senderPartnerId === partner.id && "is-own")}>
-                  <header><strong>{sender?.displayName ?? t("partners.unknownPartner")}</strong><span><time dateTime={new Date(message.createdAt).toISOString()}>{new Date(message.createdAt).toLocaleString()}</time>{message.deliveryStatus !== "delivered" && <> · {t(`partners.privateDelivery.${message.deliveryStatus}`)}</>}</span></header>
+                  <header data-private-read-sequence={message.sequence}><strong>{sender?.displayName ?? t("partners.unknownPartner")}</strong><span><time dateTime={new Date(message.createdAt).toISOString()}>{new Date(message.createdAt).toLocaleString()}</time>{message.deliveryStatus !== "delivered" && <> · {t(`partners.privateDelivery.${message.deliveryStatus}`)}</>}</span></header>
                   <p>{message.content}</p>
                 </article>;
               })}{threadDetail.messages.length === 0 && <p>{t("partners.noPrivateMessages")}</p>}
