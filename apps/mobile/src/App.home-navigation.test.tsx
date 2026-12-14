@@ -120,6 +120,7 @@ const newTaskFlush = vi.spyOn(newTaskDrafts, "flush");
 const createNewTask = vi.fn<MobileClient["create"]>(async () => ({ created: false, sent: false, definitive: true }));
 const openNewComposerDraft = vi.fn<MobileClient["openNewComposerDraft"]>();
 const openPairedDraft = vi.fn<MobileClient["openPairedDraft"]>();
+const replayPairedNewTaskDraft = vi.fn<MobileClient["replayPairedNewTaskDraft"]>(async () => false);
 const watchPairedDraftPresence = vi.fn<MobileClient["watchPairedDraftPresence"]>();
 const removePairedFile = vi.fn(async () => {});
 const newTaskNativeSessionBrowser = vi.fn<MobileClient["newTaskNativeSessionBrowser"]>();
@@ -197,7 +198,7 @@ const client = new Proxy({
   taskCollaborationApi: () => collaborationApi,
   newTaskCollaborationDraft: projectNewTaskWorker,
   newComposerOwnerKey: () => openNewComposerDraft.getMockImplementation() && "node/form",
-  openNewComposerDraft, openPairedDraft,
+  openNewComposerDraft, openPairedDraft, replayPairedNewTaskDraft,
   pairedDraftPresenceOwnerKey: () => watchPairedDraftPresence.getMockImplementation() && state.status === "connected" ? `presence/${state.activeProfileId}` : undefined,
   watchPairedDraftPresence,
   newTaskNativeSessionBrowser,
@@ -428,6 +429,7 @@ beforeEach(async () => {
   incomingShareSnapshot = { supported: false, busy: false };
   headerSourceEpoch = 0;
   createNewTask.mockClear();
+  replayPairedNewTaskDraft.mockClear();
   taskModelGroupTransport.mockReset();
   await newTaskDrafts.clear({ profileId: "profile" });
   vi.useFakeTimers();
@@ -2149,6 +2151,22 @@ describe("actual Home navigation hosts", () => {
 });
 
 describe("actual Task Home navigation composition", () => {
+  it("releases new-task draft replay while its editor is open and resumes it after returning Home", async () => {
+    await act(async () => root.render(createElement(App)));
+    expect(replayPairedNewTaskDraft).toHaveBeenCalledOnce();
+    const first = replayPairedNewTaskDraft.mock.calls[0]![0];
+    expect(first.aborted).toBe(false);
+
+    await press(message("common.new"));
+    expect(first.aborted).toBe(true);
+    expect(replayPairedNewTaskDraft).toHaveBeenCalledOnce();
+
+    await press(mobileMessage("en", "common.backTo", { label: message("common.tasks") }));
+    expect(host.querySelector('[data-testid="home-list"]')).not.toBeNull();
+    expect(replayPairedNewTaskDraft).toHaveBeenCalledTimes(2);
+    expect(replayPairedNewTaskDraft.mock.calls[1]![0].aborted).toBe(false);
+  });
+
   it("restores the original visible message offset on a normal Home reopen without highlighting it", async () => {
     const readingPosition = { sessionId: "current", messageId: "read-message", eventId: "read-event", viewOffset: -31 };
     const reply = create(EventSchema, { eventId: readingPosition.eventId, identity: { sessionId: "current", runId: "read-run" },
