@@ -1633,13 +1633,18 @@ async function scrollToNode(
   direction: "earlier" | "later" = "later",
   scrollContainerId?: string,
 ): Promise<AndroidUiNode> {
+  const hasBounds = ({ bounds }: AndroidUiNode) => bounds.x2 > bounds.x1 && bounds.y2 > bounds.y1;
+  const visibleTarget = (node: AndroidUiNode) => hasBounds(node) && predicate(node);
+  const scrollViewport = (node: AndroidUiNode) => node.scrollable && node.enabled && hasBounds(node)
+    && (scrollContainerId === undefined || node.resourceId?.endsWith(scrollContainerId) === true);
+  let items = await nodes();
+  if (scrollContainerId !== undefined && !items.some(visibleTarget) && !items.some(scrollViewport)) {
+    items = await waitFor(nodes, visible => visible.some(visibleTarget) || visible.some(scrollViewport), label, 25_000);
+  }
   for (let attempt = 0; attempt < 7; attempt += 1) {
-    const items = await nodes();
-    const node = items.find(entry => entry.bounds.x2 > entry.bounds.x1 && entry.bounds.y2 > entry.bounds.y1 && predicate(entry));
+    const node = items.find(visibleTarget);
     if (node) return node;
-    const viewport = items.filter(entry => entry.scrollable && entry.enabled
-      && (scrollContainerId === undefined || entry.resourceId?.endsWith(scrollContainerId) === true)
-      && entry.bounds.x2 > entry.bounds.x1 && entry.bounds.y2 > entry.bounds.y1)
+    const viewport = items.filter(scrollViewport)
       .sort((left, right) => (right.bounds.x2 - right.bounds.x1) * (right.bounds.y2 - right.bounds.y1)
         - (left.bounds.x2 - left.bounds.x1) * (left.bounds.y2 - left.bounds.y1))[0];
     if (!viewport) break;
@@ -1650,8 +1655,10 @@ async function scrollToNode(
     const bottom = viewport.bounds.y2 - inset;
     const [start, end] = direction === "earlier" ? [top, bottom] : [bottom, top];
     await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), "300"));
+    items = await nodes();
   }
-  return waitNode(predicate, label);
+  const target = items.find(visibleTarget);
+  return target ?? waitNode(visibleTarget, label);
 }
 
 async function tap(label: string, scroll = false, leadingText = false): Promise<void> {
