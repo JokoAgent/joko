@@ -725,12 +725,18 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
     if (!inviteAttempt.current || inviteAttempt.current.reusable !== reusable || inviteAttempt.current.lifetimeMs !== lifetimeMs) inviteAttempt.current = create(wire.InvitePartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), expectedRevision: room.revision, reusable, lifetimeMs });
     setInviting(true); setError(undefined); try { const result = await api.invitePartnerNetwork(inviteAttempt.current, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted) { setInvitation(result); inviteAttempt.current = undefined; revokeAttempt.current = undefined; } }
-    catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };
+    catch (reason) { if (!lifetime.current.signal.aborted) {
+      if (reason instanceof ConnectError && reason.code === Code.Aborted) inviteAttempt.current = undefined;
+      setError(errorText(reason, m));
+    } } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };
   const revoke = async () => { if (inviting || !invitation?.link || !window.confirm(m.destructive)) return;
     if (revokeAttempt.current?.value !== invitation.link.id) revokeAttempt.current = create(wire.ManagePartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), expectedRevision: room.revision, action: "revoke-link", value: invitation.link.id });
     setInviting(true); setError(undefined); try { await api.managePartnerNetwork(revokeAttempt.current, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted) { setInvitation(previous => previous?.link ? create(wire.InvitePartnerNetworkResponseSchema, { ...previous, link: { ...previous.link, state: "revoked" } }) : previous); revokeAttempt.current = undefined; } }
-    catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };
+    catch (reason) { if (!lifetime.current.signal.aborted) {
+      if (reason instanceof ConnectError && reason.code === Code.Aborted) revokeAttempt.current = undefined;
+      setError(errorText(reason, m));
+    } } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };
   const validLink = invitation?.link?.state === "active" && (invitation.link.expiresAtMs === 0n || invitation.link.expiresAtMs > BigInt(Date.now()));
   const confirm = (action: string, actorId = "", value = "", warning = m.destructive) => { if (window.confirm(warning)) void manage(action, actorId, value); };
   return <Modal open showClose closeLabel={m.close} title={m.settings} onClose={onClose}><div className="partner-group-form">

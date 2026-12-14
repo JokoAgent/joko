@@ -482,6 +482,28 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Revoke this link").click(); await settle(); }); expect(button("Copy").disabled).toBe(false);
     await act(async () => { button("Revoke this link").click(); await settle(); }); expect(f.api.managePartnerNetwork.mock.calls[1]).toEqual(f.api.managePartnerNetwork.mock.calls[0]); expect(button("Copy").disabled).toBe(true); expect(document.body.textContent).toContain("Invitation revoked");
   });
+  it("replays a lost invitation receipt and renews the request after a confirmed stale room revision", async () => {
+    const f = setup();
+    let revision = 1n;
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: { ...room, revision } } }));
+    f.api.invitePartnerNetwork.mockRejectedValueOnce(new ConnectError("response lost", Code.Unavailable))
+      .mockRejectedValueOnce(new ConnectError("room changed", Code.Aborted));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const invite = async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
+    await invite();
+    const original = f.api.invitePartnerNetwork.mock.calls[0]![0];
+    expect(original.expectedRevision).toBe(1n);
+    revision = 2n;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    await invite();
+    expect(f.api.invitePartnerNetwork.mock.calls[1]![0]).toEqual(original);
+    await invite();
+    const replacement = f.api.invitePartnerNetwork.mock.calls[2]![0];
+    expect(replacement).toMatchObject({ roomId: room.id, expectedRevision: 2n });
+    expect(replacement.operationId).not.toBe(original.operationId);
+    expect(button("Copy").disabled).toBe(false);
+  });
   it("uploads the same ordinary image input from a Thread composer and journals only the uploaded reference", async () => {
     const f = setup(), written: Uint8Array[] = []; f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "thread-root", text: "Topic", authorId: "partner", authorName: "Nova", sequence: 1n, createdAtMs: 1n }));
     Object.assign(f.api, { mediaPartnerNetwork: vi.fn(async (request: wire.MediaPartnerNetworkRequest) => {

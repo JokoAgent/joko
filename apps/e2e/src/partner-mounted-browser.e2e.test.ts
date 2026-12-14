@@ -2,7 +2,7 @@ import { create, fromBinary } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Code } from "@connectrpc/connect";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { isExtensionUiRequest, PiAdapterError, PiRpcTransport } from "@joko/adapter-pi";
 import {
   CreatePartnerRequestSchema,
@@ -425,13 +425,17 @@ describe("mounted Partner collaboration product chain", () => {
       expect(new URL(page.url()).hash).toBe(`#/partners/groups/${encodeURIComponent(`network:${joined.joinId}:${joined.id}`)}`);
       expect(await members(first.room.id)).toEqual(["Host"]);
       expect((await members(second.room.id)).sort()).toEqual(["Host", "Visiting member"]);
-      const current = required((await owner.getPartnerNetwork({ roomId: joined.id })).snapshot?.room, "original room");
-      const another = await owner.invitePartnerNetwork({ roomId: joined.id, expectedRevision: current.revision, operationId: crypto.randomUUID() });
+      const another = await waitFor(async () => {
+        const current = required((await owner.getPartnerNetwork({ roomId: joined.id })).snapshot?.room, "original room");
+        // The guest can acknowledge the join event while the host reads the room revision.
+        try { return await owner.invitePartnerNetwork({ roomId: joined.id, expectedRevision: current.revision, operationId: crypto.randomUUID() }); }
+        catch (error) { if (ConnectError.from(error).code !== Code.Aborted) throw error; }
+      }, Boolean, "a fresh invitation for the original room");
       await page.goto(`${fixture.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
       let repeatJoins = 0;
       page.on("request", request => { if (request.url().endsWith("/JoinPartnerNetwork")) repeatJoins++; });
       await page.locator(".partner-network-section").getByRole("button", { name: "Enter invitation link…" }).click();
-      await link.fill(another.invitation);
+      await link.fill(required(another, "another invitation").invitation);
       const [reopened] = await Promise.all([previewReply(), dialog.getByRole("button", { name: "Read invitation" }).click()]);
       expect(fromBinary(PreviewPartnerNetworkResponseSchema, await reopened.body()).room).toMatchObject({
         id: joined.id, joinId: joined.joinId, selfId: joined.selfId, members: [expect.objectContaining({ name: "Host" })]
