@@ -141,8 +141,8 @@ describe("Shared conversation UI receipts", () => {
     vi.stubGlobal("jokoDesktop", { capabilities: ["files.open"], openFile, cancelFileOpen: vi.fn(async () => undefined) });
     vi.stubGlobal("Blob", NodeBlob);
     vi.stubGlobal("URL", class extends URL {
-      static createObjectURL = () => "blob:original-room-image";
-      static revokeObjectURL = () => undefined;
+      static override createObjectURL = () => "blob:original-room-image";
+      static override revokeObjectURL = () => undefined;
     });
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     const thumbnail = view.element.querySelector<HTMLButtonElement>(".partner-network-photo")!;
