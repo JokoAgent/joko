@@ -215,6 +215,7 @@ export * from "./paired-composer-draft.js";
 export * from "./task-activity-messages.js";
 export * from "./task-inbox.js";
 export * from "./offline-task-inbox.js";
+export * from "./viewed-task-attention.js";
 export * from "./workspace-file-metadata.js";
 export * from "./workspace-directory-download.js";
 export * from "./conversation-search-query.js";

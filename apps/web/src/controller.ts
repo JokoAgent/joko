@@ -5670,6 +5670,7 @@ export function useAppController(): AppController {
     getSessionWorktreeRemovalPreview: async (sessionId, signal) => taskGateway().getSessionWorktreeRemovalPreview(sessionId, signal),
     moveSessionProject: (sessionId, projectId, catalogImport) => gateway().moveSessionProject(sessionId, projectId, catalogImport),
     acknowledgeSessionAttention: async (sessionId, throughCursor) => taskGateway().acknowledgeSessionAttention(sessionId, throughCursor),
+    viewedTaskAttentionOperation: (...args) => taskGateway().viewedTaskAttentionOperation!(...args),
     acknowledgeSessionError: async (sessionId, throughCursor) => taskGateway().acknowledgeSessionError(sessionId, throughCursor),
     ...taskDeletion,
     askHelp: (messages, locale, signal) => gateway().askHelp(messages, locale, signal),

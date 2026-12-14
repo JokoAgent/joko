@@ -65,6 +65,7 @@ import { createInspectorTurnReviewRequest, type InspectorTurnReviewRequest } fro
 import { activateDetachedInspectorWindow } from "./components/inspector-detach.js";
 import { requestWorkspaceDocumentLeave } from "./workspace-document-lifecycle.js";
 import { useNewSessionSubmission, type NewSessionAcceptanceOwner } from "./use-new-session-submission.js";
+import { ordinaryViewedTask, useViewedTaskAttention } from "./use-viewed-task-attention.js";
 import type { FirstInputAcceptance, RegionCaptureTaskAttachment } from "./new-session-flow.js";
 import { comboToElectronAccelerator, currentAppShortcutPlatform, effectiveAppShortcutCombos, type AppShortcutId, type AppShortcutOverrides } from "./app-shortcuts.js";
 import { useAwayGuardShortcut } from "./use-away-guard-shortcut.js";
@@ -1396,8 +1397,22 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const sidebarReadOwner = attentionProfile === undefined ? undefined : JSON.stringify([
     attentionProfile.serverId, attentionProfile.id, attentionProfile.origin, attentionProfile.deviceId, state.snapshot.generation.toString()
   ]);
+  const viewedTaskAttention = useViewedTaskAttention(controller, row => {
+    const key = sidebarAttentionReadKey({ id: row.sessionId, backendId: row.backendId, targetId: row.targetId, generation: BigInt(row.runtimeGeneration) });
+    setSidebarReadAttention(current => {
+      const observed = current?.cursors.get(key);
+      if (!current || !observed || current.owner !== sidebarReadOwner || row.serviceGeneration !== state.snapshot.generation.toString()
+        || observed.sequence.toString() !== row.cursor.sequence || observed.generation.toString() !== row.cursor.generation
+        || observed.opaqueToken !== row.cursor.opaqueToken) return current;
+      const cursors = new Map(current.cursors);
+      cursors.delete(key);
+      return { owner: current.owner, cursors };
+    });
+  });
+  const durableAttention = viewedTaskAttention.available && activeSession !== undefined && ordinaryViewedTask(activeSession)
+    && (state.route.kind === "files" || state.route.kind === "session" && !state.route.partnerId && !state.route.backgroundExtensionId);
   const attentionThroughCursor = activeSession !== undefined
-    && state.connectionState === "connected"
+    && (state.connectionState === "connected" || durableAttention && state.connectionState === "offline")
     && activeChatExposed
     && activeBackend?.capabilities.get("session.attention")?.supported === true
     ? viewerAttentionCursorWhenHistoryReady(activeSession, state.snapshot.generation, timelineHistory, documentForeground)
@@ -1417,9 +1432,17 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       return { owner: sidebarReadOwner, cursors };
     });
   }, [sidebarReadOwner, viewedAttentionKey, attentionThroughCursor, filesChatScope]);
-  const sidebarReadSnapshot = useMemo(() => sidebarReadAttention && sidebarReadAttention.owner === sidebarReadOwner
-    ? { ...sidebarSnapshot, sessions: projectSidebarReadAttention(sidebarSnapshot.sessions, sidebarReadAttention.cursors) }
-    : sidebarSnapshot, [sidebarReadAttention, sidebarReadOwner, sidebarSnapshot]);
+  const sidebarReadSnapshot = useMemo(() => {
+    const cursors = new Map(sidebarReadAttention?.owner === sidebarReadOwner ? sidebarReadAttention?.cursors : undefined);
+    for (const row of viewedTaskAttention.rows ?? []) {
+      if (row.serviceGeneration !== state.snapshot.generation.toString()) continue;
+      const key = sidebarAttentionReadKey({ id: row.sessionId, backendId: row.backendId, targetId: row.targetId, generation: BigInt(row.runtimeGeneration) });
+      const cursor = { sequence: BigInt(row.cursor.sequence), generation: BigInt(row.cursor.generation), opaqueToken: row.cursor.opaqueToken };
+      const latest = cursors.get(key);
+      if (!latest || latest.generation === cursor.generation && latest.sequence < cursor.sequence) cursors.set(key, cursor);
+    }
+    return cursors.size > 0 ? { ...sidebarSnapshot, sessions: projectSidebarReadAttention(sidebarSnapshot.sessions, cursors) } : sidebarSnapshot;
+  }, [sidebarReadAttention, sidebarReadOwner, sidebarSnapshot, viewedTaskAttention.rows, state.snapshot.generation]);
   const activeAttentionAckKey = state.activeProfile === undefined
     || activeSession === undefined
     || attentionThroughCursor === undefined
@@ -1440,6 +1463,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       attentionAckRetryTimerRef.current = undefined;
     }
     if (activeSession === undefined || attentionThroughCursor === undefined || key === undefined
+      || (durableAttention && (document.visibilityState !== "visible" || !document.hasFocus()))
       || (filesChatScope !== undefined && visibleFilesChatRef.current !== filesChatScope)) return;
     if (acknowledgedAttentionRef.current.has(key)) return;
     if (!attentionAckRetryTrackerRef.current.begin(key)) return;
@@ -1448,10 +1472,17 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       const oldest = acknowledgedAttentionRef.current.values().next().value as string | undefined;
       if (oldest !== undefined && oldest !== key) acknowledgedAttentionRef.current.delete(oldest);
     }
-    void controllerRef.current.acknowledgeSessionAttention(
-      activeSession.id,
-      attentionThroughCursor
-    ).then(() => {
+    const original = controllerRef.current;
+    const acknowledge = async () => {
+      if (durableAttention && await viewedTaskAttention.queue(activeSession, attentionThroughCursor, original.state.snapshot.generation)) return;
+      const live = controllerRef.current.state;
+      if (live.activeProfile?.id !== original.state.activeProfile?.id || live.activeProfile?.serverId !== original.state.activeProfile?.serverId
+        || live.connectionGeneration !== original.state.connectionGeneration || live.connectionState !== "connected") {
+        throw new DOMException("The original viewed task connection changed.", "AbortError");
+      }
+      await original.acknowledgeSessionAttention(activeSession.id, attentionThroughCursor);
+    };
+    void acknowledge().then(() => {
       attentionAckRetryTrackerRef.current.succeeded(key);
     }).catch((error: unknown) => {
       const delayMs = attentionAckRetryTrackerRef.current.failed(key, error);
@@ -1478,9 +1509,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     activeSession,
     attentionAckRetryRevision,
     attentionThroughCursor,
+    durableAttention,
     filesChatScope,
     sidebarReadOwner,
-    viewedAttentionKey
+    viewedAttentionKey,
+    viewedTaskAttention.queue
   ]);
   useEffect(() => () => {
     const retry = attentionAckRetryTimerRef.current;

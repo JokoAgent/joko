@@ -1,14 +1,15 @@
 import { networkInterfaces } from "node:os";
+import { join } from "node:path";
 import { fromBinary } from "@bufbuild/protobuf";
-import { GetSnapshotResponseSchema, MessageRole, RunState } from "@joko/contracts";
+import { GetSnapshotResponseSchema, MessageRole, OperationState, RunState, SessionAttentionAcknowledgementIntent, type ViewedTaskAttention } from "@joko/contracts";
 import type { AdapterContext, NativeHistoryEventContext, PromptInput } from "@joko/core";
 import { isPrivateLanHost } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { TerminalProvider } from "@joko/tool-terminal";
-import { chromium, type Browser, type Locator, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim()
@@ -75,6 +76,76 @@ describe("mounted Timeline Markdown documents", () => {
       await indicator.waitFor();
       expect(claims).toBe(1);
     } finally { release(); }
+  });
+
+  mountedIt.each(["matches", "advances"] as const)("persists a viewed cursor while offline when the remote cursor %s before cold reconnect", { timeout: 120_000 }, async outcome => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.attention", supported: true }] };
+    const active = fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, profiles: [profile] });
+    const manager = await active.pair("Offline attention observer"), store = active.application.store;
+    const title = "Original offline attention task", label = "Offline attention browser";
+    const id = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ backendId: profile.id, targetId: active.targetId(), displayName: title })));
+    const generation = BigInt(store.getSession(id).descriptor.binding.generation);
+    const read = async () => (await manager.clients.session.getSession({ sessionId: id })).session?.attention;
+    const send = (text: string) => submit(manager.clients.operation, manager.connectionId, sendInputMutation(id, generation, text));
+    const openBrowser = () => chromium.launchPersistentContext(join(active.rootDirectory, "offline-attention-browser"), {
+      executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true, viewport: { width: 1440, height: 900 }, locale: "en-US"
+    });
+    let context: BrowserContext | undefined, release: (() => void) | undefined;
+    try {
+      context = await openBrowser();
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        let foreground = false;
+        document.hasFocus = () => foreground;
+        window.addEventListener("joko-test-foreground", () => { foreground = true; window.dispatchEvent(new Event("focus")); });
+      });
+      await page.goto(`${active.baseUrl}/#/tasks/${encodeURIComponent(id)}`);
+      await pairMountedNode(page, active, label);
+      const originalPair = store.listConnections().find(connection => connection.state === "active" && connection.name === label)!;
+      const seen = "The original completion becomes visible offline";
+      await send(seen);
+      const original = await waitFor(read, value => value?.unread === true, "the original unread attention");
+      const cursor = original!.attentionCursor!;
+      const indicator = page.locator(`.sidebar .session-row:has([data-session-id="${id}"]) [data-sidebar-right-status="done"]`).first();
+      await indicator.waitFor();
+      await page.getByRole("main", { name: title, exact: true }).locator(".timeline").getByText(seen, { exact: true }).waitFor();
+      release = active.suspendPublicClientConnection(originalPair.id);
+      await context.setOffline(true);
+      await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
+      await page.evaluate(() => window.dispatchEvent(new Event("joko-test-foreground")));
+      await expect.poll(() => viewedRows(page)).toMatchObject([{ sessionId: id, operationId: expect.any(String),
+        state: "queued", cursor: { sequence: cursor.sequence.toString(), generation: cursor.generation.toString(), opaqueToken: cursor.opaqueToken } }]);
+      await indicator.waitFor({ state: "hidden" });
+      const { operationId } = (await viewedRows(page))[0]!;
+      expect(store.findOperation(operationId)).toBeUndefined();
+      await context.close(); context = undefined;
+      if (outcome === "advances") {
+        await send("A later turn finished while the viewing device was offline");
+        await waitFor(read, state => !!state?.unread && state.attentionCursor!.sequence > cursor.sequence, "the newer unread cursor");
+      }
+      release(); release = undefined;
+      context = await openBrowser();
+      const reopened = await context.newPage();
+      await reopened.goto(`${active.baseUrl}/#/settings`);
+      await reconnectSavedMountedNode(reopened, active.baseUrl);
+      if (outcome === "matches") {
+        const operation = async () => (await manager.clients.operation.getOperation({ operationId }).catch(() => undefined))?.operation;
+        await expect.poll(async () => (await operation())?.state, { timeout: 20_000 }).toBe(OperationState.SUCCEEDED);
+        expect(await operation()).toMatchObject({ connectionId: originalPair.id, mutation: {
+          payload: { case: "acknowledgeSessionAttention", value: { sessionId: id, intent: SessionAttentionAcknowledgementIntent.VIEWED,
+            throughCursor: { generation: cursor.generation, sequence: cursor.sequence, opaqueToken: cursor.opaqueToken } } },
+          preconditions: [{ entity: { id }, expectedGeneration: generation }]
+        } });
+        await waitFor(read, value => value?.unread === false, "the original viewed receipt");
+      } else {
+        await expect.poll(() => viewedRows(reopened)).toEqual([]);
+        expect(store.findOperation(operationId)).toBeUndefined();
+        expect(await read()).toMatchObject({ unread: true });
+      }
+      await expect.poll(() => viewedRows(reopened)).toEqual([]);
+      expect(new URL(reopened.url()).hash).toContain("/settings");
+    } finally { release?.(); await context?.close(); }
   });
 
   mountedIt("holds an oversized streaming reply at its start and honors manual reading and jump to latest", { timeout: 100_000 }, async () => {
@@ -494,6 +565,13 @@ class MarkdownAdapter extends InstrumentedFakeAdapter {
 
 async function frames(page: Page): Promise<void> {
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+function viewedRows(page: Page): Promise<ViewedTaskAttention[]> {
+  return page.evaluate(() => {
+    const key = Object.keys(window.localStorage).find(item => item.startsWith("joko.viewed-task-attention.v1:"));
+    return key ? JSON.parse(window.localStorage.getItem(key) ?? "[]") as ViewedTaskAttention[] : [];
+  });
 }
 
 async function selectParagraphByMouse(page: Page) {

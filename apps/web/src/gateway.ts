@@ -2,7 +2,7 @@ import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bu
 import { materializeImageAttachment } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches } from "@joko/contracts";
+import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, viewedTaskAttentionMutation } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, streamLiveEvents } from "@joko/connection-transport";
@@ -3401,6 +3401,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     throughCursor: import("./model.js").TimelineHistoryCursorView
   ): Promise<void> {
     await this.submitSessionAttentionAcknowledgement(sessionId, throughCursor, SessionAttentionAcknowledgementIntent.VIEWED);
+  }
+
+  async viewedTaskAttentionOperation(profile: ConnectionProfile, row: import("@joko/contracts").ViewedTaskAttention,
+    submit: boolean, signal: AbortSignal): Promise<Operation | undefined> {
+    if (this.#taskSharing || !this.#profile || extensionSettingsProfileKey(this.#profile) !== extensionSettingsProfileKey(profile)) {
+      throw new GatewayError("The original viewed task connection changed.");
+    }
+    const scope = this.captureActionScope(signal);
+    const client = createClient(OperationService, scope.transport), options = { signal: scope.signal };
+    try {
+      const reply = submit ? await client.submitOperation({ operationId: row.operationId, connectionId: profile.id,
+        mutation: viewedTaskAttentionMutation(row) }, options) : await client.getOperation({ operationId: row.operationId }, options);
+      scope.signal.throwIfAborted();
+      return reply.operation;
+    } catch (error) {
+      scope.signal.throwIfAborted();
+      if (!submit && error instanceof ConnectError && error.code === Code.NotFound) return undefined;
+      throw error;
+    }
   }
 
   async acknowledgeSessionError(

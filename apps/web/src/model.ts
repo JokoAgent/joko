@@ -6842,6 +6842,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     catalogImport?: { readonly archived: boolean; readonly modifiedAt: number; readonly snapshotToken: string }
   ): Promise<void>;
   acknowledgeSessionAttention(sessionId: string, throughCursor: TimelineHistoryCursorView): Promise<void>;
+  viewedTaskAttentionOperation?(profile: ConnectionProfile, row: import("@joko/contracts").ViewedTaskAttention, submit: boolean,
+    signal: AbortSignal): Promise<import("@joko/contracts").Operation | undefined>;
   acknowledgeSessionError(sessionId: string, throughCursor: TimelineHistoryCursorView): Promise<void>;
   deleteSession(sessionId: string, deleteNative: boolean): Promise<void>;
   createSession(draft: NewSessionDraft): Promise<{ readonly sessionId: string; readonly generation: bigint; readonly creationGeneration?: bigint }>;
