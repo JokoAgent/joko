@@ -12602,7 +12602,7 @@ export class MobileClient {
           ...(providerGroupRebalance ? { providerGroupRebalance } : {})
         }) }
       });
-      const retainAcceptedText = async (operation: Operation): Promise<void> => {
+      const retainAcceptedInput = async (operation: Operation): Promise<void> => {
         const source = observer.ordinarySourceKey;
         if (!this.offlineCache || !this.#taskOutbox || this.#joinedTask || !source || !isCurrent()
           || this.taskHeaderSourceKey() !== source || observer.keepComposerDraft || session.automationOrigin
@@ -12611,8 +12611,7 @@ export class MobileClient {
           || operation.state !== OperationState.SUCCEEDED || operation.operationId !== observer.operationId
           || operation.connectionId !== credential.connectionId || operation.sharedTaskAuthor
           || !operation.mutation || !equals(OperationMutationSchema, operation.mutation, mutation)
-          || sendDraft.mentions.length || sendDraft.atoms.length || sendDraft.slashCommands.length
-          || sendDraft.attachments.length || sendDraft.replyQuote || sendDraft.todoQuote) return;
+          || sendDraft.attachments.some(attachment => attachment.state !== "uploaded")) return;
         const profile = this.#profiles.find(item => mobileTaskOutboxOwnerMatches(item, credential));
         const queue = operation.result?.payload;
         if (!profile || profile.profileId !== draftIdentity.profileId || queue?.case !== "queueItem") return;
@@ -12639,7 +12638,7 @@ export class MobileClient {
         if (isCurrent()) this.#publishTaskOutbox();
       };
       const receipt = await this.#submitTracked(mutation, { kind: "send", sessionId }, false, observer.operationId, true, true,
-        { signal, isCurrent: connectionCurrent, beforeDispatch: isCurrent, beforeTerminalReceipt: retainAcceptedText,
+        { signal, isCurrent: connectionCurrent, beforeDispatch: isCurrent, beforeTerminalReceipt: retainAcceptedInput,
           beforeRefresh: observeAcceptedRefresh });
       const accepted = receipt.accepted;
       if (accepted && !observer.keepComposerDraft) {

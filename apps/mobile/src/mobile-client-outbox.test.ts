@@ -670,7 +670,39 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).toHaveBeenCalledOnce();
   });
 
-  it.each(["unverified source", "separate action", "structured text", "changed mutation", "changed input", "changed generation"] as const)(
+  it("retains the original structured input and committed attachment after an online admission and cold reopen", async () => {
+    const f = await fixture(), first = f.makeClient();
+    f.online();
+    f.publishHistory(false);
+    await first.client.start();
+    const operationId = "online-structured-input";
+    const body = insertMobilePastedText(emptyMobileComposerDraft(), { start: 0, end: 0 }, "Original pasted block", "paste-atom").draft;
+    const bytes = new TextEncoder().encode("Original attachment content");
+    const sha256Hex = createHash("sha256").update(bytes).digest("hex");
+    const attachment = { state: "local", attachmentId: "online-attachment", kind: "file", fileName: "original.txt", mediaType: "text/plain",
+      byteSize: bytes.byteLength, sha256Hex, capturedAtUnixMs: 1_000 } as const;
+    await f.files.stageOwnedBytes(credential.profileId, attachment.attachmentId, bytes, sha256Hex);
+    confirmFirstOnlineSend(f);
+    expect(await first.client.send({ ...body, attachments: [attachment] }, { operationId, ordinarySourceKey: first.client.taskHeaderSourceKey() })).toBe(true);
+    const [original] = first.client.taskOutboxItems();
+    expect(original).toMatchObject({ operationId, state: "accepted", attempted: true,
+      input: { text: body.text, atoms: body.atoms, attachments: [{ ...attachment, state: "uploaded", blobId: expect.any(String) }] } });
+    first.client.dispose();
+
+    f.online(false);
+    const cold = f.makeClient();
+    await cold.client.start();
+    expect(cold.client.taskOutboxItems()).toEqual([original]);
+    expect(projectMobilePendingOutboxRows([], cold.client.taskOutboxItems(), false, [])[0]?.pendingSend?.input).toEqual(original?.input);
+    await expect(cold.client.retryTaskOutbox(operationId)).rejects.toThrow("Only a failed");
+    f.detail.timeline = [acceptedHistory(operationId, f.detail.queueItems[0]!.input!, 11)];
+    f.online();
+    await cold.client.refresh();
+    expect(cold.client.taskOutboxItems()).toEqual([]);
+    expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([operationId]);
+  });
+
+  it.each(["unverified source", "separate action", "changed mutation", "changed input", "changed generation"] as const)(
     "does not create an online accepted copy for %s", async mismatch => {
       const f = await fixture(), { client } = f.makeClient();
       f.online();
@@ -684,9 +716,7 @@ describe("durable ordinary mobile task inputs", () => {
         if (mismatch === "changed input") queue.value.input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Other" } }] });
         if (mismatch === "changed generation") queue.value.version!.generation++;
       });
-      const draft = mismatch === "structured text"
-        ? insertMobilePastedText(emptyMobileComposerDraft(), { start: 0, end: 0 }, "A pasted block", "paste-1").draft
-        : plainTextMobileComposerDraft("Original plain text");
+      const draft = plainTextMobileComposerDraft("Original input");
       await client.send(draft, { operationId: "no-accepted-copy", ordinarySourceKey, keepComposerDraft: mismatch === "separate action" });
       expect(f.network.submit).toHaveBeenCalledOnce();
       const store = new MobileTaskOutboxStore(f.plain);
