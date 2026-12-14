@@ -746,8 +746,8 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
       {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><label>{m.nickname}<input aria-label={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChange={event => setNicknames(previous => ({ ...previous, [actor.id]: event.target.value }))} /></label><Button disabled={busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname} onClick={() => { void manage("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }}>{m.save}</Button></>}
       {actor.kind === "partner" && <label>{m.access}<select disabled={busy || actor.ownerId !== room.selfId} value={actor.guestAccess} onChange={event => event.target.value === "tools" ? confirm("set-access", actor.id, "tools", m.accessWarning) : event.target.value === "read-only-project" ? confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning) : void manage("set-access", actor.id, event.target.value)}><option value="none">{m.accessNone}</option><option value="chat">{m.accessChat}</option><option value="read-only-project">{m.accessReadOnlyProject}</option><option value="tools">{m.accessTools}</option></select></label>}
       {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
-        && <NetworkGuestRequestSettings room={room} actor={actor} busy={busy} label={m.trustedGuestRequests}
-          save={(trustedOnly, trustedMemberIds) => { void manage("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds }); }} />}
+        && <NetworkGuestRequestSettings room={room} actor={actor} busy={busy} label={m.trustedGuestRequests} memoryLabel={m.guestMemory}
+          save={(trustedOnly, trustedMemberIds, allowGuestMemory) => { void manage("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds, allowGuestMemory }); }} />}
       {actor.kind === "partner" && actor.ownerId === room.selfId && <Button disabled={busy} onClick={() => confirm("remove-partner", actor.id)}>{m.removePartner}</Button>}
       {actor.kind === "human" && owner && actor.id !== room.selfId && <><Button disabled={busy} onClick={() => confirm("set-role", actor.id, "owner")}>{m.transfer}</Button><Button disabled={busy} onClick={() => { void manage("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }}>{actor.role === "admin" ? m.member : m.admin}</Button></>}
       {actor.kind === "human" && admin && actor.id !== room.selfId && actor.role !== "owner" && <Button disabled={busy} onClick={() => confirm("remove-member", actor.id)}>{m.remove}</Button>}
@@ -763,9 +763,9 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
   </div></Modal>;
 }
 
-function NetworkGuestRequestSettings({ room, actor, busy, label, save }: { room: wire.PartnerNetworkRoom; actor: wire.PartnerNetworkActor;
-  busy: boolean; label: string; save(trustedOnly: boolean, trustedMemberIds: string[]): void }) {
-  const { members, trusted, trustedOnly } = wire.partnerNetworkGuestChoices(room, actor);
+function NetworkGuestRequestSettings({ room, actor, busy, label, memoryLabel, save }: { room: wire.PartnerNetworkRoom; actor: wire.PartnerNetworkActor;
+  busy: boolean; label: string; memoryLabel: string; save(trustedOnly: boolean, trustedMemberIds: string[], allowGuestMemory?: boolean): void }) {
+  const { members, trusted, trustedOnly, allowGuestMemory } = wire.partnerNetworkGuestChoices(room, actor);
   return <div>
     <label className="partner-group-check"><input type="checkbox" checked={trustedOnly} disabled={busy}
       onChange={event => save(event.currentTarget.checked, trusted)} />{label}</label>
@@ -773,5 +773,8 @@ function NetworkGuestRequestSettings({ room, actor, busy, label, save }: { room:
       <input type="checkbox" checked={trusted.includes(member.id)} disabled={busy} onChange={event => save(true,
         event.currentTarget.checked ? [...trusted, member.id] : trusted.filter(id => id !== member.id))} />{wire.partnerNetworkActorName(member, room)}
     </label>)}
+    {room.supportsGuestMemory && (actor.guestAccess === "chat" || actor.guestAccess === "read-only-project") && <label className="partner-group-check">
+      <input type="checkbox" checked={allowGuestMemory} disabled={busy} onChange={event => save(trustedOnly, trusted, event.currentTarget.checked)} />{memoryLabel}
+    </label>}
   </div>;
 }

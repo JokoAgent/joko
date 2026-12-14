@@ -20,6 +20,7 @@ import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { PartnerManager } from "./partner-manager.js";
 import { SessionHost } from "./session-host.js";
+import { MakerMemoryController } from "./maker-memory.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { createPublicServer } from "./server.js";
 import type { OrchestratorApplication } from "./application.js";
@@ -82,7 +83,8 @@ async function fixture(options: {
     trashGroup: async () => {}
   }) : undefined;
   const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces,
-    network: new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => [adapter], artifacts, ...(planWorkspaces ? { planWorkspaces } : {}) }),
+    network: new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => [adapter], artifacts,
+      memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
   sessions.setExtensionNativeToolAuthorization(id => f.network.nativeToolAuthorization(id));
   cleanups.push(async () => { await f.server?.close(); await f.network.close(); await sessions.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -113,6 +115,42 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("shares only authorized companion summaries on a guest turn and retires its late reply when memory access is withdrawn", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    const targetId = f.partner.homeTargetId;
+    f.store.putMakerMemoryEntry({ targetId, kind: "project", slug: "release", title: "Release schedule", description: "Use the Tuesday handover",
+      body: "This full note is private to the companion." });
+    f.store.putMakerMemoryEntry({ targetId, kind: "user", slug: "identity", title: "Owner private reference", description: "Private identity details", body: "Private preferences" });
+    const configure = (allowGuestMemory?: boolean) => f.owner.managePartnerNetwork({ roomId: f.room.id,
+      operationId: crypto.randomUUID(), expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "set-guest-requests", actorId: actor.id,
+      guestRequests: { trustedOnly: false, trustedMemberIds: [], allowGuestMemory } });
+
+    await f.foreignSend("Ask with the default policy.");
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.infer.mock.calls.at(-1)?.[0].system).not.toContain("Use the Tuesday handover");
+    await configure(true);
+    const afterOlderClientUpdate = await configure();
+    expect(afterOlderClientUpdate.room?.members.find(member => member.id === actor.id)?.guestRequests?.allowGuestMemory).toBe(true);
+    const guest = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
+    expect(guest.room?.members.find(member => member.id === actor.id)?.guestRequests).toBeUndefined();
+
+    const original = await f.foreignSend("Ask with read-only memory access.");
+    let release!: (text: string) => void;
+    f.adapter.infer.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await f.network.tick();
+    try {
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      const system = f.adapter.infer.mock.calls.at(-1)?.[0].system;
+      expect(system).toContain("Use the Tuesday handover");
+      expect(system).not.toContain("Owner private reference");
+      expect(system).not.toContain("This full note is private to the companion");
+      await configure(false);
+      expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === original.id)?.status).toBe("cancelled");
+    } finally { release?.("Late answer using the withdrawn memory"); }
+    await finished(f);
+    expect(f.host.storage.messages(f.room.id).some(message => message.text.includes("Late answer using the withdrawn memory"))).toBe(false);
+  }, 15_000);
+
   it("keeps the trusted guest list owner-only, admits the selected requester and retires a reply when trust is removed", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const target = { roomId: f.room.id, joinId: f.joined.joinId };

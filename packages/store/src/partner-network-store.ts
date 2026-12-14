@@ -11,7 +11,11 @@ export interface NetworkActor {
   credentialDigest: string; readSequence: number; unreadSequence: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
 }
-export interface NetworkGuestRequests { readonly trustedOnly: boolean; readonly trustedMemberIds: readonly string[]; }
+export interface NetworkGuestRequests {
+  readonly trustedOnly: boolean;
+  readonly trustedMemberIds: readonly string[];
+  readonly allowGuestMemory?: boolean;
+}
 export interface NetworkRoom {
   format: 1; id: string; name: string; hostServerId: string; hostOrigin: string; revision: number;
   state: "active" | "archived" | "dissolved"; members: NetworkActor[]; latestSequence: number;
@@ -113,7 +117,8 @@ export class PartnerNetworkStore {
         && ["owner", "admin", "member"].includes(member.role) && ["none", "chat", "read-only-project", "tools"].includes(member.guestAccess)
         && (member.guestRequests === undefined || member.kind === "partner" && typeof member.guestRequests.trustedOnly === "boolean"
           && Array.isArray(member.guestRequests.trustedMemberIds) && member.guestRequests.trustedMemberIds.length <= 100
-          && member.guestRequests.trustedMemberIds.every(id => typeof id === "string"))
+          && member.guestRequests.trustedMemberIds.every(id => typeof id === "string")
+          && (member.guestRequests.allowGuestMemory === undefined || typeof member.guestRequests.allowGuestMemory === "boolean"))
         && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
         && Number.isSafeInteger(member.accessRevision) && member.accessRevision >= 1 && typeof member.credentialDigest === "string")) throw new PartnerNetworkStoreError("invalid", "Rebuild incompatible development conversation data.");
     const accepted = clone(room);
@@ -248,9 +253,14 @@ export class PartnerNetworkStore {
           if (!policy || input.value || policy.trustedMemberIds.length > 100
             || policy.trustedMemberIds.some(id => id === actor.id || !room.members.some(member => member.id === id
               && member.kind === "human" && member.state === "joined"))) throw new PartnerNetworkStoreError("invalid");
-          target.guestRequests = { trustedOnly: policy.trustedOnly, trustedMemberIds: [...new Set(policy.trustedMemberIds)].sort() };
-          for (const job of this.executions(room.id)) if (job.actorId === target.id && !partnerNetworkCanRequestReply(room, target, job.requesterId)) {
-            this.#end(job, "cancelled");
+          const allowGuestMemory = policy.allowGuestMemory ?? target.guestRequests?.allowGuestMemory;
+          const guestMemoryRevoked = target.guestRequests?.allowGuestMemory === true && allowGuestMemory === false;
+          target.guestRequests = { trustedOnly: policy.trustedOnly, trustedMemberIds: [...new Set(policy.trustedMemberIds)].sort(),
+            ...(allowGuestMemory === undefined ? {} : { allowGuestMemory }) };
+          for (const job of this.executions(room.id)) {
+            if (job.actorId !== target.id) continue;
+            if (!partnerNetworkCanRequestReply(room, target, job.requesterId) || guestMemoryRevoked
+              && (job.accessMode === "chat" || job.accessMode === "read-only-project")) this.#end(job, "cancelled");
           }
           break;
         }

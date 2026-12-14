@@ -476,8 +476,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><TextInput accessibilityLabel={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChangeText={value => setNicknames(previous => ({ ...previous, [actor.id]: value }))} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{button(m.save, () => { void action("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }, busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname)}</>}
         {actor.kind === "partner" && actor.ownerId === room.selfId && <>{button(m.accessNone, () => { void action("set-access", actor.id, "none"); }, busy)}{button(m.accessChat, () => { void action("set-access", actor.id, "chat"); }, busy)}{button(m.accessReadOnlyProject, () => confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning), busy)}{button(m.accessTools, () => confirm("set-access", actor.id, "tools", m.accessWarning), busy)}</>}
         {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
-          && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} label={m.trustedGuestRequests}
-            save={(trustedOnly, trustedMemberIds) => { void action("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds }); }} />}
+          && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} label={m.trustedGuestRequests} memoryLabel={m.guestMemory}
+            save={(trustedOnly, trustedMemberIds, allowGuestMemory) => { void action("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds, allowGuestMemory }); }} />}
         {actor.kind === "partner" && actor.ownerId === room.selfId && button(m.removePartner, () => confirm("remove-partner", actor.id), busy)}
         {actor.kind === "human" && actor.id !== room.selfId && self?.role === "owner" && <>{button(m.transfer, () => confirm("set-role", actor.id, "owner"), busy)}{button(actor.role === "admin" ? m.member : m.admin, () => { void action("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }, busy)}</>}
         {actor.kind === "human" && actor.id !== room.selfId && admin && actor.role !== "owner" && button(m.remove, () => confirm("remove-member", actor.id), busy)}
@@ -487,9 +487,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     {image && foreground && <MobileImageLightbox session={image} locale={locale} onClose={() => setImage(undefined)} onSave={async () => {}} />}
   </MobileKeyboardAvoidingView>;
 }
-function MobileGuestRequestSettings({ room, actor, busy, colors, label, save }: { room: contract.PartnerNetworkRoom; actor: contract.PartnerNetworkActor;
-  busy: boolean; colors: MobilePartnersColors; label: string; save(trustedOnly: boolean, trustedMemberIds: string[]): void }) {
-  const { members, trusted, trustedOnly } = contract.partnerNetworkGuestChoices(room, actor);
+function MobileGuestRequestSettings({ room, actor, busy, colors, label, memoryLabel, save }: { room: contract.PartnerNetworkRoom; actor: contract.PartnerNetworkActor;
+  busy: boolean; colors: MobilePartnersColors; label: string; memoryLabel: string; save(trustedOnly: boolean, trustedMemberIds: string[], allowGuestMemory?: boolean): void }) {
+  const { members, trusted, trustedOnly, allowGuestMemory } = contract.partnerNetworkGuestChoices(room, actor);
   return <>
     <Pressable accessibilityRole="switch" accessibilityState={{ checked: trustedOnly, disabled: busy }} disabled={busy}
       style={[styles.button, { borderColor: trustedOnly ? colors.accent : colors.border }]} onPress={() => save(!trustedOnly, trusted)}>
@@ -503,6 +503,10 @@ function MobileGuestRequestSettings({ room, actor, busy, colors, label, save }: 
         <Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(member, room)}</Text>
       </Pressable>;
     })}
+    {room.supportsGuestMemory && (actor.guestAccess === "chat" || actor.guestAccess === "read-only-project") && <Pressable
+      accessibilityRole="switch" accessibilityState={{ checked: allowGuestMemory, disabled: busy }} disabled={busy}
+      style={[styles.button, { borderColor: allowGuestMemory ? colors.accent : colors.border }]}
+      onPress={() => save(trustedOnly, trusted, !allowGuestMemory)}><Text style={{ color: colors.ink }}>{memoryLabel}</Text></Pressable>}
   </>;
 }
 function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?: contract.PartnerNetworkPlan; room: contract.PartnerNetworkRoom; colors: MobilePartnersColors; locale: string; busy: boolean; action(action: string, plan: contract.PartnerNetworkPlan, position?: number, actorId?: string): void }) {

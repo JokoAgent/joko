@@ -26,6 +26,7 @@ message PartnerNetworkActor {
 message PartnerNetworkGuestRequests {
   bool trusted_only = 1;
   repeated string trusted_member_ids = 2;
+  optional bool allow_guest_memory = 3;
 }
 message PartnerNetworkPlanCandidates { repeated string actor_ids = 1; }
 message PartnerNetworkAttachment {
@@ -117,6 +118,7 @@ message PartnerNetworkRoom {
   // Room reader state. Never advance message or thread cursors for failures.
   repeated PartnerNetworkFailurePointer pending_failures = 22;
   bool supports_guest_requests = 23;
+  bool supports_guest_memory = 24;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

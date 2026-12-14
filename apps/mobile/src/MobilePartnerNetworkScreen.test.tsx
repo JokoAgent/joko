@@ -522,6 +522,8 @@ it("offers read-only-project companion authorization in mobile group settings wi
 it("sets the companion's trusted member from its original mobile group settings", async () => {
   const f = fixture();
   f.room.supportsGuestRequests = true;
+  f.room.supportsGuestMemory = true;
+  f.room.members[1]!.guestAccess = "chat";
   f.room.members[1]!.guestRequests = create(contract.PartnerNetworkGuestRequestsSchema, { trustedOnly: true });
   f.room.members.push(create(contract.PartnerNetworkActorSchema, { id: "known-guest", kind: "human", state: "joined", name: "Alex" }));
   await mount(f);
@@ -529,6 +531,9 @@ it("sets the companion's trusted member from its original mobile group settings"
   await click("Group settings");
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(Array.from(dialog.querySelectorAll('[role="checkbox"]'), button => button.textContent)).toEqual(["Alex"]);
+  await click(contract.partnerNetworkMessages("en").guestMemory, dialog);
+  expect(f.manage).toHaveBeenLastCalledWith(expect.objectContaining({ action: "set-guest-requests", actorId: "partner",
+    guestRequests: { trustedOnly: true, trustedMemberIds: [], allowGuestMemory: true } }), expect.anything());
   await click("Alex", dialog);
   expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", expectedRevision: 1n,
     action: "set-guest-requests", actorId: "partner", guestRequests: { trustedOnly: true, trustedMemberIds: ["known-guest"] } }), expect.anything());

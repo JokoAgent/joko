@@ -623,15 +623,21 @@ describe("Shared conversation UI receipts", () => {
 
   it("sets the companion's trusted member from its original Web group settings", async () => {
     const f = setup();
-    const group = create(wire.PartnerNetworkRoomSchema, { ...room, supportsGuestRequests: true,
+    const group = create(wire.PartnerNetworkRoomSchema, { ...room, supportsGuestRequests: true, supportsGuestMemory: true,
       members: [room.members[0]!, create(wire.PartnerNetworkActorSchema, { ...room.members[1]!,
-        guestRequests: create(wire.PartnerNetworkGuestRequestsSchema, { trustedOnly: true }) }),
+        guestAccess: "chat", guestRequests: create(wire.PartnerNetworkGuestRequestsSchema, { trustedOnly: true }) }),
         create(wire.PartnerNetworkActorSchema, { id: "known-guest", kind: "human", state: "joined", name: "Alex" })] });
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
     f.api.managePartnerNetwork.mockResolvedValue(create(wire.ManagePartnerNetworkResponseSchema, { room: group }));
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
-    const alex = [...document.querySelectorAll<HTMLLabelElement>('[role="dialog"] label')].find(label => label.textContent === "Alex");
+    const labels = [...document.querySelectorAll<HTMLLabelElement>('[role="dialog"] label')];
+    const allowMemory = labels.find(label => label.textContent === wire.partnerNetworkMessages("en").guestMemory)?.querySelector<HTMLInputElement>("input");
+    expect(allowMemory?.checked).toBe(false);
+    await act(async () => { allowMemory!.click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenLastCalledWith(expect.objectContaining({ action: "set-guest-requests", actorId: "partner",
+      guestRequests: { trustedOnly: true, trustedMemberIds: [], allowGuestMemory: true } }), expect.anything());
+    const alex = labels.find(label => label.textContent === "Alex");
     const choice = alex?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     expect(choice?.checked).toBe(false);
     await act(async () => { choice!.click(); await settle(); });

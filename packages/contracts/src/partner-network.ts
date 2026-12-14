@@ -19,7 +19,7 @@ export function partnerNetworkActorName(actor: PartnerNetworkActor, room: Partne
 export function partnerNetworkGuestChoices(room: PartnerNetworkRoom, actor: PartnerNetworkActor) {
   const members = room.members.filter(member => member.kind === "human" && member.state === "joined" && member.id !== actor.ownerId);
   const trusted = members.filter(member => actor.guestRequests?.trustedMemberIds.includes(member.id)).map(member => member.id);
-  return { members, trusted, trustedOnly: actor.guestRequests?.trustedOnly === true };
+  return { members, trusted, trustedOnly: actor.guestRequests?.trustedOnly === true, allowGuestMemory: actor.guestRequests?.allowGuestMemory === true };
 }
 export function partnerNetworkPlanMembers(room: PartnerNetworkRoom, requesterId: string): PartnerNetworkActor[] {
   return room.members.filter(actor => actor.kind === "partner" && actor.state === "joined"
@@ -58,6 +58,7 @@ export function partnerNetworkMessages(locale: string) {
     sendRejected: "发送被拒绝", discardSend: "丢弃", discardUnknownSend: "发送结果尚未确认。丢弃本机记录后，将无法从这里重试这条消息。确定丢弃？",
     searchMembers: "搜索成员姓名或拼音", noMatchingMembers: "没有匹配的成员", moreReactions: "更多表情",
     trustedGuestRequests: "仅信任的成员可向此伙伴提问",
+    guestMemory: "允许访客使用此伙伴的只读记忆",
     allPartners: "所有伙伴", allowMentionAllPartners: "允许点名所有伙伴", partnerBroadcastDisabled: "群主尚未允许点名所有伙伴。",
     queue: "发言队列", talkTurn: "说说看法", speaking: "正在说", spoken: "说完了", queueCount: "共 {count} 位", collapse: "收起", nextSpeaker: "继续", endQueue: "结束", stopAll: "全部停止", notesForSpeaker: "补充会交给正在发言的伙伴", follow: "关注", following: "已关注", newReplies: "{count} 条新回复", mentionedYou: "@你", threadUpdates: "话题有新回复", threadList: "本群话题", otherThreads: "其他话题", newRepliesDivider: "新回复", resizeThread: "调整话题面板宽度",
     title: "群聊", create: "发起群聊", join: "输入邀请链接…", name: "群名", yourName: "你的昵称", invite: "邀请成员", invitation: "邀请链接", preview: "读取邀请", accept: "接受并加入", close: "关闭", joinedEvent: "加入了群聊", share: "分享", shareToMain: "贴回主群", sourceUnavailable: "原回复暂时无法查看", selectMessage: "选择消息", openTask: "打开任务", taskRunning: "任务进行中", taskWaiting: "等你确认", taskCompleted: "任务已完成", taskFailed: "任务未完成", taskTimedOut: "任务已超时", taskCancelled: "任务已停止",
@@ -72,6 +73,7 @@ export function partnerNetworkMessages(locale: string) {
     sendRejected: "Send rejected", discardSend: "Discard", discardUnknownSend: "Delivery is unconfirmed. Discarding the local record removes the option to retry this send here. Discard it?",
     searchMembers: "Search members by name or pinyin", noMatchingMembers: "No matching members", moreReactions: "More reactions",
     trustedGuestRequests: "Only trusted members can ask this companion",
+    guestMemory: "Let guests use this companion’s read-only memory",
     allPartners: "All companions", allowMentionAllPartners: "Allow mentioning all companions", partnerBroadcastDisabled: "The group owner has not enabled mentions for all companions.",
     queue: "Speaking queue", talkTurn: "Share your view", speaking: "Speaking", spoken: "Finished", queueCount: "{count} speakers", collapse: "Collapse", nextSpeaker: "Continue", endQueue: "End", stopAll: "Stop all", notesForSpeaker: "Notes go to the companion who is speaking", follow: "Follow", following: "Following", newReplies: "{count} new replies", mentionedYou: "@you", threadUpdates: "New thread replies", threadList: "Threads in this group", otherThreads: "Other threads", newRepliesDivider: "New replies", resizeThread: "Resize thread panel",
     title: "Group conversations", create: "Start a group", join: "Enter invitation link…", name: "Group name", yourName: "Your display name", invite: "Invite people", invitation: "Invitation link", preview: "Read invitation", accept: "Accept and join", close: "Close", joinedEvent: "joined the group", share: "Share", shareToMain: "Share to main conversation", sourceUnavailable: "The original reply is unavailable", selectMessage: "Select message", openTask: "Open task", taskRunning: "Task in progress", taskWaiting: "Waiting for your decision", taskCompleted: "Task completed", taskFailed: "Task unfinished", taskTimedOut: "Task timed out", taskCancelled: "Task stopped",
