@@ -128,6 +128,42 @@ describe("mobile Home presentation", () => {
     }
     expect(input.sessions.find(session => session.sessionId === "aside")?.hidden).toBe(false);
   });
+
+  it("excludes active collaboration Workers from ordinary navigation while retaining archived Workers as history", () => {
+    const input = create(SnapshotSchema, {
+      ...snapshot,
+      sessions: [
+        ...snapshot.sessions,
+        {
+          ...snapshot.sessions[1]!,
+          sessionId: "worker-active",
+          displayName: "Active Worker",
+          archived: false,
+          collaborationWorker: true
+        },
+        {
+          ...snapshot.sessions[3]!,
+          sessionId: "worker-archived",
+          displayName: "Archived Worker",
+          archived: true,
+          collaborationWorker: true
+        }
+      ]
+    });
+    const activeIds = buildMobileHomeSections({ snapshot: input, statusFilter: "active", query: "", labels })
+      .flatMap(section => section.items.map(item => item.session.sessionId));
+    expect(activeIds).not.toContain("worker-active");
+    expect(activeIds).not.toContain("worker-archived");
+
+    const archivedIds = buildMobileHomeSections({ snapshot: input, statusFilter: "archived", query: "", labels })
+      .flatMap(section => section.items.map(item => item.session.sessionId));
+    expect(archivedIds).toContain("worker-archived");
+    expect(archivedIds).not.toContain("worker-active");
+
+    const searchAllIds = buildMobileHomeSections({ snapshot: input, statusFilter: "all", query: "worker", labels })
+      .flatMap(section => section.items.map(item => item.session.sessionId));
+    expect(searchAllIds).toEqual(["worker-archived"]);
+  });
   it("keeps pinned tasks separate and groups active Dialogue and project tasks in stable recent order", () => {
     const sections = buildMobileHomeSections({ snapshot, statusFilter: "active", query: "", labels });
     expect(sections.map((section) => [section.key, section.items.map((item) => item.session.sessionId)])).toEqual([

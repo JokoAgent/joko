@@ -442,6 +442,11 @@ message Session {
   // Online owner-only snooze for a Partner's canonical conversation. This
   // does not allow ordinary task completion, archive or offline mutations.
   optional bool partner_snooze_allowed = 43;
+  // Service-proven collaboration Worker ownership (local or paired). Active
+  // Worker conversations stay under their Lead's Worker tree; archived Worker
+  // conversations are read-only history and cannot be unarchived through
+  // ordinary task controls.
+  optional bool collaboration_worker = 44;
 }
 
 enum LocalAppToolPolicy {

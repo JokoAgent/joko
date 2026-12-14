@@ -407,6 +407,36 @@ describe("durable task lifecycle cleanup", () => {
       expectedBackendInstanceGeneration: 0,
       updatedAt: 2
     });
+    fixture.store.appendEvent({
+      id: "worker-msg-1",
+      sessionId: workerSessionId,
+      targetId: "target",
+      backendId: "backend",
+      generation: 0,
+      traceId: "worker-trace",
+      payload: {
+        type: "message_complete",
+        role: "assistant",
+        blocks: [{ kind: "text", text: "collaborationworkerwitness active transcript" }]
+      }
+    });
+
+    // While active (unarchived), the local Worker carries collaborationWorker=true on getSession,
+    // stays excluded from ordinary listSessions/title search and owner-wide message search,
+    // but remains searchable when scoped directly to its own sessionId.
+    const activeWorkerDetail = await services.session.getSession(
+      create(contract.GetSessionRequestSchema, { sessionId: workerSessionId }),
+      context()
+    );
+    expect(activeWorkerDetail.session?.collaborationWorker).toBe(true);
+    const activeListed = await services.session.listSessions(
+      create(contract.ListSessionsRequestSchema, { searchQuery: "Worker" }),
+      context()
+    );
+    expect((activeListed.sessions ?? []).map((item) => item.sessionId)).not.toContain(workerSessionId);
+    expect(fixture.store.searchSessionMessages({ scope: { owner: true }, query: "collaborationworkerwitness" }).matches).toEqual([]);
+    expect(fixture.store.searchSessionMessages({ scope: { sessionId: workerSessionId }, query: "collaborationworkerwitness" }).matches).toHaveLength(1);
+
     const stopped = fixture.store.updateCollaborationWorkerState({
       workerId: reservedWorker.id,
       callerLeadSessionId: fixture.sessionId,
@@ -424,6 +454,19 @@ describe("durable task lifecycle cleanup", () => {
     });
     const storedWorkerSession = fixture.store.getSession(workerSessionId);
     fixture.store.updateSession(workerSessionId, { archived: true }, storedWorkerSession.revision, 3);
+
+    // Once archived, the Worker appears in archived list/search as read-only history with collaborationWorker=true.
+    const archivedListed = await services.session.listSessions(
+      create(contract.ListSessionsRequestSchema, { archived: true, searchQuery: "Worker" }),
+      context()
+    );
+    expect(archivedListed.sessions).toContainEqual(expect.objectContaining({
+      sessionId: workerSessionId,
+      archived: true,
+      collaborationWorker: true
+    }));
+    expect(fixture.store.searchSessionMessages({ scope: { owner: true }, query: "collaborationworkerwitness" }).matches.map((m) => m.sessionId))
+      .toEqual([workerSessionId]);
 
     await expect(services.operation.submitOperation(
       archiveRequest(fixture.connection.id, "unarchive-collab-worker", workerSessionId, false),
@@ -664,11 +707,27 @@ function createFixture() {
   const releaseWorktree = vi.fn(async (_id: string) => undefined);
   const closeGitSafety = vi.fn(async (_id: string) => undefined);
   const closeTerminals = vi.fn(async (_id: string) => undefined);
-  const host = durableMutationHost(store, connection, {
-    closeIfActive,
-    deleteNativeSession,
-    prepareSessionLifecycleClose
-  });
+  const host = Object.assign(
+    durableMutationHost(store, connection, {
+      closeIfActive,
+      deleteNativeSession,
+      prepareSessionLifecycleClose
+    }),
+    {
+      sideChatSourceAllowed: () => false,
+      historyForkSourceAllowed: () => false,
+      historyRewindAllowed: () => false,
+      localAppToolPolicy: () => undefined,
+      inboxSnoozeAllowed: () => false,
+      partnerSnoozeAllowed: () => false,
+      composerDraftSync: () => false,
+      isSessionActive: () => false,
+      getSessionRuntimeModel: () => undefined,
+      getSessionModelOptions: () => undefined,
+      getSessionRuntimeControl: () => ({}),
+      resolveContextDefaults: () => undefined
+    }
+  );
   return {
     directory,
     store,

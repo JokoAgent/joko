@@ -16,3 +16,20 @@ export function sessionPairedWorkerOrigin(store: OperationalStore, sessionId: st
   if (!binding || binding.sessionId !== sessionId || binding.openingRejected || binding.state === "opening") return undefined;
   return { source: binding.source, released: binding.state === "released" || binding.state === "archived" };
 }
+
+/**
+ * Authoritative service-owned collaboration Worker identity (local or paired).
+ * Active Worker sessions stay inside their Lead's Worker tree; archived Worker
+ * sessions are read-only history and cannot be unarchived via ordinary task controls.
+ */
+export function isCollaborationWorkerSession(store: OperationalStore, sessionId: string): boolean {
+  let hasIncomingPairedWorker = false;
+  try {
+    hasIncomingPairedWorker = readIndexedWorker(store, sessionId) !== undefined;
+  } catch {
+    hasIncomingPairedWorker = true;
+  }
+  return hasIncomingPairedWorker
+    || store.findCollaborationWorkerBySession?.(sessionId) !== undefined
+    || store.sessionCreationServiceKind(sessionId) === "collaboration";
+}

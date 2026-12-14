@@ -146,6 +146,19 @@ describe("SessionHeaderActionsMenu", () => {
     expect(callbacks.onOpenProjectSettings).toHaveBeenCalledWith("project-1");
   });
 
+  it("disables ordinary unarchive for archived collaboration Worker sessions", async () => {
+    const callbacks = callbackProps();
+    const container = await renderMenu({
+      ...callbacks,
+      session: { ...session, archived: true, collaborationWorker: true }
+    });
+    const unarchiveButton = button(container, "session.unarchive") as HTMLButtonElement;
+    expect(unarchiveButton.disabled).toBe(true);
+    expect(unarchiveButton.title).toBe("session.collaborationWorkerRestoreUnavailable");
+    await click(unarchiveButton);
+    expect(callbacks.onArchive).not.toHaveBeenCalled();
+  });
+
   it("moves through the project picker, exposes Continue on another node inside Move submenu, and reports selected actions", async () => {
     const callbacks = callbackProps();
     const container = await renderMenu(callbacks);

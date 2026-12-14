@@ -130,7 +130,8 @@ export function SwipeableSessionRow({
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale,
         session.archived ? "home.swipe.restoreTask" : "home.swipe.archiveTask")}
-        accessibilityState={{ disabled }} disabled={disabled}
+        accessibilityState={{ disabled: disabled || (session.archived && session.collaborationWorker === true) }}
+        disabled={disabled || (session.archived && session.collaborationWorker === true)}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onArchive(session); })}
         style={[styles.actionButton, { backgroundColor: colors.negative }]}>
         <Text style={[styles.actionText, styles.lightText]}>{mobileMessage(locale,

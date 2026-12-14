@@ -108,7 +108,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   const workspaces = new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace]));
   const titleScores = new Map<string, number>();
   const items = snapshot.sessions.flatMap((session): MobileHomeSessionItem[] => {
-    if (session.hidden || session.derivationOrigin?.sideChat) return [];
+    if (session.hidden || session.derivationOrigin?.sideChat || (session.collaborationWorker && !session.archived)) return [];
     if (inboxLabels === undefined && options.statusFilter === "active" && session.archived) return [];
     if (inboxLabels === undefined && options.statusFilter === "archived" && !session.archived) return [];
     if (inboxLabels !== undefined && session.provisionalDraftId) return [];

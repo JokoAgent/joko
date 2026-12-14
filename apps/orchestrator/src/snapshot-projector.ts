@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { acceptedInputTrace } from "./input-trace.js";
 import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js";
-import { sessionPairedWorkerOrigin } from "./paired-worker-binding.js";
+import { isCollaborationWorkerSession, sessionPairedWorkerOrigin } from "./paired-worker-binding.js";
 import { readProvisionalSession } from "./session-prewarm.js";
 import { sessionTaskActivity } from "./session-task-activity.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
@@ -207,6 +207,7 @@ export function sessionProjectionContext(
     ...(options.localAppToolPolicy === undefined ? {} : { localAppToolPolicy: options.localAppToolPolicy }),
     taskSource: readSessionTaskSource(store, session.descriptor.id),
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
+    ...(isCollaborationWorkerSession(store, session.descriptor.id) ? { collaborationWorker: true } : {}),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
     partnerSnoozeAllowed: options.partnerSnoozeAllowed,
     composerDraftSync: options.composerDraftSync,

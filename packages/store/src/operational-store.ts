@@ -15029,6 +15029,7 @@ export class OperationalStore {
     const scopeClause = scope.kind === "owner"
       ? ""
       : scope.kind === "session" ? " AND event.session_id = ?" : " AND event.target_id = ?";
+    const workerVisibilityClause = activeCollaborationWorkerExclusionSql(scope.kind);
     const scopeParams = scope.kind === "owner" ? [] : [scope.id];
     const structured = messageSearchStructuredFilterSql(filters, "event", "session");
     const publicTaskClause = input.publicTaskMessagesOnly
@@ -15054,7 +15055,7 @@ export class OperationalStore {
         SELECT event.session_id, ${timelineItemSql} AS timeline_item_id
         FROM message_search_fts
         JOIN events AS event ON event.global_cursor = message_search_fts.rowid
-        JOIN product_sessions AS session ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
+        JOIN product_sessions AS session ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0${workerVisibilityClause}
         WHERE ${candidateClause}
           AND event.global_cursor <= ?${scopeClause}${structured.clause}${publicTaskClause}
           ${nativeVisibility?.clause("event") ?? ""}
@@ -15086,7 +15087,7 @@ export class OperationalStore {
           ) AS score
         FROM message_search_fts
         JOIN events AS event ON event.global_cursor = message_search_fts.rowid
-        JOIN product_sessions AS session ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
+        JOIN product_sessions AS session ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0${workerVisibilityClause}
         WHERE ${candidateClause}
           AND event.global_cursor <= ?${scopeClause}${structured.clause}${publicTaskClause}
           ${nativeVisibility?.clause("event") ?? ""}
@@ -15246,7 +15247,7 @@ export class OperationalStore {
         FROM events AS event
         JOIN message_search_fts ON message_search_fts.rowid = event.global_cursor
         JOIN product_sessions AS session
-          ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
+          ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0${activeCollaborationWorkerExclusionSql(input.scope.kind)}
         WHERE ${ftsClause}event.global_cursor <= ?${scopeClause}${structured.clause}${publicTaskClause}
           ${input.nativeVisibility.clause("event")}
       ),
@@ -15414,7 +15415,7 @@ export class OperationalStore {
         FROM message_search_fts
         JOIN events AS event ON event.global_cursor = message_search_fts.rowid
         JOIN product_sessions AS session
-          ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
+          ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0${activeCollaborationWorkerExclusionSql(input.scope.kind)}
         WHERE ${candidateClause}
           AND event.global_cursor <= ?${scopeClause}${structured.clause}
           ${input.nativeVisibility.clause("event")}
@@ -15457,7 +15458,7 @@ export class OperationalStore {
               ON embedding.event_cursor = ${MESSAGE_SEARCH_VECTOR_TABLE}.rowid
             JOIN events AS event ON event.global_cursor = ${MESSAGE_SEARCH_VECTOR_TABLE}.rowid
             JOIN product_sessions AS session
-              ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
+              ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0${activeCollaborationWorkerExclusionSql(input.scope.kind)}
             WHERE ${MESSAGE_SEARCH_VECTOR_TABLE}.provider_id = ?
               AND ${MESSAGE_SEARCH_VECTOR_TABLE}.provider_generation_id = ?
               AND ${MESSAGE_SEARCH_VECTOR_TABLE}.model_id = ?
@@ -15549,7 +15550,7 @@ export class OperationalStore {
       FROM events AS event
       JOIN message_search_fts ON message_search_fts.rowid = event.global_cursor
       JOIN product_sessions AS session
-        ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
+        ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0${activeCollaborationWorkerExclusionSql(input.scope.kind)}
       WHERE event.global_cursor IN (${placeholders})
     `).all(...fused.map((entry) => asSqlInteger(entry.eventCursor))) as Row[];
     const ranked = fairMessageSearchRows(materialized.map((row) => {
@@ -15656,7 +15657,7 @@ export class OperationalStore {
         JOIN message_embedding_records AS embedding ON embedding.event_cursor = knn.rowid
         JOIN events AS event ON event.global_cursor = knn.rowid
         JOIN product_sessions AS session
-          ON session.id = event.session_id AND session.deleted_at IS NULL
+          ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0${activeCollaborationWorkerExclusionSql(input.scope.kind)}
         WHERE embedding.provider_id = ?
           AND embedding.provider_generation_id = ?
           AND embedding.model_id = ? AND embedding.dimensions = ?
@@ -22586,6 +22587,15 @@ function normalizeMessageSearchRetrieval(
   return `hybrid:${nonBlank(providerId, "Message embedding Provider ID")}:` +
     `${nonBlank(providerGenerationId, "Message embedding Provider generation ID")}:` +
     `${nonBlank(modelId, "Message embedding model ID")}`;
+}
+
+function activeCollaborationWorkerExclusionSql(scopeKind: "owner" | "target" | "session"): string {
+  if (scopeKind === "session") return "";
+  return " AND (session.archived = 1 OR ("
+    + "NOT EXISTS (SELECT 1 FROM collaboration_workers AS cw WHERE cw.session_id = session.id)"
+    + " AND NOT EXISTS (SELECT 1 FROM settings AS pws WHERE pws.scope_type = 'service' AND pws.scope_id = session.id AND pws.key = 'paired-worker-execution-v1')"
+    + " AND NOT EXISTS (SELECT 1 FROM operations AS cwo WHERE cwo.status = 'completed' AND json_extract(cwo.response_json, '$.sessionId') = session.id AND (cwo.kind = 'create_collaboration_worker_session' OR (cwo.kind = 'import_portable_session' AND json_extract(cwo.body_json, '$.taskCopy.kind') = 'worker')))"
+    + "))";
 }
 
 function normalizedEmbeddingModelIdentity(value: string): string {

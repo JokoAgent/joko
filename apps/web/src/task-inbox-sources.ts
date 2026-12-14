@@ -14,7 +14,7 @@ export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "sched
     }
   }
   return snapshot.sessions.flatMap(session => {
-    if (session.hidden || session.derivationOrigin?.sideChat || session.provisionalDraftId) return [];
+    if (session.hidden || session.derivationOrigin?.sideChat || session.provisionalDraftId || (session.collaborationWorker && !session.archived)) return [];
     const unreadActivityAt = Math.max(unreadRunTimes.get(session.id) ?? 0, session.attention?.unread ? session.attention.updatedAt : 0);
     return [{ session, subscribed: followed.has(session.id) || (session.automationOrigin !== undefined && enabledIds.has(session.automationOrigin.scheduleId)),
       awaiting: awaiting.has(session.id) || session.state === "waiting" || session.attention?.unread === true && session.attention.kind === "error",
@@ -33,9 +33,9 @@ export function cachedInboxSources(profile: ConnectionProfile, caches: readonly 
   const cache = cachedInboxForProfile(profile, caches);
   return cache?.sessions.flatMap(row => {
     const inbox = row.inbox;
-    if (!inbox || !row.backendId) return [];
+    if (!inbox || !row.backendId || (row.collaborationWorker && !row.archived)) return [];
     return [{ session: { id: row.id, name: row.name, backendId: row.backendId, targetId: inbox.targetId, generation: BigInt(inbox.generation),
-      state: row.state, pinned: row.pinned, archived: row.archived, updatedAt: row.lastActivityAt,
+      state: row.state, pinned: row.pinned, archived: row.archived, ...(row.collaborationWorker ? { collaborationWorker: true } : {}), updatedAt: row.lastActivityAt,
       lastUserInputAt: inbox.lastUserInputAt, snooze: inbox.snooze, inboxSnoozeAllowed: inbox.allowed },
       subscribed: inbox.subscribed, awaiting: row.interactionKind !== undefined || row.state === "waiting" || row.attentionUnread === true && row.attentionKind === "error",
       unread: row.attentionUnread === true || inbox.unreadActivityAt !== undefined, unreadActivityAt: inbox.unreadActivityAt, teammate: inbox.teammate }];

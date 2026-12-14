@@ -287,6 +287,7 @@ import {
   clearProviderRateLimit,
   providerRateLimitSettingKey
 } from "./provider-rate-limit.js";
+import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
 import { incomingPairedWorker, isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import {
   PROVIDER_ACCOUNT_USAGE_CAPABILITY,
@@ -3156,7 +3157,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         includeArchived: request.archived ?? true,
         includeDeleted: false,
         excludeHidden: true
-      });
+      }).filter((item) => item.descriptor.archived || !isCollaborationWorkerSession(dependencies.store, item.descriptor.id));
       if (request.backendId !== "") records = records.filter((item) => item.descriptor.backendId === request.backendId);
       if (request.archived !== undefined) records = records.filter((item) => item.descriptor.archived === request.archived);
       if (request.searchQuery !== "") {
@@ -9907,15 +9908,7 @@ function assertNotActiveCollaborationWorkerSession(store: OperationalStore, sess
 }
 
 function assertCanUnarchiveCollaborationWorkerSession(store: OperationalStore, sessionId: string): void {
-  let hasIncomingPairedWorker = false;
-  try {
-    hasIncomingPairedWorker = incomingPairedWorker(store, sessionId) !== undefined;
-  } catch {
-    hasIncomingPairedWorker = true;
-  }
-  if (hasIncomingPairedWorker
-    || store.findCollaborationWorkerBySession?.(sessionId) !== undefined
-    || store.sessionCreationServiceKind(sessionId) === "collaboration") {
+  if (isCollaborationWorkerSession(store, sessionId)) {
     throw new ConnectError("Archived collaboration Worker conversations are read-only and cannot be unarchived.", Code.FailedPrecondition);
   }
 }

@@ -648,7 +648,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     setSidebarNotice(message);
     props.onNotice?.(message);
   }, [props.onNotice]);
-  const navigationSessions = useMemo(() => snapshot.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat), [snapshot.sessions]);
+  const navigationSessions = useMemo(() => snapshot.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat && (!session.collaborationWorker || session.archived)), [snapshot.sessions]);
   const localSearchProjectIds = useMemo(() => typeof messageSearchProjects === "string" ? "all" as const : messageSearchProjects
     .filter((project) => project.profileKey === localSearchProfileKey).map((project) => project.projectId), [localSearchProfileKey, messageSearchProjects]);
   // Navigation membership can change independently of the execution target.
@@ -3062,7 +3062,7 @@ export function projectRemoteMachineSearchResults(
     {
       source,
       targetsById: new Map(source.snapshot.targets.map((target) => [target.id, target] as const)),
-      sessionsById: new Map(source.snapshot.sessions.filter((session) => !session.hidden && !session.derivationOrigin?.sideChat).map((session) => [session.id, session] as const))
+      sessionsById: new Map(source.snapshot.sessions.filter((session) => !session.hidden && !session.derivationOrigin?.sideChat && (!session.collaborationWorker || session.archived)).map((session) => [session.id, session] as const))
     }
   ] as const));
   const profilesAreBounded = filters.profiles !== undefined;
@@ -3107,7 +3107,7 @@ export function projectRemoteMachineSearchResults(
       const key = federatedSessionSearchKey(cache.profileId, rawSession.id);
       if (filters.deletedKeys?.has(key)) continue;
       const session = resolveEffectiveRemoteSession(cache.profileId, cache.serverId, rawSession);
-      if (session === undefined) continue;
+      if (session === undefined || (session.collaborationWorker && !session.archived)) continue;
       if (!inScope(cache.profileId, session.id)) continue;
       if (filters.status === "active" && session.archived) continue;
       if (filters.status === "archived" && !session.archived) continue;

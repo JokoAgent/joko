@@ -101,7 +101,7 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
                 {(session.inboxSnoozeAllowed || session.partnerSnoozeAllowed && !offline) && !session.archived && <Button disabled={!editable} onClick={() => onSnooze(session)}>
                   {t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
                 </Button>}
-                {(session.archived || session.inboxSnoozeAllowed) && !(subscribed && section === "working") && <Button
+                {((session.archived && !session.collaborationWorker) || (!session.archived && session.inboxSnoozeAllowed)) && !(subscribed && section === "working") && <Button
                   disabled={!editable || offline && session.archived || !session.archived && (session.state === "running" || session.state === "retrying"
                     || (subscribed || session.pinned) && !unread)}
                   onPointerEnter={event => freeze(event.currentTarget)} onPointerLeave={unfreeze}

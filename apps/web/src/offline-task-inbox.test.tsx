@@ -6,6 +6,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { AppController, ControllerState } from "./controller.js";
 import { emptySnapshot, type ConnectionProfile, type SessionView } from "./model.js";
+import { TaskInboxPage } from "./components/TaskInboxPage.js";
+import { liveInboxSources } from "./task-inbox-sources.js";
 import { useOfflineTaskInbox } from "./offline-task-inbox.js";
 
 it.each(["indefinitely", "complete"] as const)("keeps an offline inbox action through another profile and replays its exact operation only on the originating device (%s)", async choice => {
@@ -54,5 +56,47 @@ it.each(["indefinitely", "complete"] as const)("keeps an offline inbox action th
     await act(async () => root.unmount());
     if (oldLocks) Object.defineProperty(navigator, "locks", oldLocks); else Reflect.deleteProperty(navigator, "locks");
     localStorage.clear(); vi.unstubAllGlobals();
+  }
+});
+
+it("excludes active collaboration Workers from inbox sources and omits ordinary Unarchive for archived Workers", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const activeWorker = { id: "worker-active", name: "Active Worker", backendId: "b", targetId: "t", generation: 1n, updatedAt: 10, archived: false, pinned: false, state: "idle", inboxSnoozeAllowed: true, collaborationWorker: true } as unknown as SessionView;
+  const archivedWorker = { id: "worker-archived", name: "Archived Worker", backendId: "b", targetId: "t", generation: 1n, updatedAt: 20, archived: true, pinned: false, state: "archived", inboxSnoozeAllowed: false, collaborationWorker: true } as unknown as SessionView;
+  const archivedOrdinary = { id: "ordinary-archived", name: "Archived Ordinary", backendId: "b", targetId: "t", generation: 1n, updatedAt: 30, archived: true, pinned: false, state: "archived", inboxSnoozeAllowed: false } as unknown as SessionView;
+  const snapshot = { ...emptySnapshot(), sessions: [activeWorker, archivedWorker, archivedOrdinary] };
+  const sources = liveInboxSources(snapshot);
+  expect(sources.map((item) => item.session.id)).toEqual(["worker-archived", "ordinary-archived"]);
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const onDone = vi.fn();
+  try {
+    await act(async () => {
+      root.render(<TaskInboxPage
+        snapshot={snapshot}
+        editable
+        offline={false}
+        pendingEntries={[]}
+        locale="en"
+        navigationOpen
+        onOpenNavigation={() => undefined}
+        onSnooze={() => undefined}
+        onDone={onDone}
+        t={(key) => key}
+      />);
+    });
+    const rows = Array.from(container.querySelectorAll("li"));
+    const workerRow = rows.find((row) => row.textContent?.includes("Archived Worker"));
+    const ordinaryRow = rows.find((row) => row.textContent?.includes("Archived Ordinary"));
+    expect(workerRow).toBeDefined();
+    expect(ordinaryRow).toBeDefined();
+    expect(workerRow?.textContent).not.toContain("session.unarchive");
+    expect(ordinaryRow?.textContent).toContain("session.unarchive");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
   }
 });

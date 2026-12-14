@@ -43,6 +43,7 @@ export interface MachineSessionCacheView {
   readonly project?: { readonly id: string; readonly name: string; readonly pinned?: true } | null;
   readonly pinned: boolean;
   readonly archived: boolean;
+  readonly collaborationWorker?: boolean;
   readonly lastActivityAt: number;
   readonly attentionKind?: SessionAttentionView["kind"];
   readonly attentionUnread?: boolean;
@@ -56,7 +57,7 @@ export interface MachineSessionCacheView {
 }
 
 export type InboxTaskView = Pick<SessionView, "id" | "name" | "generation" | "backendId" | "targetId" | "updatedAt"
-  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "partnerSnoozeAllowed">;
+  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "partnerSnoozeAllowed" | "collaborationWorker">;
 
 export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly session: T;
@@ -1592,6 +1593,7 @@ export interface SessionView {
   readonly taskSource?: { readonly extensionId: string; readonly installationId: string };
   readonly composerDraftSync?: boolean;
   readonly pairedWorkerOrigin?: { readonly deviceName: string; readonly leadTitle: string; readonly released: boolean };
+  readonly collaborationWorker?: boolean;
   readonly sideChatSourceAllowed?: boolean;
   readonly historyForkSourceAllowed?: boolean;
   /** Explicit host authority, never inferred from message deletion or native navigation. */

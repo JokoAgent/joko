@@ -2170,7 +2170,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           <MenuRow label={mobileMessage(locale, optionsSession?.pinned ? "common.unpin" : "common.pin")}
             onPress={() => scheduleOption("pin")} colors={colors} disabled={state.status !== "connected"} />
           <MenuRow label={mobileMessage(locale, optionsSession?.archived ? "common.restore" : "common.archive")}
-            onPress={() => scheduleOption("archive")} colors={colors} disabled={state.status !== "connected" && !canArchiveOffline(optionsSession)} />
+            onPress={() => scheduleOption("archive")} colors={colors}
+            disabled={(state.status !== "connected" && !canArchiveOffline(optionsSession)) || (optionsSession?.archived === true && optionsSession.collaborationWorker === true)} />
           <MenuRow label={mobileMessage(locale, "common.deleteTask")} onPress={() => scheduleOption("delete")} colors={colors}
             disabled={state.status !== "connected"} />
           <Action label={mobileMessage(locale, "common.cancel")} onPress={closeOptions} colors={colors} />
@@ -8479,7 +8480,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
                 return archiveMobileSession(client, session.sessionId, locale, current, () => { if (current()) onBack(); });
               });
             },
-            disabled: !headerSourceKey || headerRole.role === undefined || state.status !== "connected" || state.busy || attachmentBusy || voice.busy },
+            disabled: !headerSourceKey || headerRole.role === undefined || state.status !== "connected" || state.busy || attachmentBusy || voice.busy || (session?.archived === true && session.collaborationWorker === true) },
           { id: "delete" as const, label: mobileMessage(locale, "common.deleteTask"), destructive: true,
             onPress: deleteCurrentTask,
             disabled: !headerSourceKey || headerRole.role === undefined || state.status !== "connected" || state.busy || attachmentBusy || voice.busy }

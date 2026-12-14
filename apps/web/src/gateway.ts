@@ -17279,6 +17279,7 @@ function mapSession(
     name: session.displayName || "Untitled task",
     ...(session.pairedWorkerOrigin && { pairedWorkerOrigin: { deviceName: session.pairedWorkerOrigin.source?.deviceName ?? "",
       leadTitle: session.pairedWorkerOrigin.source?.leadTitle ?? "", released: session.pairedWorkerOrigin.released } }),
+    ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
     ...(session.taskSummary === "" ? {} : { summary: session.taskSummary }),
     state: sessionViewState(session.state, activeRun?.state),
     pinned: session.pinned,

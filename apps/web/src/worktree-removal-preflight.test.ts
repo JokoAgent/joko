@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
+  peerWorktreeArchiveBlocker,
   prefetchWorktreeRemovalPreflight,
   resetWorktreeRemovalPreflightCache,
   resolveWorktreeRemovalPreflight,
   summarizeWorktreeRemovalPreflights,
   summarizeSessionArchivePreflights
 } from "./worktree-removal-preflight.js";
+import type { SessionView } from "./model.js";
 
 afterEach(() => resetWorktreeRemovalPreflightCache());
 
@@ -84,5 +86,12 @@ describe("worktree removal preflight", () => {
     expect(await resolveWorktreeRemovalPreflight("owner", "throw", () => {
       throw new Error("transport setup failed");
     })).toBe("unknown");
+  });
+
+  test("blocks ordinary unarchive for archived collaboration Worker sessions while allowing ordinary task unarchive", () => {
+    const archivedWorker = { id: "w-1", archived: true, collaborationWorker: true } as unknown as SessionView;
+    const archivedOrdinary = { id: "s-1", archived: true } as unknown as SessionView;
+    expect(peerWorktreeArchiveBlocker(archivedWorker, false)).toBe("session.collaborationWorkerRestoreUnavailable");
+    expect(peerWorktreeArchiveBlocker(archivedOrdinary, false)).toBeUndefined();
   });
 });

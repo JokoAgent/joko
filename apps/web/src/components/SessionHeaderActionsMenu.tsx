@@ -29,6 +29,7 @@ import type { Translator } from "./types.js";
 import { TipSummary } from "./ui.js";
 import { CodeHostTaskPullRequest, type CodeHostLoginOwner } from "./CodeHostPullRequestLogin.js";
 import { TaskTagDot, taskTagDisplayName } from "./TaskTags.js";
+import { peerWorktreeArchiveBlocker } from "../worktree-removal-preflight.js";
 
 export interface SessionHeaderActionsMenuProps {
   readonly guestOnly?: boolean;
@@ -351,10 +352,19 @@ export function SessionHeaderActionsMenu({
           </button>
           <div className="menu-separator" role="separator" />
         </>}
-        <button type="button" role="menuitem" onClick={() => run(onArchive)}>
-          {session.archived ? <Undo2 aria-hidden="true" /> : <Archive aria-hidden="true" />}
-          {session.archived ? t("session.unarchive") : t("session.archive")}
-        </button>
+        {(() => {
+          const archiveBlocker = peerWorktreeArchiveBlocker(session, !session.archived);
+          return <button
+            type="button"
+            role="menuitem"
+            disabled={archiveBlocker !== undefined}
+            title={archiveBlocker === undefined ? undefined : t(archiveBlocker)}
+            onClick={() => run(onArchive)}
+          >
+            {session.archived ? <Undo2 aria-hidden="true" /> : <Archive aria-hidden="true" />}
+            {session.archived ? t("session.unarchive") : t("session.archive")}
+          </button>;
+        })()}
         <button type="button" role="menuitem" className="danger-text" onClick={() => run(onDelete)}>
           <Trash2 aria-hidden="true" />
           {t("session.delete")}

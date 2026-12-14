@@ -3,10 +3,12 @@ import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/con
 
 export type WorktreeRemovalPreflight = "clean" | "dirty" | "unknown";
 
-/** Only the checkout transition is unsupported, not metadata-only archive changes. */
+/** Only unsupported archive/restore transitions are blocked, not metadata-only archive changes. */
 export function peerWorktreeArchiveBlocker(session: SessionView, archived: boolean):
-  "session.peerWorktreeArchiveUnavailable" | "session.peerWorktreeRestoreUnavailable" | undefined {
-  if (session.remoteWorkspace?.kind !== "device_peer" || session.archived === archived) return undefined;
+  "session.peerWorktreeArchiveUnavailable" | "session.peerWorktreeRestoreUnavailable" | "session.collaborationWorkerRestoreUnavailable" | undefined {
+  if (session.archived === archived) return undefined;
+  if (!archived && session.collaborationWorker === true) return "session.collaborationWorkerRestoreUnavailable";
+  if (session.remoteWorkspace?.kind !== "device_peer") return undefined;
   if (archived && session.worktree?.state === "active") return "session.peerWorktreeArchiveUnavailable";
   if (!archived && session.worktree?.state === "preserved") return "session.peerWorktreeRestoreUnavailable";
   return undefined;
