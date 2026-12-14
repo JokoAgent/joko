@@ -22,6 +22,60 @@ it("reads false and zero cached results and expands uncached shared formulas fro
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 30_000);
 
+it("backpressures a fifth workbook, reuses the parser, and recovers after queued and running cancellation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-workbook-queue-"));
+  const queuedCancel = new AbortController(), runningCancel = new AbortController();
+  const dispatched: Worker[] = [];
+  let abortOnDispatch = false;
+  const postMessage = Worker.prototype.postMessage;
+  const observeDispatch = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker, ...args: Parameters<Worker["postMessage"]>
+  ) {
+    dispatched.push(this);
+    postMessage.apply(this, args);
+    if (abortOnDispatch) {
+      abortOnDispatch = false;
+      queueMicrotask(() => runningCancel.abort());
+    }
+  });
+  try {
+    const workbook = await createXlsxBuffer({ sheets: [
+      { name: "Metrics", rows: [["Version", 1], ["Revenue", 42]] },
+      { name: "Status", rows: [["Ready", true]] }
+    ] });
+    await writeFile(join(root, "report.xlsx"), workbook.buffer);
+    const input = { path: "report.xlsx" };
+    const first = readSheet(input, root);
+    const cancelled = expect(readSheet({ ...input, sheet: "Status" }, root, queuedCancel.signal))
+      .rejects.toMatchObject({ code: "SHEET_READ_FAILED", message: "Table read was cancelled." });
+    const third = readSheet({ ...input, sheet: "Metrics", startRow: 2, startColumn: 2, maxRows: 1 }, root);
+    const fourth = readSheet({ ...input, sheet: 2 }, root);
+    await expect(readSheet(input, root)).rejects.toMatchObject({ code: "READ_TIMEOUT", message: expect.stringContaining("pending") });
+    queuedCancel.abort();
+    await cancelled;
+    const replacement = readSheet({ ...input, sheet: "Status", startColumn: 2 }, root);
+    const rows = await Promise.all([first, third, fourth, replacement]);
+    expect(rows.map(result => result.rows)).toEqual([
+      [["Version", 1], ["Revenue", 42]], [[42]], [["Ready", true]], [[true]]
+    ]);
+    expect(dispatched).toHaveLength(4);
+    expect(new Set(dispatched).size).toBe(1);
+
+    abortOnDispatch = true;
+    const interrupted = expect(readSheet(input, root, runningCancel.signal))
+      .rejects.toMatchObject({ code: "SHEET_READ_FAILED", message: "Table read was cancelled." });
+    const recovered = readSheet({ ...input, sheet: "Status" }, root);
+    await interrupted;
+    expect((await recovered).rows).toEqual([["Ready", true]]);
+    expect(dispatched).toHaveLength(6);
+    expect(dispatched[4]).toBe(dispatched[0]);
+    expect(dispatched[5]).not.toBe(dispatched[4]);
+  } finally {
+    observeDispatch.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 it("keeps a large delimited read cancellable after handing it to the parser", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-delimited-cancellation-"));
   const controller = new AbortController();

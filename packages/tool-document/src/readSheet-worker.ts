@@ -165,10 +165,14 @@ async function read(request: ReadRequest): Promise<Readonly<Record<string, unkno
     endColumn: Math.max(request.startColumn - 1, endColumn), sheetName: worksheet.name, sheetNames };
 }
 
-void read(workerData as ReadRequest).then(
-  result => parentPort?.postMessage({ ok: true, result }),
-  error => {
+async function reply(request: ReadRequest): Promise<void> {
+  try {
+    parentPort?.postMessage({ ok: true, result: await read(request) });
+  } catch (error) {
     const expected = error instanceof WorkerReadError ? error : undefined;
     parentPort?.postMessage({ ok: false, code: expected?.code ?? "SHEET_READ_FAILED", ...(expected?.available ? { available: expected.available } : {}) });
   }
-);
+}
+
+if (workerData === null || workerData === undefined) parentPort?.on("message", (request: ReadRequest) => { void reply(request); });
+else void reply(workerData as ReadRequest);
