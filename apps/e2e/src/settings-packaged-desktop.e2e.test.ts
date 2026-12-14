@@ -25,7 +25,7 @@ import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
 const macPackagedIt = process.platform === "darwin" ? packagedIt : it.skip;
-const nativeFilePackagedIt = process.platform === "win32" || process.platform === "darwin" ? packagedIt : it.skip;
+const nativeSystemPackagedIt = process.platform === "win32" || process.platform === "darwin" ? packagedIt : it.skip;
 const instructions = "Keep the packaged window evidence in the task.";
 const revisedInstructions = "Use the latest instruction from the other window.";
 const streaming = "Toggle streaming fade-in motion";
@@ -73,7 +73,7 @@ packagedIt("imports original histories from the packaged Home and the current pr
   });
 });
 
-nativeFilePackagedIt("opens an original paired room image in the default system application from the packaged preview", { timeout: 150_000 }, async () => {
+nativeSystemPackagedIt("opens an original paired room image in the default system application from the packaged preview", { timeout: 150_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "packaged-room-reader" });
   const home = await fixture.pair("Room reader observer");
   const foreign = await RealPiSystemFixture.start({ taskSharing: true });
@@ -137,6 +137,47 @@ nativeFilePackagedIt("opens an original paired room image in the default system 
     console.info("Packaged room image opened", JSON.stringify({ platform: process.platform, byteCount: bytes.length,
       sha256: createHash("sha256").update(materialized).digest("hex") }));
   } finally { await foreign.close({ removeRoot: true }); }
+});
+
+nativeSystemPackagedIt("restores the original owner feed in the same packaged window after minimization and transport loss", { timeout: 110_000 }, async () => {
+  fixture = await OrchestratorE2eFixture.start();
+  const active = fixture, store = active.application.store;
+  const manager = await active.pair("Packaged feed observer");
+  const createTask = async (displayName: string) => sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+    createSessionMutation({ backendId: active.adapter().id, targetId: active.targetId(), displayName })));
+  const original = await createTask("Original task before minimizing Desktop");
+  const { application } = await launchSettingsDesktop(), page = await application.firstWindow();
+  const previousDevices = new Set(store.listDevices().map(device => device.id));
+  await pairSettingsDesktop(page, active);
+  const devices = store.listDevices().filter(device => !previousDevices.has(device.id));
+  expect(devices).toHaveLength(1);
+  const deviceId = devices[0]!.id;
+  const connect = store.listConnections().filter(connection => connection.deviceId === deviceId && connection.state === "active");
+  expect(connect).toHaveLength(1);
+  const connectionId = connect[0]!.id;
+  const row = (sessionId: string) => page.locator(`.sidebar button[data-session-id="${sessionId}"]`);
+  await row(original).click();
+  const pane = page.locator(`.session-pane[data-input-session-id="${original}"]`);
+  await pane.waitFor();
+  const documentOrigin = await page.evaluate(() => performance.timeOrigin);
+  const window = await application.browserWindow(page);
+  await window.evaluate(native => { native.minimize(); });
+  await expect.poll(() => window.evaluate(native => native.isMinimized())).toBe(true);
+  const resume = active.suspendPublicClientConnection(connectionId);
+  try {
+    const later = await createTask("Only task created while Desktop was disconnected");
+    await window.evaluate(native => { native.restore(); native.focus(); });
+    await expect.poll(() => window.evaluate(native => native.isMinimized())).toBe(false);
+    await expect.poll(() => resume.blockedRequests, { timeout: 25_000 }).toBeGreaterThan(0);
+    expect(await row(later).count()).toBe(0);
+    resume();
+    await row(later).waitFor({ timeout: 30_000 });
+    expect(await row(later).count()).toBe(1);
+    expect(await pane.isVisible()).toBe(true);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentOrigin);
+    expect(store.listConnections().filter(connection => connection.deviceId === deviceId).map(connection => connection.id))
+      .toEqual([connectionId]);
+  } finally { resume(); }
 });
 
 macPackagedIt("navigates and sends from the packaged macOS main window at its narrow split size", { timeout: 120_000 }, async () => {
