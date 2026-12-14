@@ -80,7 +80,7 @@ it("requires the original creation mutation, paired connection and typed nonprov
   expect(queuedTaskCreationReceipt(issued, "other-pair", result)).toEqual({ state: "unconfirmed" });
   expect(queuedTaskCreationReceipt(issued, profile.id, { ...result, mutation: mutation({ ...row.draft, name: "Other request" }) })).toEqual({ state: "unconfirmed" });
   expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result,
-    result: create(OperationResultSchema, { ...result.result, createdTaskRuntimeGeneration: 6n }) })))
+    result: create(OperationResultSchema, { payload: result.result?.payload, createdTaskRuntimeGeneration: 6n }) })))
     .toEqual({ state: "bindingChanged" });
   expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result, state: OperationState.CANCELLED, result: undefined,
     error: create(ErrorInfoSchema, { nativeSessionImpact: StateImpact.UNCHANGED, queueImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED }) })))
