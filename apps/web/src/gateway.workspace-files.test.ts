@@ -424,9 +424,9 @@ describe("formal Workspace Files gateway", () => {
       } })]) : idleStream()));
     try {
       await expect(gateway.listWorkspaceFiles("workspace-1")).resolves.toMatchObject({ paths: [previousPath, "notes/file.txt"] });
-      const watcher = gateway.watchWorkspaceFileChanges({ kind: "workspace", workspaceId: "workspace-1" });
+      const watcher = gateway.watchWorkspaceFileChanges({ kind: "workspace", workspaceId: "workspace-1" })[Symbol.asyncIterator]();
       await expect(watcher.next()).resolves.toMatchObject({ value: { kind: "renamed", previousPath, path } });
-      await watcher.return(undefined);
+      await watcher.return?.();
     } finally { gateway.disconnect(); }
   });
 
