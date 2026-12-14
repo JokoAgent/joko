@@ -133,7 +133,7 @@ export async function createSessionFromFirstInput(
 ): Promise<string> {
   const disposition = lifecycle?.disposition ?? { kind: "send" };
   assertFirstInputDisposition(api, disposition);
-  const { sessionId, generation } = await api.createSession(session);
+  const { sessionId, generation, creationGeneration } = await api.createSession(session);
   const revealBeforeAcceptance = disposition.kind !== "objective" || disposition.source === "slash";
   let presentationFailure: { readonly error: unknown } | undefined;
   if (revealBeforeAcceptance) {
@@ -146,6 +146,9 @@ export async function createSessionFromFirstInput(
   let recoveryAttempted = false;
   let acceptance: FirstInputAcceptance;
   try {
+    if (creationGeneration !== undefined && generation !== creationGeneration) {
+      throw new Error("The created task changed before its first input could be sent.");
+    }
     await lifecycle?.beforeFirstInput?.(sessionId);
     acceptance = await acceptFirstInput(
       api,

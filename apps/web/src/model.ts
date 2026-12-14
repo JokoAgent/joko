@@ -6843,7 +6843,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   acknowledgeSessionAttention(sessionId: string, throughCursor: TimelineHistoryCursorView): Promise<void>;
   acknowledgeSessionError(sessionId: string, throughCursor: TimelineHistoryCursorView): Promise<void>;
   deleteSession(sessionId: string, deleteNative: boolean): Promise<void>;
-  createSession(draft: NewSessionDraft): Promise<{ readonly sessionId: string; readonly generation: bigint }>;
+  createSession(draft: NewSessionDraft): Promise<{ readonly sessionId: string; readonly generation: bigint; readonly creationGeneration?: bigint }>;
   readSessionPreparation?(operationId: string, signal?: AbortSignal): Promise<SessionPreparationView>;
   prewarmSession?(sessionId: string, provisionalDraftId?: string, signal?: AbortSignal, expectedGeneration?: bigint): Promise<void>;
   discardProvisionalSession?(sessionId: string, provisionalDraftId: string, operationId: string, signal?: AbortSignal): Promise<void>;

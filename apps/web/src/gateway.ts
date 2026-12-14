@@ -3738,7 +3738,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "removeExtraDirectory", value: { extraDirectoryId } }, true);
   }
 
-  async createSession(draft: NewSessionDraft): Promise<{ readonly sessionId: string; readonly generation: bigint }> {
+  async createSession(draft: NewSessionDraft): ReturnType<OperationApi["createSession"]> {
     const mutation = this.sessionCreationMutation(draft);
     await this.prepareTargetWorkspace(draft.targetId, mutation.preconditions[0]!.expectedRevision!.value);
     const operation = await this.submit(mutation.payload, true, mutation.preconditions, undefined, undefined, draft.operationId);
@@ -3750,7 +3750,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
       throw new GatewayError("Orchestrator completed task creation without a valid task generation.");
     }
-    return { sessionId: payload.value.sessionId, generation };
+    const creationGeneration = operation.result?.createdTaskRuntimeGeneration;
+    if (creationGeneration !== undefined && (creationGeneration < 1n || creationGeneration > BigInt(Number.MAX_SAFE_INTEGER))) {
+      throw new GatewayError("Orchestrator returned an invalid original task generation.");
+    }
+    return { sessionId: payload.value.sessionId, generation, ...(creationGeneration === undefined ? {} : { creationGeneration }) };
   }
 
   private sessionCreationMutation(draft: NewSessionDraft): import("@joko/contracts").OperationMutation {

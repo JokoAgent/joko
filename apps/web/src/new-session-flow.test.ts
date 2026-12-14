@@ -23,6 +23,22 @@ const input: ComposerDraft = {
 };
 
 describe("lazy new-session dispatch", () => {
+  it("retains the original first input when the creation result projects a newer task generation", async () => {
+    const api = {
+      createSession: vi.fn(async () => ({ sessionId: "created", generation: 3n, creationGeneration: 2n })),
+      send: vi.fn(), restoreFirstInputDraft: vi.fn(async () => undefined)
+    };
+    const reveal = vi.fn(), beforeFirstInput = vi.fn();
+    const firstInput: ComposerDraft = { ...input, attachments: [{ id: "file", kind: "file", file: { name: "original.txt" } as File }] };
+    await expect(createSessionFromFirstInput(api, { ...session, operationId: "original-create" }, firstInput, reveal, { beforeFirstInput }))
+      .rejects.toThrow("The created task changed before its first input could be sent");
+    expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ operationId: "original-create" }));
+    expect(reveal).toHaveBeenCalledExactlyOnceWith("created");
+    expect(api.restoreFirstInputDraft).toHaveBeenCalledExactlyOnceWith("created", firstInput);
+    expect(beforeFirstInput).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
   it("opens an accepted project history from the create receipt without dispatching a first input", async () => {
     const api = {
       createSession: vi.fn(async () => ({ sessionId: "imported", generation: 1n })),
