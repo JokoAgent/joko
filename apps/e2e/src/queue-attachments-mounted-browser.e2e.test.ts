@@ -31,7 +31,8 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
       const input = queueItemFrom(await mutate(sendInputMutation(sessionId, generation, text)));
       store.transaction(transaction => {
         const row = transaction.getQueueItem(input.queueItemId);
-        const error = { code: "PREPARATION_DECLINED", phase: "dispatch" as const, message: "Preparation failed", retryable: false, stateMayHaveChanged: unknown };
+        const error = { code: "PREPARATION_DECLINED", phase: "dispatch", message: "Preparation failed", retryable: false,
+          stateMayHaveChanged: unknown, recovery: "Review the original input before retrying." };
         const traceId = `failure:${row.operationId}`;
         transaction.updateQueueState({ queueItemId: row.id, state: "failed", error, traceId });
         transaction.updateRunState({ runId: row.runId, state: "failed", error, traceId,

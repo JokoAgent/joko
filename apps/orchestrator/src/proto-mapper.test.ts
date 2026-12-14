@@ -53,7 +53,8 @@ describe("proto mapper", () => {
       id: "queue", sessionId: "session", runId: "run", operationId: "operation", disposition: "prompt", state: "failed",
       bodyHash: "a".repeat(64), body: { text: "original input", images: [], files: [], mentions: [], disposition: "prompt" },
       position: 0, createdAt: 1, updatedAt: 4, editLocked: false, revision: 1n,
-      error: { code: "PREPARATION_DECLINED", phase: "dispatch", message: "Preparation failed", retryable: false, stateMayHaveChanged: false }
+      error: { code: "PREPARATION_DECLINED", phase: "dispatch", message: "Preparation failed", retryable: false,
+        stateMayHaveChanged: false, recovery: "Review the original input before retrying." }
     };
     expect(toProtoQueueItem(original, routing)).toMatchObject({ dispatchOutcome: QueueInputDispatchOutcome.NOT_DISPATCHED,
       retryBeforeDispatch: false, queueItemId: original.id, sourceId: original.operationId, runId: original.runId });
