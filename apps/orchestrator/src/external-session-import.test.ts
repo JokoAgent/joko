@@ -160,6 +160,25 @@ function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?
 }
 
 describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it("keeps project scans within the selected directory on POSIX and Windows", async () => {
+    const root = await makeTempDir();
+    const store = new OperationalStore(":memory:");
+    const [claude] = syntheticAdapters(root, root);
+    const folders = [["posix-child", "/repos/Alpha/nested"], ["posix-prefix", "/repos/Alphabet"], ["posix-case", "/repos/alpha"],
+      ["windows-child", "C:\\repos\\Alpha\\nested"], ["windows-prefix", "C:\\repos\\Alphabet"], ["no-project", null]] as const;
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: root,
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: "linux" }), tempRoots: [], exists: () => true },
+      adapters: [{ ...claude!, async scan(context) {
+        const result = await claude!.scan(context);
+        return { ...result, sessions: folders.map(([sourceSessionId, cwd]) => ({ ...result.sessions[0]!, sourceSessionId, cwd })) };
+      } }] });
+    try {
+      expect((await manager.scan({ projectDir: "/repos/Alpha/", force: true })).candidates.map(item => item.sourceSessionId)).toEqual(["posix-child"]);
+      expect((await manager.scan({ projectDir: "c:/repos/alpha/", force: true })).candidates.map(item => item.sourceSessionId)).toEqual(["windows-child"]);
+      await expect(manager.scan({ projectDir: "../Alpha" })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    } finally { manager.close(); store.close(); }
+  });
+
   it("captures Claude subagent transcripts and tool bytes from the exact source and rejects changes during staging", async () => {
     const root = await realpath(await makeTempDir());
     const id = randomUUID();

@@ -1942,6 +1942,10 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   sourcesRef.current = sources;
   snapshotRef.current = snapshot;
   tRef.current = t;
+  const refreshExternalImport = useCallback(async () => {
+    const current = controllerRef.current;
+    if (nativeImportScanOwner(current.state) === scanOwnerKey) await current.refresh();
+  }, [scanOwnerKey]);
   const [scanState, setScanState] = useState<{ readonly key: string; readonly value?: NativeImportScan }>(() => ({
     key: scanCacheKey,
     value: nativeImportScanCache.get(scanCacheKey)
@@ -2572,12 +2576,17 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
             </footer>
           </>}
     </section>
-    {!project && controller.externalSessionImport && (
+    {controller.externalSessionImport && (
       <ExternalSessionImportPanel
-        getClient={(signal) => controller.externalSessionImport?.(signal)}
+        key={scanCacheKey}
+        getClient={controller.externalSessionImport}
+        projectDirectory={project?.directory}
         locale={controller.state.effectiveLocale}
-        onOpenSession={(sessionId) => controller.navigate({ kind: "session", sessionId })}
-        onRefreshSessions={() => controller.refresh()}
+        onOpenSession={(sessionId) => {
+          const current = controllerRef.current;
+          if (nativeImportScanOwner(current.state) === scanOwnerKey) current.navigate({ kind: "session", sessionId });
+        }}
+        onRefreshSessions={refreshExternalImport}
       />
     )}
     {review && <Modal open size="small" dialogRole="alertdialog"

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
@@ -328,6 +328,13 @@ export class ExternalSessionImportManager {
 
   async scan(filter: ExternalSessionScanFilter = {}): Promise<ImportScanResult> {
     filter.signal?.throwIfAborted();
+    const dir = filter.projectDir;
+    const windowsPath = (path: string) => /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\") || path.startsWith("//");
+    const style = dir !== undefined && windowsPath(dir) ? "win32" : "posix";
+    const paths = style === "win32" ? win32 : posix;
+    if (dir !== undefined && (!paths.isAbsolute(dir) || dir.includes("\0"))) {
+      throw new ConnectError("Choose an absolute local project directory.", Code.InvalidArgument);
+    }
     const liveImported = this.#liveImportedMap();
     const result = await scanImportableSessions({
       homeDir: this.#homeDir,
@@ -343,12 +350,12 @@ export class ExternalSessionImportManager {
       signal: filter.signal
     });
     const kw = filter.query?.trim().toLowerCase() ?? "";
-    const dir = filter.projectDir?.trim().replace(/[\\/]+$/u, "").toLowerCase() ?? "";
     const sourceFilter = filter.source?.trim().toLowerCase() ?? "";
     const candidates = result.candidates.filter((c) => {
       if (!filter.includeHidden && c.hidden !== null) return false;
       if (sourceFilter && c.source !== sourceFilter) return false;
-      if (dir && (c.groupPath ?? "").toLowerCase() !== dir && !(c.cwd ?? "").toLowerCase().startsWith(dir)) return false;
+      if (dir !== undefined && (c.dialogue || ![c.groupPath, c.cwd].some(path => path && paths.isAbsolute(path)
+        && windowsPath(path) === (style === "win32") && isWithin(path, dir, style)))) return false;
       if (kw && !c.title.toLowerCase().includes(kw) && !(c.cwd ?? "").toLowerCase().includes(kw)
         && !c.groupName.toLowerCase().includes(kw)) return false;
       return true;

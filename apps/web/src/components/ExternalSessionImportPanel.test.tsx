@@ -26,6 +26,42 @@ afterEach(async () => {
 });
 
 describe("ExternalSessionImportPanel", () => {
+  it("keeps the project scan and quick selection tied to its visible 7- and 30-day history", async () => {
+    const scannedAt = BigInt(Date.UTC(2026, 11, 12));
+    const candidates = [["Recent task", 7], ["Month task", 30], ["Older task", 31]] as const;
+    const projectDirectory = "/repos/Alpha";
+    const scan = vi.fn(async () => create(ScanExternalSessionsResponseSchema, {
+      candidates: candidates.map(([title, days]) => create(ExternalSessionImportCandidateSchema, {
+        key: `claude:${days}`, source: "claude", title, cwd: projectDirectory, updatedAtMs: scannedAt - BigInt(days) * 86_400_000n
+      })), scannedAtMs: scannedAt
+    }));
+    const start = vi.fn(async () => create(ExternalSessionImportJobSchema, { requestId: "project-batch", status: "done" }));
+    const getJob = vi.fn(async () => create(ExternalSessionImportJobSchema, { requestId: "another-batch", status: "running",
+      items: [{ key: "claude:7" }, { key: "claude:unrelated", title: "Other project import" }] }));
+    const client: ExternalSessionImportClient = { scan, start, getJob, cancel: vi.fn(), relocate: vi.fn(), async *watch() {} };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const click = async (label: string) => {
+      const button = Array.from(container.querySelectorAll("button")).find(item => item.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await act(async () => root.render(<ExternalSessionImportPanel projectDirectory={projectDirectory} getClient={() => client} locale="en" onOpenSession={() => undefined} />));
+    expect(scan).toHaveBeenCalledWith({ projectDir: projectDirectory, force: false, includeHidden: false });
+    expect(container.textContent).not.toContain("Other project import");
+    expect(container.textContent).toContain("Older task");
+    await click("Last 30 days");
+    expect(container.textContent).toContain("Month task");
+    expect(container.textContent).not.toContain("Older task");
+    await click("Last 7 days");
+    expect(container.textContent).not.toContain("Month task");
+    await click("Select tasks from the last 7 days");
+    await click("Import selected (1)");
+    expect(start).toHaveBeenCalledWith(["claude:7"]);
+  });
+
   it("scans 21-source candidates, imports selected batches, watches progress, opens ready tasks, and relocates missing folders", async () => {
     const scanResponse = create(ScanExternalSessionsResponseSchema, {
       candidates: [

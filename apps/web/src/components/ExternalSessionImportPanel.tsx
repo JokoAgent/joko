@@ -3,11 +3,13 @@ import type { JSX } from "react";
 import { AlertTriangle, Check, CheckCircle2, Clock, FolderOpen, RefreshCw, XCircle } from "lucide-react";
 import type { ExternalSessionImportCandidate, ExternalSessionImportJob, ScanExternalSessionsResponse } from "@joko/contracts";
 import type { ExternalSessionImportClient } from "@joko/connection-transport";
-import { Button, CheckboxControl } from "./ui.js";
+import { Button, CheckboxControl, SegmentedControl } from "./ui.js";
 
 const CONFIRM_COUNT = 50;
 const CONFIRM_BYTES = 1024 * 1024 * 1024;
 const MAX_IMPORT_KEYS = 500;
+const DAY_MS = 86_400_000;
+type DateRange = "all" | "7d" | "30d";
 
 interface Copy {
   readonly title: string;
@@ -17,6 +19,12 @@ interface Copy {
   readonly showHidden: string;
   readonly searchPlaceholder: string;
   readonly allSources: string;
+  readonly updated: string;
+  readonly anyTime: string;
+  readonly last7Days: string;
+  readonly last30Days: string;
+  readonly selectRecent: string;
+  readonly selectionLimit: string;
   readonly dialogue: string;
   readonly missingDir: string;
   readonly unsupported: string;
@@ -55,6 +63,12 @@ function externalImportCopy(locale: string): Copy {
       showHidden: "显示 Joko / 临时目录记录",
       searchPlaceholder: "按标题、项目或路径筛选",
       allSources: "全部来源",
+      updated: "更新时间",
+      anyTime: "不限时间",
+      last7Days: "近 7 天",
+      last30Days: "近 30 天",
+      selectRecent: "选中近 7 天的任务",
+      selectionLimit: `每批最多可导入 ${MAX_IMPORT_KEYS} 个任务。`,
       dialogue: "对话",
       missingDir: "原目录缺失",
       unsupported: "暂不支持此格式",
@@ -91,6 +105,12 @@ function externalImportCopy(locale: string): Copy {
     showHidden: "Show Joko / temp sessions",
     searchPlaceholder: "Filter by title, project, or path",
     allSources: "All sources",
+    updated: "Updated",
+    anyTime: "Any time",
+    last7Days: "Last 7 days",
+    last30Days: "Last 30 days",
+    selectRecent: "Select tasks from the last 7 days",
+    selectionLimit: `Select up to ${MAX_IMPORT_KEYS} tasks per batch.`,
     dialogue: "Dialogue",
     missingDir: "Folder missing",
     unsupported: "Unsupported format",
@@ -129,6 +149,7 @@ function formatBytes(bytes: number): string {
 
 export interface ExternalSessionImportPanelProps {
   readonly getClient: (signal?: AbortSignal) => ExternalSessionImportClient | undefined;
+  readonly projectDirectory?: string;
   readonly locale: string;
   readonly onOpenSession: (sessionId: string) => void;
   readonly onRefreshSessions?: () => Promise<void> | void;
@@ -136,6 +157,7 @@ export interface ExternalSessionImportPanelProps {
 
 export function ExternalSessionImportPanel({
   getClient,
+  projectDirectory,
   locale,
   onOpenSession,
   onRefreshSessions
@@ -149,41 +171,58 @@ export function ExternalSessionImportPanel({
   const [notice, setNotice] = useState<string>();
   const [includeHidden, setIncludeHidden] = useState(false);
   const [sourceFilter, setSourceFilter] = useState("all");
+  const [dateRange, setDateRange] = useState<DateRange>("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [confirming, setConfirming] = useState(false);
   const [relocateInputs, setRelocateInputs] = useState<Readonly<Record<string, string>>>({});
   const [relocatingId, setRelocatingId] = useState<string>();
   const alive = useRef(true);
+  const scanRequest = useRef<AbortController | undefined>(undefined);
+  const startingFlight = useRef(false);
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
+    return () => { alive.current = false; scanRequest.current?.abort(); };
   }, []);
 
-  const runScan = useCallback(async (force: boolean, hidden = includeHidden) => {
-    const client = getClient();
+  const runScan = useCallback(async (force: boolean) => {
+    scanRequest.current?.abort();
+    const request = new AbortController();
+    const client = getClient(request.signal);
     if (!client) return;
+    scanRequest.current = request;
+    const isCurrent = () => alive.current && !request.signal.aborted && scanRequest.current === request;
+    const scope = projectDirectory === undefined ? {} : { projectDir: projectDirectory };
     setScanning(true);
     setError(undefined);
     try {
       const latest = await client.getJob(undefined).catch(() => undefined);
-      if (alive.current && latest?.status === "running") setJob(latest);
-      const result = await client.scan({ includeHidden: hidden, force });
-      if (!alive.current) return;
+      const result = await client.scan({ ...scope, includeHidden, force });
+      if (!isCurrent()) return;
+      if (latest?.status === "running") {
+        if (projectDirectory === undefined) setJob(latest);
+        else {
+          const scoped = includeHidden ? result : await client.scan({ ...scope, includeHidden: true });
+          if (!isCurrent()) return;
+          const keys = new Set(scoped.candidates.map(item => item.key));
+          if (latest.items.length && latest.items.every(item => keys.has(item.key))) setJob(latest);
+        }
+      }
       setScan(result);
       const validKeys = new Set(result.candidates.map(c => c.key));
       setSelected(prev => new Set([...prev].filter(k => validKeys.has(k))));
+      setConfirming(false);
     } catch (err) {
-      if (alive.current) setError(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (alive.current) setScanning(false);
+      if (isCurrent()) setScanning(false);
     }
-  }, [getClient, includeHidden]);
+  }, [getClient, includeHidden, projectDirectory]);
 
   useEffect(() => {
-    void runScan(false, includeHidden);
-  }, [runScan, includeHidden]);
+    void runScan(false);
+  }, [runScan]);
 
   useEffect(() => {
     if (!job || job.status !== "running") return;
@@ -214,13 +253,16 @@ export function ExternalSessionImportPanel({
 
   const visibleCandidates = useMemo(() => {
     const kw = query.trim().toLowerCase();
+    const scannedAt = Number(scan?.scannedAtMs) || Date.now();
+    const after = dateRange === "all" ? undefined : scannedAt - (dateRange === "7d" ? 7 : 30) * DAY_MS;
     return (scan?.candidates ?? []).filter(c => {
       if (sourceFilter !== "all" && c.source !== sourceFilter) return false;
+      if (after !== undefined && (c.updatedAtMs <= 0n || Number(c.updatedAtMs) < after)) return false;
       if (kw && !c.title.toLowerCase().includes(kw) && !c.groupName.toLowerCase().includes(kw)
         && !(c.cwd ?? "").toLowerCase().includes(kw)) return false;
       return true;
     });
-  }, [scan, sourceFilter, query]);
+  }, [scan, sourceFilter, query, dateRange]);
 
   const groups = useMemo(() => {
     const map = new Map<string, ExternalSessionImportCandidate[]>();
@@ -233,6 +275,8 @@ export function ExternalSessionImportPanel({
   }, [visibleCandidates]);
 
   const selectableVisible = useMemo(() => visibleCandidates.filter(c => !c.unsupportedVersion), [visibleCandidates]);
+  const recentVisible = selectableVisible.filter(candidate => candidate.updatedAtMs > 0n
+    && Number(candidate.updatedAtMs) >= (Number(scan?.scannedAtMs) || Date.now()) - 7 * DAY_MS);
   const byKey = useMemo(() => new Map((scan?.candidates ?? []).map(c => [c.key, c] as const)), [scan]);
   const picked = useMemo(() => [...selected].map(k => byKey.get(k)).filter((c): c is ExternalSessionImportCandidate => c !== undefined), [selected, byKey]);
   const pickedBytes = useMemo(() => picked.reduce((sum, c) => sum + Number(c.sizeBytes), 0), [picked]);
@@ -263,16 +307,17 @@ export function ExternalSessionImportPanel({
 
   const startBatch = async () => {
     const client = getClient();
-    if (!client || starting || picked.length === 0) return;
+    if (!client || startingFlight.current || scanning || picked.length === 0 || picked.length > MAX_IMPORT_KEYS) return;
     if (!confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) {
       setConfirming(true);
       return;
     }
+    startingFlight.current = true;
     setStarting(true);
     setError(undefined);
     setNotice(undefined);
     try {
-      const nextJob = await client.start(picked.map(c => c.key).slice(0, MAX_IMPORT_KEYS));
+      const nextJob = await client.start(picked.map(c => c.key));
       if (!alive.current) return;
       setJob(nextJob);
       setSelected(new Set());
@@ -281,6 +326,7 @@ export function ExternalSessionImportPanel({
     } catch (err) {
       if (alive.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
+      startingFlight.current = false;
       if (alive.current) setStarting(false);
     }
   };
@@ -330,7 +376,7 @@ export function ExternalSessionImportPanel({
           <p style={{ margin: "4px 0 0", color: "var(--text-soft)", fontSize: "var(--text-12)" }}>{copy.description}</p>
         </div>
         <div className="task-import-header__actions">
-          <Button disabled={scanning || job?.status === "running"} onClick={() => void runScan(true)}>
+          <Button disabled={scanning || starting || job?.status === "running"} onClick={() => void runScan(true)}>
             <RefreshCw className={scanning ? "is-spinning" : undefined} aria-hidden="true" />
             {scanning ? copy.scanning : copy.scan}
           </Button>
@@ -419,9 +465,12 @@ export function ExternalSessionImportPanel({
               onChange={e => setQuery(e.target.value)}
             />
             <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "var(--text-12)" }}>
-              <CheckboxControl checked={includeHidden} onChange={() => setIncludeHidden(v => !v)} />
+              <CheckboxControl checked={includeHidden} disabled={starting} onChange={() => setIncludeHidden(v => !v)} />
               <span>{copy.showHidden}</span>
             </label>
+            <SegmentedControl label={copy.updated} value={dateRange} onChange={setDateRange} options={[
+              { value: "all", label: copy.anyTime }, { value: "7d", label: copy.last7Days }, { value: "30d", label: copy.last30Days }
+            ]} />
           </div>
 
           {scan && scan.sources.length > 0 && (
@@ -437,7 +486,7 @@ export function ExternalSessionImportPanel({
             </div>
           )}
 
-          {scan?.hiddenCounts && (scan.hiddenCounts.imported > 0 || scan.hiddenCounts.joko > 0 || scan.hiddenCounts.temp > 0) && (
+          {projectDirectory === undefined && scan?.hiddenCounts && (scan.hiddenCounts.imported > 0 || scan.hiddenCounts.joko > 0 || scan.hiddenCounts.temp > 0) && (
             <small style={{ color: "var(--text-faint)" }}>
               {copy.hiddenNote(scan.hiddenCounts.imported, scan.hiddenCounts.joko, scan.hiddenCounts.temp)}
             </small>
@@ -454,11 +503,15 @@ export function ExternalSessionImportPanel({
               <label className="task-import-select-all">
                 <CheckboxControl
                   checked={allVisibleSelected}
-                  disabled={selectableVisible.length === 0}
+                  disabled={selectableVisible.length === 0 || starting || scanning}
                   onChange={toggleAllVisible}
                 />
                 <span>{copy.selectAll(selectableVisible.length)}</span>
               </label>
+              {recentVisible.length > 0 && <Button disabled={starting || scanning} onClick={() => {
+                setSelected(new Set(recentVisible.map(candidate => candidate.key)));
+                setConfirming(false);
+              }}>{copy.selectRecent}</Button>}
 
               {groups.map(([groupKey, items]) => (
                 <div key={groupKey} style={{ display: "grid", gap: 6 }}>
@@ -480,7 +533,7 @@ export function ExternalSessionImportPanel({
                         }}>
                           <CheckboxControl
                             checked={!disabled && selected.has(c.key)}
-                            disabled={disabled}
+                            disabled={disabled || starting || scanning}
                             onChange={() => toggleKey(c.key)}
                             aria-label={c.title}
                           />
@@ -500,19 +553,19 @@ export function ExternalSessionImportPanel({
                 </div>
               ))}
 
-              <footer style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
-                <small style={{ color: "var(--text-soft)" }}>
-                  {confirming
-                    ? copy.confirmLarge(picked.length, formatBytes(pickedBytes))
-                    : picked.length > 0 ? copy.selectedSummary(picked.length, formatBytes(pickedBytes)) : ""}
-                </small>
-                <Button tone="primary" disabled={picked.length === 0 || starting} onClick={() => void startBatch()}>
-                  <Check aria-hidden="true" />
-                  {confirming ? copy.confirmImport : copy.importButton(picked.length)}
-                </Button>
-              </footer>
             </>
           )}
+          {scan && scan.candidates.length > 0 && <footer style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
+            <small style={{ color: "var(--text-soft)" }}>
+              {picked.length > MAX_IMPORT_KEYS ? copy.selectionLimit
+                : confirming ? copy.confirmLarge(picked.length, formatBytes(pickedBytes))
+                  : picked.length > 0 ? copy.selectedSummary(picked.length, formatBytes(pickedBytes)) : ""}
+            </small>
+            <Button tone="primary" disabled={picked.length === 0 || picked.length > MAX_IMPORT_KEYS || starting || scanning} onClick={() => void startBatch()}>
+              <Check aria-hidden="true" />
+              {confirming ? copy.confirmImport : copy.importButton(picked.length)}
+            </Button>
+          </footer>}
         </div>
       )}
     </section>
