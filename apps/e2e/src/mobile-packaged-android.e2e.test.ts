@@ -678,14 +678,23 @@ async function runNativeScenario(): Promise<void> {
   await tap("Task actions");
   await tap("Controls", true);
   const beforeModel = (await manager.clients.session.getSession({ sessionId })).session?.model;
+  const beforeRuntime = (await manager.clients.session.getSessionRuntimeControl({ sessionId })).control;
+  expect(beforeModel).toBeUndefined();
+  expect(beforeRuntime).toBeDefined();
   const favorite = await inspectAndroidModelFavorites("task-model-favorites");
   await interaction("tap", () => tapNode(favorite));
   expect((await manager.clients.session.getSession({ sessionId })).session?.model).toEqual(beforeModel);
+  expect((await manager.clients.session.getSessionRuntimeControl({ sessionId })).control).toEqual(beforeRuntime);
   await tap("Apply model settings", true);
   const applied = await waitFor(async () => (await manager.clients.session.getSession({ sessionId })).session?.model,
     model => model?.model?.providerId === favoriteModel.providerId && model.model.modelId === favoriteModel.modelId
       && model.effortId === "medium" && decodeModelSpeed(model) === true, "exact favorite model settings on the original task", 20_000);
   expect(applied).toMatchObject({ model: favoriteModel, effortId: "medium" });
+  const confirmedRuntime = (await manager.clients.session.getSessionRuntimeControl({ sessionId })).control;
+  expect(confirmedRuntime).toMatchObject({ generation: beforeRuntime!.generation + 1n,
+    effective: { backendId: profile.id, ...favoriteModel, effort: "medium" } });
+  expect(decodeModelSpeed(confirmedRuntime!.effective!)).toBe(true);
+  expect(confirmedRuntime?.pending).toBeUndefined();
   expect(current.application.store.listRuns({ sessionId })).toHaveLength(1);
   await waitFor(nodes, items => !items.some(node => node.contentDescription === "Close task controls")
     && items.some(node => node.contentDescription === "Back to Tasks"), "original task after model confirmation", 15_000);

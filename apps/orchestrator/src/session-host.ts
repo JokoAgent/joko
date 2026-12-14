@@ -1022,7 +1022,7 @@ export class SessionRuntimeControlError extends Error {
 export interface SessionRuntimeMutationResult {
   readonly status: "applied" | "deferred";
   readonly generation: number;
-  readonly effective: SessionRuntimeProfile;
+  readonly effective?: SessionRuntimeProfile;
   readonly pending?: SessionRuntimeControlSnapshot["pending"];
   readonly effectiveBoundary?: "next_send";
 }
@@ -3186,10 +3186,6 @@ export class SessionHost {
       if (stored.descriptor.deletedAt !== undefined || stored.descriptor.archived) {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Archived or deleted tasks cannot change runtime selection.");
       }
-      const baseline = sessionRuntimeBaseline(stored.descriptor);
-      if (baseline === undefined) {
-        throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The task has no complete model baseline.");
-      }
       const snapshot = this.getSessionRuntimeControl(input.sessionId);
       if (input.sharedTaskBackendId !== undefined && (stored.descriptor.backendId !== input.sharedTaskBackendId
         || input.patch.backendId !== undefined && input.patch.backendId !== input.sharedTaskBackendId
@@ -3199,12 +3195,16 @@ export class SessionHost {
       }
       let handoff = this.#runtimeHandoffs.read(input.sessionId)?.pending;
       const routeExplicit = input.patch.providerId !== undefined || input.patch.modelId !== undefined;
+      if (snapshot.effective === undefined && (typeof input.patch.providerId !== "string" || input.patch.modelId === undefined
+        || input.patch.backendId !== undefined && input.patch.backendId !== stored.descriptor.backendId || handoff !== undefined)) {
+        throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Select a model and Provider on this task's Backend first.");
+      }
       if (handoff?.nativeProvider && !input.allowNativeProviderHandoff) {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "An explicit owner selection is required to change this pending Provider.");
       }
       if (handoff?.phase === "pending" && (input.patch.backendId === stored.descriptor.backendId
         || handoff.nativeProvider && routeExplicit && input.patch.backendId === undefined)) {
-        this.#resolveRuntimeHandoffProfile(stored, input.patch, snapshot.effective ?? baseline);
+        this.#resolveRuntimeHandoffProfile(stored, input.patch, snapshot.effective!);
         this.#store.transaction(() => {
           this.#runtimeHandoffs.cancel(input.sessionId, snapshot.generation + 1);
           this.#pairedWorkerRuntimeHandoffs?.cancel(input.sessionId, snapshot.generation, input.ownerOperationId);
@@ -3219,12 +3219,12 @@ export class SessionHost {
           && (input.patch.backendId === undefined || input.patch.backendId === stored.descriptor.backendId) }, stored, snapshot);
       }
       const current = routeExplicit && input.patch.backendId !== stored.descriptor.backendId
-        ? snapshot.pending?.profile ?? snapshot.effective ?? baseline
-        : snapshot.effective ?? baseline;
+        ? snapshot.pending?.profile ?? snapshot.effective ?? stored.descriptor
+        : snapshot.effective ?? stored.descriptor;
       const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
       const models = input.sharedTaskBackendId === undefined ? this.sessionModelOptions(stored) ?? backend.models : this.sharedTaskModelOptions(stored);
       const profile = resolveSessionRuntimeProfile({
-        baseline,
+        baseline: stored.descriptor,
         current,
         patch: input.patch,
         models,
@@ -3251,10 +3251,13 @@ export class SessionHost {
       }
       this.assertSessionRuntimeProfileCapabilities(
         backend,
-        runtimeProfileChanges(snapshot.effective ?? baseline, profile)
+        runtimeProfileChanges(snapshot.effective ?? stored.descriptor, profile)
       );
       if (routeExplicit && input.allowNativeProviderHandoff
         && await this.#requiresNativeProviderHandoff(stored, profile.providerId, input.assertAuthority)) {
+        if (snapshot.effective === undefined) {
+          throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The native Provider cannot change without a current task model.");
+        }
         return this.#stageSessionRuntimeHandoff({ ...input, patch: profile, nativeProvider: true }, stored, snapshot);
       }
       const pendingProfile = !routeExplicit && snapshot.pending !== undefined
@@ -3295,16 +3298,16 @@ export class SessionHost {
           this.#sessionRuntimeControl.acceptDeferredAxis(
             input.sessionId,
             source,
-            snapshot.effective ?? baseline,
+            snapshot.effective!,
             pendingProfile ?? profile, assertSharedRoute
           );
         }
-        const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, baseline);
+        const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, snapshot.baseline);
         this.#publishSessionRuntimeControlChanged(stored);
         return {
           status: "deferred",
           generation: accepted.generation,
-          effective: accepted.effective ?? baseline,
+          effective: accepted.effective,
           ...(accepted.pending === undefined ? {} : { pending: accepted.pending })
         };
       }
@@ -3323,7 +3326,7 @@ export class SessionHost {
         } else {
           this.#sessionRuntimeControl.acceptAppliedAxis(input.sessionId, source, profile, pendingProfile);
         }
-        const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, baseline);
+        const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, snapshot.baseline);
         this.#publishSessionRuntimeControlChanged(this.#store.getSession(input.sessionId));
         return {
           status: "applied",
@@ -8418,7 +8421,7 @@ export class SessionHost {
       const snapshot = this.#sessionRuntimeControl.snapshot(sessionId, baseline);
       const pending = snapshot.pending;
       if (pending === undefined) return true;
-      if (baseline === undefined || this.#store.listRuns({
+      if (this.#store.listRuns({
         sessionId,
         states: ["running", "waiting", "retrying", "dispatch_unknown"],
         limit: 1
@@ -8471,10 +8474,7 @@ export class SessionHost {
       throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Runtime control cannot switch Backend.");
     }
     const baseline = sessionRuntimeBaseline(durable.descriptor);
-    const current = this.#sessionRuntimeControl.snapshot(sessionId, baseline).effective;
-    if (current === undefined) {
-      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The task has no complete runtime profile.");
-    }
+    const current = this.#sessionRuntimeControl.snapshot(sessionId, baseline).effective ?? durable.descriptor;
     const backend = this.#store.getBackend(durable.descriptor.backendId).descriptor;
     this.assertProviderAuthenticationAvailable(backend.id, profile.providerId);
     const changes = runtimeProfileChanges(current, profile);
@@ -25161,7 +25161,7 @@ function sameDirectorySelection(
 }
 
 function runtimeProfileChanges(
-  current: SessionRuntimeProfile,
+  current: Pick<SessionDescriptor, "providerId" | "modelId" | "effort" | "fastMode">,
   target: SessionRuntimeProfile
 ): RuntimeProfileChanges {
   return {

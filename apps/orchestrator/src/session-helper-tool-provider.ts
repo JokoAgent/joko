@@ -1896,7 +1896,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       session_id: sessionId,
       status: result.status,
       generation: result.generation,
-      effective: sessionRuntimeProfilePayload(result.effective),
+      effective: result.effective === undefined ? null : sessionRuntimeProfilePayload(result.effective),
       pending: result.pending === undefined ? null : {
         generation: result.pending.generation,
         source: result.pending.source,

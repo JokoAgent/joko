@@ -3591,6 +3591,59 @@ describe("SessionHost", () => {
     expect(fixture.store.getOperation("private-recovery-input").body).toMatchObject({ originSessionId: sender, partnerPrivateOrigin });
   });
 
+  it.each([false, true])("sets the first explicit runtime model on the original task with an active turn %s", async (busy) => {
+    let markTurnStarted!: () => void;
+    let finishTurn!: () => void;
+    const turnStarted = new Promise<void>(resolve => { markTurnStarted = resolve; });
+    const turnReleased = new Promise<void>(resolve => { finishTurn = resolve; });
+    const adapter = new class extends FakeBackendAdapter {
+      override async send(input: PromptInput, context: AdapterContext): Promise<void> {
+        markTurnStarted();
+        await turnReleased;
+        return super.send(input, context);
+      }
+    }({ ...PI_LIKE_PROFILE,
+      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "model.fast_mode"
+        ? { ...capability, supported: true } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => model.providerId === "test" ? { ...model, supportsFastMode: true } : model)
+    });
+    const f = await createFixture(adapter, { modelRoutingEnabled: (_backend, provider) => provider === "test" });
+    const sessionId = (await f.host.createSession({ operationId: "create-unpinned-model", connection: f.connection,
+      targetId: "target-one", title: "Unpinned task", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+    const original = f.store.getSession(sessionId).descriptor;
+    const setModel = vi.spyOn(adapter, "setModel");
+    const select = (patch: Parameters<SessionHost["setSessionRuntimeControl"]>[0]["patch"]) =>
+      f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: 0, patch, assertAuthority: () => undefined });
+    await expect(select({ effort: "medium" })).rejects.toThrow("Select a model and Provider");
+    await expect(select({ backendId: "another-backend", providerId: "test", modelId: "text" })).rejects.toThrow("Select a model and Provider");
+    await expect(select({ providerId: "vision", modelId: "multimodal" })).rejects.toThrow("disabled for new routes");
+    expect(setModel).not.toHaveBeenCalled();
+    if (busy) {
+      f.host.enqueueInput({ operationId: "keep-original-turn", connection: f.connection, sessionId,
+        prompt: { text: "Complete the original turn", images: [], files: [], mentions: [], disposition: "prompt" } });
+      await turnStarted;
+    }
+    const profile = { backendId: adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: true };
+    try {
+      const result = await select(profile);
+      expect(result.status).toBe(busy ? "deferred" : "applied");
+      if (busy) {
+        expect(result.pending?.profile).toEqual(profile);
+        expect(result.effective).toBeUndefined();
+        expect(setModel).not.toHaveBeenCalled();
+      }
+    } finally { finishTurn(); }
+    await eventually(() => f.host.getSessionRuntimeControl(sessionId).effective?.providerId === "test", 5_000);
+    expect(f.host.getSessionRuntimeControl(sessionId)).toMatchObject({ generation: 1, effective: profile });
+    expect(f.host.getSessionRuntimeControl(sessionId).baseline).toBeUndefined();
+    expect(f.host.getSessionRuntimeControl(sessionId).pending).toBeUndefined();
+    const task = f.store.getSession(sessionId).descriptor;
+    expect(task.binding).toEqual(original.binding);
+    expect(task.modelId).toBeUndefined();
+    expect(f.store.listRuns({ sessionId })).toHaveLength(busy ? 1 : 0);
+    expect(setModel).toHaveBeenCalledExactlyOnceWith("test", "text", expect.objectContaining({ sessionId }));
+  });
+
   it("keeps an authorized service axis selection on the original temporary route and durable baseline", async () => {
     const fixture = await createFixture(new RuntimeRecoveryFakeAdapter());
     const sessionId = (await fixture.host.createSession({ operationId: "create-authorized-axes", connection: fixture.connection,

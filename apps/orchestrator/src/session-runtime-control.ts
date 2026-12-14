@@ -11,6 +11,9 @@ export interface SessionRuntimeProfile {
   readonly fastMode: boolean | "ultrafast";
 }
 
+type SessionRuntimeSelection = Pick<SessionRuntimeProfile, "backendId" | "fastMode">
+  & Partial<Pick<SessionRuntimeProfile, "providerId" | "modelId" | "effort">>;
+
 export interface SessionRuntimePatch {
   readonly backendId?: string;
   readonly providerId?: string | null;
@@ -244,13 +247,7 @@ export class SessionRuntimeControlRegistry {
   }
 }
 
-export function sessionRuntimeBaseline(input: {
-  readonly backendId: string;
-  readonly providerId?: string;
-  readonly modelId?: string;
-  readonly effort?: string;
-  readonly fastMode: boolean | "ultrafast";
-}): SessionRuntimeProfile | undefined {
+export function sessionRuntimeBaseline(input: SessionRuntimeSelection): SessionRuntimeProfile | undefined {
   return input.providerId === undefined || input.modelId === undefined
     ? undefined
     : {
@@ -263,14 +260,15 @@ export function sessionRuntimeBaseline(input: {
 }
 
 export function resolveSessionRuntimeProfile(input: {
-  readonly baseline: SessionRuntimeProfile;
-  readonly current: SessionRuntimeProfile;
+  readonly baseline: SessionRuntimeSelection;
+  readonly current: SessionRuntimeSelection;
   readonly patch: SessionRuntimePatch;
   readonly models: readonly ProviderModel[];
   readonly adapterKind?: string;
   readonly fastModeSupported: boolean;
 }): SessionRuntimeProfile | undefined {
   const modelId = input.patch.modelId ?? input.current.modelId;
+  if (modelId === undefined) return undefined;
   const requestedProvider = input.patch.providerId;
   let providerId = requestedProvider === null
     ? input.baseline.modelId === modelId ? input.baseline.providerId : undefined
@@ -287,7 +285,7 @@ export function resolveSessionRuntimeProfile(input: {
   }
   if (model === undefined || providerId === undefined) return undefined;
 
-  const requestedEffort = input.patch.effort;
+  const requestedEffort = input.patch.effort || undefined;
   if (requestedEffort !== undefined && !model.thinkingLevels.includes(requestedEffort)) return undefined;
   const piRouteChanged = input.adapterKind === "pi" && (providerId !== input.current.providerId || modelId !== input.current.modelId);
   const targetDefault = piRouteChanged && model.defaultEffort !== undefined && model.thinkingLevels.includes(model.defaultEffort)
