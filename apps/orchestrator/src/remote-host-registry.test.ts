@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   AgentAuthConnectorFailure,
+  FileSshConfigPort,
   RemoteSshError,
   SshKeyError,
   parseSshConfig,
@@ -217,6 +218,40 @@ describe("RemoteHostRegistry owner-private catalog", () => {
     expect(catalog.read).not.toHaveBeenCalled();
     expect(catalog.upsert).not.toHaveBeenCalled();
     expect(catalog.remove).not.toHaveBeenCalled();
+  });
+
+  it("imports clean and unconditionally included aliases from a mixed ~/.ssh/config while excluding disabled-agent and proxied hosts", async () => {
+    const fixture = createFixture();
+    const sshDir = path.join(fixture.directory, ".ssh");
+    const confDir = path.join(sshDir, "conf.d");
+    mkdirSync(confDir, { recursive: true });
+    writeFileSync(path.join(confDir, "included.conf"), [
+      "Host included-box",
+      "  HostName %h.example.test",
+      "  User ci",
+      ""
+    ].join("\n"));
+    writeFileSync(path.join(sshDir, "config"), [
+      "Include conf.d/*.conf",
+      "Host direct-box",
+      "  HostName direct.example.test",
+      "Host proxied-box",
+      "  HostName internal.example.test",
+      "  ProxyJump bastion",
+      "Host *.internal",
+      "  IdentityAgent none",
+      "Host build.internal",
+      ""
+    ].join("\n"));
+    const registry = fixture.registry({
+      sshConfig: new FileSshConfigPort({ filePath: path.join(sshDir, "config") }),
+      defaultSshUser: "maker"
+    });
+    const refreshed = await registry.refresh("target-a");
+    expect(refreshed.map((host) => ({ id: host.id, hostname: host.hostname, user: host.user }))).toEqual([
+      { id: "direct-box", hostname: "direct.example.test", user: "maker" },
+      { id: "included-box", hostname: "included-box.example.test", user: "ci" }
+    ]);
   });
 
   it("fails config refresh before mutation for duplicate, wrong-scope, or active routing changes", async () => {

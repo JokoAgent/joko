@@ -1,6 +1,6 @@
 import { constants as fsConstants, promises as fs } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { basename, dirname, isAbsolute, join, normalize, parse as parsePath, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { RemoteSshError } from "./errors.js";
@@ -8,6 +8,26 @@ import type { RemoteSshConfigHost, RemoteSshOwnerScope } from "./types.js";
 
 const DEFAULT_SSH_PORT = 22;
 const MAXIMUM_CONFIG_BYTES = 8 * 1024 * 1024;
+const MAX_INCLUDE_DEPTH = 16;
+const MAX_INCLUDE_FILES = 64;
+const MAX_INCLUDE_BYTES = 1024 * 1024;
+const MATCH_NO_ARGUMENT_CRITERIA = new Set(["all", "canonical", "final"]);
+const MATCH_ONE_ARGUMENT_CRITERIA = new Set([
+  "command",
+  "exec",
+  "host",
+  "localaddress",
+  "localcommand",
+  "localnetwork",
+  "localport",
+  "localuser",
+  "originalhost",
+  "remoteaddress",
+  "remoteport",
+  "tagged",
+  "user",
+  "version"
+]);
 
 interface ParsedLine {
   readonly raw: string;
@@ -44,6 +64,60 @@ export interface ImportSshConfigOptions extends RemoteSshOwnerScope {
   readonly defaultUser: string;
 }
 
+export type SshConfigHostRejectionReason =
+  | "include_incomplete"
+  | "conditional_include"
+  | "match_scope"
+  | "canonicalization"
+  | "unsupported_transport"
+  | "unsupported_identity"
+  | "identity_agent_disabled"
+  | "unsupported_token"
+  | "invalid_port"
+  | "invalid_directive";
+
+export interface SshConfigUnsupportedHost {
+  readonly id: string;
+  readonly reason: SshConfigHostRejectionReason;
+  readonly directive?: string;
+  readonly message: string;
+}
+
+export interface SshConfigImportReport {
+  readonly hosts: readonly RemoteSshConfigHost[];
+  readonly unsupportedHosts: readonly SshConfigUnsupportedHost[];
+  readonly warnings: readonly string[];
+  readonly incompleteUnconditionalInclude: boolean;
+}
+
+type EvalScope =
+  | { readonly kind: "root" }
+  | { readonly kind: "host"; readonly patterns: readonly string[] }
+  | { readonly kind: "match"; readonly expression: string };
+
+interface EvalDirective {
+  readonly name: string;
+  readonly value: string;
+  readonly scope: EvalScope;
+  readonly order: number;
+}
+
+interface EvalMatchBlock {
+  readonly expression: string;
+  readonly order: number;
+}
+
+interface EvalState {
+  readonly aliases: string[];
+  readonly seenAliases: Set<string>;
+  readonly directives: EvalDirective[];
+  readonly matches: EvalMatchBlock[];
+  readonly skippedConditionalIncludes: Array<Extract<EvalScope, { readonly kind: "host" }>>;
+  readonly warnings: string[];
+  incompleteUnconditionalInclude: boolean;
+  order: number;
+}
+
 export class SshConfigDocument {
   readonly #parsed: ParsedDocument;
 
@@ -55,48 +129,27 @@ export class SshConfigDocument {
     return this.#parsed.source;
   }
 
-  concreteHosts(options: ImportSshConfigOptions): readonly RemoteSshConfigHost[] {
+  inspectHosts(options: ImportSshConfigOptions): SshConfigImportReport {
     const scope = validateOwnerScope(options);
     const defaultUser = validateField(options.defaultUser, "defaultUser", 256);
-    const hosts: RemoteSshConfigHost[] = [];
-    const seen = new Set<string>();
-    if (this.#parsed.lines.some(({ directive }) => directive !== undefined && ["include", "match"].includes(directive.name.toLowerCase()))) {
-      throw new RemoteSshError("CONFIG_INVALID", "Conditional and included SSH configuration cannot be imported. Configure the connection explicitly.", false);
+    const state = createEvalState();
+    collectParsedDocument(this.#parsed, { kind: "root" }, state, undefined);
+    return finalizeEvalState(state, scope, defaultUser);
+  }
+
+  concreteHosts(options: ImportSshConfigOptions): readonly RemoteSshConfigHost[] {
+    const report = this.inspectHosts(options);
+    if (report.incompleteUnconditionalInclude) {
+      throw new RemoteSshError(
+        "CONFIG_INVALID",
+        "Conditional and included SSH configuration cannot be imported. Configure the connection explicitly.",
+        false
+      );
     }
-    for (const block of this.#parsed.blocks) {
-      for (const alias of block.aliases) {
-        if (!isConcreteAlias(alias) || seen.has(alias.toLowerCase())) continue;
-        seen.add(alias.toLowerCase());
-        const directives = effectiveHostDirectives(this.#parsed, alias);
-        for (const name of ["proxyjump", "proxycommand", "identityfile", "certificatefile", "identityagent", "identitiesonly", "canonicalizehostname", "hostkeyalias"]) {
-          const candidates = name === "identityfile" || name === "certificatefile"
-            ? directives.filter((directive) => directive.name.toLowerCase() === name).map((directive) => importedDirective([directive], name))
-            : [importedDirective(directives, name)];
-          const inactive = name === "identitiesonly" || name === "canonicalizehostname" ? "no" : "none";
-          // Imported hosts default to the system agent. IdentityAgent none
-          // explicitly disables it, unlike an absent option.
-          if (candidates.some((value) => value !== undefined
-            && (name === "identityagent" || name === "hostkeyalias" || value.toLowerCase() !== inactive))) {
-            throw new RemoteSshError("CONFIG_INVALID", "SSH routing or identity options require an explicitly configured connection.", false);
-          }
-        }
-        const hostname = importedDirective(directives, "hostname") ?? alias;
-        const user = importedDirective(directives, "user") ?? defaultUser;
-        if (hostname.includes("%") || user.includes("%")) {
-          throw new RemoteSshError("CONFIG_INVALID", "SSH token expansion requires an explicitly configured connection.", false);
-        }
-        const port = parseImportedPort(importedDirective(directives, "port"));
-        hosts.push(Object.freeze({
-          ...scope,
-          id: alias,
-          hostname,
-          port,
-          user,
-          source: "ssh_config" as const
-        }));
-      }
+    if (report.unsupportedHosts.length > 0) {
+      throw new RemoteSshError("CONFIG_INVALID", report.unsupportedHosts[0]!.message, false);
     }
-    return Object.freeze(hosts);
+    return report.hosts;
   }
 
   withHost(host: RemoteSshConfigHost): SshConfigDocument {
@@ -150,6 +203,7 @@ export function serializeSshConfig(document: SshConfigDocument): string {
 export interface SshConfigFilePort {
   read(): Promise<SshConfigDocument>;
   importHosts(options: ImportSshConfigOptions): Promise<readonly RemoteSshConfigHost[]>;
+  inspectImport?(options: ImportSshConfigOptions): Promise<SshConfigImportReport>;
   upsert(host: RemoteSshConfigHost): Promise<void>;
   remove(alias: string): Promise<void>;
 }
@@ -173,8 +227,33 @@ export class FileSshConfigPort implements SshConfigFilePort {
     return parseSshConfig(await readConfigText(this.#filePath));
   }
 
+  async inspectImport(options: ImportSshConfigOptions): Promise<SshConfigImportReport> {
+    const scope = validateOwnerScope(options);
+    const defaultUser = validateField(options.defaultUser, "defaultUser", 256);
+    const state = createEvalState();
+    const walk: IncludeWalkContext = {
+      rootDir: dirname(resolve(this.#filePath)),
+      visited: new Set<string>(),
+      files: 0,
+      bytes: 0
+    };
+    await walkConfigFile(resolve(this.#filePath), { kind: "root" }, state, walk, 0, false);
+    return finalizeEvalState(state, scope, defaultUser);
+  }
+
   async importHosts(options: ImportSshConfigOptions): Promise<readonly RemoteSshConfigHost[]> {
-    return (await this.read()).concreteHosts(options);
+    const report = await this.inspectImport(options);
+    if (report.incompleteUnconditionalInclude) {
+      throw new RemoteSshError(
+        "CONFIG_INVALID",
+        "Conditional and included SSH configuration cannot be imported. Configure the connection explicitly.",
+        false
+      );
+    }
+    if (report.hosts.length === 0 && report.unsupportedHosts.length > 0) {
+      throw new RemoteSshError("CONFIG_INVALID", report.unsupportedHosts[0]!.message, false);
+    }
+    return report.hosts;
   }
 
   async upsert(host: RemoteSshConfigHost): Promise<void> {
@@ -351,42 +430,610 @@ function tokenizeDirectiveValue(value: string, directiveName: string): readonly 
   return Object.freeze(tokens);
 }
 
-function blockDirectives(parsed: ParsedDocument, block: HostBlock): readonly ParsedDirective[] {
-  const directives: ParsedDirective[] = [];
-  for (let index = block.startLine + 1; index < block.endLine; index += 1) {
-    const directive = parsed.lines[index]?.directive;
-    if (directive !== undefined) directives.push(directive);
-  }
-  return directives;
+function createEvalState(): EvalState {
+  return {
+    aliases: [],
+    seenAliases: new Set(),
+    directives: [],
+    matches: [],
+    skippedConditionalIncludes: [],
+    warnings: [],
+    incompleteUnconditionalInclude: false,
+    order: 0
+  };
 }
 
-function firstDirective(directives: readonly ParsedDirective[], name: string): string | undefined {
-  return directives.find((directive) => directive.name.toLowerCase() === name)?.value;
+interface IncludeWalkContext {
+  readonly rootDir: string;
+  readonly visited: Set<string>;
+  files: number;
+  bytes: number;
 }
 
-function effectiveHostDirectives(parsed: ParsedDocument, alias: string): readonly ParsedDirective[] {
-  const result: ParsedDirective[] = [];
-  let matches = true;
+function isUnconditionalIncludeScope(scope: EvalScope): boolean {
+  return scope.kind === "root"
+    || (scope.kind === "host" && scope.patterns.length === 1 && scope.patterns[0] === "*");
+}
+
+function collectParsedDocument(
+  parsed: ParsedDocument,
+  inheritedScope: EvalScope,
+  state: EvalState,
+  onUnconditionalInclude: ((patterns: readonly string[], scope: EvalScope) => void) | undefined
+): void {
+  let scope: EvalScope = inheritedScope;
   for (const { directive } of parsed.lines) {
     if (directive === undefined) continue;
-    if (directive.name.toLowerCase() === "host") {
+    const name = directive.name.toLowerCase();
+    if (name === "host") {
       const patterns = tokenizeDirectiveValue(directive.value, "Host");
-      const match = (pattern: string): boolean => new RegExp(`^${pattern.split("").map((character) => character === "*" ? ".*" : character === "?" ? "." : character.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("")}$`, "iu").test(alias);
-      matches = patterns.some((pattern) => !pattern.startsWith("!") && match(pattern))
-        && !patterns.some((pattern) => pattern.startsWith("!") && match(pattern.slice(1)));
-    } else if (matches) result.push(directive);
+      for (const alias of patterns) {
+        if (!isConcreteAlias(alias) || state.seenAliases.has(alias.toLowerCase())) continue;
+        state.seenAliases.add(alias.toLowerCase());
+        state.aliases.push(alias);
+      }
+      scope = { kind: "host", patterns };
+      continue;
+    }
+    if (name === "match") {
+      state.matches.push({ expression: directive.value, order: state.order++ });
+      state.warnings.push("Match blocks are not evaluated during SSH config import.");
+      scope = { kind: "match", expression: directive.value };
+      continue;
+    }
+    if (name === "include") {
+      if (!isUnconditionalIncludeScope(scope)) {
+        if (scope.kind === "host") state.skippedConditionalIncludes.push(scope);
+        state.warnings.push("Conditional Include directives are not expanded during SSH config import.");
+        continue;
+      }
+      const patterns = tokenizeDirectiveValue(directive.value, "Include");
+      if (patterns.length === 0) {
+        state.incompleteUnconditionalInclude = true;
+        state.warnings.push("An Include directive has no path pattern.");
+        continue;
+      }
+      if (onUnconditionalInclude === undefined) {
+        state.incompleteUnconditionalInclude = true;
+        state.warnings.push("Unconditional Include directives require file-based SSH config resolution.");
+      } else {
+        onUnconditionalInclude(patterns, scope);
+      }
+      continue;
+    }
+    if (scope.kind === "match") continue;
+    state.directives.push({ name, value: directive.value, scope, order: state.order++ });
   }
-  return result;
 }
 
-function importedDirective(directives: readonly ParsedDirective[], name: string): string | undefined {
-  const raw = firstDirective(directives, name);
-  if (raw === undefined) return undefined;
-  const values = tokenizeDirectiveValue(raw, name);
-  if (values.length !== 1 || values[0] === "") {
-    throw new RemoteSshError("CONFIG_INVALID", "An SSH connection option has an invalid value.", false);
+async function walkConfigFile(
+  filePath: string,
+  inheritedScope: EvalScope,
+  state: EvalState,
+  walk: IncludeWalkContext,
+  depth: number,
+  included: boolean
+): Promise<void> {
+  if (included && depth > MAX_INCLUDE_DEPTH) {
+    state.incompleteUnconditionalInclude = true;
+    state.warnings.push("Include nesting exceeded the supported depth limit.");
+    return;
   }
-  return values[0];
+  let canonical: string;
+  try {
+    canonical = await fs.realpath(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (included) {
+      state.incompleteUnconditionalInclude = true;
+      state.warnings.push("An included SSH config file could not be resolved safely.");
+      return;
+    }
+    throw new RemoteSshError("CONFIG_IO", "The SSH config could not be read safely.", false);
+  }
+  const visitKey = process.platform === "win32" ? canonical.toLowerCase() : canonical;
+  if (walk.visited.has(visitKey)) return;
+  let text: string;
+  if (included) {
+    if (walk.files >= MAX_INCLUDE_FILES) {
+      state.incompleteUnconditionalInclude = true;
+      state.warnings.push("Included SSH config files exceeded the supported count limit.");
+      return;
+    }
+    try {
+      const stat = await fs.lstat(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+        state.incompleteUnconditionalInclude = true;
+        state.warnings.push("An included SSH config path is not a regular file.");
+        return;
+      }
+      if (walk.bytes + stat.size > MAX_INCLUDE_BYTES) {
+        state.incompleteUnconditionalInclude = true;
+        state.warnings.push("Included SSH config files exceeded the supported size limit.");
+        return;
+      }
+      text = await fs.readFile(filePath, "utf8");
+      walk.files += 1;
+      walk.bytes += Buffer.byteLength(text, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      state.incompleteUnconditionalInclude = true;
+      state.warnings.push("An included SSH config file could not be read safely.");
+      return;
+    }
+  } else {
+    text = await readConfigText(filePath);
+  }
+  walk.visited.add(visitKey);
+  const parsed = parseDocument(text);
+  let scope: EvalScope = inheritedScope;
+  for (const { directive } of parsed.lines) {
+    if (directive === undefined) continue;
+    const name = directive.name.toLowerCase();
+    if (name === "host") {
+      const patterns = tokenizeDirectiveValue(directive.value, "Host");
+      for (const alias of patterns) {
+        if (!isConcreteAlias(alias) || state.seenAliases.has(alias.toLowerCase())) continue;
+        state.seenAliases.add(alias.toLowerCase());
+        state.aliases.push(alias);
+      }
+      scope = { kind: "host", patterns };
+      continue;
+    }
+    if (name === "match") {
+      state.matches.push({ expression: directive.value, order: state.order++ });
+      state.warnings.push("Match blocks are not evaluated during SSH config import.");
+      scope = { kind: "match", expression: directive.value };
+      continue;
+    }
+    if (name === "include") {
+      if (!isUnconditionalIncludeScope(scope)) {
+        if (scope.kind === "host") state.skippedConditionalIncludes.push(scope);
+        state.warnings.push("Conditional Include directives are not expanded during SSH config import.");
+        continue;
+      }
+      let patterns: readonly string[];
+      try {
+        patterns = tokenizeDirectiveValue(directive.value, "Include");
+      } catch {
+        state.incompleteUnconditionalInclude = true;
+        state.warnings.push("An Include directive contains malformed syntax.");
+        continue;
+      }
+      if (patterns.length === 0) {
+        state.incompleteUnconditionalInclude = true;
+        state.warnings.push("An Include directive has no path pattern.");
+        continue;
+      }
+      for (const rawPattern of patterns) {
+        const expanded = expandIncludePath(rawPattern);
+        if ("warning" in expanded) {
+          state.incompleteUnconditionalInclude = true;
+          state.warnings.push(expanded.warning);
+          continue;
+        }
+        const absolutePattern = isAbsolute(expanded.pattern)
+          ? expanded.pattern
+          : resolve(walk.rootDir, expanded.pattern);
+        let matchedFiles: string[];
+        try {
+          matchedFiles = await expandIncludeGlob(absolutePattern);
+        } catch {
+          state.incompleteUnconditionalInclude = true;
+          state.warnings.push("An Include glob could not be enumerated safely.");
+          continue;
+        }
+        for (const matchedFile of matchedFiles) {
+          await walkConfigFile(matchedFile, scope, state, walk, depth + 1, true);
+        }
+      }
+      continue;
+    }
+    if (scope.kind === "match") continue;
+    state.directives.push({ name, value: directive.value, scope, order: state.order++ });
+  }
+}
+
+function finalizeEvalState(
+  state: EvalState,
+  scope: RemoteSshOwnerScope,
+  defaultUser: string
+): SshConfigImportReport {
+  const hosts: RemoteSshConfigHost[] = [];
+  const unsupportedHosts: SshConfigUnsupportedHost[] = [];
+  for (const alias of state.aliases) {
+    const evaluated = evaluateHostAlias(state, alias, scope, defaultUser);
+    if ("host" in evaluated) hosts.push(evaluated.host);
+    else unsupportedHosts.push(evaluated.unsupported);
+  }
+  return Object.freeze({
+    hosts: Object.freeze(hosts),
+    unsupportedHosts: Object.freeze(unsupportedHosts),
+    warnings: Object.freeze([...state.warnings]),
+    incompleteUnconditionalInclude: state.incompleteUnconditionalInclude
+  });
+}
+
+function evaluateHostAlias(
+  state: EvalState,
+  alias: string,
+  scope: RemoteSshOwnerScope,
+  defaultUser: string
+): { readonly host: RemoteSshConfigHost } | { readonly unsupported: SshConfigUnsupportedHost } {
+  const reject = (
+    reason: SshConfigHostRejectionReason,
+    message: string,
+    directive?: string
+  ): { readonly unsupported: SshConfigUnsupportedHost } => ({
+    unsupported: Object.freeze({
+      id: alias,
+      reason,
+      ...(directive === undefined ? {} : { directive }),
+      message
+    })
+  });
+
+  if (state.incompleteUnconditionalInclude) {
+    return reject(
+      "include_incomplete",
+      "Conditional and included SSH configuration cannot be imported. Configure the connection explicitly.",
+      "include"
+    );
+  }
+  if (state.matches.some((entry) => matchExpressionMayApplyToAlias(entry.expression, alias))) {
+    return reject(
+      "match_scope",
+      "Conditional and included SSH configuration cannot be imported. Configure the connection explicitly.",
+      "match"
+    );
+  }
+  if (state.skippedConditionalIncludes.some((entry) => matchesHostPatterns(entry.patterns, alias))) {
+    return reject(
+      "conditional_include",
+      "Conditional and included SSH configuration cannot be imported. Configure the connection explicitly.",
+      "include"
+    );
+  }
+
+  const directives = state.directives.filter((directive) => evalScopeMatches(directive.scope, alias));
+
+  const readSingle = (name: string): { readonly ok: true; readonly value: string | undefined } | { readonly ok: false } => {
+    const first = directives.find((directive) => directive.name === name);
+    if (first === undefined) return { ok: true, value: undefined };
+    try {
+      const values = tokenizeDirectiveValue(first.value, name);
+      if (values.length !== 1 || values[0] === "") return { ok: false };
+      return { ok: true, value: values[0] };
+    } catch {
+      return { ok: false };
+    }
+  };
+
+  const readAllSingle = (name: string): { readonly ok: true; readonly values: readonly string[] } | { readonly ok: false } => {
+    const matching = directives.filter((directive) => directive.name === name);
+    const values: string[] = [];
+    for (const directive of matching) {
+      try {
+        const tokens = tokenizeDirectiveValue(directive.value, name);
+        if (tokens.length !== 1 || tokens[0] === "") return { ok: false };
+        values.push(tokens[0]!);
+      } catch {
+        return { ok: false };
+      }
+    }
+    return { ok: true, values };
+  };
+
+  for (const name of ["proxyjump", "proxycommand"] as const) {
+    const parsed = readSingle(name);
+    if (!parsed.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", name);
+    if (parsed.value !== undefined && parsed.value.toLowerCase() !== "none") {
+      return reject(
+        "unsupported_transport",
+        "SSH routing or identity options require an explicitly configured connection.",
+        name
+      );
+    }
+  }
+
+  for (const name of ["identityfile", "certificatefile"] as const) {
+    const parsed = readAllSingle(name);
+    if (!parsed.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", name);
+    if (parsed.values.some((value) => value.toLowerCase() !== "none")) {
+      return reject(
+        "unsupported_identity",
+        "SSH routing or identity options require an explicitly configured connection.",
+        name
+      );
+    }
+  }
+
+  const identityAgent = readSingle("identityagent");
+  if (!identityAgent.ok) {
+    return reject("invalid_directive", "An SSH connection option has an invalid value.", "identityagent");
+  }
+  if (identityAgent.value !== undefined) {
+    // Imported hosts default to the system agent. IdentityAgent none explicitly
+    // disables it, unlike an absent option.
+    const disabled = identityAgent.value.toLowerCase() === "none";
+    return reject(
+      disabled ? "identity_agent_disabled" : "unsupported_identity",
+      "SSH routing or identity options require an explicitly configured connection.",
+      "identityagent"
+    );
+  }
+
+  const identitiesOnly = readSingle("identitiesonly");
+  if (!identitiesOnly.ok) {
+    return reject("invalid_directive", "An SSH connection option has an invalid value.", "identitiesonly");
+  }
+  if (identitiesOnly.value !== undefined && identitiesOnly.value.toLowerCase() !== "no") {
+    return reject(
+      "unsupported_identity",
+      "SSH routing or identity options require an explicitly configured connection.",
+      "identitiesonly"
+    );
+  }
+
+  const canonicalize = readSingle("canonicalizehostname");
+  if (!canonicalize.ok) {
+    return reject("invalid_directive", "An SSH connection option has an invalid value.", "canonicalizehostname");
+  }
+  if (canonicalize.value !== undefined && canonicalize.value.toLowerCase() !== "no") {
+    return reject(
+      "canonicalization",
+      "SSH routing or identity options require an explicitly configured connection.",
+      "canonicalizehostname"
+    );
+  }
+
+  const hostKeyAlias = readSingle("hostkeyalias");
+  if (!hostKeyAlias.ok) {
+    return reject("invalid_directive", "An SSH connection option has an invalid value.", "hostkeyalias");
+  }
+  if (hostKeyAlias.value !== undefined) {
+    return reject(
+      "unsupported_identity",
+      "SSH routing or identity options require an explicitly configured connection.",
+      "hostkeyalias"
+    );
+  }
+
+  for (const name of ["pkcs11provider", "securitykeyprovider"] as const) {
+    const parsed = readSingle(name);
+    if (!parsed.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", name);
+    if (parsed.value !== undefined && parsed.value.toLowerCase() !== "none") {
+      return reject(
+        "unsupported_identity",
+        "SSH routing or identity options require an explicitly configured connection.",
+        name
+      );
+    }
+  }
+
+  const rawHostName = readSingle("hostname");
+  if (!rawHostName.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", "hostname");
+  const expandedHostName = rawHostName.value === undefined
+    ? { hostname: alias }
+    : expandHostNameTokens(rawHostName.value, alias);
+  if ("unsupportedToken" in expandedHostName) {
+    return reject(
+      "unsupported_token",
+      "SSH token expansion requires an explicitly configured connection.",
+      "hostname"
+    );
+  }
+
+  const rawUser = readSingle("user");
+  if (!rawUser.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", "user");
+  const user = rawUser.value ?? defaultUser;
+  if (user.includes("%")) {
+    return reject(
+      "unsupported_token",
+      "SSH token expansion requires an explicitly configured connection.",
+      "user"
+    );
+  }
+
+  const rawPort = readSingle("port");
+  if (!rawPort.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", "port");
+  let port: number;
+  try {
+    port = parseImportedPort(rawPort.value);
+  } catch (error) {
+    return reject(
+      "invalid_port",
+      error instanceof RemoteSshError ? error.message : "The SSH port must be from 1 through 65535.",
+      "port"
+    );
+  }
+
+  return {
+    host: Object.freeze({
+      ...scope,
+      id: alias,
+      hostname: expandedHostName.hostname,
+      port,
+      user,
+      source: "ssh_config" as const
+    })
+  };
+}
+
+function evalScopeMatches(scope: EvalScope, alias: string): boolean {
+  if (scope.kind === "root") return true;
+  if (scope.kind === "match") return false;
+  return matchesHostPatterns(scope.patterns, alias);
+}
+
+function matchesHostPattern(pattern: string, alias: string): boolean {
+  return new RegExp(
+    `^${pattern.split("").map((character) => character === "*" ? ".*" : character === "?" ? "." : character.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("")}$`,
+    "iu"
+  ).test(alias);
+}
+
+function matchesHostPatterns(patterns: readonly string[], alias: string): boolean {
+  return patterns.some((pattern) => !pattern.startsWith("!") && matchesHostPattern(pattern, alias))
+    && !patterns.some((pattern) => pattern.startsWith("!") && matchesHostPattern(pattern.slice(1), alias));
+}
+
+function matchExpressionMayApplyToAlias(expression: string, alias: string): boolean {
+  let words: readonly string[];
+  try {
+    words = tokenizeDirectiveValue(expression, "Match");
+  } catch {
+    return true;
+  }
+  if (words.length === 0) return true;
+  for (let index = 0; index < words.length;) {
+    const criterion = words[index]!.toLowerCase();
+    if (MATCH_NO_ARGUMENT_CRITERIA.has(criterion)) {
+      index += 1;
+      continue;
+    }
+    if (!MATCH_ONE_ARGUMENT_CRITERIA.has(criterion)) return true;
+    const value = words[index + 1];
+    if (value === undefined) return true;
+    if (criterion === "originalhost" && !matchesMatchPatternList(value, alias)) return false;
+    index += 2;
+  }
+  return true;
+}
+
+function matchesMatchPatternList(value: string, alias: string): boolean {
+  const patterns = value.split(",").filter(Boolean);
+  if (patterns.length === 0) return true;
+  let hasPositive = false;
+  let positiveMatched = false;
+  for (const rawPattern of patterns) {
+    const negated = rawPattern.startsWith("!");
+    const pattern = negated ? rawPattern.slice(1) : rawPattern;
+    if (!pattern) return true;
+    const matched = matchesHostPattern(pattern, alias);
+    if (negated && matched) return false;
+    if (!negated) {
+      hasPositive = true;
+      positiveMatched ||= matched;
+    }
+  }
+  return hasPositive ? positiveMatched : true;
+}
+
+function expandHostNameTokens(
+  value: string,
+  alias: string
+): { readonly hostname: string } | { readonly unsupportedToken: string } {
+  let hostname = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index]!;
+    if (character !== "%") {
+      hostname += character;
+      continue;
+    }
+    const token = value[index + 1];
+    if (token === "%") hostname += "%";
+    else if (token === "h") hostname += alias;
+    else return { unsupportedToken: token === undefined ? "%" : `%${token}` };
+    index += 1;
+  }
+  return { hostname };
+}
+
+function expandIncludePath(value: string): { readonly pattern: string } | { readonly warning: string } {
+  let pattern = "";
+  let cursor = 0;
+  while (cursor < value.length) {
+    const start = value.indexOf("${", cursor);
+    if (start < 0) {
+      pattern += value.slice(cursor);
+      break;
+    }
+    pattern += value.slice(cursor, start);
+    const end = value.indexOf("}", start + 2);
+    if (end < 0) {
+      return { warning: "Malformed environment variable expression in Include directive." };
+    }
+    const name = value.slice(start + 2, end);
+    if (!name || name.includes("{")) {
+      return { warning: "Malformed environment variable expression in Include directive." };
+    }
+    const environmentValue = process.env[name];
+    if (environmentValue === undefined) {
+      return { warning: "An Include environment variable is not set." };
+    }
+    pattern += environmentValue;
+    cursor = end + 1;
+  }
+  const otherUser = /^~([^/\\]+)(?:[/\\](.*))?$/u.exec(pattern);
+  if (otherUser !== null) {
+    const username = otherUser[1]!;
+    let currentUsername: string | undefined;
+    try { currentUsername = userInfo().username; } catch { currentUsername = undefined; }
+    if (username !== currentUsername) {
+      return { warning: "An Include home directory for another user cannot be resolved." };
+    }
+    const remainder = otherUser[2];
+    return { pattern: remainder === undefined ? homedir() : join(homedir(), remainder.replace(/\\/gu, "/")) };
+  }
+  if (pattern === "~") return { pattern: homedir() };
+  if (pattern.startsWith("~/") || pattern.startsWith("~\\")) {
+    return { pattern: join(homedir(), pattern.slice(2).replace(/\\/gu, "/")) };
+  }
+  return { pattern };
+}
+
+function matchesGlobSegment(pattern: string, entry: string): boolean {
+  return new RegExp(
+    `^${pattern.split("").map((character) => character === "*" ? ".*" : character === "?" ? "." : character.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("")}$`,
+    process.platform === "win32" ? "iu" : "u"
+  ).test(entry);
+}
+function hasGlobWildcard(segment: string): boolean {
+  return segment.includes("*") || segment.includes("?");
+}
+
+async function expandIncludeGlob(pattern: string): Promise<string[]> {
+  const normalized = normalize(pattern);
+  const { root } = parsePath(normalized);
+  const segments = normalized.slice(root.length).split(sep).filter(Boolean);
+  const matches: string[] = [];
+
+  const walk = async (directory: string, index: number): Promise<void> => {
+    if (index >= segments.length) {
+      try {
+        const stat = await fs.lstat(directory);
+        if (!stat.isDirectory()) matches.push(directory);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      }
+      return;
+    }
+    const segment = segments[index]!;
+    if (!hasGlobWildcard(segment)) {
+      await walk(join(directory, segment), index + 1);
+      return;
+    }
+    let entries: string[];
+    try {
+      entries = await fs.readdir(directory);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return;
+      throw error;
+    }
+    entries.sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
+    for (const entry of entries) {
+      if (entry.startsWith(".") && !segment.startsWith(".")) continue;
+      if (matchesGlobSegment(segment, entry)) {
+        await walk(join(directory, entry), index + 1);
+      }
+    }
+  };
+
+  await walk(root || ".", 0);
+  return matches;
 }
 
 function rewriteSingleHostBlock(

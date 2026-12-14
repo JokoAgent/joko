@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import ssh2, { type ParsedKey } from "ssh2";
+import ssh2 from "ssh2";
 import { encodeAgentPrivateKey } from "./agent-private-key.js";
 import { createPrivateFile, PrivateFileCreationError } from "./create-private-file.js";
 import { inspectKeyDirectoryPermissions, inspectPrivateKeyPermissions, KeyPermissionError, type PrivateKeyPermissionLease } from "./key-permissions.js";
@@ -427,13 +427,80 @@ function validateName(value: string): string {
 function validatePassphrase(value: string | undefined): void {
   if (value !== undefined && (value.length === 0 || Buffer.byteLength(value) > 4096 || value.includes("\0"))) throw new SshKeyError("bad_passphrase");
 }
-function parsePublic(value: string): ParsedKey {
-  if (Buffer.byteLength(value) > MAXIMUM_PUBLIC_BYTES || /[\x00-\x1f\x7f]/u.test(value.trim()) || !value.trim().startsWith("ssh-") && !value.trim().startsWith("ecdsa-")) throw new SshKeyError("invalid_key");
-  const key = ssh2.utils.parseKey(value.trim());
+interface ParsedPublicKey {
+  readonly type: string;
+  readonly comment: string;
+  getPublicSSH(): Buffer;
+}
+
+const FIDO2_ED25519 = "sk-ssh-ed25519@openssh.com";
+const FIDO2_ECDSA_P256 = "sk-ecdsa-sha2-nistp256@openssh.com";
+const P256_SPKI_PREFIX = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034200", "hex");
+
+function parsePublic(value: string): ParsedPublicKey {
+  const trimmed = value.trim();
+  if (Buffer.byteLength(value) > MAXIMUM_PUBLIC_BYTES || /[\x00-\x1f\x7f]/u.test(trimmed)) {
+    throw new SshKeyError("invalid_key");
+  }
+  if (trimmed.startsWith("sk-")) return parseFido2Public(trimmed);
+  if (!trimmed.startsWith("ssh-") && !trimmed.startsWith("ecdsa-")) throw new SshKeyError("invalid_key");
+  const key = ssh2.utils.parseKey(trimmed);
   if (key instanceof Error || Array.isArray(key) || key.isPrivateKey()) throw new SshKeyError("invalid_key");
   return key;
 }
-function fingerprint(key: ParsedKey): string { return `SHA256:${createHash("sha256").update(key.getPublicSSH()).digest("base64").replace(/=+$/u, "")}`; }
+
+function parseFido2Public(trimmed: string): ParsedPublicKey {
+  const match = /^(sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t]+(.*))?$/u.exec(trimmed);
+  if (match === null) throw new SshKeyError("invalid_key");
+  const algorithm = match[1]!;
+  const base64 = match[2]!;
+  const comment = (match[3] ?? "").trim();
+  const blob = Buffer.from(base64, "base64");
+  if (blob.length === 0 || blob.toString("base64") !== base64) throw new SshKeyError("invalid_key");
+  let offset = 0;
+  const readString = (): Buffer => {
+    if (offset + 4 > blob.length) throw new SshKeyError("invalid_key");
+    const length = blob.readUInt32BE(offset);
+    offset += 4;
+    if (length > blob.length - offset) throw new SshKeyError("invalid_key");
+    const slice = blob.subarray(offset, offset + length);
+    offset += length;
+    return slice;
+  };
+  const wireAlgorithm = readString().toString("utf8");
+  if (wireAlgorithm !== algorithm) throw new SshKeyError("invalid_key");
+  if (algorithm === FIDO2_ED25519) {
+    const publicKeyBytes = readString();
+    if (publicKeyBytes.length !== 32) throw new SshKeyError("invalid_key");
+  } else {
+    const curve = readString().toString("utf8");
+    const point = readString();
+    if (curve !== "nistp256" || point.length !== 65 || point[0] !== 0x04) throw new SshKeyError("invalid_key");
+    try {
+      createPublicKey({ key: Buffer.concat([P256_SPKI_PREFIX, point]), format: "der", type: "spki" });
+    } catch {
+      throw new SshKeyError("invalid_key");
+    }
+  }
+  const applicationBytes = readString();
+  const application = applicationBytes.toString("utf8");
+  if (
+    applicationBytes.length === 0
+    || applicationBytes.length > 1024
+    || offset !== blob.length
+    || /[\x00-\x1f\x7f]/u.test(application)
+    || !Buffer.from(application, "utf8").equals(applicationBytes)
+  ) {
+    throw new SshKeyError("invalid_key");
+  }
+  const publicBlob = Buffer.from(blob);
+  return {
+    type: algorithm,
+    comment,
+    getPublicSSH: () => Buffer.from(publicBlob)
+  };
+}
+function fingerprint(key: Pick<ParsedPublicKey, "getPublicSSH">): string { return `SHA256:${createHash("sha256").update(key.getPublicSSH()).digest("base64").replace(/=+$/u, "")}`; }
 function assertFingerprint(key: SshKeyInfo, expected: string): void { if (key.sha256Fingerprint !== expected) throw new SshKeyError("key_changed"); }
 function abortIfNeeded(signal: AbortSignal): void { if (signal.aborted) throw new SshKeyError("aborted"); }
 function samePath(a: string, b: string): boolean { return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b; }

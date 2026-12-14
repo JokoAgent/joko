@@ -100,12 +100,75 @@ describe("SSH config document", () => {
   it.each([
     "ProxyJump bastion", "ProxyCommand ssh -W %h:%p bastion", "IdentityFile ~/.ssh/private",
     "IdentitiesOnly yes", "IdentityAgent another-agent", "CanonicalizeHostname yes", "HostKeyAlias different-host",
-    "Port invalid", "HostName %h.example", "Include other.conf", "Match all",
+    "Port invalid", "HostName %r.example", "HostName %p.example", "HostName trailing%", "User %u",
+    "Include other.conf", "Match all", "PKCS11Provider /usr/lib/pkcs11.so", "SecurityKeyProvider /usr/lib/sk.so",
     "ProxyCommand no", "IdentityFile none\n IdentityFile ~/.ssh/required", "HostKeyAlias none",
     "IdentityAgent none", 'IdentityAgent = "NoNe" # disabled', "IdentityAgent none\n IdentityAgent another-agent"
   ])("rejects unsupported routing or invalid connection semantics: %s", (directive) => {
     const document = parseSshConfig(`Host alpha\n  ${directive}\n`);
     expect(() => document.concreteHosts({ ...scope, defaultUser: "local" })).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID", retryable: false }));
+  });
+
+  it("expands OpenSSH %h and %% tokens in HostName while keeping unsupported tokens rejected", () => {
+    const document = parseSshConfig([
+      "Host build-box",
+      "  HostName %h.internal.example",
+      "  User deploy",
+      "Host scoped-ipv6",
+      "  HostName fe80::1%%eth0",
+      ""
+    ].join("\n"));
+    expect(document.concreteHosts({ ...scope, defaultUser: "local" })).toEqual([
+      { ...scope, id: "build-box", hostname: "build-box.internal.example", port: 22, user: "deploy", source: "ssh_config" },
+      { ...scope, id: "scoped-ipv6", hostname: "fe80::1%eth0", port: 22, user: "local", source: "ssh_config" }
+    ]);
+  });
+
+  it("reports per-host import eligibility and exact rejection reasons across mixed configs without poisoning clean hosts", () => {
+    const document = parseSshConfig([
+      "Match originalhost *.prod",
+      "  User prod-ops",
+      "Host clean",
+      "  HostName %h.example.test",
+      "  ProxyJump none",
+      "  ProxyCommand none",
+      "  IdentityFile none",
+      "  CertificateFile none",
+      "  IdentitiesOnly no",
+      "  CanonicalizeHostname no",
+      "  PKCS11Provider none",
+      "  SecurityKeyProvider none",
+      "Host web.prod",
+      "  HostName web.example.test",
+      "Host bastion-target",
+      "  HostName internal.example.test",
+      "  ProxyJump bastion",
+      "Host key-pinned",
+      "  HostName key.example.test",
+      "  IdentityFile ~/.ssh/id_custom",
+      "Host no-agent",
+      "  HostName noagent.example.test",
+      "  IdentityAgent none",
+      "Host conditional-inc",
+      "  Include extra.conf",
+      ""
+    ].join("\n"));
+    const report = document.inspectHosts({ ...scope, defaultUser: "local" });
+    expect(report.incompleteUnconditionalInclude).toBe(false);
+    expect(report.hosts).toEqual([
+      { ...scope, id: "clean", hostname: "clean.example.test", port: 22, user: "local", source: "ssh_config" }
+    ]);
+    expect(report.unsupportedHosts.map(({ id, reason, directive }) => ({ id, reason, directive }))).toEqual([
+      { id: "web.prod", reason: "match_scope", directive: "match" },
+      { id: "bastion-target", reason: "unsupported_transport", directive: "proxyjump" },
+      { id: "key-pinned", reason: "unsupported_identity", directive: "identityfile" },
+      { id: "no-agent", reason: "identity_agent_disabled", directive: "identityagent" },
+      { id: "conditional-inc", reason: "conditional_include", directive: "include" }
+    ]);
+    expect(report.warnings.length).toBeGreaterThanOrEqual(2);
+    expect(() => document.concreteHosts({ ...scope, defaultUser: "local" })).toThrowError(
+      expect.objectContaining({ code: "CONFIG_INVALID", retryable: false })
+    );
   });
 
   it("does not let an unrelated host's proxy block a directly connectable alias", () => {
@@ -233,6 +296,69 @@ describe("file SSH config port", () => {
     await expect(port.upsert(host({ id: "alpha", hostname: "alpha.example" }))).rejects.toEqual(
       expect.objectContaining<Partial<RemoteSshError>>({ code: "CONFIG_IO", retryable: false })
     );
+  });
+
+  it("expands unconditional Include globs in lexical order, preserves mixed-config clean hosts, and fails closed on incomplete includes", async () => {
+    const root = await temporaryDirectory();
+    const sshDir = join(root, ".ssh");
+    const confDir = join(sshDir, "conf.d");
+    await fs.mkdir(confDir, { recursive: true });
+    await fs.writeFile(join(confDir, "10-alpha.conf"), [
+      "Host alpha",
+      "  HostName %h.included.test",
+      "  Port 2222",
+      "Host proxy-only",
+      "  ProxyJump bastion",
+      ""
+    ].join("\n"));
+    await fs.writeFile(join(confDir, "20-beta.conf"), [
+      "Include 10-alpha.conf", // cycle must not loop or fail
+      "Host beta",
+      "  HostName beta.included.test",
+      ""
+    ].join("\n"));
+    await fs.writeFile(join(sshDir, "config"), [
+      "Include conf.d/*.conf",
+      "Include nonexistent/*.conf",
+      "Host alpha",
+      "  Port 9999", // first-match-wins keeps 2222 from included 10-alpha.conf
+      "Host disabled-agent",
+      "  IdentityAgent none",
+      ""
+    ].join("\n"));
+
+    const port = new FileSshConfigPort({ filePath: join(sshDir, "config") });
+    const report = await port.inspectImport({ ...scope, defaultUser: "ops" });
+    expect(report.incompleteUnconditionalInclude).toBe(false);
+    expect(report.hosts).toEqual([
+      { ...scope, id: "alpha", hostname: "alpha.included.test", port: 2222, user: "ops", source: "ssh_config" },
+      { ...scope, id: "beta", hostname: "beta.included.test", port: 22, user: "ops", source: "ssh_config" }
+    ]);
+    expect(report.unsupportedHosts.map(({ id, reason }) => ({ id, reason }))).toEqual([
+      { id: "proxy-only", reason: "unsupported_transport" },
+      { id: "disabled-agent", reason: "identity_agent_disabled" }
+    ]);
+    // Mixed config imports directly connectable hosts and excludes unsupported aliases.
+    expect(await port.importHosts({ ...scope, defaultUser: "ops" })).toEqual(report.hosts);
+
+    // An exclusively unsupported config fails closed with CONFIG_INVALID.
+    const unsupportedPath = join(sshDir, "unsupported.conf");
+    await fs.writeFile(unsupportedPath, "Host only-proxy\n  ProxyJump bastion\n");
+    await expect(new FileSshConfigPort({ filePath: unsupportedPath }).importHosts({ ...scope, defaultUser: "ops" }))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID", retryable: false });
+
+    // An unset environment variable in unconditional Include fails closed so nothing is dropped.
+    const incompletePath = join(sshDir, "incomplete.conf");
+    await fs.writeFile(incompletePath, "Include ${JOKO_DEFINITELY_UNSET_SSH_INCLUDE_VAR}/*.conf\nHost clean\n  HostName clean.test\n");
+    const incompletePort = new FileSshConfigPort({ filePath: incompletePath });
+    const incompleteReport = await incompletePort.inspectImport({ ...scope, defaultUser: "ops" });
+    expect(incompleteReport.incompleteUnconditionalInclude).toBe(true);
+    expect(incompleteReport.hosts).toEqual([]);
+    expect(incompleteReport.unsupportedHosts).toEqual([
+      expect.objectContaining({ id: "clean", reason: "include_incomplete" })
+    ]);
+    await expect(incompletePort.importHosts({ ...scope, defaultUser: "ops" }))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID", retryable: false });
   });
 });
 

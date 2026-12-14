@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createPrivateKey, createPublicKey } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { chmod, link, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile, type FileHandle } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { Script } from "node:vm";
 import ssh2 from "ssh2";
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from "vitest";
-import { SshKeyError, SshKeyManager, sshKeyInstallCommand, type SshAgentCommand } from "./keys.js";
+import { SshKeyError, SshKeyManager, sshKeyInstallCommand, sshPublicKeyIdentity, type SshAgentCommand } from "./keys.js";
 import { encodeAgentPrivateKey } from "./agent-private-key.js";
 import { createPrivateFile } from "./create-private-file.js";
 import * as keyPermissions from "./key-permissions.js";
@@ -561,5 +561,93 @@ describe("node SSH keys", () => {
     expect(args.at(-1)).toContain(publicKey.split(" ").slice(0, 2).join(" "));
     expect(args.at(-1)).not.toContain("injected");
     expect(result.stderr).toBe("");
+  });
+
+  it("recognizes FIDO2 sk-* public keys in identity parsing, agent listing, and install recipes while keeping software addToAgent fail-closed", async () => {
+    const sshStr = (value: Buffer | string): Buffer => {
+      const bytes = typeof value === "string" ? Buffer.from(value, "utf8") : value;
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(bytes.length, 0);
+      return Buffer.concat([length, bytes]);
+    };
+    const edPair = ssh2.utils.generateKeyPairSync("ed25519");
+    const edWire = Buffer.from(edPair.public.trim().split(" ")[1]!, "base64");
+    const edRaw = edWire.subarray(4 + 11 + 4);
+    const skEdBlob = Buffer.concat([sshStr("sk-ssh-ed25519@openssh.com"), sshStr(edRaw), sshStr("ssh:")]);
+    const skEdLine = `sk-ssh-ed25519@openssh.com ${skEdBlob.toString("base64")} yubikey@work`;
+    const expectedEdFp = `SHA256:${createHash("sha256").update(skEdBlob).digest("base64").replace(/=+$/u, "")}`;
+
+    const ecPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const ecSpki = ecPair.publicKey.export({ format: "der", type: "spki" });
+    const ecPoint = ecSpki.subarray(-65);
+    const skEcBlob = Buffer.concat([
+      sshStr("sk-ecdsa-sha2-nistp256@openssh.com"),
+      sshStr("nistp256"),
+      sshStr(ecPoint),
+      sshStr("ssh:corp")
+    ]);
+    const skEcLine = `sk-ecdsa-sha2-nistp256@openssh.com ${skEcBlob.toString("base64")} token@corp`;
+    const expectedEcFp = `SHA256:${createHash("sha256").update(skEcBlob).digest("base64").replace(/=+$/u, "")}`;
+
+    expect(sshPublicKeyIdentity(skEdLine)).toEqual({
+      identity: `sk-ssh-ed25519@openssh.com ${skEdBlob.toString("base64")}`,
+      fingerprint: expectedEdFp
+    });
+    expect(sshPublicKeyIdentity(skEcLine)).toEqual({
+      identity: `sk-ecdsa-sha2-nistp256@openssh.com ${skEcBlob.toString("base64")}`,
+      fingerprint: expectedEcFp
+    });
+    const installCmd = sshKeyInstallCommand(skEdLine, { hostname: "box.example", user: "ops", port: 22 }, "posix");
+    expect(installCmd).toContain(`sk-ssh-ed25519@openssh.com ${skEdBlob.toString("base64")}`);
+    expect(installCmd).not.toContain("yubikey@work");
+
+    // Malformed FIDO2 blobs must fail closed.
+    const badCurve = Buffer.concat([sshStr("sk-ecdsa-sha2-nistp256@openssh.com"), sshStr("nistp384"), sshStr(ecPoint), sshStr("ssh:")]);
+    const badPoint = Buffer.concat([sshStr("sk-ecdsa-sha2-nistp256@openssh.com"), sshStr("nistp256"), sshStr(Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0xff)])), sshStr("ssh:")]);
+    const mismatchedAlg = Buffer.concat([sshStr("ssh-ed25519"), sshStr(edRaw), sshStr("ssh:")]);
+    const trailingBytes = Buffer.concat([skEdBlob, Buffer.from([0x00])]);
+    const emptyApp = Buffer.concat([sshStr("sk-ssh-ed25519@openssh.com"), sshStr(edRaw), sshStr("")]);
+    for (const invalid of [
+      `sk-ssh-ed25519@openssh.com ${mismatchedAlg.toString("base64")}`,
+      `sk-ssh-ed25519@openssh.com ${trailingBytes.toString("base64")}`,
+      `sk-ssh-ed25519@openssh.com ${emptyApp.toString("base64")}`,
+      `sk-ecdsa-sha2-nistp256@openssh.com ${badCurve.toString("base64")}`,
+      `sk-ecdsa-sha2-nistp256@openssh.com ${badPoint.toString("base64")}`,
+      `sk-unknown@openssh.com ${skEdBlob.toString("base64")}`
+    ]) {
+      expect(() => sshPublicKeyIdentity(invalid)).toThrowError(expect.objectContaining({ code: "invalid_key" }));
+    }
+
+    // Coexistence in ssh-add -L must keep agentState ready and detect both regular and sk-* keys.
+    const directoryPermissions = vi.spyOn(keyPermissions, "inspectKeyDirectoryPermissions").mockResolvedValue(undefined);
+    const privatePermissions = vi.spyOn(keyPermissions, "inspectPrivateKeyPermissions").mockResolvedValue({
+      verifyFinal: async () => undefined, close: async () => undefined
+    });
+    try {
+      const agentLines = [skEdLine, skEcLine];
+      const { manager, directory } = await fixture(async (args) => {
+        if (args[0] === "-L") return { code: 0, stdout: `${agentLines.join("\n")}\n` };
+        return { code: 2, stdout: "" };
+      });
+      const regular = await manager.generate({ name: "id_regular", comment: "Regular" }, signal());
+      agentLines.push(await manager.readPublic(regular.id, regular.sha256Fingerprint, signal()));
+      await writeFile(join(directory, "id_ed25519_sk"), "-----BEGIN OPENSSH PRIVATE KEY-----\nhardware-stub\n-----END OPENSSH PRIVATE KEY-----\n", { mode: 0o600 });
+      await writeFile(join(directory, "id_ed25519_sk.pub"), `${skEdLine}\n`, { mode: 0o644 });
+
+      const catalog = await manager.list(signal());
+      expect(catalog.agentState).toBe("ready");
+      expect(catalog.keys.find((entry) => entry.id === regular.id)).toMatchObject({ inAgent: true, algorithm: "ssh-ed25519" });
+      expect(catalog.keys.find((entry) => entry.id === "id_ed25519_sk")).toMatchObject({
+        inAgent: true,
+        algorithm: "sk-ssh-ed25519@openssh.com",
+        comment: "yubikey@work",
+        sha256Fingerprint: expectedEdFp
+      });
+      expect(await manager.readPublic("id_ed25519_sk", expectedEdFp, signal())).toBe(skEdLine);
+      await expect(manager.addToAgent("id_ed25519_sk", expectedEdFp, undefined, signal())).rejects.toMatchObject({ code: "invalid_key" });
+    } finally {
+      directoryPermissions.mockRestore();
+      privatePermissions.mockRestore();
+    }
   });
 });
