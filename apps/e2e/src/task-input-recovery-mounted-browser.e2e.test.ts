@@ -7,7 +7,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { OperationState } from "@joko/contracts";
+import { DeviceKind, OperationState } from "@joko/contracts";
 import { OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -260,7 +260,7 @@ mountedIt.each(["before commit", "after commit"] as const)("recovers creation st
   let context: BrowserContext | undefined, releaseConnection: (() => void) | undefined, releaseReply!: () => void;
   const blockedReply = new Promise<void>(resolve => { releaseReply = resolve; });
   try {
-    const manager = await fixture.pair("Interrupted creation observer"), browserName = "Interrupted task creator";
+    const manager = await fixture.pair("Interrupted creation observer", DeviceKind.WEB), browserName = "Interrupted task creator";
     const origin = fixture.baseUrl, targetId = fixture.targetId(), route = `#/tasks/new?target=${encodeURIComponent(targetId)}`;
     const formScope = { newComposer: { serverId: fixture.application.serverId } };
     const readPairedForm = async () => (await manager.clients.composerDraft.getComposerDraft({ ...formScope, includeDraft: true })).state;
