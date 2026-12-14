@@ -200,6 +200,8 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
   await expect.poll(() => native.evaluate(window => window.isMinimized())).toBe(true);
   await native.evaluate(window => { window.restore(); window.focus(); });
   await expect.poll(() => native.evaluate(window => window.isMinimized())).toBe(false);
+  await expect.poll(async () => ({ nativeWidth: await native.evaluate(window => window.getSize()[0]),
+    viewportWidth: await page.evaluate(() => window.innerWidth) })).toEqual({ nativeWidth: 360, viewportWidth: 360 });
 
   const sidebar = page.locator(".sidebar");
   if (!await sidebar.evaluate(element => element.classList.contains("is-open"))) {
@@ -210,13 +212,14 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
   await expect.poll(() => pane.getAttribute("data-input-session-id")).toBe(sessionId);
   if (await sidebar.evaluate(element => element.classList.contains("is-open"))) await page.keyboard.press("Escape");
   await expect.poll(() => sidebar.evaluate(element => element.classList.contains("is-open"))).toBe(false);
-  const frame = await page.locator(".app__main").evaluate(element => ({
+  await expect.poll(() => page.locator(".app__main").evaluate(element => ({
+    platform: document.documentElement.dataset.desktopPlatform,
+    viewportWidth: window.innerWidth,
     drag: getComputedStyle(element, "::before").getPropertyValue("-webkit-app-region"),
     inset: getComputedStyle(element).paddingTop,
     editor: getComputedStyle(element.querySelector('[contenteditable="true"]')!).getPropertyValue("-webkit-app-region"),
     overflow: Math.max(document.documentElement.scrollWidth, element.scrollWidth) - window.innerWidth
-  }));
-  expect(frame).toEqual({ drag: "drag", inset: "46px", editor: "no-drag", overflow: 0 });
+  }))).toEqual({ platform: "darwin", viewportWidth: 360, drag: "drag", inset: "46px", editor: "no-drag", overflow: 0 });
   const text = "Send from the narrow macOS task";
   await pane.locator('.composer-rich-editor__content[contenteditable="true"]').fill(text);
   await pane.getByRole("button", { name: "Send", exact: true }).click();

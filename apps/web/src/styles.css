@@ -2021,12 +2021,6 @@ details[open] > summary .details-chevron { transform: rotate(180deg); }
 .objective-dialog__limit { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(128px, 156px); align-items: center; gap: 12px; color: var(--text); font-size: var(--text-11); font-weight: 600; }
 .objective-dialog__limit .select-control { width: 100%; }
 .objective-dialog__error { margin: 0; color: var(--red); font-size: var(--text-11); overflow-wrap: anywhere; }
-@media (max-width: 640px) {
-  :root[data-desktop-platform="darwin"] .app { --mac-compact-header-padding: 8px; }
-  :root[data-desktop-platform="darwin"] .app__main { padding-top: 46px; }
-  :root[data-desktop-platform="darwin"] .app__main::before { content: ""; position: absolute; inset: 0 0 auto; height: 46px; background: var(--surface); -webkit-app-region: drag; }
-}
-
 @media (max-width: 720px) {
   .objective-host { width: calc(100% - 24px); }
   .objective-indicator { flex-wrap: wrap; }
@@ -4793,6 +4787,9 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 @media (max-width: 980px) {
   .app, .app.has-navigation, .app.has-inspector, .app.has-navigation.has-inspector { display: block; }
   .app__main { width: 100%; }
+  :root[data-desktop-platform="darwin"] .app { --mac-compact-header-padding: 8px; }
+  :root[data-desktop-platform="darwin"] .app__main { padding-top: 46px; }
+  :root[data-desktop-platform="darwin"] .app__main::before { content: ""; position: absolute; inset: 0 0 auto; height: 46px; background: var(--surface); -webkit-app-region: drag; }
   .sidebar { width: min(var(--sidebar-expanded-width), calc(100vw - 42px)); position: fixed; z-index: 110; inset: 0 auto 0 0; transform: translateX(-105%); overscroll-behavior: contain; box-shadow: var(--shadow-float); transition: transform .2s ease; }
   :root[data-desktop-platform]:not([data-desktop-platform="darwin"]) .sidebar { padding-top: 46px; }
   .sidebar.is-open { transform: none; }
