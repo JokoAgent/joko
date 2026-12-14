@@ -2771,6 +2771,13 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     () => identity ? mobileNewTaskDrafts.revision(identity) : 0);
   const retainedDraft = identity ? mobileNewTaskDrafts.readSync(identity) : null;
   const retained = retainedDraft?.submission;
+  const queuedCreations = state.newTaskOutbox?.filter(item => item.profileId === profileId) ?? [];
+  useEffect(() => {
+    if (!profileId) return;
+    void client.refreshQueuedNewTasks?.()?.catch(failure => {
+      if (mountedRef.current && profileIdRef.current === profileId) setError(errorText(failure));
+    });
+  }, [profileId, state.status]);
   const localConversationOwner = useRef<{ readonly profileId: string; readonly operationId: string; readonly sessionId?: string } | undefined>(undefined);
   useEffect(() => {
     if (retained && retainedDraft?.conversation && profileId) {
@@ -2794,6 +2801,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     state.owner?.backends.some((backend) => backend.backendId === target.backendId
       && backend.capabilities?.capabilities.some((capability) => capability.name === capabilityNames.inputText && capability.support === CapabilitySupport.SUPPORTED))) ?? [];
   const targetAvailable = targets.some((target) => target.targetId === draft.targetId);
+  const queueOffline = !draft.collaboration && client.canQueueOfflineNewTask?.(draft.targetId) === true;
   const nativeBrowser = targetAvailable ? client.newTaskNativeSessionBrowser?.(draft.targetId) : undefined;
   const worktreeOwnerKey = targetAvailable ? client.newTaskWorktreeOwnerKey?.(draft.targetId) : undefined;
   useEffect(() => {
@@ -2819,7 +2827,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   const partnerCallActive = useMobilePartnerVoice()?.active === true;
   const sessionMentionControls = client.newTaskSessionMentionControls(draft.targetId);
   const workspaceMentionControls = client.newTaskWorkspaceMentionControls(draft.targetId);
-  const attachmentControls = client.newTaskAttachmentControls(draft.targetId);
+  const attachmentControls = client.newTaskAttachmentControls(draft.targetId, true);
   const sessionMentionOwnerRef = useRef(sessionMentionControls?.surfaceOwnerKey);
   const workspaceMentionOwnerRef = useRef(workspaceMentionControls?.surfaceOwnerKey);
   const attachmentOwnerRef = useRef(attachmentControls?.surfaceOwnerKey);
@@ -3595,7 +3603,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       if (staged.length === 0) return;
       const latest = await waitForMobileAttachmentAuthority(
         { profileId: ownerProfileId, surfaceOwnerKey: controls.surfaceOwnerKey },
-        () => client.newTaskAttachmentControls(targetId),
+        () => client.newTaskAttachmentControls(targetId, true),
         (listener) => client.subscribe(() => listener()),
         {
           signal: controller.signal,
@@ -3604,8 +3612,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
             return profileIdRef.current !== ownerProfileId || draftRef.current.targetId !== targetId
               || current.activeProfileId !== ownerProfileId
               || current.status === "revoked" || current.status === "unpaired"
-              || AppState.currentState === "active" && current.status === "connected"
-                && client.newTaskAttachmentControls(targetId) === undefined;
+              || AppState.currentState === "active" && (current.status === "connected" || current.status === "offline")
+                && client.newTaskAttachmentControls(targetId, true) === undefined;
           }
         }
       );
@@ -4213,6 +4221,15 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       } }
     }, submission.worktree, ...(submission.taskModelGroup ? [submission.taskModelGroup] as const : []))).then((result) => {
       if (result.definitive && result.sent) void clearPaired?.().catch(() => undefined);
+      if (result.queued && mountedRef.current && client.state.activeProfileId === identity.profileId
+        && draftRef.current === submission) {
+        const next = { targetId: submission.targetId, name: "", input: emptyMobileComposerDraft() };
+        draftRef.current = next;
+        const selection = { start: 0, end: 0 };
+        selectionRef.current = selection;
+        setDraft(next);
+        setComposerSelection(selection);
+      }
       if (result.sessionId && result.definitive && !mobileNewTaskDrafts.readSync(identity)?.submission && mountedRef.current
         && client.state.activeProfileId === identity.profileId && client.state.selectedId === result.sessionId) onCreated();
     }).catch((failure) => { if (mountedRef.current && !decision.controller.signal.aborted) setError(errorText(failure)); })
@@ -4230,6 +4247,30 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         ? "incoming.title" : "newTask.title")}</Text>
     {!(incomingShareBatch?.status === "ready" && incomingDestinationKind !== "new_task") &&
       <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "newTask.description")}</Text>}
+    {queuedCreations.length > 0 && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
+      accessibilityLabel={mobileMessage(locale, "newTask.outbox")}>
+      <Text style={[styles.label, { color: colors.ink }]}>{mobileMessage(locale, "newTask.outbox")}</Text>
+      {queuedCreations.map(item => <View key={item.operationId} style={styles.field}>
+        <Text style={[styles.label, { color: colors.ink }]}>{item.name}</Text>
+        <Text style={[styles.caption, { color: colors.muted }]}>{item.error || mobileMessage(locale,
+          item.state === "queued" ? "newTask.outboxWaiting" : item.state === "confirming" ? "newTask.outboxConfirming" : "newTask.outboxReview")}</Text>
+        {item.cancellable && <Action label={mobileMessage(locale, "newTask.outboxCancel")} compact colors={colors}
+          disabled={state.busy || item.state === "confirming" && state.status !== "connected"}
+          onPress={() => void client.cancelQueuedNewTask(item.operationId).catch(failure => setError(errorText(failure)))} />}
+        {item.state === "confirming" && <Action label={mobileMessage(locale, "newTask.checkRetained")} compact colors={colors}
+          disabled={state.busy || state.status !== "connected"} onPress={() => void client.reconcile().catch(failure => setError(errorText(failure)))} />}
+        {item.state === "needs-review" && <Action label={mobileMessage(locale, "newTask.outboxRestore")} compact colors={colors}
+              disabled={state.busy || !!retained || draft.name.trim() !== "" || draft.input.text.trim() !== "" || draft.input.attachments.length > 0}
+              onPress={() => void client.restoreQueuedNewTask(item.operationId).then(restored => {
+                if (!mountedRef.current || profileIdRef.current !== item.profileId) return;
+                const next = editableMobileNewTaskDraft(restored), end = next.input.text.length;
+                draftRef.current = next;
+                selectionRef.current = { start: end, end };
+                setDraft(next);
+                setComposerSelection(selectionRef.current);
+              }).catch(failure => setError(errorText(failure)))} />}
+      </View>)}
+    </View>}
     {incomingShareNotice && <Banner text={incomingShareNotice} colors={colors} />}
     {incomingShareState.error && !incomingShareBatch && <View style={styles.field}>
       <Banner text={mobileMessage(locale, "incoming.inboxError")} colors={colors} />
@@ -4650,11 +4691,11 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         ? mobileMessage(locale, "newTask.creationRecovery")
         : mobileMessage(locale, "newTask.deliveryRecovery")}</Text>
     </View>}
-    <Action label={mobileMessage(locale, state.busy ? "newTask.creatingAndSending" : "newTask.createAndSend")}
+    <Action label={mobileMessage(locale, queueOffline ? "newTask.queueOffline" : state.busy ? "newTask.creatingAndSending" : "newTask.createAndSend")}
       disabled={!ownerReady || !draft.targetId || !targetAvailable
         || (!draft.input.text.trim() && draft.input.attachments.length === 0)
         || state.busy || mentionBusy || attachmentBusy || voice.busy
-        || state.status !== "connected" || retained !== undefined || pendingCreate}
+        || retained !== undefined || (!queueOffline && (state.status !== "connected" || pendingCreate))}
       colors={colors} onPress={submit} />
     <Action label={mobileMessage(locale, "objective.new")} colors={colors}
       disabled={!ownerReady || !targetAvailable || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}

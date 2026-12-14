@@ -118,6 +118,7 @@ const newTaskDrafts = new MobileNewTaskDraftStore({ getItem: async key => newTas
   setItem: async (key, value) => { newTaskDraftValues.set(key, value); }, removeItem: async key => { newTaskDraftValues.delete(key); } });
 const newTaskFlush = vi.spyOn(newTaskDrafts, "flush");
 const createNewTask = vi.fn<MobileClient["create"]>(async () => ({ created: false, sent: false, definitive: true }));
+const canQueueOfflineNewTask = vi.fn<MobileClient["canQueueOfflineNewTask"]>(() => false);
 const openNewComposerDraft = vi.fn<MobileClient["openNewComposerDraft"]>();
 const openPairedDraft = vi.fn<MobileClient["openPairedDraft"]>();
 const replayPairedNewTaskDraft = vi.fn<MobileClient["replayPairedNewTaskDraft"]>(async () => false);
@@ -209,7 +210,7 @@ const client = new Proxy({
   newTaskWorktreeOwnerKey: (targetId: string) => `worktree-${targetId}`,
   loadNewTaskWorktree: async (targetId: string) => ({ targetId, eligibility: "eligible", canRefreshRemote: true,
     sources: [{ ref: "refs/heads/review", displayName: "review", commit: "a".repeat(40), remote: false, current: false }] }),
-  create: createNewTask
+  create: createNewTask, canQueueOfflineNewTask
 }, { get: (object, key) => key in object ? object[key as keyof typeof object] : () => undefined });
 let SessionsScreen: typeof import("./App").SessionsScreen;
 let NewTaskScreen: typeof import("./App").NewTaskScreen;
@@ -1016,6 +1017,32 @@ it("offers a status check but no generic discard for an unconfirmed task creatio
   expect(reconcile).toHaveBeenCalledOnce();
   expect(dismissUnconfirmed).not.toHaveBeenCalled();
   expect(createNewTask).not.toHaveBeenCalled();
+});
+
+it("queues the offline first message through the new-task form and opens a fresh form after the durable handoff", async () => {
+  const identity = { profileId: "profile" };
+  const input = plainTextMobileComposerDraft("Queued from the editor");
+  newTaskDrafts.save(identity, { targetId: "project", name: "Original task", input });
+  await newTaskDrafts.flush(identity);
+  state = { ...state, status: "offline", owner: create(SnapshotSchema, { ...state.owner!,
+    backends: [{ backendId: "backend", capabilities: { capabilities: [
+      { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED }
+    ] } }], targets: state.owner!.targets.map(target => ({ ...target, state: TargetState.ACTIVE })) }) };
+  canQueueOfflineNewTask.mockImplementation(target => target === "project");
+  onTestFinished(() => { canQueueOfflineNewTask.mockImplementation(() => false); });
+  createNewTask.mockImplementationOnce(async () => {
+    await newTaskDrafts.clear(identity);
+    return { queued: true, created: false, sent: false, definitive: true };
+  });
+  await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack,
+    onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false })));
+  const action = message("newTask.queueOffline");
+  expect(button(action).disabled).toBe(false);
+  await press(action);
+  expect(createNewTask.mock.calls[0]?.slice(0, 3)).toEqual(["project", "Original task", input]);
+  expect(newTaskDrafts.readSync(identity)).toBeNull();
+  expect(button(action).disabled).toBe(true);
+  expect(onNew).not.toHaveBeenCalled();
 });
 
 it("browses and imports a Pi snapshot independently of the first-message form", async () => {

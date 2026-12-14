@@ -254,6 +254,13 @@ const mobileTaskMessageRows = [
   ["newTask.deliveryRecovery", "The task exists. If delivery failed or is unknown, the exact structured input is retained in its composer without automatic replay.", "任务已存在。如果发送失败或结果未知，原结构化输入会保留在该任务的编辑器中，不会自动重放。", "任務已存在。如果傳送失敗或結果未知，原結構化輸入會保留在該任務的編輯器中，不會自動重送。", "タスクは存在します。配信が失敗または不明な場合、正確な構造化入力は自動再送せず入力欄に保持されます。", "작업은 존재합니다. 전송이 실패했거나 결과를 알 수 없으면 정확한 구조화 입력을 자동 재전송 없이 작성기에 보관합니다."],
   ["newTask.creatingAndSending", "Creating and sending…", "正在创建并发送…", "正在建立並傳送…", "作成して送信中…", "생성하고 전송하는 중…"],
   ["newTask.createAndSend", "Create and send", "创建并发送", "建立並傳送", "作成して送信", "생성 후 전송"],
+  ["newTask.queueOffline", "Queue new task", "将任务加入待发", "將任務加入待傳送", "新しいタスクを送信待ちにする", "새 작업을 전송 대기열에 추가"],
+  ["newTask.outbox", "Queued new tasks", "待发的新任务", "待傳送的新任務", "送信待ちの新規タスク", "전송 대기 중인 새 작업"],
+  ["newTask.outboxWaiting", "Waiting for the original node", "等待原节点连接", "等待原節點連線", "元のノードへの接続待ち", "원래 노드 연결 대기 중"],
+  ["newTask.outboxConfirming", "Checking the original creation", "等待原创建回执", "等待原建立回執", "元の作成結果を確認中", "원래 생성 결과 확인 중"],
+  ["newTask.outboxReview", "Draft ready to review", "草稿可继续编辑", "草稿可繼續編輯", "下書きを確認できます", "초안을 검토할 수 있습니다"],
+  ["newTask.outboxCancel", "Cancel queued creation", "取消待发建任务", "取消待傳送建立", "送信待ちの作成を取り消す", "대기 중인 작업 생성 취소"],
+  ["newTask.outboxRestore", "Restore draft", "恢复草稿", "還原草稿", "下書きを復元", "초안 복원"],
   ["newTask.openCreated", "Open created task", "打开已创建的任务", "開啟已建立的任務", "作成したタスクを開く", "생성된 작업 열기"],
   ["newTask.checkRetained", "Check retained status", "检查保留状态", "檢查保留狀態", "保持した状態を確認", "보관된 상태 확인"],
 

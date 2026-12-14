@@ -12,6 +12,7 @@ export interface MobileTaskOutboxRecord {
   readonly owner: MobileTaskOutboxOwner;
   readonly sessionId: string;
   readonly backendId: string;
+  readonly targetBackendId?: string;
   readonly targetId: string;
   readonly runtimeGeneration: string;
   readonly createdAt: number;
@@ -307,7 +308,8 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
       throw new Error("The retained task input has an invalid owner.");
     }
   }
-  if (typeof record.owner.origin !== "string" || record.owner.origin.length > 2_048
+  if (record.targetBackendId !== undefined && !validIdentity(record.targetBackendId)
+    || typeof record.owner.origin !== "string" || record.owner.origin.length > 2_048
     || !/^https?:\/\//u.test(record.owner.origin) || new URL(record.owner.origin).origin !== record.owner.origin
     || !/^[1-9]\d*$/u.test(record.runtimeGeneration) || !Number.isSafeInteger(record.createdAt) || record.createdAt < 0
     || ![QueueDeliveryMode.PROMPT, QueueDeliveryMode.STEER, QueueDeliveryMode.FOLLOW_UP].includes(record.deliveryMode)
@@ -351,6 +353,7 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
     id: record.id, operationId: record.operationId, owner: { profileId: record.owner.profileId, origin: record.owner.origin,
       serverId: record.owner.serverId, connectionId: record.owner.connectionId, deviceId: record.owner.deviceId },
     sessionId: record.sessionId, backendId: record.backendId, targetId: record.targetId, runtimeGeneration: record.runtimeGeneration,
+    ...(record.targetBackendId === undefined ? {} : { targetBackendId: record.targetBackendId }),
     createdAt: record.createdAt, deliveryMode: record.deliveryMode, permissionMode: record.permissionMode, planMode: record.planMode,
     ...(record.modelJson === undefined ? {} : { modelJson: record.modelJson }), input, storageIds: [...record.storageIds],
     ...(record.sourceDraft === undefined ? {} : { sourceDraft: normalizeMobileComposerDraft(record.sourceDraft) }),

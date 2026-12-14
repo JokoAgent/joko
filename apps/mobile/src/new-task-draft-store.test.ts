@@ -78,11 +78,33 @@ function memoryDriver() {
   const writes: Array<{ readonly key: string; readonly value?: string }> = [];
   const driver: MobilePlainStorageDriver = {
     async getItem(key) { return values.get(key) ?? null; },
+    async getAllKeys() { return [...values.keys()]; },
     async setItem(key, value) { values.set(key, value); writes.push({ key, value }); },
     async removeItem(key) { values.delete(key); writes.push({ key }); }
   };
   return { driver, values, writes };
 }
+
+it("reconciles an interrupted move from the editor to the offline creation queue by the original operation", async () => {
+  const { driver } = memoryDriver();
+  const edited = { targetId: "project", name: "Original", input: input("Retained first input") };
+  const remove = vi.spyOn(driver, "removeItem").mockRejectedValueOnce(new Error("storage interrupted"));
+  const store = new MobileNewTaskDraftStore(driver);
+  const original = await store.beginSubmission(first, edited, { ...authority,
+    offlineQueue: { owner: "original project", connection: "original pairing", enqueuedAt: 32 } });
+  await expect(store.detachQueuedCreation(first, original.createOperationId)).rejects.toThrow(/written/);
+  remove.mockRestore();
+  const reopened = new MobileNewTaskDraftStore(driver);
+  expect((await reopened.read(first))?.submission).toEqual(original);
+  await reopened.detachQueuedCreation(first, original.createOperationId);
+  expect(await reopened.readDurable(first)).toBeNull();
+  expect(await reopened.queuedCreations(second.profileId)).toEqual([]);
+  expect(await reopened.queuedCreations(first.profileId)).toEqual([{
+    identity: { ...first, queuedOperationId: original.createOperationId }, draft: { ...edited, submission: original }
+  }]);
+  await reopened.clear(first, true);
+  expect(await new MobileNewTaskDraftStore(driver).queuedCreations(first.profileId)).toEqual([]);
+});
 
 function input(text: string) {
   return plainTextMobileComposerDraft(text);

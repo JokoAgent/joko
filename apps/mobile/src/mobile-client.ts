@@ -360,6 +360,7 @@ import {
   type MobileWorkspacePathPasteResolution
 } from "./mobile-workspace-path-paste";
 import {
+  canCancelNewTaskCreation,
   editableMobileNewTaskDraft,
   mergeMobileNewTaskUnsentInput,
   normalizeMobileNewTaskWorktree,
@@ -592,6 +593,7 @@ export interface MobileState {
   readonly before?: EventCursor;
   readonly pending: readonly PendingOperation[];
   readonly taskOutbox?: readonly MobileTaskOutboxRecord[];
+  readonly newTaskOutbox?: readonly MobileNewTaskOutboxItem[];
   readonly restoredComposerDraft?: { readonly profileId: string; readonly sessionId: string; readonly sequence: number };
   readonly homeSearchQuery: string;
   readonly homeSearchFilter: MobileHomeStatusFilter;
@@ -849,9 +851,18 @@ interface MobileDialogueRewindDispatch {
 
 export interface MobileNewTaskResult {
   readonly sessionId?: string;
+  readonly queued?: true;
   readonly created: boolean;
   readonly sent: boolean;
   readonly definitive: boolean;
+}
+export interface MobileNewTaskOutboxItem {
+  readonly profileId: string;
+  readonly operationId: string;
+  readonly name: string;
+  readonly state: "queued" | "confirming" | "needs-review";
+  readonly error?: string;
+  readonly cancellable?: boolean;
 }
 const newTaskAwaitingSession = "The task was created. Its first message is retained until the new task appears in the authoritative snapshot.";
 
@@ -11321,8 +11332,8 @@ export class MobileClient {
     return orderMobileProviderRoutes(models, owner?.settings);
   }
 
-  #modelMemory(targetId: string) {
-    const credential = this.#credential, owner = this.#state.owner;
+  #modelMemory(targetId: string, credential: MobileConnectionProfile | undefined = this.#credential) {
+    const owner = this.#state.owner;
     const target = owner?.targets.find(row => row.targetId === targetId);
     const nativeAdapterKind = owner?.models.find(row => row.backendId === target?.backendId && row.source?.nativeAdapterKind)?.source?.nativeAdapterKind;
     if (!credential || !nativeAdapterKind || !this.newTaskDrafts) return undefined;
@@ -11477,8 +11488,8 @@ export class MobileClient {
         || this.#newTaskPreflight || this.#cancellingCreation?.epoch === epoch) return false;
       const retained = store.readSync(identity);
       return retained?.submission?.phase === "creating" && sameMobileNewTaskSubmission(retained.submission, submission)
-        && !!retained.conversation && !retained.conversation.sealed
-        && retained.conversation.followUps.every(item => item.state === "queued");
+        && (!identity.queuedOperationId || submission.offlineQueue?.connection === newTaskQueueConnection(credential))
+        && canCancelNewTaskCreation(identity, retained);
     };
     if (!current()) return;
     return async () => {
@@ -11506,7 +11517,8 @@ export class MobileClient {
         && credential.connectionId === submission.connectionId && credential.serverId === submission.serverId
         && this.#state.owner?.scope?.kind.case === "owner" && !!generation && generation === this.#state.owner.generation
         && retained?.submission?.phase === "creating" && sameMobileNewTaskSubmission(retained.submission, { ...submission, cancelRequested: true })
-        && !!retained.conversation && !retained.conversation.sealed && retained.conversation.followUps.every(item => item.state === "queued");
+        && (!identity.queuedOperationId || submission.offlineQueue?.connection === newTaskQueueConnection(credential))
+        && canCancelNewTaskCreation(identity, retained);
     };
     if (!store || !current() || !this.network.cancelSessionCreation) return;
     await store.flush(identity);
@@ -11536,6 +11548,9 @@ export class MobileClient {
     const worktreeInput = worktree === undefined ? undefined : normalizeMobileNewTaskWorktree(worktree);
     const objectiveInput = objective === undefined ? undefined : normalizeMobileObjectiveInput(objective);
     const workerForm = collaboration === undefined ? undefined : normalizeMobileWorkerForm(collaboration);
+    if (this.#state.status === "offline" && !objectiveInput && !workerForm) {
+      return this.#queueOfflineNewTask({ targetId, name, input, worktree: worktreeInput, taskModelGroup });
+    }
     if (workerForm && (!this.newTaskCollaborationOwnerKey(targetId) || workerForm.sourceScope !== this.newTaskCollaborationScope(targetId, workerForm.targetId, workerForm.placement))) throw new Error("The collaboration projects or saved node changed. Confirm the retained configuration again.");
     if (workerForm?.placement) {
       const preview = this.newTaskWorkerExecution(targetId);
@@ -11609,22 +11624,7 @@ export class MobileClient {
       const stop = optimistic && !workerForm && owner?.scope?.kind.case === "owner" && (serviceGeneration ?? 0n) > 0n
         ? new AbortController() : undefined;
       const signal = stop && AbortSignal.any([lifetime, stop.signal]);
-      const prepare = async () => {
-        signal?.throwIfAborted();
-        await this.network.prepareTarget(credential, target, signal ?? this.#abort?.signal);
-        signal?.throwIfAborted();
-        if (submission.worktree) {
-          const proof = await this.loadNewTaskWorktree(targetId, signal);
-          this.#assertNewTaskCreateAuthority(submission);
-          if (proof.eligibility !== "eligible" || submission.worktree.sourceRef !== undefined
-            && !proof.sources.some(source => source.ref === submission.worktree!.sourceRef)
-            || submission.worktree.refreshRemote && !proof.canRefreshRemote) {
-            throw new Error("The selected Worktree source is unavailable. Review the retained draft and reload its branches.");
-          }
-        }
-        if (objectiveInput === undefined) await this.#validateNewTaskSubmissionInput(submission, authorityKey, signal, stop && serviceGeneration);
-        else this.#assertNewTaskCreateAuthority(submission);
-      };
+      const prepare = () => this.#prepareNewTaskCreation(submission, target, credential, authorityKey, signal ?? lifetime, stop && serviceGeneration);
       try {
         if (stop && signal) {
           const current = () => this.#current(epoch) && !signal.aborted && this.#mutationOwner === action
@@ -11680,6 +11680,124 @@ export class MobileClient {
       this.#newTaskSubmissionActive = false;
       this.#releaseMutation(action);
     }
+  }
+
+  async #prepareNewTaskCreation(
+    submission: MobileNewTaskCreateSubmission, target: Target, credential: PairedCredential,
+    authorityKey: string, signal: AbortSignal, serviceGeneration?: bigint
+  ): Promise<void> {
+    signal.throwIfAborted();
+    await this.network.prepareTarget(credential, target, signal);
+    signal.throwIfAborted();
+    if (submission.worktree) {
+      const proof = await this.loadNewTaskWorktree(target.targetId, signal);
+      this.#assertNewTaskCreateAuthority(submission);
+      const { sourceRef, refreshRemote } = submission.worktree;
+      if (proof.eligibility !== "eligible" || sourceRef !== undefined && !proof.sources.some(source => source.ref === sourceRef)
+        || refreshRemote && !proof.canRefreshRemote) {
+        throw new Error("The selected Worktree source is unavailable. Review the retained draft and reload its branches.");
+      }
+    }
+    if (!submission.objective) await this.#validateNewTaskSubmissionInput(submission, authorityKey, signal, serviceGeneration);
+    else this.#assertNewTaskCreateAuthority(submission);
+  }
+
+  canQueueOfflineNewTask(targetId: string): boolean {
+    const profileId = this.#activeProfileId;
+    return !!this.#taskOutbox && !!this.newTaskDrafts && this.#state.status === "offline" && !!profileId
+      && this.#newTaskReplayOwner({ profileId }, targetId) !== undefined;
+  }
+
+  async refreshQueuedNewTasks(): Promise<void> {
+    const profileId = this.#activeProfileId, store = this.newTaskDrafts;
+    if (!profileId || !store) return;
+    if (!this.#state.busy) {
+      const identity = { profileId }, submission = (await store.read(identity))?.submission;
+      if (this.#activeProfileId === profileId && !this.#state.busy && submission?.phase === "creating" && submission.offlineQueue) {
+        await store.detachQueuedCreation(identity, submission.createOperationId);
+      }
+    }
+    const records = await store.queuedCreations(profileId);
+    if (this.#activeProfileId !== profileId) return;
+    this.#set({ newTaskOutbox: records.map(({ identity, draft }) => ({
+      profileId, operationId: identity.queuedOperationId!, name: draft.submission?.displayName ?? (draft.name.trim() || "New task"),
+      state: !draft.submission ? "needs-review" : draft.submission.offlineQueue?.dispatchStarted ? "confirming" : "queued",
+      cancellable: draft.submission?.phase === "creating" && !draft.submission.cancelRequested
+        && (draft.submission.offlineQueue?.dispatchStarted !== true || !!this.network.cancelSessionCreation),
+      ...(draft.queueError === undefined ? {} : { error: draft.queueError })
+    })) });
+  }
+
+  async cancelQueuedNewTask(operationId: string): Promise<void> {
+    const profileId = this.#activeProfileId, store = this.newTaskDrafts;
+    if (!store || !profileId || !this.#state.newTaskOutbox?.some(item => item.profileId === profileId && item.operationId === operationId)) {
+      throw new Error("The queued task is unavailable.");
+    }
+    const action = this.#claimMutation();
+    try {
+      const identity = { profileId, queuedOperationId: operationId };
+      const submission = (await store.read(identity))?.submission;
+      if (submission?.phase !== "creating" || !submission.offlineQueue || submission.cancelRequested) {
+        throw new Error("Check the original task creation before cancelling it.");
+      }
+      if (submission.offlineQueue.dispatchStarted) {
+        const cancel = this.newTaskCreationCancel(identity, submission);
+        if (!cancel) throw new Error("Reconnect to the original node before cancelling this task.");
+        await cancel();
+      } else await store.clearSubmission(identity, operationId);
+      await this.refreshQueuedNewTasks();
+    } finally { this.#releaseMutation(action); }
+  }
+
+  async restoreQueuedNewTask(operationId: string): Promise<MobileNewTaskDraft> {
+    const profileId = this.#activeProfileId, store = this.newTaskDrafts;
+    if (!store || !profileId || !this.#state.newTaskOutbox?.some(item => item.profileId === profileId && item.operationId === operationId)) {
+      throw new Error("The retained task is unavailable.");
+    }
+    const action = this.#claimMutation();
+    try {
+      const identity = { profileId, queuedOperationId: operationId };
+      await store.read(identity);
+      const draft = await store.restoreQueuedCreation(identity);
+      await this.refreshQueuedNewTasks();
+      return draft;
+    } finally { this.#releaseMutation(action); }
+  }
+
+  async #queueOfflineNewTask(draft: MobileNewTaskDraft): Promise<MobileNewTaskResult> {
+    const profileId = this.#activeProfileId, drafts = this.newTaskDrafts, owner = this.#state.owner;
+    const authority = this.#newTaskAuthority(draft.targetId, owner, true);
+    if (!profileId || !drafts || !authority || !this.canQueueOfflineNewTask(draft.targetId)) {
+      throw new Error("Open the original saved project before queuing a new task.");
+    }
+    const identity = { profileId }, epoch = this.#epoch, replayOwner = this.#newTaskReplayOwner(identity, draft.targetId)!;
+    const { credential, target, backend } = authority, revision = target.version!.revision!;
+    if (draft.taskModelGroup && (draft.taskModelGroup.targetId !== target.targetId || draft.taskModelGroup.serverId !== credential.serverId)) {
+      throw new Error("The retained model group belongs to another project or node.");
+    }
+    const action = this.#claimMutation();
+    try {
+      const previous = (await drafts.read(identity))?.submission;
+      if (previous?.offlineQueue && previous.phase === "creating") await drafts.detachQueuedCreation(identity, previous.createOperationId);
+      const enqueuedAt = await drafts.nextQueuedCreationTime(profileId, this.now());
+      const memory = this.#modelMemory(target.targetId, credential);
+      const remembered = memory ? await memory.memory.read(memory.identity) : undefined;
+      const model = (remembered?.backendId === backend.backendId
+        ? resolveMobileExplicitNewTaskModelAuthority(owner, backend.backendId, remembered) : undefined)
+        ?? resolveMobileNewTaskDefaultModelAuthority(owner, backend.backendId);
+      if (!this.#current(epoch) || this.#state.status !== "offline" || this.#newTaskReplayOwner(identity, draft.targetId) !== replayOwner) {
+        throw new Error("The original project connection changed. Review the saved draft and try again.");
+      }
+      const submission = await drafts.beginSubmission(identity, draft, {
+        connectionId: credential.connectionId, serverId: credential.serverId, backendId: backend.backendId,
+        targetRevision: revision.value.toString(), ...(revision.etag ? { targetRevisionEtag: revision.etag } : {}),
+        createOperationId: this.newId(), model: draft.taskModelGroup ? null : model?.selection ?? null,
+        offlineQueue: { owner: replayOwner, connection: newTaskQueueConnection(credential), enqueuedAt }
+      });
+      await drafts.detachQueuedCreation(identity, submission.createOperationId);
+      await this.refreshQueuedNewTasks();
+      return { queued: true, created: false, sent: false, definitive: true };
+    } finally { this.#releaseMutation(action); }
   }
 
   #newTaskCreateMutation(submission: MobileNewTaskCreateSubmission): OperationMutation {
@@ -13065,7 +13183,9 @@ export class MobileClient {
         || session.archived || ownerSession.archived || [SessionState.CLOSED, SessionState.ARCHIVED].includes(session.state)
         || [SessionState.CLOSED, SessionState.ARCHIVED].includes(ownerSession.state)
         || target.state !== TargetState.ACTIVE || detailTarget.state !== TargetState.ACTIVE
-        || target.backendId !== record.backendId || detailTarget.backendId !== record.backendId
+        || target.backendId !== (record.targetBackendId ?? record.backendId)
+        || detailTarget.backendId !== target.backendId
+        || !mobileSessionMatchesTarget(ownerSession, target) || !mobileSessionMatchesTarget(session, detailTarget)
         || entityVersionKey(target.version) !== entityVersionKey(detailTarget.version)
         || backendAuthorityKey(backend) !== backendAuthorityKey(detailBackend)
         || session.permissionMode !== record.permissionMode || ownerSession.permissionMode !== record.permissionMode
@@ -13560,10 +13680,13 @@ export class MobileClient {
     });
   }
 
-  newTaskAttachmentControls(targetId: string): MobileAttachmentControls | undefined {
+  newTaskAttachmentControls(targetId: string, allowOfflineLocalStaging = false): MobileAttachmentControls | undefined {
     const owner = this.#state.owner;
-    const authorityKey = this.#newTaskAuthorityKey(targetId);
-    const credential = this.#credential;
+    const profileId = this.#activeProfileId;
+    const offlineOwner = allowOfflineLocalStaging && profileId && this.#state.status === "offline"
+      ? this.#newTaskReplayOwner({ profileId }, targetId) : undefined;
+    const authorityKey = this.#newTaskAuthorityKey(targetId) ?? offlineOwner;
+    const credential = this.#credential ?? (offlineOwner ? this.#profiles.find(profile => profile.profileId === profileId) : undefined);
     const target = uniqueValue(owner?.targets ?? [], (candidate) => candidate.targetId === targetId);
     const group = credential && this.newTaskDrafts?.readTaskModelGroup({ profileId: credential.profileId });
     if (group?.targetId === targetId) {
@@ -16181,7 +16304,12 @@ export class MobileClient {
   }
 
   pairedNewTaskDraftReplayOwner(identity: MobileNewTaskDraftIdentity, targetId: string): string | undefined {
-    if (this.#joinedTask || this.#state.taskSource?.kind === "joined" || !this.network.newComposerDraft) return;
+    if (!this.network.newComposerDraft) return;
+    return this.#newTaskReplayOwner(identity, targetId);
+  }
+
+  #newTaskReplayOwner(identity: MobileNewTaskDraftIdentity, targetId: string): string | undefined {
+    if (this.#joinedTask || this.#state.taskSource?.kind === "joined") return;
     const authority = this.#newTaskAuthority(targetId, this.#state.owner, true);
     if (!authority || authority.credential.profileId !== identity.profileId
       || (authority.workspace && !authority.workspace.trusted)) return;
@@ -20118,6 +20246,7 @@ export class MobileClient {
       }
     }
     await this.#resumeNewTaskSubmission(epoch);
+    await this.#resumeQueuedNewTasks(epoch);
     await this.#drainTaskOutbox(epoch);
   }
 
@@ -20135,6 +20264,10 @@ export class MobileClient {
       return;
     }
     if (!submission || !this.#current(epoch) || this.#newTaskSubmissionActive || this.#mutationOwner || this.#state.busy) return;
+    if (submission.offlineQueue && submission.phase === "creating") {
+      await this.newTaskDrafts.detachQueuedCreation(identity, submission.createOperationId);
+      return;
+    }
     if (submission.connectionId !== credential.connectionId || submission.serverId !== credential.serverId) {
       this.#set({ error: "A retained new-task submission belongs to a different saved Joko connection and was not replayed." });
       return;
@@ -20203,6 +20336,139 @@ export class MobileClient {
       this.#newTaskSubmissionActive = false;
       this.#releaseMutation(action);
     }
+  }
+
+  async #resumeQueuedNewTasks(epoch: number): Promise<void> {
+    const drafts = this.newTaskDrafts, outbox = this.#taskOutbox, credential = this.#credential, controller = this.#abort;
+    if (!drafts || !outbox || !credential || !controller || this.#joinedTask || this.#state.busy || this.#mutationOwner
+      || this.#state.status !== "connected" || !this.#current(epoch)) return;
+    const { profileId } = credential, signal = controller.signal;
+    const records = await drafts.queuedCreations(profileId);
+    const connection = newTaskQueueConnection(credential);
+    const ready = () => this.#current(epoch) && !signal.aborted && this.#credential === credential && !this.#joinedTask
+      && this.#activeProfileId === profileId && this.#state.status === "connected";
+    if (!records.some(({ draft }) => draft.submission?.offlineQueue?.connection === connection)
+      || !ready() || this.#state.busy || this.#mutationOwner) return;
+    const action = this.#claimMutation();
+    const current = () => ready() && this.#mutationOwner === action;
+    try {
+      // The form handoff must be durable before its copy may reach the node.
+      await drafts.flush({ profileId });
+      for (const { identity, draft } of records) {
+        if (!current()) return;
+        const submission = draft.submission;
+        if (!submission || submission.offlineQueue?.connection !== connection) continue;
+        try {
+          if (submission.phase === "creating") await this.#resumeQueuedCreation(identity, submission, credential, signal, current);
+          else await this.#queueCreatedTaskInput(identity, submission, credential, signal, current);
+        } catch (error) {
+          if (current()) this.#set({ error: message(error) });
+        }
+      }
+    } finally {
+      this.#releaseMutation(action);
+      if (ready()) await this.refreshQueuedNewTasks();
+    }
+  }
+
+  async #resumeQueuedCreation(
+    identity: MobileNewTaskDraftIdentity, original: MobileNewTaskCreateSubmission, credential: PairedCredential,
+    signal: AbortSignal, current: () => boolean
+  ): Promise<void> {
+    const drafts = this.newTaskDrafts!, queued = original.offlineQueue!;
+    if (original.cancelRequested) {
+      await this.#cancelRetainedCreation(identity, original, this.#epoch);
+      return;
+    }
+    let receipt = queued.dispatchStarted ? await this.network.getOperation(credential, original.createOperationId, signal) : undefined;
+    if (!current()) return;
+    if (!receipt) {
+      const key = this.#newTaskAuthorityKey(original.targetId);
+      const target = uniqueValue(this.#state.owner?.targets ?? [], item => item.targetId === original.targetId);
+      const originalProject = () => current() && key !== undefined && this.#newTaskAuthorityKey(original.targetId) === key
+        && this.#newTaskReplayOwner(identity, original.targetId) === queued.owner;
+      if (!target || !key || !originalProject()) {
+        if (current() && !queued.dispatchStarted) {
+          await drafts.clearSubmission(identity, original.createOperationId, "The original saved project changed. Review the input before creating a new task.");
+        }
+        return;
+      }
+      try {
+        await this.#prepareNewTaskCreation(original, target, credential, key, signal, this.#state.owner?.generation);
+      } catch (error) {
+        if (originalProject() && !queued.dispatchStarted && ![Code.Unavailable, Code.DeadlineExceeded, Code.Canceled].includes(ConnectError.from(error).code)) {
+          await drafts.clearSubmission(identity, original.createOperationId, message(error));
+        }
+        return;
+      }
+      if (!originalProject()) return;
+      if (!queued.dispatchStarted) await drafts.markQueuedCreationDispatched(identity, original);
+      if (!originalProject()) return;
+      receipt = await this.network.submit(credential, original.createOperationId, this.#newTaskCreateMutation(original), signal);
+    }
+    if (!current() || !this.#matchesNewTaskCreation(receipt, original) || !isTerminal(receipt.state) || unknownCreationOutcome(receipt)) return;
+    if (receipt.state !== OperationState.SUCCEEDED) {
+      await drafts.clearSubmission(identity, original.createOperationId, receipt.error?.message || "The original task creation was declined.");
+      return;
+    }
+    const session = this.#createdNewTaskSession(receipt, original)!;
+    if (session.state === SessionState.CLOSED) {
+      await drafts.clearSubmission(identity, original.createOperationId, "The created task is closed. Its first message is retained here.");
+      return;
+    }
+    const model = session.model?.model;
+    const adopted = original.taskModelGroup && model && session.model ? { backendId: session.backendId, model: {
+      providerId: model.providerId, modelId: model.modelId, ...(session.model.effortId ? { effortId: session.model.effortId } : {}),
+      fastMode: decodeModelSpeed(session.model)
+    } } : undefined;
+    const sending = await drafts.advanceToSending(identity, original.createOperationId, session.sessionId, session.nativeBinding!.runtimeGeneration, adopted);
+    if (current()) await this.#queueCreatedTaskInput(identity, sending, credential, signal, current, session);
+  }
+
+  async #queueCreatedTaskInput(
+    identity: MobileNewTaskDraftIdentity, submission: MobileNewTaskSendSubmission, credential: PairedCredential,
+    signal: AbortSignal, current: () => boolean, observed?: Session
+  ): Promise<void> {
+    const drafts = this.newTaskDrafts!, outbox = this.#taskOutbox!;
+    const session = observed ?? uniqueValue((await this.network.readSession(credential, submission.sessionId, signal)).sessions,
+      item => item.sessionId === submission.sessionId);
+    if (!current() || !session) return;
+    if (session.state === SessionState.CLOSED || session.archived || session.targetId !== submission.targetId
+      || session.backendId !== (submission.adoptedBackendId ?? submission.backendId)
+      || session.nativeBinding?.runtimeGeneration.toString() !== submission.runtimeGeneration) {
+      await drafts.clearSubmission(identity, submission.sendOperationId ?? submission.createOperationId, "The created task binding changed. Its first message is retained here.");
+      return;
+    }
+    const operationId = submission.sendOperationId ?? `${submission.createOperationId}-first-input`;
+    const modelJson = mobileTaskOutboxModel(session);
+    const row: MobileTaskOutboxRecord = { id: operationId, operationId, owner: credential, sessionId: session.sessionId,
+      backendId: session.backendId, targetId: session.targetId, targetBackendId: submission.backendId,
+      runtimeGeneration: submission.runtimeGeneration, createdAt: submission.offlineQueue!.enqueuedAt,
+      permissionMode: session.permissionMode, planMode: session.planMode, deliveryMode: QueueDeliveryMode.PROMPT, modelJson,
+      input: submission.input, storageIds: [...new Set(mobileComposerAttachmentStorageIds(submission.input.attachments))],
+      state: "queued", attempted: false };
+    const existing = outbox.records.find(item => item.operationId === operationId);
+    if (existing) {
+      if (!mobileTaskOutboxOwnerMatches(existing.owner, credential) || !mobileTaskOutboxSessionMatches(existing, session)) {
+        throw new Error("The queued first message has a different task owner.");
+      }
+    } else {
+      if (!submission.sendOperationId) await drafts.setSendOperation(identity, submission.createOperationId, operationId);
+      const receipt = submission.sendOperationId ? await this.network.getOperation(credential, operationId, signal) : undefined;
+      if (!current()) return;
+      if (receipt) {
+        const admitted = receipt.result?.payload;
+        if (receipt.operationId !== operationId || receipt.connectionId !== credential.connectionId || !isTerminal(receipt.state)) return;
+        if (receipt.state !== OperationState.SUCCEEDED || admitted?.case !== "queueItem" || !mobileTaskOutboxQueueMatches(row, admitted.value)) {
+          await drafts.clearSubmission(identity, operationId, receipt.error?.message || "The first message could not be confirmed.");
+          return;
+        }
+      } else {
+        await outbox.add(row);
+        this.#publishTaskOutbox();
+      }
+    }
+    if (current()) await drafts.clear(identity);
   }
 
   async #observeRetainedNewTaskOperation(
@@ -20427,6 +20693,10 @@ function mobileImageOutputFileName(value: string, mediaType: string): string {
 
 function mobileCredentialKey(credential: Pick<PairedCredential, "profileId" | "connectionId" | "deviceId" | "serverId">): string {
   return [credential.profileId, credential.connectionId, credential.deviceId, credential.serverId].join("\u001f");
+}
+
+function newTaskQueueConnection(profile: MobileConnectionProfile): string {
+  return JSON.stringify([mobileCredentialKey(profile), profile.origin, profile.endpointPublicKey ?? ""]);
 }
 
 function pairedTaskDraftOwner(profile: MobileConnectionProfile, task: Session | undefined): string | undefined {

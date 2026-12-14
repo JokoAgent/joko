@@ -15,6 +15,7 @@ import {
 
 export interface MobileNewTaskDraftIdentity {
   readonly profileId: string;
+  readonly queuedOperationId?: string;
 }
 
 export interface MobileNewTaskEditableDraft {
@@ -65,6 +66,12 @@ interface MobileNewTaskSubmissionBase {
   readonly displayName: string;
   readonly model: MobileNewTaskModelSelection | null;
   readonly input: MobileComposerDraft;
+  readonly offlineQueue?: {
+    readonly owner: string;
+    readonly connection: string;
+    readonly enqueuedAt: number;
+    readonly dispatchStarted?: true;
+  };
 }
 
 export interface MobileNewTaskCreateSubmission extends MobileNewTaskSubmissionBase {
@@ -88,6 +95,7 @@ export type MobileNewTaskSubmission = MobileNewTaskCreateSubmission | MobileNewT
 export interface MobileNewTaskDraft extends MobileNewTaskEditableDraft {
   readonly submission?: MobileNewTaskSubmission;
   readonly conversation?: MobileNewTaskConversation;
+  readonly queueError?: string;
 }
 
 export function editableMobileNewTaskDraft(draft: MobileNewTaskEditableDraft): MobileNewTaskEditableDraft {
@@ -127,7 +135,9 @@ export interface MobilePairedNewTaskDraftEdit {
 }
 
 const storagePrefix = "joko.mobile.new-task-draft.v1";
+const queuedCreationPrefix = (profileId: string) => "joko.mobile.new-task-outbox.v1." + encodeURIComponent(profileId) + ":";
 const checkpointKey = (profileId: string) => "joko.mobile.new-composer-checkpoint.v1." + encodeURIComponent(profileId);
+const maximumQueuedCreations = 32;
 const persistDebounceMilliseconds = 400;
 const maximumStoredCharacters = 12_110_000;
 
@@ -142,6 +152,7 @@ export class MobileNewTaskDraftStore {
   readonly #identities = new Map<string, MobileNewTaskDraftIdentity>();
   readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #operations = new Map<string, Promise<void>>();
+  readonly #queuedTransfers = new Map<string, { operationId: string; done: Promise<void> }>();
   readonly #listeners = new Set<MobileNewTaskDraftErrorListener>();
   readonly #revisions = new Map<string, number>();
   readonly #changes = new Set<() => void>();
@@ -164,6 +175,7 @@ export class MobileNewTaskDraftStore {
 
   async pairedCheckpoint(identity: MobileNewTaskDraftIdentity, pin: string, current: () => boolean, next?: DraftCheckpoint) {
     const exact = normalizeIdentity(identity), key = checkpointKey(exact.profileId);
+    if (exact.queuedOperationId) throw new Error("The new-task draft editor has changed.");
     let prior: DraftCheckpoint | undefined, differentPairing = false;
     await this.#enqueue(exact, async () => {
       const raw = await this.driver.getItem(key);
@@ -284,6 +296,100 @@ export class MobileNewTaskDraftStore {
     if (!this.pendingPairedNewTaskDraftCurrent(edit)) return;
     this.#save(edit.identity, edit.draft);
     await this.flush(edit.identity);
+  }
+
+  async nextQueuedCreationTime(profileId: string, now: number): Promise<number> {
+    const identities = await this.#queuedCreationIdentities(profileId);
+    if (identities.length >= maximumQueuedCreations) {
+      throw new Error("The new-task outbox is full. Resolve a retained task before adding another.");
+    }
+    let order = now;
+    for (const identity of identities) {
+      const time = (await this.read(identity).catch(() => null))?.submission?.offlineQueue?.enqueuedAt;
+      if (time !== undefined) order = Math.max(order, time + 1);
+    }
+    return order;
+  }
+
+  async queuedCreations(profileId: string): Promise<readonly { identity: MobileNewTaskDraftIdentity; draft: MobileNewTaskDraft }[]> {
+    const records: { identity: MobileNewTaskDraftIdentity; draft: MobileNewTaskDraft }[] = [];
+    for (const identity of await this.#queuedCreationIdentities(profileId)) {
+      const draft = await this.read(identity).catch(() => null);
+      if (draft) records.push({ identity, draft });
+    }
+    return records.sort((left, right) => (left.draft.submission?.offlineQueue?.enqueuedAt ?? 0)
+      - (right.draft.submission?.offlineQueue?.enqueuedAt ?? 0));
+  }
+
+  /** Move the exact first message out of the editor, with its original operation. */
+  async detachQueuedCreation(identity: MobileNewTaskDraftIdentity, operationId: string): Promise<void> {
+    const key = identityKey(identity), active = this.#queuedTransfers.get(key);
+    if (active) {
+      if (active.operationId !== operationId) throw new Error("Another queued task is being saved.");
+      return active.done;
+    }
+    const done = this.#detachQueuedCreation(identity, operationId);
+    this.#queuedTransfers.set(key, { operationId, done });
+    try { await done; }
+    finally { this.#queuedTransfers.delete(key); }
+  }
+
+  async #detachQueuedCreation(identity: MobileNewTaskDraftIdentity, operationId: string): Promise<void> {
+    const current = this.#required(identity);
+    if (identity.queuedOperationId || current.submission?.phase !== "creating" || !current.submission.offlineQueue
+      || current.submission.createOperationId !== operationId) throw new Error("The queued task editor has changed.");
+    const queuedIdentity = { profileId: identity.profileId, queuedOperationId: operationId };
+    const retained = await this.read(queuedIdentity);
+    if (retained) {
+      if (!retained.submission || !sameSubmission(current.submission, retained.submission)) {
+        throw new Error("The original queued creation has changed.");
+      }
+      await this.flush(queuedIdentity);
+    } else await this.#replace(queuedIdentity, current);
+    if (this.#memory.get(identityKey(identity))?.submission?.createOperationId === operationId) await this.clear(identity);
+  }
+
+  async markQueuedCreationDispatched(identity: MobileNewTaskDraftIdentity, expected: MobileNewTaskCreateSubmission): Promise<MobileNewTaskCreateSubmission> {
+    const current = this.#required(identity);
+    const submission = current.submission;
+    if (!identity.queuedOperationId || submission?.phase !== "creating" || !submission.offlineQueue
+      || submission.cancelRequested || !sameSubmission(submission, expected)) throw new Error("The queued task creation has changed.");
+    const next: MobileNewTaskCreateSubmission = { ...submission, offlineQueue: { ...submission.offlineQueue, dispatchStarted: true } };
+    await this.#replace(identity, { ...current, submission: next });
+    return next;
+  }
+
+  async restoreQueuedCreation(identity: MobileNewTaskDraftIdentity): Promise<MobileNewTaskDraft> {
+    const queued = this.#required(identity), formIdentity = { profileId: identity.profileId };
+    await this.read(formIdentity);
+    const form = this.#memory.get(identityKey(formIdentity));
+    if (!identity.queuedOperationId || queued.submission || form?.submission || form?.name.trim() || form && hasComposerInput(form.input)) {
+      throw new Error("Open an empty new-task form before restoring this task.");
+    }
+    const revision = this.revision(formIdentity) + 1;
+    await this.#replace(formIdentity, editableMobileNewTaskDraft(queued));
+    if (this.revision(formIdentity) !== revision) throw new Error("The new-task form changed while the draft was being restored.");
+    await this.clear(identity);
+    return queued;
+  }
+
+  async #queuedCreationIdentities(profileId: string): Promise<MobileNewTaskDraftIdentity[]> {
+    assertIdentity(profileId, "connection profile");
+    const prefix = queuedCreationPrefix(profileId);
+    const keys = new Set((await this.driver.getAllKeys?.() ?? []).filter(key => key.startsWith(prefix)));
+    for (const identity of this.#identities.values()) {
+      if (identity.profileId === profileId && identity.queuedOperationId && !this.#cleared.has(identityKey(identity))) keys.add(storageKey(identity));
+    }
+    const identities: MobileNewTaskDraftIdentity[] = [];
+    for (const key of keys) {
+      try {
+        const identity = normalizeIdentity({ profileId, queuedOperationId: decodeURIComponent(key.slice(prefix.length)) });
+        if (storageKey(identity) === key) identities.push(identity);
+      } catch {
+        // Retain unreadable entries for the original connection.
+      }
+    }
+    return identities;
   }
 
   async openConversation(identity: MobileNewTaskDraftIdentity, createOperationId: string): Promise<void> {
@@ -414,7 +520,7 @@ export class MobileNewTaskDraftStore {
   async requestCreationCancellation(identity: MobileNewTaskDraftIdentity, expected: MobileNewTaskCreateSubmission): Promise<void> {
     const current = this.#conversationOwner(identity, expected.createOperationId);
     if (!current.submission || !sameSubmission(current.submission, expected) || expected.collaboration || expected.objective
-      || !current.conversation || current.conversation.sealed || current.conversation.followUps.some(item => item.state !== "queued")) {
+      || !canCancelNewTaskCreation(identity, current)) {
       throw new Error("The original task creation is no longer pending.");
     }
     // Install the fence synchronously, then persist before contacting the node.
@@ -509,7 +615,8 @@ export class MobileNewTaskDraftStore {
 
   async clearSubmission(
     identity: MobileNewTaskDraftIdentity,
-    operationId: string
+    operationId: string,
+    queueError?: string
   ): Promise<MobileNewTaskEditableDraft> {
     const exact = normalizeIdentity(identity);
     const current = this.#required(exact);
@@ -521,13 +628,14 @@ export class MobileNewTaskDraftStore {
       throw new Error("The retained new-task operation changed before it could be released.");
     }
     const editable = normalizeEditableDraft({ ...current, input: mergeMobileNewTaskUnsentInput(current, true) });
-    await this.#replace(exact, editable);
+    await this.#replace(exact, { ...editable, ...(queueError && exact.queuedOperationId ? { queueError: queueError.slice(0, 4096) } : {}) });
     return cloneEditableDraft(editable);
   }
 
   async clear(identity: MobileNewTaskDraftIdentity, forgetPairing = false): Promise<void> {
     const exact = normalizeIdentity(identity);
     const key = identityKey(exact);
+    if (forgetPairing) await this.#queuedTransfers.get(key)?.done.catch(() => undefined);
     this.#cancelTimer(key);
     this.#bumpRevision(key);
     this.#memory.delete(key);
@@ -538,7 +646,10 @@ export class MobileNewTaskDraftStore {
     this.#identities.set(key, exact);
     this.#publish();
     await this.#removeIfCurrent(exact);
-    if (forgetPairing) await this.#enqueue(exact, () => this.driver.removeItem(checkpointKey(exact.profileId)));
+    if (forgetPairing && !exact.queuedOperationId) {
+      await Promise.all((await this.#queuedCreationIdentities(exact.profileId)).map(entry => this.clear(entry)));
+      await this.#enqueue(exact, () => this.driver.removeItem(checkpointKey(exact.profileId)));
+    }
   }
 
   async flush(identity?: MobileNewTaskDraftIdentity): Promise<void> {
@@ -650,27 +761,36 @@ export class MobileNewTaskDraftStore {
   }
 }
 
+export function canCancelNewTaskCreation(identity: MobileNewTaskDraftIdentity, draft: MobileNewTaskDraft): boolean {
+  if (identity.queuedOperationId) return draft.submission?.phase === "creating" && draft.submission.offlineQueue?.dispatchStarted === true;
+  return !!draft.conversation && !draft.conversation.sealed && draft.conversation.followUps.every(item => item.state === "queued");
+}
+
 export function mobileNewTaskDraftIdentityKey(identity: MobileNewTaskDraftIdentity): string {
   return identityKey(identity);
 }
 
 function normalizeIdentity(identity: MobileNewTaskDraftIdentity): MobileNewTaskDraftIdentity {
   assertIdentity(identity.profileId, "connection profile");
-  return { profileId: identity.profileId };
+  if (identity.queuedOperationId !== undefined) assertIdentity(identity.queuedOperationId, "queued creation operation");
+  return { profileId: identity.profileId, ...(identity.queuedOperationId ? { queuedOperationId: identity.queuedOperationId } : {}) };
 }
 
 function identityKey(identity: MobileNewTaskDraftIdentity): string {
-  return normalizeIdentity(identity).profileId;
+  const { profileId, queuedOperationId } = normalizeIdentity(identity);
+  return queuedOperationId ? profileId + "\u0000" + queuedOperationId : profileId;
 }
 
 function storageKey(identity: MobileNewTaskDraftIdentity): string {
-  return `${storagePrefix}.${encodeURIComponent(normalizeIdentity(identity).profileId)}`;
+  const { profileId, queuedOperationId } = normalizeIdentity(identity);
+  return queuedOperationId ? queuedCreationPrefix(profileId) + encodeURIComponent(queuedOperationId)
+    : `${storagePrefix}.${encodeURIComponent(profileId)}`;
 }
 
 function normalizeDraft(value: MobileNewTaskDraft): MobileNewTaskDraft {
   const editable = normalizeEditableDraft(value);
   return value.submission === undefined
-    ? editable
+    ? { ...editable, ...(value.queueError === undefined ? {} : { queueError: value.queueError }) }
     : { ...editable, submission: normalizeSubmission(value.submission),
       ...(value.conversation === undefined ? {} : { conversation: normalizeConversation(value.conversation) }) };
 }
@@ -726,6 +846,17 @@ export function normalizeMobileNewTaskWorktree(value: unknown): MobileNewTaskWor
   return { refreshRemote: value["refreshRemote"], ...(sourceRef === undefined ? {} : { sourceRef }) };
 }
 
+function normalizeOfflineQueue(value: NonNullable<MobileNewTaskSubmissionBase["offlineQueue"]>): NonNullable<MobileNewTaskSubmissionBase["offlineQueue"]> {
+  if (!value || typeof value.owner !== "string" || value.owner.length === 0 || value.owner.length > 4096
+    || typeof value.connection !== "string" || value.connection.length === 0 || value.connection.length > 4096
+    || !Number.isSafeInteger(value.enqueuedAt) || value.enqueuedAt < 0
+    || value.dispatchStarted !== undefined && value.dispatchStarted !== true) {
+    throw new Error("The new-task outbox identity is invalid.");
+  }
+  return { owner: value.owner, connection: value.connection, enqueuedAt: value.enqueuedAt,
+    ...(value.dispatchStarted ? { dispatchStarted: true } : {}) };
+}
+
 function normalizeSubmission(value: MobileNewTaskSubmission): MobileNewTaskSubmission {
   if (!value || typeof value !== "object" || (value.phase !== "creating" && value.phase !== "sending")) {
     throw new Error("The retained new-task submission is invalid.");
@@ -760,8 +891,10 @@ function normalizeSubmission(value: MobileNewTaskSubmission): MobileNewTaskSubmi
     createOperationId: value.createOperationId,
     displayName: value.displayName,
     model: normalizeNewTaskModelSelection(value.model),
-    input
+    input,
+    ...(value.offlineQueue === undefined ? {} : { offlineQueue: normalizeOfflineQueue(value.offlineQueue) })
   };
+  if (base.offlineQueue && (base.collaboration || base.objective)) throw new Error("The queued creation requires an ordinary task.");
   if (base.taskModelGroup && (base.taskModelGroup.serverId !== base.serverId || base.taskModelGroup.targetId !== base.targetId)) throw new Error("The saved model group belongs to another project or node.");
   if (value.phase === "creating") {
     if (value.cancelRequested !== undefined && (value.cancelRequested !== true || base.collaboration || base.objective)) {
@@ -814,7 +947,7 @@ function readRecord(serialized: string, identity: MobileNewTaskDraftIdentity): {
   if (serialized.length > maximumStoredCharacters) throw new Error("saved new-task draft is too large");
   const value: unknown = JSON.parse(serialized);
   if (!isRecord(value) || value["version"] !== 1 || !isRecord(value["identity"])
-    || value["identity"]["profileId"] !== identity.profileId) {
+    || value["identity"]["profileId"] !== identity.profileId || value["identity"]["queuedOperationId"] !== identity.queuedOperationId) {
     throw new Error("new-task draft identity mismatch");
   }
   const draft = value["draft"];
@@ -834,13 +967,18 @@ function readRecord(serialized: string, identity: MobileNewTaskDraftIdentity): {
   });
   if (draft["submission"] === undefined) {
     const replayOwner = value["replayOwner"];
-    return { draft: editable, ...(!editable.collaboration && typeof replayOwner === "string" && replayOwner.length > 0
+    const queueError = draft["queueError"];
+    return { draft: { ...editable, ...(identity.queuedOperationId && typeof queueError === "string" && queueError.length <= 4096 ? { queueError } : {}) },
+      ...(!editable.collaboration && typeof replayOwner === "string" && replayOwner.length > 0
       && replayOwner.length <= 4096 ? { replayOwner } : {}) };
   }
   if (!isRecord(draft["submission"]) || "input" in draft["submission"]) {
     throw new Error("invalid new-task submission envelope");
   }
   const submission = { ...draft["submission"], input: editable.input } as unknown as MobileNewTaskSubmission;
+  if (identity.queuedOperationId && (!submission.offlineQueue || submission.createOperationId !== identity.queuedOperationId)) {
+    throw new Error("The retained creation operation changed.");
+  }
   return { draft: normalizeDraft({ ...editable, submission,
     ...(draft["conversation"] === undefined ? {} : { conversation: draft["conversation"] as unknown as MobileNewTaskConversation }) }) };
 }
@@ -849,6 +987,7 @@ function cloneDraft(draft: MobileNewTaskDraft): MobileNewTaskDraft {
   return {
     ...cloneEditableDraft(draft),
     ...(draft.submission === undefined ? {} : { submission: cloneSubmission(draft.submission) }),
+    ...(draft.queueError === undefined ? {} : { queueError: draft.queueError }),
     ...(draft.conversation === undefined ? {} : { conversation: normalizeConversation(draft.conversation) })
   };
 }
@@ -856,6 +995,7 @@ function cloneDraft(draft: MobileNewTaskDraft): MobileNewTaskDraft {
 function cloneSubmission(submission: MobileNewTaskSubmission): MobileNewTaskSubmission {
   return {
     ...submission,
+    ...(submission.offlineQueue === undefined ? {} : { offlineQueue: { ...submission.offlineQueue } }),
     ...(submission.taskModelGroup === undefined ? {} : { taskModelGroup: { ...submission.taskModelGroup } }),
     ...(submission.worktree === undefined ? {} : { worktree: normalizeMobileNewTaskWorktree(submission.worktree) }),
     ...(submission.objective === undefined ? {} : { objective: normalizeMobileObjectiveInput(submission.objective) }),
@@ -894,6 +1034,7 @@ function sameSubmission(left: MobileNewTaskSubmission, right: MobileNewTaskSubmi
     || left.backendId !== right.backendId || left.targetId !== right.targetId
     || left.targetRevision !== right.targetRevision || left.targetRevisionEtag !== right.targetRevisionEtag
     || left.createOperationId !== right.createOperationId || left.displayName !== right.displayName
+    || JSON.stringify(left.offlineQueue) !== JSON.stringify(right.offlineQueue)
     || JSON.stringify(left.taskModelGroup) !== JSON.stringify(right.taskModelGroup)
     || left.phase === "sending" && right.phase === "sending" && left.adoptedBackendId !== right.adoptedBackendId
     || JSON.stringify(left.worktree) !== JSON.stringify(right.worktree)

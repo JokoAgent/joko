@@ -67,6 +67,7 @@ async function fixture(savedCredential = credential) {
   let failedCacheWrite: "detail" | "manifest" | undefined;
   const plain: MobilePlainStorageDriver = {
     async getItem(key) { return values.get(key) ?? null; },
+    async getAllKeys() { return [...values.keys()]; },
     async setItem(key, value) {
       if (rejectOutboxWrite && key === "joko.mobile.task-outbox.v1") throw new Error("Local storage is full");
       values.set(key, value);
@@ -140,6 +141,7 @@ async function fixture(savedCredential = credential) {
     inspect: vi.fn(async () => { if (!online) throw new Error("Network is offline"); return node; }),
     readOwner: vi.fn(async (_credential: PairedCredential) => ({ connection, device, snapshot: owner })),
     readSession: vi.fn(async (_credential: PairedCredential, _sessionId: string) => clone(SnapshotSchema, detail)),
+    prepareTarget: vi.fn<MobileNetwork["prepareTarget"]>(async () => {}),
     pairedDraft: vi.fn<NonNullable<MobileNetwork["pairedDraft"]>>(),
     newComposerDraft: vi.fn<NonNullable<MobileNetwork["newComposerDraft"]>>(),
     streamOwner: vi.fn(async function* (_credential: PairedCredential, _cursor: unknown, signal: AbortSignal) {
@@ -305,6 +307,100 @@ describe("durable ordinary mobile task inputs", () => {
     await expect(client.replayPairedNewTaskDraft(signal)).resolves.toBe(false);
     expect(read).toHaveBeenCalledTimes(4);
     expect(f.network.submit).not.toHaveBeenCalled();
+  });
+
+  it("keeps multiple offline creations separate and delivers each accepted first input after a cold reconnect", async () => {
+    const f = await fixture(), offline = f.makeClient();
+    await offline.client.start();
+    expect(offline.client.state.status).toBe("offline");
+    const projects = [
+      { title: "First offline task", text: "First retained input" },
+      { title: "Rejected offline task", text: "Keep rejected input editable" },
+      { title: "Second offline task", text: "Second retained input" },
+      { title: "Cancelled offline task", text: "Keep cancelled input editable" }
+    ];
+    const bytes = new TextEncoder().encode("Retained document");
+    const sha256Hex = createHash("sha256").update(bytes).digest("hex");
+    const attachment = { state: "local", kind: "file", attachmentId: "offline-new-task-file", fileName: "note.txt",
+      mediaType: "text/plain", byteSize: bytes.byteLength, sha256Hex, capturedAtUnixMs: 1_000 } as const;
+    await f.files.stageOwnedBytes(credential.profileId, attachment.attachmentId, bytes, sha256Hex);
+    for (const [index, project] of projects.entries()) {
+      const input = { ...plainTextMobileComposerDraft(project.text), attachments: index === 0 ? [attachment] : [] };
+      await expect(offline.client.create("target", project.title, input)).resolves.toMatchObject({ queued: true });
+    }
+    const queued = offline.client.state.newTaskOutbox!;
+    expect(queued.map(item => item.name)).toEqual(projects.map(project => project.title));
+    const [first, rejected, second, cancelled] = queued;
+    await offline.client.cancelQueuedNewTask(cancelled!.operationId);
+    expect(f.network.submit).not.toHaveBeenCalled();
+    expect(offline.newTaskDrafts.readSync({ profileId: credential.profileId })).toBeNull();
+    offline.client.dispose();
+
+    const receipts = new Map<string, Operation>();
+    let lostFirstResponse = false;
+    f.network.getOperation.mockImplementation(async (_owner, id) => receipts.get(id));
+    f.network.readSession.mockImplementation(async (_owner, sessionId) => create(SnapshotSchema, {
+      ...f.owner, scope: { kind: { case: "session", value: { sessionId } } },
+      sessions: f.owner.sessions.filter(candidate => candidate.sessionId === sessionId)
+    }));
+    f.network.submit.mockImplementation(async (owner, operationId, mutation) => {
+      toBinary(OperationMutationSchema, mutation);
+      const { payload } = mutation;
+      if (payload.case === "createSession") {
+        expect(owner).toMatchObject(credential);
+        expect(payload.value.targetId).toBe("target");
+        if (operationId === rejected!.operationId) {
+          const denied = create(OperationSchema, { operationId, connectionId: owner.connectionId, state: OperationState.CONFLICT,
+            mutation, error: { message: "Project rejected the original creation" } });
+          receipts.set(operationId, denied);
+          return denied;
+        }
+        expect([first!.operationId, second!.operationId]).toContain(operationId);
+        const session = create(SnapshotSchema, { sessions: [{ sessionId: `task-${operationId}`, backendId: "backend", targetId: "target",
+          state: SessionState.IDLE, permissionMode: PermissionMode.ASK, nativeBinding: { runtimeGeneration: nativeGeneration } }] }).sessions[0]!;
+        f.owner.sessions.push(session);
+        const accepted = create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "session", value: session } } });
+        receipts.set(operationId, accepted);
+        if (!lostFirstResponse && operationId === first!.operationId) {
+          lostFirstResponse = true;
+          throw new ConnectError("creation committed but response was lost", Code.Unavailable);
+        }
+        return accepted;
+      }
+      if (payload.case !== "sendInput") throw new Error("Unexpected queued task mutation");
+      const item = admittedQueue(operationId, payload.value.input);
+      item.sessionId = payload.value.sessionId;
+      item.deliveryMode = QueueDeliveryMode.PROMPT;
+      const accepted = create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
+        result: { payload: { case: "queueItem", value: item } } });
+      receipts.set(operationId, accepted);
+      return accepted;
+    });
+    f.online();
+    const { client, newTaskDrafts } = f.makeClient();
+    await client.start();
+    await client.reconcile();
+    await client.reconcile();
+    expect(lostFirstResponse).toBe(true);
+    const createCalls = f.network.submit.mock.calls.filter(([, , mutation]) => mutation.payload.case === "createSession");
+    expect(createCalls.map(([, id]) => id)).toEqual([first!.operationId, rejected!.operationId, second!.operationId]);
+    const messages = f.network.submit.mock.calls.flatMap(([, operationId, mutation]) =>
+      mutation.payload.case === "sendInput" ? [{ operationId, sessionId: mutation.payload.value.sessionId,
+        text: mutation.payload.value.input?.parts.flatMap(({ content }) => content.case === "text" ? [content.value] : []).join(""),
+        files: mutation.payload.value.input?.parts.flatMap(({ content }) => content.case === "file" ? [content.value.sha256Hex] : [])
+      }] : []);
+    expect(messages).toEqual(expect.arrayContaining([
+      { operationId: `${first!.operationId}-first-input`, sessionId: `task-${first!.operationId}`, text: projects[0]!.text, files: [sha256Hex] },
+      { operationId: `${second!.operationId}-first-input`, sessionId: `task-${second!.operationId}`, text: projects[2]!.text, files: [] }
+    ]));
+    expect(messages).toHaveLength(2);
+    expect(f.network.uploadBlob).toHaveBeenCalledOnce();
+    expect(client.state.selectedId).toBe("session");
+    const retained = await newTaskDrafts.queuedCreations(credential.profileId);
+    expect(retained.map(({ draft }) => draft.input.text)).toEqual([projects[1]!.text, projects[3]!.text]);
+    await expect(client.restoreQueuedNewTask(cancelled!.operationId)).resolves.toMatchObject({ input: { text: projects[3]!.text } });
+    await expect(newTaskDrafts.queuedCreations(credential.profileId)).resolves.toHaveLength(1);
   });
 
   it("uses the guarded offline inbox mutation for an online subscribed task and refuses when its schedule is disabled", async () => {
