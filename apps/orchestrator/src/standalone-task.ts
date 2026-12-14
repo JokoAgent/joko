@@ -56,6 +56,8 @@ interface StandaloneRunReceipt extends StandaloneResponseOwner {
   errorCode?: string;
 }
 
+export type StandaloneFailureStage = "mcp-startup" | "session-setup" | "session-start" | "runtime";
+
 interface StandaloneTurn extends StandaloneRunReceipt {
   sourceState?: string;
   continuations?: StandaloneRunReceipt[];
@@ -63,6 +65,104 @@ interface StandaloneTurn extends StandaloneRunReceipt {
 
 export function standaloneTrialUsage(turns: readonly StandaloneTurn[], status: string) {
   return standaloneRunUsage(turns.flatMap(turn => [turn, ...turn.continuations ?? []]), status);
+}
+
+export interface StandaloneFailureSettlementInput {
+  readonly stage: StandaloneFailureStage;
+  readonly error: unknown;
+  readonly signal: AbortSignal;
+  readonly redact: (text: string) => string;
+  readonly encode: (value: unknown) => string;
+  readonly cli: Awaited<ReturnType<typeof readStandaloneCliIdentity>>;
+  readonly sessionId?: string | null;
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly wireModelId?: string | undefined;
+  readonly turnStallMs: number | null;
+  readonly configuredRoute?: ReturnType<typeof standaloneConfiguredRoute> | undefined;
+  readonly modelIdentity?: ReturnType<typeof standaloneNativeIdentity> | undefined;
+  readonly workspace?: { readonly workspaceId: string; readonly targetId: string; readonly trusted: boolean; readonly treeSnapshot: "unobserved" } | undefined;
+  readonly profileDerivation?: StandaloneProfileDerivation | undefined;
+  readonly trialReceipt?: (ReturnType<typeof standaloneRetryLineage> & { trialInputDigest: string; frozenTurns: FrozenStandaloneTurn[] }) | undefined;
+  readonly systemPromptDigest?: string | undefined;
+  readonly memory?: ReturnType<typeof standaloneMemoryReceipt> | undefined;
+  readonly compaction?: Awaited<ReturnType<typeof applyStandaloneCompaction>> | undefined;
+  readonly throughputCap?: StandaloneThroughputCap | undefined;
+  readonly permissionMode?: StandalonePermissionMode | undefined;
+  readonly containerSandbox?: boolean | undefined;
+  readonly planMode?: boolean | undefined;
+  readonly mcpServers?: Awaited<ReturnType<typeof provisionStandaloneMcp>>["receipts"] | undefined;
+  readonly piProjectSkills?: (ReturnType<typeof standaloneProjectSkillReceipt> & { roots?: readonly string[] }) | undefined;
+  readonly effortId?: string | undefined;
+  readonly externalReward?: number | undefined;
+  readonly turns?: readonly StandaloneTurn[];
+  readonly tracePrefix?: string;
+  readonly traceTruncated?: boolean;
+}
+
+export function buildStandaloneFailureSettlement(input: StandaloneFailureSettlementInput) {
+  const status = input.signal.aborted ? "interrupted" : "failed";
+  const rawMessage = input.error instanceof Error ? input.error.message : String(input.error);
+  const errorMessage = input.redact(rawMessage);
+  const turns = [...(input.turns ?? [])];
+  const usage = standaloneTrialUsage(turns, status);
+  const grading = status === "interrupted"
+    ? standaloneGradedOutcome(status, undefined, input.signal.reason, input.externalReward)
+    : {
+        resultClass: "ERRORED_INFRA" as const,
+        ...(input.externalReward === undefined
+          ? {}
+          : { reward: input.externalReward, grading: { source: "external" as const, reward: input.externalReward } })
+      };
+  const failureTraceLine = input.encode({
+    type: "standalone.failure",
+    stage: input.stage,
+    status,
+    error: errorMessage,
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    timestamp: new Date().toISOString()
+  });
+  const prefix = input.tracePrefix ?? "";
+  const trace = prefix
+    ? `${prefix}${prefix.endsWith("\n") ? "" : "\n"}${failureTraceLine}\n`
+    : `${failureTraceLine}\n`;
+  return {
+    result: {
+      version: 1 as const,
+      cli: input.cli,
+      status,
+      failureStage: input.stage,
+      error: errorMessage,
+      sessionId: input.sessionId ?? null,
+      backendId: input.backendId,
+      providerId: input.providerId,
+      modelId: input.modelId,
+      hostInstructionsDigest,
+      turnStallMs: input.turnStallMs,
+      ...(input.configuredRoute && { configuredRoute: input.configuredRoute }),
+      ...(input.modelIdentity && { modelIdentity: input.modelIdentity }),
+      ...(input.workspace && { workspace: input.workspace }),
+      ...(input.wireModelId && input.wireModelId !== input.modelId && { wireModelId: input.wireModelId }),
+      ...(input.profileDerivation && { profileDerivation: input.profileDerivation }),
+      ...usage,
+      ...grading,
+      ...input.trialReceipt,
+      ...(input.systemPromptDigest && { systemPromptDigest: input.systemPromptDigest }),
+      ...(input.memory && { memory: input.memory }),
+      ...(input.compaction && { compaction: input.compaction }),
+      ...(input.throughputCap && { throughputCap: input.throughputCap }),
+      ...((input.permissionMode !== undefined || input.planMode !== undefined) && { permissionMode: input.permissionMode ?? "ask" }),
+      ...(input.containerSandbox !== undefined && { containerSandbox: input.containerSandbox }),
+      ...(input.planMode !== undefined && { planMode: input.planMode }),
+      ...(input.mcpServers && { mcpServers: input.mcpServers }),
+      ...(input.piProjectSkills && { piProjectSkills: input.piProjectSkills }),
+      ...(input.effortId ? { effortId: input.effortId } : {}),
+      traceTruncated: input.traceTruncated ?? false,
+      turns
+    },
+    trace
+  };
 }
 
 async function frozenTrial(manifest: string | undefined, cell: string | undefined, retryFrom: string | undefined) {
@@ -177,23 +277,60 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     bridge.serve(handleRequest);
     const targetId = backendId === "pi" ? config.workspace.id : config.workspace.id + ":" + backendId;
     const connection = connectStandaloneTask(application, stop.signal);
-    if (bindings.length) mcp = await provisionStandaloneMcp(connection, bindings, backendId);
+    const openOutput = async () => {
+      if (!outputDirectory) outputDirectory = await createOutputDirectory(output);
+    };
+    const writeArtifacts = async (outcome: { result: Record<string, unknown> & { status: string; sessionId: string | null; resultClass?: string }; trace: string }) => {
+      if (!outputDirectory) throw new Error("The private trial output was not opened.");
+      const directory = `/proc/self/fd/${outputDirectory.fd}`;
+      await writeFile(join(directory, "trace.jsonl"), outcome.trace, { flag: "wx", mode: 0o600 });
+      const result = encode({ ...(trial && { ...trial.cell, trialAttemptId: outcome.result.sessionId ?? `early_${randomUUID()}` }), ...outcome.result,
+        durationMs: Math.round(performance.now() - started), profileDigest, agentPackage, agentVersion, projectContext, inputPolicy: features.inputPolicy,
+        ...(profileLockDigest !== undefined && { profileLockDigest }),
+        timeoutOwner: timeout.timeoutOwner, timeoutMs: timeout.timeoutMs,
+        ...(outcome.result.status === "interrupted" ? { terminationSignal: stop.signal.reason } : {}) }, 2) + "\n";
+      await writeFile(join(directory, "result.json"), result, { flag: "wx", mode: 0o600 });
+      process.stdout.write(result);
+      return outcome.result.status === "completed" || (trial && outcome.result.resultClass === "FAILED_AGENT") ? 0 : 1;
+    };
+    if (bindings.length) {
+      await openOutput();
+      try {
+        mcp = await provisionStandaloneMcp(connection, bindings, backendId);
+      } catch (error) {
+        const cli = await readStandaloneCliIdentity();
+        const configuredRoute = standaloneConfiguredRoute(providerEntryFromProto(profile).runtimes[0]!, model);
+        const settled = buildStandaloneFailureSettlement({
+          stage: "mcp-startup",
+          error,
+          signal: stop.signal,
+          redact,
+          encode,
+          cli,
+          sessionId: null,
+          backendId,
+          providerId: profile.providerId,
+          modelId: piModelRoute?.modelId ?? model,
+          wireModelId: piModelRoute?.wireModelId,
+          turnStallMs: timeout.turnStallMs ?? null,
+          configuredRoute,
+          profileDerivation: publicProfileDerivation(profileDerivation, redact),
+          systemPromptDigest: instructions.systemPromptDigest,
+          throughputCap,
+          permissionMode: effectivePermissionMode,
+          containerSandbox,
+          planMode,
+          externalReward
+        });
+        return await writeArtifacts(settled);
+      }
+    }
     const askMcp = values.interactive || (process.stdin.isTTY && process.stderr.isTTY) ? terminalMcpPrompt : undefined;
     const outcome = await executeStandaloneTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, ...instructions, piProjectSkills: features.piProjectSkills === true,
       piProjectSkillRoots: features.piProjectSkillRoots,
       trial, profileDigest, profileLockDigest, piModelRoute, profileDerivation: publicProfileDerivation(profileDerivation, redact), projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, throughputCap, permissionMode, containerSandbox, unsafeAllowUnsandboxedBypass, planMode, memory, externalReward,
-      openOutput: async () => { outputDirectory = await createOutputDirectory(output); } }, timeout.timeoutMs, stop.signal, encode, connection);
-    if (!outputDirectory) throw new Error("The private trial output was not opened.");
-    const directory = `/proc/self/fd/${outputDirectory.fd}`;
-    await writeFile(join(directory, "trace.jsonl"), outcome.trace, { flag: "wx", mode: 0o600 });
-    const result = encode({ ...(trial && { ...trial.cell, trialAttemptId: outcome.result.sessionId }), ...outcome.result,
-      durationMs: Math.round(performance.now() - started), profileDigest, agentPackage, agentVersion, projectContext, inputPolicy: features.inputPolicy,
-      ...(profileLockDigest !== undefined && { profileLockDigest }),
-      timeoutOwner: timeout.timeoutOwner, timeoutMs: timeout.timeoutMs,
-      ...(outcome.result.status === "interrupted" ? { terminationSignal: stop.signal.reason } : {}) }, 2) + "\n";
-    await writeFile(join(directory, "result.json"), result, { flag: "wx", mode: 0o600 });
-    process.stdout.write(result);
-    return outcome.result.status === "completed" || (trial && outcome.result.resultClass === "FAILED_AGENT") ? 0 : 1;
+      openOutput }, timeout.timeoutMs, stop.signal, encode, connection);
+    return await writeArtifacts(outcome);
   } catch (error) {
     const detail = redact(error instanceof Error ? error.message : String(error));
     throw new Error(stop.signal.aborted ? `The standalone task was interrupted. ${detail}` : detail);
@@ -330,102 +467,196 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   }
   const compaction = input.compaction ? await applyStandaloneCompaction(input.compaction, { backendId, providerId: profile.providerId, modelId }, connection, signal) : undefined;
   await input.openOutput();
-  const declaredEffort = runtime.models.find(model => model.modelId === modelId)?.defaultEffort;
-  const effortId = declaredEffort ?? (backendId === "pi" ? "off" : undefined);
-  const creation = randomUUID(), expectedSessionId = createSessionIdForOperation(creation);
-  let confirmedGeneration: bigint | undefined;
-  if (input.mcp) bindStandaloneMcp(application, connection, { sessionId: expectedSessionId, backendId, targetId, generation: () => confirmedGeneration }, input.mcp);
-  const created = await submit({ payload: { case: "createSession", value: { backendId, targetId, displayName: "Standalone task",
-    ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: expectedContractPermissionMode, planMode: input.planMode ?? false,
-    model: { model: { providerId: profile.providerId, modelId }, ...(effortId === undefined ? {} : { effortId }) } } } }, signal, creation);
-  if (created?.case !== "session" || !created.value.nativeBinding || created.value.sessionId !== expectedSessionId || created.value.targetId !== target.targetId
-    || created.value.backendId !== backendId || created.value.location?.kind.case !== "serviceNode") throw new Error("The standalone task session could not be confirmed.");
-  const selected = created.value.model?.model;
-  if (selected?.providerId !== profile.providerId || selected.modelId !== modelId) throw new Error("The native Session did not confirm the selected Provider and model.");
-  if (created.value.permissionMode !== expectedContractPermissionMode || created.value.planMode !== (input.planMode ?? false)) {
-    throw new Error("The native Session did not confirm its standalone permission and Plan modes.");
-  }
-  const observedEffort = created.value.model?.effortId;
-  if (declaredEffort !== undefined && observedEffort !== declaredEffort) throw new Error("The native Session did not confirm the configured effort.");
-  const { sessionId } = created.value;
-  confirmedGeneration = created.value.nativeBinding.runtimeGeneration;
-  const promptTools = new Map(input.mcp?.tools);
-  if (memory?.makerEnabled) {
-    for (const { name } of MAKER_MEMORY_TOOLS) {
-      promptTools.set(standaloneMcpToolName(backendId, MAKER_MEMORY_PROVIDER_ID, name), { serverId: MAKER_MEMORY_PROVIDER_ID, toolName: name });
-    }
-  }
-  const skillReceipt = projectSkills === undefined ? undefined : standaloneProjectSkillReceipt(projectSkills,
-    (await sessions.listSessionResources({ sessionId }, { ...options, signal })).resources, sessionId, created.value.nativeBinding.runtimeGeneration);
+  const redact = input.redact ?? redactSecrets;
+  let stage: StandaloneFailureStage = "session-start";
+  let createdSessionId: string | undefined;
+  let confirmedScope: StandaloneSessionScope | undefined;
+  let confirmedPlanMode: boolean | undefined;
+  let observedEffort: string | undefined;
+  let skillReceipt: ReturnType<typeof standaloneProjectSkillReceipt> | undefined;
+  let stopDispatch: (() => Promise<void>) | undefined;
   const outcomes: StandaloneTurn[] = [];
-  let status = "completed";
-  let dispatchStopped = false;
-  const stopDispatch = async () => {
-    if (dispatchStopped) return;
-    const cleanup = AbortSignal.timeout(5_000);
-    const { queueControl } = await createClient(contract.QueueService, transport).getQueueControl({ sessionId }, { ...options, signal: cleanup });
-    if (!queueControl?.version?.revision || queueControl.sessionId !== sessionId) throw new Error("The stopped Session's queue could not be confirmed.");
-    if (queueControl.dispatchState !== contract.QueueDispatchState.PAUSED) {
-      await submit({ preconditions: [{ entity: { kind: contract.EntityKind.QUEUE_CONTROL, id: sessionId },
-        expectedRevision: queueControl.version.revision, expectedGeneration: queueControl.version.generation }],
-        payload: { case: "pauseQueue", value: { sessionId, reason: "Standalone execution ended." } } }, cleanup);
+  let activeDispatch: { runId: string; queueItemId: string } | undefined;
+  try {
+    const declaredEffort = runtime.models.find(model => model.modelId === modelId)?.defaultEffort;
+    const effortId = declaredEffort ?? (backendId === "pi" ? "off" : undefined);
+    const creation = randomUUID(), expectedSessionId = createSessionIdForOperation(creation);
+    let confirmedGeneration: bigint | undefined;
+    if (input.mcp) bindStandaloneMcp(application, connection, { sessionId: expectedSessionId, backendId, targetId, generation: () => confirmedGeneration }, input.mcp);
+    const created = await submit({ payload: { case: "createSession", value: { backendId, targetId, displayName: "Standalone task",
+      ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: expectedContractPermissionMode, planMode: input.planMode ?? false,
+      model: { model: { providerId: profile.providerId, modelId }, ...(effortId === undefined ? {} : { effortId }) } } } }, signal, creation);
+    if (created?.case !== "session" || !created.value.nativeBinding || created.value.sessionId !== expectedSessionId || created.value.targetId !== target.targetId
+      || created.value.backendId !== backendId || created.value.location?.kind.case !== "serviceNode") throw new Error("The standalone task session could not be confirmed.");
+    const selected = created.value.model?.model;
+    if (selected?.providerId !== profile.providerId || selected.modelId !== modelId) throw new Error("The native Session did not confirm the selected Provider and model.");
+    if (created.value.permissionMode !== expectedContractPermissionMode || created.value.planMode !== (input.planMode ?? false)) {
+      throw new Error("The native Session did not confirm its standalone permission and Plan modes.");
     }
-    dispatchStopped = true;
-  };
-  for (const turn of input.turns) {
-    if (signal.aborted) { status = "interrupted"; break; }
-    const parts = frozenParts[outcomes.length] ?? await standaloneInputParts(workspace, application.config.workspace.id, turn, input.maximumBytes, { ...options, signal });
-    const session = outcomes.length === 0 ? created.value : (await sessions.getSession({ sessionId }, { ...options, signal })).session;
-    if (!session?.nativeBinding || session.sessionId !== sessionId || session.backendId !== backendId || session.targetId !== targetId) {
-      throw new Error("The standalone Session no longer belongs to the selected Backend and target.");
+    observedEffort = created.value.model?.effortId;
+    if (declaredEffort !== undefined && observedEffort !== declaredEffort) throw new Error("The native Session did not confirm the configured effort.");
+    const { sessionId } = created.value;
+    createdSessionId = sessionId;
+    confirmedPlanMode = created.value.planMode;
+    confirmedScope = { sessionId, backendId, targetId };
+    stage = "runtime";
+    confirmedGeneration = created.value.nativeBinding.runtimeGeneration;
+    const promptTools = new Map(input.mcp?.tools);
+    if (memory?.makerEnabled) {
+      for (const { name } of MAKER_MEMORY_TOOLS) {
+        promptTools.set(standaloneMcpToolName(backendId, MAKER_MEMORY_PROVIDER_ID, name), { serverId: MAKER_MEMORY_PROVIDER_ID, toolName: name });
+      }
     }
-    if (outcomes.length && (session.model?.model?.providerId !== selected.providerId || session.model.model.modelId !== selected.modelId)) {
-      throw new Error("The standalone Session's selected Provider or model changed before its next input.");
+    skillReceipt = projectSkills === undefined ? undefined : standaloneProjectSkillReceipt(projectSkills,
+      (await sessions.listSessionResources({ sessionId }, { ...options, signal })).resources, sessionId, created.value.nativeBinding.runtimeGeneration);
+    let status = "completed";
+    let dispatchStopped = false;
+    stopDispatch = async () => {
+      if (dispatchStopped) return;
+      const cleanup = AbortSignal.timeout(5_000);
+      const { queueControl } = await createClient(contract.QueueService, transport).getQueueControl({ sessionId }, { ...options, signal: cleanup });
+      if (!queueControl?.version?.revision || queueControl.sessionId !== sessionId) throw new Error("The stopped Session's queue could not be confirmed.");
+      if (queueControl.dispatchState !== contract.QueueDispatchState.PAUSED) {
+        await submit({ preconditions: [{ entity: { kind: contract.EntityKind.QUEUE_CONTROL, id: sessionId },
+          expectedRevision: queueControl.version.revision, expectedGeneration: queueControl.version.generation }],
+          payload: { case: "pauseQueue", value: { sessionId, reason: "Standalone execution ended." } } }, cleanup);
+      }
+      dispatchStopped = true;
+    };
+    for (const turn of input.turns) {
+      if (signal.aborted) { status = "interrupted"; break; }
+      const parts = frozenParts[outcomes.length] ?? await standaloneInputParts(workspace, application.config.workspace.id, turn, input.maximumBytes, { ...options, signal });
+      const session = outcomes.length === 0 ? created.value : (await sessions.getSession({ sessionId }, { ...options, signal })).session;
+      if (!session?.nativeBinding || session.sessionId !== sessionId || session.backendId !== backendId || session.targetId !== targetId) {
+        throw new Error("The standalone Session no longer belongs to the selected Backend and target.");
+      }
+      if (outcomes.length && (session.model?.model?.providerId !== selected.providerId || session.model.model.modelId !== selected.modelId)) {
+        throw new Error("The standalone Session's selected Provider or model changed before its next input.");
+      }
+      const receipt = await submit({ preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: session.nativeBinding.runtimeGeneration }],
+        payload: { case: "sendInput", value: { sessionId, deliveryMode: contract.QueueDeliveryMode.PROMPT,
+          input: { parts } } } });
+      if (receipt?.case !== "queueItem") throw new Error("The standalone input receipt could not be confirmed.");
+      activeDispatch = { runId: receipt.value.runId, queueItemId: receipt.value.queueItemId };
+      const outcome = await waitForStandaloneTurn(sessionId, receipt.value, signal, timeout, {
+        readRun: async (runId, wait) => (await runs.getRun({ runId }, { ...options, signal: wait })).run,
+        readPlanReview: input.planMode ? (run, wait) => readStandalonePlanReview(connection, { sessionId, backendId, targetId }, run, wait) : undefined,
+        resolvePermission: promptTools.size ? (run, wait) => resolveStandaloneMcpPermission(connection, { sessionId, backendId, targetId }, run,
+          promptTools, input.askMcp, wait, redact) : undefined,
+        continuation: runId => application.sessionHost.readAutomaticRunContinuation(sessionId, runId),
+        stopDispatch,
+        abortRun: async runId => { await submit({ payload: { case: "abortRun", value: { runId } } }, AbortSignal.timeout(5_000)); }
+      });
+      activeDispatch = undefined;
+      for (const run of [outcome, ...outcome.continuations ?? []]) {
+        if (!run.queueItemId) continue;
+        const dispatch = standaloneRecoveredDispatch(sessionId, run, application.store.getQueueItem(run.queueItemId));
+        if (dispatch) run.recoveredDispatch = dispatch;
+      }
+      outcomes.push(outcome);
+      status = outcome.state;
+      if (status !== "completed") break;
     }
-    const receipt = await submit({ preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: session.nativeBinding.runtimeGeneration }],
-      payload: { case: "sendInput", value: { sessionId, deliveryMode: contract.QueueDeliveryMode.PROMPT,
-        input: { parts } } } });
-    if (receipt?.case !== "queueItem") throw new Error("The standalone input receipt could not be confirmed.");
-    const outcome = await waitForStandaloneTurn(sessionId, receipt.value, signal, timeout, {
-      readRun: async (runId, wait) => (await runs.getRun({ runId }, { ...options, signal: wait })).run,
-      readPlanReview: input.planMode ? (run, wait) => readStandalonePlanReview(connection, { sessionId, backendId, targetId }, run, wait) : undefined,
-      resolvePermission: promptTools.size ? (run, wait) => resolveStandaloneMcpPermission(connection, { sessionId, backendId, targetId }, run,
-        promptTools, input.askMcp, wait, input.redact ?? redactSecrets) : undefined,
-      continuation: runId => application.sessionHost.readAutomaticRunContinuation(sessionId, runId),
-      stopDispatch,
-      abortRun: async runId => { await submit({ payload: { case: "abortRun", value: { runId } } }, AbortSignal.timeout(5_000)); }
+    // Fence subsequent dispatch while the live SessionHost can still project the original Session's timeline.
+    if (status === "interrupted" || status === "timed-out") await stopDispatch();
+    const scope = { sessionId, backendId, targetId };
+    const { turns: results, traceTruncated, trace } = await exportStandaloneTimeline(scope, outcomes,
+      beforeCursor => sessions.listSessionTimeline({ sessionId, limit: 64, beforeCursor }, options), encode);
+    const modelIdentity = standaloneNativeIdentity(application.store, scope, outcomes, input.operatorIdentity);
+    const last = results.at(-1), lastRun = last?.continuations?.at(-1) ?? last;
+    const grading = standaloneGradedOutcome(status, lastRun?.errorCode, signal.reason, input.externalReward);
+    return { result: { version: 1, cli, status, sessionId, backendId, providerId: selected.providerId, modelId: requestedModelId, hostInstructionsDigest, turnStallMs, configuredRoute, modelIdentity, workspace: workspaceReceipt,
+      ...(piModelRoute && { wireModelId: selected.modelId }),
+      ...(input.profileDerivation && { profileDerivation: input.profileDerivation }),
+      ...standaloneTrialUsage(results, status), ...grading, ...trialReceipt,
+      ...(input.systemPromptDigest && { systemPromptDigest: input.systemPromptDigest }),
+      ...(memory && { memory }),
+      ...(compaction && { compaction }),
+      ...(input.throughputCap && { throughputCap: input.throughputCap }),
+      ...((input.permissionMode !== undefined || input.planMode !== undefined) && { permissionMode: effectivePermissionMode }),
+      ...(input.containerSandbox !== undefined && { containerSandbox: input.containerSandbox }),
+      ...(input.planMode !== undefined && { planMode: created.value.planMode }),
+      ...(input.mcp && { mcpServers: input.mcp.receipts }),
+      ...(skillReceipt && { piProjectSkills: { ...skillReceipt, ...(input.piProjectSkillRoots && { roots: input.piProjectSkillRoots }) } }),
+      ...(observedEffort ? { effortId: observedEffort } : {}), traceTruncated, turns: results }, trace };
+  } catch (error) {
+    if (stopDispatch) await stopDispatch().catch(() => undefined);
+    const settledTurns: StandaloneTurn[] = [...outcomes];
+    if (createdSessionId && activeDispatch && !settledTurns.some(turn => turn.runId === activeDispatch!.runId)) {
+      const recovered = (() => {
+        try {
+          return standaloneRecoveredDispatch(createdSessionId, { runId: activeDispatch.runId }, application.store.getQueueItem(activeDispatch.queueItemId));
+        } catch {
+          return undefined;
+        }
+      })();
+      settledTurns.push({
+        runId: activeDispatch.runId,
+        queueItemId: activeDispatch.queueItemId,
+        state: "unconfirmed",
+        ...(recovered ? { recoveredDispatch: recovered } : {})
+      });
+    }
+    let exportedTurns: readonly StandaloneTurn[] = settledTurns;
+    let tracePrefix = "";
+    let traceTruncated = false;
+    if (confirmedScope) {
+      const recoverySignal = AbortSignal.timeout(5_000);
+      const exported = await exportStandaloneTimeline(
+        confirmedScope,
+        settledTurns,
+        beforeCursor => sessions.listSessionTimeline({ sessionId: confirmedScope!.sessionId, limit: 64, beforeCursor }, { ...options, signal: recoverySignal }),
+        encode
+      ).catch(() => undefined);
+      if (exported) {
+        exportedTurns = exported.turns;
+        tracePrefix = exported.trace;
+        traceTruncated = exported.traceTruncated;
+      }
+    }
+    const modelIdentity = confirmedScope
+      ? (() => {
+          try {
+            return standaloneNativeIdentity(application.store, confirmedScope, exportedTurns, input.operatorIdentity);
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
+    return buildStandaloneFailureSettlement({
+      stage,
+      error,
+      signal,
+      redact,
+      encode,
+      cli,
+      sessionId: createdSessionId ?? null,
+      backendId,
+      providerId: profile.providerId,
+      modelId: requestedModelId,
+      wireModelId: piModelRoute?.wireModelId,
+      turnStallMs,
+      configuredRoute,
+      modelIdentity,
+      workspace: workspaceReceipt,
+      profileDerivation: input.profileDerivation,
+      trialReceipt,
+      systemPromptDigest: input.systemPromptDigest,
+      memory,
+      compaction,
+      throughputCap: input.throughputCap,
+      permissionMode: input.permissionMode !== undefined || input.planMode !== undefined ? effectivePermissionMode : undefined,
+      containerSandbox: input.containerSandbox,
+      planMode: input.planMode !== undefined ? (confirmedPlanMode ?? input.planMode) : undefined,
+      mcpServers: input.mcp?.receipts,
+      piProjectSkills: skillReceipt ? { ...skillReceipt, ...(input.piProjectSkillRoots && { roots: input.piProjectSkillRoots }) } : undefined,
+      effortId: observedEffort,
+      externalReward: input.externalReward,
+      turns: exportedTurns,
+      tracePrefix,
+      traceTruncated
     });
-    for (const run of [outcome, ...outcome.continuations ?? []]) {
-      if (!run.queueItemId) continue;
-      const dispatch = standaloneRecoveredDispatch(sessionId, run, application.store.getQueueItem(run.queueItemId));
-      if (dispatch) run.recoveredDispatch = dispatch;
-    }
-    outcomes.push(outcome);
-    status = outcome.state;
-    if (status !== "completed") break;
   }
-  // Fence subsequent dispatch while the live SessionHost can still project the original Session's timeline.
-  if (status === "interrupted" || status === "timed-out") await stopDispatch();
-  const scope = { sessionId, backendId, targetId };
-  const { turns: results, traceTruncated, trace } = await exportStandaloneTimeline(scope, outcomes,
-    beforeCursor => sessions.listSessionTimeline({ sessionId, limit: 64, beforeCursor }, options), encode);
-  const modelIdentity = standaloneNativeIdentity(application.store, scope, outcomes, input.operatorIdentity);
-  const last = results.at(-1), lastRun = last?.continuations?.at(-1) ?? last;
-  const grading = standaloneGradedOutcome(status, lastRun?.errorCode, signal.reason, input.externalReward);
-  return { result: { version: 1, cli, status, sessionId, backendId, providerId: selected.providerId, modelId: requestedModelId, hostInstructionsDigest, turnStallMs, configuredRoute, modelIdentity, workspace: workspaceReceipt,
-    ...(piModelRoute && { wireModelId: selected.modelId }),
-    ...(input.profileDerivation && { profileDerivation: input.profileDerivation }),
-    ...standaloneTrialUsage(results, status), ...grading, ...trialReceipt,
-    ...(input.systemPromptDigest && { systemPromptDigest: input.systemPromptDigest }),
-    ...(memory && { memory }),
-    ...(compaction && { compaction }),
-    ...(input.throughputCap && { throughputCap: input.throughputCap }),
-    ...((input.permissionMode !== undefined || input.planMode !== undefined) && { permissionMode: effectivePermissionMode }),
-    ...(input.containerSandbox !== undefined && { containerSandbox: input.containerSandbox }),
-    ...(input.planMode !== undefined && { planMode: created.value.planMode }),
-    ...(input.mcp && { mcpServers: input.mcp.receipts }),
-    ...(skillReceipt && { piProjectSkills: { ...skillReceipt, ...(input.piProjectSkillRoots && { roots: input.piProjectSkillRoots }) } }),
-    ...(observedEffort ? { effortId: observedEffort } : {}), traceTruncated, turns: results }, trace };
 }
 
 export async function waitForStandaloneTurn(sessionId: string, original: { runId: string; queueItemId: string }, signal: AbortSignal, timeout: number | null,

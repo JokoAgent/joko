@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { create, toJson } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { publicNativeTurnError } from "@joko/adapter-codex";
-import { BackendMemoryKind, CapabilitySupport, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema,
-  RunSchema, RunState, RunUsageSummarySchema, SessionService, SettingsSnapshotSchema, type Event } from "@joko/contracts";
+import { BackendMemoryKind, CapabilitySupport, EntityVersionSchema, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema, PermissionMode,
+  ProviderConfigurationSchema, ProviderKind, QueueDispatchState, QueueService, RunSchema, RunService, RunState, RunUsageSummarySchema, SessionService, SettingsService, SettingsSnapshotSchema, TargetService, WorkspaceService as WorkspaceRpcService, type Event } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
-import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
+import { buildStandaloneFailureSettlement, executeStandaloneTask, exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
 import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
 import { standaloneExecutionClass, standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage } from "./standalone-trial-retry.js";
 import { standaloneNativeIdentity, standaloneOperatorIdentity, standaloneRecoveredDispatch } from "./standalone-native-identity.js";
@@ -1106,6 +1106,307 @@ it("validates standalone permissionMode, sandbox safety gates, and retry lineage
     expect(() => standaloneRetryLineage(failedAttempt, { ...baseScope, containerSandbox: false }, 1)).toThrow("container sandbox");
     expect(() => standaloneRetryLineage({ ...failedAttempt, permissionMode: "acceptEdits" }, { ...baseScope, permissionMode: "acceptEdits" }, 1))
       .toThrow("original frozen native trial");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("settles early and runtime standalone failures into sanitized result and trace artifacts after output opens", async () => {
+  const secret = "sk-live-secret-token-987654321";
+  const redact = (text: string) => text.replaceAll(secret, "[REDACTED]");
+  const encode = (value: unknown) =>
+    JSON.stringify(value, (_k, v: unknown) => typeof v === "string" ? redact(v) : v);
+
+  // 1. Early MCP startup failure settlement redacts secrets across both result and trace.jsonl.
+  const earlyController = new AbortController();
+  const earlySettled = buildStandaloneFailureSettlement({
+    stage: "mcp-startup",
+    error: new Error(`MCP server rejected header Bearer ${secret}`),
+    signal: earlyController.signal,
+    redact,
+    encode,
+    cli: { name: "@joko/orchestrator", version: "0.1.0" },
+    sessionId: null,
+    backendId: "pi",
+    providerId: "custom",
+    modelId: "local",
+    turnStallMs: 1_000,
+    permissionMode: "auto"
+  });
+  expect(earlySettled.result).toMatchObject({
+    status: "failed",
+    failureStage: "mcp-startup",
+    resultClass: "ERRORED_INFRA",
+    sessionId: null,
+    usageStatus: "MISSING",
+    permissionMode: "auto",
+    turns: []
+  });
+  expect(earlySettled.result.error).toContain("[REDACTED]");
+  expect(earlySettled.result.error).not.toContain(secret);
+  expect(earlySettled.trace).not.toContain(secret);
+  const earlyTraceLines = earlySettled.trace.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(earlyTraceLines).toHaveLength(1);
+  expect(earlyTraceLines[0]).toMatchObject({ type: "standalone.failure", stage: "mcp-startup", status: "failed" });
+
+  // 2. Interrupted runtime failure preserves existing timeline prefix and unconfirmed native dispatches.
+  const interruptController = new AbortController();
+  interruptController.abort("SIGTERM");
+  const runtimeSettled = buildStandaloneFailureSettlement({
+    stage: "runtime",
+    error: new Error("stream disconnected"),
+    signal: interruptController.signal,
+    redact,
+    encode,
+    cli: { name: "@joko/orchestrator", version: "0.1.0" },
+    sessionId: "sess-1",
+    backendId: "codex",
+    providerId: "custom",
+    modelId: "gpt-5",
+    turnStallMs: 1_000,
+    turns: [{ runId: "run-1", queueItemId: "q-1", state: "unconfirmed" }],
+    tracePrefix: "{\"eventId\":\"ev-1\"}\n"
+  });
+  expect(runtimeSettled.result).toMatchObject({
+    status: "interrupted",
+    failureStage: "runtime",
+    resultClass: "ERRORED_INFRA",
+    sessionId: "sess-1",
+    turns: [{ runId: "run-1", queueItemId: "q-1", state: "unconfirmed" }]
+  });
+  const runtimeLines = runtimeSettled.trace.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(runtimeLines).toHaveLength(2);
+  expect(runtimeLines[0]).toEqual({ eventId: "ev-1" });
+  expect(runtimeLines[1]).toMatchObject({ type: "standalone.failure", stage: "runtime", status: "interrupted", sessionId: "sess-1" });
+
+  // 3. executeStandaloneTask distinguishes pre-open failure (throws, does not open output) vs post-open session-start/runtime failure (settles cleanly).
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-settle-"));
+  try {
+    const profile = create(ProviderConfigurationSchema, {
+      providerId: "custom",
+      displayName: "Local",
+      kind: ProviderKind.LOCAL_KEYLESS,
+      enabled: true,
+      version: create(EntityVersionSchema, { revision: { value: 1n } }),
+      runtimes: [{
+        backendId: "pi",
+        endpoint: "http://127.0.0.1:1/v1",
+        keyless: true,
+        apiCompatibility: 1,
+        models: [{ modelId: "local", contextWindowTokens: 8192n, maximumOutputTokens: 512n, inputModalities: [] }]
+      }]
+    });
+    const fakeApp = {
+      config: { workspace: { id: "standalone-task-workspace", root } },
+      workspaces: {
+        listRegistrations: () => [{ id: "standalone-task-workspace", root, remote: false, trusted: false }]
+      },
+      sessionHost: {
+        runSilenceTimeoutMs: 1_000,
+        readAutomaticRunContinuation: () => ({ pending: false })
+      },
+      store: {
+        getQueueItem: () => undefined,
+        listSessionEvents: () => []
+      }
+    } as unknown as Parameters<typeof executeStandaloneTask>[0];
+
+    const makeTransport = (opts: { includeProvider: boolean; failGetRun?: boolean }) =>
+      createRouterTransport((router) => {
+        router.service(SettingsService, {
+          getSettings: () => ({
+            settings: create(SettingsSnapshotSchema, { providers: opts.includeProvider ? [profile] : [] })
+          })
+        });
+        router.service(TargetService, {
+          getTarget: () => ({
+            target: {
+              targetId: "standalone-task-workspace",
+              backendId: "pi",
+              workspaceId: "standalone-task-workspace",
+              location: { kind: { case: "serviceNode" as const, value: {} } }
+            }
+          })
+        });
+        router.service(SessionService, {
+          listSessionTimeline: () => ({ events: [] })
+        });
+        router.service(QueueService, {
+          getQueueControl: (request) => ({
+            queueControl: {
+              sessionId: request.sessionId,
+              dispatchState: QueueDispatchState.ACTIVE,
+              version: { revision: { value: 1n }, generation: 1n }
+            }
+          })
+        });
+        router.service(RunService, {
+          getRun: () => {
+            if (opts.failGetRun) throw new Error(`run poll failed with ${secret}`);
+            return {};
+          }
+        });
+        router.service(WorkspaceRpcService, {});
+      });
+
+    // 3a. Failure BEFORE openOutput (provider missing in settings): must throw without opening output.
+    const preOpenSpy = vi.fn(async () => undefined);
+    await expect(
+      executeStandaloneTask(
+        fakeApp,
+        "standalone-task-workspace",
+        profile,
+        "local",
+        undefined,
+        {
+          turns: [{ text: "hello", attachments: [] }],
+          maximumBytes: 1024,
+          prompt: undefined,
+          piProjectSkills: false,
+          trial: undefined,
+          profileDigest: "a".repeat(64),
+          projectContext: { status: "disabled" },
+          agentVersion: "0.1.0",
+          openOutput: preOpenSpy,
+          redact
+        },
+        5_000,
+        new AbortController().signal,
+        encode,
+        {
+          transport: makeTransport({ includeProvider: false }),
+          options: {},
+          installCredential: async () => undefined,
+          submit: async () => undefined
+        } as unknown as Parameters<typeof executeStandaloneTask>[9]
+      )
+    ).rejects.toThrow("was not confirmed");
+    expect(preOpenSpy).not.toHaveBeenCalled();
+
+    // 3b. Failure AFTER openOutput during createSession: settles cleanly with failureStage="session-start" and redacted trace.
+    const sessionStartOpenSpy = vi.fn(async () => undefined);
+    const sessionStartOutcome = await executeStandaloneTask(
+      fakeApp,
+      "standalone-task-workspace",
+      profile,
+      "local",
+      undefined,
+      {
+        turns: [{ text: "hello", attachments: [] }],
+        maximumBytes: 1024,
+        prompt: undefined,
+        piProjectSkills: false,
+        trial: undefined,
+        profileDigest: "a".repeat(64),
+        projectContext: { status: "disabled" },
+        agentVersion: "0.1.0",
+        openOutput: sessionStartOpenSpy,
+        redact
+      },
+      5_000,
+      new AbortController().signal,
+      encode,
+      {
+        transport: makeTransport({ includeProvider: true }),
+        options: {},
+        installCredential: async () => undefined,
+        submit: async (command: { payload?: { case?: string } }) => {
+          if (command.payload?.case === "createSession") throw new Error(`native boot error ${secret}`);
+          return undefined;
+        }
+      } as unknown as Parameters<typeof executeStandaloneTask>[9]
+    );
+    expect(sessionStartOpenSpy).toHaveBeenCalledOnce();
+    expect(sessionStartOutcome.result).toMatchObject({
+      status: "failed",
+      failureStage: "session-start",
+      resultClass: "ERRORED_INFRA",
+      sessionId: null,
+      usageStatus: "MISSING",
+      turns: []
+    });
+    expect((sessionStartOutcome.result as { error?: string }).error).not.toContain(secret);
+    expect(sessionStartOutcome.trace).not.toContain(secret);
+    expect(JSON.parse(sessionStartOutcome.trace.trim())).toMatchObject({
+      type: "standalone.failure",
+      stage: "session-start",
+      status: "failed"
+    });
+
+    // 3c. Runtime failure AFTER sendInput: stops dispatch, preserves unconfirmed dispatched turn, and settles cleanly.
+    const pauseQueueSpy = vi.fn();
+    let expectedId = "";
+    const runtimeOpenSpy = vi.fn(async () => undefined);
+    const runtimeOutcome = await executeStandaloneTask(
+      fakeApp,
+      "standalone-task-workspace",
+      profile,
+      "local",
+      undefined,
+      {
+        turns: [{ text: "hello", attachments: [] }],
+        maximumBytes: 1024,
+        prompt: undefined,
+        piProjectSkills: false,
+        trial: undefined,
+        profileDigest: "a".repeat(64),
+        projectContext: { status: "disabled" },
+        agentVersion: "0.1.0",
+        openOutput: runtimeOpenSpy,
+        redact
+      },
+      5_000,
+      new AbortController().signal,
+      encode,
+      {
+        transport: makeTransport({ includeProvider: true, failGetRun: true }),
+        options: {},
+        installCredential: async () => undefined,
+        submit: async (command: { payload?: { case?: string } }, _signal?: AbortSignal, operationId?: string) => {
+          if (command.payload?.case === "createSession") {
+            const { createSessionIdForOperation } = await import("./connect-services.js");
+            expectedId = createSessionIdForOperation(operationId!);
+            return {
+              case: "session" as const,
+              value: {
+                sessionId: expectedId,
+                backendId: "pi",
+                targetId: "standalone-task-workspace",
+                permissionMode: PermissionMode.ASK,
+                planMode: false,
+                location: { kind: { case: "serviceNode" as const, value: {} } },
+                nativeBinding: { runtimeGeneration: 1n },
+                model: { model: { providerId: "custom", modelId: "local" }, effortId: "off" }
+              }
+            };
+          }
+          if (command.payload?.case === "sendInput") {
+            return { case: "queueItem" as const, value: { runId: "run-in-flight", queueItemId: "queue-in-flight" } };
+          }
+          if (command.payload?.case === "pauseQueue") {
+            pauseQueueSpy();
+          }
+          return undefined;
+        }
+      } as unknown as Parameters<typeof executeStandaloneTask>[9]
+    );
+    expect(runtimeOpenSpy).toHaveBeenCalledOnce();
+    expect(pauseQueueSpy).toHaveBeenCalledOnce();
+    expect(runtimeOutcome.result).toMatchObject({
+      status: "failed",
+      failureStage: "runtime",
+      resultClass: "ERRORED_INFRA",
+      sessionId: expectedId,
+      turns: [{ runId: "run-in-flight", queueItemId: "queue-in-flight", state: "unconfirmed" }]
+    });
+    expect((runtimeOutcome.result as { error?: string }).error).not.toContain(secret);
+    expect(runtimeOutcome.trace).not.toContain(secret);
+    expect(JSON.parse(runtimeOutcome.trace.trim())).toMatchObject({
+      type: "standalone.failure",
+      stage: "runtime",
+      status: "failed",
+      sessionId: expectedId
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
