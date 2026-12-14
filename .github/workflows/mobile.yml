@@ -145,10 +145,10 @@ jobs:
           src/native-remote-desktop-presentation-boundary.test.mjs src/shortcuts/shortcuts.test.ts src/mobile-wallpaper.test.ts
           src/MobileMarkdownMessage.test.tsx src/MobilePendingSendBubble.test.tsx src/watch-voice/watch-voice.test.ts
 
-      - name: Verify saved connection removal and rich-answer task ownership
+      - name: Verify saved connection removal and task-scoped reads and answers
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.home-navigation.test.tsx
-          -t 'forgets only the requested local profile|retires rich-answer callbacks|retires a completed rich answer binding|retains an unknown guest input'
+          -t 'forgets only the requested local profile|retires rich-answer callbacks|retires a completed rich answer binding|retains an unknown guest input|reads the original runtime handoff from the active task'
 
       - name: Verify linked Workspace files reach the current preview
         run: >-

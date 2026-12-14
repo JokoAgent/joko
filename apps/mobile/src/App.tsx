@@ -9960,9 +9960,9 @@ function MobileRuntimeHandoff({ eventId, locale, colors, client, metrics, intera
   metrics?: import("@joko/contracts").RuntimeHandoffMetrics;
 }) {
   const owner = interactive ? client.runtimeHandoffReadOwner() : undefined;
-  const [detail, setDetail] = useState<{ owner: string; loading: boolean; value?: RuntimeHandoffInspection }>();
+  const [detail, setDetail] = useState<{ owner: string; eventId: string; loading: boolean; value?: RuntimeHandoffInspection }>();
   const request = useRef<AbortController | undefined>(undefined);
-  const current = owner !== undefined && detail?.owner === owner ? detail : undefined;
+  const current = owner !== undefined && detail?.owner === owner && detail.eventId === eventId ? detail : undefined;
   useEffect(() => () => request.current?.abort(), [owner, eventId]);
   const copy = sessionHandoffDetails(locale);
   const summary = current?.value?.metrics ?? metrics;
@@ -9972,11 +9972,11 @@ function MobileRuntimeHandoff({ eventId, locale, colors, client, metrics, intera
     if (current) { setDetail(undefined); return; }
     const load = new AbortController();
     request.current = load;
-    setDetail({ owner, loading: true });
+    setDetail({ owner, eventId, loading: true });
     void client.readRuntimeHandoff(owner, eventId, load.signal).then(value => {
-      if (!load.signal.aborted) setDetail({ owner, loading: false, value });
+      if (!load.signal.aborted) setDetail({ owner, eventId, loading: false, value });
     }, () => {
-      if (!load.signal.aborted) setDetail({ owner, loading: false });
+      if (!load.signal.aborted) setDetail({ owner, eventId, loading: false });
     });
   };
   return <View>

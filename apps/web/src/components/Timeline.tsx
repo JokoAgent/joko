@@ -2805,11 +2805,11 @@ export function ContextRebuildCard({ item, t }: { readonly item: TimelineItemVie
 
 function RuntimeHandoffCard({ item, locale }: { readonly item: TimelineItemView; readonly locale: string }): JSX.Element {
   const { ownerKey, readRuntimeHandoff } = useContext(TimelinePersonalizationContext);
-  const [detail, setDetail] = useState<{ ownerKey: string; loading: boolean; value?: RuntimeHandoffInspection }>();
+  const [detail, setDetail] = useState<{ ownerKey: string; eventId: string; loading: boolean; value?: RuntimeHandoffInspection }>();
   const request = useRef<AbortController | undefined>(undefined);
   const panelId = useId();
   const canRead = readRuntimeHandoff !== undefined;
-  const current = canRead && detail?.ownerKey === ownerKey ? detail : undefined;
+  const current = canRead && detail?.ownerKey === ownerKey && detail.eventId === item.id ? detail : undefined;
   useEffect(() => () => request.current?.abort(), [ownerKey, canRead, item.id]);
   const handoff = item.runtimeHandoff;
   const metrics = current?.value?.metrics ?? handoff?.metrics;
@@ -2823,11 +2823,11 @@ function RuntimeHandoffCard({ item, locale }: { readonly item: TimelineItemView;
     if (!readRuntimeHandoff) return;
     const load = new AbortController();
     request.current = load;
-    setDetail({ ownerKey, loading: true });
+    setDetail({ ownerKey, eventId: item.id, loading: true });
     void readRuntimeHandoff(item.id, load.signal).then(value => {
-      if (!load.signal.aborted) setDetail({ ownerKey, loading: false, value });
+      if (!load.signal.aborted) setDetail({ ownerKey, eventId: item.id, loading: false, value });
     }, () => {
-      if (!load.signal.aborted) setDetail({ ownerKey, loading: false });
+      if (!load.signal.aborted) setDetail({ ownerKey, eventId: item.id, loading: false });
     });
   };
   return <section className="context-rebuild-card" aria-label={label.changed}>

@@ -50,7 +50,7 @@ import {
   VoiceInputServiceSettingsSchema, VoiceInputServiceSettingsPatchSchema, VoiceInputTranscriptionProtocol,
   VoiceInputSaucSettingsSchema, VoiceInputSaucMode, VoiceInputSaucAuthentication,
   QueueControlSchema, QueueDeliveryMode, QueueDispatchState, QueueItemSchema, QueueItemState, QueueSourceKind, ResourceKind, ResourceState,
-  ReviewRunSchema, ReviewRunState, RuntimeCommandSchema, RuntimeCommandInputMode, RuntimeCommandSource, SessionResourceSchema,
+  ReviewRunSchema, ReviewRunState, RuntimeCommandSchema, RuntimeCommandInputMode, RuntimeCommandSource, RuntimeHandoffInspectionSchema, SessionResourceSchema,
   RunSchema, RunState, ScheduleExecutionMode, ScheduleFireSource, ScheduleMisfirePolicy, ScheduleOverlapPolicy,
   ScheduleGeneratedSessionDisposition,
   ScheduleDeletionResultSchema, ScheduleRunCostAttribution, ScheduleRunHistorySchema, ScheduleRunOutcome, ScheduleRunPhase, ScheduleSchema,
@@ -1816,6 +1816,28 @@ describe("mobile current task delegated reads", () => {
     expect(network.readTaskHeaderRole).toHaveBeenCalledExactlyOnceWith(credential, "session", expect.any(AbortSignal));
     await expect(app.readTaskHeaderRole("another-source", signal)).rejects.toThrow("no longer current");
     expect(network.readTaskHeaderRole).toHaveBeenCalledOnce();
+  });
+
+  it("reads the original runtime handoff from the active task and retires a late preview", async () => {
+    const { network } = delegatedNetwork();
+    const response = create(RuntimeHandoffInspectionSchema, { preview: "Visible history from this task", characters: 30, consumed: true });
+    const read = network.readRuntimeHandoff = vi.fn<NonNullable<MobileNetwork["readRuntimeHandoff"]>>().mockResolvedValue(response);
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const owner = app.runtimeHandoffReadOwner()!;
+    expect(owner).toBeTruthy();
+    const eventId = "original-handoff", signal = new AbortController().signal;
+    await expect(app.readRuntimeHandoff(owner, eventId, signal)).resolves.toEqual(response);
+    expect(read).toHaveBeenCalledExactlyOnceWith(credential, "session", eventId, expect.any(AbortSignal));
+
+    let finish!: (value: typeof response) => void;
+    read.mockImplementationOnce(async () => new Promise(resolve => { finish = resolve; }));
+    const late = app.readRuntimeHandoff(owner, eventId, signal);
+    app.setForeground(false);
+    finish(response);
+    await expect(late).resolves.toBeUndefined();
+    await expect(app.readRuntimeHandoff(owner, eventId, signal)).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("retires late header role after runtime replacement, cancellation and background", async () => {

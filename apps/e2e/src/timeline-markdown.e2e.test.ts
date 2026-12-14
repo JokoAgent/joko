@@ -34,7 +34,11 @@ describe("mounted Timeline Markdown documents", () => {
   });
 
   mountedIt("opens the consumed runtime handoff from its original timeline", { timeout: 90_000 }, async () => {
-    const first = { ...PI_LIKE_PROFILE, id: "handoff-first" }, second = { ...PI_LIKE_PROFILE, id: "handoff-second" };
+    const profile = { ...PI_LIKE_PROFILE,
+      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+        ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
+    const first = { ...profile, id: "handoff-first" }, second = { ...profile, id: "handoff-second" };
     const active = fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, profiles: [first, second], taskSharing: true });
     const manager = await active.pair("Handoff inspector"), store = active.application.store;
     const mutate = (mutation: Parameters<typeof submit>[2]) => submit(manager.clients.operation, manager.connectionId, mutation);
@@ -50,9 +54,10 @@ describe("mounted Timeline Markdown documents", () => {
     const before = "Retain the exact previous work in the handoff.";
     await send(before);
     const runtime = (await manager.clients.session.getSessionRuntimeControl({ sessionId })).control!;
-    expect(await mutate(create(OperationMutationSchema, { payload: { case: "setSessionRuntime",
+    const selection = await mutate(create(OperationMutationSchema, { payload: { case: "setSessionRuntime",
       value: { sessionId, expectedRuntimeGeneration: runtime.generation, backendId: second.id, providerId: "test", modelId: "text" },
-    } }))).toMatchObject({ state: OperationState.SUCCEEDED });
+    } }));
+    expect(selection.state, selection.error?.message).toBe(OperationState.SUCCEEDED);
     await send("Continue from the previous work once.");
     const boundary = store.readSessionRuntimeHandoffHistory(sessionId).find(event => event.payload.type === "runtime_handoff");
     expect(boundary?.payload).toMatchObject({ fromBackendId: first.id, toBackendId: second.id,
