@@ -25,6 +25,14 @@ mountedIt("keeps a touch model choice under the same point during the fade and a
     await pairMountedNode(page, fixture, "Touch model editor");
     const drawerClose = page.locator(".sidebar.is-open").getByRole("button", { name: "Close navigation", exact: true });
     if (await drawerClose.isVisible()) await drawerClose.tap();
+    await page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`).waitFor();
+    const details = page.locator(".inspector-dock-layout");
+    await details.waitFor({ state: "attached" });
+    const closeDetails = details.getByRole("button", { name: "Close details", exact: true });
+    if (await closeDetails.isVisible()) {
+      await closeDetails.tap();
+      await closeDetails.waitFor({ state: "hidden" });
+    }
     expect(await page.evaluate(() => [window.innerWidth, matchMedia("(any-pointer: coarse)").matches])).toEqual([360, true]);
 
     const trigger = page.getByRole("button", { name: "Model", exact: true });
