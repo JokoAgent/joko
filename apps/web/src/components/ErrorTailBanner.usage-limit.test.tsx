@@ -13,6 +13,17 @@ beforeAll(() => {
 afterEach(() => { document.body.replaceChildren(); });
 
 describe("ErrorTailBanner usage-limit recovery", () => {
+  it.each([["notDispatched", "errorTail.messageNotSent"], ["backendAccepted", "errorTail.replyInterrupted"], [undefined, "Provider limit"]] as const)(
+    "shows the exact dispatch state in the heading (%s)", async (inputDispatch, title) => {
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      await act(async () => root.render(<ErrorTailBanner item={errorItem()} inputDispatch={inputDispatch} actions={[]} t={key => String(key)} onAction={vi.fn()} />));
+      expect(container.querySelector("strong")?.textContent).toBe(title);
+      expect(container.querySelector(".error-tail-banner__copy span")?.textContent).toBe(errorItem().error?.message);
+      await act(async () => root.unmount());
+    }
+  );
+
   it("offers the prefilled schedule action for a classified Provider limit", async () => {
     const container = document.createElement("div");
     document.body.append(container);

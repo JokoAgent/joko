@@ -3,11 +3,13 @@ import { AlertCircle, CalendarClock, RotateCcw, X } from "lucide-react";
 import type { ErrorView, TimelineItemView } from "../model.js";
 import type { UsageLimitRecoveryHint } from "../usage-limit-recovery.js";
 import type { ExecutableRecoveryAction } from "./coding-ui-behavior.js";
+import type { ErrorTailResolution } from "./error-tail-behavior.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton } from "./ui.js";
 
-export function ErrorTailBanner({ item, actions, usageLimitRecovery, modelGroupSwitch, actionFailure, t, onAction, onScheduleUsageRecovery, onDismiss }: {
+export function ErrorTailBanner({ item, inputDispatch, actions, usageLimitRecovery, modelGroupSwitch, actionFailure, t, onAction, onScheduleUsageRecovery, onDismiss }: {
   readonly item: TimelineItemView;
+  readonly inputDispatch?: ErrorTailResolution["inputDispatch"];
   readonly actions: readonly ExecutableRecoveryAction[];
   readonly usageLimitRecovery?: UsageLimitRecoveryHint;
   readonly modelGroupSwitch?: ReactNode;
@@ -18,12 +20,14 @@ export function ErrorTailBanner({ item, actions, usageLimitRecovery, modelGroupS
   readonly onDismiss?: () => void;
 }): JSX.Element {
   const error = item.error;
+  const title = inputDispatch === "notDispatched" ? t("errorTail.messageNotSent")
+    : inputDispatch === "backendAccepted" ? t("errorTail.replyInterrupted") : item.title ?? error?.code ?? t("timeline.error");
   return (
     <div className="error-tail-region">
       <aside className="error-tail-banner" role="alert" data-testid="error-tail-banner" data-error-id={item.id}>
         <AlertCircle className="error-tail-banner__icon" aria-hidden="true" />
         <div className="error-tail-banner__copy">
-          <strong>{item.title ?? error?.code ?? t("timeline.error")}</strong>
+          <strong>{title}</strong>
           <span>{error?.message ?? item.text ?? t("errorTail.fallback")}</span>
           {actionFailure !== undefined && <small>{t("errorTail.actionFailed", { message: actionFailure })}</small>}
         </div>

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
-import { ModelOutputModality } from "@joko/contracts";
+import { ModelOutputModality, QueueInputDispatchOutcome } from "@joko/contracts";
 import { CapabilitySupport, PermissionMode, ProviderApiCompatibility, ProviderConfigurationField, WorkspaceLocationSchema, capabilityNames } from "@joko/contracts";
 import { AuthenticationState, BackgroundTaskState, CompactionState, ContextRebuildReason, EventSchema, InlineTextRangeSchema, InputContentSchema, InputMentionRangeSchema, InstallationState, InteractionState, MessageInputDelivery, ModelPriceSource, QueueSourceKind, ResourceUsageActivity, ReviewFreshnessState, RetryState, RunState, ScheduleExecutionMode, ScheduleFireSource, ScheduleRunPhase, ScheduleSessionMode, ToolCallOutputMode } from "@joko/contracts";
 import type { EventPayload, PiEventMetadata, PromptInput, ProviderModel, RunUsageSummary, SubagentRunDetail, SubagentTranscriptEntry } from "@joko/core";
@@ -47,6 +47,22 @@ import {
 } from "./proto-mapper.js";
 
 describe("proto mapper", () => {
+  it("reports the original failed queue dispatch outcome independently of retry permission", () => {
+    const routing = { backendId: "backend", targetId: "target", source: "user" as const, generation: 1 };
+    const original: QueueItemRecord = {
+      id: "queue", sessionId: "session", runId: "run", operationId: "operation", disposition: "prompt", state: "failed",
+      bodyHash: "a".repeat(64), body: { text: "original input", images: [], files: [], mentions: [], disposition: "prompt" },
+      position: 0, createdAt: 1, updatedAt: 4, editLocked: false, revision: 1n,
+      error: { code: "PREPARATION_DECLINED", phase: "dispatch", message: "Preparation failed", retryable: false, stateMayHaveChanged: false }
+    };
+    expect(toProtoQueueItem(original, routing)).toMatchObject({ dispatchOutcome: QueueInputDispatchOutcome.NOT_DISPATCHED,
+      retryBeforeDispatch: false, queueItemId: original.id, sourceId: original.operationId, runId: original.runId });
+    const claimed = { ...original, dispatchedAt: 2, backendInstanceGeneration: 1 };
+    expect(toProtoQueueItem(claimed, routing).dispatchOutcome).toBe(QueueInputDispatchOutcome.UNSPECIFIED);
+    expect(toProtoQueueItem({ ...claimed, backendAcceptedAt: 3 }, routing).dispatchOutcome).toBe(QueueInputDispatchOutcome.BACKEND_ACCEPTED);
+    expect(toProtoQueueItem({ ...original, error: { ...original.error!, stateMayHaveChanged: true } }, routing).dispatchOutcome).toBe(QueueInputDispatchOutcome.UNSPECIFIED);
+  });
+
   it("round-trips independent thinking completion and exact source-block adoption without changing message accounting identity", () => {
     const base = { id: "thinking-event", backendId: "pi", targetId: "target", sessionId: "task", runId: "run", attemptId: "attempt",
       generation: 7, sequence: 2n, globalCursor: 2n, revision: 2n, emittedAt: 100, traceId: "thinking" };

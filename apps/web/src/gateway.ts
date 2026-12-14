@@ -345,6 +345,7 @@ import {
   QueueDeliveryMode,
   QueueDispatchState,
   QueueEdge,
+  QueueInputDispatchOutcome,
   QueueItemState,
   queueQuotaRetryAt,
   QueueSourceKind,
@@ -18249,6 +18250,8 @@ function mapQueueItem(item: QueueItem): QueueItemView {
   const mentionRanges = messageInputMentionRanges(item.input, text, inputMentions.length, pastedTextRanges);
   const attachments = messageInputAttachments(item.input);
   const quotaRetryAt = queueQuotaRetryAt(item);
+  const failedDispatch = item.dispatchOutcome === QueueInputDispatchOutcome.BACKEND_ACCEPTED ? "backendAccepted"
+    : item.dispatchOutcome === QueueInputDispatchOutcome.NOT_DISPATCHED || item.retryBeforeDispatch ? "notDispatched" : undefined;
   return {
     id: item.queueItemId,
     ...(item.sharedTaskAuthor === undefined ? {} : { sharedTaskAuthor: item.sharedTaskAuthor }),
@@ -18268,6 +18271,9 @@ function mapQueueItem(item: QueueItem): QueueItemView {
     state: queueState(item.state),
     ...(quotaRetryAt === undefined ? {} : { quotaRetryAt }),
     ...(item.retryBeforeDispatch && item.state === QueueItemState.FAILED && item.runId ? { retryRunId: item.runId } : {}),
+    ...(failedDispatch && item.state === QueueItemState.FAILED && item.runId && item.sourceId ? {
+      failedDispatch: { runId: item.runId, operationId: item.sourceId, outcome: failedDispatch }
+    } : {}),
     editLocked: item.editLocked,
     ordinal: numberValue(item.ordinal),
     createdAt: timestampMs(item.acceptedAt)

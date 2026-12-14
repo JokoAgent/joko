@@ -3167,6 +3167,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       <PinnedPlanPanel key={session.id} sessionId={session.id} items={recoveryPresentationTimeline} running={running} visible={interaction === undefined} inlinePlanVisibility={inlinePlanVisibility} t={t} />
       {errorTailProjection?.bannerVisible === true && <ErrorTailBanner
         item={errorTailProjection.item}
+        inputDispatch={errorTailProjection.inputDispatch}
         actions={errorTailActions}
         usageLimitRecovery={guest || reviewReadOnly ? undefined : errorTailUsageLimitRecovery ?? undefined}
         modelGroupSwitch={modelGroupRecovery(errorTailProjection.item.failedInput?.runId ?? errorTailProjection.item.error?.runId)}

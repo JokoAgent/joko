@@ -9,6 +9,7 @@ export interface ErrorTailResolution {
   readonly bannerVisible: boolean;
   readonly hideFromTimeline: boolean;
   readonly queueContinuation: boolean;
+  readonly inputDispatch?: NonNullable<QueueItemView["failedDispatch"]>["outcome"];
 }
 
 const CONTINUATION_QUEUE_STATES = new Set<QueueItemView["state"]>([
@@ -100,10 +101,15 @@ export function resolveErrorTail(
     return { item, localKey, bannerVisible: false, hideFromTimeline: false, queueContinuation };
   }
   const bannerVisible = !sessionActive && !queueContinuation && disposition === "none";
+  const failed = item.runTerminal === "failed" ? item.failedInput : undefined;
+  const original = failed && item.runId === failed.runId ? queue.find(candidate => candidate.id === failed.queueItemId
+    && candidate.sessionId === sessionId && candidate.state === "failed" && candidate.source === "user"
+    && candidate.failedDispatch?.runId === failed.runId && candidate.failedDispatch.operationId === failed.operationId) : undefined;
   return {
     item,
     localKey,
     bannerVisible,
+    ...(original?.failedDispatch === undefined ? {} : { inputDispatch: original.failedDispatch.outcome }),
     hideFromTimeline: bannerVisible || sessionActive || queueContinuation || disposition === "inFlight" || disposition === "handled",
     queueContinuation
   };

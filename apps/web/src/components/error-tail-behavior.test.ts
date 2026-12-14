@@ -45,6 +45,19 @@ describe("durable error-tail projection", () => {
     expect(resolveErrorTail("session-a", [error], [], true, "none")).toMatchObject({ bannerVisible: false, hideFromTimeline: true });
   });
 
+  it("uses dispatch evidence only for the exact failed input of the current error", () => {
+    const failed = { backendId: "pi", targetId: "target", runId: "run-1", queueItemId: "original-queue", operationId: "original-op" };
+    const tail: TimelineItemView = { ...item("failed-input", 2n, "error"), runId: failed.runId, runTerminal: "failed", failedInput: failed };
+    const row: QueueItemView = { ...queueItem("failed", 120), id: failed.queueItemId,
+      failedDispatch: { runId: failed.runId, operationId: failed.operationId, outcome: "notDispatched" } };
+    const result = (candidate: QueueItemView) => resolveErrorTail("session-a", [tail], [candidate], false, "none")?.inputDispatch;
+    expect(result(row)).toBe("notDispatched");
+    expect(result({ ...row, failedDispatch: { ...row.failedDispatch!, outcome: "backendAccepted" } })).toBe("backendAccepted");
+    expect(result({ ...row, failedDispatch: { ...row.failedDispatch!, operationId: "later-op" } })).toBeUndefined();
+    expect(result({ ...row, state: "dispatchUnknown" })).toBeUndefined();
+    expect(result({ ...row, sessionId: "different-session" })).toBeUndefined();
+  });
+
   it("retains recovery for the last failed user's original quota input after late history and workspace events", () => {
     const error = item("quota-error", 15n, "error");
     const failed: TimelineItemView = { ...error, runId: "run-1", runTerminal: "failed",

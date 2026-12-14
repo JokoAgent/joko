@@ -48,6 +48,7 @@ import {
   ProviderLoginMethod,
   QueueDeliveryMode,
   QueueDispatchState,
+  QueueInputDispatchOutcome,
   QueueItemState,
   QueueSourceKind,
   RecoveryActionKind,
@@ -1169,6 +1170,14 @@ export function toProtoQueueItem(
       retryAfter: toProtoDuration(Math.max(0, item.error.retryAt - item.updatedAt))
     })];
   }
+  let dispatchOutcome = QueueInputDispatchOutcome.UNSPECIFIED;
+  if (item.state === "failed") {
+    if (item.backendAcceptedAt !== undefined) dispatchOutcome = QueueInputDispatchOutcome.BACKEND_ACCEPTED;
+    else if (routing.retryBeforeDispatch === true || item.error?.stateMayHaveChanged === false
+      && item.dispatchedAt === undefined && item.backendInstanceGeneration === undefined) {
+      dispatchOutcome = QueueInputDispatchOutcome.NOT_DISPATCHED;
+    }
+  }
   return message<ProtoQueueItem>("joko.v1.QueueItem", {
     queueItemId: item.id,
     backendId: routing.backendId,
@@ -1194,6 +1203,7 @@ export function toProtoQueueItem(
       : unsignedBigInt(item.backendInstanceGeneration, "queue_item.backend_instance_generation"),
     editLocked: item.editLocked || item.body.backgroundCommandContinuation === true,
     retryBeforeDispatch: routing.retryBeforeDispatch ?? false,
+    dispatchOutcome,
     sharedTaskAuthor: routing.sharedTaskAuthor === undefined ? undefined : toProtoSharedTaskAuthor(routing.sharedTaskAuthor)
   });
 }

@@ -715,6 +715,12 @@ enum QueueSourceKind {
   QUEUE_SOURCE_KIND_RETRY = 4;
 }
 
+enum QueueInputDispatchOutcome {
+  QUEUE_INPUT_DISPATCH_OUTCOME_UNSPECIFIED = 0;
+  QUEUE_INPUT_DISPATCH_OUTCOME_NOT_DISPATCHED = 1;
+  QUEUE_INPUT_DISPATCH_OUTCOME_BACKEND_ACCEPTED = 2;
+}
+
 message QueueItem {
   string queue_item_id = 1;
   string backend_id = 2;
@@ -740,6 +746,8 @@ message QueueItem {
   SharedTaskAuthor shared_task_author = 18;
   // A current failed user input with a known pre-dispatch outcome and no continuation.
   bool retry_before_dispatch = 19;
+  // Evidence about the original failed input, independent of whether Retry is available.
+  QueueInputDispatchOutcome dispatch_outcome = 20;
 }
 
 // Durable dispatch control for the serialized queue owned by one product
