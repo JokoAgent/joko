@@ -239,9 +239,9 @@ export class ManagedProviderProxy {
         runtime.assertCurrent();
         if (owner.backendId !== runtime.backendId || owner.backendInstanceGeneration !== runtime.generation) throw unavailable();
         const entry = this.#providers.get(owner.backendId, owner.providerId);
-        const model = entry.provider.models.find((candidate) => candidate.id === owner.modelId);
+        const model = this.#providers.resolveSessionModel(owner.backendId, owner.providerId, owner.modelId, { sessionId: owner.sessionId });
         const protocol = model?.api ?? entry.provider.api;
-        const identity = this.#providers.describeInferenceRoute(owner.backendId, owner.providerId, owner.modelId);
+        const identity = this.#providers.describeInferenceRoute(owner.backendId, owner.providerId, owner.modelId, { sessionId: owner.sessionId });
         if (!hasProvider(owner.providerId) || model === undefined || !supported(protocol) || identity === undefined) throw unavailable();
         if (this.#bindings.size + this.#smartBindings.size >= MAXIMUM_BINDINGS) {
           throw new Error("Managed Provider route capacity is exhausted.");
@@ -252,7 +252,7 @@ export class ManagedProviderProxy {
         this.#bindings.set(state.id, state);
         const assertCurrent = () => {
           this.#assertBinding(state);
-          const current = this.#providers.describeInferenceRoute(owner.backendId, owner.providerId, owner.modelId);
+          const current = this.#providers.describeInferenceRoute(owner.backendId, owner.providerId, owner.modelId, { sessionId: owner.sessionId });
           if (current?.generationId !== state.revision) throw unavailable();
         };
         const binding: ManagedProviderRouteBinding = {
@@ -269,7 +269,10 @@ export class ManagedProviderProxy {
             this.#assertOwner(state.owner);
             operation.assertCurrent();
             if (operation.signal.aborted || operation.operationId.trim() === "" || state.active !== undefined) throw unavailable();
-            const route = this.#providers.resolveInferenceRoute(owner.backendId, owner.providerId, owner.modelId);
+            const route = this.#providers.resolveInferenceRoute(owner.backendId, owner.providerId, owner.modelId, {
+              sessionId: owner.sessionId,
+              pinSessionInterface: true
+            });
             if (route?.generationId !== state.revision) throw unavailable();
             const abort = new AbortController();
             const release = () => {
@@ -373,8 +376,8 @@ export class ManagedProviderProxy {
         if (owner.rootProviderId !== undefined && owner.rootProviderId !== owner.nativeProviderId) {
           const rootModelId = owner.rootModelId;
           if (rootModelId === undefined) throw unavailable();
-          const identity = this.#providers.describeInferenceRoute(owner.backendId, owner.rootProviderId, rootModelId);
-          const route = this.#providers.resolveInferenceRoute(owner.backendId, owner.rootProviderId, rootModelId);
+          const identity = this.#providers.describeInferenceRoute(owner.backendId, owner.rootProviderId, rootModelId, { sessionId: owner.sessionId });
+          const route = this.#providers.resolveInferenceRoute(owner.backendId, owner.rootProviderId, rootModelId, { sessionId: owner.sessionId });
           if (identity === undefined || route?.generationId !== identity.generationId
             || !codexManagedProtocol(route.api) || !supported(route.api)) {
             throw unavailable();
@@ -416,8 +419,8 @@ export class ManagedProviderProxy {
               || (state.rootProviderId !== undefined && state.rootProviderId !== providerId)
               || (state.rootModelId !== undefined && state.rootModelId !== modelId)) throw unavailable();
             if (providerId !== state.nativeProviderId) {
-              const identity = this.#providers.describeInferenceRoute(state.owner.backendId, providerId, modelId);
-              const route = this.#providers.resolveInferenceRoute(state.owner.backendId, providerId, modelId);
+              const identity = this.#providers.describeInferenceRoute(state.owner.backendId, providerId, modelId, { sessionId: state.owner.sessionId });
+              const route = this.#providers.resolveInferenceRoute(state.owner.backendId, providerId, modelId, { sessionId: state.owner.sessionId });
               if (identity === undefined || route?.generationId !== identity.generationId
                 || !codexManagedProtocol(route.api) || !supported(route.api)) throw unavailable();
               state.rootRevision = identity.generationId;
@@ -535,7 +538,7 @@ export class ManagedProviderProxy {
     state.runtime.assertCurrent();
     if (admission && state.rootRevision !== undefined) {
       if (state.rootProviderId === undefined || state.rootModelId === undefined
-        || this.#providers.describeInferenceRoute(state.owner.backendId, state.rootProviderId, state.rootModelId)?.generationId !== state.rootRevision) {
+        || this.#providers.describeInferenceRoute(state.owner.backendId, state.rootProviderId, state.rootModelId, { sessionId: state.owner.sessionId })?.generationId !== state.rootRevision) {
         throw unavailable();
       }
     }
@@ -551,7 +554,10 @@ export class ManagedProviderProxy {
 
   #captureSmartThreadRoute(state: SmartBindingState, selected: ActiveSmartThreadRoute): ActiveSmartThreadRoute {
     if (selected.native) return selected;
-    const route = this.#providers.resolveInferenceRoute(state.owner.backendId, selected.providerId, selected.modelId);
+    const route = this.#providers.resolveInferenceRoute(state.owner.backendId, selected.providerId, selected.modelId, {
+      sessionId: state.owner.sessionId,
+      pinSessionInterface: true
+    });
     if (selected.revision === undefined || route?.generationId !== selected.revision || !codexManagedProtocol(route.api)) throw unavailable();
     return { ...selected, route, assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route) };
   }

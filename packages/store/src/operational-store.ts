@@ -569,6 +569,7 @@ const MESSAGE_REWIND_CONTINUATION_SETTING_KEY = "runtime.message_rewind_continua
 const CATALOG_ROLLOUT_HISTORY_NAMESPACE = "codex.catalog_rollout_history";
 const RETAINED_CONTEXT_EVENTS_KEY = "runtime.retained_context_events";
 export const EXTERNAL_IMPORT_NATIVE_PREFIX = "history.external-native-prefix";
+export const SESSION_MODEL_INTERFACES_SETTING_KEY = "provider.session_model_interfaces";
 export const EXTENSION_USAGE_SETTINGS_PREFIX = "extension-usage.v1:";
 export const SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY = "schedule.pull-request-watch.v1";
 export const SCHEDULE_PLUGIN_EVENT_SCOPE = "schedule.plugin-events";
@@ -9485,6 +9486,9 @@ export class OperationalStore {
         .run(now, asSqlInteger(this.requireActiveRevision()), id);
       if (patch.deletedAt !== undefined || patch.hidden === true || patch.archived === true || patch.archived === false && descriptor.archived) {
         this.deleteSetting("session", id, SESSION_SNOOZE_SETTING_KEY);
+      }
+      if (patch.deletedAt !== undefined) {
+        this.deleteSetting("session", id, SESSION_MODEL_INTERFACES_SETTING_KEY);
       }
       const pushRetirement = patch.deletedAt !== undefined ? "TASK_DELETED"
         : patch.archived !== undefined && (patch.archived || descriptor.archived) ? "TASK_ARCHIVED" : undefined;

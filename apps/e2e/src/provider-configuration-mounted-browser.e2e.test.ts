@@ -8,7 +8,7 @@ import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } fr
 import { CODEX_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-codex";
 import { PI_MANAGED_PROVIDER_SUPPORT, piProviderModel } from "@joko/adapter-pi";
 import { ProviderApiCompatibility } from "@joko/contracts";
-import type { BackendDescriptor } from "@joko/core";
+import type { BackendDescriptor, ProviderRuntimeProtocol } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 
@@ -49,7 +49,11 @@ describe("mounted Provider configuration", () => {
     return openPresets("claude-code", label, seed);
   }
 
-  function presetFactory(id: "pi" | "claude-code" | "codex", workingBudgetCatalog?: () => ProviderCatalogManager | undefined) {
+  function presetFactory(
+    id: "pi" | "claude-code" | "codex",
+    workingBudgetCatalog?: () => ProviderCatalogManager | undefined,
+    overrideProtocols?: () => readonly ProviderRuntimeProtocol[] | undefined
+  ) {
     const displayName = id === "pi" ? "Pi" : id === "codex" ? "Codex" : "Claude Code";
     const protocol = id === "pi" ? "openai-completions" : id === "codex" ? "openai-responses" : "anthropic-messages";
     class PresetProviderAdapter extends ManagedProviderAdapter {
@@ -57,11 +61,13 @@ describe("mounted Provider configuration", () => {
         const descriptor = await super.describe();
         const managedModels = workingBudgetCatalog?.()?.listManaged(id).flatMap(({ provider }) =>
           provider.models.map(model => piProviderModel(provider, model, protocol))) ?? [];
+        const baseSupport = id === "pi" ? PI_MANAGED_PROVIDER_SUPPORT
+          : id === "codex" ? CODEX_MANAGED_PROVIDER_SUPPORT : CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT;
+        const protocols = overrideProtocols?.();
         return { ...descriptor, models: [...descriptor.models, ...managedModels],
           ...(workingBudgetCatalog === undefined ? {} : { capabilities: new Map([...descriptor.capabilities,
             ["model.working_context", { key: "model.working_context", supported: true }]]) }),
-          providerRuntimeSupport: id === "pi" ? PI_MANAGED_PROVIDER_SUPPORT
-          : id === "codex" ? CODEX_MANAGED_PROVIDER_SUPPORT : CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
+          providerRuntimeSupport: protocols === undefined ? baseSupport : { ...baseSupport, protocols } };
       }
     }
     return { instanceId: id, adapterKind: id === "claude-code" ? "claude-agent-sdk-stdio" : id, displayName,
@@ -71,8 +77,12 @@ describe("mounted Provider configuration", () => {
   async function openPresets(backendId: "pi" | "claude-code" | "codex", label: string,
     seed?: (providers: ProviderCatalogManager) => Promise<void>, { withPi = false, withWorkingContext = false } = {}) {
     let catalog: ProviderCatalogManager | undefined;
+    const protocolOverrides = new Map<string, readonly ProviderRuntimeProtocol[]>();
     const workingBudgetCatalog = withWorkingContext ? () => catalog : undefined;
-    const factories = [presetFactory(backendId, workingBudgetCatalog), ...(withPi ? [presetFactory("pi", workingBudgetCatalog)] : [])];
+    const factories = [
+      presetFactory(backendId, workingBudgetCatalog, () => protocolOverrides.get(backendId)),
+      ...(withPi ? [presetFactory("pi", workingBudgetCatalog, () => protocolOverrides.get("pi"))] : [])
+    ];
     fixture = await OrchestratorE2eFixture.start({
       webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!), profiles: [],
       modelWorkingContext: withWorkingContext, backendFactories: factories,
@@ -107,7 +117,12 @@ describe("mounted Provider configuration", () => {
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await editor.waitFor({ state: "hidden", timeout: 20_000 });
     };
-    return { backendId, inspector, providers: fixture.application.providers!, add, errors, page };
+    const setProtocols = async (id: "pi" | "claude-code" | "codex", protocols: readonly ProviderRuntimeProtocol[] | undefined) => {
+      if (protocols === undefined) protocolOverrides.delete(id);
+      else protocolOverrides.set(id, protocols);
+      await fixture!.application.refreshBackendDescriptor!(id);
+    };
+    return { backendId, inspector, providers: fixture.application.providers!, add, errors, page, setProtocols };
   }
 
   mountedIt("shows the saved working budgets on the merged row and refreshes it after edits", { timeout: 90_000 }, async () => {
@@ -164,7 +179,7 @@ describe("mounted Provider configuration", () => {
 
   mountedIt("keeps automatic and explicit catalog interfaces after reopening the mounted model drawer", { timeout: 90_000 }, async () => {
     const providerId = "openrouter-fixture", modelId = "deepseek/deepseek-v4-pro", label = "Owned router", base = "https://openrouter.ai/api/v1";
-    const { page, inspector, providers, errors } = await openPresets("codex", label, catalog => catalog.upsertConfiguration({
+    const { page, inspector, providers, errors, setProtocols } = await openPresets("codex", label, catalog => catalog.upsertConfiguration({
       providerId, displayName: label, kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
       runtimes: [{ backendId: "codex", credentialBindings: {}, credentialOrigin: "",
         provider: { id: providerId, catalogPresetId: "openrouter", api: "openai-completions", baseUrl: base, keyless: true,
@@ -190,8 +205,7 @@ describe("mounted Provider configuration", () => {
     await expect.poll(read, { timeout: 10_000 }).toMatchObject({ catalogInterfaceId: "openrouter-openai-completions" });
     expect(providers.resolveInferenceRoute("codex", providerId, modelId)).toMatchObject({ api: "openai-completions", baseUrl: base });
 
-    const store = fixture!.application.store, backend = store.getBackend("codex").descriptor;
-    store.upsertBackend({ ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!, protocols: ["openai-responses"] } });
+    await setProtocols("codex", ["openai-responses"]);
     expect(await read()).toMatchObject({ catalogInterfaceId: "openrouter-openai-completions", catalogInterfaceUnavailable: true });
     expect(providers.resolveInferenceRoute("codex", providerId, modelId)).toBeUndefined();
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -199,7 +213,7 @@ describe("mounted Provider configuration", () => {
     await page.locator(".provider-master-row", { hasText: label }).click();
     await page.getByText("The catalog interface for Routed model on Codex is unavailable.", { exact: true }).waitFor();
     await page.getByRole("button", { name: `Edit ${label}`, exact: true }).waitFor();
-    store.upsertBackend(backend);
+    await setProtocols("codex", undefined);
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await reconnectSavedMountedNode(page, fixture!.baseUrl);

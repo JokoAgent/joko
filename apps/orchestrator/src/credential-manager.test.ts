@@ -1545,6 +1545,100 @@ describe("ProviderCatalogManager", () => {
     expect(credentials.resolve(committed.credentialReferenceId)).toBe("initial-secret");
     store.close();
   });
+
+  it("pins a session's resolved catalog interface, rejects retirement without silent fallback, applies dynamic image overrides, and cleans up on session deletion", async () => {
+    const { credentials, store } = await fixture();
+    const base = "https://openrouter.ai/api/v1", providerId = "openrouter-pin", modelId = "deepseek/deepseek-v4-pro";
+    store.upsertBackend({
+      id: "codex", displayName: "Codex", version: "1.0.0", health: "healthy", adapterKind: "codex",
+      instanceGeneration: 1, installationState: "installed", authenticationState: "not_required",
+      capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+      models: [], tools: [], diagnostics: [],
+      providerRuntimeSupport: { protocols: ["openai-responses", "openai-completions"], fields: ["endpoint", "api_key", "keyless"] }
+    });
+    store.upsertTarget({ id: "t-pin", backendId: "codex", displayName: "Pin workspace", workspaceRoot: "/tmp/pin", managed: false, trusted: true });
+    const mkSession = (id: string) => store.createSession({
+      id, backendId: "codex", targetId: "t-pin", title: id,
+      binding: { opaqueRef: `codex:${id}`, generation: 1 },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false,
+      createdAt: 1, updatedAt: 1
+    });
+    const sessionA = mkSession("sess-a");
+    mkSession("sess-b");
+
+    let imageOverride: boolean | undefined;
+    const open = () => {
+      const manager = new ProviderCatalogManager({
+        store, credentials, nativeBackendId: "pi",
+        modelImageInputOverride: () => imageOverride
+      });
+      manager.initialize();
+      return manager;
+    };
+    let catalog = open();
+    await catalog.upsertConfiguration({
+      providerId, displayName: "Pinned router", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+      runtimes: [{ backendId: "codex", credentialBindings: {}, credentialOrigin: "",
+        provider: { id: providerId, baseUrl: base, api: "openai-completions", keyless: true, catalogPresetId: "openrouter",
+          models: [{ id: modelId, name: "Routed model", input: ["text"], catalogInterfaceId: "auto" }] } }]
+    });
+
+    // Read-only resolution does not pin yet; explicit activation pin persists openrouter-openai-responses for sess-a.
+    const preview = catalog.describeInferenceRoute("codex", providerId, modelId, { sessionId: "sess-a" });
+    expect(store.findSetting("session", "sess-a", "provider.session_model_interfaces")).toBeUndefined();
+    const pinned = catalog.resolveInferenceRoute("codex", providerId, modelId, { sessionId: "sess-a", pinSessionInterface: true });
+    expect(pinned).toMatchObject({ api: "openai-responses", baseUrl: base, supportsImages: false });
+    expect(pinned?.generationId).toBe(preview?.generationId);
+    expect(store.findSetting("session", "sess-a", "provider.session_model_interfaces")?.value).toMatchObject({
+      format: 1,
+      pins: {
+        [JSON.stringify(["codex", providerId, modelId])]: {
+          profileId: "openrouter-openai-responses",
+          api: "openai-responses",
+          baseUrl: base
+        }
+      }
+    });
+
+    // Reopen catalog and switch provider model setting to openai-completions: sess-a keeps its pinned interface, sess-b uses the new setting.
+    catalog = open();
+    await catalog.upsertConfiguration({
+      providerId, displayName: "Pinned router", kind: "custom_endpoint", enabled: true,
+      expectedVersion: catalog.listConfigurations()[0]!.version,
+      runtimes: [{ backendId: "codex", credentialBindings: {}, credentialOrigin: "",
+        provider: { id: providerId, baseUrl: base, api: "openai-completions", keyless: true, catalogPresetId: "openrouter",
+          models: [{ id: modelId, name: "Routed model", input: ["text"], catalogInterfaceId: "openrouter-openai-completions" }] } }]
+    });
+    expect(catalog.resolveInferenceRoute("codex", providerId, modelId, { sessionId: "sess-a" })).toMatchObject({
+      api: "openai-responses", baseUrl: base, supportsImages: false
+    });
+    expect(catalog.resolveInferenceRoute("codex", providerId, modelId, { sessionId: "sess-b", pinSessionInterface: true })).toMatchObject({
+      api: "openai-completions", baseUrl: base, supportsImages: false
+    });
+
+    // Dynamic local image override applies on top of the pinned interface without rewriting the pin.
+    imageOverride = true;
+    expect(catalog.resolveInferenceRoute("codex", providerId, modelId, { sessionId: "sess-a" })).toMatchObject({
+      api: "openai-responses", supportsImages: true
+    });
+    imageOverride = undefined;
+
+    // Retiring/removing Backend protocol support for the pinned interface fails explicitly on sess-a without falling back to openai-completions.
+    const backend = store.getBackend("codex").descriptor;
+    store.upsertBackend({ ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!, protocols: ["openai-completions"] } });
+    expect(catalog.resolveInferenceRoute("codex", providerId, modelId, { sessionId: "sess-a" })).toBeUndefined();
+    expect(catalog.describeInferenceRoute("codex", providerId, modelId, { sessionId: "sess-a" })).toBeUndefined();
+    expect(catalog.resolveInferenceRoute("codex", providerId, modelId, { sessionId: "sess-b" })).toMatchObject({
+      api: "openai-completions", baseUrl: base
+    });
+
+    // Deleting sess-a clears its persisted model interface pins atomically.
+    store.upsertBackend(backend);
+    store.updateSession("sess-a", { deletedAt: Date.now() }, sessionA.revision);
+    expect(store.findSetting("session", "sess-a", "provider.session_model_interfaces")).toBeUndefined();
+    expect(store.findSetting("session", "sess-b", "provider.session_model_interfaces")).toBeDefined();
+    store.close();
+  });
 });
 
 function stringify(value: unknown): string {

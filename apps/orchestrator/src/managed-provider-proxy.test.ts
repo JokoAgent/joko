@@ -2077,4 +2077,75 @@ describe("Managed Provider native proxy", () => {
       expect(normalizeAgnesResponsesSearch(body, "https://api.openai.com")).toBe(body);
     }
   });
+
+  it("pins a session's catalog interface across proxy activations and rejects when the pinned protocol is retired", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-provider-proxy-pin-"));
+    const store = new OperationalStore(join(directory, "store.db"));
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(directory, "vault.key")), storagePath: join(directory, "credentials.json") });
+    await credentials.initialize();
+    const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "native-owner" });
+    providers.initialize();
+    const base = "https://openrouter.ai/api/v1", providerId = "openrouter-proxy", modelId = "deepseek/deepseek-v4-pro";
+    store.upsertBackend({
+      id: "codex", displayName: "Codex", version: "1.0.0", health: "healthy", adapterKind: "codex",
+      instanceGeneration: 1, installationState: "installed", authenticationState: "not_required",
+      capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+      models: [], tools: [], diagnostics: [],
+      providerRuntimeSupport: { protocols: ["openai-responses", "openai-completions"], fields: ["endpoint", "keyless"] }
+    });
+    store.upsertTarget({ id: "t-proxy", backendId: "codex", displayName: "Proxy workspace", workspaceRoot: directory, managed: false, trusted: true });
+    for (const id of ["sess-pinned", "sess-fresh"]) {
+      store.createSession({
+        id, backendId: "codex", targetId: "t-proxy", title: id,
+        binding: { opaqueRef: `codex:${id}`, generation: 1 },
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false,
+        createdAt: 1, updatedAt: 1
+      });
+    }
+    await providers.upsertConfiguration({
+      providerId, displayName: "OpenRouter", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+      runtimes: [{ backendId: "codex", credentialBindings: {}, credentialOrigin: "",
+        provider: { id: providerId, baseUrl: base, api: "openai-completions", keyless: true, catalogPresetId: "openrouter",
+          models: [{ id: modelId, name: "Routed model", input: ["text"], catalogInterfaceId: "auto" }] } }]
+    });
+
+    const proxy = new ManagedProviderProxy({ providers, assertOwner: () => undefined });
+    await proxy.start();
+    try {
+      const port = proxy.createRuntime({
+        backendId: "codex", generation: 1,
+        support: { protocols: ["openai-responses", "openai-completions"], fields: ["endpoint", "keyless"] },
+        assertCurrent: () => undefined
+      });
+      const pinnedOwner = { backendId: "codex", backendInstanceGeneration: 1, targetId: "t-proxy", sessionId: "sess-pinned", sessionGeneration: 1, providerId, modelId };
+      const firstBinding = await port.prepare(pinnedOwner);
+      expect(firstBinding.protocol).toBe("openai-responses");
+      const firstLease = await firstBinding.activate({ operationId: "op-1", signal: new AbortController().signal, assertCurrent: () => undefined });
+      firstLease.release();
+
+      // Switch Settings to openai-completions: the existing session remains pinned to openai-responses, while a fresh session takes openai-completions.
+      await providers.upsertConfiguration({
+        providerId, displayName: "OpenRouter", kind: "custom_endpoint", enabled: true,
+        expectedVersion: providers.listConfigurations()[0]!.version,
+        runtimes: [{ backendId: "codex", credentialBindings: {}, credentialOrigin: "",
+          provider: { id: providerId, baseUrl: base, api: "openai-completions", keyless: true, catalogPresetId: "openrouter",
+            models: [{ id: modelId, name: "Routed model", input: ["text"], catalogInterfaceId: "openrouter-openai-completions" }] } }]
+      });
+      const secondBinding = await port.prepare(pinnedOwner);
+      expect(secondBinding.protocol).toBe("openai-responses");
+      const freshBinding = await port.prepare({ ...pinnedOwner, sessionId: "sess-fresh" });
+      expect(freshBinding.protocol).toBe("openai-completions");
+
+      // Retiring Backend support for the pinned protocol rejects prepare & assertCurrent on the pinned session.
+      const backend = store.getBackend("codex").descriptor;
+      store.upsertBackend({ ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!, protocols: ["openai-completions"] } });
+      expect(() => secondBinding.assertCurrent()).toThrow();
+      await expect(port.prepare(pinnedOwner)).rejects.toThrow();
+      expect(() => freshBinding.assertCurrent()).not.toThrow();
+      port.dispose();
+    } finally {
+      await proxy.close();
+      store.close();
+    }
+  });
 });

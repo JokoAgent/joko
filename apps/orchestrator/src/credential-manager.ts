@@ -16,9 +16,9 @@ import {
   type PiManagedProvider,
   type PiManagedSettings
 } from "@joko/adapter-pi";
-import { isGeminiChatEndpoint, preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces } from "@joko/contracts";
-import { isSameOriginModelEndpoint, type BackendDescriptor } from "@joko/core";
-import { operationBodyHash, type OperationalStore } from "@joko/store";
+import { isGeminiChatEndpoint, preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces, type PublicProviderInterface } from "@joko/contracts";
+import { isSameOriginModelEndpoint, type BackendDescriptor, type ProviderRuntimeProtocol } from "@joko/core";
+import { operationBodyHash, SESSION_MODEL_INTERFACES_SETTING_KEY, type OperationalStore } from "@joko/store";
 
 import { CredentialVault, type EncryptedCredential } from "./credential-vault.js";
 import { configuredPublicProviderFamily } from "./public-provider-family.js";
@@ -1274,9 +1274,34 @@ export interface ProviderInferenceIdentity {
   readonly generationId: string;
 }
 
+interface StoredSessionModelInterfacePin {
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly catalogPresetId: string;
+  readonly profileId: string;
+  readonly api: ProviderRuntimeProtocol;
+  readonly baseUrl: string;
+}
+
+interface StoredSessionModelInterfaces {
+  readonly format: 1;
+  readonly pins: Readonly<Record<string, StoredSessionModelInterfacePin>>;
+}
+
+interface ResolvedSessionModel {
+  readonly model: PiManagedModel;
+  readonly catalogProfileId?: string;
+}
+
+const SESSION_MODEL_INTERFACE_MAX_BYTES = 65_536;
+const SESSION_MODEL_INTERFACE_MAX_PINS = 64;
+
 interface ProviderInferenceOptions {
   readonly requireImages?: boolean;
   readonly purpose?: "audio_speech" | "audio_realtime" | "xai_video";
+  readonly sessionId?: string;
+  readonly pinSessionInterface?: boolean;
 }
 
 /** Public provider catalog plus an in-memory credential join for Pi spawning. */
@@ -1890,7 +1915,8 @@ export class ProviderCatalogManager {
     ) return false;
     const configured = entry.provider.models.find((candidate) => candidate.id === normalizedModelId);
     if (configured === undefined) return false;
-    const model = this.#publicModelDefaults(entry, configured);
+    const resolved = this.#resolveSessionModel(entry, configured, options);
+    const model = resolved?.model;
     if (!model || !inferenceModelMatchesPurpose(model, options.purpose)) return false;
     const api = model.api ?? entry.provider.api;
     if (api !== "anthropic-messages" && api !== "openai-responses" && api !== "openai-completions") return false;
@@ -1919,7 +1945,9 @@ export class ProviderCatalogManager {
     if (!this.hasInferenceModel(backendId, normalizedProviderId, normalizedModelId, options)) return undefined;
     const entry = this.#entries.get(managedProviderKey(backendId, normalizedProviderId))!;
     const saved = entry.provider.models.find(model => model.id === normalizedModelId)!;
-    const projected = saved.catalogInterfaceId ? this.#publicModelDefaults(entry, saved) : undefined;
+    const resolved = this.#resolveSessionModel(entry, saved, options);
+    if (resolved === undefined) return undefined;
+    const projected = resolved.catalogProfileId !== undefined ? resolved.model : undefined;
     const references = new Set<string>();
     if (entry.provider.apiKeyEnv !== undefined) {
       const reference = entry.credentialBindings[entry.provider.apiKeyEnv];
@@ -1944,9 +1972,31 @@ export class ProviderCatalogManager {
       generationId: createHash("sha256").update(JSON.stringify([
         backendId, entry.version.toString(), normalizedProviderId, normalizedModelId, generations,
         ...(imageInput === undefined ? [] : [imageInput]),
-        ...(projected === undefined ? [] : [saved.catalogInterfaceId, projected.api ?? entry.provider.api, projected.baseUrl ?? entry.provider.baseUrl])
+        ...(projected === undefined ? [] : [resolved.catalogProfileId, projected.api ?? entry.provider.api, projected.baseUrl ?? entry.provider.baseUrl])
       ])).digest("hex")
     };
+  }
+
+  /** Resolve a managed model for a session, honoring or persisting its pinned catalog interface. */
+  resolveSessionModel(
+    backendId: string,
+    providerId: string,
+    modelId: string,
+    options: Pick<ProviderInferenceOptions, "sessionId" | "pinSessionInterface"> = {}
+  ): PiManagedModel | undefined {
+    this.#assertInitialized();
+    const entry = this.#entries.get(managedProviderKey(backendId, nonBlank(providerId, "Inference Provider ID")));
+    if (entry === undefined) return undefined;
+    const configured = entry.provider.models.find((candidate) => candidate.id === nonBlank(modelId, "Inference model ID"));
+    if (configured === undefined) return undefined;
+    return this.#resolveSessionModel(entry, configured, options)?.model;
+  }
+
+  /** Clear all pinned catalog model interfaces owned by a deleted or reset session. */
+  clearSessionModelInterfaces(sessionId: string): void {
+    const id = sessionId.trim();
+    if (!id) return;
+    this.#store.deleteSetting("session", id, SESSION_MODEL_INTERFACES_SETTING_KEY);
   }
 
   resolveInferenceRoute(
@@ -1968,7 +2018,8 @@ export class ProviderCatalogManager {
     ) return undefined;
     const configured = entry.provider.models.find((candidate) => candidate.id === normalizedModelId);
     if (configured === undefined) return undefined;
-    const model = this.#publicModelDefaults(entry, configured);
+    const resolved = this.#resolveSessionModel(entry, configured, options);
+    const model = resolved?.model;
     if (!model || !inferenceModelMatchesPurpose(model, options.purpose)
       || options.purpose === "audio_realtime" && !this.hasInferenceModel(backendId, providerId, modelId, options)) return undefined;
     const api = model.api ?? entry.provider.api;
@@ -2019,7 +2070,8 @@ export class ProviderCatalogManager {
         authorization = `Bearer ${secret}`;
       }
     }
-    const identity = this.describeInferenceRoute(backendId, providerId, modelId, options);
+    const identity = this.describeInferenceRoute(backendId, providerId, modelId,
+      options.pinSessionInterface ? { ...options, pinSessionInterface: false } : options);
     if (identity === undefined) return undefined;
     const generationId = identity.generationId;
     return {
@@ -2982,6 +3034,102 @@ export class ProviderCatalogManager {
     return undefined;
   }
 
+  #readSessionModelInterfacePins(sessionId: string): Record<string, StoredSessionModelInterfacePin> {
+    const record = this.#store.findSetting<unknown>("session", sessionId, SESSION_MODEL_INTERFACES_SETTING_KEY);
+    if (record === undefined) return {};
+    const serialized = JSON.stringify(record.value);
+    if (serialized.length > SESSION_MODEL_INTERFACE_MAX_BYTES) throw new Error("MODEL_INTERFACE_SNAPSHOT_INVALID");
+    if (!isRecord(record.value) || record.value["format"] !== 1 || !isRecord(record.value["pins"])) {
+      throw new Error("MODEL_INTERFACE_SNAPSHOT_INVALID");
+    }
+    const entries = Object.entries(record.value["pins"]);
+    if (entries.length > SESSION_MODEL_INTERFACE_MAX_PINS) throw new Error("MODEL_INTERFACE_SNAPSHOT_INVALID");
+    const result: Record<string, StoredSessionModelInterfacePin> = {};
+    for (const [key, raw] of entries) {
+      if (!isRecord(raw) || typeof raw["backendId"] !== "string" || typeof raw["providerId"] !== "string"
+        || typeof raw["modelId"] !== "string" || typeof raw["catalogPresetId"] !== "string"
+        || typeof raw["profileId"] !== "string" || typeof raw["baseUrl"] !== "string"
+        || !["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(String(raw["api"]))) {
+        throw new Error("MODEL_INTERFACE_SNAPSHOT_INVALID");
+      }
+      result[key] = {
+        backendId: raw["backendId"],
+        providerId: raw["providerId"],
+        modelId: raw["modelId"],
+        catalogPresetId: raw["catalogPresetId"],
+        profileId: raw["profileId"],
+        api: raw["api"] as ProviderRuntimeProtocol,
+        baseUrl: raw["baseUrl"]
+      };
+    }
+    return result;
+  }
+
+  #resolveSessionModel(
+    entry: ManagedProviderEntry,
+    model: PiManagedModel,
+    options: Pick<ProviderInferenceOptions, "sessionId" | "pinSessionInterface"> = {},
+    kind?: string
+  ): ResolvedSessionModel | undefined {
+    const backend = this.#store.listBackends().find(({ descriptor }) => descriptor.id === entry.backendId)?.descriptor;
+    const backendKind = kind ?? backend?.adapterKind ?? this.#catalogBackendKind(entry.backendId);
+    const normalizedKind = isClaudeProviderBackend(backendKind) ? "claude-code" : backendKind;
+    const sessionId = options.sessionId?.trim();
+    const liveSession = sessionId ? this.#store.findSession(sessionId) : undefined;
+    const activeSessionId = liveSession !== undefined && liveSession.descriptor.deletedAt === undefined ? sessionId : undefined;
+    const pinKey = activeSessionId ? JSON.stringify([entry.backendId, entry.provider.id, model.id]) : undefined;
+    const pins = activeSessionId ? this.#readSessionModelInterfacePins(activeSessionId) : undefined;
+    const previous = pinKey && pins ? pins[pinKey] : undefined;
+    if (previous !== undefined
+      && previous.backendId === entry.backendId
+      && previous.providerId === entry.provider.id
+      && previous.modelId === model.id) {
+      const pinned = resolvePinnedCatalogInterface(entry, model, previous, backend);
+      if (pinned === undefined) return undefined;
+      const effective = pinned.discoveredMetadata === undefined
+        ? pinned
+        : publicDiscoveryDefaults(pinned, pinned.baseUrl ?? entry.provider.baseUrl, backendKind, pinned.api ?? entry.provider.api);
+      return { model: effective, catalogProfileId: previous.profileId };
+    }
+    const selection = model.catalogInterfaceId;
+    if (!selection) {
+      if (model.discoveredMetadata === undefined) return { model };
+      return { model: publicDiscoveryDefaults(model, model.baseUrl ?? entry.provider.baseUrl, backendKind, model.api ?? entry.provider.api) };
+    }
+    const resolved = resolveCatalogInterfaceProfile(entry, model, selection, backend, normalizedKind);
+    if (resolved === undefined) return undefined;
+    if (options.pinSessionInterface === true && activeSessionId && pinKey && pins && resolved.profile !== undefined) {
+      const api = resolved.effective.api ?? entry.provider.api;
+      const baseUrl = resolved.profile.baseUrl;
+      if (api === "anthropic-messages" || api === "openai-responses" || api === "openai-completions" || api === "google-generative-ai") {
+        const nextPins: Record<string, StoredSessionModelInterfacePin> = {
+          ...pins,
+          [pinKey]: {
+            backendId: entry.backendId,
+            providerId: entry.provider.id,
+            modelId: model.id,
+            catalogPresetId: resolved.catalogPresetId,
+            profileId: resolved.profile.id,
+            api,
+            baseUrl
+          }
+        };
+        const keys = Object.keys(nextPins);
+        if (keys.length > SESSION_MODEL_INTERFACE_MAX_PINS) {
+          for (const stale of keys.slice(0, keys.length - SESSION_MODEL_INTERFACE_MAX_PINS)) delete nextPins[stale];
+        }
+        const storedValue: StoredSessionModelInterfaces = { format: 1, pins: nextPins };
+        if (JSON.stringify(storedValue).length <= SESSION_MODEL_INTERFACE_MAX_BYTES) {
+          this.#store.setSetting("session", activeSessionId, SESSION_MODEL_INTERFACES_SETTING_KEY, storedValue, this.#now());
+        }
+      }
+    }
+    const effective = resolved.effective.discoveredMetadata === undefined
+      ? resolved.effective
+      : publicDiscoveryDefaults(resolved.effective, resolved.effective.baseUrl ?? entry.provider.baseUrl, backendKind, resolved.effective.api ?? entry.provider.api);
+    return { model: effective, catalogProfileId: resolved.profile?.id ?? selection };
+  }
+
   #publicModelDefaults(entry: ManagedProviderEntry, model: PiManagedModel, kind?: string): PiManagedModel | undefined {
     const selection = model.catalogInterfaceId;
     if (!selection && model.discoveredMetadata === undefined) return model;
@@ -3553,8 +3701,12 @@ function isClaudeProviderBackend(kind: string): boolean {
   return kind === "claude-code" || kind === "claude-agent-sdk-stdio";
 }
 
-function resolveCatalogInterface(runtime: ManagedProviderRuntimeInput, model: PiManagedModel, selection: string,
-  backend: BackendDescriptor | undefined, backendKind: string): PiManagedModel | undefined {
+function resolveCatalogInterfaceProfile(runtime: ManagedProviderRuntimeInput, model: PiManagedModel, selection: string,
+  backend: BackendDescriptor | undefined, backendKind: string): {
+    readonly effective: PiManagedModel;
+    readonly catalogPresetId: string;
+    readonly profile?: PublicProviderInterface;
+  } | undefined {
   const { baseUrl, api, catalogPresetId } = runtime.provider;
   const support = backend?.providerRuntimeSupport;
   const catalog = catalogPresetId ?? (baseUrl === undefined ? undefined : publicProviderCatalogId(baseUrl));
@@ -3564,8 +3716,9 @@ function resolveCatalogInterface(runtime: ManagedProviderRuntimeInput, model: Pi
   if (backend === undefined) {
     // Pi assembles its startup snapshot before a new instance can publish its runtime support.
     const savedEndpoint = comparableCatalogEndpoint(model.baseUrl ?? baseUrl);
-    return sameOrigin.some(profile => (selection === "auto" || profile.id === selection) && profile.api === (model.api ?? api)
-      && comparableCatalogEndpoint(profile.baseUrl) === savedEndpoint) ? model : undefined;
+    const matched = sameOrigin.find(profile => (selection === "auto" || profile.id === selection) && profile.api === (model.api ?? api)
+      && comparableCatalogEndpoint(profile.baseUrl) === savedEndpoint);
+    return matched ? { effective: model, catalogPresetId: catalog, profile: matched } : undefined;
   }
   if (!support) return undefined;
   const candidates = sameOrigin.filter(profile => support.protocols.some(protocol => protocol === profile.api)
@@ -3574,8 +3727,53 @@ function resolveCatalogInterface(runtime: ManagedProviderRuntimeInput, model: Pi
     ?? candidates.find(item => item.api === api && comparableCatalogEndpoint(item.baseUrl) === endpoint)
     : candidates.find(item => item.id === selection);
   if (!profile) return undefined;
-  return { ...model, catalogInterfaceId: selection, api: profile.api === api ? undefined : support.protocols.find(protocol => protocol === profile.api),
-    baseUrl: comparableCatalogEndpoint(profile.baseUrl) === endpoint ? undefined : profile.baseUrl };
+  return {
+    catalogPresetId: catalog,
+    profile,
+    effective: {
+      ...model,
+      catalogInterfaceId: selection,
+      api: profile.api === api ? undefined : support.protocols.find(protocol => protocol === profile.api),
+      baseUrl: comparableCatalogEndpoint(profile.baseUrl) === endpoint ? undefined : profile.baseUrl
+    }
+  };
+}
+
+function resolvePinnedCatalogInterface(
+  runtime: ManagedProviderRuntimeInput,
+  model: PiManagedModel,
+  pin: StoredSessionModelInterfacePin,
+  backend: BackendDescriptor | undefined
+): PiManagedModel | undefined {
+  const { baseUrl, api, catalogPresetId } = runtime.provider;
+  const catalog = catalogPresetId ?? (baseUrl === undefined ? undefined : publicProviderCatalogId(baseUrl));
+  if (!baseUrl || !catalog || catalog !== pin.catalogPresetId || runtime.requestPath !== undefined) return undefined;
+  if (!isSameOriginModelEndpoint(baseUrl, pin.baseUrl)) return undefined;
+  const endpoint = comparableCatalogEndpoint(baseUrl);
+  const pinEndpoint = comparableCatalogEndpoint(pin.baseUrl);
+  const profile = publicProviderInterfaces(catalog, baseUrl, model.id).find(candidate =>
+    candidate.id === pin.profileId
+    && candidate.api === pin.api
+    && comparableCatalogEndpoint(candidate.baseUrl) === pinEndpoint
+    && isSameOriginModelEndpoint(baseUrl, candidate.baseUrl)
+  );
+  if (!profile) return undefined;
+  if (backend !== undefined) {
+    const support = backend.providerRuntimeSupport;
+    if (!support || !support.protocols.includes(pin.api)) return undefined;
+    if (endpoint !== pinEndpoint && !support.fields.includes("model_endpoint")) return undefined;
+  }
+  return {
+    ...model,
+    catalogInterfaceId: pin.profileId,
+    api: pin.api === api ? undefined : pin.api,
+    baseUrl: pinEndpoint === endpoint ? undefined : profile.baseUrl
+  };
+}
+
+function resolveCatalogInterface(runtime: ManagedProviderRuntimeInput, model: PiManagedModel, selection: string,
+  backend: BackendDescriptor | undefined, backendKind: string): PiManagedModel | undefined {
+  return resolveCatalogInterfaceProfile(runtime, model, selection, backend, backendKind)?.effective;
 }
 
 const comparableCatalogEndpoint = (url: string): string => url.replace(/\/+$/u, "");
