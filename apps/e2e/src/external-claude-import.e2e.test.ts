@@ -71,7 +71,11 @@ it("cold-resumes an ordinary external history import on the bundled Claude SDK",
     expect(binding.nativeSessionId).not.toBe(source.id);
     expect(fixture.providerRequests).toHaveLength(requestsAfterSource);
     const selected = await submit(owner.clients.operation, owner.connectionId, modelMutation(sessionId, providerId, modelId, "", false));
-    expect(selected.state, selected.error?.code).toBe(OperationState.SUCCEEDED);
+    expect(selected.state, JSON.stringify({ code: selected.error?.code, phase: selected.error?.phase, message: selected.error?.message,
+      providerRequests: fixture.providerRequests.length - requestsAfterSource })).toBe(OperationState.SUCCEEDED);
+    const selectedRuntime = fixture.application.sessionHost.getSessionRuntimeControl(sessionId);
+    expect(selectedRuntime.effective).toMatchObject({ providerId, modelId });
+    expect(selectedRuntime.pending).toBeUndefined();
     expect(await readFile(source.path)).toEqual(sourceBytes);
 
     await fixture.close({ removeRoot: false });
@@ -93,8 +97,12 @@ it("cold-resumes an ordinary external history import on the bundled Claude SDK",
     expect(continued[0]).toContain(originalAnswer);
     expect(continued[0]).not.toContain("Session handoff · internal context");
     const timeline = await clients.session.listSessionTimeline({ sessionId, limit: 120 });
-    expect(timeline.events.filter(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.USER
-      && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === originalPrompt))).toHaveLength(1);
+    expect(timeline.events.flatMap(event => event.payload?.kind.case === "externalHistoryImportBoundary" ? [event.payload.kind.value] : []))
+      .toMatchObject([{ finished: false }, { finished: true, nativeSession: true }]);
+    expect(timeline.events.filter(event => event.payload?.kind.case === "messageStarted"
+      && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === originalPrompt))).toHaveLength(1);
+    expect(timeline.events.filter(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT
+      && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === originalAnswer))).toHaveLength(1);
     expect(await readFile(source.path)).toEqual(sourceBytes);
   } finally {
     try { await fixture?.close({ removeRoot: false }); }

@@ -208,6 +208,19 @@ jobs:
       - *regression_linkspan
       - *regression_build
       - *regression_native_prerequisites
+      - name: Cold-resume ordinary external history on the bundled Claude SDK
+        id: external_claude_continuation
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/external-claude-import.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/external-claude-continuation.log"
+      - name: Upload the ordinary Claude continuation failure log
+        if: ${{ !cancelled() && steps.external_claude_continuation.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: external-claude-continuation-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/external-claude-continuation.log
+          if-no-files-found: error
+          retention-days: 3
       - name: Prepare the pinned Codex executable on macOS and Windows
         id: desktop_codex_prerequisites
         if: ${{ steps.regression_inputs.outcome == 'success' && runner.os != 'Linux' }}
@@ -591,7 +604,6 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/session-store.test.ts -t 'exports an identity-fenced native Session'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/portable-transcript.test.ts -t 'stages Claude subagent and tool results'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/claude-session-fork.e2e.test.ts -t 'loads the isolated Claude transcript'
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/external-claude-import.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'continues an isolated external Pi transcript'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/history-peer-product.e2e.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ExternalSessionImportPanel.test.tsx
