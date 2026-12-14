@@ -63,9 +63,20 @@ export function promptPreviewLine(text: string): string {
   return (own ?? any).replace(/^\s*>\s?/u, "").trim();
 }
 
+const HTML_COMMENT_STRIP_MAX_PASSES = 8;
+
+function stripHtmlComments(raw: string): string {
+  let stripped = raw;
+  for (let pass = 0; pass < HTML_COMMENT_STRIP_MAX_PASSES; pass += 1) {
+    const next = stripped.replace(/<!--[\s\S]*?-->/gu, "");
+    if (next === stripped) break;
+    stripped = next;
+  }
+  return stripped;
+}
+
 export function normalizeMessageNavExcerpt(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/gu, "")
+  return stripHtmlComments(raw)
     .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/^#{1,6}\s+/gmu, "")
     .replace(/^>\s?/gmu, "")

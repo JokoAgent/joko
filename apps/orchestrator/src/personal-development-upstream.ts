@@ -113,7 +113,17 @@ function parseItem(value: unknown): DevelopmentUpstreamItem {
   return { number: Number(number), title: row.title.slice(0, 300), htmlUrl, state: row.state === "open" ? "open" : "unknown",
     ...(typeof author === "string" ? { author: author.slice(0, 80) } : {}),
     ...(typeof row.updated_at === "string" && Number.isFinite(Date.parse(row.updated_at)) ? { updatedAt: new Date(row.updated_at).toISOString() } : {}),
-    ...(typeof row.body === "string" ? { summary: row.body.replace(/<!--[\s\S]*?-->/gu, "").replace(/\s+/gu, " ").trim().slice(0, 280) } : {}) };
+    ...(typeof row.body === "string" ? { summary: stripHtmlComments(row.body).replace(/\s+/gu, " ").trim().slice(0, 280) } : {}) };
+}
+const HTML_COMMENT_STRIP_MAX_PASSES = 8;
+function stripHtmlComments(raw: string): string {
+  let stripped = raw;
+  for (let pass = 0; pass < HTML_COMMENT_STRIP_MAX_PASSES; pass += 1) {
+    const next = stripped.replace(/<!--[\s\S]*?-->/gu, "");
+    if (next === stripped) break;
+    stripped = next;
+  }
+  return stripped;
 }
 const record = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const validCommit = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);

@@ -55,7 +55,13 @@ export function htmlHasRelativeResources(html: string): boolean {
 }
 
 function stripTags(raw: string): string {
-  return raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  let stripped = raw;
+  let previous: string;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^<>]+>/g, ' ');
+  } while (stripped !== previous);
+  return stripped.replace(/\s+/g, ' ').trim();
 }
 
 export function extractHtmlTitle(html: string): string | undefined {

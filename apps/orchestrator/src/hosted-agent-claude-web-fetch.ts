@@ -151,7 +151,23 @@ function attribute(tag: string, name: string): string | null {
 }
 
 function stripTags(html: string): string {
-  return decodeEntities(html.replace(/<[^>]*>/g, ''));
+  let stripped = html;
+  let previous: string;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<[^<>]*>/g, '');
+  } while (stripped !== previous);
+  return decodeEntities(stripped);
+}
+
+function stripRepeated(text: string, pattern: RegExp, replacement: string, maxPasses = 16): string {
+  let current = text;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const next = current.replace(pattern, replacement);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
 }
 
 // 链接与代码块用控制字符做占位，逐段线性处理，避免对未闭合标签的回溯。
@@ -164,15 +180,17 @@ const BLOCK_TAGS = 'p|div|section|article|header|footer|nav|main|aside|table|the
 
 /** HTML 转成纯文本：标题写成 #，列表写成 -，链接写成 [文字](地址)，<pre> 写成代码块。 */
 export function htmlToText(html: string, baseUrl?: URL): { title: string | null; text: string } {
-  let source = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|template|svg|iframe|object|canvas|math)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+  let source = stripRepeated(html, /<!--[\s\S]*?-->/g, ' ');
+  source = stripRepeated(
+    source,
+    /<(script|style|noscript|template|svg|iframe|object|canvas|math)\b[\s\S]*?<\/\1\s*>/gi,
+    ' '
+  );
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(source);
   const title = titleMatch ? stripTags(titleMatch[1]!).replace(/\s+/g, ' ').trim() || null : null;
   // 标题单独返回；没有 <head> 的页面里 <title> 也不进正文。
-  source = source
-    .replace(/<head\b[\s\S]*?<\/head\s*>/gi, ' ')
-    .replace(/<title\b[^>]*>[\s\S]*?<\/title\s*>/gi, ' ');
+  source = stripRepeated(source, /<head\b[\s\S]*?<\/head\s*>/gi, ' ');
+  source = stripRepeated(source, /<title\b[^>]*>[\s\S]*?<\/title\s*>/gi, ' ');
 
   // 代码块先取出(保留原样的换行与缩进)，占位放进独立的一行。
   const blocks: string[] = [];

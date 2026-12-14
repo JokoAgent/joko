@@ -3,7 +3,7 @@ import { personalDevelopmentSearchTerms, searchPersonalDevelopmentUpstream } fro
 
 const repository = "JokoAgent/joko", a = "a".repeat(40), b = "b".repeat(40);
 const item = (number: number) => ({ number, title: `Rendering ${number}`, html_url: `https://github.com/${repository}/pull/${number}`,
-  pull_request: {}, state: "open", user: { login: "author" }, body: "<!-- private template --> Public summary" });
+  pull_request: {}, state: "open", user: { login: "author" }, body: "<!<!-- inner -->-- private template --> Public summary" });
 const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 describe("personal development public upstream lookup", () => {
   it("bounds literal own-repository queries and removes only exact proven included pull requests", async () => {

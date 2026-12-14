@@ -33,6 +33,7 @@ describe("message navigation rail model", () => {
   it("cleans previews without leaking quote markers or markdown noise", () => {
     expect(promptPreviewLine("> old answer\n\ncontinue here")).toBe("continue here");
     expect(normalizeMessageNavExcerpt("<!-- secret --> ## **Answer** [`file`](x)\n- ready")).toBe("## Answer file ready");
+    expect(normalizeMessageNavExcerpt("<!<!-- inner -->-- nested hidden --> Visible **answer**")).toBe("Visible answer");
   });
 
   it("marks scheduler prompts without inferring automation from their text", () => {

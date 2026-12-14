@@ -996,6 +996,32 @@ describe("BrowserToolBridgeProvider", () => {
     else await expect(execution).resolves.toMatchObject(result!);
   });
 
+  it("strips nested markup iteratively in the zhihu-search built-in recipe without double-decoding entities", async () => {
+    const recipes = BUILTIN_BROWSER_RECIPES as readonly { id: string; steps: readonly { action: string; fn?: string }[] }[];
+    const fn = recipes.find((recipe) => recipe.id === "zhihu-search")?.steps.filter((step) => step.action === "evaluate").at(-1)?.fn;
+    expect(fn).toBeDefined();
+    const runnable = fn!.replace("'{{limit|js}}'", "'5'").replace("'{{query|js}}'", "'test'");
+    const rows = await runInNewContext(`(${runnable})()`, {
+      encodeURIComponent,
+      fetch: async () => ({
+        text: async () => JSON.stringify({
+          data: [{
+            type: "search_result",
+            object: {
+              type: "article",
+              id: "42",
+              title: "<em<span>>Nested</em> &amp;lt;safe&amp;gt; &lt;ok&gt;",
+              author: { name: "Ada" },
+              voteup_count: 7
+            }
+          }]
+        })
+      })
+    }) as Array<{ title: string }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.title).toBe("Nested &lt;safe&gt; <ok>");
+  });
+
   it("hydrates and durably saves the user recipe layer before publishing overrides", async () => {
     const save = vi.fn(async () => undefined);
     const userKnowledge: BrowserUserKnowledgeLayer = {

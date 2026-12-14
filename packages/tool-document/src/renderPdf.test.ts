@@ -35,7 +35,7 @@ it("snapshots task-local HTML resources and applies print defaults without leaki
     expect(css).toContain("data:image/png;base64,");
     expect(css).not.toContain("theme.css");
     expect(css).not.toContain("../img/pixel.png");
-    const unstyled = await renderPdf({ html: "<h1>Summary</h1><table><tr><td>42</td></tr></table>", theme: "navy" }, root, renderer);
+    const unstyled = await renderPdf({ html: "<h1><!<!-- inner -->-- hidden --><sp<b>an>Summary</span></h1><table><tr><td>42</td></tr></table>", theme: "navy" }, root, renderer);
     expect(unstyled).toMatchObject({ templateApplied: true, theme: "navy", title: "Summary" });
     expect(seen[1]).toMatchObject({ margins: { top: 0, bottom: 0, left: 0, right: 0 } });
     expect(seen[1]!.html).toContain('data-joko-document-template="report"');
