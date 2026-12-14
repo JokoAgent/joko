@@ -233,13 +233,13 @@ export function resolveMobileWorkspaceAuthority(
   };
 }
 
-export function canonicalWorkspacePath(value: string, allowRoot = false): string {
+export function canonicalWorkspacePath(value: string, allowRoot = false, allowLiteralBackslash = false): string {
   if (allowRoot && value === "") return "";
   if (
     value === ""
     || value.startsWith("/")
     || value.endsWith("/")
-    || value.includes("\\")
+    || !allowLiteralBackslash && value.includes("\\")
     || /[\u0000-\u001f\u007f]/u.test(value)
   ) throw new Error("The Joko node returned a non-canonical workspace path.");
   const parts = value.split("/");

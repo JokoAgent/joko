@@ -14,8 +14,8 @@ const mediaTypeRe = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/u;
 const fileQuoteSourcePathInvalidRe = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 const loneSurrogateRe = /[\uD800-\uDFFF]/u;
 
-export function isValidPairedDraftFileQuotePath(value: string): boolean {
-  if (!value || value.length > 2048 || value.startsWith("/") || value.includes("\\")
+export function isValidPairedDraftFileQuotePath(value: string, allowLiteralBackslash = false): boolean {
+  if (!value || value.length > 2048 || value.startsWith("/") || !allowLiteralBackslash && value.includes("\\")
     || /^[A-Za-z]:/u.test(value) || fileQuoteSourcePathInvalidRe.test(value) || loneSurrogateRe.test(value)) {
     return false;
   }
@@ -84,6 +84,10 @@ export function pairedDraftHasIndexedMentions(body: PairedComposerDraft): boolea
     .some(mentions => mentions.some(mention => mention.textSpanIndex !== undefined));
 }
 
+export function pairedDraftHasLiteralFileQuotePaths(body: PairedComposerDraft): boolean {
+  return body.spans.some(({ value }) => value.case === "fileQuote" && value.value.sourcePath.includes("\\"));
+}
+
 export function pairedDraftInlineMentions(body: PairedComposerDraft) {
   return [
     ...body.sessionMentions.map(value => ({ kind: "session" as const, value })),
@@ -121,7 +125,7 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
     } else if (value.case === "fileQuote") {
       const fq = value.value;
       if (++references > 32 || !isValidDraftSessionId(fq.sourceSessionId)
-        || !isValidPairedDraftFileQuotePath(fq.sourcePath)
+        || !isValidPairedDraftFileQuotePath(fq.sourcePath, true)
         || !fq.excerpt.trim() || fq.excerpt.length > 4000 || loneSurrogateRe.test(fq.excerpt)) throw invalid();
       if (fq.endLine !== undefined && fq.startLine === undefined) throw invalid();
       if (fq.startLine !== undefined && (!Number.isSafeInteger(fq.startLine) || fq.startLine < 1)) throw invalid();

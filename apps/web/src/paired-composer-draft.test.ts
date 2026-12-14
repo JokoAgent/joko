@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { composerDocumentQuotes, serializeComposerDocument } from "./composer-quote-document.js";
 import { editImageAttachment } from "./image-attachment.js";
 import { decodeWebDraft, encodeNewComposerDraft, encodeWebDraft } from "./paired-composer-draft.js";
+import { parseSelectionQuoteMessage } from "./selection-quote.js";
 
 it("preserves copied selections in an empty new form with separate local IDs and bounded sources", async () => {
   const ref = { sourceSessionId: "source", messageId: "m", eventId: "e", label: "user", role: "user", excerpt: "选区 🎨" };
@@ -147,12 +148,12 @@ it("keeps an exact resource revision, version and generation in the original tas
   await expect(encodeNewComposerDraft(restored, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });
 
-it("preserves file snippet quotes and annotated image attachments across encode/decode and invalidates stale render cache on edit", async () => {
+it.each(["src/index.ts", "src\\index.ts"])("preserves file snippet quotes for %s and annotated image attachments across edits", async sourcePath => {
   const strokes = [{ points: [{ x: 0.1, y: 0.25 }, { x: 0.75, y: 0.8 }] }] as const;
   const wire = create(PairedComposerDraftSchema, {
     spans: [
       { value: { case: "text", value: "Review " } },
-      { value: { case: "fileQuote", value: { sourceSessionId: "source-task", sourcePath: "src/index.ts", excerpt: "export const n = 1;", startLine: 4, endLine: 6 } } }
+      { value: { case: "fileQuote", value: { sourceSessionId: "source-task", sourcePath, excerpt: "export const n = 1;", startLine: 4, endLine: 6 } } }
     ],
     files: [create(ComposerDraftFileSchema, {
       name: "shot.png",
@@ -171,8 +172,10 @@ it("preserves file snippet quotes and annotated image attachments across encode/
 
   const decoded = decodeWebDraft(wire, "prompt", { images: true, files: true });
   expect(composerDocumentQuotes(decoded.editorDocument)).toMatchObject([{
-    kind: "file", sessionId: "source-task", sourcePath: "src/index.ts", text: "export const n = 1;", startLine: 4, endLine: 6
+    kind: "file", sessionId: "source-task", sourcePath, text: "export const n = 1;", startLine: 4, endLine: 6
   }]);
+  const dispatched = serializeComposerDocument(decoded.editorDocument);
+  expect(parseSelectionQuoteMessage(dispatched.text, dispatched.quotesEncoded).quotes).toMatchObject([{ kind: "file", sourcePath, startLine: 4, endLine: 6 }]);
   expect(decoded.attachments).toHaveLength(1);
   expect(decoded.attachments[0]!.file.name).toBe("shot.jpg");
   expect(decoded.attachments[0]!.file.type).toBe("image/jpeg");

@@ -175,7 +175,7 @@ it("sends a paired resource with its original revision and full unsigned version
   expect(() => pairedDraftBytes(undefined, wire)).toThrow(LocalOnlyDraft);
 });
 
-it("round-trips file snippet quotes with line ranges and annotated image attachments on mobile and cleans up on error", async () => {
+it.each(["src/main.ts", "src\\main.ts"])("round-trips file snippet paths for %s and annotated attachments on mobile", async sourcePath => {
   const stored = new Map<string, Uint8Array>();
   const driver: MobileAttachmentFileDriver = {
     pick: async () => ({ canceled: true, files: [] }),
@@ -199,7 +199,7 @@ it("round-trips file snippet quotes with line ranges and annotated image attachm
   const wire = create(PairedComposerDraftSchema, {
     spans: [
       { value: { case: "text", value: "Check\n\n" } },
-      { value: { case: "fileQuote", value: { sourceSessionId: "task-1", sourcePath: "src/main.ts", excerpt: "return ok;", startLine: 12, endLine: 15 } } }
+      { value: { case: "fileQuote", value: { sourceSessionId: "task-1", sourcePath, excerpt: "return ok;", startLine: 12, endLine: 15 } } }
     ],
     files: [create(ComposerDraftFileSchema, {
       name: "annotated.png",
@@ -216,14 +216,14 @@ it("round-trips file snippet quotes with line ranges and annotated image attachm
   let seq = 0;
   const { draft, discard } = await decodeMobileDraft(wire, "profile-1", files, policy, () => `id-${++seq}`, signal);
   expect(draft.atoms).toMatchObject([{
-    kind: "file-quote", sourceSessionId: "task-1", sourcePath: "src/main.ts", text: "return ok;", startLine: 12, endLine: 15
+    kind: "file-quote", sourceSessionId: "task-1", sourcePath, text: "return ok;", startLine: 12, endLine: 15
   }]);
   expect(draft.attachments).toHaveLength(1);
   expect(draft.attachments[0]!.annotation?.source.fileName).toBe("raw.jpg");
   expect(draft.attachments[0]!.annotation?.strokes).toEqual([{ points: [{ x: 0.1, y: 0.2 }, { x: 0.9, y: 0.8 }] }]);
   expect(stored.size).toBe(2);
   const serializedPart = mobileComposerInput({ ...draft, attachments: [] }).parts[0]?.content;
-  expect(serializedPart?.case === "text" ? serializedPart.value : "").toContain("— source: src/main.ts:12-15");
+  expect(serializedPart?.case === "text" ? serializedPart.value : "").toContain(`— source: ${sourcePath}:12-15`);
   expect(await encodeMobileDraft(draft, "profile-1", files, signal)).toEqual(wire);
   await discard();
   expect(stored.size).toBe(0);

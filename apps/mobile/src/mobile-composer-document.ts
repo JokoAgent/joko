@@ -1425,7 +1425,7 @@ function normalizePairedQuotePadding(padding?: PairedQuotePadding): { pairedPadd
 }
 
 function normalizeFileQuoteSourcePath(value: string): string {
-  const path = canonicalWorkspacePath(value);
+  const path = canonicalWorkspacePath(value, false, true);
   if (path !== value || path.length > 4_096 || /^[a-z]:/iu.test(path)) throw new Error("The local Joko file quote source is invalid.");
   return path;
 }

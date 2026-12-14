@@ -12,6 +12,7 @@ import {
   pairedDraftBytes,
   pairedDraftFileCount,
   pairedDraftHasIndexedMentions,
+  pairedDraftHasLiteralFileQuotePaths,
   type ComposerDraftSummary,
   type GetComposerDraftRequest,
   type ListComposerDraftsResponse,
@@ -20,6 +21,7 @@ import {
 import { StoreError, isTargetDeleted, type ComposerDraftSummaryRecord } from "@joko/store";
 import type { OrchestratorApplication } from "./application.js";
 import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
+import { remoteWorkspacePathStyle } from "./remote-execution-router.js";
 import { workspaceIdFor } from "./workspace-run-capture.js";
 
 const DRAFT_SUBSCRIPTION_SWEEP_MS = 60_000;
@@ -70,6 +72,12 @@ export function composerDraftService(
     for (const { value } of draft.spans) {
       if (value.case === "fileQuote") {
         assertSourceSession(value.value.sourceSessionId);
+        if (value.value.sourcePath.includes("\\")) {
+          const source = store.getSession(value.value.sourceSessionId).descriptor;
+          const remote = source.remoteWorkspace ?? store.getTarget(source.targetId).descriptor.remoteWorkspace;
+          const windows = remote === undefined ? process.platform === "win32" : remoteWorkspacePathStyle(remote) === "win32";
+          if (windows) throw new ConnectError("A literal backslash requires the original POSIX quote source.", Code.InvalidArgument);
+        }
         continue;
       }
       if (value.case !== "reference") continue;
@@ -125,10 +133,11 @@ export function composerDraftService(
     }
   };
   const assertEditorReferenceSupport = (editor: { supportsArtifactMentions: boolean; supportsWorkspaceMentions: boolean; supportsResourceMentions: boolean;
-    supportsIndexedMentions: boolean },
+    supportsIndexedMentions: boolean; supportsLiteralFileQuotePaths: boolean },
     draft?: PairedComposerDraft) => {
     if (draft && (draft.artifactMentions.length && !editor.supportsArtifactMentions || draft.workspaceMentions.length && !editor.supportsWorkspaceMentions
-      || draft.resourceMentions.length && !editor.supportsResourceMentions || !editor.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft))) {
+      || draft.resourceMentions.length && !editor.supportsResourceMentions || !editor.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft)
+      || !editor.supportsLiteralFileQuotePaths && pairedDraftHasLiteralFileQuotePaths(draft))) {
       throw new ConnectError("This editor cannot keep structured references in paired drafts.", Code.FailedPrecondition);
     }
   };
@@ -177,13 +186,14 @@ export function composerDraftService(
       }
       return { state: { revision, digest: headDigest, writerDeviceId, draft, supportsSessionMentions: true, supportsArtifactMentions: true,
         supportsWorkspaceMentions: true, supportsResourceMentions: true, supportsIndexedMentions: true,
+        supportsLiteralFileQuotePaths: true,
         fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
       const { owner, deviceId } = authorize(context, request);
       if (request.expectedRevision === undefined) throw new ConnectError("Missing draft revision.", Code.InvalidArgument);
       const needsBase = request.change.case === "patch" || !request.supportsArtifactMentions || !request.supportsWorkspaceMentions
-        || !request.supportsResourceMentions || !request.supportsIndexedMentions;
+        || !request.supportsResourceMentions || !request.supportsIndexedMentions || !request.supportsLiteralFileQuotePaths;
       const base = needsBase ? store.readComposerDraft(owner, true) : undefined;
       if (base && base.revision !== request.expectedRevision) throw new ConnectError("Draft revision changed.", Code.Aborted);
       const previous = base?.body && fromBinary(PairedComposerDraftSchema, base.body);

@@ -10,6 +10,59 @@ import { composerDraftService } from "./composer-draft-service.js";
 
 const noRuntimeResources = { canSyncComposerDraftResource: () => false };
 
+it.each(["/original/work", "C:\\original\\work"])("keeps literal file quotation paths within the original source dialect %s", async workspaceRoot => {
+  const store = new OperationalStore(":memory:");
+  try {
+    store.upsertBackend({ id: "pi", displayName: "Pi", version: "fixture", health: "healthy", adapterKind: "fixture",
+      instanceGeneration: 0, installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
+      models: [], tools: [], diagnostics: [] });
+    store.createDevice({ id: "paired-owner", defaultName: "Owner", kind: "web", platform: "web", appVersion: "test" });
+    store.createDevice({ id: "source-node", defaultName: "Source", kind: "desktop",
+      platform: workspaceRoot.startsWith("/") ? "linux" : "win32", appVersion: "test" });
+    store.upsertTarget({ id: "source-project", backendId: "pi", displayName: "Original", workspaceRoot, managed: false, trusted: true,
+      remoteWorkspace: { kind: "device_peer", controllerDeviceId: "paired-owner", targetDeviceId: "source-node", workspaceRoot } });
+    store.upsertTarget({ id: "destination-project", backendId: "pi", displayName: "Destination", workspaceRoot: "/destination", managed: false, trusted: true });
+    for (const [id, targetId] of [["source-task", "source-project"], ["destination-task", "destination-project"]] as const) {
+      store.createSession({ id, targetId, backendId: "pi", title: id, binding: { opaqueRef: `${id}-native`, generation: 1 }, pinned: false,
+        remoteWorkspace: store.getTarget(targetId).descriptor.remoteWorkspace,
+        archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    }
+    const connections = new ConnectionManager(store);
+    const pair = (kind: "mobile" | "web") => {
+      const device = { kind, defaultName: kind }, issue = connections.issuePairing(kind, device);
+      const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: kind });
+      return { headers: { authorization: `Bearer ${paired.authKey}` } };
+    };
+    const web = pair("web"), mobile = pair("mobile");
+    let canReadSource = true;
+    const client = createClient(ComposerDraftService, createRouterTransport(router =>
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "owner",
+        sessionHost: { ...noRuntimeResources, canSyncComposerDraft: session => session.descriptor.id !== "source-task" || canReadSource } }))));
+    const body = create(PairedComposerDraftSchema, { spans: ["notes\\draft.md", "notes/draft.md"].map((sourcePath, index) => ({
+      value: { case: "fileQuote" as const, value: { sourceSessionId: "source-task", sourcePath, excerpt: `Distinct source ${index}`, startLine: 3 } }
+    })) });
+    const request = { sessionId: "destination-task", generation: 1n, supportsLiteralFileQuotePaths: true };
+    const save = { ...request, expectedRevision: 0n, change: { case: "save" as const, value: body } };
+    await expect(client.writeComposerDraft({ ...save, supportsLiteralFileQuotePaths: false }, web))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    if (!workspaceRoot.startsWith("/")) {
+      await expect(client.writeComposerDraft(save, web)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect((await client.getComposerDraft({ ...request, includeDraft: true }, mobile)).state?.revision).toBe(0n);
+      return;
+    }
+    expect((await client.writeComposerDraft(save, web)).state?.revision).toBe(1n);
+    expect((await client.getComposerDraft({ ...request, includeDraft: true }, mobile)).state)
+      .toMatchObject({ supportsLiteralFileQuotePaths: true, draft: body, revision: 1n });
+    const legacy = { ...request, supportsLiteralFileQuotePaths: false };
+    await expect(client.getComposerDraft({ ...legacy, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(client.writeComposerDraft({ ...legacy, expectedRevision: 1n, change: { case: "clear", value: true } }, mobile))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    canReadSource = false;
+    await expect(client.getComposerDraft({ ...request, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await client.writeComposerDraft({ ...request, expectedRevision: 1n, change: { case: "clear", value: true } }, mobile)).state?.revision).toBe(2n);
+  } finally { store.close(); }
+});
+
 it("shares only the original task's draft between live paired editors and fences late saves after clear", async () => {
   const store = new OperationalStore(":memory:");
   try {

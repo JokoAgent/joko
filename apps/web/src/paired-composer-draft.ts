@@ -72,7 +72,7 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal,
         } } }));
       } else if (node.type === "composerQuote" && a?.kind === "file"
         && typeof a.sessionId === "string" && typeof a.sourcePath === "string" && typeof a.text === "string") {
-        if (!isValidPairedDraftFileQuotePath(a.sourcePath)) throw new LocalOnlyDraft();
+        if (!isValidPairedDraftFileQuotePath(a.sourcePath, true)) throw new LocalOnlyDraft();
         body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "fileQuote", value: {
           sourceSessionId: a.sessionId,
           sourcePath: a.sourcePath,

@@ -135,6 +135,7 @@ message ComposerDraftState {
   optional bool supports_workspace_mentions = 8;
   optional bool supports_resource_mentions = 9;
   optional bool supports_indexed_mentions = 10;
+  optional bool supports_literal_file_quote_paths = 11;
 }
 
 // The ordinary creation form of this paired node's owner. Exclusive with
@@ -153,6 +154,7 @@ message GetComposerDraftRequest {
   bool supports_workspace_mentions = 7;
   bool supports_resource_mentions = 8;
   bool supports_indexed_mentions = 9;
+  bool supports_literal_file_quote_paths = 10;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -170,6 +172,7 @@ message WriteComposerDraftRequest {
   bool supports_workspace_mentions = 9;
   bool supports_resource_mentions = 10;
   bool supports_indexed_mentions = 11;
+  bool supports_literal_file_quote_paths = 12;
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 

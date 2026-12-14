@@ -92,7 +92,7 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
       label: a.sourceRole, role: a.sourceRole, excerpt: a.text
     } } }));
     else if (a.kind === "file-quote") {
-      if (!isValidPairedDraftFileQuotePath(a.sourcePath)) throw new LocalOnlyDraft();
+      if (!isValidPairedDraftFileQuotePath(a.sourcePath, true)) throw new LocalOnlyDraft();
       body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "fileQuote", value: {
         sourceSessionId: a.sourceSessionId,
         sourcePath: a.sourcePath,

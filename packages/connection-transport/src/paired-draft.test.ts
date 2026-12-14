@@ -63,7 +63,7 @@ it("leaves a legacy node's local draft alone and stops polling the missing metho
   } finally { stop(); vi.useRealTimers(); }
 });
 
-it.each(["session", "artifact", "workspace", "resource", "indexed"] as const)("retains local %s references until the node advertises lossless support", async kind => {
+it.each(["session", "artifact", "workspace", "resource", "indexed", "literalQuote"] as const)("retains local %s references until the node advertises lossless support", async kind => {
   vi.useFakeTimers();
   const position = { label: "Earlier task", start: 0, end: 13 };
   const mentions = {
@@ -71,10 +71,13 @@ it.each(["session", "artifact", "workspace", "resource", "indexed"] as const)("r
     artifact: { artifactMentions: [{ sourceSessionId: "source", artifactId: "artifact", ...position }] },
     workspace: { workspaceMentions: [{ workspaceId: "workspace", relativePath: "Earlier task", ...position }] },
     resource: { resourceMentions: [{ resourceId: "resource", discoveredRevision: "revision", resourceVersion: 1n, runtimeGeneration: 1n, ...position }] },
-    indexed: { sessionMentions: [{ sessionId: "source", textSpanIndex: 1, ...position }] }
+    indexed: { sessionMentions: [{ sessionId: "source", textSpanIndex: 1, ...position }] },
+    literalQuote: {}
   };
   const draft = create(PairedComposerDraftSchema, { spans: [
     ...(kind === "indexed" ? [{ value: { case: "pastedText" as const, value: "kept separately" } }] : []),
+    ...(kind === "literalQuote" ? [{ value: { case: "fileQuote" as const,
+      value: { sourceSessionId: "source", sourcePath: "notes\\draft.md", excerpt: "Quoted bytes" } } }] : []),
     { value: { case: "text", value: "@Earlier task" } }],
     ...mentions[kind] });
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

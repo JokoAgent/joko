@@ -45,7 +45,7 @@ export function normalizeSelectionQuoteDrafts(value: unknown): readonly Composer
         || hasOptionalValue(record["sourceEventId"])
         || hasOptionalValue(record["role"])
       ) continue;
-      const sourcePath = canonicalSelectionQuoteSourcePath(record["sourcePath"]);
+      const sourcePath = canonicalSelectionQuoteSourcePath(record["sourcePath"], true);
       const lines = normalizeFileLineMetadata(record["startLine"], record["endLine"]);
       if (sourcePath === undefined || lines === undefined) continue;
       result.push({ id, kind: "file", text, sessionId, sourcePath, ...lines });
@@ -96,13 +96,13 @@ export function boundedSelectionQuoteText(value: unknown): string | undefined {
 }
 
 /** Validate, but never rewrite, a canonical workspace-relative slash path. */
-export function canonicalSelectionQuoteSourcePath(value: unknown): string | undefined {
+export function canonicalSelectionQuoteSourcePath(value: unknown, allowLiteralBackslash = false): string | undefined {
   if (
     typeof value !== "string"
     || value.length === 0
     || value.length > SELECTION_QUOTE_SOURCE_PATH_MAX_CHARS
     || value.startsWith("/")
-    || value.includes("\\")
+    || !allowLiteralBackslash && value.includes("\\")
     || /^[A-Za-z]:/u.test(value)
     || /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value)
   ) return undefined;
@@ -341,10 +341,10 @@ function quoteContentFromLines(lines: readonly string[]): SelectionQuoteContent 
 function parseFileSource(value: string): { readonly sourcePath: string; readonly startLine?: number; readonly endLine?: number } | undefined {
   const lineMarker = value.lastIndexOf("#L");
   if (lineMarker < 0) {
-    const sourcePath = canonicalSelectionQuoteSourcePath(value);
+    const sourcePath = canonicalSelectionQuoteSourcePath(value, true);
     return sourcePath === undefined ? undefined : { sourcePath };
   }
-  const sourcePath = canonicalSelectionQuoteSourcePath(value.slice(0, lineMarker));
+  const sourcePath = canonicalSelectionQuoteSourcePath(value.slice(0, lineMarker), true);
   if (sourcePath === undefined) return undefined;
   const linePart = value.slice(lineMarker + 2);
   const rangeMarker = linePart.indexOf("-L");
