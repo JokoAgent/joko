@@ -11,6 +11,70 @@ import { createManualScheduleMutation, createSessionMutation, scheduleIdFrom, se
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE, webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
 const mountedIt = browserPath && webDirectory ? it : it.skip;
 
+mountedIt.each([false, true])("cold-recovers the original Automation view in mounted Chromium (admitted=%s)", { timeout: 90_000 }, async admitted => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const { clients, connectionId } = await fixture.pair("Automation state inspector");
+    const backendId = PI_LIKE_PROFILE.id, targetId = fixture.targetId(), store = fixture.application.store;
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId,
+      createSessionMutation({ backendId, targetId, displayName: "Task linked from Automation" })));
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
+      backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND, text: "Check the original task."
+    })));
+    const firedAt = Date.now() - 3_000;
+    const original = store.recordScheduleOccurrence({ scheduleId, sessionId,
+      runId: "original-viewed-occurrence", status: "failed", firedAt, finishedAt: firedAt + 500 });
+    const historyUrl = `${fixture.baseUrl}/#/schedules?focus=${encodeURIComponent(scheduleId)}`;
+    const originalCard = (page: Page) => page.locator(".schedule-history-card").filter({ has: page.getByText(original.runId, { exact: true }) });
+
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    const first = await context.newPage();
+    await first.goto(historyUrl);
+    await pairMountedNode(first, fixture, "Automation view browser");
+    let firstResponse: number | undefined, submissions = 0;
+    await first.route("**/joko.v1.OperationService/GetOperation", async route => {
+      if (submissions > 0) await route.abort("internetdisconnected");
+      else await route.continue();
+    });
+    await first.route("**/joko.v1.OperationService/SubmitOperation", async route => {
+      if (++submissions === 1 && admitted) firstResponse = (await route.fetch()).status();
+      await route.abort("internetdisconnected");
+    });
+    await originalCard(first).getByRole("button", { name: "Open task", exact: true }).click();
+    await first.locator(`.timeline[data-timeline-session-id="${sessionId}"]`).waitFor();
+    await vi.waitFor(() => expect(admitted ? firstResponse : submissions).toBe(admitted ? 200 : 1));
+    const pending = await first.evaluate(() => Object.keys(localStorage)
+      .filter(key => key.startsWith("joko.schedule-run-view.v1:"))
+      .flatMap(key => JSON.parse(localStorage.getItem(key)!) as { operationId: string; scheduleId: string; triggerId: string }[]));
+    expect(pending).toMatchObject([{ scheduleId, triggerId: original.id.toString() }]);
+    const operationId = pending[0]!.operationId;
+    expect(store.getScheduleRun(original.id).readAt !== undefined).toBe(admitted);
+    await first.close();
+
+    const newer = store.recordScheduleOccurrence({ scheduleId, sessionId,
+      runId: "newer-unread-occurrence", status: "failed", firedAt: firedAt + 1_000, finishedAt: firedAt + 1_500 });
+    const cold = await context.newPage();
+    let coldSubmissions = 0;
+    cold.on("request", request => { if (request.url().endsWith("/joko.v1.OperationService/SubmitOperation")) coldSubmissions += 1; });
+    await cold.goto(historyUrl);
+    await reconnectSavedMountedNode(cold, fixture.baseUrl);
+    await originalCard(cold).waitFor();
+    await cold.waitForFunction(id => Object.keys(localStorage).filter(key => key.startsWith("joko.schedule-run-view.v1:"))
+      .every(key => !localStorage.getItem(key)?.includes(id)), operationId);
+    expect(coldSubmissions).toBe(admitted ? 0 : 1);
+    expect(store.getOperation(operationId)).toMatchObject({ kind: "markScheduleRunRead", status: "succeeded" });
+    const history = (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history;
+    expect(history.find(run => run.triggerId === original.id.toString())?.readAt).toBeDefined();
+    expect(history.find(run => run.triggerId === original.id.toString())?.failureDismissedAt).toBeUndefined();
+    expect(history.find(run => run.triggerId === newer.id.toString())?.readAt).toBeUndefined();
+  } finally {
+    await browser?.close();
+    await fixture.close({ removeRoot: true });
+  }
+});
+
 mountedIt("keeps a read failure visible until a second window dismisses it, retains history and shows the next schedule failure", { timeout: 90_000 }, async () => {
   let dispatches = 0;
   const failure = (n: number) => `Scheduled check failure ${n}`;
