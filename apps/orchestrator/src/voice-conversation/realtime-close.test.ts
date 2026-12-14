@@ -1,13 +1,100 @@
-import { describe, expect, it, vi } from "vitest";
+import { once } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "undici";
+import { WebSocketServer } from "ws";
+import { DesktopRealtimeCaptureState as CaptureState } from "@joko/contracts";
 import {
   buildCoalescedTaskResultPayload,
   fenceQuotedText,
   isNonRecoverableRealtimeCloseCode,
   isNonRecoverableRealtimeHttpStatus,
+  REALTIME_MUTE_CLOSE_SILENCE_BYTES,
+  REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX,
+  REALTIME_MUTE_KEEPALIVE_MAX_MS,
+  REALTIME_PING_INTERVAL_MS,
+  REALTIME_PONG_TIMEOUT_MS,
+  realtimeDial,
   RealtimeVoiceSession,
-  recoverableProviderError
+  recoverableProviderError,
+  type RealtimeSocket
 } from "./realtime-session.js";
+
+function createFakeRealtimeSocket(options?: {
+  autoReplySessionUpdate?: boolean;
+  onSend?: (parsed: Record<string, unknown>, emit: (type: string, event?: unknown) => void) => void;
+}) {
+  const listeners = new Map<string, Set<(event?: unknown) => void>>();
+  const eeListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const sentMessages: Array<Record<string, unknown>> = [];
+  let pingCount = 0;
+  const emit = (type: string, event?: unknown) => {
+    for (const listener of [...(listeners.get(type) ?? [])]) listener(event);
+    for (const listener of [...(eeListeners.get(type) ?? [])]) listener(event);
+  };
+  const socket: RealtimeSocket & {
+    readyState: number;
+    bufferedAmount: number;
+    emit: typeof emit;
+    sentMessages: typeof sentMessages;
+    get pingCount(): number;
+  } = {
+    readyState: WebSocket.OPEN,
+    bufferedAmount: 0,
+    emit,
+    sentMessages,
+    get pingCount() {
+      return pingCount;
+    },
+    addEventListener(type, fn, opts) {
+      const set = listeners.get(type) ?? new Set();
+      listeners.set(type, set);
+      if (opts?.once) {
+        const wrapped = (event?: unknown) => {
+          set.delete(wrapped);
+          fn(event);
+        };
+        set.add(wrapped);
+      } else {
+        set.add(fn);
+      }
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    on(event, fn) {
+      const set = eeListeners.get(event) ?? new Set();
+      eeListeners.set(event, set);
+      set.add(fn);
+      return socket;
+    },
+    off(event, fn) {
+      eeListeners.get(event)?.delete(fn);
+      return socket;
+    },
+    ping() {
+      pingCount += 1;
+    },
+    send(raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      sentMessages.push(parsed);
+      if (options?.onSend) {
+        options.onSend(parsed, emit);
+        return;
+      }
+      if ((options?.autoReplySessionUpdate ?? true) && parsed.type === "session.update") {
+        queueMicrotask(() => emit("message", { data: JSON.stringify({ type: "session.updated" }) }));
+      }
+    },
+    close() {
+      this.readyState = WebSocket.CLOSED;
+    }
+  };
+  return socket;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("RealtimeVoiceSession graceful WebSocket close", () => {
   it("sends a 1000 close frame before aborting the transport signal", async () => {
@@ -200,5 +287,273 @@ describe("RealtimeVoiceSession graceful WebSocket close", () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(dialAttempts).toBe(1);
     expect(() => session.check()).toThrow("realtime_unavailable");
+  });
+
+  it("runs 25s ping / 10s pong liveness probes and reconnects on pong timeout", async () => {
+    vi.useFakeTimers();
+    const first = createFakeRealtimeSocket();
+    const second = createFakeRealtimeSocket();
+    let dialCount = 0;
+
+    const session = new RealtimeVoiceSession(
+      { url: "wss://realtime.example/v1/realtime", headers: {}, protocol: "openai-realtime" },
+      "alloy",
+      "Be concise.",
+      () => undefined,
+      () => undefined,
+      async () => {
+        dialCount += 1;
+        const socket = dialCount === 1 ? first : second;
+        queueMicrotask(() => socket.emit("open"));
+        return socket;
+      },
+      undefined,
+      { context: () => "resumed", delays: [50] }
+    );
+
+    await session.open("conversation");
+    expect(first.pingCount).toBe(0);
+
+    // First 25s interval sends ping; replying with pong keeps the connection alive past 10s.
+    await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+    expect(first.pingCount).toBe(1);
+    first.emit("pong");
+    await vi.advanceTimersByTimeAsync(REALTIME_PONG_TIMEOUT_MS + 1_000);
+    expect(dialCount).toBe(1);
+    expect(() => session.check()).not.toThrow();
+
+    // Second 25s interval sends ping; withholding pong for 10s triggers recoverable reconnect.
+    await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS - REALTIME_PONG_TIMEOUT_MS - 1_000);
+    expect(first.pingCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(REALTIME_PONG_TIMEOUT_MS);
+    expect(session.reconnecting).toBe(true);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(dialCount).toBe(2));
+    expect(() => session.check()).not.toThrow();
+    session.close();
+  });
+
+  it("sends mute session.update keepalive up to 5m, auto-degrades on invalid_request_error, and never swallows quota errors", async () => {
+    vi.useFakeTimers();
+    const qwenSocket = createFakeRealtimeSocket();
+    const qwenSession = new RealtimeVoiceSession(
+      { url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-omni-turbo-realtime", headers: {}, protocol: "qwen-audio-realtime" },
+      "Cherry",
+      "Be concise.",
+      () => undefined,
+      () => undefined,
+      async () => {
+        queueMicrotask(() => qwenSocket.emit("open"));
+        return qwenSocket;
+      }
+    );
+    await qwenSession.open("conversation");
+
+    // Enter MUTED state via read().
+    const muteRead = qwenSession.read(1n, CaptureState.MUTED);
+    await vi.advanceTimersByTimeAsync(350);
+    await muteRead;
+
+    // At 25s (>= 20s idle since last data), mute keepalive session.update is sent with {} for Qwen.
+    await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+    qwenSocket.emit("pong");
+    const keepalives = qwenSocket.sentMessages.filter(
+      (msg) => msg.type === "session.update" && typeof msg.event_id === "string" && msg.event_id.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)
+    );
+    expect(keepalives).toHaveLength(1);
+    expect(keepalives[0]!.session).toEqual({});
+
+    // Advance past the 5-minute mute cap while answering pongs: keepalive stops after 5m.
+    for (let i = 0; i < Math.ceil(REALTIME_MUTE_KEEPALIVE_MAX_MS / REALTIME_PING_INTERVAL_MS) + 2; i += 1) {
+      await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+      qwenSocket.emit("pong");
+    }
+    const countAfterCap = qwenSocket.sentMessages.filter(
+      (msg) => msg.type === "session.update" && typeof msg.event_id === "string" && msg.event_id.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)
+    ).length;
+    await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+    qwenSocket.emit("pong");
+    const countAfterExtraTick = qwenSocket.sentMessages.filter(
+      (msg) => msg.type === "session.update" && typeof msg.event_id === "string" && msg.event_id.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)
+    ).length;
+    expect(countAfterExtraTick).toBe(countAfterCap);
+    qwenSession.close();
+
+    // Auto-degrade on non-quota invalid_request_error for mute_keepalive_* without disconnecting.
+    const openaiSocket = createFakeRealtimeSocket({
+      onSend(parsed, emit) {
+        if (parsed.type === "session.update") {
+          const eventId = typeof parsed.event_id === "string" ? parsed.event_id : "";
+          if (eventId.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)) {
+            queueMicrotask(() =>
+              emit("message", {
+                data: JSON.stringify({
+                  type: "error",
+                  error: { type: "invalid_request_error", code: "invalid_parameter", event_id: eventId }
+                })
+              })
+            );
+          } else {
+            queueMicrotask(() => emit("message", { data: JSON.stringify({ type: "session.updated" }) }));
+          }
+        }
+      }
+    });
+    const openaiSession = new RealtimeVoiceSession(
+      { url: "wss://api.openai.com/v1/realtime?model=gpt-realtime-2", headers: {}, protocol: "openai-realtime" },
+      "alloy",
+      "Be concise.",
+      () => undefined,
+      () => undefined,
+      async () => {
+        queueMicrotask(() => openaiSocket.emit("open"));
+        return openaiSocket;
+      }
+    );
+    await openaiSession.open("conversation");
+    const openaiMuteRead = openaiSession.read(1n, CaptureState.MUTED);
+    await vi.advanceTimersByTimeAsync(350);
+    await openaiMuteRead;
+
+    await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+    openaiSocket.emit("pong");
+    expect(() => openaiSession.check()).not.toThrow();
+    const firstKeepalives = openaiSocket.sentMessages.filter(
+      (msg) => msg.type === "session.update" && typeof msg.event_id === "string" && msg.event_id.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)
+    );
+    expect(firstKeepalives).toHaveLength(1);
+    expect(firstKeepalives[0]!.session).toEqual({ type: "realtime" });
+
+    // Next ping interval must NOT send another mute keepalive after auto-degrade.
+    await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+    openaiSocket.emit("pong");
+    const afterDegrade = openaiSocket.sentMessages.filter(
+      (msg) => msg.type === "session.update" && typeof msg.event_id === "string" && msg.event_id.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)
+    );
+    expect(afterDegrade).toHaveLength(1);
+    expect(() => openaiSession.check()).not.toThrow();
+    openaiSession.close();
+
+    // Quota error carrying mute_keepalive_* event_id must NOT be swallowed.
+    const quotaSocket = createFakeRealtimeSocket({
+      onSend(parsed, emit) {
+        if (parsed.type === "session.update") {
+          const eventId = typeof parsed.event_id === "string" ? parsed.event_id : "";
+          if (eventId.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)) {
+            queueMicrotask(() =>
+              emit("message", {
+                data: JSON.stringify({
+                  type: "error",
+                  error: { type: "invalid_request_error", code: "quota_exceeded", event_id: eventId }
+                })
+              })
+            );
+          } else {
+            queueMicrotask(() => emit("message", { data: JSON.stringify({ type: "session.updated" }) }));
+          }
+        }
+      }
+    });
+    const quotaSession = new RealtimeVoiceSession(
+      { url: "wss://api.openai.com/v1/realtime?model=gpt-realtime-2", headers: {}, protocol: "openai-realtime" },
+      "alloy",
+      "Be concise.",
+      () => undefined,
+      () => undefined,
+      async () => {
+        queueMicrotask(() => quotaSocket.emit("open"));
+        return quotaSocket;
+      }
+    );
+    await quotaSession.open("conversation");
+    const quotaMuteRead = quotaSession.read(1n, CaptureState.MUTED);
+    await vi.advanceTimersByTimeAsync(350);
+    await quotaMuteRead;
+    await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+    expect(() => quotaSession.check()).toThrow("realtime_unavailable");
+  });
+
+  it("sends trailing silence close frames when muting after speech audio, and skips silence when no speech was sent", async () => {
+    vi.useFakeTimers();
+    const socket = createFakeRealtimeSocket();
+    const session = new RealtimeVoiceSession(
+      { url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-omni-turbo-realtime", headers: {}, protocol: "qwen-audio-realtime" },
+      "Cherry",
+      "Be concise.",
+      () => undefined,
+      () => undefined,
+      async () => {
+        queueMicrotask(() => socket.emit("open"));
+        return socket;
+      }
+    );
+    await session.open("conversation");
+
+    // Muting before any input audio does NOT append silence.
+    const read1 = session.read(1n, CaptureState.MUTED);
+    await vi.advanceTimersByTimeAsync(350);
+    await read1;
+    expect(socket.sentMessages.filter((msg) => msg.type === "input_audio_buffer.append")).toHaveLength(0);
+
+    // Unmute, send speech PCM, then mute: sends 44,800 zero bytes trailing silence (1.4s at 16 kHz).
+    const read2 = session.read(2n, CaptureState.LISTENING);
+    await vi.advanceTimersByTimeAsync(350);
+    await read2;
+    const speechPcm = new Uint8Array(3_200);
+    speechPcm.fill(0x2a);
+    expect(session.input(1n, speechPcm)).toBe(true);
+
+    const read3 = session.read(3n, CaptureState.MUTED);
+    await vi.advanceTimersByTimeAsync(350);
+    await read3;
+
+    const appends = socket.sentMessages.filter((msg) => msg.type === "input_audio_buffer.append");
+    expect(appends).toHaveLength(2);
+    const silenceBuf = Buffer.from(appends[1]!.audio as string, "base64");
+    expect(silenceBuf.length).toBe(REALTIME_MUTE_CLOSE_SILENCE_BYTES);
+    expect(silenceBuf.every((byte) => byte === 0)).toBe(true);
+    session.close();
+  });
+
+  it("delivers real RFC 6455 ping frames over direct realtimeDial connections", async () => {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test port");
+    let pingReceived = false;
+    server.on("connection", (peer) => {
+      peer.on("ping", () => {
+        pingReceived = true;
+      });
+      peer.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as { type?: string };
+        if (msg.type === "session.update") {
+          peer.send(JSON.stringify({ type: "session.updated" }));
+        }
+      });
+    });
+
+    try {
+      const controller = new AbortController();
+      const socket = await realtimeDial()(
+        { url: `ws://127.0.0.1:${address.port}/realtime`, headers: {}, protocol: "openai-realtime" },
+        controller.signal,
+        () => undefined
+      );
+      expect(typeof socket.ping).toBe("function");
+      await new Promise<void>((resolve, reject) => {
+        socket.addEventListener("open", () => resolve(), { once: true });
+        socket.addEventListener("error", (err) => reject(err), { once: true });
+      });
+      const pongPromise = new Promise<void>((resolve) => socket.on?.("pong", () => resolve()));
+      socket.ping!();
+      await pongPromise;
+      expect(pingReceived).toBe(true);
+      socket.close(1000);
+      controller.abort();
+    } finally {
+      for (const peer of server.clients) peer.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

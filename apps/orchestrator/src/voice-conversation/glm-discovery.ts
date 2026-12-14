@@ -2,7 +2,7 @@ import { WebSocket } from "undici";
 import { resolveProviderCatalogEndpoint } from "@joko/contracts";
 import { deriveProviderModelsUrl, fetchProviderModelCatalog, parseProviderModels, type ProviderModelDiscoverySpec } from "../provider-model-discovery.js";
 import { GLM_API_BASE, GLM_REALTIME_MODEL, glmSessionUpdate, glmVoiceBase } from "./realtime-protocol.js";
-import type { RealtimeDial } from "./realtime-session.js";
+import type { RealtimeDial, RealtimeSocket } from "./realtime-session.js";
 import { realtimeHeaders } from "./models.js";
 
 type Access = "available" | "unavailable" | "unknown";
@@ -10,7 +10,7 @@ type Catalog = Awaited<ReturnType<typeof fetchProviderModelCatalog>>;
 /** Negotiate the named voice session without recording audio or requesting a response. */
 async function probe(headers: Record<string, string>, dial: RealtimeDial, current: () => void): Promise<Access> {
   const lifetime = new AbortController();
-  let socket: WebSocket | undefined;
+  let socket: RealtimeSocket | undefined;
   return new Promise<Access>(resolve => {
     const finish = (access: Access) => {
       if (lifetime.signal.aborted) return;

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { Agent, ProxyAgent, WebSocket } from "undici";
+import { Agent, ProxyAgent, WebSocket as UndiciWebSocket } from "undici";
+import WsWebSocket from "ws";
 import { DesktopRealtimeCaptureState as CaptureState, OPENAI_REALTIME_SPEED, type DesktopRealtimePlaybackPosition } from "@joko/contracts";
 import { createSocks5Dispatcher } from "@joko/outbound-network";
 import type { RealtimeConnection } from "./models.js";
@@ -8,14 +9,67 @@ import { GLM_REALTIME_MODEL, glmSessionUpdate } from "./realtime-protocol.js";
 import { handoffTaskFunction, RealtimeTaskHandoffs, type RealtimeHandoffEvent } from "./realtime-handoff.js";
 
 const NORMAL_CLOSE_TIMEOUT_MS = 1_000;
+const REALTIME_WS_CONNECTING = 0;
+const REALTIME_WS_OPEN = 1;
+export const REALTIME_PING_INTERVAL_MS = 25_000;
+export const REALTIME_PONG_TIMEOUT_MS = 10_000;
+export const REALTIME_MUTE_KEEPALIVE_IDLE_MS = 20_000;
+export const REALTIME_MUTE_KEEPALIVE_MAX_MS = 5 * 60_000;
+export const REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX = "mute_keepalive_";
+export const REALTIME_MUTE_CLOSE_SILENCE_BYTES = 44_800;
 
-export type RealtimeDial = (binding: RealtimeConnection, signal: AbortSignal, assertCurrent: () => void, handshakeStatus?: (status: number) => void) => Promise<WebSocket>;
+export interface RealtimeSocket {
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  terminate?: () => void;
+  addEventListener(type: string, listener: (event: any) => void, options?: { once?: boolean }): void;
+  removeEventListener(type: string, listener: (event: any) => void): void;
+  ping?: () => void;
+  on?: (event: string, listener: (...args: any[]) => void) => unknown;
+  off?: (event: string, listener: (...args: any[]) => void) => unknown;
+  removeListener?: (event: string, listener: (...args: any[]) => void) => unknown;
+}
+
+export type RealtimeDial = (binding: RealtimeConnection, signal: AbortSignal, assertCurrent: () => void, handshakeStatus?: (status: number) => void) => Promise<RealtimeSocket>;
 export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) => Promise<string | undefined | null>): RealtimeDial {
   return async (binding, signal, assertCurrent, handshakeStatus) => {
     const target = new URL(binding.url); target.protocol = target.protocol === "wss:" ? "https:" : "http:";
     const proxy = await resolveProxy?.(target.href, signal); signal.throwIfAborted(); assertCurrent();
+    if (!proxy) {
+      const socket = new WsWebSocket(binding.url, {
+        headers: { ...binding.headers },
+        maxPayload: 2 * 1024 * 1024
+      });
+      // Prevent unhandled EventEmitter 'error' crashes when teardown races an async socket error.
+      socket.on("error", () => {});
+      if (handshakeStatus) {
+        socket.once("upgrade", response => {
+          if (typeof response.statusCode === "number") handshakeStatus(response.statusCode);
+        });
+        socket.once("unexpected-response", (_request, response) => {
+          if (typeof response.statusCode === "number") handshakeStatus(response.statusCode);
+          response.resume();
+          socket.emit("error", new Error(`Unexpected server response: ${response.statusCode ?? 0}`));
+          socket.terminate();
+        });
+      }
+      const release = () => {
+        signal.removeEventListener("abort", release);
+        socket.removeEventListener("close", release);
+        try {
+          if (socket.readyState === REALTIME_WS_CONNECTING || socket.readyState === REALTIME_WS_OPEN) {
+            socket.terminate();
+          }
+        } catch { /* The connection already closed. */ }
+      };
+      signal.addEventListener("abort", release, { once: true });
+      socket.addEventListener("close", release, { once: true });
+      return socket as unknown as RealtimeSocket;
+    }
     const webSocket = { maxFragments: 131_072, maxPayloadSize: 2 * 1024 * 1024 };
-    const dispatcher = !proxy ? new Agent({ webSocket }) : /^socks5h?:/.test(proxy)
+    const dispatcher = /^socks5h?:/.test(proxy)
       ? createSocks5Dispatcher(proxy, { webSocket, signal }) : new ProxyAgent({ uri: proxy, webSocket });
     try {
       const observed = handshakeStatus ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
@@ -26,7 +80,7 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
       })) : dispatcher;
       // Preserve the 2 MiB WebSocket payload limit across ProxyAgent and ComposedDispatcher.
       Object.defineProperty(observed, "webSocketOptions", { value: webSocket, enumerable: true, configurable: true });
-      const socket = new WebSocket(binding.url, { headers: { ...binding.headers }, dispatcher: observed });
+      const socket = new UndiciWebSocket(binding.url, { headers: { ...binding.headers }, dispatcher: observed });
       const release = () => {
         signal.removeEventListener("abort", release);
         socket.removeEventListener("close", release);
@@ -34,7 +88,7 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
       };
       signal.addEventListener("abort", release, { once: true });
       socket.addEventListener("close", release, { once: true });
-      return socket;
+      return socket as unknown as RealtimeSocket;
     } catch (error) { void dispatcher.destroy().catch(() => {}); throw error; }
   };
 }
@@ -204,6 +258,20 @@ export function isNonRecoverableRealtimeCloseCode(code: number | undefined): boo
   return code === 1002 || code === 1003 || code === 1007 || code === 1008 || (code >= 4000 && code <= 4999);
 }
 
+function isQuotaProviderError(error?: { type?: unknown; code?: unknown }): boolean {
+  const normalizedType = typeof error?.type === "string"
+    ? error.type.trim().toLowerCase()
+    : typeof error?.type === "number" && Number.isFinite(error.type)
+      ? String(error.type)
+      : "";
+  const normalizedCode = typeof error?.code === "string"
+    ? error.code.trim().toLowerCase()
+    : typeof error?.code === "number" && Number.isFinite(error.code)
+      ? String(error.code)
+      : "";
+  return QUOTA_ERROR_CODES.has(normalizedType) || QUOTA_ERROR_CODES.has(normalizedCode);
+}
+
 export function recoverableProviderError(error?: { type?: unknown; code?: unknown }): boolean {
   const normalizedType = typeof error?.type === "string"
     ? error.type.trim().toLowerCase()
@@ -234,8 +302,15 @@ export class RealtimeVoiceSession {
   #previewBytes = 0;
   #previewDone = false;
   #preview = false;
-  #socket?: WebSocket;
+  #socket?: RealtimeSocket;
   #ready = false;
+  #pingTimer?: ReturnType<typeof setInterval>;
+  #pongTimer?: ReturnType<typeof setTimeout>;
+  #lastDataAt = 0;
+  #mutedSince?: number;
+  #muteKeepaliveRejected = false;
+  readonly #muteKeepaliveEvents = new Set<string>();
+  #hasUnclosedInputAudio = false;
   #wake?: () => void;
   #inputSequence = 0n;
   #lastInput = "";
@@ -297,11 +372,21 @@ export class RealtimeVoiceSession {
     let httpStatus: number | undefined;
     try {
       const socket = await this.dial(this.binding, signal, this.assertCurrent, status => { httpStatus = status; });
-      if (signal.aborted) { socket.close(); throw new Error("realtime_unavailable"); }
-      this.#socket = socket;
-      signal.addEventListener("abort", () => {
+      if (signal.aborted) {
         try {
-          if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close();
+          if (socket.readyState === REALTIME_WS_CONNECTING && typeof socket.terminate === "function") socket.terminate();
+          else socket.close();
+        } catch { /* The connection already closed. */ }
+        throw new Error("realtime_unavailable");
+      }
+      this.#socket = socket;
+      this.#hasUnclosedInputAudio = false;
+      this.#lastDataAt = Date.now();
+      signal.addEventListener("abort", () => {
+        this.#clearKeepaliveTimers();
+        try {
+          if (socket.readyState === REALTIME_WS_CONNECTING && typeof socket.terminate === "function") socket.terminate();
+          else if (socket.readyState === REALTIME_WS_OPEN || socket.readyState === REALTIME_WS_CONNECTING) socket.close();
         } catch { /* The connection already closed. */ }
       }, { once: true });
       await new Promise<void>((resolve, reject) => {
@@ -309,6 +394,7 @@ export class RealtimeVoiceSession {
         signal.addEventListener("abort", aborted, { once: true });
         const disconnected = (recoverable: boolean) => {
           if (this.#closed || signal.aborted || this.#wire !== wire) return;
+          this.#clearKeepaliveTimers();
           if (this.#previewDone && recoverable) { this.#socket = undefined; wire.abort(); return; }
           const wasReady = this.#ready;
           this.#ready = false; this.#socket = undefined; wire.abort();
@@ -365,18 +451,22 @@ export class RealtimeVoiceSession {
           try {
             if (signal.aborted) return;
             this.assertCurrent();
+            this.#lastDataAt = Date.now();
             if (typeof event.data !== "string" || event.data.length > 2 * 1024 * 1024) throw new Error("realtime_message");
             const item = JSON.parse(event.data);
             if (item.type === "session.updated") {
               if (this.binding.protocol === "glm-realtime" && (item.session?.model && item.session.model !== GLM_REALTIME_MODEL ||
                 item.session?.turn_detection?.create_response === true)) throw new Error("realtime_configuration");
-              if (!this.#ready) {
+              const becameReady = !this.#ready;
+              if (becameReady) {
                 if (native && context && typeof context !== "string") {
                   for (const turn of context.turns) this.#send(textItem(turn.role, turn.text));
                 }
                 this.#connectedAt = Date.now();
               }
-              this.#ready = true; signal.removeEventListener("abort", aborted); resolve();
+              this.#ready = true;
+              if (becameReady) this.#startKeepalive(socket, wire, signal, disconnected);
+              signal.removeEventListener("abort", aborted); resolve();
             }
             else if (item.type === "error") {
               const param = item.error?.param;
@@ -389,6 +479,10 @@ export class RealtimeVoiceSession {
               const raw = item.error;
               const error = native && typeof raw?.type !== "string" && typeof raw?.message === "string"
                 && raw.message.includes("InternalError.Algo.InvalidParameter") ? { ...raw, type: "invalid_request_error" } : raw;
+              if (this.#isMuteKeepaliveRejection(error)) {
+                this.#muteKeepaliveRejected = true;
+                return;
+              }
               if (native && error?.code === "response_idle_timeout") disconnected(false);
               else if (!this.#isCancellationReply(error) && !(native && this.#rejectedNativeRequest(error)))
                 disconnected(recoverableProviderError(error));
@@ -398,8 +492,8 @@ export class RealtimeVoiceSession {
             else if (this.#ready) this.#event(item);
           } catch { this.close(); }
         });
-        if (socket.readyState === WebSocket.OPEN) configure();
-        else if (socket.readyState !== WebSocket.CONNECTING) disconnected(true);
+        if (socket.readyState === REALTIME_WS_OPEN) configure();
+        else if (socket.readyState !== REALTIME_WS_CONNECTING) disconnected(true);
       });
     } catch (error) {
       if (isNonRecoverableRealtimeHttpStatus(httpStatus)) this.close();
@@ -433,6 +527,8 @@ export class RealtimeVoiceSession {
     this.#discardRequested = this.#continuation = false;
     this.#resamplePosition = 0; this.#lastSample = undefined;
     this.#outputs.clear(); this.#cancelEvents.clear(); this.#deletedItems.clear();
+    this.#hasUnclosedInputAudio = false;
+    this.#muteKeepaliveEvents.clear();
     this.#interruptThrough = undefined;
     this.#dropAudio(this.#responseGeneration);
     this.#interrupted = true; this.#wake?.();
@@ -462,11 +558,122 @@ export class RealtimeVoiceSession {
     })();
   }
 
+  #clearKeepaliveTimers(): void {
+    if (this.#pingTimer) {
+      clearInterval(this.#pingTimer);
+      this.#pingTimer = undefined;
+    }
+    if (this.#pongTimer) {
+      clearTimeout(this.#pongTimer);
+      this.#pongTimer = undefined;
+    }
+  }
+  #supportsMuteKeepalive(): boolean {
+    return this.binding.protocol === "openai-realtime" || this.binding.protocol === "qwen-audio-realtime";
+  }
+  #isMuteKeepaliveRejection(error?: { type?: unknown; code?: unknown; event_id?: unknown }): boolean {
+    if (!this.#ready || this.#preview || !error || isQuotaProviderError(error)) return false;
+    const normalizedType = typeof error.type === "string" ? error.type.trim().toLowerCase() : "";
+    if (normalizedType !== "invalid_request_error") return false;
+    const eventId = typeof error.event_id === "string" ? error.event_id : "";
+    if (!eventId.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)) return false;
+    this.#muteKeepaliveEvents.delete(eventId);
+    return true;
+  }
+  #keepMutedSocketAlive(socket: RealtimeSocket): void {
+    if (
+      !this.#ready ||
+      this.#closed ||
+      this.#preview ||
+      this.#captureState !== CaptureState.MUTED ||
+      this.#mutedSince === undefined ||
+      !this.#supportsMuteKeepalive() ||
+      this.#muteKeepaliveRejected ||
+      socket.readyState !== REALTIME_WS_OPEN ||
+      socket.bufferedAmount > 0
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (
+      now - this.#mutedSince >= REALTIME_MUTE_KEEPALIVE_MAX_MS ||
+      now - this.#lastDataAt < REALTIME_MUTE_KEEPALIVE_IDLE_MS
+    ) {
+      return;
+    }
+    const eventId = REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX + randomUUID();
+    this.#muteKeepaliveEvents.add(eventId);
+    if (this.#muteKeepaliveEvents.size > 16) {
+      const oldest = this.#muteKeepaliveEvents.values().next().value;
+      if (oldest !== undefined) this.#muteKeepaliveEvents.delete(oldest);
+    }
+    this.#send({
+      type: "session.update",
+      event_id: eventId,
+      session: this.binding.protocol === "qwen-audio-realtime" ? {} : { type: "realtime" }
+    });
+  }
+  #startKeepalive(
+    socket: RealtimeSocket,
+    wire: AbortController,
+    signal: AbortSignal,
+    disconnected: (recoverable: boolean) => void
+  ): void {
+    this.#clearKeepaliveTimers();
+    if (this.#preview || this.#closed || signal.aborted || this.#wire !== wire) return;
+    const onPong = () => {
+      if (this.#pongTimer) {
+        clearTimeout(this.#pongTimer);
+        this.#pongTimer = undefined;
+      }
+    };
+    let detachPong: (() => void) | undefined;
+    if (typeof socket.on === "function") {
+      socket.on("pong", onPong);
+      detachPong = () => {
+        if (typeof socket.off === "function") socket.off("pong", onPong);
+        else socket.removeListener?.("pong", onPong);
+      };
+    } else if (typeof socket.ping === "function") {
+      socket.addEventListener("pong", onPong);
+      detachPong = () => socket.removeEventListener("pong", onPong);
+    }
+    signal.addEventListener("abort", () => {
+      this.#clearKeepaliveTimers();
+      detachPong?.();
+    }, { once: true });
+    this.#pingTimer = setInterval(() => {
+      if (this.#closed || signal.aborted || this.#wire !== wire) return;
+      try {
+        this.assertCurrent();
+      } catch {
+        this.close();
+        return;
+      }
+      try {
+        this.#keepMutedSocketAlive(socket);
+        if (typeof socket.ping === "function") {
+          if (this.#pongTimer) clearTimeout(this.#pongTimer);
+          socket.ping();
+          this.#pongTimer = setTimeout(() => {
+            this.#pongTimer = undefined;
+            disconnected(true);
+          }, REALTIME_PONG_TIMEOUT_MS);
+          this.#pongTimer.unref?.();
+        }
+      } catch {
+        disconnected(true);
+      }
+    }, REALTIME_PING_INTERVAL_MS);
+    this.#pingTimer.unref?.();
+  }
+
   #send(message: Record<string, unknown>): void {
     this.assertCurrent();
     const socket = this.#socket;
-    if (this.#closed || this.#lifetime.signal.aborted || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 512_000) throw new Error("realtime_unavailable");
+    if (this.#closed || this.#lifetime.signal.aborted || socket?.readyState !== REALTIME_WS_OPEN || socket.bufferedAmount > 512_000) throw new Error("realtime_unavailable");
     socket.send(JSON.stringify(this.binding.protocol === "glm-realtime" ? { ...message, client_timestamp: Date.now() } : message));
+    this.#lastDataAt = Date.now();
   }
   #rejectedNativeRequest(error?: { type?: string; code?: string; param?: string; event_id?: string }): boolean {
     if (!this.#ready || this.#preview || error?.type !== "invalid_request_error" || !recoverableProviderError({ code: error.code })) return false;
@@ -630,16 +837,7 @@ export class RealtimeVoiceSession {
       }
     }
   }
-  input(sequence: bigint, pcm: Uint8Array): boolean {
-    this.check();
-    if (!pcm.length || pcm.length % 2 || pcm.length > 32000) throw new Error("realtime_audio");
-    const digest = createHash("sha256").update(pcm).digest("hex");
-    if (sequence === this.#inputSequence && digest === this.#lastInput) return this.#lastInputAccepted;
-    if (sequence !== this.#inputSequence + 1n) throw new Error("realtime_sequence");
-    if (this.reconnecting || this.#standby || this.recovery && this.#socket?.readyState !== WebSocket.OPEN) {
-      this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = false;
-      return false;
-    }
+  #encodeInputPcm(pcm: Uint8Array): Buffer {
     let bytes = Buffer.from(pcm);
     if (this.binding.protocol === "openai-realtime") {
       const samples: number[] = this.#lastSample === undefined ? [] : [this.#lastSample];
@@ -653,7 +851,31 @@ export class RealtimeVoiceSession {
       this.#resamplePosition = position - (samples.length - 1) * 3; this.#lastSample = samples.at(-1);
       bytes = output.subarray(0, count * 2);
     }
-    if (bytes.length) this.#send({ type: "input_audio_buffer.append", audio: bytes.toString("base64") });
+    return bytes;
+  }
+  #sendMuteCloseSilence(): void {
+    if (!this.#hasUnclosedInputAudio || !this.#ready || this.#preview || this.#socket?.readyState !== REALTIME_WS_OPEN) return;
+    this.#hasUnclosedInputAudio = false;
+    try {
+      const bytes = this.#encodeInputPcm(new Uint8Array(REALTIME_MUTE_CLOSE_SILENCE_BYTES));
+      if (bytes.length) this.#send({ type: "input_audio_buffer.append", audio: bytes.toString("base64") });
+    } catch { /* Trailing silence is best-effort when the socket is closing or saturated. */ }
+  }
+  input(sequence: bigint, pcm: Uint8Array): boolean {
+    this.check();
+    if (!pcm.length || pcm.length % 2 || pcm.length > 32000) throw new Error("realtime_audio");
+    const digest = createHash("sha256").update(pcm).digest("hex");
+    if (sequence === this.#inputSequence && digest === this.#lastInput) return this.#lastInputAccepted;
+    if (sequence !== this.#inputSequence + 1n) throw new Error("realtime_sequence");
+    if (this.reconnecting || this.#standby || this.recovery && this.#socket?.readyState !== REALTIME_WS_OPEN) {
+      this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = false;
+      return false;
+    }
+    const bytes = this.#encodeInputPcm(pcm);
+    if (bytes.length) {
+      this.#send({ type: "input_audio_buffer.append", audio: bytes.toString("base64") });
+      this.#hasUnclosedInputAudio = true;
+    }
     this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = true; return true;
   }
   async read(sequence: bigint, captureState = CaptureState.UNSPECIFIED): Promise<AudioRead> {
@@ -662,7 +884,14 @@ export class RealtimeVoiceSession {
     if (this.#reading || sequence !== this.#outputSequence + 1n) throw new Error("realtime_sequence");
     if (captureState !== CaptureState.UNSPECIFIED && this.#captureState !== captureState) {
       if (![CaptureState.LISTENING, CaptureState.MUTED, CaptureState.DICTATION].includes(captureState)) throw new Error("realtime_capture");
-      this.#captureState = captureState; this.#wakeStandby(); this.#requestReply();
+      this.#captureState = captureState;
+      if (captureState === CaptureState.MUTED) {
+        this.#mutedSince = Date.now();
+        this.#sendMuteCloseSilence();
+      } else {
+        this.#mutedSince = undefined;
+      }
+      this.#wakeStandby(); this.#requestReply();
     }
     this.#reading = true;
     try {
@@ -747,7 +976,7 @@ export class RealtimeVoiceSession {
   get previewComplete(): boolean { return this.#previewDone && this.#chunks.length === 0; }
 
   #requestReply(): void {
-    if (!this.#ready || this.#socket?.readyState !== WebSocket.OPEN || this.#captureState === CaptureState.DICTATION
+    if (!this.#ready || this.#socket?.readyState !== REALTIME_WS_OPEN || this.#captureState === CaptureState.DICTATION
       || this.#speaking || this.#wireResponse || this.#requestedInput !== undefined || this.#handoffs?.waiting) return;
     let needsNarrationInput = false;
     if (this.#queuedInput === undefined && this.#pendingResults.size) {
@@ -799,11 +1028,15 @@ export class RealtimeVoiceSession {
   close(): void {
     if (this.#closed || this.#lifetime.signal.aborted) return;
     this.#closed = true;
+    this.#clearKeepaliveTimers();
     const socket = this.#socket;
     const wire = this.#wire;
     this.#socket = undefined;
     this.#wire = undefined;
     this.#ready = false;
+    this.#mutedSince = undefined;
+    this.#hasUnclosedInputAudio = false;
+    this.#muteKeepaliveEvents.clear();
     this.#drafts.clear(); this.#captionInput = undefined;
     this.#reconnecting = this.#standby = false; this.#pendingResults.clear();
     this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
@@ -813,9 +1046,12 @@ export class RealtimeVoiceSession {
       this.#lifetime.abort();
       wire?.abort();
     };
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (!socket || socket.readyState !== REALTIME_WS_OPEN) {
       abortTransports();
-      try { socket?.close(); } catch { /* The connection already closed. */ }
+      try {
+        if (socket?.readyState === REALTIME_WS_CONNECTING && typeof socket.terminate === "function") socket.terminate();
+        else socket?.close();
+      } catch { /* The connection already closed. */ }
       return;
     }
     const finish = () => {
