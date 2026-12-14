@@ -11,6 +11,7 @@ import type {
 } from "./model.js";
 import { runtimeCommandOwnsApplicationCommand } from "./components/composer-palette.js";
 import { requireStartedSkillLearningRun, type StartedSkillLearningRunView } from "./skill-learning-command.js";
+import type { QueuedTaskCreationPresentation } from "./offline-task-creation.js";
 
 type NewSessionFlowApi = Pick<AppController, "createSession" | "send" | "restoreFirstInputDraft">
   & Partial<Pick<AppController, "clearObjective" | "getObjective" | "listCommands" | "setObjective" | "startSkillLearning">>;
@@ -36,6 +37,7 @@ export interface NewSessionSubmissionOwner {
   readonly isCurrent: () => boolean;
   readonly contactsDialogueRequestId?: string;
   readonly preserveSourceDraft?: true;
+  readonly queueFirstInput?: (presentation: Omit<QueuedTaskCreationPresentation, "staged">) => Promise<void>;
   /** Validate an authored command against the newly created runtime, before
    * the first input can be accepted. A pre-existing task is not required. */
   readonly beforeFirstInput?: (sessionId: string) => Promise<void>;

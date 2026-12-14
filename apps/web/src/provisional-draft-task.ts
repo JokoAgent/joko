@@ -68,6 +68,7 @@ export class ProvisionalDraftTask {
 
   retire(): Promise<boolean> { return this.#serial(async () => { this.#assertCurrent(); const receipt = await this.#reconcile(); return !receipt || this.#discard(receipt); }); }
   accepted(): Promise<void> { return this.#serial(async () => { if (this.options.isCurrent()) await this.options.save(undefined); }); }
+  waitForPending(): Promise<void> { return this.#tail; }
 
   async #reconcile(): Promise<ProvisionalTaskReceipt | undefined> {
     const receipt = this.options.read();

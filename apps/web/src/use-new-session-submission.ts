@@ -123,28 +123,41 @@ export function useNewSessionSubmission(
     owner.signal.addEventListener("abort", sourceRetired, { once: true });
     setError(undefined);
     setBusy(actionKey);
+    const created = async (sessionId: string): Promise<void> => {
+      // Session creation is durable even if its initiating view retired before the response.
+      if (recentProject !== undefined && typeof original.recordRecentProject === "function") {
+        try { void original.recordRecentProject(recentProject).catch(() => undefined); } catch { /* Local history must not block durable input. */ }
+      }
+      if (!isCurrent()) return;
+      if (!owner.preserveSourceDraft) {
+        try {
+          await original.clearNewSessionDraft();
+        } catch (error) {
+          if (isCurrent()) setError(describeError(error));
+        }
+      }
+      if (!isCurrent()) return;
+      expectedSession = sessionId;
+      const destination = { kind: "session" as const, sessionId };
+      if (isSessionApplicationWindow(win.location)) {
+        // The new task's draft slot is owned by this window's committed route.
+        await new Promise<void>(resolve => original.navigate(destination, { signal: effectLifetime.signal, onSettled: resolve }));
+      } else original.navigate(destination);
+    };
+    const accepted = (acceptance: FirstInputAcceptance): void => {
+      try { owner.onFirstInputAccepted?.(acceptance); } catch { /* Usage history cannot block accepted-input presentation. */ }
+      try { acceptedObserver.current?.(acceptance, acceptanceOwner); } catch { /* Shell presentation cannot undo accepted input. */ }
+      if (acceptance.kind !== "learned" || !isCurrent()) return;
+      const distillationSessionId = acceptance.run.distillationSessionId;
+      expectedSession = distillationSessionId;
+      original.navigate({ kind: "session", sessionId: distillationSessionId });
+    };
     try {
-      await createDelayedSessionFromFirstInput(original, draft, input, async (sessionId) => {
-        // Session creation is durable even if its initiating view retired before the response.
-        if (recentProject !== undefined && typeof original.recordRecentProject === "function") {
-          try { void original.recordRecentProject(recentProject).catch(() => undefined); } catch { /* Local history must not block durable input. */ }
-        }
-        if (!isCurrent()) return;
-        if (!owner.preserveSourceDraft) {
-          try {
-            await original.clearNewSessionDraft();
-          } catch (error) {
-            if (isCurrent()) setError(describeError(error));
-          }
-        }
-        if (!isCurrent()) return;
-        expectedSession = sessionId;
-        const destination = { kind: "session" as const, sessionId };
-        if (isSessionApplicationWindow(win.location)) {
-          // The new task's draft slot is owned by this window's committed route.
-          await new Promise<void>(resolve => original.navigate(destination, { signal: effectLifetime.signal, onSettled: resolve }));
-        } else original.navigate(destination);
-      }, undefined, {
+      if (owner.queueFirstInput) {
+        await owner.queueFirstInput({ signal: effectLifetime.signal, created, accepted: sessionId => accepted({ kind: "sent", sessionId }) });
+        return;
+      }
+      await createDelayedSessionFromFirstInput(original, draft, input, created, undefined, {
         beforeFirstInput: owner.beforeFirstInput,
         disposition: owner.firstInputDisposition,
         signal: effectLifetime.signal,
@@ -156,14 +169,7 @@ export function useNewSessionSubmission(
             return prepared;
           }
         }),
-        onAccepted: (acceptance) => {
-          try { owner.onFirstInputAccepted?.(acceptance); } catch { /* Usage history cannot block accepted-input presentation. */ }
-          try { acceptedObserver.current?.(acceptance, acceptanceOwner); } catch { /* Shell presentation cannot undo accepted input. */ }
-          if (acceptance.kind !== "learned" || !isCurrent()) return;
-          const distillationSessionId = acceptance.run.distillationSessionId;
-          expectedSession = distillationSessionId;
-          original.navigate({ kind: "session", sessionId: distillationSessionId });
-        }
+        onAccepted: accepted
       });
     } catch (error) {
       if (isCurrent()) setError(describeError(error));

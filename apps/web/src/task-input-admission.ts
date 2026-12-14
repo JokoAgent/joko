@@ -186,7 +186,10 @@ export function bindTaskInputRecovery(profile: ConnectionProfile, local: TaskInp
 
 export async function replayOfflineTaskInputs(
   local: OfflineTaskInputStorage, profile: ConnectionProfile, signal: AbortSignal,
-  access: Pick<TaskInputAccess, "read" | "send" | "restored"> & { current(record: PendingTaskInput): boolean }
+  access: Pick<TaskInputAccess, "read" | "send" | "restored"> & {
+    current(record: PendingTaskInput): boolean;
+    settled?(record: PendingTaskInput, accepted: boolean): void;
+  }
 ): Promise<boolean> {
   let retry = false;
   const blocked = new Set<string>();
@@ -198,6 +201,7 @@ export async function replayOfflineTaskInputs(
     const finish = async (input: PendingTaskInput, restore: boolean) => {
       const restored = await local.finishTaskInput(profile, surface, input, restore);
       if (restored) access.restored(record.sessionId, restored);
+      access.settled?.(input, !restore);
     };
     try {
       if (issued) {

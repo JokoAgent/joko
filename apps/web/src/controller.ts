@@ -138,7 +138,7 @@ import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./c
 import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
 import { bindTaskDeletions, confirmedScheduleDraftDeletions } from "./task-deletion-receipt.js";
 import { bindTaskInputRecovery, offlineTaskInputSessionKey, replayOfflineTaskInputs, type TaskInputRecoveryApi } from "./task-input-admission.js";
-import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDestination, queuedCreationDraft, queuedTaskCreationView, replayQueuedTaskCreations, type QueuedTaskCreationView } from "./offline-task-creation.js";
+import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDestination, queuedCreationDraft, queuedTaskCreationView, replayQueuedTaskCreations, type QueuedTaskCreationPresentation, type QueuedTaskCreationView } from "./offline-task-creation.js";
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
 import { isSessionApplicationWindow, validSessionWindowId } from "./session-window-navigation.js";
@@ -502,7 +502,8 @@ export interface AppController extends OperationApi {
   clearNewSessionDraft(): Promise<void>;
   readonly queuedTaskCreations?: {
     canQueue(selection: NewSessionDraftSelection): boolean;
-    queue(draft: DelayedNewSessionDraft, source: NewSessionLocalDraft, lastSaved?: NewSessionLocalDraft): Promise<void>;
+    canStart?(selection: NewSessionDraftSelection): boolean;
+    queue(draft: DelayedNewSessionDraft, source: NewSessionLocalDraft, lastSaved?: NewSessionLocalDraft, presentation?: QueuedTaskCreationPresentation): Promise<void>;
     list(): Promise<readonly QueuedTaskCreationView[]>;
     subscribe(update: () => void): () => void;
     cancel(operationId: string): Promise<void>;
@@ -4303,6 +4304,7 @@ export function useAppController(): AppController {
   const composerDraftScope = contactsDraft === undefined ? newTaskDraftScope
     : contactsDraftOwnerMatches(contactsDraft, state.activeProfile) ? `${newTaskDraftScope}\u0000contacts` : undefined;
   const newTaskDraftOperationTailsRef = useRef(new Map<string, Promise<void>>());
+  const taskCreationPresentationRef = useRef(new Map<string, (sessionId?: string, accepted?: boolean) => void>());
   const newTaskDraftApi = useMemo(() => {
     const scope = (): string => {
       if (newTaskDraftScope === undefined) throw new Error("Connect to Joko before using a new-task draft.");
@@ -4335,33 +4337,64 @@ export function useAppController(): AppController {
         };
         const requireOwner = () => { if (!active()) throw new Error("The original new-task editor is no longer active."); };
         const targetKey = (selection: NewSessionDraftSelection) => {
-          if (!active() || connectionStateRef.current !== "offline") return;
+          if (!active()) return;
           return selection.kind === "target" ? offlineCreationTargetKey(snapshotRef.current, selection.targetId)
             : offlineDialogueBackendKey(snapshotRef.current, selection.backendId);
         };
+        const canStart = (selection: NewSessionDraftSelection) => {
+          const client = gatewayRef.current;
+          return connectionStateRef.current === "connected" && !!targetKey(selection) && !!client?.prepareQueuedTaskCreation
+            && !!client.readQueuedTaskCreation && !!client.submitQueuedTaskCreation && !!client.cancelQueuedTaskCreation && !!client.readTaskInput;
+        };
         return {
-          canQueue: selection => targetKey(selection) !== undefined,
-          queue: (draft, source, lastSaved) => {
+          canQueue: selection => connectionStateRef.current === "offline" && targetKey(selection) !== undefined,
+          canStart,
+          queue: async (draft, source, lastSaved, presentation) => {
             const { selection, ...options } = draft;
             const key = targetKey(selection), selectedTargetId = selection.kind === "target" ? selection.targetId : undefined;
             const target = snapshotRef.current.targets.find(item => item.id === selectedTargetId);
             const backendId = selection.kind === "target" ? target?.backendId : selection.backendId;
             const expected = selection.kind === "target" ? draft.expectedTargetRevision : undefined;
-            if (!key || !backendId || selection.kind === "target" && (expected === undefined || target?.revision !== expected)) {
-              throw new Error("The original workspace is unavailable for offline creation.");
+            if (!key || !backendId || (presentation ? !canStart(selection) : connectionStateRef.current !== "offline")
+              || selection.kind === "target" && (expected === undefined || target?.revision !== expected)) {
+              throw new Error("The original workspace is unavailable for queued creation.");
             }
             const linkedWorktree = selection.kind === "target" ? source.worktree?.linked : undefined;
             const ownedDraft = sessionDraftWithPersonalization({ ...options, worktree: linkedWorktree ? undefined : options.worktree,
               expectedTargetRevision: expected, targetId: selectedTargetId ?? "" },
               personalizationPromptForOwner(preferencesRef.current.personalizationPrompts, profile.serverId));
-            return enqueue(scope(), () => {
+            const operationId = randomUuid(), firstInputOperationId = randomUuid();
+            const stage = () => enqueue(scope(), () => {
+              presentation?.signal.throwIfAborted();
               if (targetKey(selection) !== key) throw new Error("The original paired workspace changed before the task could be queued.");
-              return draftStore.queueTaskCreation(profile, { revision: 1, operationId: randomUuid(), firstInputOperationId: randomUuid(),
+              return draftStore.queueTaskCreation(profile, { revision: 1, operationId, firstInputOperationId,
                 ...(selection.kind === "dialogue" ? { dialogueTargetOperationId: randomUuid() } : {}),
                 ...(linkedWorktree === undefined ? {} : { linkedWorktree }),
                 draft: ownedDraft, targetKey: key, backendId, enqueuedAt: Date.now(),
                 preparation: source.preparation }, source, lastSaved);
             });
+            if (!presentation) return stage();
+            presentation.signal.throwIfAborted();
+            const creationKey = `${owner}\u0000${operationId}`, inputKey = `${owner}\u0000${firstInputOperationId}`;
+            let finish!: () => void;
+            const pending = new Promise<void>(resolve => { finish = resolve; });
+            let revealed: Promise<void> | undefined;
+            const reveal = (id: string) => revealed ??= Promise.resolve().then(() => presentation.created(id)).catch(() => undefined);
+            presentation.signal.addEventListener("abort", finish, { once: true });
+            taskCreationPresentationRef.current.set(creationKey, id => { if (id) void reveal(id); else finish(); });
+            taskCreationPresentationRef.current.set(inputKey, (id, accepted) => {
+              if (!id) { finish(); return; }
+              void reveal(id).then(() => { if (accepted) presentation.accepted(id); }).catch(() => undefined).finally(finish);
+            });
+            try {
+              await stage();
+              presentation.staged();
+              await pending;
+            } finally {
+              taskCreationPresentationRef.current.delete(creationKey);
+              taskCreationPresentationRef.current.delete(inputKey);
+              presentation.signal.removeEventListener("abort", finish);
+            }
           },
           list: async () => {
             if (!active()) return [];
@@ -4822,6 +4855,25 @@ export function useAppController(): AppController {
     const active = () => !lifetime.signal.aborted && connectionStateRef.current === "connected" && !partnerWindowOwnerRef.current
       && activeProfileRef.current && extensionSettingsProfileKey(activeProfileRef.current) === owner
       && gatewayRef.current === client && gatewayGenerationRef.current === linkGatewayGeneration;
+    let presentationChannel: BroadcastChannel | undefined;
+    try { if (typeof BroadcastChannel === "function") presentationChannel = new BroadcastChannel("joko:task-creation-presentation"); } catch { /* Local replay also presents its own receipts. */ }
+    const present = (operationId: string, sessionId?: string, accepted?: boolean) => {
+      if (!active()) return;
+      taskCreationPresentationRef.current.get(`${owner}\u0000${operationId}`)?.(sessionId, accepted);
+    };
+    presentationChannel?.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (!Array.isArray(event.data)) return;
+      const [pairing, operationId, sessionId, generation, mutationDigest] = event.data as unknown[];
+      if (!active() || pairing !== owner || typeof operationId !== "string"
+        || !taskCreationPresentationRef.current.has(`${owner}\u0000${operationId}`)) return;
+      if (event.data.length === 2) { present(operationId); return; }
+      if (typeof sessionId !== "string" || typeof generation !== "bigint" || generation < 1n
+        || typeof mutationDigest !== "string" || !/^[0-9a-f]{64}$/u.test(mutationDigest)) return;
+      // Another window can wake the initiating editor. Only the authenticated receipt can consume its paired draft.
+      void client.readTaskInput!({ operationId, sessionId, generation, mutationDigest }, lifetime.signal).then(outcome => {
+        if (outcome === "accepted" || outcome === "rejected") present(operationId, sessionId, outcome === "accepted");
+      }).catch(() => undefined);
+    });
     let timer: ReturnType<typeof setTimeout> | undefined, running = false, requested = false, delay = 2000;
     const run = async () => {
       if (!active()) return;
@@ -4844,13 +4896,23 @@ export function useAppController(): AppController {
         ...(client.resolveQueuedLinkedWorktree ? { resolveLinkedWorktree: (row, signal) => client.resolveQueuedLinkedWorktree!(row, signal) } : {}),
         read: (row, signal) => client.readQueuedTaskCreation!(row, signal),
         submit: (row, signal) => client.submitQueuedTaskCreation!(row, signal),
-        cancel: (row, signal) => client.cancelQueuedTaskCreation!(row, signal)
+        cancel: (row, signal) => client.cancelQueuedTaskCreation!(row, signal),
+        settled: (row, id) => {
+          present(row.operationId, id);
+          if (!id && active()) presentationChannel?.postMessage([owner, row.operationId]);
+        }
       }).catch(() => true));
       const inputRetry = await replayOfflineTaskInputs(draftStore, profile, lifetime.signal, {
         current: record => !!active() && offlineOrdinaryInputKey(snapshotRef.current, record.sessionId, record.generation) === record.offline?.sessionKey,
         read: (record, signal) => client.readTaskInput!(record, signal),
         send: (id, draft, admission) => client.send(id, draft, admission),
-        restored: publishRecoveredDraft
+        restored: publishRecoveredDraft,
+        settled: (record, accepted) => {
+          present(record.operationId, record.sessionId, accepted);
+          if (active()) presentationChannel?.postMessage(record.mutationDigest
+            ? [owner, record.operationId, record.sessionId, record.generation, record.mutationDigest]
+            : [owner, record.operationId]);
+        }
       }).catch(() => true);
       running = false;
       if (active() && (createRetry || inputRetry || requested)) {
@@ -4865,7 +4927,7 @@ export function useAppController(): AppController {
     window.addEventListener("focus", wake);
     draftStore.queuedTaskCreationChanges.addEventListener("change", wake);
     return () => {
-      lifetime.abort(); clearTimeout(timer);
+      lifetime.abort(); clearTimeout(timer); presentationChannel?.close();
       window.removeEventListener("online", wake);
       window.removeEventListener("focus", wake);
       draftStore.queuedTaskCreationChanges.removeEventListener("change", wake);

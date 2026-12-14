@@ -251,6 +251,93 @@ mountedIt.each(["project", "dialogue", "linked worktree"] as const)("creates ind
   } finally { release?.(); await context?.close(); await fixture.close(); }
 });
 
+mountedIt.each(["before commit", "after commit"] as const)("recovers creation started online and interrupted %s with its durable first input", { timeout: 120_000 }, async cut => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "input.file", supported: true }] };
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [profile] });
+  const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "interrupted-creation-browser"), {
+    executablePath: browserPath, headless: true, locale: "en-US", viewport: { width: 1440, height: 900 }
+  });
+  let context: BrowserContext | undefined, releaseConnection: (() => void) | undefined, releaseReply!: () => void;
+  const blockedReply = new Promise<void>(resolve => { releaseReply = resolve; });
+  try {
+    const manager = await fixture.pair("Interrupted creation observer"), browserName = "Interrupted task creator";
+    const origin = fixture.baseUrl, targetId = fixture.targetId(), route = `#/tasks/new?target=${encodeURIComponent(targetId)}`;
+    const host = fixture.application.sessionHost, mutate = host.mutate.bind(host);
+    let interruptedOperation: string | undefined;
+    const submitted: string[] = [];
+    vi.spyOn(host, "mutate").mockImplementation(async mutation => {
+      if (mutation.kind !== "createSession") return mutate(mutation);
+      submitted.push(mutation.operationId);
+      if (interruptedOperation) return mutate(mutation);
+      if (cut === "after commit") await mutate(mutation);
+      interruptedOperation = mutation.operationId;
+      await blockedReply;
+      throw new ConnectError("The original creation request was interrupted.", Code.Unavailable);
+    });
+    context = await openBrowser();
+    const page = await context.newPage();
+    await page.goto(`${origin}/${route}`);
+    await pairMountedNode(page, fixture, browserName);
+    const owner = fixture.application.store.listConnections().find(connection => connection.state === "active" && connection.name === browserName)!;
+    const source = "Send this attachment with the original new task", bytes = "original bytes from the online form";
+    const pane = page.locator(".new-task-page"), editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
+    await editor.fill(source);
+    await pane.locator(".composer-add-menu__trigger").click();
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("menuitem", { name: /Attach image or file/u }).click();
+    await (await picker).setFiles({ name: "online-note.txt", mimeType: "text/plain", buffer: Buffer.from(bytes) });
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => interruptedOperation).toEqual(expect.any(String));
+    const [retained] = await retainedCreations(page);
+    expect(retained).toMatchObject({ createId: interruptedOperation, firstInputId: expect.any(String), file: "online-note.txt", text: source });
+    const queued = retained!;
+    expect(queued.firstInputId).not.toBe(queued.createId);
+    const before = fixture.application.store.findOperation(queued.createId);
+    if (cut === "after commit") expect(before).toMatchObject({ status: "completed", connectionId: owner.id });
+    else expect(before).toBeUndefined();
+    expect(fixture.application.store.findOperation(queued.firstInputId)).toBeUndefined();
+    await context.setOffline(true);
+    releaseConnection = fixture.suspendPublicClientConnection(owner.id);
+    await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
+    await expect.poll(() => editor.textContent()).toBe("");
+    await context.close(); context = undefined;
+    releaseReply(); releaseConnection(); releaseConnection = undefined;
+
+    context = await openBrowser();
+    const reopened = await context.newPage();
+    await reopened.goto(`${origin}/#/settings`);
+    await reconnectSavedMountedNode(reopened, origin);
+    const readCreate = async () => (await manager.clients.operation.getOperation({ operationId: queued.createId }).catch(() => undefined))?.operation;
+    await expect.poll(async () => (await readCreate())?.state, { timeout: 25_000 }).toBe(OperationState.SUCCEEDED);
+    const created = (await readCreate())!, id = sessionIdFrom(created);
+    expect(created.connectionId).toBe(owner.id);
+    expect(fixture.application.store.getSession(id).descriptor.targetId).toBe(targetId);
+    await expect.poll(() => fixture.application.store.listQueueItems({ sessionId: id }).map(item => [item.operationId, item.body.text]), { timeout: 25_000 })
+      .toEqual([[queued.firstInputId, source]]);
+    const input = (await manager.clients.operation.getOperation({ operationId: queued.firstInputId })).operation;
+    const payload = input?.mutation?.payload;
+    expect(input?.connectionId).toBe(owner.id);
+    expect(payload?.case === "sendInput" && payload.value.input?.parts.flatMap(({ content }) =>
+      content.case === "file" ? [content.value.sha256Hex] : [])).toEqual([createHash("sha256").update(bytes).digest("hex")]);
+    expect(submitted).toEqual(cut === "after commit" ? [queued.createId] : [queued.createId, queued.createId]);
+    expect(new URL(reopened.url()).hash).toContain("/settings");
+    await expect.poll(() => retainedCreations(reopened)).toEqual([]);
+
+    // The same connected path still opens a task when its initiating form stays active.
+    if (cut === "before commit") {
+      await reopened.evaluate(value => { location.hash = value; }, route);
+      await reopened.locator(".new-task-page .composer-rich-editor__content[contenteditable=true]").fill("Open this connected task");
+      await reopened.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.poll(() => submitted.length).toBe(3);
+      const current = async () => (await manager.clients.operation.getOperation({ operationId: submitted[2]! }).catch(() => undefined))?.operation;
+      await expect.poll(async () => (await current())?.state).toBe(OperationState.SUCCEEDED);
+      const next = sessionIdFrom((await current())!);
+      await expect.poll(() => new URL(reopened.url()).hash).toContain(`/tasks/${encodeURIComponent(next)}`);
+      await expect.poll(() => fixture.application.store.listQueueItems({ sessionId: next }).map(item => item.body.text)).toEqual(["Open this connected task"]);
+    }
+  } finally { releaseReply(); releaseConnection?.(); await context?.close(); await fixture.close(); }
+});
+
 function retainedCreations(page: Page) {
   type RetainedCreation = { createId: string; firstInputId: string; text: string; file?: string; dialogueTargetId?: string; linked?: string };
   return page.evaluate(() => new Promise<readonly RetainedCreation[]>((resolve, reject) => {

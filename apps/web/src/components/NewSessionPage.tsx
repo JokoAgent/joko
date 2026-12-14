@@ -1838,12 +1838,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (hasInput && !prewarmInputIntent && !voice.active) return;
     let retired = false;
     const run = async (): Promise<void> => {
+      if (retired || submittingRef.current) return;
       try {
         if ((hasInput || voice.active) && prewarmDraft) {
           if (projectConversion && configurationPlanner) {
             if (prewarmConversion.current?.scope !== conversionScope) {
               const preview = await inspectProjectConfiguration(controller, projectConversion, configurationPlanner, () => !retired).catch(() => undefined);
-              if (retired) return;
+            if (retired || submittingRef.current) return;
               prewarmConversion.current = { scope: conversionScope, available: (preview?.candidates.length ?? 0) > 0 };
             }
             if (prewarmConversion.current?.available === true) return;
@@ -2602,10 +2603,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               text: objectiveCommand.text ?? ""
             });
     const clearDraftOnAccepted = options.clearDraftOnAccepted === true || objectiveCommand !== undefined || personalCommand !== undefined;
-    const clearAcceptedSource = (queued = false): void => {
+    const clearAcceptedSource = (queued = false): boolean => {
       if ((!clearDraftOnAccepted && !queued) || !mountedRef.current
         || editorDocumentRef.current !== sourceDraft || attachmentsRef.current !== sourceAttachments
-        || browserCommentsRef.current !== sourceBrowserComments) return;
+        || browserCommentsRef.current !== sourceBrowserComments) return false;
       const clearedDocument = emptyComposerDocument();
       if (queued) {
         queuedEmptyDocumentRef.current = clearedDocument;
@@ -2629,6 +2630,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setAttachmentError(undefined);
       setDraftError(undefined);
       voiceDictionaryLearning.clear();
+      return true;
     };
     const allowedPermissions = execution.permissionModes;
     const resolvedPermission = allowedPermissions.includes(permissionMode) ? permissionMode : allowedPermissions[0] ?? "ask";
@@ -2643,10 +2645,26 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         groupId: selectedGroupId, expectedRevision: groupRevision,
         hasImages: sourceAttachments.some(attachment => attachment.kind === "image") || sourceBrowserComments.length > 0
       } : undefined;
+    const canStageOrdinaryTask = useComposer && !firstInputDisposition && !beforeFirstInput && groupCatalogReady
+      && !sourceInput.builtinSkillIntent && !composerBuiltInCommand(sourceText, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
+    const stagedDraft: DelayedNewSessionDraft | undefined = selection === undefined ? undefined : {
+      selection, expectedTargetRevision: selected?.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
+      providerId: selectedModel?.providerId ?? "", modelId: selectedModel?.modelId ?? "",
+      ...(execution.effortSelectable && effort.length > 0 ? { effort } : {}), fastMode: execution.fastModeSelectable && fastMode,
+      permissionMode: resolvedPermission, planMode: execution.planModeSupported && planMode,
+      ...(taskModelGroup === undefined ? {} : { taskModelGroup }), ...(worktree === undefined ? {} : { worktree })
+    };
+    const stagedForm = (form: NewSessionLocalDraft, destination: NewSessionDraftSelection): NewSessionLocalDraft => ({ ...form,
+      selection: destination, nativeStart: { kind: "fresh" }, preparation: preparationRef.current,
+      text: sourceText, editorDocument: sourceEditorDocument, mentions: sourceMentions, inlineMentionRanges: sourceRanges,
+      attachments: sourceAttachments, browserComments: sourceBrowserComments, extraDirectoryIds: sourceInput.extraDirectoryIds,
+      voiceDictation: sourceInput.voiceDictation,
+      worktree: { enabled: worktreeEnabled, refreshRemote: refreshWorktreeRemote, sourceRef: worktreeSourceRef,
+        ...(worktreeMode === "existing" && wtExistingWorktree ? { linked: { worktreeKey: wtExistingWorktree.worktreeKey, branch: wtExistingWorktree.branch } } : {}) }
+    });
     if (queueOffline) {
       const current = latestDraftRef.current;
-      if (!taskQueue || !current || !selection || !useComposer || firstInputDisposition || beforeFirstInput || !groupCatalogReady
-        || composerBuiltInCommand(sourceText, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true })) return;
+      if (!taskQueue || !current || !stagedDraft || !canStageOrdinaryTask) return;
       const attempt = {};
       submissionRef.current = attempt;
       submittingRef.current = true;
@@ -2656,18 +2674,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         if (!mountedRef.current || submissionRef.current !== attempt || submissionScopeRef.current !== sourceScope
           || submissionEpochRef.current !== sourceEpoch || editorDocumentRef.current !== sourceDraft
           || attachmentsRef.current !== draftAttachments || browserCommentsRef.current !== draftComments) return;
-        await taskQueue.queue({
-          selection, expectedTargetRevision: selected?.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
-          providerId: selectedModel?.providerId ?? "", modelId: selectedModel?.modelId ?? "",
-          ...(execution.effortSelectable && effort.length > 0 ? { effort } : {}), fastMode: execution.fastModeSelectable && fastMode,
-          permissionMode: resolvedPermission, planMode: execution.planModeSupported && planMode,
-          ...(taskModelGroup === undefined ? {} : { taskModelGroup }), ...(worktree === undefined ? {} : { worktree })
-        }, { ...current.draft, text: sourceText, editorDocument: sourceEditorDocument, mentions: sourceMentions, inlineMentionRanges: sourceRanges,
-          attachments: sourceAttachments, browserComments: sourceBrowserComments, extraDirectoryIds: sourceInput.extraDirectoryIds,
-          voiceDictation: sourceInput.voiceDictation,
-          worktree: { enabled: worktreeEnabled, refreshRemote: refreshWorktreeRemote, sourceRef: worktreeSourceRef,
-            ...(worktreeMode === "existing" && wtExistingWorktree ? { linked: { worktreeKey: wtExistingWorktree.worktreeKey, branch: wtExistingWorktree.branch } } : {}) }
-        }, lastSavedDraftRef.current);
+        await taskQueue.queue(stagedDraft, stagedForm(current.draft, stagedDraft.selection), lastSavedDraftRef.current);
         if (submissionScopeRef.current === sourceScope && editorDocumentRef.current === sourceDraft) {
           clearAcceptedSource(true);
         }
@@ -2697,6 +2704,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     };
     const attempt = {}; submissionRef.current = attempt;
     const request = new AbortController(); submissionAbortRef.current = request;
+    let sourceStaged = false;
     const contactsDialogue = contactsDraft === undefined ? undefined : contactsDialogueRef.current;
     const owner: NewSessionSubmissionOwner = {
       ownerDocument,
@@ -2711,7 +2719,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       isCurrent: () => submissionScopeRef.current === sourceScope && submissionEpochRef.current === sourceEpoch && submissionRef.current === attempt
         && !request.signal.aborted && (capture ? captureValidity.current : personalCommand !== undefined ? personalDevelopmentSupported : submissionValidityRef.current)
         && voiceRoot?.isConnected === true && voiceRoot.ownerDocument === ownerDocument && !ownerWindow.closed
-        && editorDocumentRef.current === sourceDraft && attachmentsRef.current === draftAttachments && browserCommentsRef.current === draftComments
+        && (sourceStaged ? editorDocumentRef.current === queuedEmptyDocumentRef.current && attachmentsRef.current.length === 0 && browserCommentsRef.current.length === 0
+          : editorDocumentRef.current === sourceDraft && attachmentsRef.current === draftAttachments && browserCommentsRef.current === draftComments)
         && newTaskMentionsAllowed(sourceMentions, mentionPolicyRef.current, workspaceIdRef.current)
         && composerDirectoryReferencesAllowed(sourceEditorDocument, mentionPolicyRef.current.directories, workspaceIdRef.current)
     };
@@ -2806,6 +2815,21 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
             if (!owner.isCurrent()) return;
           }
         }
+      }
+      if (canStageOrdinaryTask && startKind === "fresh" && contactsDialogue === undefined && stagedDraft
+        && taskQueue?.canStart?.(stagedDraft.selection) && preparationRef.current?.adoptOperationId === undefined) {
+        await provisionalTask.waitForPending();
+        if (!owner.isCurrent()) return;
+        const latest = latestDraftRef.current;
+        if (!latest) throw new Error(t("composer.inputUnavailable"));
+        await onSubmit(stagedDraft, sourceInput, { ...owner, preserveSourceDraft: true,
+          queueFirstInput: presentation => taskQueue.queue(stagedDraft, stagedForm(latest.draft, stagedDraft.selection), lastSavedDraftRef.current, {
+            ...presentation, staged: () => {
+              const profile = controllerRef.current.state.activeProfile;
+              if (profile && `${profile.serverId}\u0000${profile.id}` === profileScope) sourceStaged = clearAcceptedSource(true);
+            }
+          }) });
+        return;
       }
       if (!capture && taskModelGroup !== undefined && !await provisionalTask.retire()) {
         throw new Error(t("newTask.projectConversion.preparationPending"));

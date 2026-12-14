@@ -38,6 +38,13 @@ export interface QueuedTaskCreationView {
   readonly canCancel: boolean;
 }
 
+export interface QueuedTaskCreationPresentation {
+  readonly signal: AbortSignal;
+  staged(): void;
+  created(sessionId: string): void | Promise<void>;
+  accepted(sessionId: string): void;
+}
+
 export type TaskCreationObservation =
   | { readonly state: "missing" | "unconfirmed" | "rejected" | "bindingChanged" }
   | { readonly state: "created"; readonly sessionId: string; readonly backendId: string; readonly generation: bigint };
@@ -100,12 +107,13 @@ export function queuedTaskCreationReceipt(row: QueuedTaskCreation, connectionId:
     const result = operation.result?.payload;
     if (result?.case === "session" && result.value.sessionId && !result.value.provisionalDraftId) {
       const session = result.value, observed = session.nativeBinding?.runtimeGeneration, request = payload.value;
-      const generation = operation.result?.createdTaskRuntimeGeneration ?? (observed === 1n && !request.reuseProvisionalSessionId ? observed : undefined);
+      const generation = operation.result?.createdTaskRuntimeGeneration ?? (observed === 1n ? observed : undefined);
       const model = request.taskModelGroup ? undefined : request.model?.model;
       const backendMatches = session.backendId === row.backendId || !!request.taskModelGroup && !!session.backendId
         && session.nativeBinding?.backendId === session.backendId;
       if (!generation || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER) || generation !== observed || !backendMatches
-        || session.targetId !== draft.targetId || session.archived || session.state === SessionState.CLOSED
+        || session.targetId !== draft.targetId || request.reuseProvisionalSessionId && session.sessionId !== request.reuseProvisionalSessionId
+        || session.archived || session.state === SessionState.CLOSED
         || session.permissionMode !== request.permissionMode || session.planMode !== request.planMode
         || model && (session.model?.model?.providerId !== model.providerId || session.model?.model?.modelId !== model.modelId)) return { state: "bindingChanged" };
       return { state: "created", sessionId: session.sessionId, backendId: session.backendId, generation };
@@ -128,6 +136,7 @@ interface QueuedTaskCreationAccess {
   read(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   submit(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   cancel(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
+  settled?(row: QueuedTaskCreation, sessionId?: string): void;
 }
 
 export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQueuedTaskCreations" | "updateQueuedTaskCreation" | "finishQueuedTaskCreation">,
@@ -135,7 +144,7 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
   let retry = false;
   for (const { record, form } of await local.listQueuedTaskCreations(profile)) {
     if (signal.aborted || !access.current()) break;
-    if (record.failure) continue;
+    if (record.failure) { access.settled?.(record); continue; }
     let row = record;
     const assertCurrent = () => { if (signal.aborted || !access.current()) throw new Error("The original task creation connection changed."); };
     const update = async (patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure" | "destination" | "destinationStarted">>) => {
@@ -143,6 +152,7 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
       const saved = await local.updateQueuedTaskCreation(profile, row, patch);
       if (!saved) throw new Error("The queued task changed in another window.");
       row = saved;
+      if (row.failure) access.settled?.(row);
       assertCurrent();
     };
     try {
@@ -195,7 +205,8 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
         if (!key) { retry = true; continue; }
         const input: PendingTaskInput = { sessionId: outcome.sessionId, generation: outcome.generation, operationId: row.firstInputOperationId,
           offline: { surface: "application", sessionKey: key, enqueuedAt: row.enqueuedAt, preview: queuedTaskCreationView(row, form).preview.slice(0, 120) } };
-        if (!await local.finishQueuedTaskCreation(profile, row, input)) retry = true;
+        if (await local.finishQueuedTaskCreation(profile, row, input)) access.settled?.(row, outcome.sessionId);
+        else retry = true;
       } else retry = true;
     } catch (error) {
       if (signal.aborted || !access.current()) break;
