@@ -16,6 +16,7 @@ import {
   CompactSessionOutcome,
   CompactionState,
   CredentialKind,
+  DeviceKind,
   EntityKind,
   InstallationState,
   InputPartSchema,
@@ -1242,7 +1243,7 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
       upstreamBytes.set(example.id, bytes);
       await writeFile(join(upstream, `${example.id}.jsonl`), bytes);
     }
-    const { clients, connectionId } = await fixture.pair("External history owner");
+    const { clients, connectionId } = await fixture.pair("External history owner", DeviceKind.WEB);
     const keys = matrix.map(example => `pi:${example.id}`);
     const scan = await clients.externalSessionImport.scanExternalSessions({ source: "pi", includeHidden: true, force: true });
     expect(scan.candidates.map(item => item.key).sort()).toEqual([...keys].sort());
