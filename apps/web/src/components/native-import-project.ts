@@ -9,13 +9,13 @@ export interface NativeImportProject {
 }
 
 export function nativeImportProject(
-  target: TargetView | undefined, workspace: WorkspaceView | undefined, backend: BackendView | undefined
+  target: TargetView | undefined, workspace: WorkspaceView | undefined, backend: BackendView | undefined, externalHistory: boolean
 ): NativeImportProject | undefined {
   if (!target || !workspace || !backend || target.id === "" || target.archived || target.error !== undefined
     || !target.trusted || target.remoteWorkspace !== undefined || target.workspaceId !== workspace.id
     || !workspace.trusted || workspace.remoteWorkspace !== undefined || workspace.kind !== "userProject"
     || !workspace.serverPath.trim() || target.backendId !== backend.id
-    || backend.capabilities.get("session.catalog")?.supported !== true) return undefined;
+    || !externalHistory && backend.capabilities.get("session.catalog")?.supported !== true) return undefined;
   return {
     id: target.id, name: target.name, backendId: backend.id, directory: workspace.serverPath,
     scopeKey: JSON.stringify([target.id, backend.id, workspace.id, workspace.serverPath])

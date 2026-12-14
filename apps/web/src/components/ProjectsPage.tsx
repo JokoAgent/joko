@@ -221,7 +221,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
       const resourceCount = projectResources.length;
       const awaitingApproval = projectResources.filter((resource) => resource.state === "discovered" || resource.state === "awaitingApproval").length;
       const resourceDiscoverySupported = target.trusted && projectSupportsResourceDiscovery(backend, target.remoteWorkspace);
-      const importProject = nativeImportProject(target, workspace, backend);
+      const importProject = nativeImportProject(target, workspace, backend, controller.externalSessionImport !== undefined);
       return <article ref={(node) => { if (node === null) projectRefs.current.delete(target.id); else projectRefs.current.set(target.id, node); }} tabIndex={-1} className={cx("project-card", target.archived && "is-archived", focusProjectId === target.id && "is-focused")} key={target.id}>
         <header><span className="project-card__icon"><FolderKanban aria-hidden="true" /></span><div><h2>{target.name}</h2><p>{workspace?.serverPath || workspace?.name || target.workspaceName}</p></div><StatusDot state={target.error === undefined ? backend?.health ?? "unavailable" : "error"} label={target.error ?? backend?.health ?? "unavailable"} /></header>
         <dl><div><dt>{t("controls.backend")}</dt><dd>{backend?.name ?? target.backendId}</dd></div><div><dt>{t("projects.workspaceType")}</dt><dd>{workspace?.kind === "managedDialogue" ? t("projects.managed") : t("projects.userProject")}</dd></div><div><dt>{t("projects.tasks")}</dt><dd>{taskCount}</dd></div></dl>

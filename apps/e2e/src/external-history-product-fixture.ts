@@ -82,6 +82,7 @@ async function verifyProjectImport(page: Page, fixture: RealPiSystemFixture): Pr
   await page.waitForURL(/#\/settings\/import\?project=workspace-real-pi$/u);
   const panel = page.getByTestId("external-session-import-panel");
   await panel.getByRole("searchbox", { name: "Filter by title, project, or path" }).fill("Scoped history");
+  await panel.getByRole("checkbox", { name: "Scoped history recent", exact: true }).waitFor();
   const visible = () => panel.getByRole("checkbox", { name: /^Scoped history /u }).evaluateAll(els =>
     els.map(el => el.getAttribute("aria-label")).sort());
   await expect.poll(visible).toEqual(["Scoped history monthly", "Scoped history older", "Scoped history recent"]);
@@ -95,5 +96,9 @@ async function verifyProjectImport(page: Page, fixture: RealPiSystemFixture): Pr
   await batch.getByText("Import finished: 1 ready · 0 need folder · 0 failed", { exact: true }).waitFor();
   await batch.getByTestId("external-import-item-pi:scoped-recent").getByRole("button", { name: "Open task", exact: true }).click();
   await page.getByText("Scoped history recent", { exact: true }).last().waitFor();
-  expect(fixture.application.store.listSessions()).toHaveLength(4);
+  const sessions = fixture.application.store.listSessions();
+  expect(sessions).toHaveLength(4);
+  expect(sessions.find(session => session.descriptor.title === "Scoped history recent")?.descriptor).toMatchObject({
+    backendId: "pi", targetId: "workspace-real-pi"
+  });
 }

@@ -2,6 +2,9 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { create } from "@bufbuild/protobuf";
+import type { ExternalSessionImportClient } from "@joko/connection-transport";
+import { ScanExternalSessionsResponseSchema } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
@@ -307,6 +310,23 @@ describe("TaskImportSettings", () => {
     expect(host.querySelector(".task-import-list__empty")?.textContent).toBe("settings.sessionImport.noCandidates");
     await render(importProjectIdFromHash(cleared));
     expect(host.querySelector(".task-import-list__empty")?.textContent).toContain("settings.sessionImport.noneFound");
+  });
+
+  it("scans external history in the selected project without requiring a native catalog", async () => {
+    const scan = vi.fn(async () => create(ScanExternalSessionsResponseSchema));
+    const external: ExternalSessionImportClient = { scan, getJob: async () => undefined, start: vi.fn(), cancel: vi.fn(), relocate: vi.fn(), async *watch() {} };
+    const current = { ...controller({ scanNativeSessionCatalog: async () => catalog([]) }),
+      externalSessionImport: () => external };
+    const { host, render } = projectImportFixture(current, "external-only-project", () => undefined, false);
+    await render("orchard");
+    expect(host.querySelector('[data-testid="external-session-import-panel"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("settings.sessionImport.unavailableTitle");
+    expect(current.scanNativeSessionCatalog).not.toHaveBeenCalled();
+    expect(scan).toHaveBeenCalledExactlyOnceWith({ projectDir: "c:/orchard/", force: false, includeHidden: false });
+
+    await render("missing");
+    expect(host.textContent).toContain("settings.sessionImport.projectUnavailable");
+    expect(scan).toHaveBeenCalledTimes(1);
   });
 
   it("starts exactly 50 eligible imports totaling exactly 1 GiB without a bulk review", async () => {
@@ -1085,8 +1105,8 @@ describe("TaskImportSettings", () => {
   });
 });
 
-function projectImportFixture(current: AppController, key: string, runAction: RunAction) {
-  const source = backend(key, true, "Local source");
+function projectImportFixture(current: AppController, key: string, runAction: RunAction, catalogSupported = true) {
+  const source = backend(key, catalogSupported, "Local source");
   const targets = ["Orchard", "Pear"].map((name) => ({
     id: name.toLowerCase(), backendId: source.id, name, workspaceId: "workspace-" + name, workspaceName: name,
     revision: 1n, trusted: true, archived: false, pinned: false

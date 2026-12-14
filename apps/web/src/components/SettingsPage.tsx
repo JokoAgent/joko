@@ -1909,11 +1909,11 @@ interface TaskImportSettingsProps {
 }
 
 export function TaskImportSettings(props: TaskImportSettingsProps): JSX.Element {
-  const { projectId, snapshot, t, onClearProject } = props;
+  const { controller, projectId, snapshot, t, onClearProject } = props;
   const target = projectId === undefined ? undefined : snapshot.targets.find((candidate) => candidate.id === projectId);
   const project = target && nativeImportProject(target,
     snapshot.workspaces.find((workspace) => workspace.id === target.workspaceId),
-    snapshot.backends.find((backend) => backend.id === target.backendId));
+    snapshot.backends.find((backend) => backend.id === target.backendId), controller.externalSessionImport !== undefined);
   if (projectId !== undefined && !project) return <div className="task-import-empty" role="status">
     <strong>{t("settings.sessionImport.projectUnavailable")}</strong>
     <Button onClick={onClearProject}>{t("settings.sessionImport.clearProject")}</Button>
@@ -2440,6 +2440,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   };
   const projectCount = currentItems.filter((item) => item.candidate.placement === "project").length;
   const dialogueCount = currentItems.length - projectCount;
+  const showNativeCatalog = sources.length > 0 || !project || !controller.externalSessionImport;
   const failedWithoutResults = scan?.items.length === 0 && scan.failedSources.size === sources.length;
   const emptyCatalog = !project && scan?.items.length === 0 && scan.failedSources.size === 0;
   const renderItem = (item: NativeImportItem, direct = false): JSX.Element => {
@@ -2458,10 +2459,10 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         {project
           ? <Button disabled={importing} onClick={onClearProject}>{t("settings.sessionImport.clearProject")}</Button>
           : <Button disabled={onImportPortable === undefined} title={onImportPortable === undefined ? t("portable.importUnavailable") : undefined} onClick={onImportPortable}><FileInput aria-hidden="true" />{t("settings.sessionImport.packageAction")}</Button>}
-        <Button tone="primary" disabled={importing || scanning || sources.length === 0} onClick={() => void runScan(true)}><RefreshCw className={cx(scanning && "is-spinning")} aria-hidden="true" />{scanning ? t("settings.sessionImport.scanning") : t("settings.sessionImport.scan")}</Button>
+        {showNativeCatalog && <Button tone="primary" disabled={importing || scanning || sources.length === 0} onClick={() => void runScan(true)}><RefreshCw className={cx(scanning && "is-spinning")} aria-hidden="true" />{scanning ? t("settings.sessionImport.scanning") : t("settings.sessionImport.scan")}</Button>}
       </div>
     </header>
-    <NativeCatalogAdoptionRecovery controller={controller} t={t} refreshKey={adoptionRefresh} onResolved={() => {
+    {showNativeCatalog && <><NativeCatalogAdoptionRecovery controller={controller} t={t} refreshKey={adoptionRefresh} onResolved={() => {
       void controller.refresh().catch(() => undefined);
       void runScan(true).catch(() => undefined);
     }} />
@@ -2576,7 +2577,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
               </Button>
             </footer>
           </>}
-    </section>
+    </section></>}
     {controller.externalSessionImport && (
       <ExternalSessionImportPanel
         key={JSON.stringify([scanCacheKey, externalJobId])}

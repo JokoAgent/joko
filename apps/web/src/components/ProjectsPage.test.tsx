@@ -46,6 +46,29 @@ it("links only a trusted local catalog project to native import without exposing
   expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "settings" }, { exactHash: "#/settings/import?project=local+%2B%26%2F%23" });
 });
 
+it("links a trusted Pi project to external history when the owner gateway supports it", async () => {
+  const navigate = vi.fn<AppController["navigate"]>();
+  const controller = { state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES }, navigate,
+    externalSessionImport: vi.fn() } as unknown as AppController;
+  const local: TargetView = { id: "local-pi", backendId: "pi", name: "Pi project", workspaceId: "local", workspaceName: "Local",
+    revision: 1n, trusted: true, pinned: false, archived: false };
+  const remote: TargetView = { ...local, id: "remote-pi", workspaceId: "remote", name: "Peer project",
+    remoteWorkspace: { kind: "device_peer", controllerDeviceId: "owner", targetDeviceId: "peer", workspaceRoot: "/remote" } };
+  const snapshot: AppSnapshot = { ...emptySnapshot(), targets: [local, remote],
+    workspaces: [local, remote].map(target => ({ id: target.workspaceId, targetId: target.id, name: target.name, kind: "userProject",
+      serverPath: `/${target.workspaceId}/project`, trusted: true, dirty: false, entries: [] })),
+    backends: [{ id: "pi", name: "Pi", version: "1", health: "healthy", capabilities: new Map() }] };
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host); roots.push(root);
+  await act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot}
+    t={(key) => key} onOpenNavigation={() => undefined} runAction={() => undefined} prepareSessionRemoval={async () => undefined} />));
+  const actions = [...host.querySelectorAll<HTMLButtonElement>(".project-card button")]
+    .filter(item => item.textContent === "settings.sessionImport.projectAction");
+  expect(actions).toHaveLength(1);
+  await act(async () => actions[0]!.click());
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "settings" }, { exactHash: "#/settings/import?project=local-pi" });
+});
+
 it("discovers registered remote project resources through the existing trust and capability gate with visible retry and approval status", async () => {
   const discoverProjectResources = vi.fn().mockRejectedValueOnce(new Error("Remote project is offline.")).mockResolvedValue(undefined);
   const controller = { state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES }, discoverProjectResources } as unknown as AppController;

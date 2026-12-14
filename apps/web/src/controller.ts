@@ -4441,10 +4441,12 @@ export function useAppController(): AppController {
       stop?.();
     };
   }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, linkGatewayGeneration]);
+  const externalHistoryAvailable = state.connectionState === "connected" && !state.sessionAccess
+    && state.taskSource?.kind !== "joined" && artifactGateway?.externalSessionImport !== undefined;
   const openExternalSessionImport = useCallback<NonNullable<AppController["externalSessionImport"]>>((signal) => {
-    if (state.connectionState !== "connected" || state.sessionAccess || state.taskSource?.kind === "joined") return undefined;
+    if (!externalHistoryAvailable) return undefined;
     return artifactGateway?.externalSessionImport?.(signal);
-  }, [artifactGateway, state.connectionState, state.sessionAccess, state.taskSource?.kind]);
+  }, [artifactGateway, externalHistoryAvailable]);
   const readDraft = useCallback<AppController["readDraft"]>(async (sessionId) => {
     if (draftServerId === undefined || draftProfileId === undefined) return Promise.reject(new Error("Connect to Joko before reading a task draft."));
     return withDraftSurface(sessionId, surface => requireLocal(draftStore).readDraft(draftServerId, draftProfileId, sessionId, surface), "current-task");
@@ -5381,7 +5383,7 @@ export function useAppController(): AppController {
     saveDraft,
     openPairedDraft,
     openNewComposerDraft,
-    externalSessionImport: openExternalSessionImport,
+    externalSessionImport: externalHistoryAvailable ? openExternalSessionImport : undefined,
     readDraftSnapshot,
     saveDraftIfRevision,
     readPendingMessageFork,
