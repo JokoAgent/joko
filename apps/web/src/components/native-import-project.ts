@@ -30,6 +30,14 @@ export function importProjectIdFromHash(hash: string): string | undefined {
   return ids.length === 0 ? undefined : ids.length === 1 ? ids[0] : "";
 }
 
+export function importJobIdFromHash(hash: string): string | undefined {
+  const query = hash.indexOf("?");
+  if (query < 0) return undefined;
+  const jobs = new URLSearchParams(hash.slice(query + 1)).getAll("job");
+  if (jobs.length === 0) return undefined;
+  return jobs.length === 1 && /^[A-Za-z0-9._:-]{1,160}$/u.test(jobs[0]!) ? jobs[0] : "";
+}
+
 export function withoutImportProject(hash: string): string {
   const query = hash.indexOf("?");
   const params = new URLSearchParams(query < 0 ? "" : hash.slice(query + 1));

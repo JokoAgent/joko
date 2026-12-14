@@ -39,6 +39,7 @@ import {
   X
 } from "lucide-react";
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import { ensureNewSessionModelProject } from "../new-session-model-project.js";
 import { contactsDraftOwnerMatches, type ContactsDraftOwner } from "../contacts-draft.js";
 import { resolveNewSessionModelRequest } from "../new-session-provider-model.js";
@@ -92,6 +93,7 @@ import { resourceKindsForBackend } from "../resource-capabilities.js";
 import { composerDocumentIsPlainTextInvocation } from "../skill-learning-command.js";
 import { resolveRecentProject, subscribeRecentProjectsChange, type RecentProject } from "../recent-projects.js";
 import { homeSuggestionPromptKey, type HomeSuggestionId } from "../home-suggestions.js";
+import { HomeEmptyImportCard } from "./HomeEmptyImportCard.js";
 import {
   currentComposerPlatform,
   resolveComposerAttachmentPolicy,
@@ -229,6 +231,10 @@ interface NewTaskInlineMentionActivation extends ComposerInlineMentionActivation
 /** Delayed-create route rendered within Joko's visual language. */
 export function NewSessionPage({ controller, snapshot, initialTargetId, initialDialogueBackendId, recommendationNonce, initialModel, contactsDraft, projectPickerRequest, onProjectPickerRequestConsumed, regionCaptureAttachment, onRegionCaptureConsumed, navigationOpen, t, onOpenNavigation, onClose, onSubmit }: NewSessionPageProps): JSX.Element {
   const contactsOwnerCurrent = contactsDraft === undefined || contactsDraftOwnerMatches(contactsDraft, controller.state.activeProfile);
+  const externalImportProfile = controller.state.activeProfile;
+  const externalImportConnection = controller.state.sessionAccess || controller.state.taskSource?.kind === "joined"
+    ? undefined : authenticatedConnectionKey(controller.state);
+  const externalImportOwner = externalImportProfile && JSON.stringify([externalImportProfile.serverId, externalImportProfile.deviceId]);
   const projectTargets = contactsDraft === undefined ? snapshot.targets.filter((target) => !target.archived) : [];
   const activeTargets = newSessionTargets(projectTargets, snapshot.settings.backendSettings).filter((target) => {
     const candidate = snapshot.backends.find((backend) => backend.id === target.backendId);
@@ -3566,6 +3572,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           </span></div>
         </div>
 
+        {externalImportConnection !== undefined && externalImportOwner !== undefined && contactsDraft === undefined
+          && controller.externalSessionImport && <HomeEmptyImportCard key={externalImportConnection} ownerId={externalImportOwner}
+            locale={controller.state.effectiveLocale} hasTasks={snapshot.sessions.some(task => !task.hidden)}
+            getClient={controller.externalSessionImport} onOpenImport={(jobId) => {
+              const exactHash = jobId === undefined ? "#/settings/import" : `#/settings/import?${new URLSearchParams({ job: jobId })}`;
+              controller.navigate({ kind: "settings" }, { exactHash });
+            }} />}
         <HomeSuggestionList
           t={t}
           extensionEntries={applicableExtensionSuggestions}

@@ -8,7 +8,7 @@ import { ProviderAccountBalance } from "./ProviderAccountBalance.js";
 import { ProviderAccountResets } from "./ProviderAccountResets.js";
 import { NativeCatalogAdoptionRecovery } from "./NativeCatalogAdoptionRecovery.js";
 import { ExternalSessionImportPanel } from "./ExternalSessionImportPanel.js";
-import { importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
+import { importJobIdFromHash, importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { capabilityNames, type ProviderModelWithdrawalReview } from "@joko/contracts";
 import {
@@ -377,7 +377,7 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
             {section === "automation" && <SettingsPageSection id="automation"><AutomationSettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} onSuccess={showSuccess} t={t} /></SettingsPageSection>}
             {section === "import" && <SettingsPageSection id="import">
               <TaskImportSettings controller={controller} snapshot={snapshot} onImportPortable={onImportPortableSession}
-                projectId={importProjectIdFromHash(navigationHash)} onClearProject={clearImportProject}
+                projectId={importProjectIdFromHash(navigationHash)} externalJobId={importJobIdFromHash(navigationHash)} onClearProject={clearImportProject}
                 runAction={runAction} onSuccess={showSuccess} t={t} />
             </SettingsPageSection>}
             {section === "contacts" && <SettingsPageSection id="contacts"><ContactsSettings key={controller.state.activeProfile?.id ?? "disconnected"} controller={controller} locale={locale} t={t} /></SettingsPageSection>}
@@ -1901,6 +1901,7 @@ interface TaskImportSettingsProps {
   readonly snapshot: AppSnapshot;
   readonly onImportPortable?: () => void;
   readonly projectId?: string;
+  readonly externalJobId?: string;
   readonly onClearProject?: () => void;
   readonly runAction: RunAction;
   readonly onSuccess: (text: string) => void;
@@ -1920,7 +1921,7 @@ export function TaskImportSettings(props: TaskImportSettingsProps): JSX.Element 
   return <NativeImportWorkbench key={project?.scopeKey ?? "all"} {...props} project={project} />;
 }
 
-function NativeImportWorkbench({ controller, snapshot, onImportPortable, project, onClearProject, runAction, onSuccess, t }:
+function NativeImportWorkbench({ controller, snapshot, onImportPortable, project, externalJobId, onClearProject, runAction, onSuccess, t }:
   TaskImportSettingsProps & { readonly project?: NativeImportProject }): JSX.Element {
   const sources = useMemo<readonly NativeImportSource[]>(() => snapshot.backends
     .filter((backend) => (!project || backend.id === project.backendId) && backend.capabilities.get("session.catalog")?.supported === true)
@@ -2578,9 +2579,10 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     </section>
     {controller.externalSessionImport && (
       <ExternalSessionImportPanel
-        key={scanCacheKey}
+        key={JSON.stringify([scanCacheKey, externalJobId])}
         getClient={controller.externalSessionImport}
         projectDirectory={project?.directory}
+        initialJobId={externalJobId}
         locale={controller.state.effectiveLocale}
         onOpenSession={(sessionId) => {
           const current = controllerRef.current;

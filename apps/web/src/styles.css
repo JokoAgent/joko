@@ -4578,6 +4578,21 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .new-task-brand .brand-mark { width: 36px; height: 36px; border-radius: var(--radius-none); }
 .new-task-brand > div { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
 .new-task-brand strong { font-size: var(--text-18); letter-spacing: -.025em; }.new-task-brand h1 { margin: 0; color: var(--text-soft); font-size: var(--text-13); font-weight: 550; }
+.home-empty-import { width: min(100%, 934px); display: grid; gap: 12px; margin: 16px auto 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-raised); }
+.home-empty-import > header, .home-empty-import__actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.home-empty-import > header h2 { margin: 0; font-size: var(--text-14); font-weight: 600; }
+.home-empty-import ul { padding: 0; margin: 0; list-style: none; border-block: 1px solid var(--line); }
+.home-empty-import li { min-height: 36px; display: grid; gap: 8px; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; }
+.home-empty-import li + li { border-top: 1px solid var(--line); }
+.home-empty-import li strong, .home-empty-import li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.home-empty-import li strong { font-size: var(--text-12); font-weight: 550; }
+.home-empty-import li span, .home-empty-import time { color: var(--text-soft); font-size: var(--text-11); }
+.home-empty-import time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.home-empty-import__actions { justify-content: flex-end; flex-wrap: wrap; }
+@container new-task (max-width: 480px) {
+  .home-empty-import li { grid-template-columns: minmax(0, 1fr) auto; }
+  .home-empty-import li span { display: none; }
+}
 .new-task-warning { min-height: 34px; display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; border: 1px solid color-mix(in srgb, var(--amber) 28%, var(--line)); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--amber-soft); color: var(--amber); font-size: var(--text-11); line-height: 1.45; }
 .new-task-warning > svg { width: 15px; height: 15px; flex: 0 0 auto; margin-top: 1px; }
 .new-task-worktree { width: min(100%, 934px); display: grid; gap: 8px; margin: 0 auto 10px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; background: var(--surface-raised); }

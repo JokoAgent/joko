@@ -25,6 +25,7 @@ interface Copy {
   readonly last30Days: string;
   readonly selectRecent: string;
   readonly selectionLimit: string;
+  readonly jobUnavailable: string;
   readonly dialogue: string;
   readonly missingDir: string;
   readonly unsupported: string;
@@ -69,6 +70,7 @@ function externalImportCopy(locale: string): Copy {
       last30Days: "近 30 天",
       selectRecent: "选中近 7 天的任务",
       selectionLimit: `每批最多可导入 ${MAX_IMPORT_KEYS} 个任务。`,
+      jobUnavailable: "找不到此导入批次。",
       dialogue: "对话",
       missingDir: "原目录缺失",
       unsupported: "暂不支持此格式",
@@ -111,6 +113,7 @@ function externalImportCopy(locale: string): Copy {
     last30Days: "Last 30 days",
     selectRecent: "Select tasks from the last 7 days",
     selectionLimit: `Select up to ${MAX_IMPORT_KEYS} tasks per batch.`,
+    jobUnavailable: "This import batch is no longer available.",
     dialogue: "Dialogue",
     missingDir: "Folder missing",
     unsupported: "Unsupported format",
@@ -150,6 +153,7 @@ function formatBytes(bytes: number): string {
 export interface ExternalSessionImportPanelProps {
   readonly getClient: (signal?: AbortSignal) => ExternalSessionImportClient | undefined;
   readonly projectDirectory?: string;
+  readonly initialJobId?: string;
   readonly locale: string;
   readonly onOpenSession: (sessionId: string) => void;
   readonly onRefreshSessions?: () => Promise<void> | void;
@@ -158,6 +162,7 @@ export interface ExternalSessionImportPanelProps {
 export function ExternalSessionImportPanel({
   getClient,
   projectDirectory,
+  initialJobId,
   locale,
   onOpenSession,
   onRefreshSessions
@@ -180,6 +185,7 @@ export function ExternalSessionImportPanel({
   const alive = useRef(true);
   const scanRequest = useRef<AbortController | undefined>(undefined);
   const startingFlight = useRef(false);
+  const requestedJob = useRef(initialJobId);
 
   useEffect(() => {
     alive.current = true;
@@ -197,17 +203,22 @@ export function ExternalSessionImportPanel({
     setScanning(true);
     setError(undefined);
     try {
-      const latest = await client.getJob(undefined).catch(() => undefined);
+      const requestId = requestedJob.current;
+      const latest = requestId === "" ? undefined : await client.getJob(requestId).catch(() => undefined);
       const result = await client.scan({ ...scope, includeHidden, force });
       if (!isCurrent()) return;
-      if (latest?.status === "running") {
-        if (projectDirectory === undefined) setJob(latest);
-        else {
+      if (latest && (requestId === undefined ? latest.status === "running" : latest.requestId === requestId)) {
+        if (projectDirectory === undefined) {
+          setJob(latest);
+          if (latest.status !== "running") void onRefreshSessions?.();
+        } else {
           const scoped = includeHidden ? result : await client.scan({ ...scope, includeHidden: true });
           if (!isCurrent()) return;
           const keys = new Set(scoped.candidates.map(item => item.key));
           if (latest.items.length && latest.items.every(item => keys.has(item.key))) setJob(latest);
         }
+      } else if (requestId !== undefined) {
+        setNotice(copy.jobUnavailable);
       }
       setScan(result);
       const validKeys = new Set(result.candidates.map(c => c.key));
@@ -218,7 +229,7 @@ export function ExternalSessionImportPanel({
     } finally {
       if (isCurrent()) setScanning(false);
     }
-  }, [getClient, includeHidden, projectDirectory]);
+  }, [copy.jobUnavailable, getClient, includeHidden, onRefreshSessions, projectDirectory]);
 
   useEffect(() => {
     void runScan(false);
@@ -397,7 +408,7 @@ export function ExternalSessionImportPanel({
             {job.status === "running" ? (
               <Button onClick={() => void cancelBatch()}>{copy.cancelImport}</Button>
             ) : (
-              <Button tone="primary" onClick={() => { setJob(undefined); void runScan(true); }}>{copy.done}</Button>
+              <Button tone="primary" onClick={() => { requestedJob.current = undefined; setJob(undefined); setNotice(undefined); void runScan(true); }}>{copy.done}</Button>
             )}
           </div>
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }}>
