@@ -58,8 +58,13 @@ describe("mounted Timeline Markdown documents", () => {
       value: { sessionId, expectedRuntimeGeneration: runtime.generation, backendId: second.id, providerId: "test", modelId: "text" },
     } }));
     expect(selection.state, selection.error?.message).toBe(OperationState.SUCCEEDED);
+    expect((await manager.clients.session.getSessionRuntimeControl({ sessionId })).control).toMatchObject({
+      effective: { backendId: first.id }, pending: { backendId: second.id, providerId: "test", modelId: "text" }
+    });
     await send("Continue from the previous work once.");
-    const boundary = store.readSessionRuntimeHandoffHistory(sessionId).find(event => event.payload.type === "runtime_handoff");
+    expect(store.getSession(sessionId).descriptor.backendId).toBe(second.id);
+    expect(active.adapter(second.id).sendCalls).toEqual([expect.objectContaining({ text: expect.stringContaining(before) })]);
+    const boundary = store.listEvents({ sessionId }).find(event => event.payload.type === "runtime_handoff");
     expect(boundary?.payload).toMatchObject({ fromBackendId: first.id, toBackendId: second.id,
       metrics: { workLedgerCount: 0, handoffTokens: expect.any(Number) } });
     expect((await manager.clients.session.getSessionRuntimeControl({ sessionId: other, handoffEventId: boundary!.id })).handoff).toBeUndefined();
