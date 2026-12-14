@@ -2,7 +2,7 @@
 import { Blob, File } from "node:buffer";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { EntityKind, OperationMutationSchema, OperationSchema, OperationState, StateImpact } from "@joko/contracts";
+import { EntityKind, ErrorInfoSchema, OperationMutationSchema, OperationResultSchema, OperationSchema, OperationState, StateImpact } from "@joko/contracts";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LocalState } from "./local-state.js";
@@ -79,10 +79,11 @@ it("requires the original creation mutation, paired connection and typed nonprov
   expect(queuedTaskCreationReceipt(issued, profile.id, result)).toEqual({ state: "created", sessionId: "created", backendId: "backend", generation: 7n });
   expect(queuedTaskCreationReceipt(issued, "other-pair", result)).toEqual({ state: "unconfirmed" });
   expect(queuedTaskCreationReceipt(issued, profile.id, { ...result, mutation: mutation({ ...row.draft, name: "Other request" }) })).toEqual({ state: "unconfirmed" });
-  expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result, result: { ...result.result, createdTaskRuntimeGeneration: 6n } })))
+  expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result,
+    result: create(OperationResultSchema, { ...result.result, createdTaskRuntimeGeneration: 6n }) })))
     .toEqual({ state: "bindingChanged" });
   expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result, state: OperationState.CANCELLED, result: undefined,
-    error: { nativeSessionImpact: StateImpact.UNCHANGED, queueImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED } })))
+    error: create(ErrorInfoSchema, { nativeSessionImpact: StateImpact.UNCHANGED, queueImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED }) })))
     .toEqual({ state: "rejected" });
 });
 
