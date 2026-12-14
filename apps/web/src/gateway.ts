@@ -1807,12 +1807,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   private browserReportedOffline(): boolean {
-    return !this.#taskSharing && this.#profile?.managedLocal !== true && globalThis.window?.navigator.onLine === false;
+    return !this.#taskSharing && this.#profile?.managedLocal !== true && globalThis.window?.navigator?.onLine === false;
   }
 
   private watchBrowserNetwork(signal: AbortSignal): void {
     const view = globalThis.window;
-    if (!view || this.#taskSharing || this.#profile?.managedLocal === true) return;
+    if (typeof view?.addEventListener !== "function" || typeof view.removeEventListener !== "function"
+      || this.#taskSharing || this.#profile?.managedLocal === true) return;
     const current = () => !signal.aborted && this.#abort?.signal === signal;
     const offline = () => { if (current()) this.#callbacks.onState?.("offline", "Connection interrupted; retrying…"); };
     const online = () => {

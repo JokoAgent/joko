@@ -1046,6 +1046,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/event-stream.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/shared-owner-events.test.ts src/gateway.event-connection.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts -t 'keeps an authenticated event stream alive'
       - name: Cancel only the original pending checkout and retain unsent mobile input
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
