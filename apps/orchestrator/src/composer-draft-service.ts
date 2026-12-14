@@ -16,13 +16,15 @@ import {
   type ListComposerDraftsResponse,
   type PairedComposerDraft
 } from "@joko/contracts";
-import { StoreError, type ComposerDraftSummaryRecord } from "@joko/store";
+import { StoreError, isTargetDeleted, type ComposerDraftSummaryRecord } from "@joko/store";
 import type { OrchestratorApplication } from "./application.js";
+import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
+import { workspaceIdFor } from "./workspace-run-capture.js";
 
 const DRAFT_SUBSCRIPTION_SWEEP_MS = 60_000;
 
 export function composerDraftService(
-  { connections, store, sessionHost, serverId }: Pick<OrchestratorApplication, "connections" | "store" | "serverId">
+  { connections, store, sessionHost, serverId, partnerGroupRuntime }: Pick<OrchestratorApplication, "connections" | "store" | "serverId" | "partnerGroupRuntime">
     & { sessionHost: Pick<OrchestratorApplication["sessionHost"], "canSyncComposerDraft"> },
   shutdownSignal?: AbortSignal
 ): ServiceImpl<typeof ComposerDraftService> {
@@ -94,10 +96,29 @@ export function composerDraftService(
         throw new ConnectError("The original task artifact is unavailable.", Code.PermissionDenied);
       }
     }
+    const workspaceId = draft.workspaceMentions[0]?.workspaceId;
+    if (workspaceId !== undefined) {
+      if (draft.workspaceMentions.some(mention => mention.workspaceId !== workspaceId)) {
+        throw new ConnectError("A draft can reference one workspace.", Code.InvalidArgument);
+      }
+      const session = typeof owner === "string" ? store.getSession(owner).descriptor : undefined;
+      const currentTarget = session === undefined ? undefined : store.getTarget(session.targetId).descriptor;
+      const permitted = session && currentTarget
+        ? currentTarget.trusted && session.remoteWorkspace === undefined && currentTarget.remoteWorkspace === undefined
+          && (session.worktree === undefined || session.worktree.state === "active") && workspaceIdFor(store, currentTarget, session.id) === workspaceId
+        : store.listTargets().some(target => {
+          const { id, trusted, remoteWorkspace } = target.descriptor;
+          const meta = target.metadata as { workspaceId?: unknown; kind?: unknown } | null;
+          if (!trusted || remoteWorkspace !== undefined || isTargetDeleted(target) || isPersonalDevelopmentTarget(target)
+            || meta?.kind === "partner_home" || partnerGroupRuntime?.isGroupTarget(id) === true) return false;
+          return (typeof meta?.workspaceId === "string" && meta.workspaceId.trim() !== "" ? meta.workspaceId : id) === workspaceId;
+        });
+      if (!permitted) throw new ConnectError("The original draft workspace is unavailable.", Code.PermissionDenied);
+    }
   };
-  const assertArtifactMentionSupport = (supported: boolean, draft?: PairedComposerDraft) => {
-    if (!supported && draft?.artifactMentions.length) {
-      throw new ConnectError("This editor cannot keep artifact references in paired drafts.", Code.FailedPrecondition);
+  const assertEditorReferenceSupport = (editor: { supportsArtifactMentions: boolean; supportsWorkspaceMentions: boolean }, draft?: PairedComposerDraft) => {
+    if (!editor.supportsArtifactMentions && draft?.artifactMentions.length || !editor.supportsWorkspaceMentions && draft?.workspaceMentions.length) {
+      throw new ConnectError("This editor cannot keep structured references in paired drafts.", Code.FailedPrecondition);
     }
   };
   const toSummary = (record: ComposerDraftSummaryRecord, generation: bigint): ComposerDraftSummary =>
@@ -130,7 +151,7 @@ export function composerDraftService(
       const { owner } = authorize(context, request);
       const { body, revision, writerDeviceId, digest: headDigest } = store.readComposerDraft(owner, request.includeDraft);
       const draft = body && fromBinary(PairedComposerDraftSchema, body);
-      assertArtifactMentionSupport(request.supportsArtifactMentions, draft);
+      assertEditorReferenceSupport(request, draft);
       if (draft) references(owner, draft);
       let hashes = fileDigests.get(headDigest);
       if (request.includeFileDigests && headDigest && !hashes) {
@@ -144,15 +165,16 @@ export function composerDraftService(
         }
       }
       return { state: { revision, digest: headDigest, writerDeviceId, draft, supportsSessionMentions: true, supportsArtifactMentions: true,
-        fileDigests: request.includeFileDigests ? hashes : undefined } };
+        supportsWorkspaceMentions: true, fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
       const { owner, deviceId } = authorize(context, request);
       if (request.expectedRevision === undefined) throw new ConnectError("Missing draft revision.", Code.InvalidArgument);
-      const base = request.change.case === "patch" || !request.supportsArtifactMentions ? store.readComposerDraft(owner, true) : undefined;
+      const needsBase = request.change.case === "patch" || !request.supportsArtifactMentions || !request.supportsWorkspaceMentions;
+      const base = needsBase ? store.readComposerDraft(owner, true) : undefined;
       if (base && base.revision !== request.expectedRevision) throw new ConnectError("Draft revision changed.", Code.Aborted);
       const previous = base?.body && fromBinary(PairedComposerDraftSchema, base.body);
-      assertArtifactMentionSupport(request.supportsArtifactMentions, previous);
+      assertEditorReferenceSupport(request, previous);
       let body: Uint8Array | undefined;
       let draft = request.change.case === "save" ? request.change.value : undefined;
       if (request.change.case === "patch") {
@@ -165,10 +187,11 @@ export function composerDraftService(
           if (!file) throw new ConnectError("Draft attachment is unavailable at the requested revision.", Code.InvalidArgument);
           return file;
         });
-        draft = create(PairedComposerDraftSchema, { spans: patch.spans, files, sessionMentions: patch.sessionMentions, artifactMentions: patch.artifactMentions });
+        draft = create(PairedComposerDraftSchema, { spans: patch.spans, files, sessionMentions: patch.sessionMentions,
+          artifactMentions: patch.artifactMentions, workspaceMentions: patch.workspaceMentions });
       }
       if (draft) {
-        assertArtifactMentionSupport(request.supportsArtifactMentions, draft);
+        assertEditorReferenceSupport(request, draft);
         try { body = pairedDraftBytes(typeof owner === "string" ? owner : undefined, draft); }
         catch (error) {
           if (error instanceof LocalOnlyDraft) throw new ConnectError(error.message, Code.InvalidArgument);

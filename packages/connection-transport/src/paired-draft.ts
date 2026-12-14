@@ -35,17 +35,17 @@ export function newComposerDraftPort(transport: Transport, serverId: string, sig
 function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; generation: bigint } | { newComposer: { serverId: string } },
   signal: AbortSignal): PairedDraftPort {
   const client = createClient(ComposerDraftService, transport);
+  const editor = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true };
   function checked(state?: ComposerDraftState) {
     signal.throwIfAborted();
     if (!state || state.digest !== "" && !/^[a-f0-9]{64}$/u.test(state.digest)) throw new Error("Invalid draft receipt.");
     return state;
   }
   return {
-    read: async includeDraft => checked((await client.getComposerDraft({ ...scope, includeDraft, includeFileDigests: !includeDraft,
-      supportsArtifactMentions: true }, { signal })).state),
-    writePatch: async (expectedRevision, patch) => checked((await client.writeComposerDraft({ ...scope, expectedRevision, supportsArtifactMentions: true,
+    read: async includeDraft => checked((await client.getComposerDraft({ ...editor, includeDraft, includeFileDigests: !includeDraft }, { signal })).state),
+    writePatch: async (expectedRevision, patch) => checked((await client.writeComposerDraft({ ...editor, expectedRevision,
       change: { case: "patch", value: patch } }, { signal })).state),
-    write: async (expectedRevision, draft) => checked((await client.writeComposerDraft({ ...scope, expectedRevision, supportsArtifactMentions: true,
+    write: async (expectedRevision, draft) => checked((await client.writeComposerDraft({ ...editor, expectedRevision,
       change: draft ? { case: "save", value: draft } : { case: "clear", value: true } }, { signal })).state)
   };
 }
@@ -74,6 +74,7 @@ export function pairedDraftPatch(draft: PairedComposerDraft, expectedDigest: str
     spans: draft.spans,
     sessionMentions: draft.sessionMentions,
     artifactMentions: draft.artifactMentions,
+    workspaceMentions: draft.workspaceMentions,
     expectedDigest,
     files: draft.files.map((file, i) => ({
       source: indices[i]! < 0 ? { case: "upload" as const, value: file } : { case: "previousIndex" as const, value: indices[i]! }
@@ -321,8 +322,7 @@ export function followPairedDraft(options: {
         return;
       }
       if (direction === "push") {
-        if (local.draft?.sessionMentions.length && !head.supportsSessionMentions) throw new LocalOnlyDraft("This node cannot keep task references in paired drafts.");
-        if (local.draft?.artifactMentions.length && !head.supportsArtifactMentions) throw new LocalOnlyDraft("This node cannot keep artifact references in paired drafts.");
+        assertNodeSupportsPairedDraftReferences(head, local.draft);
         await binding.checkpoint({ ...receipt, pending: local.digest });
         if (!current()) return;
         const patch = binding.writePatch && local.draft && pairedDraftPatch(local.draft, local.digest, head.fileDigests, options.digest);
@@ -360,4 +360,12 @@ export function followPairedDraft(options: {
   }
   schedule(550);
   return () => { lifetime.abort(); clearTimeout(timer); };
+}
+
+export function assertNodeSupportsPairedDraftReferences(node: ComposerDraftState, draft?: PairedComposerDraft): void {
+  if (draft && (draft.sessionMentions.length && !node.supportsSessionMentions
+    || draft.artifactMentions.length && !node.supportsArtifactMentions
+    || draft.workspaceMentions.length && !node.supportsWorkspaceMentions)) {
+    throw new LocalOnlyDraft("This node cannot keep structured references in paired drafts.");
+  }
 }

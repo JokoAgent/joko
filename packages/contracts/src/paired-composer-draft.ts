@@ -1,5 +1,6 @@
 import { create, equals, toBinary } from "@bufbuild/protobuf";
-import { ComposerDraftFileSchema, ComposerDraftSpanSchema, PairedComposerDraftSchema, type ComposerDraftFile, type PairedComposerDraft } from "./gen/joko/v1/composer_draft_pb.js";
+import { ComposerDraftFileSchema, ComposerDraftSpanSchema, PairedComposerDraftSchema,
+  type ComposerDraftFile, type PairedComposerDraft } from "./gen/joko/v1/composer_draft_pb.js";
 import { isTaskMessageReferenceAnchor } from "./message-reference.js";
 
 export const pairedDraftFileCount = 20;
@@ -53,6 +54,19 @@ export function pairedDraftSessionMentionToken(label: string): string {
   return `@${label}`;
 }
 
+export function pairedDraftWorkspaceMentionToken({ label, directory, lineRange }: {
+  readonly label: string;
+  readonly directory: boolean;
+  readonly lineRange?: { readonly startLine: number; readonly endLine: number };
+}): string {
+  const token = pairedDraftSessionMentionToken(label);
+  if (lineRange === undefined) return directory ? `${token}/` : token;
+  const { startLine, endLine } = lineRange;
+  if (directory || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)
+    || startLine < 1 || endLine < startLine || endLine > 0xffff_ffff) throw new LocalOnlyDraft("This workspace line range cannot be transferred in full.");
+  return `${token}:${startLine}–${endLine}`;
+}
+
 export function pairedDraftPlainText(body: PairedComposerDraft): string {
   return body.spans.map(({ value }) => {
     if (value.case !== "text") throw new LocalOnlyDraft("This reference is not in ordinary text.");
@@ -63,7 +77,8 @@ export function pairedDraftPlainText(body: PairedComposerDraft): string {
 export function pairedDraftInlineMentions(body: PairedComposerDraft) {
   return [
     ...body.sessionMentions.map(value => ({ kind: "session" as const, value })),
-    ...body.artifactMentions.map(value => ({ kind: "artifact" as const, value }))
+    ...body.artifactMentions.map(value => ({ kind: "artifact" as const, value })),
+    ...body.workspaceMentions.map(value => ({ kind: "workspace" as const, value }))
   ].sort((left, right) => left.value.start - right.value.start);
 }
 
@@ -105,20 +120,30 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
     } else throw invalid();
   }
   if (chars > 256 * 1024) throw invalid();
-  if (body.sessionMentions.length || body.artifactMentions.length) {
-    if (body.sessionMentions.length + body.artifactMentions.length > 32) throw invalid();
-    for (const list of [body.sessionMentions, body.artifactMentions]) {
+  if (body.sessionMentions.length || body.artifactMentions.length || body.workspaceMentions.length) {
+    if (body.sessionMentions.length + body.artifactMentions.length + body.workspaceMentions.length > 32) throw invalid();
+    for (const list of [body.sessionMentions, body.artifactMentions, body.workspaceMentions]) {
       if (list.some((item, index) => index > 0 && item.start < list[index - 1]!.end)) throw invalid();
     }
     const text = pairedDraftPlainText(body).trim();
     let end = 0;
     for (const mention of pairedDraftInlineMentions(body)) {
-      if (mention.kind === "session" ? !isValidDraftSessionId(mention.value.sessionId)
-        : !isValidDraftSessionId(mention.value.sourceSessionId) || !isValidDraftSessionId(mention.value.artifactId)) throw invalid();
+      switch (mention.kind) {
+        case "session":
+          if (!isValidDraftSessionId(mention.value.sessionId)) throw invalid();
+          break;
+        case "artifact":
+          if (!isValidDraftSessionId(mention.value.sourceSessionId) || !isValidDraftSessionId(mention.value.artifactId)) throw invalid();
+          break;
+        case "workspace":
+          if (!isValidDraftSessionId(mention.value.workspaceId) || !isValidPairedDraftFileQuotePath(mention.value.relativePath)) throw invalid();
+          break;
+      }
       const { value } = mention;
+      const token = mention.kind === "workspace" ? pairedDraftWorkspaceMentionToken(mention.value) : pairedDraftSessionMentionToken(value.label);
       if (!Number.isSafeInteger(value.start) || !Number.isSafeInteger(value.end)
         || value.start < end || value.end <= value.start || value.end > text.length
-        || text.slice(value.start, value.end) !== pairedDraftSessionMentionToken(value.label)) throw invalid();
+        || text.slice(value.start, value.end) !== token) throw invalid();
       end = value.end;
     }
   }

@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package joko.v1;
 
+import "joko/v1/runtime.proto";
+
 message ComposerDraftReference {
   string source_session_id = 1;
   string message_id = 2;
@@ -69,11 +71,23 @@ message ComposerDraftArtifactMention {
   uint32 end = 5;
 }
 
+message ComposerDraftWorkspaceMention {
+  string workspace_id = 1;
+  string relative_path = 2;
+  string label = 3;
+  bool directory = 4;
+  WorkspaceLineRange line_range = 5;
+  // UTF-16 offsets in the trimmed plain draft, including the directory or line suffix.
+  uint32 start = 6;
+  uint32 end = 7;
+}
+
 message PairedComposerDraft {
   repeated ComposerDraftSpan spans = 1;
   repeated ComposerDraftFile files = 2;
   repeated ComposerDraftSessionMention session_mentions = 3;
   repeated ComposerDraftArtifactMention artifact_mentions = 4;
+  repeated ComposerDraftWorkspaceMention workspace_mentions = 5;
 }
 
 message ComposerDraftFileChange {
@@ -90,6 +104,7 @@ message ComposerDraftPatch {
   string expected_digest = 3;
   repeated ComposerDraftSessionMention session_mentions = 4;
   repeated ComposerDraftArtifactMention artifact_mentions = 5;
+  repeated ComposerDraftWorkspaceMention workspace_mentions = 6;
 }
 
 message ComposerDraftState {
@@ -100,6 +115,7 @@ message ComposerDraftState {
   repeated string file_digests = 5;
   optional bool supports_session_mentions = 6;
   optional bool supports_artifact_mentions = 7;
+  optional bool supports_workspace_mentions = 8;
 }
 
 // The ordinary creation form of this paired node's owner. Exclusive with
@@ -115,6 +131,7 @@ message GetComposerDraftRequest {
   bool include_file_digests = 4;
   NewComposerScope new_composer = 5;
   bool supports_artifact_mentions = 6;
+  bool supports_workspace_mentions = 7;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -129,6 +146,7 @@ message WriteComposerDraftRequest {
   }
   NewComposerScope new_composer = 7;
   bool supports_artifact_mentions = 8;
+  bool supports_workspace_mentions = 9;
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 

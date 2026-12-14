@@ -1,6 +1,6 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { LocalOnlyDraft, pairedDraftBytes, type PairedComposerDraft } from "@joko/contracts";
-import { pairedDraftDirection, pairedDraftPatch, type DraftCheckpoint, type PairedDraftPort } from "@joko/connection-transport";
+import { assertNodeSupportsPairedDraftReferences, pairedDraftDirection, pairedDraftPatch, type DraftCheckpoint, type PairedDraftPort } from "@joko/connection-transport";
 import type { LocalState } from "./local-state.js";
 import type { AppSnapshot, ConnectionProfile, SessionView, TargetView } from "./model.js";
 import { dialogueBackends, newSessionTargets } from "./components/new-session-options.js";
@@ -43,8 +43,7 @@ async function publishSavedDraft(id: string | undefined, draft: PairedComposerDr
   if (direction === "pull" || direction === "conflict") return false;
   let receipt = head;
   if (direction === "push") {
-    if (draft?.sessionMentions.length && !head.supportsSessionMentions) throw new LocalOnlyDraft("This node cannot keep task references in paired drafts.");
-    if (draft?.artifactMentions.length && !head.supportsArtifactMentions) throw new LocalOnlyDraft("This node cannot keep artifact references in paired drafts.");
+    assertNodeSupportsPairedDraftReferences(head, draft);
     await checkpoint({ revision: head.revision.toString(), digest: head.digest, pending: digest });
     if (!await active()) return false;
     const patch = port.writePatch && draft && pairedDraftPatch(draft, digest, head.fileDigests, sha256HexSync);

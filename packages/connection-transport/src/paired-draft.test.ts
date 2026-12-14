@@ -63,12 +63,13 @@ it("leaves a legacy node's local draft alone and stops polling the missing metho
   } finally { stop(); vi.useRealTimers(); }
 });
 
-it.each(["session", "artifact"] as const)("retains local %s references until the node advertises lossless support", async kind => {
+it.each(["session", "artifact", "workspace"] as const)("retains local %s references until the node advertises lossless support", async kind => {
   vi.useFakeTimers();
   const position = { label: "Earlier task", start: 0, end: 13 };
   const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "@Earlier task" } }],
     ...(kind === "session" ? { sessionMentions: [{ sessionId: "source", ...position }] }
-      : { artifactMentions: [{ sourceSessionId: "source", artifactId: "artifact", ...position }] }) });
+      : kind === "artifact" ? { artifactMentions: [{ sourceSessionId: "source", artifactId: "artifact", ...position }] }
+      : { workspaceMentions: [{ workspaceId: "workspace", relativePath: "Earlier task", ...position }] }) });
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const read = vi.fn(async () => create(ComposerDraftStateSchema));
   const write = vi.fn(), install = vi.fn(), checkpoint = vi.fn(), notify = vi.fn();

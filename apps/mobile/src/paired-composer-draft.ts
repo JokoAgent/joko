@@ -7,6 +7,7 @@ import {
   ComposerDraftImageAnnotationSchema,
   ComposerDraftSessionMentionSchema,
   ComposerDraftSpanSchema,
+  ComposerDraftWorkspaceMentionSchema,
   isAnnotatablePairedDraftImageMediaType,
   isValidPairedDraftFileQuotePath,
   LocalOnlyDraft,
@@ -17,6 +18,7 @@ import {
   pairedDraftFileCount,
   pairedDraftInlineMentions,
   pairedDraftSessionMentionToken,
+  pairedDraftWorkspaceMentionToken,
   taskMessageReferenceHref,
   type PairedComposerDraft
 } from "@joko/contracts";
@@ -66,12 +68,14 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
   const body = create(PairedComposerDraftSchema);
   const leading = source.text.length - source.text.trimStart().length;
   for (const mention of source.mentions) {
-    if (source.atoms.length || (mention.kind !== "session" && mention.kind !== "artifact")
-      || source.text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.displayText)) {
-      throw new LocalOnlyDraft();
-    }
+    if (source.atoms.length || mention.kind === "resource") throw new LocalOnlyDraft();
     const position = { label: mention.displayText, start: mention.start - leading, end: mention.end - leading };
-    if (mention.kind === "artifact") {
+    const token = mention.kind === "workspace" ? pairedDraftWorkspaceMentionToken({ ...mention, label: position.label }) : pairedDraftSessionMentionToken(position.label);
+    if (source.text.slice(mention.start, mention.end) !== token) throw new LocalOnlyDraft();
+    if (mention.kind === "workspace") {
+      body.workspaceMentions.push(create(ComposerDraftWorkspaceMentionSchema, { workspaceId: mention.workspaceId,
+        relativePath: mention.relativePath, directory: mention.directory, lineRange: mention.lineRange, ...position }));
+    } else if (mention.kind === "artifact") {
       body.artifactMentions.push(create(ComposerDraftArtifactMentionSchema, { artifactId: mention.artifactId,
         sourceSessionId: mention.sourceSessionId, ...position }));
     } else body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.sessionId, ...position }));
@@ -180,6 +184,11 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
   const mentions: MobileComposerMention[] = (body ? pairedDraftInlineMentions(body) : []).map(mention => {
     const { label, start, end } = mention.value;
     const position = { mentionId: newId(), displayText: label, start: start + leading, end: end + leading };
+    if (mention.kind === "workspace") {
+      const { workspaceId, relativePath, directory, lineRange } = mention.value;
+      return { kind: "workspace", workspaceId, relativePath, directory, ...position,
+        ...(lineRange ? { lineRange: { startLine: lineRange.startLine, endLine: lineRange.endLine } } : {}) };
+    }
     return mention.kind === "artifact"
       ? { kind: "artifact", artifactId: mention.value.artifactId, sourceSessionId: mention.value.sourceSessionId, ...position }
       : { kind: "session", sessionId: mention.value.sessionId, ...position };
