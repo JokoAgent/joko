@@ -1241,42 +1241,45 @@ describe("Connect typed feature boundaries", () => {
     const operationId = "operation-personalization-attach";
     const nestedId = `internal-${createHash("sha256").update(`createSession:${operationId}`).digest("hex").slice(0, 24)}`;
     const expectedSessionId = `session-${createHash("sha256").update(nestedId).digest("hex").slice(0, 24)}`;
-    const createSession = vi.fn(async (_input: Record<string, unknown>) => ({ value: { sessionId: expectedSessionId } }));
-    const store = {
-      findOperation: () => undefined,
-      getTarget: () => ({ descriptor: { id: "target-personalization", backendId: "pi" }, revision: 1n })
-    };
-    const services = createConnectServices(stubApplication({
-      store,
-      sessionHost: immediateHost(store, { createSession })
-    }));
+    const store = new OperationalStore(":memory:"), backendId = "pi", targetId = "target-personalization";
+    try {
+      store.upsertBackend({ id: backendId, adapterKind: "pi", instanceGeneration: 1, displayName: "Pi", version: "test",
+        health: "healthy", installationState: "installed", authenticationState: "not_required", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+      store.upsertTarget({ id: targetId, backendId, displayName: "Target", workspaceRoot: tmpdir(), managed: false, trusted: true });
+      const createSession = vi.fn(async (_input: Record<string, unknown>) => {
+        store.createSession({ id: expectedSessionId, backendId, targetId, title: "Attached", binding: { opaqueRef: "native-existing", generation: 1 },
+          pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+        return { value: { sessionId: expectedSessionId } };
+      });
+      const services = createConnectServices(stubApplication({ store, sessionHost: immediateHost(store, { createSession }) }));
+      const response = await invoke<contract.SubmitOperationResponse>(services.operation.submitOperation, {
+        operationId,
+        connectionId: connection.id,
+        mutation: create(contract.OperationMutationSchema, {
+          preconditions: [],
+          payload: {
+            case: "createSession",
+            value: create(contract.CreateSessionMutationSchema, {
+              backendId,
+              targetId,
+              displayName: "Attached",
+              nativeStart: create(contract.NativeSessionStartSchema, {
+                kind: { case: "attach", value: create(contract.AttachNativeSessionSchema, { opaqueNativeReference: "native-existing" }) }
+              }),
+              permissionMode: contract.PermissionMode.ASK,
+              appendSystemPrompt: "This value must not mutate existing native history."
+            })
+          }
+        })
+      });
 
-    await invoke(services.operation.submitOperation, {
-      operationId,
-      connectionId: connection.id,
-      mutation: create(contract.OperationMutationSchema, {
-        preconditions: [],
-        payload: {
-          case: "createSession",
-          value: create(contract.CreateSessionMutationSchema, {
-            backendId: "pi",
-            targetId: "target-personalization",
-            displayName: "Attached",
-            nativeStart: create(contract.NativeSessionStartSchema, {
-              kind: { case: "attach", value: create(contract.AttachNativeSessionSchema, { opaqueNativeReference: "native-existing" }) }
-            }),
-            permissionMode: contract.PermissionMode.ASK,
-            appendSystemPrompt: "This value must not mutate existing native history."
-          })
-        }
-      })
-    });
-
-    expect(createSession).toHaveBeenCalledOnce();
-    expect(createSession.mock.calls[0]?.[0]).toMatchObject({
-      nativeStart: { kind: "attach", nativeReference: "native-existing" }
-    });
-    expect(createSession.mock.calls[0]?.[0]).not.toHaveProperty("appendSystemPrompt");
+      expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        nativeStart: { kind: "attach", nativeReference: "native-existing" }
+      }));
+      expect(createSession.mock.calls[0]?.[0]).not.toHaveProperty("appendSystemPrompt");
+      expect(response.operation?.result).toMatchObject({ createdTaskRuntimeGeneration: 1n,
+        payload: { case: "session", value: { sessionId: expectedSessionId, nativeBinding: { runtimeGeneration: 1n } } } });
+    } finally { store.close(); }
   });
 
   it("returns and replays the exact typed SessionAttention acknowledgement result", async () => {
