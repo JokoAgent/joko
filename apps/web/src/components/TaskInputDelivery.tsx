@@ -16,7 +16,7 @@ export function TaskInputDelivery({ recovery, sessionId, t }: { recovery: TaskIn
         const records = await recovery.list(sessionId);
         if (!active || current.signal.aborted) return;
         setUnconfirmed(records);
-        const eligible = records.filter(record => record.mutationDigest || explicit);
+        const eligible = records.filter(record => record.mutationDigest || explicit && !record.offline);
         if (!eligible.length) return;
         setChecking(true);
         for (const record of eligible) {
@@ -33,7 +33,18 @@ export function TaskInputDelivery({ recovery, sessionId, t }: { recovery: TaskIn
     const unsub = recovery.subscribe(id => { if (id === sessionId) void check(false); });
     return () => { active = false; request?.abort(); unsub(); };
   }, [recovery, sessionId]);
-  if (!unconfirmed.some(record => record.sessionId === sessionId)) return null;
-  return <div role="status"><span>{t("composer.unconfirmedInput")}</span>
-    <Button disabled={checking} onClick={() => refresh.current(true)}>{t("composer.checkInputDelivery")}</Button></div>;
+  const records = unconfirmed.filter(record => record.sessionId === sessionId);
+  const queued = records.filter(record => record.offline && !record.mutationDigest);
+  if (!records.length) return null;
+  return <div role="status">
+    {queued.map(record => <div key={record.operationId}>
+      <span>{t("composer.offlineInputQueued")}{record.offline!.preview && ` · ${record.offline!.preview}`}</span>
+      {recovery.cancelQueued && <Button disabled={checking}
+        onClick={() => void recovery.cancelQueued!(record).then(() => refresh.current(false), () => refresh.current(false))}>
+        {t("composer.restoreQueuedInput")}
+      </Button>}
+    </div>)}
+    {queued.length < records.length && <div><span>{t("composer.unconfirmedInput")}</span>
+      <Button disabled={checking} onClick={() => refresh.current(true)}>{t("composer.checkInputDelivery")}</Button></div>}
+  </div>;
 }

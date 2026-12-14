@@ -790,6 +790,7 @@ function validSessionDraftSurface(surface: string): surface is SessionDraftSurfa
 
 export class LocalState {
   readonly pairedDraftChanges = new EventTarget();
+  readonly offlineTaskInputChanges = new EventTarget();
   readonly #volatileMachineCaches = new Map<string, MachineCacheView>();
   #entryChanges: Promise<unknown> = Promise.resolve();
   async withConnectionEntryLock<T>(profileId: string, action: () => Promise<T>): Promise<T> {
@@ -1573,6 +1574,69 @@ export class LocalState {
     return storedTaskInput(await this.get<unknown>(DRAFT_STORE, key), id)?.record;
   }
 
+  async queueTaskInput(profile: ConnectionProfile, input: PendingTaskInput, draft: ComposerDraft, expectedRevision: number): Promise<number> {
+    const record = validTaskInput(input), offline = record.offline;
+    if (!offline || record.mutationDigest || draft.deliveryMode === "steer" || draft.replyQuote || draft.todoQuote) {
+      throw new Error("The new offline input is invalid.");
+    }
+    const draftKey = sessionDraftKey(profile.serverId, profile.id, record.sessionId, offline.surface);
+    const prefix = taskInputPrefix(profile, record.sessionId, offline.surface), key = prefix + "\u0000" + record.operationId;
+    const ownerPrefix = taskInputProfilePrefix(profile), saved = persistComposerDraft(draft);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE);
+    const [owner, existing, current, previousPosition, retired, keys] = await Promise.all([
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      requestResult(store.get(key)), requestResult(store.get(draftKey)), requestResult(store.get(prefix)),
+      readDraftRetirement(store, profile.serverId, profile.id, record.sessionId),
+      requestResult<IDBValidKey[]>(store.getAllKeys(IDBKeyRange.bound(ownerPrefix, ownerPrefix + "\uffff")))
+    ]);
+    const priorRevision = currentDraftRecord(current)?.revision ?? 0;
+    if (!owner || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile) || retired || existing !== undefined
+      || priorRevision !== expectedRevision) {
+      await done;
+      throw new Error("The original task draft changed before it could be queued.");
+    }
+    if (keys.filter(item => typeof item === "string" && /\u0000[0-9a-f-]{36}$/iu.test(item)).length >= 128) {
+      await done;
+      throw new Error("The input outbox is full. Resolve a retained input before adding another.");
+    }
+    const position = (previousPosition ?? 0) + 1, revision = priorRevision + 1;
+    if (!Number.isSafeInteger(position) || position < 1 || !Number.isSafeInteger(revision)) {
+      await done;
+      throw new Error("The task draft revision is exhausted.");
+    }
+    store.put(position, prefix);
+    store.add({ record, draft: saved, position, sourceRevision: revision }, key);
+    store.put({ revision, draft: persistComposerDraft({ text: "", mentions: [], attachments: [], deliveryMode: draft.deliveryMode }) }, draftKey);
+    store.delete("paired-outbox:" + draftKey);
+    await done;
+    this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: record.sessionId }));
+    return revision;
+  }
+
+  async listOfflineTaskInputs(profile: ConnectionProfile): Promise<readonly { record: PendingTaskInput; draft: ComposerDraft }[]> {
+    const prefix = taskInputProfilePrefix(profile), tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE]), done = transactionDone(tx);
+    const [owner, saved] = await Promise.all([
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      requestResult<unknown[]>(tx.objectStore(DRAFT_STORE).getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")))
+    ]);
+    await done;
+    if (!owner || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile)) return [];
+    const queued = saved.flatMap(value => {
+      const input = value as { record?: PendingTaskInput } | undefined;
+      if (!input?.record?.offline) return [];
+      try {
+        const row = storedTaskInput(value, input.record.sessionId)!;
+        if (!validSessionDraftSurface(row.record.offline!.surface)) return [];
+        return [{ ...row, draft: restoreComposerDraft(row.draft) }];
+      } catch {
+        return [];
+      }
+    });
+    queued.sort((a, b) => a.record.offline!.enqueuedAt - b.record.offline!.enqueuedAt || a.position - b.position);
+    return queued;
+  }
+
   async stageTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, input: PendingTaskInput, draft: ComposerDraft, consumesComposer = false): Promise<boolean> {
     const record = validTaskInput(input);
     if (record.mutationDigest !== undefined) throw new Error("An input must be prepared before admission.");
@@ -1593,12 +1657,21 @@ export class LocalState {
 
   async markTaskInputIssued(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, digest: string): Promise<void> {
     const key = taskInputPrefix(profile, record.sessionId, surface) + "\u0000" + record.operationId, next = validTaskInput({ ...record, mutationDigest: digest });
-    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
-    const saved = storedTaskInput(await requestResult(store.get(key)), record.sessionId);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const [value, owner, retired] = await Promise.all([requestResult(store.get(key)),
+      record.offline && requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      record.offline && readDraftRetirement(store, profile.serverId, profile.id, record.sessionId)]);
+    const saved = storedTaskInput(value, record.sessionId);
     if (saved?.record.operationId !== record.operationId || saved.record.generation !== record.generation
-      || saved.record.mutationDigest !== undefined && saved.record.mutationDigest !== digest) throw new Error("The original input preparation changed before admission.");
+      || saved.record.mutationDigest !== undefined && (saved.record.mutationDigest !== digest || record.offline)
+      || record.offline && (!owner || retired || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile)
+        || saved.record.offline?.sessionKey !== record.offline.sessionKey)) {
+      await done;
+      throw new Error("The original input preparation changed before admission.");
+    }
     if (saved.record.mutationDigest === undefined) store.put({ ...saved, record: next }, key);
     await done;
+    if (record.offline) this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: record.sessionId }));
   }
 
   async finishTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, restore: boolean): Promise<TaskInputRecovery | undefined> {
@@ -1618,6 +1691,9 @@ export class LocalState {
       store.delete(key);
     }
     await done;
+    if (record.offline && saved?.record.mutationDigest === record.mutationDigest) {
+      this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: record.sessionId }));
+    }
     return restored;
   }
 

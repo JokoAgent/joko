@@ -136,7 +136,7 @@ import { readHostSystemLocale, resolveLocalePreference } from "./system-locale.j
 import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./composer-quote-document.js";
 import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
 import { bindTaskDeletions, confirmedScheduleDraftDeletions } from "./task-deletion-receipt.js";
-import { bindTaskInputRecovery, type TaskInputRecoveryApi } from "./task-input-admission.js";
+import { bindTaskInputRecovery, offlineTaskInputSessionKey, replayOfflineTaskInputs, type TaskInputRecoveryApi } from "./task-input-admission.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
 import { isSessionApplicationWindow, validSessionWindowId } from "./session-window-navigation.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
@@ -351,6 +351,16 @@ export function extensionBackgroundTaskForRoute(state: ControllerState): Extensi
   return task !== undefined && state.connectionState === "connected" && task.route === state.route
     && task.navigationRevision === state.navigationRevision && task.connectionGeneration === state.connectionGeneration
     && task.ownerGeneration === state.snapshot.generation ? task : undefined;
+}
+
+function offlineOrdinaryInputKey(snapshot: AppSnapshot, id: string, generation: bigint): string | undefined {
+  const session = snapshot.sessions.find(item => item.id === id);
+  if (!session || generation < 1n || session.generation !== generation || session.archived || session.hidden
+    || session.state === "closed" || session.collaborationWorker || session.derivationOrigin?.sideChat) return;
+  const target = snapshot.targets.find(item => item.id === session.targetId && !item.archived);
+  const backend = snapshot.backends.find(item => item.id === session.backendId);
+  if (!target || backend?.capabilities.get("input.text")?.supported !== true) return;
+  return JSON.stringify([offlineTaskInputSessionKey(session), target.revision.toString(), target.workspaceId, target.trusted, backend.instanceGeneration]);
 }
 
 export interface AppController extends OperationApi {
@@ -4715,12 +4725,59 @@ export function useAppController(): AppController {
   }, [artifactGateway]);
   const inputRecovery = useMemo(() => {
     const profile = state.activeProfile, client = artifactGateway;
-    if (!profile || state.connectionState !== "connected" || state.sessionAccess !== undefined || !client?.readTaskInput || !draftStore) return;
+    if (!profile || (state.connectionState !== "connected" && state.connectionState !== "offline")
+      || state.sessionAccess !== undefined || state.taskSource?.kind === "joined" || !draftStore) return;
     return bindTaskInputRecovery(profile, draftStore, {
       surface: id => withDraftSurface(id, async surface => surface, "current-task"), current: taskGateway,
-      read: client.readTaskInput.bind(client), send: client.send.bind(client), restored: publishRecoveredDraft
-    });
-  }, [state.activeProfile, state.connectionState, state.sessionAccess, artifactGateway, draftStore, withDraftSurface, taskGateway, publishRecoveredDraft]);
+      read: (record, signal) => client?.readTaskInput?.(record, signal) ?? Promise.resolve("unconfirmed" as const),
+      send: (id, draft, admission) => taskGateway().send(id, draft, admission),
+      restored: publishRecoveredDraft
+    }, { local: draftStore, sessionKey: (id, generation) => {
+      const active = activeProfileRef.current, route = routeRef.current;
+      if (!active || connectionStateRef.current !== "offline" || extensionSettingsProfileKey(active) !== extensionSettingsProfileKey(profile)
+        || partnerWindowOwnerRef.current || (route.kind !== "session" && route.kind !== "files") || route.sessionId !== id
+        || route.kind === "session" && (route.partnerId !== undefined || route.backgroundExtensionId !== undefined)) return;
+      return offlineOrdinaryInputKey(snapshotRef.current, id, generation);
+    } });
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, draftStore,
+    withDraftSurface, taskGateway, publishRecoveredDraft]);
+  useEffect(() => {
+    const profile = state.activeProfile, client = artifactGateway;
+    if (!profile || !draftStore || !client?.readTaskInput || state.connectionState !== "connected"
+      || state.sessionAccess !== undefined || state.taskSource?.kind === "joined" || partnerWindowOwnerRef.current) return;
+    const owner = extensionSettingsProfileKey(profile), lifetime = new AbortController();
+    const active = () => !lifetime.signal.aborted && connectionStateRef.current === "connected" && !partnerWindowOwnerRef.current
+      && activeProfileRef.current && extensionSettingsProfileKey(activeProfileRef.current) === owner
+      && gatewayRef.current === client && gatewayGenerationRef.current === linkGatewayGeneration;
+    let timer: ReturnType<typeof setTimeout> | undefined, running = false, requested = false, delay = 2000;
+    const run = async () => {
+      if (!active()) return;
+      if (running) { requested = true; return; }
+      running = true;
+      const retry = await replayOfflineTaskInputs(draftStore, profile, lifetime.signal, {
+        current: record => !!active() && offlineOrdinaryInputKey(snapshotRef.current, record.sessionId, record.generation) === record.offline?.sessionKey,
+        read: (record, signal) => client.readTaskInput!(record, signal),
+        send: (id, draft, admission) => client.send(id, draft, admission),
+        restored: publishRecoveredDraft
+      }).catch(() => true);
+      running = false;
+      if (active() && (retry || requested)) {
+        timer = setTimeout(run, requested ? 200 : delay);
+        delay = requested ? 2000 : Math.min(delay * 2, 60_000);
+      }
+      requested = false;
+    };
+    const wake = () => { clearTimeout(timer); delay = 2000; timer = setTimeout(run, 200); };
+    wake();
+    window.addEventListener("online", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      lifetime.abort(); clearTimeout(timer);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("focus", wake);
+    };
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, draftStore,
+    linkGatewayGeneration, publishRecoveredDraft]);
   const inputApi = useMemo(() => {
     const original = (): OrchestratorGateway => {
       if (artifactGateway === undefined) throw new Error("Connect to Joko before submitting task input.");

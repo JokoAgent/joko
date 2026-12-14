@@ -1,0 +1,79 @@
+// @vitest-environment jsdom
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LocalState } from "./local-state.js";
+import type { ComposerDraft, ConnectionProfile } from "./model.js";
+import { bindTaskInputRecovery, inputAdmissionUnknown, replayOfflineTaskInputs, type TaskInputOutcome, type TaskInputSubmission } from "./task-input-admission.js";
+
+const profile: ConnectionProfile = {
+  id: "original", serverId: "node", deviceId: "desktop", name: "Home", origin: "https://home.example"
+};
+const draft = (text: string): ComposerDraft => ({ text, deliveryMode: "prompt", attachments: [], mentions: [] });
+beforeEach(() => { vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange); });
+afterEach(() => vi.unstubAllGlobals());
+
+it("atomically queues the original draft and cold-replays inputs in order after the first receipt was lost", async () => {
+  const first = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const send = vi.fn(async (_id: string, input: ComposerDraft, admission: { readonly original: TaskInputSubmission }) => {
+    await admission.original.beforeDispatch("a".repeat(64));
+    if (input.text === "First offline input") {
+      throw Object.assign(new Error("response lost"), { code: inputAdmissionUnknown });
+    }
+  });
+  let outcome: TaskInputOutcome = "unconfirmed";
+  const read = vi.fn(async () => outcome);
+  const restored = vi.fn();
+  const access = { surface: async () => "application" as const, read, send, restored, current() {} };
+  const binding = bindTaskInputRecovery(profile, first, access,
+    { local: first, sessionKey: (id, generation) => id === "task" && generation === 7n ? "original-task-binding" : undefined });
+  await first.saveDraft(profile.serverId, profile.id, "task", draft("First offline input"));
+  const firstRev = (await first.readDraftSnapshot(profile.serverId, profile.id, "task")).revision;
+  expect(await binding.queue!("task", draft("First offline input"), 7n, firstRev)).toBe(firstRev + 1);
+  expect((await first.readDraft(profile.serverId, profile.id, "task"))?.text).toBe("");
+  await first.saveDraft(profile.serverId, profile.id, "task", draft("Second offline input"));
+  await expect(binding.queue!("task", draft("Stale draft text"), 7n, firstRev)).rejects.toThrow("draft changed");
+  const secondRev = (await first.readDraftSnapshot(profile.serverId, profile.id, "task")).revision;
+  await binding.queue!("task", draft("Second offline input"), 7n, secondRev);
+  await first.saveDraft(profile.serverId, profile.id, "task", draft("Leave this newer draft alone"));
+  const [a, b] = await first.listOfflineTaskInputs(profile);
+  expect(a?.record.operationId).not.toBe(b?.record.operationId);
+  const local = await LocalState.open();
+  const signal = new AbortController().signal;
+  const replay = (current = () => true) => replayOfflineTaskInputs(local, profile, signal, { current, send, read, restored });
+  await replay(() => false);
+  expect(send).not.toHaveBeenCalled();
+  expect(await local.listOfflineTaskInputs({ ...profile, deviceId: "replacement" })).toEqual([]);
+  await replay();
+  expect(send).toHaveBeenCalledOnce();
+  outcome = "accepted";
+  await replay();
+  expect(send.mock.calls.map(([, input, admission]) => [input.text, admission.original.operationId])).toEqual([
+    ["First offline input", a!.record.operationId], ["Second offline input", b!.record.operationId]
+  ]);
+  expect(await local.listOfflineTaskInputs(profile)).toEqual([]);
+  expect((await local.readDraft(profile.serverId, profile.id, "task"))?.text).toBe("Leave this newer draft alone");
+  expect(restored).not.toHaveBeenCalled();
+});
+
+it("claims delivery in one browser window and restores only an input cancelled before admission", async () => {
+  const first = await LocalState.open(), other = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const send = vi.fn(), read = vi.fn(), restored = vi.fn();
+  const binding = bindTaskInputRecovery(profile, first, { surface: async () => "application", send, read, restored, current() {} },
+    { local: first, sessionKey: () => "original-task-binding" });
+  await binding.queue!("task", draft("Unstarted queued input"), 7n, 0);
+  const [unstarted] = await binding.list("task");
+  expect(await binding.check(unstarted!, undefined, true)).toBe("unconfirmed");
+  await binding.cancelQueued!(unstarted!);
+  expect((await first.readDraft(profile.serverId, profile.id, "task"))?.text).toBe("Unstarted queued input");
+  expect(restored).toHaveBeenCalledOnce();
+  const { revision } = await first.readDraftSnapshot(profile.serverId, profile.id, "task");
+  await binding.queue!("task", draft("Unstarted queued input"), 7n, revision);
+  const [next] = await binding.list("task");
+  const results = await Promise.allSettled([first, other].map(local =>
+    local.markTaskInputIssued(profile, "application", next!, "b".repeat(64))));
+  expect(results.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+  await binding.cancelQueued!(next!);
+  expect((await first.listOfflineTaskInputs(profile))[0]?.record.mutationDigest).toBe("b".repeat(64));
+});

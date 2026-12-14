@@ -1561,8 +1561,12 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     pinnedController?: AppController,
     quotaChoice?: { readonly suggestionKey: string; readonly remember: boolean } | null
   ): void => {
-    if (readOnly || runtimeCatalogPending) return;
     const sourceController = pinnedController ?? controllerRef.current;
+    const offline = sourceController.state.connectionState === "offline";
+    if (readOnly || runtimeCatalogPending && !offline) return;
+    const queueInput = sourceController.inputRecovery?.queue;
+    if (offline && (!queueInput || !sourceController.inputRecovery?.canQueue?.(session.id, session.generation)
+      || effectiveBashMode || partnerConversation)) return;
     const sourceControllerRef = { current: sourceController };
     const sourceGuard = operationGuardRef.current;
     const sourceOwnerKey = voiceDictionaryOwnerKey;
@@ -1621,6 +1625,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       return;
     }
     const parsedBuiltInCommand = composerBuiltInCommand(draftText, commandOptions);
+    if (offline && parsedBuiltInCommand) {
+      setAttachmentError(t("composer.inputUnavailable"));
+      return;
+    }
     const parsedApplicationCommand = parsedBuiltInCommand?.kind === "learn" || parsedBuiltInCommand?.kind === "objective" || parsedBuiltInCommand?.kind === "personalDevelopment";
     const applicationCommandName = parsedBuiltInCommand?.kind === "learn" ? "learn"
       : parsedBuiltInCommand?.kind === "objective" ? "goal" : parsedBuiltInCommand?.kind === "personalDevelopment"
@@ -2146,6 +2154,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const sourceRoute = sendRouteKey;
     const sourceEpoch = sendEpochRef.current;
     const sourceDeliveryMode = modeOverride ?? deliveryMode;
+    if (offline && sourceDeliveryMode === "steer") return;
     const expectedSteerRunId = sourceDeliveryMode === "steer" ? sourceController.captureNativeSteerRunId?.(session.id) : undefined;
     const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
     const sourceMentions = composerMentionsFromRanges(mentionsRef.current, inlineMentionRangesRef.current);
@@ -2154,7 +2163,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       || !composerDirectoryReferencesAllowed(draftDocument, mentionPolicy.directories, workspace?.id)) return;
     const sourceSessionId = session.id;
     const owner = operationGuardRef.current.capture(sourceSessionId);
-    if (quotaChoice === undefined && sourceDeliveryMode === "prompt" && !session.activeRunId && sourceController.readTaskProviderGroupRebalance) {
+    if (!offline && quotaChoice === undefined && sourceDeliveryMode === "prompt" && !session.activeRunId && sourceController.readTaskProviderGroupRebalance) {
       if (!sourceGuard.beginSubmission(sourceSessionId, "send")) return;
       setSubmissionKind("send");
       const request = new AbortController(), sourceDocument = composerStackRef.current?.ownerDocument;
@@ -2200,7 +2209,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       return;
     }
     if (!operationGuardRef.current.beginSubmission(sourceSessionId, "send")) return;
-    if (!operationGuardRef.current.consumeUnchangedDraft(owner)) {
+    if (!offline && !operationGuardRef.current.consumeUnchangedDraft(owner)) {
       operationGuardRef.current.finishSubmission(sourceSessionId, "send");
       return;
     }
@@ -2227,32 +2236,59 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       ...(quotaChoice ? { providerGroupRebalance: quotaChoice } : {}) };
     const inputRecovery = sourceController.inputRecovery;
     const profile = sourceController.state.activeProfile;
+    const clearedDocument = emptyComposerDocument();
+    const clearEditor = () => {
+      builtinSkillIntentRef.current = undefined;
+      onLocalSend(sourceSessionId);
+      resetHistoryNavigation();
+      closePalette();
+      editorRevisionRef.current += 1;
+      editorDocumentRef.current = clearedDocument;
+      textRef.current = "";
+      attachmentsRef.current = [];
+      browserCommentsRef.current = [];
+      mentionsRef.current = [];
+      setEditorDocument(clearedDocument);
+      setText("");
+      updateVoiceDictation(false);
+      setDeliveryMode(undefined);
+      setMentions([]);
+      replaceInlineMentionRanges([]);
+      setExtraDirectoryIds(undefined);
+      setAttachments([]);
+      setBrowserComments([]);
+      setAttachmentError(undefined);
+      requestComposerFrame(() => richEditorRef.current?.focus());
+    };
+    setSubmissionKind("send");
+    if (offline && queueInput) {
+      runAction(`queue-input:${sourceSessionId}`, async () => {
+        const ownsDraft = () => composerMountedRef.current && sendEpochRef.current === sourceEpoch
+          && operationGuardRef.current === sourceGuard && sourceGuard.ownsActivation(owner) && sourceGuard.draftUnchanged(owner);
+        try {
+          flushPendingDraftSave(sourceOwnerKey);
+          await draftSaveChainRef.current;
+          await pendingComposerDraftSave(profile?.serverId, profile?.id, sourceSessionId);
+          const snap = await sourceController.readDraftSnapshot(sourceSessionId);
+          if (!ownsDraft() || snap.draft && !sameObjectiveInvocationDraft(snap.draft, { ...sourceInput, deliveryMode: snap.draft.deliveryMode })) {
+            throw new Error(t("composer.inputUnavailable"));
+          }
+          const revision = await queueInput(sourceSessionId, sourceInput, sourceGeneration, snap.revision);
+          if (ownsDraft() && sourceGuard.consumeUnchangedDraft(owner)) {
+            pendingDraftSaveRef.current = undefined;
+            hydratedDraftRevisionRef.current = revision;
+            clearEditor();
+            revokeAttachments(sourceAttachments);
+            revokeBrowserCommentPreviews(sourceBrowserComments);
+          }
+        } finally { finishSubmission(sourceSessionId, "send", sourceGuard); }
+      });
+      return;
+    }
     const preparation = inputRecovery && Promise.all([draftSaveChainRef.current, pendingComposerDraftSave(profile?.serverId, profile?.id, sourceSessionId)])
       .then(() => inputRecovery.prepare(sourceSessionId, sourceInput, admission, true));
-    builtinSkillIntentRef.current = undefined;
-    const clearedDocument = emptyComposerDocument();
     const clearedOwner = operationGuardRef.current.capture(sourceSessionId);
-    setSubmissionKind("send");
-    if (operationGuardRef.current.ownsActivation(clearedOwner)) onLocalSend(sourceSessionId);
-    resetHistoryNavigation();
-    closePalette();
-    editorRevisionRef.current += 1;
-    editorDocumentRef.current = clearedDocument;
-    textRef.current = "";
-    attachmentsRef.current = [];
-    browserCommentsRef.current = [];
-    mentionsRef.current = [];
-    setEditorDocument(clearedDocument);
-    setText("");
-    updateVoiceDictation(false);
-    setDeliveryMode(undefined);
-    setMentions([]);
-    replaceInlineMentionRanges([]);
-    setExtraDirectoryIds(undefined);
-    setAttachments([]);
-    setBrowserComments([]);
-    setAttachmentError(undefined);
-    requestComposerFrame(() => richEditorRef.current?.focus());
+    clearEditor();
     const clearedDraft = {
       text: "",
       editorDocument: clearedDocument,
@@ -2866,14 +2902,18 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     session.updatedAt
   ), [promptRecommendationRevision, session.generation, session.id, session.updatedAt]);
   const recommendationVisible = recommendationEligible ? promptRecommendation : undefined;
-  const personalDraft = composerBuiltInCommand(text, commandOptions)?.kind === "personalDevelopment";
+  const commandDraft = composerBuiltInCommand(text, commandOptions);
+  const personalDraft = commandDraft?.kind === "personalDevelopment";
+  const offline = controller.state.connectionState === "offline";
+  const canQueueInput = offline && !commandDraft && !partnerConversation && deliveryMode !== "steer"
+    && controller.inputRecovery?.canQueue?.(session.id, session.generation) === true;
   const draftCanSend = personalDraft || !modelRouteUnavailable && (recommendationVisible !== undefined
     || browserComments.length > 0
     || canSend(text, attachments, mentions, selectionQuotes, supportedModes, deliveryMode))
     && attachmentsAllowed(draftMedia, attachmentPolicy)
     && directoryReferencesAllowed && composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources);
-  const mainSlotIsStop = canStop && !voiceActive && (!draftCanSend || submissionKind === "send");
-  const showSecondaryStop = canStop && draftCanSend && submissionKind !== "send";
+  const mainSlotIsStop = !offline && canStop && !voiceActive && (!draftCanSend || submissionKind === "send");
+  const showSecondaryStop = !offline && canStop && draftCanSend && submissionKind !== "send";
   const showRunningDelivery = turnRunning && enterOptions.alternateOnModifier && draftCanSend && !personalDraft && !composerLocked && !effectiveBashMode && !runtimeCatalogPending
     && !mainSlotIsStop && controller.state.connectionState === "connected" && canSend(text, draftMedia, mentions, selectionQuotes, supportedModes, deliveryMode);
 
@@ -2917,7 +2957,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
 
   useGamepadActions(voiceRoot, sendOwner, "composer", {
     submit: () => {
-      if (readOnly || controller.state.connectionState !== "connected" || effectiveBashMode) return;
+      if (readOnly || controller.state.connectionState !== "connected" && !canQueueInput || effectiveBashMode) return;
       if (voiceActive) { if (canFinishVoiceSend) finishVoiceAndSend(); }
       else if (!composerLocked && draftCanSend) sendDraft();
     },
@@ -3153,6 +3193,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
               }
               if (handleHistoryNavigation(event, activeDocument)) return true;
               return handleComposerKey(event, sendShortcut, enterOptions, (intent) => {
+                if (offline) {
+                  if (canQueueInput && intent !== "steer") sendDraft(deliveryMode);
+                  return;
+                }
                 if (hasComposerModifier(event, composerPlatform) && event.keyCode !== 229
                   && !voiceActive && composerDocumentIsEmpty(activeDocument)
                   && attachments.length === 0 && mentions.length === 0 && browserComments.length === 0
@@ -3311,9 +3355,12 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
               buttonRef={bindVoiceSend}
               className={cx("send-button", heldVoice.sendTargetActive && "is-voice-target")}
               tooltipOpen={heldVoice.sendTargetActive ? true : undefined}
-              label={voiceActive ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : effectiveBashMode ? t("composer.shellEnter") : deliveryLabel(deliveryMode, t)}
-              tip={voiceActive ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : effectiveBashMode ? `${t("composer.shellEnter")} (${shortcutLabel})` : `${deliveryLabel(deliveryMode, t)} (${shortcutLabel})`}
-              disabled={voiceActive ? !canFinishVoiceSend : composerLocked || runtimeCatalogPending || (effectiveBashMode ? !bashPermitted || (shellDraft?.command.length ?? 0) === 0 || attachments.length > 0 : !draftCanSend)}
+              label={voiceActive ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : effectiveBashMode ? t("composer.shellEnter")
+                : offline ? t("composer.queueInputOffline") : deliveryLabel(deliveryMode, t)}
+              tip={voiceActive ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : effectiveBashMode ? `${t("composer.shellEnter")} (${shortcutLabel})`
+                : `${offline ? t("composer.queueInputOffline") : deliveryLabel(deliveryMode, t)} (${shortcutLabel})`}
+              disabled={voiceActive ? !canFinishVoiceSend : composerLocked || runtimeCatalogPending && !offline
+                || offline && !canQueueInput || (effectiveBashMode ? !bashPermitted || (shellDraft?.command.length ?? 0) === 0 || attachments.length > 0 : !draftCanSend)}
               disabledReason={runtimeCatalogPending ? t("common.loading") : composerLocked || !directoryReferencesAllowed || !composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources)
                 ? t("composer.inputUnavailable")
                 : effectiveBashMode && !bashPermitted

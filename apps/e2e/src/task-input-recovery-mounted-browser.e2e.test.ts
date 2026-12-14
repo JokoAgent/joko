@@ -72,8 +72,62 @@ mountedIt("cold-confirms an admitted input after the original browser lost its r
   } finally { releaseReads?.(); release(); await context?.close(); await fixture.close(); }
 });
 
-function inputDraft(page: Page, id: string, operationId?: string) {
-  return page.evaluate(({ task, operationId }) => new Promise<{ current?: string; operationId?: string; digest?: string; original?: string; file?: string }>((resolve, reject) => {
+mountedIt("queues ordinary inputs offline and delivers their original operations after closing and reopening Chromium", { timeout: 120_000 }, async () => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "offline-sending-browser"), {
+    executablePath: browserPath, headless: true, locale: "en-US", viewport: { width: 1440, height: 900 }
+  });
+  let context: BrowserContext | undefined;
+  let release: (() => void) | undefined;
+  try {
+    const manager = await fixture.pair("Offline input task creator");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), providerId: "vision", modelId: "multimodal", displayName: "Offline input task"
+    })));
+    context = await openBrowser();
+    const page = await context.newPage(), origin = fixture.baseUrl;
+    await page.goto(`${origin}/#/tasks/${encodeURIComponent(sessionId)}`);
+    const browserName = "Offline sending browser";
+    await pairMountedNode(page, fixture, browserName);
+    const editor = page.locator(".composer-rich-editor__content[contenteditable=true]");
+    await editor.waitFor();
+    const pair = fixture.application.store.listConnections().filter(connection => connection.state === "active" && connection.name === browserName);
+    expect(pair).toHaveLength(1);
+    await context.setOffline(true);
+    release = fixture.suspendPublicClientConnection(pair[0]!.id);
+    await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
+    const queuedText = ["First message while offline", "Second message while offline"];
+    const operations: string[] = [];
+    for (const text of queuedText) {
+      await editor.fill(text);
+      await page.getByRole("button", { name: "Queue for reconnect", exact: true }).click();
+      await expect.poll(() => inputDraft(page, sessionId, undefined, text)).toMatchObject({ operationId: expect.any(String), original: text, current: "" });
+      operations.push((await inputDraft(page, sessionId, undefined, text)).operationId!);
+    }
+    expect(new Set(operations).size).toBe(2);
+    expect(fixture.application.store.listQueueItems({ sessionId })).toEqual([]);
+    await editor.fill("Untouched newer local draft");
+    await expect.poll(() => inputDraft(page, sessionId)).toMatchObject({ current: "Untouched newer local draft" });
+    await context.close(); context = undefined;
+
+    release(); release = undefined;
+    context = await openBrowser();
+    const reopened = await context.newPage();
+    await reopened.goto(`${origin}/#/settings`);
+    const saved = reopened.getByRole("button", { name: "Saved nodes", exact: true });
+    const connect = reopened.locator(".connection-card .profile-card").filter({ hasText: origin }).getByRole("button", { name: "Connect", exact: true });
+    await saved.or(connect).or(reopened.locator(".sidebar")).first().waitFor();
+    if (await saved.isVisible()) await saved.click();
+    if (await connect.isVisible()) await connect.click();
+    await expect.poll(() => fixture.application.store.listQueueItems({ sessionId }).map(item => [item.operationId, item.body.text]), { timeout: 25_000 })
+      .toEqual(queuedText.map((text, index) => [operations[index], text]));
+    await expect.poll(() => inputDraft(reopened, sessionId), { timeout: 15_000 }).toEqual({ current: "Untouched newer local draft" });
+    expect(await reopened.locator(".composer-rich-editor__content").count()).toBe(0);
+  } finally { release?.(); await context?.close(); await fixture.close(); }
+});
+
+function inputDraft(page: Page, id: string, operationId?: string, originalText?: string) {
+  return page.evaluate(({ task, operationId, originalText }) => new Promise<{ current?: string; operationId?: string; digest?: string; original?: string; file?: string }>((resolve, reject) => {
     const opening = indexedDB.open("joko-ui");
     opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => {
@@ -82,7 +136,8 @@ function inputDraft(page: Page, id: string, operationId?: string) {
       cursor.onsuccess = () => {
         const row = cursor.result; if (!row) return;
         const key = String(row.key);
-        if (key.startsWith("input-admission-v1:") && row.value.record?.sessionId === task && (!operationId || row.value.record.operationId === operationId)) {
+        if (key.startsWith("input-admission-v1:") && row.value.record?.sessionId === task && (!operationId || row.value.record.operationId === operationId)
+          && (originalText === undefined || row.value.draft.text === originalText)) {
           state.operationId = row.value.record.operationId; state.digest = row.value.record.mutationDigest;
           state.original = row.value.draft.text; state.file = row.value.draft.attachments[0]?.name;
         }
@@ -91,5 +146,5 @@ function inputDraft(page: Page, id: string, operationId?: string) {
       };
       tx.oncomplete = () => { db.close(); resolve(state); }; tx.onerror = () => { db.close(); reject(tx.error); };
     };
-  }), { task: id, operationId });
+  }), { task: id, operationId, originalText });
 }
