@@ -10036,7 +10036,8 @@ export class SessionHost {
 
   private assertCurrentResourceMention(
     sessionId: string,
-    mention: Extract<PromptInput["mentions"][number], { readonly kind: "resource" }>
+    mention: Extract<PromptInput["mentions"][number], { readonly kind: "resource" }>,
+    invalidateStaleCatalog = true
   ): void {
     if (
       mention.reference.length === 0 || mention.reference.length > 4_096
@@ -10066,7 +10067,7 @@ export class SessionHost {
       || catalog.backendInstanceGeneration !== active.backendInstanceGeneration
       || mention.runtimeGeneration !== catalog.productGeneration
     ) {
-      this.#activeResourceCatalogs.delete(sessionId);
+      if (invalidateStaleCatalog) this.#activeResourceCatalogs.delete(sessionId);
       throw inputCapabilityError(
         "INPUT_RESOURCE_CATALOG_STALE",
         "The task resource catalog is missing or belongs to an earlier runtime."
@@ -13890,6 +13891,16 @@ export class SessionHost {
       && !isExtensionTaskControlled(this.#store, id) && this.#store.findCollaborationWorkerBySession(id) === undefined
       && this.#store.findActiveCollaborationGoalByLeadSession(id) === undefined
       && !this.#sessionLifecycleFences.has(id) && this.#store.findPendingSessionLifecycleCleanup(id) === undefined;
+  }
+
+  canSyncComposerDraftResource(stored: StoredSession, mention: Extract<PromptInput["mentions"][number], { readonly kind: "resource" }>): boolean {
+    if (!this.canSyncComposerDraft(stored)) return false;
+    try { this.assertCurrentResourceMention(stored.descriptor.id, mention, false); }
+    catch (error) {
+      if (!(error instanceof JokoError)) throw error;
+      return false;
+    }
+    return true;
   }
 
   canSnoozeSession(stored: StoredSession): boolean {

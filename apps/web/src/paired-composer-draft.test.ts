@@ -103,6 +103,21 @@ it("keeps workspace ownership, a directory and an exact file line range across p
   expect(() => pairedDraftBytes("task", wire)).toThrow(LocalOnlyDraft);
 });
 
+it("keeps an exact resource revision, version and generation in the original task draft", async () => {
+  const text = "Use 🔎 @Release plan", label = "Release plan";
+  const wire = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }],
+    resourceMentions: [{ resourceId: "release", discoveredRevision: "sha256:original", resourceVersion: 9007199254740993n,
+      runtimeGeneration: 7n, label, start: text.indexOf("@"), end: text.length }] });
+  const restored = decodeWebDraft(wire, "prompt", { images: false, files: false });
+  expect(restored.text).toBe('Use 🔎 @"Release plan"');
+  expect(restored.mentions).toMatchObject([{ kind: "resource", reference: "release", label,
+    discoveredRevision: "sha256:original", resourceVersion: "9007199254740993", runtimeGeneration: 7 }]);
+  const signal = new AbortController().signal;
+  expect(await encodeWebDraft(restored, signal)).toEqual(wire);
+  expect(() => pairedDraftBytes("task", wire)).not.toThrow();
+  await expect(encodeNewComposerDraft(restored, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+});
+
 it("preserves file snippet quotes and annotated image attachments across encode/decode and invalidates stale render cache on edit", async () => {
   const strokes = [{ points: [{ x: 0.1, y: 0.25 }, { x: 0.75, y: 0.8 }] }] as const;
   const wire = create(PairedComposerDraftSchema, {

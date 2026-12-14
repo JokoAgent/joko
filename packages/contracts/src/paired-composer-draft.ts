@@ -38,6 +38,11 @@ function isValidDraftSessionId(value: string): boolean {
     && !/[\s\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value);
 }
 
+function isValidDraftResourceIdentity(value: string): boolean {
+  return value.length > 0 && value.length <= 4096 && value === value.trim()
+    && !/[\u0000-\u001f\u007f\u2028\u2029\uD800-\uDFFF]/u.test(value);
+}
+
 export function appendPairedDraftText(body: PairedComposerDraft, text: string): void {
   if (!text) return;
   const last = body.spans.at(-1)?.value;
@@ -78,7 +83,8 @@ export function pairedDraftInlineMentions(body: PairedComposerDraft) {
   return [
     ...body.sessionMentions.map(value => ({ kind: "session" as const, value })),
     ...body.artifactMentions.map(value => ({ kind: "artifact" as const, value })),
-    ...body.workspaceMentions.map(value => ({ kind: "workspace" as const, value }))
+    ...body.workspaceMentions.map(value => ({ kind: "workspace" as const, value })),
+    ...body.resourceMentions.map(value => ({ kind: "resource" as const, value }))
   ].sort((left, right) => left.value.start - right.value.start);
 }
 
@@ -120,9 +126,10 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
     } else throw invalid();
   }
   if (chars > 256 * 1024) throw invalid();
-  if (body.sessionMentions.length || body.artifactMentions.length || body.workspaceMentions.length) {
-    if (body.sessionMentions.length + body.artifactMentions.length + body.workspaceMentions.length > 32) throw invalid();
-    for (const list of [body.sessionMentions, body.artifactMentions, body.workspaceMentions]) {
+  const mentions = [body.sessionMentions, body.artifactMentions, body.workspaceMentions, body.resourceMentions];
+  if (mentions.some(list => list.length > 0)) {
+    if (mentions.reduce((total, list) => total + list.length, 0) > 32) throw invalid();
+    for (const list of mentions) {
       if (list.some((item, index) => index > 0 && item.start < list[index - 1]!.end)) throw invalid();
     }
     const text = pairedDraftPlainText(body).trim();
@@ -138,6 +145,13 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
         case "workspace":
           if (!isValidDraftSessionId(mention.value.workspaceId) || !isValidPairedDraftFileQuotePath(mention.value.relativePath)) throw invalid();
           break;
+        case "resource": {
+          const { resourceId, discoveredRevision, resourceVersion, runtimeGeneration } = mention.value;
+          if (sessionId === undefined || !isValidDraftResourceIdentity(resourceId) || !isValidDraftResourceIdentity(discoveredRevision)
+            || resourceVersion < 1n || resourceVersion > 18446744073709551615n
+            || runtimeGeneration < 1n || runtimeGeneration > BigInt(Number.MAX_SAFE_INTEGER)) throw invalid();
+          break;
+        }
       }
       const { value } = mention;
       const token = mention.kind === "workspace" ? pairedDraftWorkspaceMentionToken(mention.value) : pairedDraftSessionMentionToken(value.label);

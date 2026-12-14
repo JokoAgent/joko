@@ -2730,7 +2730,12 @@ describe("SessionHost", () => {
     });
 
     expect(() => check(first)).toThrow(/catalog/u);
+    expect(fixture.host.canSyncComposerDraftResource(fixture.store.getSession(first), mention)).toBe(false);
     await fixture.host.getResources(first);
+    expect(fixture.host.canSyncComposerDraftResource(fixture.store.getSession(first), mention)).toBe(true);
+    expect(fixture.host.canSyncComposerDraftResource(fixture.store.getSession(second), mention)).toBe(false);
+    expect(fixture.host.canSyncComposerDraftResource(fixture.store.getSession(first), { ...mention, runtimeGeneration: generation + 1 })).toBe(false);
+    // A paired editor recovering an older reference must leave the current input catalog usable.
     expect(() => check(first)).not.toThrow();
     expect(() => check(first, { ...mention, discoveredRevision: "sha256:other" })).toThrow(/exact version/u);
     expect(() => check(first, { ...mention, resourceVersion: "12" })).toThrow(/exact version/u);

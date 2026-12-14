@@ -131,6 +131,21 @@ it("sends the original paired workspace directory and an exact file line range",
   ]);
 });
 
+it("sends a paired resource with its original revision and full unsigned version", async () => {
+  const files = new MobileAttachmentFiles(), signal = new AbortController().signal;
+  const text = "Use 🔎 @Release plan", label = "Release plan";
+  const wire = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }],
+    resourceMentions: [{ resourceId: "release", discoveredRevision: "sha256:original", resourceVersion: 9007199254740993n,
+      runtimeGeneration: 7n, label, start: text.indexOf("@"), end: text.length }] });
+  const { draft } = await decodeMobileDraft(wire, "profile", files, undefined, () => "resource-mention", signal);
+  expect(draft.text).toBe(text);
+  expect(await encodeMobileDraft(draft, "profile", files, signal)).toEqual(wire);
+  expect(mobileComposerInput(draft).parts[1]?.content).toMatchObject({ case: "resourceMention", value: {
+    resourceId: "release", discoveredRevision: "sha256:original", resourceVersion: 9007199254740993n, runtimeGeneration: 7n
+  } });
+  expect(() => pairedDraftBytes(undefined, wire)).toThrow(LocalOnlyDraft);
+});
+
 it("round-trips file snippet quotes with line ranges and annotated image attachments on mobile and cleans up on error", async () => {
   const stored = new Map<string, Uint8Array>();
   const driver: MobileAttachmentFileDriver = {

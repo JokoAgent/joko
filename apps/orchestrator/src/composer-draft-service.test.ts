@@ -8,6 +8,8 @@ import { expect, it } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { composerDraftService } from "./composer-draft-service.js";
 
+const noRuntimeResources = { canSyncComposerDraftResource: () => false };
+
 it("shares only the original task's draft between live paired editors and fences late saves after clear", async () => {
   const store = new OperationalStore(":memory:");
   try {
@@ -25,7 +27,8 @@ it("shares only the original task's draft between live paired editors and fences
     const a = pair("web"), b = pair("mobile");
     let allowed = true;
     const client = createClient(ComposerDraftService, createRouterTransport(router =>
-      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "task", sessionHost: { canSyncComposerDraft: () => allowed } }))));
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "task",
+        sessionHost: { ...noRuntimeResources, canSyncComposerDraft: () => allowed } }))));
     const auth = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
     const task = { sessionId: "task", generation: 1n };
     const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: " unsent\n" } }],
@@ -135,7 +138,7 @@ it("keeps task mentions in saved and patched drafts and rechecks the original ta
     let sourceShared = true;
     const client = createClient(ComposerDraftService, createRouterTransport(router =>
       router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1",
-        sessionHost: { canSyncComposerDraft: session => session.descriptor.id !== "source" || sourceShared } }))));
+        sessionHost: { ...noRuntimeResources, canSyncComposerDraft: session => session.descriptor.id !== "source" || sourceShared } }))));
     const scopes = [{ sessionId: "destination", generation: 1n }, { newComposer: { serverId: "node-1" } }];
     const body = create(PairedComposerDraftSchema, {
       spans: [{ value: { case: "text", value: "@Earlier task" } }],
@@ -186,7 +189,7 @@ it.each(["task", "new composer"] as const)("keeps only visible, original artifac
     let originalVisible = true;
     const client = createClient(ComposerDraftService, createRouterTransport(router =>
       router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1",
-        sessionHost: { canSyncComposerDraft: session => session.descriptor.id !== "original" || originalVisible } }))));
+        sessionHost: { ...noRuntimeResources, canSyncComposerDraft: session => session.descriptor.id !== "original" || originalVisible } }))));
     const scope = editor === "task" ? { sessionId: "destination", generation: 1n } : { newComposer: { serverId: "node-1" } };
     const supported = { ...scope, supportsArtifactMentions: true };
     const body = create(PairedComposerDraftSchema, {
@@ -237,7 +240,8 @@ it.each(["task", "new composer"] as const)("keeps workspace references within th
     const device = { kind: "web" as const, defaultName: "Web" }, issue = connections.issuePairing("Web", device);
     const editorKey = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: "Web" }).authKey;
     const client = createClient(ComposerDraftService, createRouterTransport(router =>
-      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1", sessionHost: { canSyncComposerDraft: () => true } }))));
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1",
+        sessionHost: { ...noRuntimeResources, canSyncComposerDraft: () => true } }))));
     const auth = { headers: { authorization: `Bearer ${editorKey}` } };
     const scope = editor === "task" ? { sessionId: "task", generation: 1n } : { newComposer: { serverId: "node-1" } };
     const supported = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true };
@@ -257,6 +261,51 @@ it.each(["task", "new composer"] as const)("keeps workspace references within th
     expect(state).toMatchObject({ revision: 1n, supportsWorkspaceMentions: true, draft: make("workspace-original") });
     store.upsertTarget({ ...project, trusted: false }, { workspaceId: "workspace-original" });
     await expect(client.getComposerDraft({ ...supported, includeDraft: true }, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  } finally { store.close(); }
+});
+
+it("keeps resource references on their original live task and fences retirement", async () => {
+  const store = new OperationalStore(":memory:");
+  try {
+    store.upsertBackend({ id: "pi", displayName: "Pi", version: "fixture", health: "healthy", adapterKind: "fixture",
+      instanceGeneration: 0, installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
+      models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "work", backendId: "pi", displayName: "Work", workspaceRoot: "/work", managed: false, trusted: true });
+    for (const id of ["task", "other"]) {
+      store.createSession({ id, backendId: "pi", targetId: "work", title: id, binding: { opaqueRef: `${id}-native`, generation: 1 },
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    }
+    const connections = new ConnectionManager(store);
+    const pair = (kind: "mobile" | "web") => {
+      const device = { kind, defaultName: kind }, issue = connections.issuePairing(kind, device);
+      const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: kind });
+      return { headers: { authorization: `Bearer ${paired.authKey}` } };
+    };
+    const web = pair("web"), mobile = pair("mobile");
+    let active = true;
+    const client = createClient(ComposerDraftService, createRouterTransport(router =>
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1", sessionHost: {
+        canSyncComposerDraft: () => true,
+        canSyncComposerDraftResource: (session, mention) => active && session.descriptor.id === "task" && mention.reference === "release"
+          && mention.discoveredRevision === "sha256:original" && mention.resourceVersion === "9007199254740993" && mention.runtimeGeneration === 1
+      } }))));
+    const scope = { generation: 1n, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true };
+    const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "@Release" } }],
+      resourceMentions: [{ resourceId: "release", discoveredRevision: "sha256:original", resourceVersion: 9007199254740993n,
+        runtimeGeneration: 1n, label: "Release", start: 0, end: 8 }] });
+    const change = { case: "save" as const, value: body };
+    await expect(client.writeComposerDraft({ ...scope, sessionId: "other", expectedRevision: 0n, change }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.writeComposerDraft({ newComposer: { serverId: "node-1" }, supportsResourceMentions: true, expectedRevision: 0n, change }, web))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+    await client.writeComposerDraft({ ...scope, sessionId: "task", expectedRevision: 0n, change }, web);
+    await expect(client.getComposerDraft({ ...scope, supportsResourceMentions: false, sessionId: "task", includeDraft: true }, mobile))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const read = { ...scope, sessionId: "task", includeDraft: true };
+    expect((await client.getComposerDraft(read, mobile)).state).toMatchObject({ supportsResourceMentions: true, revision: 1n, draft: body });
+    active = false;
+    await expect(client.getComposerDraft(read, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.writeComposerDraft({ ...scope, sessionId: "task", expectedRevision: 1n, change }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await client.getComposerDraft({ ...read, includeDraft: false }, mobile)).state?.revision).toBe(1n);
   } finally { store.close(); }
 });
 
@@ -284,7 +333,7 @@ it("validates cross-session selections, file quotes, annotated images, and strea
     const client = createClient(ComposerDraftService, createRouterTransport(router =>
       router.service(ComposerDraftService, composerDraftService({
         store, connections, serverId: "node-1",
-        sessionHost: { canSyncComposerDraft: session => allowedIds.has(session.descriptor.id) }
+        sessionHost: { ...noRuntimeResources, canSyncComposerDraft: session => allowedIds.has(session.descriptor.id) }
       }))));
     const auth = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
 
