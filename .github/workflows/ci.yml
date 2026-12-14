@@ -321,10 +321,13 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/timeline-markdown.e2e.test.ts -t 'opens the consumed runtime handoff|keeps background task attention|persists a viewed cursor while offline|holds an oversized streaming reply'
       - name: Verify original mobile viewing receipts across cold reconnect
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
-        run: pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view'
+        run: pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view|cold-recovers a passive Automation run view'
       - name: Reject retained viewing receipts when the original task changes role
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts -t 'replays a retained ordinary task view'
+      - name: Verify the exact passive Automation read receipt through the paired host
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-automation.e2e.test.ts -t 'replays a passive Automation run view'
       - name: Verify the touch model picker at its settled hit position
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

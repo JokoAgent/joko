@@ -5,7 +5,10 @@ import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, viewedTaskAttentionMutation } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
-import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, streamLiveEvents } from "@joko/connection-transport";
+import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
+  replayScheduleRunViews, streamLiveEvents } from "@joko/connection-transport";
+import { ScheduleRunViewJournal } from "@joko/contracts";
+import { withLocalReceiptLock } from "./local-state.js";
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
 import { providerModelInheritedField, protoProviderModelInheritedField } from "./provider-model-inheritance.js";
@@ -1434,6 +1437,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   readonly #portableImportDrafts = new Map<string, { readonly expiresAt: number; readonly cancel: () => Promise<void>; readonly release: () => void }>();
   #inputHandoffs: NonNullable<AppSnapshot["inputHandoffs"]> = [];
   #stopInputHandoffWatch = () => {};
+  #scheduleRunViewFlight?: { signal: AbortSignal; requested: boolean };
+  #scheduleRunViewTimer?: ReturnType<typeof setTimeout>;
   #stopEndpointTrustWatch = () => {};
 
   inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi {
@@ -1662,6 +1667,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       this.#callbacks.onState?.(options?.snapshotOnly !== true && this.browserReportedOffline() ? "offline" : "connected");
       if (options?.snapshotOnly !== true) {
         this.watchBrowserNetwork(abort.signal);
+        void this.replayScheduleRunViews();
         if (this.#taskSharing !== undefined) this.publishLiveSnapshot(true);
         if (!this.#taskSharing && this.#callbacks.onLiveSnapshot) this.#stopInputHandoffWatch = watchInputHandoffTasks({ transport, signal: abort.signal,
           isCurrent: () => this.#abort === abort && this.#transport === transport,
@@ -1757,6 +1763,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   disconnect(): void {
     this.#stopEndpointTrustWatch(); this.#stopEndpointTrustWatch = () => {};
     this.#stopInputHandoffWatch(); this.#stopInputHandoffWatch = () => {}; this.#inputHandoffs = [];
+    clearTimeout(this.#scheduleRunViewTimer);
     if (this.#snapshot?.inputHandoffs?.length) { this.#snapshot = { ...this.#snapshot, inputHandoffs: [] }; this.#callbacks.onSnapshot?.(this.#snapshot); }
     this.publishLiveSnapshot(false);
     this.#sharedTaskReady = false;
@@ -1780,8 +1787,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   private publishLiveSnapshot(connected: boolean): void {
+    const restored = connected && !this.#liveSnapshotConnected;
     this.#liveSnapshotConnected = connected;
     this.#callbacks.onLiveSnapshot?.(connected ? this.#snapshot : undefined);
+    if (restored) void this.replayScheduleRunViews();
   }
 
   private browserReportedOffline(): boolean {
@@ -1796,7 +1805,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const online = () => {
       if (!current() || !this.#liveSnapshotConnected) return;
       void this.refresh().then(() => {
-        if (current() && this.#liveSnapshotConnected && !this.browserReportedOffline()) this.#callbacks.onState?.("connected");
+        if (current() && this.#liveSnapshotConnected && !this.browserReportedOffline()) {
+          this.#callbacks.onState?.("connected");
+          void this.replayScheduleRunViews();
+        }
       }, () => undefined);
     };
     view.addEventListener("offline", offline);
@@ -5264,7 +5276,54 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async markScheduleRunRead(scheduleId: string, triggerId: string, intent: "viewed" | "explicit" = "explicit"): Promise<void> {
+    const journal = intent === "viewed" ? this.scheduleRunViewJournal() : undefined;
+    if (journal) {
+      await journal.queue({ operationId: randomUuid(), scheduleId, triggerId, viewedAt: Date.now() });
+      void this.replayScheduleRunViews();
+      return;
+    }
     await this.submit({ case: "markScheduleRunRead", value: { scheduleId, triggerId, dismissFailure: intent === "explicit" } }, true);
+  }
+
+  private scheduleRunViewJournal(): ScheduleRunViewJournal | undefined {
+    const profile = this.#profile, view = globalThis.window, signal = this.#abort?.signal;
+    if (!profile || !view || !signal || signal.aborted || this.#taskSharing) return undefined;
+    return new ScheduleRunViewJournal({
+      getItem: key => view.localStorage.getItem(key),
+      setItem: (key, value) => { signal.throwIfAborted(); view.localStorage.setItem(key, value); }
+    }, [profile.id, extensionSettingsProfileKey(profile)], (key, update) =>
+      withLocalReceiptLock(view, key, async () => { signal.throwIfAborted(); await update(); }));
+  }
+
+  private async replayScheduleRunViews(): Promise<void> {
+    const profile = this.#profile, signal = this.#abort?.signal, transport = this.#transport;
+    const journal = this.scheduleRunViewJournal();
+    if (!profile || !signal || !transport || !journal || this.browserReportedOffline()) return;
+    if (this.#scheduleRunViewFlight?.signal === signal) { this.#scheduleRunViewFlight.requested = true; return; }
+    clearTimeout(this.#scheduleRunViewTimer);
+    const flight = { signal, requested: false };
+    this.#scheduleRunViewFlight = flight;
+    const current = () => !signal.aborted && this.#abort?.signal === signal && this.#transport === transport && !this.browserReportedOffline();
+    const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    const client = createClient(OperationService, transport), options = { signal: request };
+    let remaining = false;
+    try {
+      const changed = await replayScheduleRunViews({
+        journal, connectionId: profile.id, current: () => current() && !request.aborted,
+        read: async operationId => (await client.getOperation({ operationId }, options)).operation,
+        submit: async (operationId, mutation) => (await client.submitOperation({ operationId, connectionId: profile.id, mutation }, options)).operation
+      });
+      if (changed && current()) await this.refresh().catch(() => undefined);
+      if (current()) remaining = (await journal.list()).length > 0;
+    } catch { /* A retired or unreadable local journal cannot authorize a new request. */ }
+    finally {
+      if (this.#scheduleRunViewFlight === flight) {
+        this.#scheduleRunViewFlight = undefined;
+        if (current() && (flight.requested || remaining)) {
+          this.#scheduleRunViewTimer = setTimeout(() => { void this.replayScheduleRunViews(); }, flight.requested ? 0 : 3000);
+        }
+      }
+    }
   }
 
   async markScheduleRunsRead(scheduleId: string): Promise<number> {

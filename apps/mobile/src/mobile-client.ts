@@ -14,7 +14,8 @@ import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTarget
 import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@joko/contracts";
 import { projectProviderGroupRebalance, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import { assertMobileExtensionPackagePreview, type MobileExtensionPackagePreview } from "./mobile-extension-packages";
-import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, publishPairedDraftEdit, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
+import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, publishPairedDraftEdit,
+  replayScheduleRunViews, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import { encodeMobileDraft } from "./paired-composer-draft";
 import type { ProviderDescriptor, SessionArchivePreview } from "@joko/contracts";
@@ -1150,6 +1151,7 @@ export class MobileClient {
   #epoch = 0;
   readonly #sessionAttentionFlights = new Set<string>();
   readonly #viewedTaskAttentionFlights = new Map<number, { requested: boolean }>();
+  readonly #scheduleRunViewFlights = new Map<number, { requested: boolean }>();
   #abort?: AbortController;
   #timer?: ReturnType<typeof setTimeout>;
   #proofTimer?: ReturnType<typeof setTimeout>;
@@ -7951,8 +7953,52 @@ export class MobileClient {
     if (this.#state.owner?.sessions.filter((session) => session.sessionId === sessionId).length !== 1) {
       throw new Error("The Automation run task is no longer available on this Joko node.");
     }
+    const credential = this.#credential, pairing = this.#connectionAttemptEpoch;
     this.closeAutomations();
     await this.select(sessionId);
+    if (!credential || this.#connectionAttemptEpoch !== pairing || !isMobileAutomationRunUnread(run)) return;
+    const epoch = this.#epoch;
+    const context = this.#scheduleRunViewContext(credential, epoch);
+    const current = () => context?.current() === true && this.#state.selectedId === sessionId
+      && this.#state.detail?.scope?.kind.case === "session" && this.#state.detail.scope.kind.value.sessionId === sessionId;
+    if (!context || !current()) return;
+    const journal = this.storage.scheduleRunViews!(context.profile, current);
+    await journal.queue({ operationId: this.newId(), scheduleId, triggerId, viewedAt: this.now() }).catch(() => undefined);
+    if (context.current()) void this.#replayScheduleRunViews(credential, epoch);
+  }
+
+  #scheduleRunViewContext(credential: PairedCredential, epoch: number) {
+    const profile = this.#profiles.find(item => item.profileId === credential.profileId
+      && pairedOwnerDigest(item) === pairedOwnerDigest(credential));
+    const signal = this.#abort?.signal, pairing = this.#connectionAttemptEpoch;
+    if (!profile || !signal || !this.storage.scheduleRunViews) return undefined;
+    const current = () => this.#current(epoch) && !signal.aborted && this.#credential === credential
+      && this.#automationOwnerKey() !== undefined && this.#viewedOwnerCurrent(credential, pairing);
+    return current() ? { profile, signal, current } : undefined;
+  }
+
+  async #replayScheduleRunViews(credential: PairedCredential, epoch: number): Promise<void> {
+    const context = this.#scheduleRunViewContext(credential, epoch);
+    if (!context) return;
+    const existing = this.#scheduleRunViewFlights.get(epoch);
+    if (existing) { existing.requested = true; return; }
+    const flight = { requested: false };
+    this.#scheduleRunViewFlights.set(epoch, flight);
+    const { profile, signal, current } = context;
+    const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    try {
+      const changed = await replayScheduleRunViews({
+        journal: this.storage.scheduleRunViews!(profile, current), current: () => current() && !request.aborted,
+        connectionId: credential.connectionId,
+        read: id => this.ownerNetwork.getOperation(credential, id, request),
+        submit: (id, mutation) => this.ownerNetwork.submit(credential, id, mutation, request)
+      });
+      if (changed && current() && this.#state.automations.open) await this.refreshAutomations();
+    } catch { /* The same read can be checked after the next authenticated reconnect. */ }
+    finally {
+      this.#scheduleRunViewFlights.delete(epoch);
+      if (flight.requested && current()) void this.#replayScheduleRunViews(credential, epoch);
+    }
   }
 
   #automationOwnerKey(): string | undefined {
@@ -20321,6 +20367,7 @@ export class MobileClient {
     const credential = this.#credential;
     if (!credential || !this.#current(epoch)) return;
     void this.#replayViewedTaskAttention(credential, epoch);
+    void this.#replayScheduleRunViews(credential, epoch);
     await this.#replayOfflineInbox(credential, epoch);
     if (!this.#current(epoch)) return;
     if (!this.#joinedTask && this.newTaskDrafts) {

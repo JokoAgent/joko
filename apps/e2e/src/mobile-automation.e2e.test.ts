@@ -4,7 +4,8 @@ import { join } from "node:path";
 
 import { create, toJson } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
-import { Code } from "@connectrpc/connect";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { replayScheduleRunViews } from "@joko/connection-transport";
 import {
   CloneProjectScheduleToUserMutationSchema,
   CreateScheduleMutationSchema,
@@ -28,6 +29,7 @@ import {
   ScheduleOverlapPolicy,
   ScheduleRecurrenceSchema,
   ScheduleRunOutcome,
+  ScheduleRunViewJournal,
   ScheduleSessionMode,
   ScheduleSource,
   ScheduleState,
@@ -338,6 +340,57 @@ describe("Mobile Automation product chain", () => {
     expect((await readOwnerSchedule()).unreadRunCount).toBe(0);
     expect(store.countScheduleRuns(scheduleId)).toBe(101);
     expect(store.findScheduleRunByRunId("history-0")?.readAt).toBeDefined();
+  });
+
+  it.each([false, true])("replays a passive Automation run view without dismissing its failure or reading newer activity (admitted=%s)", async admitted => {
+    const host = fixture = await OrchestratorE2eFixture.start();
+    const mobile = await host.pair("paired Automation run reader");
+    const { connectionId, clients: { operation, scheduler } } = mobile;
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = sessionIdFrom(await submit(operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const scheduleId = scheduleIdFrom(await submit(operation, connectionId,
+      createManualScheduleMutation({ backendId, targetId, sessionId, text: "Run history view" })));
+    const store = host.application.store, firedAt = Date.now() - 3_000;
+    const original = store.recordScheduleOccurrence({ scheduleId, sessionId,
+      runId: "viewed-failure", status: "failed", firedAt, finishedAt: firedAt + 500 });
+    const newer = store.recordScheduleOccurrence({ scheduleId, sessionId,
+      runId: "newer-failure", status: "failed", firedAt: firedAt + 1_000, finishedAt: firedAt + 1_500 });
+    const operationId = randomUUID(), triggerId = original.id.toString();
+    const rows = new Map<string, string>();
+    const journalFor = (id: string) => new ScheduleRunViewJournal({
+      getItem: key => rows.get(key) ?? null,
+      setItem: (key, value) => { rows.set(key, value); }
+    }, [id], async (_key, update) => { await update(); });
+    const journal = journalFor(connectionId);
+    await journal.queue({ operationId, scheduleId, triggerId, viewedAt: Date.now() });
+    await journal.queue({ operationId: randomUUID(), scheduleId, triggerId, viewedAt: Date.now() });
+    const foreign = await host.pair("other paired Automation reader");
+    expect(await journalFor(foreign.connectionId).list()).toEqual([]);
+    expect((await scheduler.getSchedule({ scheduleId })).schedule?.unreadRunCount).toBe(2);
+
+    const send = vi.fn(async (id: string, mutation: OperationMutation) => await submit(operation, connectionId, mutation, id));
+    const base = { connectionId, current: () => true,
+      read: async (id: string) => (await operation.getOperation({ operationId: id })).operation };
+    expect(await replayScheduleRunViews({ ...base, journal, submit: async (id, mutation) => {
+      if (admitted) await send(id, mutation);
+      throw new ConnectError("Original paired reply was lost", Code.Unavailable);
+    } })).toBe(false);
+    expect(await journal.list()).toMatchObject([{ operationId, scheduleId, triggerId }]);
+    expect(store.getScheduleRun(original.id).readAt !== undefined).toBe(admitted);
+
+    const reopened = journalFor(connectionId);
+    expect(await replayScheduleRunViews({ ...base, journal: reopened, submit: send })).toBe(true);
+    expect(await reopened.list()).toEqual([]);
+    expect(send).toHaveBeenCalledExactlyOnceWith(operationId, expect.objectContaining({ payload: {
+      case: "markScheduleRunRead", value: expect.objectContaining({ scheduleId, triggerId, dismissFailure: false })
+    } }));
+    expect(await base.read(operationId)).toMatchObject({ connectionId, state: OperationState.SUCCEEDED,
+      result: { payload: { case: "acknowledgement", value: { accepted: true } } } });
+    const viewed = store.getScheduleRun(original.id);
+    expect(viewed.readAt).toBeDefined();
+    expect(viewed.failureDismissedAt).toBeUndefined();
+    expect(store.getScheduleRun(newer.id).readAt).toBeUndefined();
+    expect((await scheduler.getSchedule({ scheduleId })).schedule?.unreadRunCount).toBe(1);
   });
 
   it("requires the owner to approve the exact project file and revokes only its projection", async () => {
