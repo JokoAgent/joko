@@ -194,6 +194,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const guest = controller.state.sessionAccess?.role === "guest";
   const readOnly = taskReadOnly || partnerConversation?.partner?.lifecycle === "paused";
   const partnerPresentation = partnerConversation !== undefined && partnerConversation.kind !== "task";
+  const offline = controller.state.connectionState === "offline";
+  const offlineOrdinaryTask = offline && !partnerPresentation;
   const [gamepadSkillError, setGamepadSkillError] = useState<string>();
   const [editorDocument, setEditorDocument] = useState<JSONContent>(emptyComposerDocument);
   const [attachments, setAttachments] = useState<readonly AttachmentDraft[]>([]);
@@ -594,7 +596,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => { window.clearTimeout(timer); request.abort(); };
   }, [readOnly, effectiveBashMode, hydratedSession, session.id, session.generation, session.provisionalDraftId, submissionKind, turnRunning,
     controller.state.connectionState, controller.prewarmSession, backend?.capabilities, prewarmInputOwner, draftPrewarmOwner, text, attachments.length, browserComments.length, voiceActive]);
-  const composerLocked = readOnly || hydratedSession === undefined || partnerConversation !== undefined && !partnerConversation.confirmed || submissionKind !== undefined || voiceActive;
+  const composerLocked = readOnly || hydratedSession === undefined
+    || (partnerConversation !== undefined && !partnerConversation.confirmed && !offlineOrdinaryTask) || submissionKind !== undefined || voiceActive;
   const composerEditorLocked = readOnly || hydratedSession === undefined || (submissionKind !== undefined && submissionKind !== "send") || voiceActive;
   const cancelVoiceInput = voice.cancel;
   const stopVoiceInput = (): void => { void voice.finish(); };
@@ -1566,7 +1569,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     if (readOnly || runtimeCatalogPending && !offline) return;
     const queueInput = sourceController.inputRecovery?.queue;
     if (offline && (!queueInput || !sourceController.inputRecovery?.canQueue?.(session.id, session.generation)
-      || effectiveBashMode || partnerConversation)) return;
+      || effectiveBashMode || partnerPresentation)) return;
     const sourceControllerRef = { current: sourceController };
     const sourceGuard = operationGuardRef.current;
     const sourceOwnerKey = voiceDictionaryOwnerKey;
@@ -2904,8 +2907,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const recommendationVisible = recommendationEligible ? promptRecommendation : undefined;
   const commandDraft = composerBuiltInCommand(text, commandOptions);
   const personalDraft = commandDraft?.kind === "personalDevelopment";
-  const offline = controller.state.connectionState === "offline";
-  const canQueueInput = offline && !commandDraft && !partnerConversation && deliveryMode !== "steer"
+  const canQueueInput = offlineOrdinaryTask && !commandDraft && deliveryMode !== "steer"
     && controller.inputRecovery?.canQueue?.(session.id, session.generation) === true;
   const draftCanSend = personalDraft || !modelRouteUnavailable && (recommendationVisible !== undefined
     || browserComments.length > 0

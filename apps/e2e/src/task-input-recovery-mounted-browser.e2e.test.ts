@@ -92,7 +92,8 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
     const browserName = "Offline sending browser";
     await pairMountedNode(page, fixture, browserName);
     const editor = page.locator(".composer-rich-editor__content[contenteditable=true]");
-    await editor.waitFor();
+    await editor.fill("Wait for the connected task to be confirmed");
+    await expect.poll(() => page.getByRole("button", { name: "Send", exact: true }).isEnabled()).toBe(true);
     const pair = fixture.application.store.listConnections().filter(connection => connection.state === "active" && connection.name === browserName);
     expect(pair).toHaveLength(1);
     await context.setOffline(true);
@@ -105,6 +106,7 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
       await page.getByRole("button", { name: "Queue for reconnect", exact: true }).click();
       await expect.poll(() => inputDraft(page, sessionId, undefined, text)).toMatchObject({ operationId: expect.any(String), original: text, current: "" });
       operations.push((await inputDraft(page, sessionId, undefined, text)).operationId!);
+      await expect.poll(() => editor.textContent()).toBe("");
     }
     expect(new Set(operations).size).toBe(2);
     expect(fixture.application.store.listQueueItems({ sessionId })).toEqual([]);
@@ -129,7 +131,8 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
 });
 
 mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s tasks and submits their first messages after reconnecting outside the editor", { timeout: 120_000 }, async kind => {
-  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "input.file", supported: true }] };
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [profile] });
   const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "offline-creation-browser"), {
     executablePath: browserPath, headless: true, locale: "en-US", viewport: { width: 1440, height: 900 }
   });

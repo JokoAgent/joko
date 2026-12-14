@@ -105,7 +105,7 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
     ? controller.state.route.partnerId : undefined;
   const ownerKey = JSON.stringify([profile?.id, profile?.serverId, profile?.origin, expectedPartnerId,
     taskSourceKey(source ?? { kind: "own" }), access?.role, access?.memberId,
-    String(controller.state.snapshot.generation), session.id, session.targetId, String(session.generation)]);
+    controller.state.connectionGeneration, String(controller.state.snapshot.generation), session.id, session.targetId, String(session.generation)]);
   const connected = controller.state.ready && controller.state.connectionState === "connected";
   const [refresh, setRefresh] = useState(0);
   const [documentActive, setDocumentActive] = useState(true);
