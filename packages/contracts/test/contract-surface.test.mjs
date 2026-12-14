@@ -906,6 +906,7 @@ test("Partners exposes revision-fenced durable profiles without private home or 
     "listPartnerTaskOutputs",
     "controlPartnerSessionTask",
     "markPartnerRead",
+    "acknowledgePartnerReply",
     "listPartnerPrivateThreads",
     "getPartnerPrivateThread",
     "markPartnerPrivateThreadRead",
@@ -920,6 +921,10 @@ test("Partners exposes revision-fenced durable profiles without private home or 
     "resolvePartnerWorkbenchReference",
     "readPartnerWorkbenchDocument"
   ]);
+  assert.deepEqual([...fieldNames(contract.AcknowledgePartnerReplyRequestSchema)], [
+    "partner_id", "canonical_session_id", "expected_runtime_generation", "through_cursor"
+  ]);
+  assert.deepEqual([...fieldNames(contract.AcknowledgePartnerReplyResponseSchema)], ["activity"]);
   assertNoFields([
     contract.PartnerDirectorySchema,
     contract.PartnerProfileSchema,
