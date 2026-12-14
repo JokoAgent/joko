@@ -405,7 +405,7 @@ describe("DingTalkApi", () => {
       connectionId: "conn-1",
       generation: 1,
       ownerUserId: "owner-1",
-      groupActivation: "mention",
+      groupActivation: {},
       appKey: APP_KEY,
       appSecret: APP_SECRET,
       apiBaseUrl: BASE,
