@@ -9,10 +9,13 @@ import {
   parseAcpElicitationForm
 } from "./acp-elicitation.js";
 import {
+  defaultAcpGlobalSkillDirs,
   expandAcpSkillInvocation,
   formatAcpMentionsContext,
   formatAcpSkillBriefing,
+  hostedManagedSkillDirs,
   listAcpWorkspaceSkills,
+  mergeAcpBriefingSkills,
   type AcpBriefingSkill
 } from "./extension-acp-skills.js";
 import { RpcRemoteFault, TransportFault, type AcpAccountFailure, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
@@ -88,6 +91,9 @@ export interface ExtensionAcpAdapterOptions {
   };
   readonly open: (context: AdapterContext, selection: AcpAccountSelection) => Promise<ExtensionAcpProcess>;
   readonly accounts?: () => ExtensionEngineAccountPool | undefined;
+  readonly globalSkillDirs?: readonly string[];
+  readonly managedSkillDirs?: readonly string[];
+  readonly resolveManagedSkills?: (context: AdapterContext, signal: AbortSignal) => Promise<readonly AcpBriefingSkill[]>;
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
   readonly catalogChanged: (observed: unknown) => void;
   readonly sessionCatalogChanged: (sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[]) => void;
@@ -387,7 +393,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }
     };
     assertSteerable();
-    const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session);
+    const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session, context);
     const prompt = await this.promptContent(input, context, skills);
     if (prompt.length === 0) throw acpError("ACP_INPUT_UNAVAILABLE", "Cannot send an empty message.");
     assertSteerable();
@@ -445,7 +451,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       context.signal.throwIfAborted();
       if (this.exactSession(context) !== session) throw acpError("ACP_SESSION_UNAVAILABLE", "The exact task engine session is unavailable.");
     };
-    const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session);
+    const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session, context);
     const prompt = await this.promptContent(input, context, skills);
     assertSending();
     if (session.needsSkillBriefing && !this.options.hosted?.hostToolsOnly) {
@@ -883,10 +889,28 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     session.permissionMode = mode;
   }
 
-  private async discoverSkills(session: AcpLiveSession): Promise<readonly AcpBriefingSkill[]> {
-    return listAcpWorkspaceSkills(session.skillsRoot, {
-      includeAncestors: this.options.hosted === undefined
-    });
+  private async discoverSkills(session: AcpLiveSession, context: AdapterContext): Promise<readonly AcpBriefingSkill[]> {
+    if (this.options.hosted !== undefined) {
+      const managedDirs = [
+        ...(this.options.managedSkillDirs ?? []),
+        ...hostedManagedSkillDirs(this.options.hosted.execution.workspace.contextFiles, session.skillsRoot)
+      ];
+      return listAcpWorkspaceSkills(session.skillsRoot, {
+        includeAncestors: false,
+        ...(managedDirs.length === 0 ? {} : { managedSkillDirs: managedDirs })
+      });
+    }
+    const [managedSkills, workspaceSkills] = await Promise.all([
+      this.options.resolveManagedSkills
+        ? this.options.resolveManagedSkills(context, context.signal).catch(() => [] as readonly AcpBriefingSkill[])
+        : Promise.resolve([] as readonly AcpBriefingSkill[]),
+      listAcpWorkspaceSkills(session.skillsRoot, {
+        includeAncestors: true,
+        ...(this.options.managedSkillDirs === undefined ? {} : { managedSkillDirs: this.options.managedSkillDirs }),
+        globalSkillDirs: this.options.globalSkillDirs ?? defaultAcpGlobalSkillDirs()
+      })
+    ]);
+    return mergeAcpBriefingSkills(managedSkills, workspaceSkills);
   }
 
   private async promptContent(

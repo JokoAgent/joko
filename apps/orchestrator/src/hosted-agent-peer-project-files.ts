@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { redactSecrets, type AdapterContext } from "@joko/core";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { HostedAgentPeerWorkspace } from "./hosted-agent-peer-workspace.js";
 import { mapSourceInstructionImports, sanitizeHostedPermissionSettings, type HostedProjectFile, type SourceProjectFilesOptions } from "./hosted-agent-project-files.js";
 import { isShareCredentialPath, textSpellsOutSecret } from "./hosted-agent-credentials.js";
@@ -54,12 +55,51 @@ export async function snapshotPeerSourceProject(context: AdapterContext, peer: H
   };
   for (const directory of trees) if (directory === ".claude/rules" || resourceAllowed) await scan(directory, "", 0);
   if (nativeKind !== "pi") {
+    const peerHasGitMarker = async (dir: string): Promise<boolean> => {
+      try {
+        await peer.info(peer.paths.join(dir, ".git"), context.signal);
+        return true;
+      } catch {
+        guard();
+        return false;
+      }
+    };
+    const rootHasGit = nativeKind === ACP_ENGINE_KIND ? await peerHasGitMarker(root) : true;
+    let acpAncestorStop = rootHasGit;
     let ancestor = peer.paths.dirname(root);
     for (let depth = 0; depth < 32; depth++) {
       for (const name of ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"]) {
         const actual = peer.paths.join(ancestor, name);
         // Ancestors are explicit guidance, never an arbitrary sibling tree.
         await add(actual, `.claude/rules/source-context/${hash(actual)}.md`, 0, false, true);
+      }
+      if (nativeKind === ACP_ENGINE_KIND && !acpAncestorStop && depth < 8 && !peer.same(ancestor, peer.home)) {
+        const skillsDir = peer.paths.join(ancestor, ".agents", "skills");
+        try {
+          const canonicalDir = await peer.canonical(skillsDir, context.signal); guard();
+          if (peer.inside(ancestor, canonicalDir)) {
+            const prefix = `ancestor-${hash(ancestor).slice(0, 12)}`;
+            for (const name of await peer.directory(canonicalDir, context.signal)) {
+              guard();
+              if (!name || name === "." || name === ".." || name.startsWith(".") || /\.bak\.\d+$/u.test(name)
+                || /[\\/<>:"|?*\x00-\x1f]/u.test(name) || /[. ]$/u.test(name)) continue;
+              const entryAbs = peer.paths.join(skillsDir, name);
+              const entryInfo = await peer.info(entryAbs, context.signal).catch(() => undefined);
+              if (!entryInfo) continue;
+              const candidate = entryInfo.kind === "file" && /\.md$/iu.test(name)
+                ? { actual: entryAbs, wire: `.agents/skills/${prefix}/${name}` }
+                : entryInfo.kind === "directory"
+                  ? { actual: peer.paths.join(entryAbs, "SKILL.md"), wire: `.agents/skills/${prefix}/${name}/SKILL.md` }
+                  : undefined;
+              if (!candidate) continue;
+              const realPath = await peer.canonical(candidate.actual, context.signal).catch(() => undefined);
+              if (!realPath || !peer.inside(canonicalDir, realPath)) continue;
+              if (resourceAllowed && !await resourceAllowed({ relativePath: candidate.wire, absolutePath: candidate.actual, realPath }, context)) continue;
+              await add(candidate.actual, candidate.wire, 0, false, true);
+            }
+          }
+        } catch { guard(); }
+        if (await peerHasGitMarker(ancestor)) acpAncestorStop = true;
       }
       const parent = peer.paths.dirname(ancestor); if (parent === ancestor || peer.same(ancestor, peer.home)) break; ancestor = parent;
     }

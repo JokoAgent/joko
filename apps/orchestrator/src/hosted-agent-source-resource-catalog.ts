@@ -1,5 +1,6 @@
 import type { AdapterContext, ApprovedSkillSeed } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { PiResourceManager, RuntimeResourceCatalogSource, RuntimeTextResourceSeed } from "./resource-manager.js";
 
 export interface HostedAgentSourceResourceCatalogOptions {
@@ -26,11 +27,13 @@ export class HostedAgentSourceResourceCatalog {
   }
 
   #source(context: AdapterContext, nativeKind: string): RuntimeResourceCatalogSource | undefined {
-    const backendId = this.options.nativeBackends.get(nativeKind);
-    if (backendId === undefined) return undefined;
+    const direct = this.options.nativeBackends.get(nativeKind);
+    const expectedKind = direct !== undefined ? nativeKind : nativeKind === ACP_ENGINE_KIND ? "pi" : undefined;
+    const backendId = direct ?? (expectedKind !== undefined ? this.options.nativeBackends.get(expectedKind) : undefined);
+    if (backendId === undefined || expectedKind === undefined) return undefined;
     const assertCurrent = () => {
       context.signal.throwIfAborted();
-      if (this.options.store.getBackend(backendId).descriptor.adapterKind !== nativeKind) {
+      if (this.options.store.getBackend(backendId).descriptor.adapterKind !== expectedKind) {
         throw new Error("The original native resource catalog owner changed.");
       }
     };

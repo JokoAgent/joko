@@ -168,6 +168,7 @@ import { ElectronDocumentPdfRenderer } from "./document-electron-pdf-renderer.js
 import { ExtensionCatalogManager } from "./extension-catalog.js";
 import { ExtensionAcpEngines } from "./extension-acp-engines.js";
 import { ExtensionAcpAdapter } from "./extension-acp-adapter.js";
+import { defaultAcpGlobalSkillDirs } from "./extension-acp-skills.js";
 import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
 import { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import { ExtensionLibraryManager } from "./extension-library-manager.js";
@@ -3777,7 +3778,8 @@ export async function createOrchestratorApplication(
     const extensionAcpEngines = new ExtensionAcpEngines({
       store, catalog: extensionCatalog, resources: piResources, registry: backendInstances, host: sessionHost, credentials, hosted: hostedAgents, remoteModels: nativeRemoteModels,
       directories: join(config.dataDirectory, "extension-acp"), supervisor: createDefaultManagedProcessSupervisor(),
-      workspace: config.workspace, readBlob: async blob => (await artifacts.readBlob(blob)).data
+      workspace: config.workspace, globalSkillDirs: defaultAcpGlobalSkillDirs([join(config.piAgentHome, "skills")]),
+      readBlob: async blob => (await artifacts.readBlob(blob)).data
     });
     startupExtensionAcpEngines = extensionAcpEngines;
     await extensionAcpEngines.recoverProcesses();

@@ -2820,6 +2820,45 @@ export class PiResourceManager {
     return waitForCaller(snapshot, signal);
   }
 
+  /** Approved enabled Skills visible to local ACP plugin task engines. */
+  async approvedSkillBriefings(
+    targetId: string,
+    signal: AbortSignal
+  ): Promise<readonly { readonly name: string; readonly description?: string; readonly path: string; readonly scope: "user"; readonly managed: true }[]> {
+    this.#assertInitialized();
+    const snapshot = this.#mutate(async () => {
+      signal.throwIfAborted();
+      const out: Array<{ readonly name: string; readonly description?: string; readonly path: string; readonly scope: "user"; readonly managed: true }> = [];
+      for (const record of this.#records.values()) {
+        signal.throwIfAborted();
+        if (record.kind !== "skill" || !record.enabled || !runtimeTextState(record.state)) continue;
+        if (record.targetId !== undefined && record.targetId !== targetId) continue;
+        try {
+          this.#assertStoredProjectTargetTrusted(record);
+          const root = await this.#runtimeTextRoot(record, signal);
+          const inspection = await inspectResourceForKind("skill", root, this.#filesFor(record), this.#maximumBytes, signal);
+          assertApprovedRuntimeTextInspection(record, root, inspection);
+          const mdPath = join(root, "SKILL.md");
+          const parsed = readSkillFile(await readFile(mdPath, { encoding: "utf8", signal }), basename(root));
+          const name = parsed.name?.trim() || record.name;
+          if (!name) continue;
+          out.push({
+            name,
+            ...(parsed.description ? { description: parsed.description } : {}),
+            path: mdPath,
+            scope: "user",
+            managed: true
+          });
+        } catch {
+          signal.throwIfAborted();
+          continue;
+        }
+      }
+      return Object.freeze(out);
+    });
+    return waitForCaller(snapshot, signal);
+  }
+
   /** Claude can discover the original project file independently of the managed copy. */
   async claudeProjectSkillPolicy(context: AdapterContext): Promise<NativeSkillPolicy | undefined> {
     const { target, signal } = context;

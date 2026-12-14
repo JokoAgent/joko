@@ -673,7 +673,8 @@ export class HostedAgentSources {
             ...(this.#options.resourceAllowed === undefined ? {} : { resourceAllowed: this.#options.resourceAllowed }) })),
             ...resources.capture(context, [...skills, ...textResources.filter(seed => !skillIds.has(seed.id))])];
           const contextFiles = peer ? projectFiles : await snapshotSourceInstructions(context, { files: projectFiles,
-            nativeKind, assertCurrent: () => this.#assertContext(context) });
+            nativeKind, assertCurrent: () => this.#assertContext(context),
+            ...(this.#options.resourceAllowed === undefined ? {} : { resourceAllowed: this.#options.resourceAllowed }) });
           const mcpEnabled = this.#options.mcpRouter !== undefined && entry.catalog.capabilities.some(capability => capability.name === "tool.mcp" && capability.support === contract.CapabilitySupport.SUPPORTED);
           if (mcpEnabled) {
             const key = mcpKey(context); await mcps.get(key)?.close();

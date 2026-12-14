@@ -41,6 +41,7 @@ interface ExtensionAcpEngineOptions {
   readonly supervisor: ProcessIdentitySupervisor;
   readonly credentials: CredentialManager;
   readonly workspace: { readonly id: string; readonly root: string; readonly trusted: boolean };
+  readonly globalSkillDirs?: readonly string[];
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
   readonly hosted: HostedAgentRuntime;
   readonly remoteModels: (backendId: string) => readonly ProviderModel[];
@@ -183,6 +184,8 @@ export class ExtensionAcpEngines {
               const adapter = new ExtensionAcpAdapter({
                 id, generation, name: slot.name, approved: () => !this.closed && slot.approval !== undefined && current(slot.approval),
                 accounts: () => slot.accounts,
+                ...(this.options.globalSkillDirs === undefined ? {} : { globalSkillDirs: this.options.globalSkillDirs }),
+                resolveManagedSkills: (context, signal) => this.options.resources.approvedSkillBriefings(context.target.id, signal),
                 remoteWorkspace: () => this.remoteWorkspace(slot),
                 open: (context, selection) => this.open(slot, generation, context, selection), readBlob: this.options.readBlob,
                 emitBackground: (sessionId, binding, payload, attemptId) =>

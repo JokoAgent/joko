@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { access, lstat, open, opendir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { redactSecrets, type AdapterContext } from "@joko/core";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { isShareCredentialPath, textSpellsOutSecret } from "./hosted-agent-credentials.js";
-import { mapSourceInstructionImports, sanitizeHostedPermissionSettings, type HostedProjectFile } from "./hosted-agent-project-files.js";
+import { mapSourceInstructionImports, sanitizeHostedPermissionSettings, type HostedProjectFile, type SourceProjectFilesOptions } from "./hosted-agent-project-files.js";
 
 const ANCESTOR_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
 const MAX_FILES = 512, MAX_FILE_BYTES = 512 * 1024, MAX_TOTAL_BYTES = 4 * 1024 * 1024;
@@ -17,6 +18,7 @@ interface Instruction { readonly local: string; readonly wire: string; readonly 
 export async function snapshotSourceInstructions(context: AdapterContext, input: {
   readonly files: readonly HostedProjectFile[]; readonly nativeKind: string; readonly assertCurrent: () => void;
   readonly home?: string; readonly environment?: Readonly<Record<string, string | undefined>>;
+  readonly resourceAllowed?: SourceProjectFilesOptions["resourceAllowed"];
 }): Promise<readonly HostedProjectFile[]> {
   const guard = () => { context.signal.throwIfAborted(); input.assertCurrent(); };
   guard(); if (!context.target.trusted || context.target.remoteWorkspace || context.hostedExecution) throw new Error("Source guidance requires its trusted task computer.");
@@ -83,8 +85,54 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
   }
   // Ancestors precede the current project in their explicit source labels;
   // no file is written outside the Host's private ownership manifest.
-  if (["pi", "claude-agent-sdk-stdio"].includes(input.nativeKind)) for (const parent of ancestors.reverse()) {
+  if (["pi", "claude-agent-sdk-stdio", ACP_ENGINE_KIND].includes(input.nativeKind)) for (const parent of ancestors.slice().reverse()) {
     for (const name of ANCESTOR_FILES) await add(path.join(parent, name), "ancestor", 0);
+  }
+  if (input.nativeKind === ACP_ENGINE_KIND) {
+    const hasGitMarker = async (dir: string): Promise<boolean> => {
+      try { await access(path.join(dir, ".git")); return true; } catch { return false; }
+    };
+    const safeSegment = (value: string): boolean =>
+      !!value && value !== "." && value !== ".." && !value.startsWith(".") && !/\.bak\.\d+$/u.test(value)
+      && !/[\\/<>:"|?*\x00-\x1f]/u.test(value) && !/[. ]$/u.test(value)
+      && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(value);
+    if (!(await hasGitMarker(root))) {
+      for (let depth = 0; depth < Math.min(8, ancestors.length) && count < MAX_FILES; depth += 1) {
+        const parent = ancestors[depth]!;
+        if (pathKey(parent) === pathKey(home)) break;
+        const skillsDir = path.join(parent, ".agents", "skills");
+        let entries: Awaited<ReturnType<typeof opendir>> | undefined;
+        try {
+          const realSkillsDir = await realpath(skillsDir); guard();
+          if (within(realSkillsDir, parent)) {
+            const prefix = `ancestor-${createHash("sha256").update(pathKey(parent)).digest("hex").slice(0, 12)}`;
+            entries = await opendir(skillsDir);
+            for await (const entry of entries) {
+              guard(); if (count >= MAX_FILES) break;
+              if (!safeSegment(entry.name)) continue;
+              const entryPath = path.join(skillsDir, entry.name);
+              const candidateFile = entry.isFile() && /\.md$/iu.test(entry.name)
+                ? { local: entryPath, wire: `.agents/skills/${prefix}/${entry.name}` }
+                : entry.isDirectory()
+                  ? { local: path.join(entryPath, "SKILL.md"), wire: `.agents/skills/${prefix}/${entry.name}/SKILL.md` }
+                  : undefined;
+              if (!candidateFile) continue;
+              const actualFile = await realpath(candidateFile.local).catch(() => undefined);
+              if (!actualFile || !within(actualFile, realSkillsDir)) continue;
+              if (input.resourceAllowed && !await input.resourceAllowed({
+                relativePath: candidateFile.wire, absolutePath: candidateFile.local, realPath: actualFile
+              }, context)) continue;
+              const content = await read(candidateFile.local, "ancestor");
+              if (content !== undefined && !seen.has(pathKey(candidateFile.local))) {
+                seen.set(pathKey(candidateFile.local), candidateFile.wire);
+                out.push({ path: candidateFile.wire, content });
+              }
+            }
+          }
+        } catch { guard(); } finally { await entries?.close().catch(() => undefined); }
+        if (await hasGitMarker(parent)) break;
+      }
+    }
   }
   if (input.nativeKind === "codex") {
     for (const name of ["AGENTS.override.md", "AGENTS.md"]) {

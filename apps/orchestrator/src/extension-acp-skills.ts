@@ -11,9 +11,66 @@ export interface AcpBriefingSkill {
   readonly managed?: boolean;
 }
 
+export const EXCLUDED_SKILL_NAME = "cua-driver";
 const WORKSPACE_SKILL_DIRS = [".agents/skills", ".pi/skills", ".claude/skills", ".codex/skills"] as const;
 const SKILL_ENTRY_FILES = ["SKILL.md", "skill.md"] as const;
-const EXCLUDED_SKILL_NAME = "cua-driver";
+
+export function defaultAcpGlobalSkillDirs(extraDirs: readonly string[] = []): readonly string[] {
+  const home = homedir();
+  const candidates = [
+    ...extraDirs,
+    path.join(home, ".agents", "skills"),
+    path.join(home, ".pi", "agent", "skills"),
+    path.join(home, ".claude", "skills"),
+    path.join(home, ".codex", "skills")
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const normalized = path.resolve(dir);
+    const key = process.platform === "win32" ? normalized.toLowerCase() : normalized;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(normalized);
+  }
+  return out;
+}
+
+export function mergeAcpBriefingSkills(
+  managed: readonly AcpBriefingSkill[],
+  discovered: readonly AcpBriefingSkill[]
+): readonly AcpBriefingSkill[] {
+  const seen = new Set<string>();
+  const out: AcpBriefingSkill[] = [];
+  for (const skill of [...managed, ...discovered]) {
+    const key = skill.name.trim().toLowerCase();
+    if (!key || key === EXCLUDED_SKILL_NAME || seen.has(key)) continue;
+    seen.add(key);
+    out.push(skill);
+  }
+  return out;
+}
+
+export function hostedManagedSkillDirs(
+  contextFiles: readonly { readonly path: string }[] | undefined,
+  workspaceRoot: string
+): readonly string[] {
+  if (!contextFiles || contextFiles.length === 0 || !workspaceRoot) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const file of contextFiles) {
+    const rawRel = path.isAbsolute(file.path) ? path.relative(workspaceRoot, file.path) : file.path;
+    const rel = normalizeRelativeDir(rawRel);
+    const match = /^(\.agents\/skills\/approved-[^/]+)\/(?:SKILL|skill)\.md$/u.exec(rel);
+    if (!match?.[1]) continue;
+    if (!seen.has(match[1])) {
+      seen.add(match[1]);
+      out.push(match[1]);
+    }
+  }
+  return out;
+}
 const MAX_FRONTMATTER_READ_BYTES = 64 * 1024;
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 const MAX_SCANNED_SKILL_ENTRIES = 256;

@@ -57,6 +57,8 @@ it("maps approved original-node global and personal text to the exact native kin
     expect((await catalog().text(context, "codex")).map(seed => seed.id).sort()).toEqual(["another-kind", "source-project"]);
     const skills = await catalog().skills(context, context.signal, "pi");
     expect(skills.map(seed => seed.resource.id).sort()).toEqual(expected.filter(id => id !== "original-prompt"));
+    const acpSkills = await catalog().skills(context, context.signal, "plugin-acp");
+    expect(acpSkills.map(seed => seed.resource.id).sort()).toEqual(expected.filter(id => id !== "original-prompt"));
     snapshot = await snapshotNativeSkills(skills, context.signal);
     const mount = snapshot.skills.find(skill => skill.seed.resource.id === "original-personal")!;
     expect(await readFile(join(mount.path, "scripts", "check.txt"), "utf8")).toBe("ORIGINAL_original-personal");

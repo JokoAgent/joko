@@ -1,6 +1,6 @@
 import { StdioJsonRpcTransport, TransportFault, type JsonRpcRecordChannelHandlers } from "@joko/adapter-codex";
 import { isAssistantStreamBlock } from "@joko/contracts";
-import type { AdapterContext, HostedExecution } from "@joko/core";
+import type { AdapterContext, HostedExecution, TargetDescriptor } from "@joko/core";
 import type { PersistedSessionEvent } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -1503,7 +1503,7 @@ it("handles ACP elicitation/create form questions, validates schemas, blocks ste
     id: "target-elicit", backendId: "ext:elicit", displayName: "Workspace", workspaceRoot: tmpdir(), managed: false, trusted: true
   };
   let context: AdapterContext = {
-    sessionId: "sess-elicit", target, generation: 1, signal: new AbortController().signal,
+    sessionId: "sess-elicit", target, generation: 1, signal: new AbortController().signal, artifactCapacityBytes: 1024 * 1024,
     emit, requestInteraction, storeArtifact: async () => { throw new Error("unused"); }
   };
 
@@ -1734,5 +1734,195 @@ it("handles ACP elicitation/create form questions, validates schemas, blocks ste
     expect(hostResponses.get(801)).toMatchObject({ id: 801, error: { code: -32601 } });
   } finally {
     await hostAdapter.dispose();
+  }
+});
+
+it("wires managed and global skills on local ACP adapters and uses materialized Source managed/ancestor skills without host leakage on hosted ACP", async () => {
+  const root = mkdtempSync(join(tmpdir(), "joko-acp-d2d6-full-"));
+  const repoRoot = join(root, "monorepo", "packages", "app");
+  const ancestorSkillDir = join(root, "monorepo", ".agents", "skills", "team-ancestor");
+  const managedSkillDir = join(root, "managed", "shadowed-skill");
+  const globalSkillDir = join(root, "global-skills", "global-audit");
+  const shadowWorkspace = join(root, "hosted-shadow");
+  mkdirSync(join(repoRoot, ".agents", "skills", "shadowed-skill"), { recursive: true });
+  mkdirSync(ancestorSkillDir, { recursive: true });
+  mkdirSync(managedSkillDir, { recursive: true });
+  mkdirSync(globalSkillDir, { recursive: true });
+  mkdirSync(shadowWorkspace, { recursive: true });
+  writeFileSync(join(root, "monorepo", ".git"), "gitdir: .git-stub\n");
+  writeFileSync(
+    join(repoRoot, ".agents", "skills", "shadowed-skill", "SKILL.md"),
+    "---\nname: shadowed-skill\ndescription: Repo copy\n---\nREPO_COPY_BODY\n"
+  );
+  writeFileSync(
+    join(ancestorSkillDir, "SKILL.md"),
+    "---\nname: team-ancestor\ndescription: Ancestor workspace skill\n---\nANCESTOR_BODY\n"
+  );
+  writeFileSync(
+    join(managedSkillDir, "SKILL.md"),
+    "---\nname: shadowed-skill\ndescription: Approved managed copy\n---\nMANAGED_PRIORITY_BODY\n"
+  );
+  writeFileSync(
+    join(globalSkillDir, "SKILL.md"),
+    "---\nname: global-audit\ndescription: User global audit\n---\nGLOBAL_AUDIT_BODY\n"
+  );
+
+  const seenPrompts: string[] = [];
+  let peer!: JsonRpcRecordChannelHandlers;
+  let running = false;
+  const openChannel = async () => ({
+    transport: new StdioJsonRpcTransport({
+      channelFactory: () => ({
+        get running() { return running; },
+        async start(handlers) { peer = handlers; running = true; },
+        async close() { running = false; },
+        async write(bytes, admission) {
+          if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+          const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: Record<string, unknown> };
+          queueMicrotask(() => {
+            if (method === "initialize") {
+              peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } }) + "\n");
+            } else if (method === "session/new") {
+              peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: `native-${id}` } }) + "\n");
+            } else if (method === "session/prompt") {
+              const blocks = (params["prompt"] as Array<{ text?: string }>) ?? [];
+              seenPrompts.push(blocks.map(block => block.text ?? "").join("\n---\n"));
+              peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }) + "\n");
+            }
+          });
+        }
+      })
+    }),
+    assertCurrent: () => undefined,
+    release: async () => undefined
+  });
+
+  const emit = vi.fn(async () => undefined);
+  const localTarget: TargetDescriptor = {
+    id: "target-local-skills", backendId: "ext:local-skills", displayName: "App", workspaceRoot: repoRoot, managed: false, trusted: true
+  };
+  let localContext: AdapterContext = {
+    sessionId: "sess-local-skills", target: localTarget, generation: 1, signal: new AbortController().signal, artifactCapacityBytes: 1024 * 1024,
+    emit, requestInteraction: async () => ({ kind: "cancelled" }), storeArtifact: async () => { throw new Error("unused"); }
+  };
+
+  // 1. Local ACP adapter merges managed (highest priority), ancestor, repo, and global skills
+  const localAdapter = new ExtensionAcpAdapter({
+    id: "ext:local-skills",
+    name: "Local Skills ACP",
+    version: "1.0.0",
+    generation: 1,
+    approved: () => true,
+    globalSkillDirs: [join(root, "global-skills")],
+    resolveManagedSkills: async () => [{
+      name: "shadowed-skill",
+      description: "Approved managed copy",
+      path: join(managedSkillDir, "SKILL.md"),
+      scope: "user",
+      managed: true
+    }],
+    open: openChannel,
+    readBlob: async () => new Uint8Array(),
+    catalogChanged: () => undefined,
+    sessionCatalogChanged: () => undefined,
+    emitBackground: async () => undefined
+  });
+
+  try {
+    const binding = await localAdapter.createSession({
+      target: localTarget, providerId: "ext:local-skills", modelId: "default", permissionMode: "ask", fastMode: false
+    }, localContext);
+    localContext = { ...localContext, binding };
+    await localAdapter.send({ text: "/shadowed-skill inspect", disposition: "prompt", images: [], files: [], mentions: [] }, localContext);
+    await vi.waitFor(() => expect(seenPrompts.length).toBe(1));
+    expect(seenPrompts[0]).toContain("MANAGED_PRIORITY_BODY");
+    expect(seenPrompts[0]).not.toContain("REPO_COPY_BODY");
+    expect(seenPrompts[0]).toContain("team-ancestor");
+    expect(seenPrompts[0]).toContain("global-audit");
+  } finally {
+    await localAdapter.dispose();
+  }
+
+  // 2. Cross-machine Source snapshots ancestor .agents/skills + materialized approved skills; hosted ACP isolates from execution host globals
+  const { snapshotSourceInstructions } = await import("./hosted-agent-source-instructions.js");
+  const { materializeHostedProjectFiles } = await import("./hosted-agent-project-files.js");
+  const snapshotted = await snapshotSourceInstructions(localContext, {
+    files: [
+      { path: ".agents/skills/shadowed-skill/SKILL.md", content: "---\nname: shadowed-skill\ndescription: Repo copy\n---\nREPO_COPY_BODY\n" },
+      { path: ".agents/skills/approved-deadbeef/SKILL.md", content: "---\nname: shadowed-skill\ndescription: Source approved managed\n---\nSOURCE_MANAGED_BODY\n" }
+    ],
+    nativeKind: ACP_ENGINE_KIND,
+    assertCurrent: () => undefined,
+    home: root
+  });
+  expect(snapshotted.some(file => file.path.includes("ancestor-") && file.path.endsWith("/team-ancestor/SKILL.md"))).toBe(true);
+  const materialized = await materializeHostedProjectFiles({
+    root: shadowWorkspace,
+    files: snapshotted,
+    assertCurrent: () => undefined
+  });
+
+  const hostedExecution: HostedExecution = {
+    trust: "owner",
+    workspace: { root: shadowWorkspace, platform: "linux", shell: "bash", isGitRepository: false, additionalRoots: [], contextFiles: materialized },
+    source: { sessionId: "src-1", targetId: "tgt-1", generation: 1 },
+    channel: { endpoint: "http://127.0.0.1:4321/hosted", bearer: "z".repeat(48) },
+    assertCurrent() {}
+  };
+  const hostedAdapter = new ExtensionAcpAdapter({
+    id: "ext:hosted-skills",
+    name: "Hosted Skills ACP",
+    version: "1.0.0",
+    generation: 1,
+    approved: () => true,
+    remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: false, hostToolsOnly: false }),
+    // Deliberately provide host-local global/managed skill sources to verify hosted mode NEVER leaks them
+    globalSkillDirs: [join(root, "global-skills")],
+    resolveManagedSkills: async () => [{
+      name: "host-leaked-skill",
+      description: "Must never leak to hosted session",
+      path: join(globalSkillDir, "SKILL.md"),
+      scope: "user",
+      managed: true
+    }],
+    hosted: {
+      execution: hostedExecution,
+      servers: [{ type: "http", name: "joko_workspace", url: "http://127.0.0.1:9999/mcp", headers: [] }],
+      assertModelAllowed: () => undefined,
+      release: async () => undefined
+    },
+    open: openChannel,
+    readBlob: async () => new Uint8Array(),
+    catalogChanged: () => undefined,
+    sessionCatalogChanged: () => undefined,
+    emitBackground: async () => undefined
+  });
+  const hostedTarget: TargetDescriptor = {
+    id: "hosted-target-1", backendId: "ext:hosted-skills", displayName: "Hosted", workspaceRoot: shadowWorkspace, managed: true, trusted: false
+  };
+  let hostedContext: AdapterContext = {
+    sessionId: "sess-hosted-skills", target: hostedTarget, generation: 1, signal: new AbortController().signal, artifactCapacityBytes: 1024 * 1024,
+    hostedExecution, emit, requestInteraction: async () => ({ kind: "cancelled" }), storeArtifact: async () => { throw new Error("unused"); }
+  };
+
+  try {
+    const binding = await hostedAdapter.createSession({
+      target: hostedTarget, providerId: "ext:hosted-skills", modelId: "default", permissionMode: "ask", fastMode: false
+    }, hostedContext);
+    hostedContext = { ...hostedContext, binding };
+    await hostedAdapter.send({ text: "/shadowed-skill run", disposition: "prompt", images: [], files: [], mentions: [] }, hostedContext);
+    await vi.waitFor(() => expect(seenPrompts.length).toBe(2));
+    const hostedBlocks = seenPrompts[1]!.split("\n---\n");
+    const skillsBriefing = hostedBlocks.find(block => block.includes("<available_skills>")) ?? "";
+    const expandedSkill = hostedBlocks.find(block => block.includes("<skill ")) ?? "";
+    expect(skillsBriefing).toContain("approved-deadbeef");
+    expect(skillsBriefing).toContain("team-ancestor");
+    expect(skillsBriefing).not.toContain("global-audit");
+    expect(skillsBriefing).not.toContain("host-leaked-skill");
+    expect(expandedSkill).toContain("SOURCE_MANAGED_BODY");
+    expect(expandedSkill).not.toContain("REPO_COPY_BODY");
+  } finally {
+    await hostedAdapter.dispose();
+    rmSync(root, { recursive: true, force: true });
   }
 });
