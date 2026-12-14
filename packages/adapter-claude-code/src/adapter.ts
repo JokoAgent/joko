@@ -4424,7 +4424,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       context.signal.throwIfAborted();
     }
     let nativeMemoryEnabled: boolean | undefined;
-    if (!context.hostedExecution && launch.runtimePolicy === "standard" && this.#resolveNativeMemoryEnabled !== undefined) {
+    if (context.privateMemoryDisabled) nativeMemoryEnabled = false;
+    else if (!context.hostedExecution && launch.runtimePolicy === "standard" && this.#resolveNativeMemoryEnabled !== undefined) {
       try {
         nativeMemoryEnabled = this.#resolveNativeMemoryEnabled();
       } catch (error) {

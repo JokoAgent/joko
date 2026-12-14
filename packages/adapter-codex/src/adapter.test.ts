@@ -4943,6 +4943,33 @@ describe("CodexBackendAdapter", () => {
     expect(setup.fake.memoryEnabledForThread(binding.nativeSessionId!)).toBe(true);
   });
 
+  it("isolates native memory for a restricted Codex thread through cold resume and dispatch", async () => {
+    const resolveNativeMemoryEnabled = vi.fn(async () => true);
+    const setup = await createSetup(7, { resolveNativeMemoryEnabled });
+    const ownerContext = context(setup.target, [], { backendInstanceGeneration: 7 });
+    const guest = { ...ownerContext, sessionId: "restricted-memory-thread", privateMemoryDisabled: true as const };
+    const scope = { "features.memories": false, "memories.generate_memories": false, "memories.use_memories": false };
+    try {
+      const owner = await setup.adapter.createSession(sessionInput(setup.target), ownerContext);
+      const transport = setup.fake.transport!;
+      const binding = await setup.adapter.createSession(sessionInput(setup.target), guest);
+      expect(transport.requests.findLast(request => request.method === "thread/start")?.params).toMatchObject({ config: scope });
+      expect(setup.fake.memoryEnabledForThread(owner.nativeSessionId!)).toBe(true);
+      expect(setup.fake.memoryEnabledForThread(binding.nativeSessionId!)).toBe(false);
+      await setup.adapter.closeSession(binding, { ...guest, binding });
+      const resumed = { ...guest, binding, operationId: "private-memory-restricted-turn" };
+      await setup.adapter.resumeSession(binding, resumed);
+      expect(transport.requests.findLast(request => request.method === "thread/resume")?.params).toMatchObject({ config: scope });
+      await setup.adapter.send(prompt("Use only the current thread."), resumed);
+      const receipt = transport.requests.findLast(request => request.method === "turn/start")?.params;
+      expect(JSON.stringify(receipt)).not.toContain("/private/memories");
+      await setup.fake.completeTurn(binding.nativeSessionId!, "Restricted thread finished");
+      expect(transport.requests.filter(request => request.method === "experimentalFeature/enablement/set").map(request => request.params))
+        .toEqual([{ enablement: { memories: true } }]);
+      expect(setup.fake.memoryEnabledForThread(owner.nativeSessionId!)).toBe(true);
+    } finally { await setup.adapter.dispose(); }
+  });
+
   it("resets only the fixed local Codex native-memory owner and preserves unknown counts", async () => {
     const setup = await createSetup(7, { resolveNativeMemoryEnabled: () => true });
 

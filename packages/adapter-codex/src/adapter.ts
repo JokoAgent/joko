@@ -1308,7 +1308,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       throw error;
     }
     try {
-      await this.#prepareNativeMemory(scope, runtimePolicy, context.signal);
+      if (!context.privateMemoryDisabled) await this.#prepareNativeMemory(scope, runtimePolicy, context.signal);
     } catch (error) {
       if (reviewWorkingDirectory !== undefined) await removeReviewWorkingDirectory(reviewWorkingDirectory);
       throw error;
@@ -1396,7 +1396,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       const customCatalogConfiguration = await this.#customModelCatalogConfiguration(
         scope.remote, context, input.providerId, input.modelId, managedRoute, smartRoute
       );
-      nativeConfiguration = workingContextConfiguration({ ...(nativeConfiguration ?? {}), ...this.#taskShellConfiguration(context),
+      nativeConfiguration = workingContextConfiguration({ ...(nativeConfiguration ?? {}), ...this.#taskLaunchConfiguration(context),
         ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot),
         ...(customCatalogConfiguration ?? {}) }, context, input.providerId, input.modelId);
       const initialConfiguration: JsonObject = {
@@ -1577,7 +1577,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       if (!runtimeHasProductWork(current)) current.context = context;
       return stateFromRuntime(current);
     }
-    await this.#prepareNativeMemory(inspection.scope, persistentReadOnly ? "review_read_only" : "standard", context.signal);
+    if (!context.privateMemoryDisabled) await this.#prepareNativeMemory(inspection.scope, persistentReadOnly ? "review_read_only" : "standard", context.signal);
     const readOnlyProfile: JsonObject | undefined = persistentReadOnly ? { ...await this.#buildReviewThreadProfile(inspection.workspaceRoot, inspection.workspaceRoot, context.signal, inspection.scope.assertCurrent), ephemeral: false } : undefined;
     const smartRoute = inspection.scope.remote
       ? undefined
@@ -1595,6 +1595,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     try {
       const workingContextWindow = resolveWorkingContext(context, context.modelSelection?.providerId, context.modelSelection?.modelId);
       mustReloadConfiguration = this.#hosted !== undefined || this.#nativeExecution !== undefined
+        || context.privateMemoryDisabled === true || current?.context.privateMemoryDisabled !== context.privateMemoryDisabled
         || nativeWebPolicy(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) !== undefined
         || workingContextWindow !== undefined || managedRoute !== undefined || smartRoute !== undefined
         || (!inspection.scope.remote && (inspection.scope.openMcpBridge !== undefined || this.#resolveNativeSkills !== undefined))
@@ -1642,7 +1643,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       const customCatalogConfiguration = await this.#customModelCatalogConfiguration(
         inspection.scope.remote, context, context.modelSelection?.providerId, context.modelSelection?.modelId, managedRoute, smartRoute
       );
-      nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskShellConfiguration(context),
+      nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskLaunchConfiguration(context),
         ...(isJsonObject(readOnlyProfile?.["config"]) ? readOnlyProfile["config"] : {}),
         ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot),
         ...(customCatalogConfiguration ?? {}) }, context,
@@ -3136,7 +3137,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       this.#assertRuntimeDispatchFence(runtime, context, hostGeneration);
     } }, runtime.threadId, runtime.targetWorkspaceRoot, hostGeneration,
       runtime.providerId && runtime.modelId ? { providerId: runtime.providerId, modelId: runtime.modelId } : undefined,
-      runtime.managedRoute, { ...runtime.nativeConfiguration, ...this.#taskShellConfiguration(context),
+      runtime.managedRoute, { ...runtime.nativeConfiguration, ...this.#taskLaunchConfiguration(context),
         ...(runtime.nativeWebMode === undefined ? {} : { web_search: runtime.nativeWebMode }) },
       runtime.smartRoute, context.appendSystemPrompt ?? runtime.context.appendSystemPrompt, runtime.nativeAuthenticationAdmission,
       mode, this.#executionEnvironments(context), undefined, context.signal
@@ -4425,14 +4426,18 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     };
   }
 
-  #taskShellConfiguration(context: AdapterContext): JsonObject {
+  #taskLaunchConfiguration(context: AdapterContext): JsonObject {
+    const config: JsonObject = context.privateMemoryDisabled
+      ? { "features.memories": false, "memories.generate_memories": false, "memories.use_memories": false } : {};
     if (this.#hosted !== undefined || context.hostedExecution !== undefined || context.target.remoteWorkspace !== undefined
-      || context.runtimePolicy === "review_read_only") return {};
+      || context.runtimePolicy === "review_read_only") return config;
     const allowed = new Set(["JOKO_INPUT_HANDOFF_ROUTE", "SUDO_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_ASKPASS"]);
-    return Object.fromEntries(Object.entries(this.#taskShellEnv?.(context) ?? {}).filter(([name]) => allowed.has(name)).map(([name, value]) => {
+    for (const [name, value] of Object.entries(this.#taskShellEnv?.(context) ?? {})) {
+      if (!allowed.has(name)) continue;
       if (typeof value !== "string" || value.includes("\0")) throw new TypeError("The task shell environment is invalid.");
-      return [`shell_environment_policy.set.${name}`, value];
-    }));
+      config[`shell_environment_policy.set.${name}`] = value;
+    }
+    return config;
   }
 
   async #buildMcpConfiguration(
@@ -4932,7 +4937,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       const customCatalogConfiguration = await this.#customModelCatalogConfiguration(
         runtime.remote, context, providerId, modelId, route, smartRoute
       );
-      const nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskShellConfiguration(context),
+      const nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskLaunchConfiguration(context),
         ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot),
         ...(customCatalogConfiguration ?? {}),
         ...(runtime.effort === undefined ? {} : { model_reasoning_effort: runtime.effort }),
@@ -5320,6 +5325,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     // authority is registered from live notifications or the first exact
     // collab_spawn request while an operation lease is active.
     const nativeMemoryDirectory = this.#hosted !== undefined || input.context.runtimePolicy === "review_read_only"
+      || input.context.privateMemoryDisabled === true
       || !supportsNativeMemoryRuntime(input.scope.host, input.scope.pathStyle)
       ? undefined
       : codexNativeMemoryDirectory(input.scope.host, input.scope.pathStyle);
@@ -7177,6 +7183,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       && parseNativeReference(runtime.binding.opaqueRef).profileKey === runtime.profileKey
       && runtime.sessionGeneration === context.generation
       && runtime.runtimePolicy === (context.runtimePolicy === "review_read_only" ? "review_read_only" : "standard")
+      && runtime.context.privateMemoryDisabled === context.privateMemoryDisabled
       && runtime.backendInstanceGeneration === this.#instanceGeneration
       && runtime.backendInstanceGeneration === backendGeneration(context)
       && this.#sessions.get(context.sessionId) === runtime;

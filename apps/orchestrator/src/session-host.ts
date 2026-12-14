@@ -1317,6 +1317,7 @@ export class SessionHost {
   readonly #partnerTargetRetired: (targetId: string) => boolean;
   readonly #resolveServiceRuntimePrompt: RuntimePromptResolver | undefined;
   readonly #resolveOrdinaryMemory: OrdinaryMemoryResolver | undefined;
+  readonly #canUsePrivateMemory: ((sessionId: string) => boolean) | undefined;
   readonly #ordinaryMemory = new Map<string, OrdinaryMemoryIndex>();
   readonly #resolveServiceCreationPrompt: ((input: ServiceCreationRuntimePromptInput) => string | undefined) | undefined;
   readonly #resolvePartnerReplyQuote: ((sessionId: string, quote: NonNullable<PromptInput['replyQuote']>) => string) | undefined;
@@ -1504,6 +1505,7 @@ export class SessionHost {
       /** Private service identity resolved at native activation, never supplied through RPC or persisted in Session data. */
       readonly resolveServiceRuntimePrompt?: RuntimePromptResolver;
       readonly resolveOrdinaryMemory?: OrdinaryMemoryResolver;
+      readonly canUsePrivateMemory?: (sessionId: string) => boolean;
       /** Synchronous private snapshot for a new, connection-owned native task before its first effect. */
       readonly resolveServiceCreationPrompt?: (input: ServiceCreationRuntimePromptInput) => string | undefined;
       readonly resolvePartnerReplyQuote?: (sessionId: string, quote: NonNullable<PromptInput['replyQuote']>) => string;
@@ -1603,6 +1605,7 @@ export class SessionHost {
     this.#partnerTargetRetired = options.partnerTargetRetired ?? (() => false);
     this.#resolveServiceRuntimePrompt = options.resolveServiceRuntimePrompt;
     this.#resolveOrdinaryMemory = options.resolveOrdinaryMemory;
+    this.#canUsePrivateMemory = options.canUsePrivateMemory;
     this.#resolveServiceCreationPrompt = options.resolveServiceCreationPrompt;
     this.#resolvePartnerReplyQuote = options.resolvePartnerReplyQuote;
     this.#resolvePartnerTodoQuote = options.resolvePartnerTodoQuote;
@@ -19586,6 +19589,7 @@ export class SessionHost {
       generation,
       backendInstanceGeneration,
       target,
+      ...(this.#canUsePrivateMemory?.(sessionId) === false ? { privateMemoryDisabled: true } : {}),
       ...(this.#resolveModelWorkingContext ? { resolveModelWorkingContext: selection => capturedBudget(selection)?.tokens } : {}),
       ...(this.#resolveModelAutoCompactionThreshold ? { resolveModelAutoCompactionThreshold: selection => capturedBudget(selection)?.compactionPct } : {}),
       ...(this.#captureModelImageInput ? { resolveModelImageInputOverride: selection => capturedBudget(selection)?.imageInput } : {}),

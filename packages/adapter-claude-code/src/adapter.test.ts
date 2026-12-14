@@ -4153,6 +4153,22 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.dispose();
   });
 
+  test("disables native auto-memory and dream for a private-memory-restricted Session", async () => {
+    const resolveNativeMemoryEnabled = vi.fn(() => true);
+    const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime, { resolveNativeMemoryEnabled });
+    const guest = { ...contextFor().context, privateMemoryDisabled: true as const };
+    try {
+      const binding = await adapter.createSession(createInput(), guest);
+      expect(runtime.queries[0]!.params.options.settings).toMatchObject({ autoMemoryEnabled: false, autoDreamEnabled: false });
+      await adapter.closeSession(binding, { ...guest, binding });
+      await adapter.resumeSession(binding, { ...guest, generation: 2, binding: { ...binding, generation: 2 } });
+      expect(runtime.queries[1]!.params.options.settings).toMatchObject({ autoMemoryEnabled: false, autoDreamEnabled: false });
+      await adapter.createSession(createInput(), { ...contextFor().context, sessionId: "owner-private-memory-session" });
+      expect(runtime.queries[2]!.params.options.settings).toMatchObject({ autoMemoryEnabled: true, autoDreamEnabled: true });
+      expect(resolveNativeMemoryEnabled).toHaveBeenCalledOnce();
+    } finally { await adapter.dispose(); }
+  });
+
   test("reports and resets only regular native memory beneath the exact local profile", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-claude-native-memory-"));
     const configDirectory = join(root, "profile");

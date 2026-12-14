@@ -63,8 +63,10 @@ async function fixture(options: {
   const vault = await CredentialVault.open(join(root, "master.key"));
   const adapter = new ConversationAdapter(profiles, options.adapterKind), workspaces = { register: vi.fn(async (input: Parameters<import("./workspace-service.js").WorkspaceService["register"]>[0]) => input), unregister: vi.fn() };
   let lanes: PartnerGroupSessionRuntime;
+  let network: PartnerNetworkRuntime | undefined;
   const sessions = new SessionHost(store, artifacts, [adapter], { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || lanes?.isHeld(id) === true,
-    partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || lanes?.isRetiring(id) === true, partnerTargetRetired: id => profiles.isPartnerTargetRetired(id) });
+    partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || lanes?.isRetiring(id) === true, partnerTargetRetired: id => profiles.isPartnerTargetRetired(id),
+    canUsePrivateMemory: id => network?.permitsPrivateMemory(id) !== false });
   const lanePath = join(root, "lanes.db"), laneStore = new PartnerGroupStore(lanePath); lanes = new PartnerGroupSessionRuntime(laneStore, profiles, store, sessions, workspaces); await sessions.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: sessions, workspaceService: workspaces, homesRoot: join(root, "homes"), ownedIndependentSessions: id => lanes.ownedSessions(id) });
   const partner = await partners.createPartner({ requestId: "network-private-partner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Nova", avatar: "orbit", templateId: "general",
@@ -83,7 +85,7 @@ async function fixture(options: {
     trashGroup: async () => {}
   }) : undefined;
   const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces,
-    network: new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => [adapter], artifacts,
+    network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => [adapter], artifacts,
       memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
   sessions.setExtensionNativeToolAuthorization(id => f.network.nativeToolAuthorization(id));
@@ -259,6 +261,7 @@ describe("Built-in conversation authority and execution", () => {
 
     await f.foreignSend("Default native tools access.");
     const ordinary = await contextAt(1);
+    expect(ordinary.privateMemoryDisabled).toBe(true);
     expect(ordinary.appendSystemPrompt).not.toContain("Share the Tuesday handover");
     expect(provider.includeForSession(ordinary.sessionId, targetId)).toBe(false);
     expect(provider.toolsForSession(ordinary.sessionId, targetId)).toEqual([]);
@@ -269,6 +272,7 @@ describe("Built-in conversation authority and execution", () => {
     await configure(true);
     const source = await f.foreignSend("Native tools access with the shared summary.");
     const shared = await contextAt(2);
+    expect(shared.privateMemoryDisabled).toBe(true);
     expect(shared.sessionId).not.toBe(ordinary.sessionId);
     expect(shared.appendSystemPrompt).toContain("Share the Tuesday handover");
     expect(shared.appendSystemPrompt).not.toContain("Do not share the full note.");
@@ -290,7 +294,10 @@ describe("Built-in conversation authority and execution", () => {
 
     await f.owner.sendPartnerNetwork({ operationId: "owner-private-memory-unchanged", roomId: f.room.id, text: "Owner follow-up.", mentions: [actor.id] });
     const owner = await contextAt(4);
-    try { expect(provider.toolsForSession(owner.sessionId, targetId).some(tool => tool.name === "memory_read")).toBe(true); }
+    try {
+      expect(owner.privateMemoryDisabled).toBeUndefined();
+      expect(provider.toolsForSession(owner.sessionId, targetId).some(tool => tool.name === "memory_read")).toBe(true);
+    }
     finally { release(); }
     await finished(f);
   }, 30_000);
