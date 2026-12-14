@@ -87,3 +87,54 @@ mounted("keeps consecutive paired revisions, clears and structured route referen
     } finally { await browser.close(); }
   } finally { await fixture.close(); }
 });
+
+mounted("publishes the retained draft on the original task after leaving the offline editor and reopening Chromium", { timeout: 120_000 }, async () => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!) });
+  let release: (() => void) | undefined;
+  try {
+    const manager = await fixture.pair("Background draft observer", DeviceKind.WEB);
+    const targetId = fixture.targetId(), { backendId } = fixture.application.store.getTarget(targetId).descriptor;
+    const title = "Background paired draft";
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ targetId, backendId, displayName: title })));
+    const generation = BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation);
+    const read = async () => (await manager.clients.composerDraft.getComposerDraft({ sessionId, generation, includeDraft: true })).state;
+    const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+      const page = await context.newPage();
+      await page.goto(`${fixture.baseUrl}/#/tasks/new`, { waitUntil: "domcontentloaded" });
+      const browserName = "Background Chromium editor";
+      await pairMountedNode(page, fixture, browserName);
+      const openTask = () => page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, sessionId);
+      const leaveTask = () => page.evaluate(() => { location.hash = "/settings"; });
+      await openTask();
+      const editor = page.getByRole("main", { name: title, exact: true }).locator(".composer-rich-editor__content[contenteditable=true]");
+      await editor.waitFor();
+      const paired = fixture.application.store.listConnections().filter(connection => connection.name === browserName && connection.state === "active");
+      expect(paired).toHaveLength(1);
+      await context.setOffline(true);
+      release = fixture.suspendPublicClientConnection(paired[0]!.id);
+      await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
+      const text = "Save this edit while the original node is offline";
+      await editor.fill(text);
+      await leaveTask();
+      await editor.waitFor({ state: "detached" });
+      await openTask();
+      await expect.poll(() => editor.textContent(), { timeout: 10_000 }).toBe(text);
+      await leaveTask();
+      await editor.waitFor({ state: "detached" });
+      await page.close();
+      expect(await read()).toMatchObject({ revision: 0n, digest: "" });
+
+      release(); release = undefined;
+      await context.setOffline(false);
+      const reopened = await context.newPage();
+      await reopened.goto(`${fixture.baseUrl}/#/settings`, { waitUntil: "domcontentloaded" });
+      await expect.poll(read, { timeout: 20_000 }).toMatchObject({ revision: 1n, writerDeviceId: paired[0]!.deviceId,
+        draft: { spans: [{ value: { case: "text", value: text } }] } });
+      expect(await reopened.locator(".composer-rich-editor__content").count()).toBe(0);
+      expect(fixture.application.store.listRuns({ sessionId })).toEqual([]);
+    } finally { await browser.close(); }
+  } finally { release?.(); await fixture.close(); }
+});
