@@ -4,6 +4,7 @@ import { standaloneMcpServers } from "./standalone-mcp-config.js";
 import { standaloneCompaction } from "./standalone-compaction.js";
 import { deploymentDerivationFields } from "./standalone-profile-derivation.js";
 import { standalonePiModelRoutes } from "./standalone-pi-model-routes.js";
+import { standalonePermissionMode } from "./standalone-permission.js";
 import { standaloneThroughputCap } from "./standalone-throughput.js";
 
 export { standaloneBackendFeatures } from "./standalone-catalog.js";
@@ -16,6 +17,7 @@ const inputPolicy = z.strictObject({
   maxFileBytes: z.int().positive().default(defaultInputPolicy.maxFileBytes)
 });
 
+export { standalonePermissionMode, type StandalonePermissionMode } from "./standalone-permission.js";
 export { standaloneThroughputCap, type StandaloneThroughputCap } from "./standalone-throughput.js";
 
 export const standaloneDeployment = z.strictObject({
@@ -29,6 +31,9 @@ export const standaloneDeployment = z.strictObject({
   expectedSystemPromptDigest: standaloneSha256.optional(),
   compaction: standaloneCompaction.optional(),
   throughputCap: standaloneThroughputCap.optional(),
+  permissionMode: standalonePermissionMode.optional(),
+  containerSandbox: z.boolean().optional(),
+  unsafeAllowUnsandboxedBypass: z.boolean().optional(),
   planMode: z.boolean().optional(),
   makerMemory: z.boolean().optional(),
   nativeMemory: z.boolean().optional(),

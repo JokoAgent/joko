@@ -27,6 +27,7 @@ import { resolvePiSkillRoots } from "./project-skill-roots.js";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { readStandaloneMcpServers, standaloneMcpBindings, standaloneMcpChildEnvironment, standaloneMcpProfileEvidence } from "./standalone-mcp-config.js";
 import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures } from "./standalone-deployment.js";
+import { assertSafeStandalonePermissionExecution, standaloneSecuritySummary, standaloneSupportedPermissionModes } from "./standalone-permission.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneProjectContext } from "./standalone-input.js";
 import { WorkspaceService } from "./workspace-service.js";
 import { mkdtemp } from "./test-paths.js";
@@ -997,6 +998,114 @@ it("accepts optional external-proxy throughputCap in deployment profiles and inc
     ]) {
       await expect(read({ throughputCap: invalid })).rejects.toThrow("standalone deployment profile");
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("validates standalone permissionMode, sandbox safety gates, and retry lineage across Backends", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-permission-mode-"));
+  const path = join(root, "profile.json");
+  const makeProfile = (backendId: "pi" | "codex" | "claude-code", extra: Record<string, unknown> = {}) => ({
+    schemaVersion: 1,
+    provider: {
+      providerId: "perm-profile",
+      displayName: "Local model",
+      runtimes: [{
+        backendId,
+        endpoint: "https://example.invalid/v1",
+        apiKeyEnvironment: "STANDALONE_FIXTURE_KEY",
+        apiCompatibility: backendId === "claude-code"
+          ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES"
+          : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
+        models: [{
+          modelId: "local",
+          ...(backendId === "pi" ? { contextWindowTokens: "8192", maximumOutputTokens: "512" } : {})
+        }]
+      }]
+    },
+    ...extra
+  });
+  const read = async (backendId: "pi" | "codex" | "claude-code", extra: Record<string, unknown> = {}) => {
+    await writeFile(path, JSON.stringify(makeProfile(backendId, extra)));
+    return readStandaloneProfile(path);
+  };
+  try {
+    expect(standaloneSupportedPermissionModes("pi")).toEqual(["ask", "auto", "bypassPermissions"]);
+    expect(standaloneSupportedPermissionModes("codex")).toEqual(["ask", "auto", "bypassPermissions"]);
+    expect(standaloneSupportedPermissionModes("claude-code")).toEqual(["ask", "acceptEdits", "auto", "bypassPermissions"]);
+
+    const baselinePi = await read("pi");
+    expect(baselinePi.permissionMode).toBeUndefined();
+    const autoPi = await read("pi", { permissionMode: "auto" });
+    expect(autoPi.permissionMode).toBe("auto");
+    expect(autoPi.profileDigest).not.toBe(baselinePi.profileDigest);
+
+    const bypassCodex = await read("codex", { permissionMode: "bypassPermissions", containerSandbox: true });
+    expect(bypassCodex.permissionMode).toBe("bypassPermissions");
+    expect(bypassCodex.containerSandbox).toBe(true);
+    expect(standaloneSecuritySummary({ permissionMode: "bypassPermissions", containerSandbox: true })).toEqual({
+      permissionMode: "bypassPermissions",
+      containerSandbox: true,
+      safeForUntrustedWorkloads: true
+    });
+    expect(standaloneSecuritySummary({ permissionMode: "bypassPermissions", containerSandbox: false }).safeForUntrustedWorkloads).toBe(false);
+
+    const acceptEditsClaude = await read("claude-code", { permissionMode: "acceptEdits" });
+    expect(acceptEditsClaude.permissionMode).toBe("acceptEdits");
+    await expect(read("codex", { permissionMode: "acceptEdits" })).rejects.toThrow("not supported by the codex Backend");
+    await expect(read("pi", { permissionMode: "acceptEdits" })).rejects.toThrow("not supported by the pi Backend");
+    await expect(read("codex", { planMode: true, permissionMode: "auto" })).rejects.toThrow("Plan mode requires the ask");
+    await expect(read("pi", { permissionMode: "auto", unsafeAllowUnsandboxedBypass: true })).rejects.toThrow("requires permissionMode bypassPermissions");
+
+    expect(() => assertSafeStandalonePermissionExecution({ permissionMode: "auto", trustWorkspace: false, env: {} })).not.toThrow();
+    expect(() => assertSafeStandalonePermissionExecution({ permissionMode: "bypassPermissions", containerSandbox: true, trustWorkspace: false, env: {} }))
+      .toThrow("--trust-workspace");
+    expect(() => assertSafeStandalonePermissionExecution({ permissionMode: "bypassPermissions", trustWorkspace: true, env: {} }))
+      .toThrow("containerSandbox=true");
+    expect(() => assertSafeStandalonePermissionExecution({ permissionMode: "bypassPermissions", containerSandbox: true, trustWorkspace: true, env: {} }))
+      .not.toThrow();
+    expect(() => assertSafeStandalonePermissionExecution({ permissionMode: "bypassPermissions", unsafeAllowUnsandboxedBypass: true, trustWorkspace: true, env: {} }))
+      .not.toThrow();
+    expect(() => assertSafeStandalonePermissionExecution({ permissionMode: "bypassPermissions", trustWorkspace: true, env: { JOKO_STANDALONE_ALLOW_UNSANDBOXED_BYPASS: "1" } }))
+      .not.toThrow();
+
+    const digest = "a".repeat(64);
+    const baseScope = {
+      manifestDigest: digest,
+      cellId: digest,
+      variantId: "joko",
+      modelId: "local",
+      taskId: "t1",
+      repetition: 1,
+      profileDigest: digest,
+      trialInputDigest: digest,
+      backendId: "codex",
+      providerId: "perm-profile",
+      permissionMode: "auto" as const,
+      containerSandbox: true
+    };
+    const failedAttempt = {
+      version: 1 as const,
+      ...baseScope,
+      trialAttemptId: "orig",
+      sessionId: "orig",
+      retryCount: 0 as const,
+      status: "failed",
+      durationMs: 10,
+      costUsd: 0,
+      inputTokens: 1,
+      outputTokens: 1,
+      cacheTokens: 0,
+      usageStatus: "COMPLETE" as const,
+      costEstimated: false,
+      turns: [{ runId: "r1", queueItemId: "q1", state: "failed", errorCode: "RATE_LIMITED" }]
+    };
+    expect(standaloneRetryLineage(failedAttempt, baseScope, 1).retryCount).toBe(1);
+    expect(() => standaloneRetryLineage(failedAttempt, { ...baseScope, permissionMode: "bypassPermissions" }, 1)).toThrow("permission mode");
+    expect(() => standaloneRetryLineage(failedAttempt, { ...baseScope, containerSandbox: false }, 1)).toThrow("container sandbox");
+    expect(() => standaloneRetryLineage({ ...failedAttempt, permissionMode: "acceptEdits" }, { ...baseScope, permissionMode: "acceptEdits" }, 1))
+      .toThrow("original frozen native trial");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

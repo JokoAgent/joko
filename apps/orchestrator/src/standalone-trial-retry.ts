@@ -3,6 +3,7 @@ import { validNativeResponseId } from "@joko/core/native-response-identity";
 import { z } from "zod";
 import { standaloneRunUsage } from "./standalone-run-usage.js";
 import { standaloneCliIdentity } from "./standalone-installation.js";
+import { standalonePermissionMode, standaloneSupportedPermissionModes } from "./standalone-permission.js";
 import { standaloneProfileDerivation } from "./standalone-profile-derivation.js";
 import { standaloneThroughputCap } from "./standalone-throughput.js";
 import { standaloneTurnStallMs } from "./standalone-timeout.js";
@@ -44,7 +45,8 @@ const attemptSchema = z.object({
   trialAttemptId: id, sessionId: id, profileDigest: digest, profileLockDigest: digest.optional(), trialInputDigest: digest,
   hostInstructionsDigest: digest.optional(), systemPromptDigest: digest.optional(),
   profileDerivation: standaloneProfileDerivation.optional(),
-  backendId: id, providerId: id, cli: standaloneCliIdentity.optional(), throughputCap: standaloneThroughputCap.optional(), planMode: z.boolean().optional(), permissionMode: z.literal("ask").optional(),
+  backendId: id, providerId: id, cli: standaloneCliIdentity.optional(), throughputCap: standaloneThroughputCap.optional(),
+  planMode: z.boolean().optional(), permissionMode: standalonePermissionMode.optional(), containerSandbox: z.boolean().optional(),
   retryCount: z.union([z.literal(0), z.literal(1)]), replacesTrialAttemptId: id.optional(), replacesReceiptDigest: digest.optional(), status: id,
   terminationSignal: z.enum(["SIGINT", "SIGTERM"]).optional(),
   turnStallMs: z.int().positive().nullable().optional(),
@@ -93,7 +95,7 @@ function receiptCost(receipt: TrialAttempt) {
 
 type Scope = Pick<TrialAttempt, "manifestDigest" | "cellId" | "variantId" | "modelId" | "taskId" | "repetition"
   | "wireModelId" | "profileDigest" | "profileLockDigest" | "profileDerivation" | "trialInputDigest" | "hostInstructionsDigest" | "systemPromptDigest"
-  | "backendId" | "providerId" | "cli" | "throughputCap" | "planMode" | "turnStallMs" | "timeoutMs">;
+  | "backendId" | "providerId" | "cli" | "throughputCap" | "permissionMode" | "containerSandbox" | "planMode" | "turnStallMs" | "timeoutMs">;
 const scopeKeys = ["manifestDigest", "cellId", "variantId", "modelId", "taskId", "repetition",
   "wireModelId", "profileDigest", "trialInputDigest", "systemPromptDigest", "backendId", "providerId"] as const;
 
@@ -151,7 +153,8 @@ function readAttempt(value: unknown): TrialAttempt {
   const parsed = attemptSchema.safeParse(value);
   if (!parsed.success || parsed.data.sessionId !== parsed.data.trialAttemptId
     || parsed.data.wireModelId !== undefined && parsed.data.backendId !== "pi"
-    || parsed.data.planMode !== undefined && (!parsed.data.permissionMode || parsed.data.planMode && !["codex", "claude-code"].includes(parsed.data.backendId))
+    || parsed.data.permissionMode !== undefined && !standaloneSupportedPermissionModes(parsed.data.backendId).includes(parsed.data.permissionMode)
+    || parsed.data.planMode !== undefined && (!parsed.data.permissionMode || (parsed.data.planMode && parsed.data.permissionMode !== "ask") || parsed.data.planMode && !["codex", "claude-code"].includes(parsed.data.backendId))
     || parsed.data.memory && ((parsed.data.backendId === "pi") !== (parsed.data.memory.backendKind === "compaction-digest")
       || parsed.data.memory.backendKind === "native-auto-memory" && parsed.data.memory.makerEnabled && parsed.data.memory.requestedBackendMemory)
     || parsed.data.turns.flatMap(turn => [turn, ...turn.continuations ?? []]).some(run => run.recoveredDispatch && (!run.attemptId || run.attemptId === run.recoveredDispatch.attemptId))
@@ -198,6 +201,12 @@ function checkReplacedAttempt(source: TrialAttempt, scope: Scope, allowed: numbe
     throw new Error("The replacement differs from the original trial's throughput cap.");
   }
   if (source.planMode !== scope.planMode) throw new Error("The replacement differs from the original trial's Plan mode.");
+  if ((source.permissionMode ?? "ask") !== (scope.permissionMode ?? "ask")) {
+    throw new Error("The replacement differs from the original trial's permission mode.");
+  }
+  if (source.containerSandbox !== scope.containerSandbox) {
+    throw new Error("The replacement differs from the original trial's container sandbox policy.");
+  }
   if (source.turnStallMs !== undefined && (source.turnStallMs !== scope.turnStallMs || source.timeoutMs !== scope.timeoutMs)) {
     throw new Error("The replacement differs from the original trial's timeout policy.");
   }

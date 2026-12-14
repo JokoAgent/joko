@@ -21,7 +21,8 @@ import { assertStandaloneProfileLock, freezeStandaloneProfileLock, readStandalon
 import { readStandaloneProfilePrompt, rebaseStandalonePromptFile } from "./standalone-profile-prompt.js";
 import { publicProfileDerivation, readProfileDerivation } from "./standalone-profile-derivation.js";
 import { standaloneChatModel, standalonePiModelChoices } from "./standalone-pi-model-routes.js";
-import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures, type StandaloneThroughputCap } from "./standalone-deployment.js";
+import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures, type StandalonePermissionMode, type StandaloneThroughputCap } from "./standalone-deployment.js";
+import { assertSafeStandaloneBypassPolicy, standalonePermissionMode, standaloneSecuritySummary, standaloneSupportedPermissionModes, validateStandalonePermissionConfig } from "./standalone-permission.js";
 import { assertStandalonePlanMode } from "./standalone-plan.js";
 import { standaloneTurnLimit } from "./standalone-input.js";
 import { discoverStandaloneCatalog, standaloneMemoryConstraints, standaloneTransports } from "./standalone-catalog.js";
@@ -114,6 +115,9 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   let systemPromptFile: string | undefined, expectedSystemPromptDigest: string | undefined;
   let compaction: StandaloneCompaction | undefined;
   let throughputCap: StandaloneThroughputCap | undefined;
+  let permissionMode: StandalonePermissionMode | undefined;
+  let containerSandbox: boolean | undefined;
+  let unsafeAllowUnsandboxedBypass: boolean | undefined;
   let planMode: boolean | undefined;
   let deployment: ReturnType<typeof standaloneDeployment.parse> | undefined;
   try {
@@ -127,6 +131,9 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
       expectedSystemPromptDigest = settings.expectedSystemPromptDigest;
       compaction = settings.compaction;
       throughputCap = settings.throughputCap;
+      permissionMode = settings.permissionMode;
+      containerSandbox = settings.containerSandbox;
+      unsafeAllowUnsandboxedBypass = settings.unsafeAllowUnsandboxedBypass;
       planMode = settings.planMode;
       defaults = settings.defaultModels ?? [];
       mcpServers = settings.mcpServers;
@@ -159,6 +166,7 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   if (mcpServers) readStandaloneMcpServers(mcpServers, backendId);
   if (compaction) standaloneCompactionThreshold(compaction, backendId);
   assertStandalonePlanMode(backendId, planMode);
+  validateStandalonePermissionConfig({ backendId, permissionMode, planMode, containerSandbox, unsafeAllowUnsandboxedBypass });
   const memory = standaloneMemorySelection(features.makerMemory, features.nativeMemory, backendId);
   const defaultModelId = defaults.find(route => route.backendId === backendId)?.modelId;
   if ((features.piProjectSkills || features.piProjectSkillRoots !== undefined) && backendId !== "pi") throw new Error("Project Pi skills require the Pi Backend.");
@@ -219,13 +227,17 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   if (systemPromptFile !== undefined) hash.update("\0system-prompt\0" + JSON.stringify({ systemPromptFile, expectedSystemPromptDigest }));
   if (compaction) hash.update("\0compaction\0" + JSON.stringify(compaction));
   if (throughputCap) hash.update("\0throughput-cap\0" + JSON.stringify(throughputCap));
+  if (permissionMode !== undefined) hash.update("\0permission-mode\0" + permissionMode);
+  if (containerSandbox !== undefined) hash.update("\0container-sandbox\0" + String(containerSandbox));
+  if (unsafeAllowUnsandboxedBypass !== undefined) hash.update("\0unsafe-allow-unsandboxed-bypass\0" + String(unsafeAllowUnsandboxedBypass));
   if (planMode !== undefined) hash.update("\0plan-mode\0" + String(planMode));
   if (mcpServers?.length) hash.update("\0mcp-servers\0" + JSON.stringify(mcpServers));
   if (defaults.length) hash.update("\0default-models\0" + JSON.stringify(defaults.sort((a, b) => a.backendId.localeCompare(b.backendId))));
   return { profile, modelIds, defaultModelId, selectedModelId, wireModelId, declaredBackends: input.runtimes.map(runtime => runtime.backendId),
     piModelRoutes: backendId === "pi" ? piModelRoutes : undefined,
     configuredRoute, protocol, backendId, features, mcpServers, profileDerivation,
-    expectedAgentVersion, expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest, compaction, throughputCap, planMode, memory, deployment: deployment !== undefined, profileDigest: hash.digest("hex") } as const;
+    expectedAgentVersion, expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest, compaction, throughputCap,
+    permissionMode, containerSandbox, unsafeAllowUnsandboxedBypass, planMode, memory, deployment: deployment !== undefined, profileDigest: hash.digest("hex") } as const;
 }
 
 export function standaloneApiKey(profile: ProviderConfiguration): string | undefined {
@@ -311,21 +323,22 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
   const doctor = command === "doctor" || command === "verify-agent";
   const validate = command === "profile";
   const freezeUsage = "joko-orchestrator profile freeze --profile <provider.json> [--backend <id>] [--bundle-dir <directory>]";
-  const generationUsage = "joko-orchestrator profile generate --manifest <file> --backend <id> --output <profile.json> [--model <id> | --default-model <id>] [--effort <level>] [--features attachments,projectContext,piProjectSkills,makerMemory,nativeMemory]"
+  const generationUsage = "joko-orchestrator profile generate --manifest <file> --backend <id> --output <profile.json> [--model <id> | --default-model <id>] [--effort <level>] [--permission-mode <ask|acceptEdits|auto|bypassPermissions>] [--features attachments,projectContext,piProjectSkills,makerMemory,nativeMemory]"
     + "\nOn a Provider profile, --default-model saves the selected chat model while keeping the Backend's other models available."
     + "\nA deployment can declare its parentProfile label and a nonempty changedDimensions list. They identify the operator's declared comparison."
     + '\nA Pi deployment can declare piModelRoutes with modelId (the experiment selection) and wireModelId (a chat model in its Pi Provider configuration).'
     + "\nDeployment profiles may declare systemPromptFile beside the profile or as an absolute path, and optionally expectedSystemPromptDigest (SHA-256). A bundle: resource requires --bundle-dir <directory>."
     + "\nChoose makerMemory or nativeMemory with --features, or declare both booleans in a deployment. Codex and Claude support one memory owner at a time. On Pi, nativeMemory controls compaction digests when Maker Memory is enabled. These settings belong to this task's private service."
     + '\nA Pi deployment can set piProjectSkillRoots, for example [".agents/skills","experiments/skills"]. Custom roots are relative to the Git checkout. Only SKILL.md packages inside the registered working directory can be approved. The .pi/skills and .agents/skills selectors use that working directory.'
-    + '\nA Codex or Claude Code deployment can set planMode to true to start its native Session in Plan mode with the existing ASK permission policy.'
+    + '\nA deployment can declare permissionMode (ask, auto, bypassPermissions, and acceptEdits on Claude Code). Full-access bypassPermissions requires --trust-workspace and containerSandbox=true (or explicit unsafeAllowUnsandboxedBypass=true / JOKO_STANDALONE_ALLOW_UNSANDBOXED_BYPASS=1 in a controlled environment).'
+    + '\nA Codex or Claude Code deployment can set planMode to true to start its native Session in Plan mode with the ASK permission policy.'
     + '\nPi and Claude deployment profiles can declare "compaction": { "enabled": true, "thresholdPct": 80 }. Use a percentage from 50 to 95. Pi requires whole percentages. A disabled override leaves the native threshold in effect.'
     + "\nUse --mcp-config <services.json> to bind explicit Streamable HTTP services to this task. Each entry declares id, transport http, url and optional bearerTokenEnvVar or headerEnvVars. Use dedicated credential variables. Keep system paths, the shell and runtime home variables available to the Backend."
     + "\nFor a standalone package manifest, supply --provider <id> [--provider-name <name>] --base-url <url> --api <protocol> --model <id>. Use --api-key-env-var <name> or declare a credential-free Pi Provider with --keyless. Custom Pi models also require --context-limit N --max-output-tokens N. On package input, --effort declares a reasoning model with that default. On an existing Provider, choose a level supported by its selected model.";
   if (validate && args[0] === "generate") {
     const option = { type: "string" } as const;
     const { values } = parseArgs({ args: args.slice(1), options: { manifest: option, backend: option, model: option, "default-model": option,
-      features: option, effort: option, output: option, provider: option, "provider-name": option, "base-url": option, api: option, "mcp-config": option, "bundle-dir": option,
+      features: option, effort: option, "permission-mode": option, output: option, provider: option, "provider-name": option, "base-url": option, api: option, "mcp-config": option, "bundle-dir": option,
       "api-key-env-var": option, keyless: { type: "boolean" }, "context-limit": option, "max-output-tokens": option, help: { type: "boolean" } } });
     if (values.help) { process.stdout.write(generationUsage + "\n"); return; }
     if (!values.manifest || !values.backend || !values.output) throw new Error(generationUsage);
@@ -354,14 +367,32 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     standaloneMemorySelection(features.makerMemory, features.nativeMemory, selected.backendId);
     if (features.piProjectSkills && selected.backendId !== "pi") throw new Error("Project Pi skills require the Pi Backend.");
     if (features.piProjectSkills && features.piProjectSkillRoots?.length === 0) throw new Error("Enable at least one project Skill root.");
+    const requestedPermissionMode = values["permission-mode"] === undefined
+      ? selected.permissionMode
+      : (() => {
+          const parsed = standalonePermissionMode.safeParse(values["permission-mode"]);
+          if (!parsed.success) throw new Error("Choose a supported --permission-mode: ask, acceptEdits, auto, bypassPermissions.");
+          return parsed.data;
+        })();
+    validateStandalonePermissionConfig({
+      backendId: selected.backendId,
+      permissionMode: requestedPermissionMode,
+      planMode: selected.planMode,
+      containerSandbox: selected.containerSandbox,
+      unsafeAllowUnsandboxedBypass: selected.unsafeAllowUnsandboxedBypass
+    });
     const savedModelId = values["default-model"] ?? (values.model === undefined || values.model === selected.defaultModelId ? selected.defaultModelId : undefined);
     const defaultModels = savedModelId === undefined ? undefined : [{ backendId: selected.backendId, providerId: selected.profile.providerId, modelId: savedModelId }];
     await mkdir(dirname(resolve(values.output)), { recursive: true, mode: 0o700 });
-    await writeStandaloneJson(values.output, selected.deployment || values.features !== undefined || defaultModels || mcpServers
+    await writeStandaloneJson(values.output, selected.deployment || values.features !== undefined || defaultModels || mcpServers || requestedPermissionMode !== undefined
       ? { schemaVersion: 1, provider, ...features, defaultModels, ...(piModelRoutes?.length && { piModelRoutes }), mcpServers, expectedAgentVersion: selected.expectedAgentVersion,
         parentProfile: selected.profileDerivation?.parentProfile, changedDimensions: selected.profileDerivation?.changedDimensions,
         expectedHostInstructionsDigest: selected.expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest: selected.expectedSystemPromptDigest,
-        compaction: selected.compaction, throughputCap: selected.throughputCap, planMode: selected.planMode } : provider);
+        compaction: selected.compaction, throughputCap: selected.throughputCap,
+        ...(requestedPermissionMode !== undefined && { permissionMode: requestedPermissionMode }),
+        ...(selected.containerSandbox !== undefined && { containerSandbox: selected.containerSandbox }),
+        ...(selected.unsafeAllowUnsandboxedBypass !== undefined && { unsafeAllowUnsandboxedBypass: selected.unsafeAllowUnsandboxedBypass }),
+        planMode: selected.planMode } : provider);
     const sourceDigest = packaged ? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") : selected.profileDigest;
     process.stdout.write(JSON.stringify({ ok: true, backendId: selected.backendId, sourceDigest, output: values.output }) + "\n");
     return;
@@ -395,8 +426,9 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
   }
   if (!values.profile || !doctor && values["output-dir"] !== undefined) throw new Error(usage);
   requireStandalonePlatform();
-  const { profile, modelIds, defaultModelId, selectedModelId, wireModelId, piModelRoutes, configuredRoute, profileDigest, profileLockDigest, backendId, protocol, features, mcpServers, expectedAgentVersion, compaction, throughputCap, planMode, systemPrompt, memory, profileDerivation }
+  const { profile, modelIds, defaultModelId, selectedModelId, wireModelId, piModelRoutes, configuredRoute, profileDigest, profileLockDigest, backendId, protocol, features, mcpServers, expectedAgentVersion, compaction, throughputCap, permissionMode, containerSandbox, unsafeAllowUnsandboxedBypass, planMode, systemPrompt, memory, profileDerivation }
     = await readStandaloneProfile(values.profile, values.model, "", values.backend, values["bundle-dir"]);
+  const effectivePermissionMode = validateStandalonePermissionConfig({ backendId, permissionMode, planMode, containerSandbox, unsafeAllowUnsandboxedBypass });
   const key = process.env[profile.runtimes[0]!.apiKeyEnvironment];
   const publicId = (id: string) => redactSecrets(key ? id.replaceAll(key, "[REDACTED]") : id);
   const identity = { cli: await readStandaloneCliIdentity(), profileDigest, hostInstructionsDigest, backendId, providerId: publicId(profile.providerId),
@@ -410,13 +442,16 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     ...(expectedAgentVersion === undefined ? {} : { expectedAgentVersion }),
     ...(compaction && { compaction }),
     ...(throughputCap && { throughputCap }),
-    ...(planMode !== undefined && { permissionMode: "ask", planMode }),
+    ...((permissionMode !== undefined || planMode !== undefined) && { permissionMode: effectivePermissionMode }),
+    ...(containerSandbox !== undefined && { containerSandbox }),
+    ...(planMode !== undefined && { planMode }),
     ...(mcpServers?.length ? { mcpServers: standaloneMcpProfileEvidence(mcpServers) } : {}),
     ...(selectedModelId ? { selectedModelId: publicId(selectedModelId), configuredRoute } : { requiresModelSelection: true }) };
   const agentPackage = backendId === "pi" ? PUBLISHED_PI_PACKAGE_NAME : backendId === "codex" ? "@openai/codex" : CLAUDE_AGENT_SDK_PACKAGE;
   let report: object;
   if (doctor) {
     requireStandaloneSelectedModel(selectedModelId);
+    assertSafeStandaloneBypassPolicy({ permissionMode: effectivePermissionMode, containerSandbox, unsafeAllowUnsandboxedBypass });
     standaloneApiKey(profile);
     if (mcpServers) standaloneMcpBindings(mcpServers, process.env);
     const { agentVersion } = await verifyStandaloneRuntime(backendId, expectedAgentVersion);
@@ -435,7 +470,9 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     const defaultEffort = profile.runtimes[0]!.models.find(candidate => candidate.modelId === wireModelId)?.defaultEffort;
     report = { ...identity, contractVersion: 1, platform: "linux-x64", transport, providerProtocol: protocol, ...(defaultEffort ? { defaultEffort } : {}),
       supportedModelIds: modelIds.map(publicId), ...(defaultModelId && { defaultModelId: publicId(defaultModelId) }),
-      permissionMode: "ask", trustWorkspaceByDefault: false, supportedFeatures: standaloneBackendFeatures(backendId), constraints: standaloneMemoryConstraints([backendId]), ...features,
+      permissionMode: effectivePermissionMode, supportedPermissionModes: standaloneSupportedPermissionModes(backendId),
+      security: standaloneSecuritySummary({ permissionMode: effectivePermissionMode, containerSandbox }),
+      trustWorkspaceByDefault: false, supportedFeatures: standaloneBackendFeatures(backendId), constraints: standaloneMemoryConstraints([backendId]), ...features,
       customMcp: { transports: ["streamable-http"], credentials: "environment", perServerTimeouts: backendId === "pi" },
       inputModalities: ["text", ...(features.inputPolicy.attachments ? ["file", ...(images ? ["image"] : [])] : [])],
       ...(command === "compatibility-report" ? { agentPackage,

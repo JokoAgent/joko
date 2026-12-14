@@ -30,7 +30,8 @@ import { bindStandaloneMcp, provisionStandaloneMcp, standaloneMcpFactory, standa
 import { resolveStandaloneMcpPermission, terminalMcpPrompt, type StandaloneMcpPrompt } from "./standalone-mcp-approval.js";
 import { connectStandaloneTask } from "./standalone-task-connection.js";
 import { applyStandaloneCompaction, type StandaloneCompaction } from "./standalone-compaction.js";
-import type { StandaloneThroughputCap } from "./standalone-deployment.js";
+import type { StandalonePermissionMode, StandaloneThroughputCap } from "./standalone-deployment.js";
+import { assertSafeStandalonePermissionExecution, toContractPermissionMode, validateStandalonePermissionConfig } from "./standalone-permission.js";
 import { hostInstructionsDigest } from "./answer-delivery-prompt.js";
 import { readStandaloneCliIdentity } from "./standalone-installation.js";
 import { assertStandalonePlanMode, readStandalonePlanReview, type StandalonePlanReview } from "./standalone-plan.js";
@@ -109,13 +110,20 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   const requestedModel = values.model ?? trial?.cell.modelId;
   const workspace = await realpath(workdir);
   if (!(await stat(workspace)).isDirectory()) throw new Error("Choose an existing working directory.");
-  const { profile, backendId, selectedModelId, wireModelId, profileDigest, profileLockDigest, features, mcpServers = [], expectedAgentVersion, compaction, throughputCap, planMode, systemPrompt, memory, profileDerivation }
+  const { profile, backendId, selectedModelId, wireModelId, profileDigest, profileLockDigest, features, mcpServers = [], expectedAgentVersion, compaction, throughputCap, permissionMode, containerSandbox, unsafeAllowUnsandboxedBypass, planMode, systemPrompt, memory, profileDerivation }
     = await readStandaloneProfile(profileFile, requestedModel, `cred_${randomUUID()}`, values.backend, values["bundle-dir"]);
   const model = requireStandaloneSelectedModel(wireModelId);
   const piModelRoute = selectedModelId && selectedModelId !== model ? { modelId: selectedModelId, wireModelId: model } : undefined;
   const turns = readStandaloneTurns(turnsFile === undefined ? JSON.stringify([task]) : await readTaskInput(turnsFile), features.inputPolicy);
   if (features.projectContext && !values["trust-workspace"]) throw new Error("Project context requires --trust-workspace.");
   if (features.piProjectSkills && !values["trust-workspace"]) throw new Error("Project Pi skills require --trust-workspace.");
+  const effectivePermissionMode = validateStandalonePermissionConfig({ backendId, permissionMode, planMode, containerSandbox, unsafeAllowUnsandboxedBypass });
+  assertSafeStandalonePermissionExecution({
+    permissionMode: effectivePermissionMode,
+    containerSandbox,
+    unsafeAllowUnsandboxedBypass,
+    trustWorkspace: values["trust-workspace"] === true
+  });
   const key = standaloneApiKey(profile);
   const bindings = standaloneMcpBindings(mcpServers, process.env);
   const sensitive = [...new Set([...(key === undefined ? [] : [key]), ...bindings.flatMap(server => server.headers.flatMap(binding => [binding.value, binding.raw]))])].sort((a, b) => b.length - a.length);
@@ -173,7 +181,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     const askMcp = values.interactive || (process.stdin.isTTY && process.stderr.isTTY) ? terminalMcpPrompt : undefined;
     const outcome = await executeStandaloneTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, ...instructions, piProjectSkills: features.piProjectSkills === true,
       piProjectSkillRoots: features.piProjectSkillRoots,
-      trial, profileDigest, profileLockDigest, piModelRoute, profileDerivation: publicProfileDerivation(profileDerivation, redact), projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, throughputCap, planMode, memory, externalReward,
+      trial, profileDigest, profileLockDigest, piModelRoute, profileDerivation: publicProfileDerivation(profileDerivation, redact), projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, throughputCap, permissionMode, containerSandbox, unsafeAllowUnsandboxedBypass, planMode, memory, externalReward,
       openOutput: async () => { outputDirectory = await createOutputDirectory(output); } }, timeout.timeoutMs, stop.signal, encode, connection);
     if (!outputDirectory) throw new Error("The private trial output was not opened.");
     const directory = `/proc/self/fd/${outputDirectory.fd}`;
@@ -227,6 +235,9 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     profileDerivation?: StandaloneProfileDerivation | undefined;
     piModelRoute?: StandalonePiModelRoute | undefined;
     memory?: StandaloneMemory | undefined;
+    permissionMode?: StandalonePermissionMode | undefined;
+    containerSandbox?: boolean | undefined;
+    unsafeAllowUnsandboxedBypass?: boolean | undefined;
     planMode?: boolean | undefined;
     externalReward?: number | undefined;
     trial: Awaited<ReturnType<typeof frozenTrial>>; profileDigest: string; profileLockDigest?: string; projectContext: { status: string; digest?: string };
@@ -243,6 +254,14 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   if ((piModelRoute && (backendId !== "pi" || piModelRoute.wireModelId !== modelId))
     || (input.trial && input.trial.cell.modelId !== requestedModelId)) throw new Error("The requested trial model differs from its declared native route.");
   assertStandalonePlanMode(backendId, input.planMode);
+  const effectivePermissionMode = validateStandalonePermissionConfig({
+    backendId,
+    permissionMode: input.permissionMode,
+    planMode: input.planMode,
+    containerSandbox: input.containerSandbox,
+    unsafeAllowUnsandboxedBypass: input.unsafeAllowUnsandboxedBypass
+  });
+  const expectedContractPermissionMode = toContractPermissionMode(effectivePermissionMode);
   if (runtime.keyless) {
     if (backendId !== "pi" || key !== undefined || runtime.credentialReferenceId || runtime.apiKeyEnvironment || runtime.headers.length || runtime.authHeader) {
       throw new Error("A standalone keyless Pi Provider cannot receive an inference credential.");
@@ -268,6 +287,12 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   if (!registered || registered.remote || registered.root !== await realpath(application.config.workspace.root)) {
     throw new Error("The registered workspace does not match the selected working directory.");
   }
+  assertSafeStandalonePermissionExecution({
+    permissionMode: effectivePermissionMode,
+    containerSandbox: input.containerSandbox,
+    unsafeAllowUnsandboxedBypass: input.unsafeAllowUnsandboxedBypass,
+    trustWorkspace: registered.trusted
+  });
   const workspaceReceipt = { workspaceId: registered.id, targetId: target.targetId, trusted: registered.trusted, treeSnapshot: "unobserved" } as const;
   const projectSkills = input.piProjectSkills ? await approveStandaloneProjectSkills(application.piResources, targetId, submit, input.piProjectSkillRoots) : undefined;
   // Freeze the exact bytes that all turns will send before admitting the first input in a scored trial.
@@ -288,11 +313,17 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     const trialInputDigest = createHash("sha256").update(JSON.stringify({ turns: identities, projectContext: input.projectContext, systemPromptDigest: input.systemPromptDigest, memory,
       projectSkills: projectSkills?.map(({ name, discoveredRevision }) => [name, discoveredRevision]).sort(),
       piProjectSkillRoots: input.piProjectSkills ? input.piProjectSkillRoots : undefined, agentVersion: input.agentVersion,
-      workspaceTrusted: registered.trusted, timeoutMs: timeout, mcpCatalogs: input.mcp?.receipts.map(server => [server.id, server.catalogSha256]) })).digest("hex");
+      workspaceTrusted: registered.trusted,
+      ...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
+      ...(input.containerSandbox !== undefined && { containerSandbox: input.containerSandbox }),
+      timeoutMs: timeout, mcpCatalogs: input.mcp?.receipts.map(server => [server.id, server.catalogSha256]) })).digest("hex");
     const lineage = standaloneRetryLineage(input.trial.previous, { ...input.trial.cell, profileDigest: input.profileDigest, profileLockDigest: input.profileLockDigest,
       profileDerivation: input.profileDerivation,
       wireModelId: piModelRoute?.wireModelId,
-      trialInputDigest, hostInstructionsDigest, systemPromptDigest: input.systemPromptDigest, throughputCap: input.throughputCap, planMode: input.planMode, turnStallMs, timeoutMs: timeout,
+      trialInputDigest, hostInstructionsDigest, systemPromptDigest: input.systemPromptDigest, throughputCap: input.throughputCap,
+      ...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
+      ...(input.containerSandbox !== undefined && { containerSandbox: input.containerSandbox }),
+      planMode: input.planMode, turnStallMs, timeoutMs: timeout,
       cli, backendId, providerId: profile.providerId }, input.trial.infrastructureRetries);
     const frozenTurns = identities.map(({ text, attachments }) => ({ textSha256: createHash("sha256").update(text).digest("hex"), attachments }));
     trialReceipt = { trialInputDigest, frozenTurns, ...lineage };
@@ -305,13 +336,13 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   let confirmedGeneration: bigint | undefined;
   if (input.mcp) bindStandaloneMcp(application, connection, { sessionId: expectedSessionId, backendId, targetId, generation: () => confirmedGeneration }, input.mcp);
   const created = await submit({ payload: { case: "createSession", value: { backendId, targetId, displayName: "Standalone task",
-    ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: contract.PermissionMode.ASK, planMode: input.planMode ?? false,
+    ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: expectedContractPermissionMode, planMode: input.planMode ?? false,
     model: { model: { providerId: profile.providerId, modelId }, ...(effortId === undefined ? {} : { effortId }) } } } }, signal, creation);
   if (created?.case !== "session" || !created.value.nativeBinding || created.value.sessionId !== expectedSessionId || created.value.targetId !== target.targetId
     || created.value.backendId !== backendId || created.value.location?.kind.case !== "serviceNode") throw new Error("The standalone task session could not be confirmed.");
   const selected = created.value.model?.model;
   if (selected?.providerId !== profile.providerId || selected.modelId !== modelId) throw new Error("The native Session did not confirm the selected Provider and model.");
-  if (created.value.permissionMode !== contract.PermissionMode.ASK || created.value.planMode !== (input.planMode ?? false)) {
+  if (created.value.permissionMode !== expectedContractPermissionMode || created.value.planMode !== (input.planMode ?? false)) {
     throw new Error("The native Session did not confirm its standalone permission and Plan modes.");
   }
   const observedEffort = created.value.model?.effortId;
@@ -389,7 +420,9 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     ...(memory && { memory }),
     ...(compaction && { compaction }),
     ...(input.throughputCap && { throughputCap: input.throughputCap }),
-    ...(input.planMode !== undefined && { permissionMode: "ask", planMode: created.value.planMode }),
+    ...((input.permissionMode !== undefined || input.planMode !== undefined) && { permissionMode: effectivePermissionMode }),
+    ...(input.containerSandbox !== undefined && { containerSandbox: input.containerSandbox }),
+    ...(input.planMode !== undefined && { planMode: created.value.planMode }),
     ...(input.mcp && { mcpServers: input.mcp.receipts }),
     ...(skillReceipt && { piProjectSkills: { ...skillReceipt, ...(input.piProjectSkillRoots && { roots: input.piProjectSkillRoots }) } }),
     ...(observedEffort ? { effortId: observedEffort } : {}), traceTruncated, turns: results }, trace };
