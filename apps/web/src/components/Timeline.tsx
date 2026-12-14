@@ -2806,7 +2806,7 @@ export function ContextRebuildCard({ item, t }: { readonly item: TimelineItemVie
 function RuntimeHandoffCard({ item, locale }: { readonly item: TimelineItemView; readonly locale: string }): JSX.Element {
   const { ownerKey, readRuntimeHandoff } = useContext(TimelinePersonalizationContext);
   const [detail, setDetail] = useState<{ ownerKey: string; loading: boolean; value?: RuntimeHandoffInspection }>();
-  const request = useRef<AbortController>();
+  const request = useRef<AbortController | undefined>(undefined);
   const panelId = useId();
   const canRead = readRuntimeHandoff !== undefined;
   const current = canRead && detail?.ownerKey === ownerKey ? detail : undefined;
