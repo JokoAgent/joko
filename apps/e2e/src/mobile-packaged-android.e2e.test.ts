@@ -777,11 +777,13 @@ async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-
   await waitNode(node => node.contentDescription === filter.contentDescription && node.selected === true, "selected native provider filter");
   const saved = (node: AndroidUiNode) => node.enabled && node.clickable && /Test Text.*Saved favorite/u.test(node.contentDescription ?? "");
   await waitNode(node => saved(node) && /Effort Off/iu.test(node.contentDescription ?? ""), "native favorite with reasoning off");
-  const visible = await waitFor(nodes, items => items.some(node => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? "")),
-    "native favorite with medium effort and fast mode", 15_000);
+  const mediumFast = (node: AndroidUiNode) => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? "");
+  const mediumFastLabel = "native favorite with medium effort and fast mode";
+  if (name === "new-task-model-favorites") await scrollToNode(mediumFast, mediumFastLabel, "later", "new-task-model-results");
+  const visible = await waitFor(nodes, items => items.some(mediumFast), mediumFastLabel, 15_000);
   expect(visible.some(node => /Test Multimodal/u.test(node.contentDescription ?? ""))).toBe(false);
   await screenshot(name);
-  return visible.find(node => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? ""))!;
+  return visible.find(mediumFast)!;
 }
 
 async function verifyAndroidToolFocus(): Promise<void> {
@@ -1196,12 +1198,14 @@ async function scrollToNode(
   predicate: (node: AndroidUiNode) => boolean,
   label: string,
   direction: "earlier" | "later" = "later",
+  scrollContainerId?: string,
 ): Promise<AndroidUiNode> {
   for (let attempt = 0; attempt < 7; attempt += 1) {
     const items = await nodes();
     const node = items.find(entry => entry.bounds.x2 > entry.bounds.x1 && entry.bounds.y2 > entry.bounds.y1 && predicate(entry));
     if (node) return node;
     const viewport = items.filter(entry => entry.scrollable && entry.enabled
+      && (scrollContainerId === undefined || entry.resourceId?.endsWith(scrollContainerId) === true)
       && entry.bounds.x2 > entry.bounds.x1 && entry.bounds.y2 > entry.bounds.y1)
       .sort((left, right) => (right.bounds.x2 - right.bounds.x1) * (right.bounds.y2 - right.bounds.y1)
         - (left.bounds.x2 - left.bounds.x1) * (left.bounds.y2 - left.bounds.y1))[0];

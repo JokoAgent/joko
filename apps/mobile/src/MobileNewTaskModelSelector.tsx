@@ -82,7 +82,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
           setChoice(undefined);
           setError("");
         }} />
-      <ScrollView key={filter.selected} style={styles.list} keyboardShouldPersistTaps="handled">
+      <ScrollView key={filter.selected} testID="new-task-model-results" style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
         {!!saved.length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "controls.favorites")}</Text>}
         {saved.map(({ entry, favorite, selection }) => {
           const quota = quotaFor(entry);
