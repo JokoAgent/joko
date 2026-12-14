@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AppController } from "../controller.js";
 import type { PartnerListView, PartnerMutationView, PartnerPrivateSentView, PartnerProfileView, PartnerSessionView, PartnerReplyQuoteView, SessionView, TimelineItemView } from "../model.js";
 import { clearSentPartnerReplyQuote, partnerReplyQuoteFor, setPendingPartnerReplyQuote, usePendingPartnerReplyQuote, clearSentPartnerTodoQuote,
-  setPendingPartnerTodoQuote, usePendingPartnerTodoQuote, type PendingPartnerTodoQuote } from '../partner-reply-quote.js';
+  setPendingPartnerTodoQuote, setPendingPartnerTodoQuoteValue, usePendingPartnerTodoQuote, type PendingPartnerTodoQuote } from '../partner-reply-quote.js';
 import { isLoopbackHostname } from "../connection-origin.js";
 import { validatePartnerSourceSession } from "../partner-sources.js";
 import { taskSourceKey } from "../task-sharing.js";
@@ -52,6 +52,7 @@ export interface PartnerConversationView {
   readonly returnToMain?: () => void;
   readonly replyQuote?: PartnerReplyQuoteView;
   readonly quoteReply?: (item: TimelineItemView) => void;
+  readonly setReplyQuote?: (value: PartnerReplyQuoteView | undefined) => void;
   readonly clearReplyQuote?: () => void;
   readonly clearSentReplyQuote?: (quote: PartnerReplyQuoteView) => void;
   readonly locateReplyQuote?: (quote: PartnerReplyQuoteView) => void;
@@ -67,6 +68,7 @@ export interface PartnerConversationView {
   readonly homeApi?: PartnerHomeApi;
   readonly openHomeSettings?: (destination: PartnerHomeDestination) => void;
   readonly todoQuote?: PendingPartnerTodoQuote;
+  readonly setTodoQuote?: (value: PendingPartnerTodoQuote | undefined) => void;
   readonly clearTodoQuote?: () => void;
   readonly clearSentTodoQuote?: (value: PendingPartnerTodoQuote) => void;
   readonly workbenchAvailable: boolean;
@@ -344,6 +346,7 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
     topicFailed: topicAction?.owner === conversationOwner && topicAction.failed,
     replyQuote: partnerIdentity ? pendingQuote : undefined,
     quoteReply: editable ? item => { const quote = partnerReplyQuoteFor(item, session.generation); if (quote) setPendingPartnerReplyQuote(quoteOwner, quote); } : undefined,
+    setReplyQuote: editable ? value => setPendingPartnerReplyQuote(quoteOwner, value) : undefined,
     clearReplyQuote: () => setPendingPartnerReplyQuote(quoteOwner, undefined),
     clearSentReplyQuote: quote => clearSentPartnerReplyQuote(quoteOwner, quote),
     locateReplyQuote: quote => { if (conversationOwnerRef.current === conversationOwner && quote.generation === session.generation)
@@ -367,6 +370,7 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
     homeApi: partnerIdentity && !partnerIdentity.topic && editable ? homeApi : undefined,
     openHomeSettings: destination => { if (editable && partnerIdentity && conversationOwnerRef.current === conversationOwner) setSettings({ owner: conversationOwner, section: "profile", homeDestination: destination }); },
     todoQuote: partnerIdentity ? pendingTodoQuote : undefined,
+    setTodoQuote: editable ? value => setPendingPartnerTodoQuoteValue(quoteOwner, value) : undefined,
     clearTodoQuote: () => { if (partnerIdentity) setPendingPartnerTodoQuote(quoteOwner, partnerIdentity.partner.id); },
     clearSentTodoQuote: todo => clearSentPartnerTodoQuote(quoteOwner, todo),
     workbenchAvailable, workbenchRequest: workbenchRequest?.owner === ownerKey ? workbenchRequest.sequence : undefined,

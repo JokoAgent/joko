@@ -22,12 +22,45 @@ message ComposerDraftFileQuote {
   optional uint32 end_line = 5;
 }
 
+message ComposerDraftRouteReference {
+  // "session" (task link without whole-message anchor), "project", or "path" (workspace directory chip).
+  string kind = 1;
+  // "session": session_id; "project": project_id; "path": workspace_id.
+  string target_id = 2;
+  // "path": canonical workspace relative path.
+  string relative_path = 3;
+  // "path": true when referencing a workspace directory.
+  bool directory = 4;
+  // "session"/"project": canonical route href (e.g. "#/tasks/<id>" or "#/projects/<id>").
+  string href = 5;
+  // "session"/"project": sanitized display label.
+  string display = 6;
+  // "session"/"project": serialized wire text (either href or "[display](href)").
+  string serialized = 7;
+}
+
+message ComposerDraftPartnerReplyQuote {
+  uint64 generation = 1;
+  string event_id = 2;
+  string message_id = 3;
+  string role = 4;
+  string excerpt = 5;
+}
+
+message ComposerDraftPartnerTodoQuote {
+  string partner_id = 1;
+  string todo_id = 2;
+  uint64 revision = 3;
+  string title = 4;
+}
+
 message ComposerDraftSpan {
   oneof value {
     string text = 1;
     ComposerDraftReference reference = 2;
     string pasted_text = 3;
     ComposerDraftFileQuote file_quote = 4;
+    ComposerDraftRouteReference route_reference = 5;
   }
 }
 
@@ -104,6 +137,8 @@ message PairedComposerDraft {
   repeated ComposerDraftArtifactMention artifact_mentions = 4;
   repeated ComposerDraftWorkspaceMention workspace_mentions = 5;
   repeated ComposerDraftResourceMention resource_mentions = 6;
+  ComposerDraftPartnerReplyQuote reply_quote = 7;
+  ComposerDraftPartnerTodoQuote todo_quote = 8;
 }
 
 message ComposerDraftFileChange {
@@ -122,6 +157,8 @@ message ComposerDraftPatch {
   repeated ComposerDraftArtifactMention artifact_mentions = 5;
   repeated ComposerDraftWorkspaceMention workspace_mentions = 6;
   repeated ComposerDraftResourceMention resource_mentions = 7;
+  ComposerDraftPartnerReplyQuote reply_quote = 8;
+  ComposerDraftPartnerTodoQuote todo_quote = 9;
 }
 
 message ComposerDraftState {
@@ -137,6 +174,8 @@ message ComposerDraftState {
   optional bool supports_indexed_mentions = 10;
   optional bool supports_literal_file_quote_paths = 11;
   optional bool supports_literal_workspace_mention_paths = 12;
+  optional bool supports_partner_quotes = 13;
+  optional bool supports_route_references = 14;
 }
 
 // The ordinary creation form of this paired node's owner. Exclusive with
@@ -157,6 +196,8 @@ message GetComposerDraftRequest {
   bool supports_indexed_mentions = 9;
   bool supports_literal_file_quote_paths = 10;
   bool supports_literal_workspace_mention_paths = 11;
+  bool supports_partner_quotes = 12;
+  bool supports_route_references = 13;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -176,6 +217,8 @@ message WriteComposerDraftRequest {
   bool supports_indexed_mentions = 11;
   bool supports_literal_file_quote_paths = 12;
   bool supports_literal_workspace_mention_paths = 13;
+  bool supports_partner_quotes = 14;
+  bool supports_route_references = 15;
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 

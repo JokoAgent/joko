@@ -1,5 +1,15 @@
 import { create } from "@bufbuild/protobuf";
-import { ComposerDraftFileSchema, ComposerDraftImageAnnotationSchema, LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes, pairedDraftFileBytes } from "@joko/contracts";
+import {
+  ComposerDraftFileSchema,
+  ComposerDraftImageAnnotationSchema,
+  ComposerDraftPartnerReplyQuoteSchema,
+  ComposerDraftPartnerTodoQuoteSchema,
+  ComposerDraftRouteReferenceSchema,
+  LocalOnlyDraft,
+  PairedComposerDraftSchema,
+  pairedDraftBytes,
+  pairedDraftFileBytes
+} from "@joko/contracts";
 import { expect, it } from "vitest";
 import { composerDocumentQuotes, serializeComposerDocument } from "./composer-quote-document.js";
 import { editImageAttachment } from "./image-attachment.js";
@@ -210,4 +220,102 @@ it.each(["src/index.ts", "src\\index.ts"])("preserves file snippet quotes for %s
     })]
   });
   expect(() => pairedDraftBytes("target-task", oversized)).toThrow(LocalOnlyDraft);
+});
+
+it("round-trips Partner reply/todo quotes and session/project/directory route references on Web", async () => {
+  const signal = new AbortController().signal;
+  const routeWire = create(PairedComposerDraftSchema, {
+    spans: [
+      { value: { case: "text", value: "See " } },
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "session", targetId: "task-2", href: "#/tasks/task-2", display: "Release checklist", serialized: "[Release checklist](#/tasks/task-2)"
+      }) } },
+      { value: { case: "text", value: " in " } },
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "[Core](#/projects/proj-1)"
+      }) } },
+      { value: { case: "text", value: " and " } },
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "path", targetId: "ws-1", relativePath: "src/components", directory: true
+      }) } },
+      { value: { case: "text", value: " with @task-2" } }
+    ],
+    sessionMentions: [{ sessionId: "task-2", label: "task-2", start: 6, end: 13, textSpanIndex: 6 }]
+  });
+  expect(() => pairedDraftBytes("task-1", routeWire)).not.toThrow();
+  expect(() => pairedDraftBytes(undefined, routeWire)).toThrow(LocalOnlyDraft);
+
+  const decodedRoute = decodeWebDraft(routeWire, "prompt", { images: true, files: true });
+  expect(decodedRoute.mentions).toMatchObject([{ kind: "session", reference: "task-2", label: "task-2" }]);
+  expect(await encodeWebDraft(decodedRoute, signal)).toEqual(routeWire);
+  await expect(encodeNewComposerDraft(decodedRoute, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+
+  // Plain session + project links without directory paths are allowed on NewComposerScope.
+  const newComposerRouteWire = create(PairedComposerDraftSchema, {
+    spans: [
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "session", targetId: "task-2", href: "#/tasks/task-2", display: "Release checklist", serialized: "[Release checklist](#/tasks/task-2)"
+      }) } },
+      { value: { case: "text", value: " " } },
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "#/projects/proj-1"
+      }) } }
+    ]
+  });
+  expect(() => pairedDraftBytes(undefined, newComposerRouteWire)).not.toThrow();
+  const decodedNew = decodeWebDraft(newComposerRouteWire, "prompt", { images: true, files: true });
+  expect(await encodeNewComposerDraft(decodedNew, signal)).toEqual(newComposerRouteWire);
+
+  // Cross-task anchored message link or resolved semanticText stays local-only and never escalates authority.
+  await expect(encodeWebDraft({
+    text: "#/tasks/task-2?message=m1&event=e1",
+    editorDocument: {
+      type: "doc",
+      content: [{
+        type: "paragraph",
+        content: [{
+          type: "composerRouteReference",
+          attrs: {
+            kind: "session",
+            display: "Quoted summary",
+            href: "#/tasks/task-2?message=m1&event=e1",
+            serialized: "#/tasks/task-2?message=m1&event=e1",
+            reference: "task-2",
+            semanticText: "Hidden body"
+          }
+        }]
+      }]
+    },
+    attachments: [],
+    mentions: [],
+    deliveryMode: "prompt"
+  }, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+
+  // Partner replyQuote + todoQuote round-trip losslessly (even without text spans) and reject NewComposerScope.
+  const partnerWire = create(PairedComposerDraftSchema, {
+    replyQuote: create(ComposerDraftPartnerReplyQuoteSchema, {
+      generation: 3n,
+      eventId: "evt-reply-1",
+      messageId: "msg-reply-1",
+      role: "assistant",
+      excerpt: "Let us review the release notes"
+    }),
+    todoQuote: create(ComposerDraftPartnerTodoQuoteSchema, {
+      partnerId: "partner-1",
+      todoId: "todo-1",
+      revision: 2n,
+      title: "Ship parity batch"
+    })
+  });
+  expect(() => pairedDraftBytes("partner-session", partnerWire)).not.toThrow();
+  expect(() => pairedDraftBytes(undefined, partnerWire)).toThrow(LocalOnlyDraft);
+  const decodedPartner = decodeWebDraft(partnerWire, "prompt", { images: true, files: true });
+  expect(decodedPartner.replyQuote).toEqual({
+    generation: 3n, eventId: "evt-reply-1", messageId: "msg-reply-1", role: "assistant", excerpt: "Let us review the release notes"
+  });
+  expect(decodedPartner.todoQuote).toEqual({
+    partnerId: "partner-1", todoId: "todo-1", revision: 2n, title: "Ship parity batch"
+  });
+  expect(await encodeWebDraft(decodedPartner, signal)).toEqual(partnerWire);
+  await expect(encodeNewComposerDraft(decodedPartner, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });

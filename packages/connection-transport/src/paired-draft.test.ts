@@ -1,9 +1,33 @@
 import { create } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
-import { SubscribeComposerDraftsResponseSchema, ComposerDraftService, ComposerDraftStateSchema, ComposerDraftSummarySchema, ListComposerDraftsResponseSchema, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes } from "@joko/contracts";
+import {
+  ComposerDraftFileSchema,
+  ComposerDraftPartnerReplyQuoteSchema,
+  ComposerDraftPartnerTodoQuoteSchema,
+  ComposerDraftRouteReferenceSchema,
+  ComposerDraftService,
+  ComposerDraftStateSchema,
+  ComposerDraftSummarySchema,
+  ListComposerDraftsResponseSchema,
+  LocalOnlyDraft,
+  PairedComposerDraftSchema,
+  SubscribeComposerDraftsResponseSchema,
+  composerDraftFileDigest,
+  pairedDraftBytes
+} from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { followPairedDraft, listPairedDraftSummaries, pairedDraftDirection, prepareNewComposerClear, shouldRecordDraftCheckpoint, watchPairedDraftPresence, type PairedDraftPresenceState } from "./paired-draft.js";
+import {
+  assertNodeSupportsPairedDraftReferences,
+  followPairedDraft,
+  listPairedDraftSummaries,
+  pairedDraftDirection,
+  pairedDraftPatch,
+  prepareNewComposerClear,
+  shouldRecordDraftCheckpoint,
+  watchPairedDraftPresence,
+  type PairedDraftPresenceState
+} from "./paired-draft.js";
 
 describe("paired composer reconciliation", () => {
   const base = { revision: "4", digest: "old" };
@@ -271,4 +295,36 @@ it("watchPairedDraftPresence polls cleanly when window lacks DOM event listeners
     else Reflect.deleteProperty(globalThis, "window");
     vi.useRealTimers();
   }
+});
+
+it("gates Partner quotes and route references by node capability and preserves quotes in attachment patches", () => {
+  const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+  const file = create(ComposerDraftFileSchema, { name: "note.txt", mediaType: "text/plain", data: Uint8Array.of(65) });
+  const partnerDraft = create(PairedComposerDraftSchema, {
+    files: [file],
+    replyQuote: create(ComposerDraftPartnerReplyQuoteSchema, {
+      generation: 1n, eventId: "ev-1", messageId: "ev-1", role: "assistant", excerpt: "hi"
+    }),
+    todoQuote: create(ComposerDraftPartnerTodoQuoteSchema, {
+      partnerId: "partner-1", todoId: "todo-1", revision: 2n, title: "Follow up"
+    })
+  });
+  const routeDraft = create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+      kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "#/projects/proj-1"
+    }) } }]
+  });
+  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsPartnerQuotes: false }), partnerDraft))
+    .toThrow(LocalOnlyDraft);
+  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsPartnerQuotes: true }), partnerDraft))
+    .not.toThrow();
+  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsRouteReferences: false }), routeDraft))
+    .toThrow(LocalOnlyDraft);
+  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsRouteReferences: true }), routeDraft))
+    .not.toThrow();
+
+  const patch = pairedDraftPatch(partnerDraft, hash(pairedDraftBytes("partner-1", partnerDraft)), [composerDraftFileDigest(file, hash)], hash);
+  expect(patch?.replyQuote).toEqual(partnerDraft.replyQuote);
+  expect(patch?.todoQuote).toEqual(partnerDraft.todoQuote);
+  expect(patch?.files).toEqual([{ $typeName: "joko.v1.ComposerDraftFileChange", source: { case: "previousIndex", value: 0 } }]);
 });

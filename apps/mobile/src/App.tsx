@@ -6973,7 +6973,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   };
   const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
   const pairedLabels = draftLabels(locale);
-  const pairedReady = session?.composerDraftSync === true && state.taskSource?.kind !== "joined" && ordinaryReadingTask
+  const partnerDraftReady = partnerIdentity.ready && partnerIdentity.partner !== undefined
+    && partnerIdentity.partner.lifecycle === "active" && !workerReadOnly;
+  const pairedReady = session?.composerDraftSync === true && state.taskSource?.kind !== "joined"
+    && (ordinaryReadingTask || partnerDraftReady)
     && composerOwnerReady && state.status === "connected" && !state.busy && !queueEdit && !voice.busy && !attachmentBusy
     && !composerComposing && !imageEditorLease && !photoLibraryLease && !state.window;
   useLayoutEffect(() => {

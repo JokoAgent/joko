@@ -1,7 +1,15 @@
 import { create } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
-import { ComposerDraftService, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
+import {
+  ComposerDraftPartnerReplyQuoteSchema,
+  ComposerDraftPartnerTodoQuoteSchema,
+  ComposerDraftRouteReferenceSchema,
+  ComposerDraftService,
+  ComposerDraftSpanSchema,
+  PairedComposerDraftSchema,
+  pairedDraftBytes
+} from "@joko/contracts";
 import { pairedDraftPatch } from "@joko/connection-transport";
 import { OperationalStore } from "@joko/store";
 import { expect, it } from "vitest";
@@ -524,5 +532,219 @@ it("validates cross-session selections, file quotes, annotated images, and strea
     expect(afterExpiry.drafts).toEqual([]);
     expect(afterExpiry.newComposer?.hasDraft).toBe(false);
     expect(events).toEqual([]);
+  } finally { store.close(); }
+});
+
+it("verifies Partner reply/todo quotes, route references, attachment patches, isolation, and legacy protection", async () => {
+  const store = new OperationalStore(":memory:");
+  try {
+    store.upsertBackend({ id: "pi", displayName: "Pi", version: "fixture", health: "healthy", adapterKind: "fixture",
+      instanceGeneration: 0, installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
+      models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "proj-ordinary", backendId: "pi", displayName: "Ordinary", workspaceRoot: "/work/ordinary", managed: false, trusted: true });
+    store.upsertTarget({ id: "proj-partner-home", backendId: "pi", displayName: "Partner Home", workspaceRoot: "/work/partner", managed: true, trusted: true },
+      { kind: "partner_home" });
+    store.upsertTarget({ id: "proj-untrusted", backendId: "pi", displayName: "Untrusted", workspaceRoot: "/work/untrusted", managed: false, trusted: false });
+
+    store.createSession({ id: "task-ord", targetId: "proj-ordinary", backendId: "pi", title: "Ordinary", binding: { opaqueRef: "ord", generation: 1 },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    store.createSession({ id: "task-other", targetId: "proj-ordinary", backendId: "pi", title: "Other", binding: { opaqueRef: "other", generation: 1 },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    store.createSession({ id: "partner-canonical", targetId: "proj-partner-home", backendId: "pi", title: "Partner", binding: { opaqueRef: "p-main", generation: 2 },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+
+    const replyEvt = store.appendEvent({
+      id: "evt-partner-1",
+      backendId: "pi",
+      targetId: "proj-partner-home",
+      sessionId: "partner-canonical",
+      generation: 2,
+      traceId: "trace-partner-1",
+      emittedAt: 10,
+      payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Partner reply body" }] }
+    });
+    const privateEvt = store.appendEvent({
+      id: "evt-partner-priv",
+      backendId: "pi",
+      targetId: "proj-partner-home",
+      sessionId: "partner-canonical",
+      generation: 2,
+      traceId: "trace-partner-priv",
+      emittedAt: 11,
+      payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Private whisper" }],
+        partnerPrivateOrigin: { threadId: "t1", messageId: "m1", senderPartnerId: "p2", recipientPartnerId: "partner-1", senderDisplayName: "Peer" } }
+    });
+
+    const connections = new ConnectionManager(store);
+    const pair = (kind: "mobile" | "web") => {
+      const device = { kind, defaultName: kind }, issue = connections.issuePairing(kind, device);
+      const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: kind });
+      return { headers: { authorization: `Bearer ${paired.authKey}` } };
+    };
+    const web = pair("web"), mobile = pair("mobile");
+    const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+    let partnerLifecycle: "active" | "paused" = "active";
+    let todoRevision = 3;
+    let todoDeleted = false;
+    const partnerStore = {
+      getSessionLink: (sessionId: string) => sessionId === "partner-canonical"
+        ? { partnerId: "partner-1", sessionId, role: "canonical" as const, profileVersion: 1, createdAt: 1 }
+        : undefined,
+      getPartner: (partnerId: string) => {
+        if (partnerId !== "partner-1") throw new Error("missing");
+        return {
+          id: "partner-1",
+          lifecycle: partnerLifecycle,
+          initializationState: "ready" as const,
+          pauseCleanupPending: false,
+          homeTargetId: "proj-partner-home",
+          canonicalSessionId: "partner-canonical",
+          profileVersion: 1
+        };
+      }
+    };
+    const partnerTodos = {
+      state: (partnerId: string) => ({
+        version: 1 as const,
+        items: partnerId === "partner-1" ? [{
+          id: "todo-1",
+          revision: todoRevision,
+          title: "Prepare release",
+          ...(todoDeleted ? { decision: { kind: "deleted" as const } } : {})
+        }] : []
+      })
+    };
+
+    const client = createClient(ComposerDraftService, createRouterTransport(router =>
+      router.service(ComposerDraftService, composerDraftService({
+        store,
+        connections,
+        serverId: "node-1",
+        partnerStore: partnerStore as never,
+        partnerTodos: partnerTodos as never,
+        sessionHost: {
+          ...noRuntimeResources,
+          canSyncOrdinaryComposerDraft: s => s.descriptor.id === "task-ord" || s.descriptor.id === "task-other",
+          canSyncPartnerComposerDraft: s => s.descriptor.id === "partner-canonical" && partnerLifecycle === "active",
+          canSyncComposerDraft: s => s.descriptor.id === "task-ord" || s.descriptor.id === "task-other"
+            || (s.descriptor.id === "partner-canonical" && partnerLifecycle === "active")
+        }
+      }))));
+
+    // 1. Route references (session, project, workspace directory) on an ordinary task + legacy client protection.
+    const routeDraft = create(PairedComposerDraftSchema, {
+      spans: [
+        { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+          kind: "session", targetId: "task-other", href: "#/tasks/task-other", display: "Other", serialized: "[Other](#/tasks/task-other)"
+        }) } },
+        { value: { case: "text", value: " " } },
+        { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+          kind: "project", targetId: "proj-ordinary", href: "#/projects/proj-ordinary", display: "Ordinary", serialized: "#/projects/proj-ordinary"
+        }) } },
+        { value: { case: "text", value: " " } },
+        { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+          kind: "path", targetId: "proj-ordinary", relativePath: "src/app", directory: true
+        }) } }
+      ]
+    });
+    const ordScope = { sessionId: "task-ord", generation: 1n, supportsRouteReferences: true };
+    await expect(client.writeComposerDraft({ ...ordScope, supportsRouteReferences: false, expectedRevision: 0n,
+      change: { case: "save", value: routeDraft } }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await client.writeComposerDraft({ ...ordScope, expectedRevision: 0n,
+      change: { case: "save", value: routeDraft } }, web)).state?.revision).toBe(1n);
+    expect((await client.getComposerDraft({ ...ordScope, includeDraft: true }, mobile)).state)
+      .toMatchObject({ revision: 1n, supportsRouteReferences: true, supportsPartnerQuotes: true, draft: routeDraft });
+    // Legacy client without supportsRouteReferences cannot read or overwrite/clear the saved route reference draft.
+    await expect(client.getComposerDraft({ ...ordScope, supportsRouteReferences: false, includeDraft: true }, mobile))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(client.writeComposerDraft({ ...ordScope, supportsRouteReferences: false, expectedRevision: 1n,
+      change: { case: "clear", value: true } }, mobile)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+
+    // Ordinary tasks cannot reference Partner private conversations, Partner home targets, untrusted projects, or foreign workspaces.
+    for (const [label, badRef] of [
+      ["partner session", create(ComposerDraftRouteReferenceSchema, { kind: "session", targetId: "partner-canonical", href: "#/tasks/partner-canonical", display: "Partner", serialized: "#/tasks/partner-canonical" })],
+      ["partner home target", create(ComposerDraftRouteReferenceSchema, { kind: "project", targetId: "proj-partner-home", href: "#/projects/proj-partner-home", display: "Home", serialized: "#/projects/proj-partner-home" })],
+      ["untrusted target", create(ComposerDraftRouteReferenceSchema, { kind: "project", targetId: "proj-untrusted", href: "#/projects/proj-untrusted", display: "Untrusted", serialized: "#/projects/proj-untrusted" })],
+      ["foreign workspace", create(ComposerDraftRouteReferenceSchema, { kind: "path", targetId: "proj-partner-home", relativePath: "src", directory: true })]
+    ] as const) {
+      const bad = create(PairedComposerDraftSchema, { spans: [{ value: { case: "routeReference", value: badRef } }] });
+      await expect(client.writeComposerDraft({ ...ordScope, expectedRevision: 1n, change: { case: "save", value: bad } }, web), label)
+        .rejects.toMatchObject({ code: Code.PermissionDenied });
+    }
+    // NewComposerScope rejects workspace directory route references and Partner quotes.
+    await expect(client.writeComposerDraft({
+      newComposer: { serverId: "node-1" }, expectedRevision: 0n, supportsRouteReferences: true,
+      change: { case: "save", value: create(PairedComposerDraftSchema, {
+        spans: [{ value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+          kind: "path", targetId: "proj-ordinary", relativePath: "src", directory: true
+        }) } }]
+      }) }
+    }, web)).rejects.toMatchObject({ code: Code.InvalidArgument });
+
+    // 2. Partner private conversation paired draft with replyQuote + todoQuote + attachment patch.
+    const partnerDraft = create(PairedComposerDraftSchema, {
+      spans: [{ value: { case: "text", value: "Follow up on this" } }],
+      files: [{ name: "brief.txt", mediaType: "text/plain", data: Uint8Array.of(65, 66) }],
+      replyQuote: create(ComposerDraftPartnerReplyQuoteSchema, {
+        generation: 2n, eventId: replyEvt.id, messageId: replyEvt.id, role: "assistant", excerpt: "Partner reply body"
+      }),
+      todoQuote: create(ComposerDraftPartnerTodoQuoteSchema, {
+        partnerId: "partner-1", todoId: "todo-1", revision: 3n, title: "Prepare release"
+      })
+    });
+    const partnerScope = { sessionId: "partner-canonical", generation: 2n, supportsPartnerQuotes: true };
+    // Ordinary task cannot write Partner quotes.
+    await expect(client.writeComposerDraft({ sessionId: "task-ord", generation: 1n, expectedRevision: 1n, supportsPartnerQuotes: true, supportsRouteReferences: true,
+      change: { case: "save", value: partnerDraft } }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    // Legacy client cannot write Partner quotes.
+    await expect(client.writeComposerDraft({ ...partnerScope, supportsPartnerQuotes: false, expectedRevision: 0n,
+      change: { case: "save", value: partnerDraft } }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    // Whisper/private origin messages cannot be quoted in public Partner replies.
+    const privateQuoteDraft = create(PairedComposerDraftSchema, {
+      replyQuote: create(ComposerDraftPartnerReplyQuoteSchema, {
+        generation: 2n, eventId: privateEvt.id, messageId: privateEvt.id, role: "assistant", excerpt: "Private whisper"
+      })
+    });
+    await expect(client.writeComposerDraft({ ...partnerScope, expectedRevision: 0n,
+      change: { case: "save", value: privateQuoteDraft } }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+
+    // Save + read + patch preserving attachment via previousIndex and both Partner quotes.
+    expect((await client.writeComposerDraft({ ...partnerScope, expectedRevision: 0n,
+      change: { case: "save", value: partnerDraft } }, web)).state?.revision).toBe(1n);
+    const head = (await client.getComposerDraft({ ...partnerScope, includeDraft: false, includeFileDigests: true }, mobile)).state!;
+    expect(head.fileDigests).toHaveLength(1);
+    const updatedPartnerDraft = create(PairedComposerDraftSchema, {
+      ...partnerDraft,
+      spans: [create(ComposerDraftSpanSchema, { value: { case: "text", value: "Updated follow up" } })]
+    });
+    const expectedDigest = sha256(pairedDraftBytes("partner-canonical", updatedPartnerDraft));
+    const patch = pairedDraftPatch(updatedPartnerDraft, expectedDigest, head.fileDigests, sha256);
+    expect(patch).toBeDefined();
+    expect((await client.writeComposerDraft({ ...partnerScope, expectedRevision: 1n,
+      change: { case: "patch", value: patch! } }, mobile)).state?.revision).toBe(2n);
+    expect((await client.getComposerDraft({ ...partnerScope, includeDraft: true }, web)).state?.draft).toEqual(updatedPartnerDraft);
+
+    // Legacy client without supportsPartnerQuotes cannot read or clear the Partner draft.
+    await expect(client.getComposerDraft({ ...partnerScope, supportsPartnerQuotes: false, includeDraft: true }, web))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(client.writeComposerDraft({ ...partnerScope, supportsPartnerQuotes: false, expectedRevision: 2n,
+      change: { case: "clear", value: true } }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+
+    // Stale Todo revision or deleted Todo fails precondition on read; pausing Partner denies access; clear still succeeds when active.
+    todoRevision = 4;
+    await expect(client.getComposerDraft({ ...partnerScope, includeDraft: true }, web))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    todoRevision = 3;
+    todoDeleted = true;
+    await expect(client.getComposerDraft({ ...partnerScope, includeDraft: true }, web))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    todoDeleted = false;
+    partnerLifecycle = "paused";
+    await expect(client.getComposerDraft({ ...partnerScope, includeDraft: true }, web))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    partnerLifecycle = "active";
+    expect((await client.writeComposerDraft({ ...partnerScope, expectedRevision: 2n,
+      change: { case: "clear", value: true } }, web)).state?.revision).toBe(3n);
   } finally { store.close(); }
 });

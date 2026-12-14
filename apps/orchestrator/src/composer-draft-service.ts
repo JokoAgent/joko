@@ -14,13 +14,16 @@ import {
   pairedDraftHasIndexedMentions,
   pairedDraftHasLiteralFileQuotePaths,
   pairedDraftHasLiteralWorkspaceMentionPaths,
+  pairedDraftHasPartnerQuotes,
+  pairedDraftHasRouteReferences,
   type ComposerDraftSummary,
   type GetComposerDraftRequest,
   type ListComposerDraftsResponse,
   type PairedComposerDraft
 } from "@joko/contracts";
-import { StoreError, isTargetDeleted, type ComposerDraftSummaryRecord } from "@joko/store";
+import { StoreError, isTargetDeleted, type ComposerDraftSummaryRecord, type StoredSession } from "@joko/store";
 import type { OrchestratorApplication } from "./application.js";
+import { partnerTopicRootMessage } from "./partner-topic-context.js";
 import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
 import { remoteWorkspacePathStyle } from "./remote-execution-router.js";
 import { workspaceIdFor } from "./workspace-run-capture.js";
@@ -28,8 +31,12 @@ import { workspaceIdFor } from "./workspace-run-capture.js";
 const DRAFT_SUBSCRIPTION_SWEEP_MS = 60_000;
 
 export function composerDraftService(
-  { connections, store, sessionHost, serverId, partnerGroupRuntime }: Pick<OrchestratorApplication, "connections" | "store" | "serverId" | "partnerGroupRuntime">
-    & { sessionHost: Pick<OrchestratorApplication["sessionHost"], "canSyncComposerDraft" | "canSyncComposerDraftResource"> },
+  { connections, store, sessionHost, serverId, partnerGroupRuntime, partnerStore, partnerTodos, partners }: Pick<OrchestratorApplication, "connections" | "store" | "serverId" | "partnerGroupRuntime">
+    & Partial<Pick<OrchestratorApplication, "partnerStore" | "partnerTodos" | "partners">>
+    & {
+      sessionHost: Pick<OrchestratorApplication["sessionHost"], "canSyncComposerDraft" | "canSyncComposerDraftResource">
+        & Partial<Pick<OrchestratorApplication["sessionHost"], "canSyncOrdinaryComposerDraft" | "canSyncPartnerComposerDraft">>;
+    },
   shutdownSignal?: AbortSignal
 ): ServiceImpl<typeof ComposerDraftService> {
   const fileDigests = new Map<string, string[]>();
@@ -60,15 +67,38 @@ export function composerDraftService(
     return { deviceId, owner: sessionId };
   };
   const references = (owner: string | { newComposerServerId: string }, draft: PairedComposerDraft) => {
+    const canReadOrdinarySource = (source: StoredSession) =>
+      sessionHost.canSyncOrdinaryComposerDraft
+        ? sessionHost.canSyncOrdinaryComposerDraft(source)
+        : sessionHost.canSyncComposerDraft(source);
     const checkedSources = new Set<string>();
     const assertSourceSession = (sourceSessionId: string) => {
       if (typeof owner === "string" && sourceSessionId === owner) return;
       if (checkedSources.has(sourceSessionId)) return;
       const source = store.findSession(sourceSessionId);
-      if (!source || !sessionHost.canSyncComposerDraft(source)) {
+      if (!source || !canReadOrdinarySource(source)) {
         throw new ConnectError("Draft unavailable.", Code.PermissionDenied);
       }
       checkedSources.add(sourceSessionId);
+    };
+    const assertOrdinaryTarget = (targetId: string) => {
+      const permitted = store.listTargets().some(target => {
+        const { id, trusted } = target.descriptor;
+        const meta = target.metadata as { kind?: unknown } | null;
+        return id === targetId && trusted && !isTargetDeleted(target) && !isPersonalDevelopmentTarget(target)
+          && !["partner_home", "partner_workbench", "partner_session_task", "partner_group"].includes(String(meta?.kind ?? ""))
+          && partnerGroupRuntime?.isGroupTarget(id) !== true;
+      });
+      if (!permitted) throw new ConnectError("The referenced project is unavailable.", Code.PermissionDenied);
+    };
+    const assertOwnerWorkspaceDirectory = (workspaceId: string) => {
+      if (typeof owner !== "string") throw new ConnectError("A workspace directory reference belongs to its original task.", Code.InvalidArgument);
+      const session = store.getSession(owner).descriptor;
+      const currentTarget = store.getTarget(session.targetId).descriptor;
+      const permitted = currentTarget.trusted && session.remoteWorkspace === undefined && currentTarget.remoteWorkspace === undefined
+        && (session.worktree === undefined || session.worktree.state === "active")
+        && workspaceIdFor(store, currentTarget, session.id) === workspaceId;
+      if (!permitted) throw new ConnectError("The original draft workspace is unavailable.", Code.PermissionDenied);
     };
     for (const { value } of draft.spans) {
       if (value.case === "fileQuote") {
@@ -79,6 +109,14 @@ export function composerDraftService(
           const windows = remote === undefined ? process.platform === "win32" : remoteWorkspacePathStyle(remote) === "win32";
           if (windows) throw new ConnectError("A literal backslash requires the original POSIX quote source.", Code.InvalidArgument);
         }
+        continue;
+      }
+      if (value.case === "routeReference") {
+        const rr = value.value;
+        if (rr.kind === "session") assertSourceSession(rr.targetId);
+        else if (rr.kind === "project") assertOrdinaryTarget(rr.targetId);
+        else if (rr.kind === "path") assertOwnerWorkspaceDirectory(rr.targetId);
+        else throw new ConnectError("Unsupported route reference.", Code.InvalidArgument);
         continue;
       }
       if (value.case !== "reference") continue;
@@ -135,14 +173,73 @@ export function composerDraftService(
         throw new ConnectError("A literal backslash requires the original POSIX workspace.", Code.InvalidArgument);
       }
     }
+    if (draft.replyQuote !== undefined || draft.todoQuote !== undefined) {
+      if (typeof owner !== "string") {
+        throw new ConnectError("Partner quotes require the original private conversation.", Code.InvalidArgument);
+      }
+      const stored = store.getSession(owner);
+      const session = stored.descriptor;
+      if (sessionHost.canSyncPartnerComposerDraft && !sessionHost.canSyncPartnerComposerDraft(stored)) {
+        throw new ConnectError("This task has no private Partner reply authority.", Code.PermissionDenied);
+      }
+      const link = partnerStore?.getSessionLink(owner);
+      if (!link || (link.role !== "canonical" && link.role !== "topic")) {
+        throw new ConnectError("This task has no private Partner reply authority.", Code.PermissionDenied);
+      }
+      let profile;
+      try { profile = partnerStore?.getPartner(link.partnerId); }
+      catch { profile = undefined; }
+      if (!profile || profile.lifecycle !== "active" || profile.initializationState !== "ready"
+        || profile.pauseCleanupPending || profile.homeTargetId !== session.targetId
+        || partners?.isHomeChanging(profile.id) === true
+        || session.archived || session.deletedAt !== undefined
+        || (link.role === "canonical"
+          ? profile.canonicalSessionId !== owner || link.profileVersion > profile.profileVersion
+          : link.profileVersion !== profile.profileVersion || link.parentSessionId !== profile.canonicalSessionId)) {
+        throw new ConnectError("The original private conversation changed.", Code.PermissionDenied);
+      }
+      if (draft.replyQuote !== undefined) {
+        const rq = draft.replyQuote;
+        if (rq.generation !== BigInt(session.binding.generation)) {
+          throw new ConnectError("The original private conversation changed.", Code.FailedPrecondition);
+        }
+        const message = partnerTopicRootMessage(store, {
+          sessionId: owner,
+          generation: session.binding.generation,
+          eventId: rq.eventId,
+          messageId: rq.messageId
+        });
+        if (!message || message.role !== rq.role || message.partnerPrivateOrigin !== undefined) {
+          throw new ConnectError("The original private reply message is unavailable.", Code.FailedPrecondition);
+        }
+      }
+      if (draft.todoQuote !== undefined) {
+        const tq = draft.todoQuote;
+        if (link.partnerId !== tq.partnerId || partnerTodos === undefined) {
+          throw new ConnectError("The Todo quote belongs to another conversation.", Code.PermissionDenied);
+        }
+        let todo;
+        try {
+          todo = partnerTodos.state(link.partnerId).items.find(item => item.id === tq.todoId);
+        } catch {
+          throw new ConnectError("The Todo owner changed.", Code.PermissionDenied);
+        }
+        if (!todo || BigInt(todo.revision) !== tq.revision || todo.decision?.kind === "deleted" || todo.title !== tq.title) {
+          throw new ConnectError("The referenced Partner affair changed.", Code.FailedPrecondition);
+        }
+      }
+    }
   };
   const assertEditorReferenceSupport = (editor: { supportsArtifactMentions: boolean; supportsWorkspaceMentions: boolean; supportsResourceMentions: boolean;
-    supportsIndexedMentions: boolean; supportsLiteralFileQuotePaths: boolean; supportsLiteralWorkspaceMentionPaths: boolean },
+    supportsIndexedMentions: boolean; supportsLiteralFileQuotePaths: boolean; supportsLiteralWorkspaceMentionPaths: boolean;
+    supportsPartnerQuotes: boolean; supportsRouteReferences: boolean },
     draft?: PairedComposerDraft) => {
     if (draft && (draft.artifactMentions.length && !editor.supportsArtifactMentions || draft.workspaceMentions.length && !editor.supportsWorkspaceMentions
       || draft.resourceMentions.length && !editor.supportsResourceMentions || !editor.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft)
       || !editor.supportsLiteralFileQuotePaths && pairedDraftHasLiteralFileQuotePaths(draft)
-      || !editor.supportsLiteralWorkspaceMentionPaths && pairedDraftHasLiteralWorkspaceMentionPaths(draft))) {
+      || !editor.supportsLiteralWorkspaceMentionPaths && pairedDraftHasLiteralWorkspaceMentionPaths(draft)
+      || !editor.supportsPartnerQuotes && pairedDraftHasPartnerQuotes(draft)
+      || !editor.supportsRouteReferences && pairedDraftHasRouteReferences(draft))) {
       throw new ConnectError("This editor cannot keep structured references in paired drafts.", Code.FailedPrecondition);
     }
   };
@@ -192,6 +289,7 @@ export function composerDraftService(
       return { state: { revision, digest: headDigest, writerDeviceId, draft, supportsSessionMentions: true, supportsArtifactMentions: true,
         supportsWorkspaceMentions: true, supportsResourceMentions: true, supportsIndexedMentions: true,
         supportsLiteralFileQuotePaths: true, supportsLiteralWorkspaceMentionPaths: true,
+        supportsPartnerQuotes: true, supportsRouteReferences: true,
         fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
@@ -199,7 +297,7 @@ export function composerDraftService(
       if (request.expectedRevision === undefined) throw new ConnectError("Missing draft revision.", Code.InvalidArgument);
       const needsBase = request.change.case === "patch" || !request.supportsArtifactMentions || !request.supportsWorkspaceMentions
         || !request.supportsResourceMentions || !request.supportsIndexedMentions || !request.supportsLiteralFileQuotePaths
-        || !request.supportsLiteralWorkspaceMentionPaths;
+        || !request.supportsLiteralWorkspaceMentionPaths || !request.supportsPartnerQuotes || !request.supportsRouteReferences;
       const base = needsBase ? store.readComposerDraft(owner, true) : undefined;
       if (base && base.revision !== request.expectedRevision) throw new ConnectError("Draft revision changed.", Code.Aborted);
       const previous = base?.body && fromBinary(PairedComposerDraftSchema, base.body);
@@ -217,7 +315,9 @@ export function composerDraftService(
           return file;
         });
         draft = create(PairedComposerDraftSchema, { spans: patch.spans, files, sessionMentions: patch.sessionMentions,
-          artifactMentions: patch.artifactMentions, workspaceMentions: patch.workspaceMentions, resourceMentions: patch.resourceMentions });
+          artifactMentions: patch.artifactMentions, workspaceMentions: patch.workspaceMentions, resourceMentions: patch.resourceMentions,
+          ...(patch.replyQuote ? { replyQuote: patch.replyQuote } : {}),
+          ...(patch.todoQuote ? { todoQuote: patch.todoQuote } : {}) });
       }
       if (draft) {
         assertEditorReferenceSupport(request, draft);

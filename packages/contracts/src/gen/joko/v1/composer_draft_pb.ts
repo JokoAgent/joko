@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/composer_draft.proto.
  */
 export const file_joko_v1_composer_draft: GenFile = /*@__PURE__*/
-  fileDesc("Chxqb2tvL3YxL2NvbXBvc2VyX2RyYWZ0LnByb3RvEgdqb2tvLnYxIpgBChZDb21wb3NlckRyYWZ0UmVmZXJlbmNlEhkKEXNvdXJjZV9zZXNzaW9uX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSEAoIZXZlbnRfaWQYAyABKAkSDQoFbGFiZWwYBCABKAkSFAoHZXhjZXJwdBgFIAEoCUgAiAEBEgwKBHJvbGUYBiABKAlCCgoIX2V4Y2VycHQipQEKFkNvbXBvc2VyRHJhZnRGaWxlUXVvdGUSGQoRc291cmNlX3Nlc3Npb25faWQYASABKAkSEwoLc291cmNlX3BhdGgYAiABKAkSDwoHZXhjZXJwdBgDIAEoCRIXCgpzdGFydF9saW5lGAQgASgNSACIAQESFQoIZW5kX2xpbmUYBSABKA1IAYgBAUINCgtfc3RhcnRfbGluZUILCglfZW5kX2xpbmUisAEKEUNvbXBvc2VyRHJhZnRTcGFuEg4KBHRleHQYASABKAlIABI0CglyZWZlcmVuY2UYAiABKAsyHy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRSZWZlcmVuY2VIABIVCgtwYXN0ZWRfdGV4dBgDIAEoCUgAEjUKCmZpbGVfcXVvdGUYBCABKAsyHy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRGaWxlUXVvdGVIAEIHCgV2YWx1ZSI0ChxDb21wb3NlckRyYWZ0QW5ub3RhdGlvblBvaW50EgkKAXgYASABKAESCQoBeRgCIAEoASJWCh1Db21wb3NlckRyYWZ0QW5ub3RhdGlvblN0cm9rZRI1CgZwb2ludHMYASADKAsyJS5qb2tvLnYxLkNvbXBvc2VyRHJhZnRBbm5vdGF0aW9uUG9pbnQinAEKHENvbXBvc2VyRHJhZnRJbWFnZUFubm90YXRpb24SEwoLc291cmNlX25hbWUYASABKAkSGQoRc291cmNlX21lZGlhX3R5cGUYAiABKAkSEwoLc291cmNlX2RhdGEYAyABKAwSNwoHc3Ryb2tlcxgEIAMoCzImLmpva28udjEuQ29tcG9zZXJEcmFmdEFubm90YXRpb25TdHJva2UifgoRQ29tcG9zZXJEcmFmdEZpbGUSDAoEbmFtZRgBIAEoCRISCgptZWRpYV90eXBlGAIgASgJEgwKBGRhdGEYAyABKAwSOQoKYW5ub3RhdGlvbhgEIAEoCzIlLmpva28udjEuQ29tcG9zZXJEcmFmdEltYWdlQW5ub3RhdGlvbiKOAQobQ29tcG9zZXJEcmFmdFNlc3Npb25NZW50aW9uEhIKCnNlc3Npb25faWQYASABKAkSDQoFbGFiZWwYAiABKAkSDQoFc3RhcnQYAyABKA0SCwoDZW5kGAQgASgNEhwKD3RleHRfc3Bhbl9pbmRleBgFIAEoDUgAiAEBQhIKEF90ZXh0X3NwYW5faW5kZXgiqwEKHENvbXBvc2VyRHJhZnRBcnRpZmFjdE1lbnRpb24SEwoLYXJ0aWZhY3RfaWQYASABKAkSGQoRc291cmNlX3Nlc3Npb25faWQYAiABKAkSDQoFbGFiZWwYAyABKAkSDQoFc3RhcnQYBCABKA0SCwoDZW5kGAUgASgNEhwKD3RleHRfc3Bhbl9pbmRleBgGIAEoDUgAiAEBQhIKEF90ZXh0X3NwYW5faW5kZXgi7QEKHUNvbXBvc2VyRHJhZnRXb3Jrc3BhY2VNZW50aW9uEhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIVCg1yZWxhdGl2ZV9wYXRoGAIgASgJEg0KBWxhYmVsGAMgASgJEhEKCWRpcmVjdG9yeRgEIAEoCBIvCgpsaW5lX3JhbmdlGAUgASgLMhsuam9rby52MS5Xb3Jrc3BhY2VMaW5lUmFuZ2USDQoFc3RhcnQYBiABKA0SCwoDZW5kGAcgASgNEhwKD3RleHRfc3Bhbl9pbmRleBgIIAEoDUgAiAEBQhIKEF90ZXh0X3NwYW5faW5kZXgi4wEKHENvbXBvc2VyRHJhZnRSZXNvdXJjZU1lbnRpb24SEwoLcmVzb3VyY2VfaWQYASABKAkSGwoTZGlzY292ZXJlZF9yZXZpc2lvbhgCIAEoCRIYChByZXNvdXJjZV92ZXJzaW9uGAMgASgEEhoKEnJ1bnRpbWVfZ2VuZXJhdGlvbhgEIAEoBBINCgVsYWJlbBgFIAEoCRINCgVzdGFydBgGIAEoDRILCgNlbmQYByABKA0SHAoPdGV4dF9zcGFuX2luZGV4GAggASgNSACIAQFCEgoQX3RleHRfc3Bhbl9pbmRleCLzAgoTUGFpcmVkQ29tcG9zZXJEcmFmdBIpCgVzcGFucxgBIAMoCzIaLmpva28udjEuQ29tcG9zZXJEcmFmdFNwYW4SKQoFZmlsZXMYAiADKAsyGi5qb2tvLnYxLkNvbXBvc2VyRHJhZnRGaWxlEj4KEHNlc3Npb25fbWVudGlvbnMYAyADKAsyJC5qb2tvLnYxLkNvbXBvc2VyRHJhZnRTZXNzaW9uTWVudGlvbhJAChFhcnRpZmFjdF9tZW50aW9ucxgEIAMoCzIlLmpva28udjEuQ29tcG9zZXJEcmFmdEFydGlmYWN0TWVudGlvbhJCChJ3b3Jrc3BhY2VfbWVudGlvbnMYBSADKAsyJi5qb2tvLnYxLkNvbXBvc2VyRHJhZnRXb3Jrc3BhY2VNZW50aW9uEkAKEXJlc291cmNlX21lbnRpb25zGAYgAygLMiUuam9rby52MS5Db21wb3NlckRyYWZ0UmVzb3VyY2VNZW50aW9uImsKF0NvbXBvc2VyRHJhZnRGaWxlQ2hhbmdlEhgKDnByZXZpb3VzX2luZGV4GAEgASgNSAASLAoGdXBsb2FkGAIgASgLMhouam9rby52MS5Db21wb3NlckRyYWZ0RmlsZUgAQggKBnNvdXJjZSKRAwoSQ29tcG9zZXJEcmFmdFBhdGNoEikKBXNwYW5zGAEgAygLMhouam9rby52MS5Db21wb3NlckRyYWZ0U3BhbhIvCgVmaWxlcxgCIAMoCzIgLmpva28udjEuQ29tcG9zZXJEcmFmdEZpbGVDaGFuZ2USFwoPZXhwZWN0ZWRfZGlnZXN0GAMgASgJEj4KEHNlc3Npb25fbWVudGlvbnMYBCADKAsyJC5qb2tvLnYxLkNvbXBvc2VyRHJhZnRTZXNzaW9uTWVudGlvbhJAChFhcnRpZmFjdF9tZW50aW9ucxgFIAMoCzIlLmpva28udjEuQ29tcG9zZXJEcmFmdEFydGlmYWN0TWVudGlvbhJCChJ3b3Jrc3BhY2VfbWVudGlvbnMYBiADKAsyJi5qb2tvLnYxLkNvbXBvc2VyRHJhZnRXb3Jrc3BhY2VNZW50aW9uEkAKEXJlc291cmNlX21lbnRpb25zGAcgAygLMiUuam9rby52MS5Db21wb3NlckRyYWZ0UmVzb3VyY2VNZW50aW9uIrMFChJDb21wb3NlckRyYWZ0U3RhdGUSEAoIcmV2aXNpb24YASABKAQSDgoGZGlnZXN0GAIgASgJEhgKEHdyaXRlcl9kZXZpY2VfaWQYAyABKAkSKwoFZHJhZnQYBCABKAsyHC5qb2tvLnYxLlBhaXJlZENvbXBvc2VyRHJhZnQSFAoMZmlsZV9kaWdlc3RzGAUgAygJEiYKGXN1cHBvcnRzX3Nlc3Npb25fbWVudGlvbnMYBiABKAhIAIgBARInChpzdXBwb3J0c19hcnRpZmFjdF9tZW50aW9ucxgHIAEoCEgBiAEBEigKG3N1cHBvcnRzX3dvcmtzcGFjZV9tZW50aW9ucxgIIAEoCEgCiAEBEicKGnN1cHBvcnRzX3Jlc291cmNlX21lbnRpb25zGAkgASgISAOIAQESJgoZc3VwcG9ydHNfaW5kZXhlZF9tZW50aW9ucxgKIAEoCEgEiAEBEi4KIXN1cHBvcnRzX2xpdGVyYWxfZmlsZV9xdW90ZV9wYXRocxgLIAEoCEgFiAEBEjUKKHN1cHBvcnRzX2xpdGVyYWxfd29ya3NwYWNlX21lbnRpb25fcGF0aHMYDCABKAhIBogBAUIcChpfc3VwcG9ydHNfc2Vzc2lvbl9tZW50aW9uc0IdChtfc3VwcG9ydHNfYXJ0aWZhY3RfbWVudGlvbnNCHgocX3N1cHBvcnRzX3dvcmtzcGFjZV9tZW50aW9uc0IdChtfc3VwcG9ydHNfcmVzb3VyY2VfbWVudGlvbnNCHAoaX3N1cHBvcnRzX2luZGV4ZWRfbWVudGlvbnNCJAoiX3N1cHBvcnRzX2xpdGVyYWxfZmlsZV9xdW90ZV9wYXRoc0IrCilfc3VwcG9ydHNfbGl0ZXJhbF93b3Jrc3BhY2VfbWVudGlvbl9wYXRocyIlChBOZXdDb21wb3NlclNjb3BlEhEKCXNlcnZlcl9pZBgBIAEoCSKoAwoXR2V0Q29tcG9zZXJEcmFmdFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIXCgpnZW5lcmF0aW9uGAIgASgESACIAQESFQoNaW5jbHVkZV9kcmFmdBgDIAEoCBIcChRpbmNsdWRlX2ZpbGVfZGlnZXN0cxgEIAEoCBIvCgxuZXdfY29tcG9zZXIYBSABKAsyGS5qb2tvLnYxLk5ld0NvbXBvc2VyU2NvcGUSIgoac3VwcG9ydHNfYXJ0aWZhY3RfbWVudGlvbnMYBiABKAgSIwobc3VwcG9ydHNfd29ya3NwYWNlX21lbnRpb25zGAcgASgIEiIKGnN1cHBvcnRzX3Jlc291cmNlX21lbnRpb25zGAggASgIEiEKGXN1cHBvcnRzX2luZGV4ZWRfbWVudGlvbnMYCSABKAgSKQohc3VwcG9ydHNfbGl0ZXJhbF9maWxlX3F1b3RlX3BhdGhzGAogASgIEjAKKHN1cHBvcnRzX2xpdGVyYWxfd29ya3NwYWNlX21lbnRpb25fcGF0aHMYCyABKAhCDQoLX2dlbmVyYXRpb24iRgoYR2V0Q29tcG9zZXJEcmFmdFJlc3BvbnNlEioKBXN0YXRlGAEgASgLMhsuam9rby52MS5Db21wb3NlckRyYWZ0U3RhdGUiogQKGVdyaXRlQ29tcG9zZXJEcmFmdFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIXCgpnZW5lcmF0aW9uGAIgASgESAGIAQESHgoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKARIAogBARIsCgRzYXZlGAQgASgLMhwuam9rby52MS5QYWlyZWRDb21wb3NlckRyYWZ0SAASDwoFY2xlYXIYBSABKAhIABIsCgVwYXRjaBgGIAEoCzIbLmpva28udjEuQ29tcG9zZXJEcmFmdFBhdGNoSAASLwoMbmV3X2NvbXBvc2VyGAcgASgLMhkuam9rby52MS5OZXdDb21wb3NlclNjb3BlEiIKGnN1cHBvcnRzX2FydGlmYWN0X21lbnRpb25zGAggASgIEiMKG3N1cHBvcnRzX3dvcmtzcGFjZV9tZW50aW9ucxgJIAEoCBIiChpzdXBwb3J0c19yZXNvdXJjZV9tZW50aW9ucxgKIAEoCBIhChlzdXBwb3J0c19pbmRleGVkX21lbnRpb25zGAsgASgIEikKIXN1cHBvcnRzX2xpdGVyYWxfZmlsZV9xdW90ZV9wYXRocxgMIAEoCBIwCihzdXBwb3J0c19saXRlcmFsX3dvcmtzcGFjZV9tZW50aW9uX3BhdGhzGA0gASgIQggKBmNoYW5nZUINCgtfZ2VuZXJhdGlvbkIUChJfZXhwZWN0ZWRfcmV2aXNpb24iSAoaV3JpdGVDb21wb3NlckRyYWZ0UmVzcG9uc2USKgoFc3RhdGUYASABKAsyGy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRTdGF0ZSKkAQoUQ29tcG9zZXJEcmFmdFN1bW1hcnkSEgoKc2Vzc2lvbl9pZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgEEhAKCHJldmlzaW9uGAMgASgEEg4KBmRpZ2VzdBgEIAEoCRIYChB3cml0ZXJfZGV2aWNlX2lkGAUgASgJEhUKDXVwZGF0ZWRfYXRfbXMYBiABKAMSEQoJaGFzX2RyYWZ0GAcgASgIIjkKGUxpc3RDb21wb3NlckRyYWZ0c1JlcXVlc3QSHAoUaW5jbHVkZV9uZXdfY29tcG9zZXIYASABKAgigAEKGkxpc3RDb21wb3NlckRyYWZ0c1Jlc3BvbnNlEi0KBmRyYWZ0cxgBIAMoCzIdLmpva28udjEuQ29tcG9zZXJEcmFmdFN1bW1hcnkSMwoMbmV3X2NvbXBvc2VyGAIgASgLMh0uam9rby52MS5Db21wb3NlckRyYWZ0U3VtbWFyeSI+Ch5TdWJzY3JpYmVDb21wb3NlckRyYWZ0c1JlcXVlc3QSHAoUaW5jbHVkZV9uZXdfY29tcG9zZXIYASABKAgi1AEKH1N1YnNjcmliZUNvbXBvc2VyRHJhZnRzUmVzcG9uc2USNwoIc25hcHNob3QYASABKAsyIy5qb2tvLnYxLkxpc3RDb21wb3NlckRyYWZ0c1Jlc3BvbnNlSAASMAoHdXBkYXRlZBgCIAEoCzIdLmpva28udjEuQ29tcG9zZXJEcmFmdFN1bW1hcnlIABI9ChRuZXdfY29tcG9zZXJfdXBkYXRlZBgDIAEoCzIdLmpva28udjEuQ29tcG9zZXJEcmFmdFN1bW1hcnlIAEIHCgVldmVudDKdAwoUQ29tcG9zZXJEcmFmdFNlcnZpY2USVwoQR2V0Q29tcG9zZXJEcmFmdBIgLmpva28udjEuR2V0Q29tcG9zZXJEcmFmdFJlcXVlc3QaIS5qb2tvLnYxLkdldENvbXBvc2VyRHJhZnRSZXNwb25zZRJdChJXcml0ZUNvbXBvc2VyRHJhZnQSIi5qb2tvLnYxLldyaXRlQ29tcG9zZXJEcmFmdFJlcXVlc3QaIy5qb2tvLnYxLldyaXRlQ29tcG9zZXJEcmFmdFJlc3BvbnNlEl0KEkxpc3RDb21wb3NlckRyYWZ0cxIiLmpva28udjEuTGlzdENvbXBvc2VyRHJhZnRzUmVxdWVzdBojLmpva28udjEuTGlzdENvbXBvc2VyRHJhZnRzUmVzcG9uc2USbgoXU3Vic2NyaWJlQ29tcG9zZXJEcmFmdHMSJy5qb2tvLnYxLlN1YnNjcmliZUNvbXBvc2VyRHJhZnRzUmVxdWVzdBooLmpva28udjEuU3Vic2NyaWJlQ29tcG9zZXJEcmFmdHNSZXNwb25zZTABYgZwcm90bzM", [file_joko_v1_runtime]);
+  fileDesc("Chxqb2tvL3YxL2NvbXBvc2VyX2RyYWZ0LnByb3RvEgdqb2tvLnYxIpgBChZDb21wb3NlckRyYWZ0UmVmZXJlbmNlEhkKEXNvdXJjZV9zZXNzaW9uX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSEAoIZXZlbnRfaWQYAyABKAkSDQoFbGFiZWwYBCABKAkSFAoHZXhjZXJwdBgFIAEoCUgAiAEBEgwKBHJvbGUYBiABKAlCCgoIX2V4Y2VycHQipQEKFkNvbXBvc2VyRHJhZnRGaWxlUXVvdGUSGQoRc291cmNlX3Nlc3Npb25faWQYASABKAkSEwoLc291cmNlX3BhdGgYAiABKAkSDwoHZXhjZXJwdBgDIAEoCRIXCgpzdGFydF9saW5lGAQgASgNSACIAQESFQoIZW5kX2xpbmUYBSABKA1IAYgBAUINCgtfc3RhcnRfbGluZUILCglfZW5kX2xpbmUimwEKG0NvbXBvc2VyRHJhZnRSb3V0ZVJlZmVyZW5jZRIMCgRraW5kGAEgASgJEhEKCXRhcmdldF9pZBgCIAEoCRIVCg1yZWxhdGl2ZV9wYXRoGAMgASgJEhEKCWRpcmVjdG9yeRgEIAEoCBIMCgRocmVmGAUgASgJEg8KB2Rpc3BsYXkYBiABKAkSEgoKc2VyaWFsaXplZBgHIAEoCSJ5Ch5Db21wb3NlckRyYWZ0UGFydG5lclJlcGx5UXVvdGUSEgoKZ2VuZXJhdGlvbhgBIAEoBBIQCghldmVudF9pZBgCIAEoCRISCgptZXNzYWdlX2lkGAMgASgJEgwKBHJvbGUYBCABKAkSDwoHZXhjZXJwdBgFIAEoCSJlCh1Db21wb3NlckRyYWZ0UGFydG5lclRvZG9RdW90ZRISCgpwYXJ0bmVyX2lkGAEgASgJEg8KB3RvZG9faWQYAiABKAkSEAoIcmV2aXNpb24YAyABKAQSDQoFdGl0bGUYBCABKAki8QEKEUNvbXBvc2VyRHJhZnRTcGFuEg4KBHRleHQYASABKAlIABI0CglyZWZlcmVuY2UYAiABKAsyHy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRSZWZlcmVuY2VIABIVCgtwYXN0ZWRfdGV4dBgDIAEoCUgAEjUKCmZpbGVfcXVvdGUYBCABKAsyHy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRGaWxlUXVvdGVIABI/Cg9yb3V0ZV9yZWZlcmVuY2UYBSABKAsyJC5qb2tvLnYxLkNvbXBvc2VyRHJhZnRSb3V0ZVJlZmVyZW5jZUgAQgcKBXZhbHVlIjQKHENvbXBvc2VyRHJhZnRBbm5vdGF0aW9uUG9pbnQSCQoBeBgBIAEoARIJCgF5GAIgASgBIlYKHUNvbXBvc2VyRHJhZnRBbm5vdGF0aW9uU3Ryb2tlEjUKBnBvaW50cxgBIAMoCzIlLmpva28udjEuQ29tcG9zZXJEcmFmdEFubm90YXRpb25Qb2ludCKcAQocQ29tcG9zZXJEcmFmdEltYWdlQW5ub3RhdGlvbhITCgtzb3VyY2VfbmFtZRgBIAEoCRIZChFzb3VyY2VfbWVkaWFfdHlwZRgCIAEoCRITCgtzb3VyY2VfZGF0YRgDIAEoDBI3CgdzdHJva2VzGAQgAygLMiYuam9rby52MS5Db21wb3NlckRyYWZ0QW5ub3RhdGlvblN0cm9rZSJ+ChFDb21wb3NlckRyYWZ0RmlsZRIMCgRuYW1lGAEgASgJEhIKCm1lZGlhX3R5cGUYAiABKAkSDAoEZGF0YRgDIAEoDBI5Cgphbm5vdGF0aW9uGAQgASgLMiUuam9rby52MS5Db21wb3NlckRyYWZ0SW1hZ2VBbm5vdGF0aW9uIo4BChtDb21wb3NlckRyYWZ0U2Vzc2lvbk1lbnRpb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCRINCgVzdGFydBgDIAEoDRILCgNlbmQYBCABKA0SHAoPdGV4dF9zcGFuX2luZGV4GAUgASgNSACIAQFCEgoQX3RleHRfc3Bhbl9pbmRleCKrAQocQ29tcG9zZXJEcmFmdEFydGlmYWN0TWVudGlvbhITCgthcnRpZmFjdF9pZBgBIAEoCRIZChFzb3VyY2Vfc2Vzc2lvbl9pZBgCIAEoCRINCgVsYWJlbBgDIAEoCRINCgVzdGFydBgEIAEoDRILCgNlbmQYBSABKA0SHAoPdGV4dF9zcGFuX2luZGV4GAYgASgNSACIAQFCEgoQX3RleHRfc3Bhbl9pbmRleCLtAQodQ29tcG9zZXJEcmFmdFdvcmtzcGFjZU1lbnRpb24SFAoMd29ya3NwYWNlX2lkGAEgASgJEhUKDXJlbGF0aXZlX3BhdGgYAiABKAkSDQoFbGFiZWwYAyABKAkSEQoJZGlyZWN0b3J5GAQgASgIEi8KCmxpbmVfcmFuZ2UYBSABKAsyGy5qb2tvLnYxLldvcmtzcGFjZUxpbmVSYW5nZRINCgVzdGFydBgGIAEoDRILCgNlbmQYByABKA0SHAoPdGV4dF9zcGFuX2luZGV4GAggASgNSACIAQFCEgoQX3RleHRfc3Bhbl9pbmRleCLjAQocQ29tcG9zZXJEcmFmdFJlc291cmNlTWVudGlvbhITCgtyZXNvdXJjZV9pZBgBIAEoCRIbChNkaXNjb3ZlcmVkX3JldmlzaW9uGAIgASgJEhgKEHJlc291cmNlX3ZlcnNpb24YAyABKAQSGgoScnVudGltZV9nZW5lcmF0aW9uGAQgASgEEg0KBWxhYmVsGAUgASgJEg0KBXN0YXJ0GAYgASgNEgsKA2VuZBgHIAEoDRIcCg90ZXh0X3NwYW5faW5kZXgYCCABKA1IAIgBAUISChBfdGV4dF9zcGFuX2luZGV4Iu0DChNQYWlyZWRDb21wb3NlckRyYWZ0EikKBXNwYW5zGAEgAygLMhouam9rby52MS5Db21wb3NlckRyYWZ0U3BhbhIpCgVmaWxlcxgCIAMoCzIaLmpva28udjEuQ29tcG9zZXJEcmFmdEZpbGUSPgoQc2Vzc2lvbl9tZW50aW9ucxgDIAMoCzIkLmpva28udjEuQ29tcG9zZXJEcmFmdFNlc3Npb25NZW50aW9uEkAKEWFydGlmYWN0X21lbnRpb25zGAQgAygLMiUuam9rby52MS5Db21wb3NlckRyYWZ0QXJ0aWZhY3RNZW50aW9uEkIKEndvcmtzcGFjZV9tZW50aW9ucxgFIAMoCzImLmpva28udjEuQ29tcG9zZXJEcmFmdFdvcmtzcGFjZU1lbnRpb24SQAoRcmVzb3VyY2VfbWVudGlvbnMYBiADKAsyJS5qb2tvLnYxLkNvbXBvc2VyRHJhZnRSZXNvdXJjZU1lbnRpb24SPAoLcmVwbHlfcXVvdGUYByABKAsyJy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRQYXJ0bmVyUmVwbHlRdW90ZRI6Cgp0b2RvX3F1b3RlGAggASgLMiYuam9rby52MS5Db21wb3NlckRyYWZ0UGFydG5lclRvZG9RdW90ZSJrChdDb21wb3NlckRyYWZ0RmlsZUNoYW5nZRIYCg5wcmV2aW91c19pbmRleBgBIAEoDUgAEiwKBnVwbG9hZBgCIAEoCzIaLmpva28udjEuQ29tcG9zZXJEcmFmdEZpbGVIAEIICgZzb3VyY2UiiwQKEkNvbXBvc2VyRHJhZnRQYXRjaBIpCgVzcGFucxgBIAMoCzIaLmpva28udjEuQ29tcG9zZXJEcmFmdFNwYW4SLwoFZmlsZXMYAiADKAsyIC5qb2tvLnYxLkNvbXBvc2VyRHJhZnRGaWxlQ2hhbmdlEhcKD2V4cGVjdGVkX2RpZ2VzdBgDIAEoCRI+ChBzZXNzaW9uX21lbnRpb25zGAQgAygLMiQuam9rby52MS5Db21wb3NlckRyYWZ0U2Vzc2lvbk1lbnRpb24SQAoRYXJ0aWZhY3RfbWVudGlvbnMYBSADKAsyJS5qb2tvLnYxLkNvbXBvc2VyRHJhZnRBcnRpZmFjdE1lbnRpb24SQgoSd29ya3NwYWNlX21lbnRpb25zGAYgAygLMiYuam9rby52MS5Db21wb3NlckRyYWZ0V29ya3NwYWNlTWVudGlvbhJAChFyZXNvdXJjZV9tZW50aW9ucxgHIAMoCzIlLmpva28udjEuQ29tcG9zZXJEcmFmdFJlc291cmNlTWVudGlvbhI8CgtyZXBseV9xdW90ZRgIIAEoCzInLmpva28udjEuQ29tcG9zZXJEcmFmdFBhcnRuZXJSZXBseVF1b3RlEjoKCnRvZG9fcXVvdGUYCSABKAsyJi5qb2tvLnYxLkNvbXBvc2VyRHJhZnRQYXJ0bmVyVG9kb1F1b3RlIrsGChJDb21wb3NlckRyYWZ0U3RhdGUSEAoIcmV2aXNpb24YASABKAQSDgoGZGlnZXN0GAIgASgJEhgKEHdyaXRlcl9kZXZpY2VfaWQYAyABKAkSKwoFZHJhZnQYBCABKAsyHC5qb2tvLnYxLlBhaXJlZENvbXBvc2VyRHJhZnQSFAoMZmlsZV9kaWdlc3RzGAUgAygJEiYKGXN1cHBvcnRzX3Nlc3Npb25fbWVudGlvbnMYBiABKAhIAIgBARInChpzdXBwb3J0c19hcnRpZmFjdF9tZW50aW9ucxgHIAEoCEgBiAEBEigKG3N1cHBvcnRzX3dvcmtzcGFjZV9tZW50aW9ucxgIIAEoCEgCiAEBEicKGnN1cHBvcnRzX3Jlc291cmNlX21lbnRpb25zGAkgASgISAOIAQESJgoZc3VwcG9ydHNfaW5kZXhlZF9tZW50aW9ucxgKIAEoCEgEiAEBEi4KIXN1cHBvcnRzX2xpdGVyYWxfZmlsZV9xdW90ZV9wYXRocxgLIAEoCEgFiAEBEjUKKHN1cHBvcnRzX2xpdGVyYWxfd29ya3NwYWNlX21lbnRpb25fcGF0aHMYDCABKAhIBogBARIkChdzdXBwb3J0c19wYXJ0bmVyX3F1b3RlcxgNIAEoCEgHiAEBEiYKGXN1cHBvcnRzX3JvdXRlX3JlZmVyZW5jZXMYDiABKAhICIgBAUIcChpfc3VwcG9ydHNfc2Vzc2lvbl9tZW50aW9uc0IdChtfc3VwcG9ydHNfYXJ0aWZhY3RfbWVudGlvbnNCHgocX3N1cHBvcnRzX3dvcmtzcGFjZV9tZW50aW9uc0IdChtfc3VwcG9ydHNfcmVzb3VyY2VfbWVudGlvbnNCHAoaX3N1cHBvcnRzX2luZGV4ZWRfbWVudGlvbnNCJAoiX3N1cHBvcnRzX2xpdGVyYWxfZmlsZV9xdW90ZV9wYXRoc0IrCilfc3VwcG9ydHNfbGl0ZXJhbF93b3Jrc3BhY2VfbWVudGlvbl9wYXRoc0IaChhfc3VwcG9ydHNfcGFydG5lcl9xdW90ZXNCHAoaX3N1cHBvcnRzX3JvdXRlX3JlZmVyZW5jZXMiJQoQTmV3Q29tcG9zZXJTY29wZRIRCglzZXJ2ZXJfaWQYASABKAki7AMKF0dldENvbXBvc2VyRHJhZnRSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSFwoKZ2VuZXJhdGlvbhgCIAEoBEgAiAEBEhUKDWluY2x1ZGVfZHJhZnQYAyABKAgSHAoUaW5jbHVkZV9maWxlX2RpZ2VzdHMYBCABKAgSLwoMbmV3X2NvbXBvc2VyGAUgASgLMhkuam9rby52MS5OZXdDb21wb3NlclNjb3BlEiIKGnN1cHBvcnRzX2FydGlmYWN0X21lbnRpb25zGAYgASgIEiMKG3N1cHBvcnRzX3dvcmtzcGFjZV9tZW50aW9ucxgHIAEoCBIiChpzdXBwb3J0c19yZXNvdXJjZV9tZW50aW9ucxgIIAEoCBIhChlzdXBwb3J0c19pbmRleGVkX21lbnRpb25zGAkgASgIEikKIXN1cHBvcnRzX2xpdGVyYWxfZmlsZV9xdW90ZV9wYXRocxgKIAEoCBIwCihzdXBwb3J0c19saXRlcmFsX3dvcmtzcGFjZV9tZW50aW9uX3BhdGhzGAsgASgIEh8KF3N1cHBvcnRzX3BhcnRuZXJfcXVvdGVzGAwgASgIEiEKGXN1cHBvcnRzX3JvdXRlX3JlZmVyZW5jZXMYDSABKAhCDQoLX2dlbmVyYXRpb24iRgoYR2V0Q29tcG9zZXJEcmFmdFJlc3BvbnNlEioKBXN0YXRlGAEgASgLMhsuam9rby52MS5Db21wb3NlckRyYWZ0U3RhdGUi5gQKGVdyaXRlQ29tcG9zZXJEcmFmdFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIXCgpnZW5lcmF0aW9uGAIgASgESAGIAQESHgoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKARIAogBARIsCgRzYXZlGAQgASgLMhwuam9rby52MS5QYWlyZWRDb21wb3NlckRyYWZ0SAASDwoFY2xlYXIYBSABKAhIABIsCgVwYXRjaBgGIAEoCzIbLmpva28udjEuQ29tcG9zZXJEcmFmdFBhdGNoSAASLwoMbmV3X2NvbXBvc2VyGAcgASgLMhkuam9rby52MS5OZXdDb21wb3NlclNjb3BlEiIKGnN1cHBvcnRzX2FydGlmYWN0X21lbnRpb25zGAggASgIEiMKG3N1cHBvcnRzX3dvcmtzcGFjZV9tZW50aW9ucxgJIAEoCBIiChpzdXBwb3J0c19yZXNvdXJjZV9tZW50aW9ucxgKIAEoCBIhChlzdXBwb3J0c19pbmRleGVkX21lbnRpb25zGAsgASgIEikKIXN1cHBvcnRzX2xpdGVyYWxfZmlsZV9xdW90ZV9wYXRocxgMIAEoCBIwCihzdXBwb3J0c19saXRlcmFsX3dvcmtzcGFjZV9tZW50aW9uX3BhdGhzGA0gASgIEh8KF3N1cHBvcnRzX3BhcnRuZXJfcXVvdGVzGA4gASgIEiEKGXN1cHBvcnRzX3JvdXRlX3JlZmVyZW5jZXMYDyABKAhCCAoGY2hhbmdlQg0KC19nZW5lcmF0aW9uQhQKEl9leHBlY3RlZF9yZXZpc2lvbiJIChpXcml0ZUNvbXBvc2VyRHJhZnRSZXNwb25zZRIqCgVzdGF0ZRgBIAEoCzIbLmpva28udjEuQ29tcG9zZXJEcmFmdFN0YXRlIqQBChRDb21wb3NlckRyYWZ0U3VtbWFyeRISCgpzZXNzaW9uX2lkGAEgASgJEhIKCmdlbmVyYXRpb24YAiABKAQSEAoIcmV2aXNpb24YAyABKAQSDgoGZGlnZXN0GAQgASgJEhgKEHdyaXRlcl9kZXZpY2VfaWQYBSABKAkSFQoNdXBkYXRlZF9hdF9tcxgGIAEoAxIRCgloYXNfZHJhZnQYByABKAgiOQoZTGlzdENvbXBvc2VyRHJhZnRzUmVxdWVzdBIcChRpbmNsdWRlX25ld19jb21wb3NlchgBIAEoCCKAAQoaTGlzdENvbXBvc2VyRHJhZnRzUmVzcG9uc2USLQoGZHJhZnRzGAEgAygLMh0uam9rby52MS5Db21wb3NlckRyYWZ0U3VtbWFyeRIzCgxuZXdfY29tcG9zZXIYAiABKAsyHS5qb2tvLnYxLkNvbXBvc2VyRHJhZnRTdW1tYXJ5Ij4KHlN1YnNjcmliZUNvbXBvc2VyRHJhZnRzUmVxdWVzdBIcChRpbmNsdWRlX25ld19jb21wb3NlchgBIAEoCCLUAQofU3Vic2NyaWJlQ29tcG9zZXJEcmFmdHNSZXNwb25zZRI3CghzbmFwc2hvdBgBIAEoCzIjLmpva28udjEuTGlzdENvbXBvc2VyRHJhZnRzUmVzcG9uc2VIABIwCgd1cGRhdGVkGAIgASgLMh0uam9rby52MS5Db21wb3NlckRyYWZ0U3VtbWFyeUgAEj0KFG5ld19jb21wb3Nlcl91cGRhdGVkGAMgASgLMh0uam9rby52MS5Db21wb3NlckRyYWZ0U3VtbWFyeUgAQgcKBWV2ZW50Mp0DChRDb21wb3NlckRyYWZ0U2VydmljZRJXChBHZXRDb21wb3NlckRyYWZ0EiAuam9rby52MS5HZXRDb21wb3NlckRyYWZ0UmVxdWVzdBohLmpva28udjEuR2V0Q29tcG9zZXJEcmFmdFJlc3BvbnNlEl0KEldyaXRlQ29tcG9zZXJEcmFmdBIiLmpva28udjEuV3JpdGVDb21wb3NlckRyYWZ0UmVxdWVzdBojLmpva28udjEuV3JpdGVDb21wb3NlckRyYWZ0UmVzcG9uc2USXQoSTGlzdENvbXBvc2VyRHJhZnRzEiIuam9rby52MS5MaXN0Q29tcG9zZXJEcmFmdHNSZXF1ZXN0GiMuam9rby52MS5MaXN0Q29tcG9zZXJEcmFmdHNSZXNwb25zZRJuChdTdWJzY3JpYmVDb21wb3NlckRyYWZ0cxInLmpva28udjEuU3Vic2NyaWJlQ29tcG9zZXJEcmFmdHNSZXF1ZXN0Giguam9rby52MS5TdWJzY3JpYmVDb21wb3NlckRyYWZ0c1Jlc3BvbnNlMAFiBnByb3RvMw", [file_joko_v1_runtime]);
 
 /**
  * @generated from message joko.v1.ComposerDraftReference
@@ -96,6 +96,136 @@ export const ComposerDraftFileQuoteSchema: GenMessage<ComposerDraftFileQuote> = 
   messageDesc(file_joko_v1_composer_draft, 1);
 
 /**
+ * @generated from message joko.v1.ComposerDraftRouteReference
+ */
+export type ComposerDraftRouteReference = Message<"joko.v1.ComposerDraftRouteReference"> & {
+  /**
+   * "session" (task link without whole-message anchor), "project", or "path" (workspace directory chip).
+   *
+   * @generated from field: string kind = 1;
+   */
+  kind: string;
+
+  /**
+   * "session": session_id; "project": project_id; "path": workspace_id.
+   *
+   * @generated from field: string target_id = 2;
+   */
+  targetId: string;
+
+  /**
+   * "path": canonical workspace relative path.
+   *
+   * @generated from field: string relative_path = 3;
+   */
+  relativePath: string;
+
+  /**
+   * "path": true when referencing a workspace directory.
+   *
+   * @generated from field: bool directory = 4;
+   */
+  directory: boolean;
+
+  /**
+   * "session"/"project": canonical route href (e.g. "#/tasks/<id>" or "#/projects/<id>").
+   *
+   * @generated from field: string href = 5;
+   */
+  href: string;
+
+  /**
+   * "session"/"project": sanitized display label.
+   *
+   * @generated from field: string display = 6;
+   */
+  display: string;
+
+  /**
+   * "session"/"project": serialized wire text (either href or "[display](href)").
+   *
+   * @generated from field: string serialized = 7;
+   */
+  serialized: string;
+};
+
+/**
+ * Describes the message joko.v1.ComposerDraftRouteReference.
+ * Use `create(ComposerDraftRouteReferenceSchema)` to create a new message.
+ */
+export const ComposerDraftRouteReferenceSchema: GenMessage<ComposerDraftRouteReference> = /*@__PURE__*/
+  messageDesc(file_joko_v1_composer_draft, 2);
+
+/**
+ * @generated from message joko.v1.ComposerDraftPartnerReplyQuote
+ */
+export type ComposerDraftPartnerReplyQuote = Message<"joko.v1.ComposerDraftPartnerReplyQuote"> & {
+  /**
+   * @generated from field: uint64 generation = 1;
+   */
+  generation: bigint;
+
+  /**
+   * @generated from field: string event_id = 2;
+   */
+  eventId: string;
+
+  /**
+   * @generated from field: string message_id = 3;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: string role = 4;
+   */
+  role: string;
+
+  /**
+   * @generated from field: string excerpt = 5;
+   */
+  excerpt: string;
+};
+
+/**
+ * Describes the message joko.v1.ComposerDraftPartnerReplyQuote.
+ * Use `create(ComposerDraftPartnerReplyQuoteSchema)` to create a new message.
+ */
+export const ComposerDraftPartnerReplyQuoteSchema: GenMessage<ComposerDraftPartnerReplyQuote> = /*@__PURE__*/
+  messageDesc(file_joko_v1_composer_draft, 3);
+
+/**
+ * @generated from message joko.v1.ComposerDraftPartnerTodoQuote
+ */
+export type ComposerDraftPartnerTodoQuote = Message<"joko.v1.ComposerDraftPartnerTodoQuote"> & {
+  /**
+   * @generated from field: string partner_id = 1;
+   */
+  partnerId: string;
+
+  /**
+   * @generated from field: string todo_id = 2;
+   */
+  todoId: string;
+
+  /**
+   * @generated from field: uint64 revision = 3;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: string title = 4;
+   */
+  title: string;
+};
+
+/**
+ * Describes the message joko.v1.ComposerDraftPartnerTodoQuote.
+ * Use `create(ComposerDraftPartnerTodoQuoteSchema)` to create a new message.
+ */
+export const ComposerDraftPartnerTodoQuoteSchema: GenMessage<ComposerDraftPartnerTodoQuote> = /*@__PURE__*/
+  messageDesc(file_joko_v1_composer_draft, 4);
+
+/**
  * @generated from message joko.v1.ComposerDraftSpan
  */
 export type ComposerDraftSpan = Message<"joko.v1.ComposerDraftSpan"> & {
@@ -126,6 +256,12 @@ export type ComposerDraftSpan = Message<"joko.v1.ComposerDraftSpan"> & {
      */
     value: ComposerDraftFileQuote;
     case: "fileQuote";
+  } | {
+    /**
+     * @generated from field: joko.v1.ComposerDraftRouteReference route_reference = 5;
+     */
+    value: ComposerDraftRouteReference;
+    case: "routeReference";
   } | { case: undefined; value?: undefined };
 };
 
@@ -134,7 +270,7 @@ export type ComposerDraftSpan = Message<"joko.v1.ComposerDraftSpan"> & {
  * Use `create(ComposerDraftSpanSchema)` to create a new message.
  */
 export const ComposerDraftSpanSchema: GenMessage<ComposerDraftSpan> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 2);
+  messageDesc(file_joko_v1_composer_draft, 5);
 
 /**
  * @generated from message joko.v1.ComposerDraftAnnotationPoint
@@ -156,7 +292,7 @@ export type ComposerDraftAnnotationPoint = Message<"joko.v1.ComposerDraftAnnotat
  * Use `create(ComposerDraftAnnotationPointSchema)` to create a new message.
  */
 export const ComposerDraftAnnotationPointSchema: GenMessage<ComposerDraftAnnotationPoint> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 3);
+  messageDesc(file_joko_v1_composer_draft, 6);
 
 /**
  * @generated from message joko.v1.ComposerDraftAnnotationStroke
@@ -173,7 +309,7 @@ export type ComposerDraftAnnotationStroke = Message<"joko.v1.ComposerDraftAnnota
  * Use `create(ComposerDraftAnnotationStrokeSchema)` to create a new message.
  */
 export const ComposerDraftAnnotationStrokeSchema: GenMessage<ComposerDraftAnnotationStroke> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 4);
+  messageDesc(file_joko_v1_composer_draft, 7);
 
 /**
  * @generated from message joko.v1.ComposerDraftImageAnnotation
@@ -205,7 +341,7 @@ export type ComposerDraftImageAnnotation = Message<"joko.v1.ComposerDraftImageAn
  * Use `create(ComposerDraftImageAnnotationSchema)` to create a new message.
  */
 export const ComposerDraftImageAnnotationSchema: GenMessage<ComposerDraftImageAnnotation> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 5);
+  messageDesc(file_joko_v1_composer_draft, 8);
 
 /**
  * @generated from message joko.v1.ComposerDraftFile
@@ -237,7 +373,7 @@ export type ComposerDraftFile = Message<"joko.v1.ComposerDraftFile"> & {
  * Use `create(ComposerDraftFileSchema)` to create a new message.
  */
 export const ComposerDraftFileSchema: GenMessage<ComposerDraftFile> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 6);
+  messageDesc(file_joko_v1_composer_draft, 9);
 
 /**
  * @generated from message joko.v1.ComposerDraftSessionMention
@@ -276,7 +412,7 @@ export type ComposerDraftSessionMention = Message<"joko.v1.ComposerDraftSessionM
  * Use `create(ComposerDraftSessionMentionSchema)` to create a new message.
  */
 export const ComposerDraftSessionMentionSchema: GenMessage<ComposerDraftSessionMention> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 7);
+  messageDesc(file_joko_v1_composer_draft, 10);
 
 /**
  * @generated from message joko.v1.ComposerDraftArtifactMention
@@ -320,7 +456,7 @@ export type ComposerDraftArtifactMention = Message<"joko.v1.ComposerDraftArtifac
  * Use `create(ComposerDraftArtifactMentionSchema)` to create a new message.
  */
 export const ComposerDraftArtifactMentionSchema: GenMessage<ComposerDraftArtifactMention> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 8);
+  messageDesc(file_joko_v1_composer_draft, 11);
 
 /**
  * @generated from message joko.v1.ComposerDraftWorkspaceMention
@@ -374,7 +510,7 @@ export type ComposerDraftWorkspaceMention = Message<"joko.v1.ComposerDraftWorksp
  * Use `create(ComposerDraftWorkspaceMentionSchema)` to create a new message.
  */
 export const ComposerDraftWorkspaceMentionSchema: GenMessage<ComposerDraftWorkspaceMention> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 9);
+  messageDesc(file_joko_v1_composer_draft, 12);
 
 /**
  * @generated from message joko.v1.ComposerDraftResourceMention
@@ -428,7 +564,7 @@ export type ComposerDraftResourceMention = Message<"joko.v1.ComposerDraftResourc
  * Use `create(ComposerDraftResourceMentionSchema)` to create a new message.
  */
 export const ComposerDraftResourceMentionSchema: GenMessage<ComposerDraftResourceMention> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 10);
+  messageDesc(file_joko_v1_composer_draft, 13);
 
 /**
  * @generated from message joko.v1.PairedComposerDraft
@@ -463,6 +599,16 @@ export type PairedComposerDraft = Message<"joko.v1.PairedComposerDraft"> & {
    * @generated from field: repeated joko.v1.ComposerDraftResourceMention resource_mentions = 6;
    */
   resourceMentions: ComposerDraftResourceMention[];
+
+  /**
+   * @generated from field: joko.v1.ComposerDraftPartnerReplyQuote reply_quote = 7;
+   */
+  replyQuote?: ComposerDraftPartnerReplyQuote | undefined;
+
+  /**
+   * @generated from field: joko.v1.ComposerDraftPartnerTodoQuote todo_quote = 8;
+   */
+  todoQuote?: ComposerDraftPartnerTodoQuote | undefined;
 };
 
 /**
@@ -470,7 +616,7 @@ export type PairedComposerDraft = Message<"joko.v1.PairedComposerDraft"> & {
  * Use `create(PairedComposerDraftSchema)` to create a new message.
  */
 export const PairedComposerDraftSchema: GenMessage<PairedComposerDraft> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 11);
+  messageDesc(file_joko_v1_composer_draft, 14);
 
 /**
  * @generated from message joko.v1.ComposerDraftFileChange
@@ -499,7 +645,7 @@ export type ComposerDraftFileChange = Message<"joko.v1.ComposerDraftFileChange">
  * Use `create(ComposerDraftFileChangeSchema)` to create a new message.
  */
 export const ComposerDraftFileChangeSchema: GenMessage<ComposerDraftFileChange> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 12);
+  messageDesc(file_joko_v1_composer_draft, 15);
 
 /**
  * @generated from message joko.v1.ComposerDraftPatch
@@ -541,6 +687,16 @@ export type ComposerDraftPatch = Message<"joko.v1.ComposerDraftPatch"> & {
    * @generated from field: repeated joko.v1.ComposerDraftResourceMention resource_mentions = 7;
    */
   resourceMentions: ComposerDraftResourceMention[];
+
+  /**
+   * @generated from field: joko.v1.ComposerDraftPartnerReplyQuote reply_quote = 8;
+   */
+  replyQuote?: ComposerDraftPartnerReplyQuote | undefined;
+
+  /**
+   * @generated from field: joko.v1.ComposerDraftPartnerTodoQuote todo_quote = 9;
+   */
+  todoQuote?: ComposerDraftPartnerTodoQuote | undefined;
 };
 
 /**
@@ -548,7 +704,7 @@ export type ComposerDraftPatch = Message<"joko.v1.ComposerDraftPatch"> & {
  * Use `create(ComposerDraftPatchSchema)` to create a new message.
  */
 export const ComposerDraftPatchSchema: GenMessage<ComposerDraftPatch> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 13);
+  messageDesc(file_joko_v1_composer_draft, 16);
 
 /**
  * @generated from message joko.v1.ComposerDraftState
@@ -613,6 +769,16 @@ export type ComposerDraftState = Message<"joko.v1.ComposerDraftState"> & {
    * @generated from field: optional bool supports_literal_workspace_mention_paths = 12;
    */
   supportsLiteralWorkspaceMentionPaths?: boolean | undefined;
+
+  /**
+   * @generated from field: optional bool supports_partner_quotes = 13;
+   */
+  supportsPartnerQuotes?: boolean | undefined;
+
+  /**
+   * @generated from field: optional bool supports_route_references = 14;
+   */
+  supportsRouteReferences?: boolean | undefined;
 };
 
 /**
@@ -620,7 +786,7 @@ export type ComposerDraftState = Message<"joko.v1.ComposerDraftState"> & {
  * Use `create(ComposerDraftStateSchema)` to create a new message.
  */
 export const ComposerDraftStateSchema: GenMessage<ComposerDraftState> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 14);
+  messageDesc(file_joko_v1_composer_draft, 17);
 
 /**
  * The ordinary creation form of this paired node's owner. Exclusive with
@@ -640,7 +806,7 @@ export type NewComposerScope = Message<"joko.v1.NewComposerScope"> & {
  * Use `create(NewComposerScopeSchema)` to create a new message.
  */
 export const NewComposerScopeSchema: GenMessage<NewComposerScope> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 15);
+  messageDesc(file_joko_v1_composer_draft, 18);
 
 /**
  * @generated from message joko.v1.GetComposerDraftRequest
@@ -700,6 +866,16 @@ export type GetComposerDraftRequest = Message<"joko.v1.GetComposerDraftRequest">
    * @generated from field: bool supports_literal_workspace_mention_paths = 11;
    */
   supportsLiteralWorkspaceMentionPaths: boolean;
+
+  /**
+   * @generated from field: bool supports_partner_quotes = 12;
+   */
+  supportsPartnerQuotes: boolean;
+
+  /**
+   * @generated from field: bool supports_route_references = 13;
+   */
+  supportsRouteReferences: boolean;
 };
 
 /**
@@ -707,7 +883,7 @@ export type GetComposerDraftRequest = Message<"joko.v1.GetComposerDraftRequest">
  * Use `create(GetComposerDraftRequestSchema)` to create a new message.
  */
 export const GetComposerDraftRequestSchema: GenMessage<GetComposerDraftRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 16);
+  messageDesc(file_joko_v1_composer_draft, 19);
 
 /**
  * @generated from message joko.v1.GetComposerDraftResponse
@@ -724,7 +900,7 @@ export type GetComposerDraftResponse = Message<"joko.v1.GetComposerDraftResponse
  * Use `create(GetComposerDraftResponseSchema)` to create a new message.
  */
 export const GetComposerDraftResponseSchema: GenMessage<GetComposerDraftResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 17);
+  messageDesc(file_joko_v1_composer_draft, 20);
 
 /**
  * @generated from message joko.v1.WriteComposerDraftRequest
@@ -802,6 +978,16 @@ export type WriteComposerDraftRequest = Message<"joko.v1.WriteComposerDraftReque
    * @generated from field: bool supports_literal_workspace_mention_paths = 13;
    */
   supportsLiteralWorkspaceMentionPaths: boolean;
+
+  /**
+   * @generated from field: bool supports_partner_quotes = 14;
+   */
+  supportsPartnerQuotes: boolean;
+
+  /**
+   * @generated from field: bool supports_route_references = 15;
+   */
+  supportsRouteReferences: boolean;
 };
 
 /**
@@ -809,7 +995,7 @@ export type WriteComposerDraftRequest = Message<"joko.v1.WriteComposerDraftReque
  * Use `create(WriteComposerDraftRequestSchema)` to create a new message.
  */
 export const WriteComposerDraftRequestSchema: GenMessage<WriteComposerDraftRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 18);
+  messageDesc(file_joko_v1_composer_draft, 21);
 
 /**
  * @generated from message joko.v1.WriteComposerDraftResponse
@@ -826,7 +1012,7 @@ export type WriteComposerDraftResponse = Message<"joko.v1.WriteComposerDraftResp
  * Use `create(WriteComposerDraftResponseSchema)` to create a new message.
  */
 export const WriteComposerDraftResponseSchema: GenMessage<WriteComposerDraftResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 19);
+  messageDesc(file_joko_v1_composer_draft, 22);
 
 /**
  * @generated from message joko.v1.ComposerDraftSummary
@@ -873,7 +1059,7 @@ export type ComposerDraftSummary = Message<"joko.v1.ComposerDraftSummary"> & {
  * Use `create(ComposerDraftSummarySchema)` to create a new message.
  */
 export const ComposerDraftSummarySchema: GenMessage<ComposerDraftSummary> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 20);
+  messageDesc(file_joko_v1_composer_draft, 23);
 
 /**
  * @generated from message joko.v1.ListComposerDraftsRequest
@@ -890,7 +1076,7 @@ export type ListComposerDraftsRequest = Message<"joko.v1.ListComposerDraftsReque
  * Use `create(ListComposerDraftsRequestSchema)` to create a new message.
  */
 export const ListComposerDraftsRequestSchema: GenMessage<ListComposerDraftsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 21);
+  messageDesc(file_joko_v1_composer_draft, 24);
 
 /**
  * @generated from message joko.v1.ListComposerDraftsResponse
@@ -912,7 +1098,7 @@ export type ListComposerDraftsResponse = Message<"joko.v1.ListComposerDraftsResp
  * Use `create(ListComposerDraftsResponseSchema)` to create a new message.
  */
 export const ListComposerDraftsResponseSchema: GenMessage<ListComposerDraftsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 22);
+  messageDesc(file_joko_v1_composer_draft, 25);
 
 /**
  * @generated from message joko.v1.SubscribeComposerDraftsRequest
@@ -929,7 +1115,7 @@ export type SubscribeComposerDraftsRequest = Message<"joko.v1.SubscribeComposerD
  * Use `create(SubscribeComposerDraftsRequestSchema)` to create a new message.
  */
 export const SubscribeComposerDraftsRequestSchema: GenMessage<SubscribeComposerDraftsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 23);
+  messageDesc(file_joko_v1_composer_draft, 26);
 
 /**
  * @generated from message joko.v1.SubscribeComposerDraftsResponse
@@ -964,7 +1150,7 @@ export type SubscribeComposerDraftsResponse = Message<"joko.v1.SubscribeComposer
  * Use `create(SubscribeComposerDraftsResponseSchema)` to create a new message.
  */
 export const SubscribeComposerDraftsResponseSchema: GenMessage<SubscribeComposerDraftsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 24);
+  messageDesc(file_joko_v1_composer_draft, 27);
 
 /**
  * @generated from service joko.v1.ComposerDraftService

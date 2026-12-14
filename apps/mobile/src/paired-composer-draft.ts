@@ -5,12 +5,16 @@ import {
   ComposerDraftArtifactMentionSchema,
   ComposerDraftFileSchema,
   ComposerDraftImageAnnotationSchema,
+  ComposerDraftPartnerReplyQuoteSchema,
+  ComposerDraftPartnerTodoQuoteSchema,
   ComposerDraftResourceMentionSchema,
+  ComposerDraftRouteReferenceSchema,
   ComposerDraftSessionMentionSchema,
   ComposerDraftSpanSchema,
   ComposerDraftWorkspaceMentionSchema,
   isAnnotatablePairedDraftImageMediaType,
   isValidPairedDraftFileQuotePath,
+  isValidPairedDraftRouteReferenceHref,
   LocalOnlyDraft,
   PairedComposerDraftSchema,
   pairedDraftAnnotationMaxPoints,
@@ -21,6 +25,7 @@ import {
   pairedDraftInlineMentions,
   pairedDraftSessionMentionToken,
   pairedDraftWorkspaceMentionToken,
+  sanitizePairedDraftRouteReferenceLabel,
   taskMessageReferenceHref,
   type PairedComposerDraft
 } from "@joko/contracts";
@@ -65,9 +70,28 @@ export async function finishMobileDraftInstall(owner: DraftOwner, persisted: Pro
 
 export async function encodeMobileDraft(source: MobileComposerDraft, profileId: string, files: MobileAttachmentFiles, signal: AbortSignal) {
   const totalBytes = source.attachments.reduce((n, a) => n + a.byteSize + (a.annotation?.source.byteSize ?? 0), 0);
-  if (source.replyQuote || source.todoQuote || source.slashCommands.length || source.attachments.length > pairedDraftFileCount
+  if (source.slashCommands.length || source.attachments.length > pairedDraftFileCount
     || totalBytes > pairedDraftFileBytes) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
+  if (source.replyQuote) {
+    if (!/^[1-9]\d{0,15}$/u.test(source.replyQuote.generation)) throw new LocalOnlyDraft();
+    body.replyQuote = create(ComposerDraftPartnerReplyQuoteSchema, {
+      generation: BigInt(source.replyQuote.generation),
+      eventId: source.replyQuote.eventId,
+      messageId: source.replyQuote.messageId,
+      role: source.replyQuote.role,
+      excerpt: source.replyQuote.excerpt
+    });
+  }
+  if (source.todoQuote) {
+    if (!/^[1-9]\d{0,15}$/u.test(source.todoQuote.revision)) throw new LocalOnlyDraft();
+    body.todoQuote = create(ComposerDraftPartnerTodoQuoteSchema, {
+      partnerId: source.todoQuote.partnerId,
+      todoId: source.todoQuote.todoId,
+      revision: BigInt(source.todoQuote.revision),
+      title: source.todoQuote.title
+    });
+  }
   const leading = source.text.length - source.text.trimStart().length;
   const indexed = source.atoms.length > 0 && source.mentions.length > 0;
   const textSpans: { start: number; end: number; index: number }[] = [];
@@ -104,6 +128,54 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
       body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "reference", value: {
         sourceSessionId: a.sessionId, messageId: a.messageId, eventId: a.eventId, label: a.displayText
       } } }));
+    } else if (a.kind === "route-reference" && a.routeKind === "session" && !a.referenceMessage && !a.messageId && !a.eventId) {
+      const display = sanitizePairedDraftRouteReferenceLabel(a.displayText);
+      if (!isValidPairedDraftRouteReferenceHref("session", a.sessionId, a.href)
+        || display === "" || display !== a.displayText
+        || (a.serialized !== a.href && a.serialized !== `[${display}](${a.href})`)) throw new LocalOnlyDraft();
+      body.spans.push(create(ComposerDraftSpanSchema, {
+        value: {
+          case: "routeReference",
+          value: create(ComposerDraftRouteReferenceSchema, {
+            kind: "session",
+            targetId: a.sessionId,
+            href: a.href,
+            display: a.displayText,
+            serialized: a.serialized
+          })
+        }
+      }));
+    } else if (a.kind === "route-reference" && a.routeKind === "project") {
+      const display = sanitizePairedDraftRouteReferenceLabel(a.displayText);
+      if (!isValidPairedDraftRouteReferenceHref("project", a.projectId, a.href)
+        || display === "" || display !== a.displayText
+        || (a.serialized !== a.href && a.serialized !== `[${display}](${a.href})`)) throw new LocalOnlyDraft();
+      body.spans.push(create(ComposerDraftSpanSchema, {
+        value: {
+          case: "routeReference",
+          value: create(ComposerDraftRouteReferenceSchema, {
+            kind: "project",
+            targetId: a.projectId,
+            href: a.href,
+            display: a.displayText,
+            serialized: a.serialized
+          })
+        }
+      }));
+    } else if (a.kind === "route-reference" && a.routeKind === "path" && a.directory) {
+      if (!isValidPairedDraftFileQuotePath(a.relativePath, false) || a.relativePath.length > 500
+        || a.serialized !== `@${a.relativePath}` || a.displayText !== a.relativePath) throw new LocalOnlyDraft();
+      body.spans.push(create(ComposerDraftSpanSchema, {
+        value: {
+          case: "routeReference",
+          value: create(ComposerDraftRouteReferenceSchema, {
+            kind: "path",
+            targetId: a.workspaceId,
+            relativePath: a.relativePath,
+            directory: true
+          })
+        }
+      }));
     } else throw new LocalOnlyDraft();
     cursor = right;
   }
@@ -167,7 +239,7 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
       body.files.push(create(ComposerDraftFileSchema, { name: a.fileName, mediaType: a.mediaType, data: owned.bytes }));
     }
   }
-  return body.spans.length || body.files.length ? body : undefined;
+  return body.spans.length || body.files.length || body.replyQuote || body.todoQuote ? body : undefined;
 }
 
 export async function decodeMobileDraft(body: PairedComposerDraft | undefined, profileId: string, files: MobileAttachmentFiles,
@@ -208,6 +280,21 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
       else if (ref.role === "user" || ref.role === "assistant") atom = { ...position, ...pairedPadding, kind: "quote", text: ref.excerpt,
         sourceSessionId: ref.sourceSessionId, sourceMessageId: ref.messageId, sourceEventId: ref.eventId, sourceRole: ref.role };
       else throw new LocalOnlyDraft();
+    } else if (value.case === "routeReference") {
+      const rr = value.value;
+      if (rr.kind === "session") {
+        if (!isValidPairedDraftRouteReferenceHref("session", rr.targetId, rr.href)) throw new LocalOnlyDraft();
+        atom = { ...position, kind: "route-reference", routeKind: "session", href: rr.href,
+          serialized: rr.serialized, displayText: rr.display, sessionId: rr.targetId };
+      } else if (rr.kind === "project") {
+        if (!isValidPairedDraftRouteReferenceHref("project", rr.targetId, rr.href)) throw new LocalOnlyDraft();
+        atom = { ...position, kind: "route-reference", routeKind: "project", href: rr.href,
+          serialized: rr.serialized, displayText: rr.display, projectId: rr.targetId };
+      } else if (rr.kind === "path") {
+        if (!rr.directory || !rr.targetId || !isValidPairedDraftFileQuotePath(rr.relativePath, false)) throw new LocalOnlyDraft();
+        atom = { ...position, kind: "route-reference", routeKind: "path", workspaceId: rr.targetId,
+          relativePath: rr.relativePath, directory: true, serialized: `@${rr.relativePath}`, displayText: rr.relativePath };
+      } else throw new LocalOnlyDraft();
     } else throw new LocalOnlyDraft();
     text += mobileComposerAtomToken(atom);
     atoms.push({ ...atom, end: text.length });
@@ -299,8 +386,36 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
         attachments.push(staged);
       }
     }
+    let replyQuote: MobileComposerDraft["replyQuote"];
+    if (body?.replyQuote !== undefined) {
+      const rq = body.replyQuote;
+      if (rq.role !== "user" && rq.role !== "assistant") throw new LocalOnlyDraft();
+      replyQuote = {
+        generation: rq.generation.toString(),
+        eventId: rq.eventId,
+        messageId: rq.messageId,
+        role: rq.role,
+        excerpt: rq.excerpt
+      };
+    }
+    const todoQuote: MobileComposerDraft["todoQuote"] = body?.todoQuote === undefined ? undefined : {
+      partnerId: body.todoQuote.partnerId,
+      todoId: body.todoQuote.todoId,
+      revision: body.todoQuote.revision.toString(),
+      title: body.todoQuote.title
+    };
     let draft: MobileComposerDraft;
-    try { draft = normalizeMobileComposerDraft({ ...emptyMobileComposerDraft(), text, atoms, attachments, mentions }); }
+    try {
+      draft = normalizeMobileComposerDraft({
+        ...emptyMobileComposerDraft(),
+        ...(replyQuote === undefined ? {} : { replyQuote }),
+        ...(todoQuote === undefined ? {} : { todoQuote }),
+        text,
+        atoms,
+        attachments,
+        mentions
+      });
+    }
     catch { throw new LocalOnlyDraft("The mobile editor cannot preserve this draft's message blocks."); }
     checkPairedDraftRoundTrip(body, await encodeMobileDraft(draft, profileId, files, signal));
     return { draft, discard };

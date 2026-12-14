@@ -610,6 +610,7 @@ export interface OrchestratorApplication {
   readonly contactSync?: ContactSyncManager;
   /** Node-local authority for long-lived partner profiles and their canonical Sessions. */
   readonly partners?: PartnerManager;
+  readonly partnerStore?: PartnerStore;
   readonly partnerGroupRuntime?: PartnerGroupSessionRuntime;
   readonly partnerGroups?: PartnerGroupManager;
   readonly partnerNetwork?: PartnerNetworkRuntime;
@@ -2217,6 +2218,7 @@ export async function createOrchestratorApplication(
   };
   let partnerSessionTasks: PartnerSessionTaskManager | undefined;
   let partnerTodos: PartnerTodoManager | undefined;
+  let partnerHomeChanging: ((partnerId: string) => boolean) | undefined;
   let managedModelRuntimeForSession: ManagedModelRuntimeSystem | undefined;
   let sessionContextBudget: SessionContextBudgetCoordinator | undefined;
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
@@ -2306,6 +2308,21 @@ export async function createOrchestratorApplication(
         identity: JSON.stringify([profile.id, profile.homeTargetId, profile.canonicalSessionId, profile.profileVersion, profile.capabilities.permissionMode]),
         status: profile.initializationState, modelChain: profile.capabilities.modelChain
       };
+    },
+    canSyncPartnerConversation: (stored) => {
+      const session = stored.descriptor;
+      const link = partnerStore.getSessionLink(session.id);
+      if (!link || (link.role !== "canonical" && link.role !== "topic")) return false;
+      let profile;
+      try { profile = partnerStore.getPartner(link.partnerId); }
+      catch { return false; }
+      if (profile.lifecycle !== "active" || profile.initializationState !== "ready"
+        || profile.pauseCleanupPending || profile.homeTargetId !== session.targetId
+        || partnerHomeChanging?.(profile.id) === true) return false;
+      if (link.role === "canonical") {
+        return profile.canonicalSessionId === session.id && link.profileVersion <= profile.profileVersion;
+      }
+      return link.profileVersion === profile.profileVersion && link.parentSessionId === profile.canonicalSessionId;
     },
     sideChatSourceAllowed: sessionId => partnerStore.getSessionLink(sessionId) === undefined,
     captureHistoryForkTarget: (backendId, providerId, modelId, deviceId) => hostedAgentSources?.captureHistoryForkTarget(backendId, providerId, modelId, deviceId),
@@ -2817,6 +2834,7 @@ export async function createOrchestratorApplication(
   );
   const unregisterPartnerWorkbenchTools = mcpRouter.registerBridgeToolProvider(new PartnerWorkbenchToolProvider({ store, partners, workbench: partnerWorkbenches }));
   partnerTodos = new PartnerTodoManager(store, partnerStore, partners, Date.now, () => partnerHomeRuntime);
+  partnerHomeChanging = (partnerId) => partners.isHomeChanging(partnerId);
   const unregisterPartnerMessagingTools = ['telegram', 'discord', 'dingtalk', 'feishu', 'lark', 'wecom', 'wechat', 'slack']
     .map(channel => mcpRouter.registerBridgeToolProvider(new PartnerMessagingTools(partnerMessaging!, channel)));
   let backendLifecycleTail: Promise<void> = Promise.resolve();
@@ -4258,6 +4276,7 @@ export async function createOrchestratorApplication(
     contacts,
     contactSync,
     partners,
+    partnerStore,
     partnerGroupRuntime,
     partnerGroups,
     partnerNetwork,

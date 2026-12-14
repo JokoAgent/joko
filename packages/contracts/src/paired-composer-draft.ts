@@ -13,6 +13,47 @@ const fileNameControlRe = /[\\/:\u0000-\u001f\u007f]/u;
 const mediaTypeRe = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/u;
 const fileQuoteSourcePathInvalidRe = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 const loneSurrogateRe = /[\uD800-\uDFFF]/u;
+const routeControlRe = /[\u0000-\u001f\u007f]/u;
+const sensitiveRouteQueryKeyRe = /(?:auth|credential|password|secret|token|api[-_]?key|code)/iu;
+
+function encodePairedDraftRouteIdentity(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/gu, (character) =>
+    `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+export function sanitizePairedDraftRouteReferenceLabel(value: string): string {
+  return value
+    .replace(/\\([\[\]])/gu, "$1")
+    .replace(/[\[\]]/gu, " ")
+    .replace(/@/gu, "＠")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 240);
+}
+
+/** Validate canonical task/project route hrefs accepted losslessly by both Web and Mobile editors. */
+export function isValidPairedDraftRouteReferenceHref(kind: "session" | "project", targetId: string, href: string): boolean {
+  if (!isValidDraftSessionId(targetId) || !href || href.length > 4_096
+    || routeControlRe.test(href) || loneSurrogateRe.test(href)) return false;
+  let base = "";
+  let hash = href;
+  if (!href.startsWith("#")) {
+    let url: URL;
+    try { url = new URL(href); }
+    catch { return false; }
+    if (url.protocol !== "https:" && url.protocol !== "http:"
+      && !(url.protocol === "joko:" && url.hostname.toLocaleLowerCase() === "app")) return false;
+    if (url.username !== "" || url.password !== "") return false;
+    for (const [key, value] of url.searchParams.entries()) {
+      if (routeControlRe.test(key) || routeControlRe.test(value) || sensitiveRouteQueryKeyRe.test(key)) return false;
+    }
+    hash = url.hash;
+    url.hash = "";
+    base = url.toString().replace(/\(/gu, "%28").replace(/\)/gu, "%29");
+  }
+  const expectedRoute = `#/${kind === "project" ? "projects" : "tasks"}/${encodePairedDraftRouteIdentity(targetId)}`;
+  return hash === expectedRoute && `${base}${expectedRoute}` === href;
+}
 
 export function isValidPairedDraftFileQuotePath(value: string, allowLiteralBackslash = false): boolean {
   if (!value || value.length > 2048 || value.startsWith("/") || !allowLiteralBackslash && value.includes("\\")
@@ -92,6 +133,14 @@ export function pairedDraftHasLiteralWorkspaceMentionPaths(body: PairedComposerD
   return body.workspaceMentions.some(mention => mention.relativePath.includes("\\"));
 }
 
+export function pairedDraftHasPartnerQuotes(body: PairedComposerDraft): boolean {
+  return body.replyQuote !== undefined || body.todoQuote !== undefined;
+}
+
+export function pairedDraftHasRouteReferences(body: PairedComposerDraft): boolean {
+  return body.spans.some(({ value }) => value.case === "routeReference");
+}
+
 export function pairedDraftInlineMentions(body: PairedComposerDraft) {
   return [
     ...body.sessionMentions.map(value => ({ kind: "session" as const, value })),
@@ -113,7 +162,8 @@ export function checkPairedDraftRoundTrip(expected?: PairedComposerDraft, actual
 
 export function pairedDraftBytes(sessionId: string | undefined, body: PairedComposerDraft): Uint8Array {
   const invalid = () => new LocalOnlyDraft("This draft cannot be transferred in full.");
-  if (!body.spans.length && !body.files.length || body.spans.length > 1024 || body.files.length > pairedDraftFileCount) throw invalid();
+  if (!body.spans.length && !body.files.length && !body.replyQuote && !body.todoQuote
+    || body.spans.length > 1024 || body.files.length > pairedDraftFileCount) throw invalid();
   let chars = 0, references = 0, bytes = 0;
   for (const { value } of body.spans) {
     if (value.case === "reference") {
@@ -135,9 +185,42 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
       if (fq.startLine !== undefined && (!Number.isSafeInteger(fq.startLine) || fq.startLine < 1)) throw invalid();
       if (fq.endLine !== undefined && (!Number.isSafeInteger(fq.endLine) || fq.endLine < (fq.startLine ?? 1))) throw invalid();
       chars += fq.excerpt.length;
+    } else if (value.case === "routeReference") {
+      const rr = value.value;
+      if (++references > 32) throw invalid();
+      if (rr.kind === "path") {
+        if (sessionId === undefined || !isValidDraftSessionId(rr.targetId) || !rr.directory
+          || rr.relativePath.length > 500 || !isValidPairedDraftFileQuotePath(rr.relativePath, false)
+          || rr.href !== "" || rr.display !== "" || rr.serialized !== "") throw invalid();
+        chars += rr.relativePath.length + 2;
+      } else if (rr.kind === "session" || rr.kind === "project") {
+        const display = sanitizePairedDraftRouteReferenceLabel(rr.display);
+        if (!isValidPairedDraftRouteReferenceHref(rr.kind, rr.targetId, rr.href)
+          || rr.relativePath !== "" || rr.directory
+          || display === "" || display !== rr.display || loneSurrogateRe.test(rr.display) || routeControlRe.test(rr.display)
+          || (rr.serialized !== rr.href && rr.serialized !== `[${display}](${rr.href})`)) throw invalid();
+        chars += rr.serialized.length;
+      } else throw invalid();
     } else if ((value.case === "text" || value.case === "pastedText") && value.value.length && !loneSurrogateRe.test(value.value)) {
       chars += value.value.length;
     } else throw invalid();
+  }
+  if (body.replyQuote !== undefined) {
+    const rq = body.replyQuote;
+    if (sessionId === undefined || rq.generation < 1n || rq.generation > BigInt(Number.MAX_SAFE_INTEGER)
+      || !isValidDraftSessionId(rq.eventId) || rq.eventId.length > 256
+      || !isValidDraftSessionId(rq.messageId) || rq.messageId.length > 256
+      || (rq.role !== "user" && rq.role !== "assistant")
+      || rq.excerpt.length > 280 || loneSurrogateRe.test(rq.excerpt)) throw invalid();
+    chars += rq.excerpt.length;
+  }
+  if (body.todoQuote !== undefined) {
+    const tq = body.todoQuote;
+    if (sessionId === undefined || !isValidDraftSessionId(tq.partnerId) || tq.partnerId.length > 256
+      || !isValidDraftSessionId(tq.todoId) || tq.todoId.length > 256
+      || tq.revision < 1n || tq.revision > BigInt(Number.MAX_SAFE_INTEGER)
+      || tq.title.length === 0 || tq.title.length > 300 || loneSurrogateRe.test(tq.title)) throw invalid();
+    chars += tq.title.length;
   }
   if (chars > 256 * 1024) throw invalid();
   const mentions = [body.sessionMentions, body.artifactMentions, body.workspaceMentions, body.resourceMentions];

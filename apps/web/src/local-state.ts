@@ -2952,9 +2952,52 @@ function sameBrowserCommentList(left: readonly BrowserCommentDraftItem[], right:
   });
 }
 
+function normalizeDraftPartnerReplyQuote(value: unknown): ComposerDraft["replyQuote"] {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("The task draft reply quote is invalid.");
+  }
+  const row = value as Record<string, unknown>;
+  const generation = typeof row["generation"] === "bigint"
+    ? row["generation"]
+    : typeof row["generation"] === "string" && /^[1-9]\d{0,15}$/u.test(row["generation"])
+      ? BigInt(row["generation"])
+      : undefined;
+  if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)
+    || typeof row["eventId"] !== "string" || !validConnectionIdentity(row["eventId"], 256)
+    || typeof row["messageId"] !== "string" || !validConnectionIdentity(row["messageId"], 256)
+    || (row["role"] !== "user" && row["role"] !== "assistant")
+    || typeof row["excerpt"] !== "string" || row["excerpt"].length > 280) {
+    throw new Error("The task draft reply quote is invalid.");
+  }
+  return { generation, eventId: row["eventId"], messageId: row["messageId"], role: row["role"], excerpt: row["excerpt"] };
+}
+
+function normalizeDraftPartnerTodoQuote(value: unknown): ComposerDraft["todoQuote"] {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("The task draft affair quote is invalid.");
+  }
+  const row = value as Record<string, unknown>;
+  const revision = typeof row["revision"] === "bigint"
+    ? row["revision"]
+    : typeof row["revision"] === "string" && /^[1-9]\d{0,15}$/u.test(row["revision"])
+      ? BigInt(row["revision"])
+      : undefined;
+  if (revision === undefined || revision < 1n || revision > BigInt(Number.MAX_SAFE_INTEGER)
+    || typeof row["partnerId"] !== "string" || !validConnectionIdentity(row["partnerId"], 256)
+    || typeof row["todoId"] !== "string" || !validConnectionIdentity(row["todoId"], 256)
+    || typeof row["title"] !== "string" || row["title"].length === 0 || row["title"].length > 300) {
+    throw new Error("The task draft affair quote is invalid.");
+  }
+  return { partnerId: row["partnerId"], todoId: row["todoId"], revision, title: row["title"] };
+}
+
 function persistComposerDraft(draft: ComposerDraft): PersistedComposerDraft {
   const browserComments = normalizeLiveBrowserComments(draft.browserComments);
   const extraDirectoryIds = normalizeExtraDirectoryIds(draft.extraDirectoryIds);
+  const replyQuote = normalizeDraftPartnerReplyQuote(draft.replyQuote);
+  const todoQuote = normalizeDraftPartnerTodoQuote(draft.todoQuote);
   const mentions = normalizeDraftMentions(draft.mentions);
   if (mentions === undefined) throw new Error("The task draft mention identities are invalid.");
   const editorDocument = normalizeComposerDocument(draft.editorDocument, draft.text);
@@ -2965,6 +3008,8 @@ function persistComposerDraft(draft: ComposerDraft): PersistedComposerDraft {
     builtinSkillIntent: builtinSkillIntentForText(draft.text, draft.builtinSkillIntent),
     deliveryMode: draft.deliveryMode,
     mentions,
+    ...(replyQuote === undefined ? {} : { replyQuote }),
+    ...(todoQuote === undefined ? {} : { todoQuote }),
     ...(inlineMentionRanges.length === 0 ? {} : { inlineMentionRanges }),
     ...(draft.editorDocument === undefined ? {} : { editorDocument }),
     ...(extraDirectoryIds === undefined ? {} : { extraDirectoryIds }),
@@ -2980,11 +3025,15 @@ function restoreComposerDraft(persisted: PersistedComposerDraft): ComposerDraft 
   const inlineMentionRanges = normalizeComposerInlineMentionRanges(persisted.inlineMentionRanges, composerDocumentPlainText(editorDocument), mentions);
   if (inlineMentionRanges === undefined) throw new Error("The task draft mention occurrences are invalid.");
   const extraDirectoryIds = normalizeExtraDirectoryIds(persisted.extraDirectoryIds);
+  const replyQuote = normalizeDraftPartnerReplyQuote(persisted.replyQuote);
+  const todoQuote = normalizeDraftPartnerTodoQuote(persisted.todoQuote);
   return {
     text: persisted.text,
     builtinSkillIntent: builtinSkillIntentForText(persisted.text, persisted.builtinSkillIntent),
     deliveryMode: persisted.deliveryMode,
     mentions,
+    ...(replyQuote === undefined ? {} : { replyQuote }),
+    ...(todoQuote === undefined ? {} : { todoQuote }),
     ...(inlineMentionRanges.length === 0 ? {} : { inlineMentionRanges }),
     ...(persisted.editorDocument === undefined ? {} : { editorDocument }),
     attachments: restorePersistedAttachments(persisted.attachments),

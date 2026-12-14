@@ -1307,6 +1307,7 @@ export class SessionHost {
   readonly #partnerSessionPaused: (sessionId: string) => boolean;
   readonly #workerMemoryHome?: (sessionId: string, targetId: string, backendId: string) => string | undefined;
   readonly #partnerSessionPolicy: (sessionId: string) => PartnerSessionPolicyObservation | undefined;
+  readonly #canSyncPartnerConversation: (stored: StoredSession) => boolean;
   readonly #sideChatSourceAllowed: (sessionId: string) => boolean;
   readonly #captureHistoryForkTarget?: (backendId: string, providerId: string, modelId: string, controllerDeviceId: string) => (() => void) | undefined;
   readonly #partnerPolicyRetirements = new Map<string, {
@@ -1499,6 +1500,7 @@ export class SessionHost {
       readonly partnerSessionPaused?: (sessionId: string) => boolean;
       readonly workerMemoryHome?: (sessionId: string, targetId: string, backendId: string) => string | undefined;
       readonly partnerSessionPolicy?: (sessionId: string) => PartnerSessionPolicyObservation | undefined;
+      readonly canSyncPartnerConversation?: (stored: StoredSession) => boolean;
       readonly sideChatSourceAllowed?: (sessionId: string) => boolean;
       readonly captureHistoryForkTarget?: (backendId: string, providerId: string, modelId: string, controllerDeviceId: string) => (() => void) | undefined;
       readonly partnerTargetRetired?: (targetId: string) => boolean;
@@ -1600,6 +1602,7 @@ export class SessionHost {
     this.#partnerSessionPaused = options.partnerSessionPaused ?? (() => false);
     this.#workerMemoryHome = options.workerMemoryHome;
     this.#partnerSessionPolicy = options.partnerSessionPolicy ?? (() => undefined);
+    this.#canSyncPartnerConversation = options.canSyncPartnerConversation ?? (() => false);
     this.#sideChatSourceAllowed = options.sideChatSourceAllowed ?? (() => true);
     this.#captureHistoryForkTarget = options.captureHistoryForkTarget;
     this.#partnerTargetRetired = options.partnerTargetRetired ?? (() => false);
@@ -13883,7 +13886,7 @@ export class SessionHost {
       && this.isOrdinarySession(stored, allowArchived);
   }
 
-  canSyncComposerDraft(stored: StoredSession): boolean {
+  canSyncOrdinaryComposerDraft(stored: StoredSession): boolean {
     const { id, targetId } = stored.descriptor;
     const target = this.#store.getTarget(targetId);
     return target.descriptor.trusted && !isTargetDeleted(target) && this.isOrdinarySession(stored) && readProvisionalSession(this.#store, id) === undefined
@@ -13891,6 +13894,21 @@ export class SessionHost {
       && !isExtensionTaskControlled(this.#store, id) && this.#store.findCollaborationWorkerBySession(id) === undefined
       && this.#store.findActiveCollaborationGoalByLeadSession(id) === undefined
       && !this.#sessionLifecycleFences.has(id) && this.#store.findPendingSessionLifecycleCleanup(id) === undefined;
+  }
+
+  canSyncPartnerComposerDraft(stored: StoredSession): boolean {
+    const { id, targetId, hidden, archived, deletedAt } = stored.descriptor;
+    if (hidden || archived || deletedAt !== undefined) return false;
+    const target = this.#store.getTarget(targetId);
+    return target.descriptor.trusted && !isTargetDeleted(target)
+      && this.#store.sessionCreationServiceKind(id) === "partner"
+      && !this.#partnerSessionRetiring(id) && !this.#partnerSessionPaused(id) && !this.#partnerSessionRestarting(id)
+      && !this.#sessionLifecycleFences.has(id) && this.#store.findPendingSessionLifecycleCleanup(id) === undefined
+      && this.#canSyncPartnerConversation(stored);
+  }
+
+  canSyncComposerDraft(stored: StoredSession): boolean {
+    return this.canSyncOrdinaryComposerDraft(stored) || this.canSyncPartnerComposerDraft(stored);
   }
 
   canSyncComposerDraftResource(stored: StoredSession, mention: Extract<PromptInput["mentions"][number], { readonly kind: "resource" }>): boolean {

@@ -1,6 +1,15 @@
 import { create } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
-import { ComposerDraftFileSchema, ComposerDraftImageAnnotationSchema, LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
+import {
+  ComposerDraftFileSchema,
+  ComposerDraftImageAnnotationSchema,
+  ComposerDraftPartnerReplyQuoteSchema,
+  ComposerDraftPartnerTodoQuoteSchema,
+  ComposerDraftRouteReferenceSchema,
+  LocalOnlyDraft,
+  PairedComposerDraftSchema,
+  pairedDraftBytes
+} from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { decodeMobileDraft, encodeMobileDraft, finishMobileDraftInstall, waitForMobileDraftInstall } from "./paired-composer-draft";
 import { MobileAttachmentFiles, type MobileAttachmentFileDriver } from "./mobile-attachment-files";
@@ -258,4 +267,97 @@ it.each(["src/main.ts", "src\\main.ts"])("round-trips file snippet paths for %s 
   });
   await expect(decodeMobileDraft(badWire, "profile-1", files, policy, () => `bad-${++seq}`, signal)).rejects.toThrow(LocalOnlyDraft);
   expect(stored.size).toBe(0);
+});
+
+it("round-trips Partner reply/todo quotes and session/project/directory route references on mobile", async () => {
+  const signal = new AbortController().signal;
+  const files = {
+    readOwnedBytes: async () => { throw new Error("unused"); },
+    digestOwnedBytes: async () => { throw new Error("unused"); },
+    stageVerifiedBytes: async () => { throw new Error("unused"); },
+    stageOwnedBytes: async () => { throw new Error("unused"); },
+    removeOwnedBytes: async () => undefined,
+    remove: async () => undefined
+  } as unknown as MobileAttachmentFiles;
+  const wire = create(PairedComposerDraftSchema, {
+    spans: [
+      { value: { case: "text", value: "Check " } },
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "session", targetId: "task-2", href: "#/tasks/task-2", display: "Release checklist", serialized: "[Release checklist](#/tasks/task-2)"
+      }) } },
+      { value: { case: "text", value: " / " } },
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "#/projects/proj-1"
+      }) } },
+      { value: { case: "text", value: " / " } },
+      { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
+        kind: "path", targetId: "ws-1", relativePath: "src/components", directory: true
+      }) } }
+    ],
+    replyQuote: create(ComposerDraftPartnerReplyQuoteSchema, {
+      generation: 2n,
+      eventId: "evt-1",
+      messageId: "msg-1",
+      role: "user",
+      excerpt: "Check release notes"
+    }),
+    todoQuote: create(ComposerDraftPartnerTodoQuoteSchema, {
+      partnerId: "partner-1",
+      todoId: "todo-9",
+      revision: 4n,
+      title: "Verify draft fidelity"
+    })
+  });
+  let seq = 0;
+  const { draft } = await decodeMobileDraft(wire, "profile-1", files, undefined, () => `atom-${++seq}`, signal);
+  expect(draft.atoms).toMatchObject([
+    { kind: "route-reference", routeKind: "session", sessionId: "task-2", displayText: "Release checklist", serialized: "[Release checklist](#/tasks/task-2)" },
+    { kind: "route-reference", routeKind: "project", projectId: "proj-1", displayText: "Core", serialized: "#/projects/proj-1" },
+    { kind: "route-reference", routeKind: "path", workspaceId: "ws-1", relativePath: "src/components", directory: true, serialized: "@src/components" }
+  ]);
+  expect(draft.replyQuote).toEqual({ generation: "2", eventId: "evt-1", messageId: "msg-1", role: "user", excerpt: "Check release notes" });
+  expect(draft.todoQuote).toEqual({ partnerId: "partner-1", todoId: "todo-9", revision: "4", title: "Verify draft fidelity" });
+  expect(await encodeMobileDraft(draft, "profile-1", files, signal)).toEqual(wire);
+
+  // Cross-task anchored message links without whole-message authority and non-directory file path atoms remain local-only.
+  const crossAnchored = {
+    ...draft,
+    replyQuote: undefined,
+    todoQuote: undefined,
+    text: "#/tasks/task-2?message=m1&event=e1",
+    atoms: [{
+      kind: "route-reference" as const,
+      routeKind: "session" as const,
+      atomId: "a1",
+      href: "#/tasks/task-2?message=m1&event=e1",
+      serialized: "#/tasks/task-2?message=m1&event=e1",
+      displayText: "m1",
+      sessionId: "task-2",
+      messageId: "m1",
+      eventId: "e1",
+      start: 0,
+      end: "#/tasks/task-2?message=m1&event=e1".length
+    }]
+  };
+  await expect(encodeMobileDraft(crossAnchored, "profile-1", files, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+
+  const filePathAtom = {
+    ...draft,
+    replyQuote: undefined,
+    todoQuote: undefined,
+    text: "@src/index.ts",
+    atoms: [{
+      kind: "route-reference" as const,
+      routeKind: "path" as const,
+      atomId: "a2",
+      workspaceId: "ws-1",
+      relativePath: "src/index.ts",
+      directory: false,
+      serialized: "@src/index.ts",
+      displayText: "src/index.ts",
+      start: 0,
+      end: "@src/index.ts".length
+    }]
+  };
+  await expect(encodeMobileDraft(filePathAtom, "profile-1", files, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });

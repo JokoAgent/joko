@@ -24,9 +24,13 @@ export function partnerReplyQuoteFor(item: TimelineItemView, generation: bigint)
 
 export interface PendingPartnerTodoQuote { readonly partnerId: string; readonly todoId: string; readonly revision: bigint; readonly title: string; }
 const todos = new Map<string, PendingPartnerTodoQuote>();
+export function setPendingPartnerTodoQuoteValue(owner: string, value: PendingPartnerTodoQuote | undefined): void {
+  if (value) { todos.delete(owner); todos.set(owner, value); if (todos.size > 128) todos.delete(todos.keys().next().value!); }
+  else todos.delete(owner);
+  notify();
+}
 export function setPendingPartnerTodoQuote(owner: string, partnerId: string, todo?: PartnerTodo): void {
-  if (todo) { todos.delete(owner); todos.set(owner, { partnerId, todoId: todo.id, revision: todo.revision, title: todo.title }); if (todos.size > 128) todos.delete(todos.keys().next().value!); }
-  else todos.delete(owner); notify();
+  setPendingPartnerTodoQuoteValue(owner, todo ? { partnerId, todoId: todo.id, revision: todo.revision, title: todo.title } : undefined);
 }
 export function usePendingPartnerTodoQuote(owner: string): PendingPartnerTodoQuote | undefined {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => todos.get(owner), () => undefined);

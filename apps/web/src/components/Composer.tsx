@@ -180,6 +180,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const draftPrewarmOwner = useMemo(() => ({}), [controller.state.activeProfile?.serverId, controller.state.activeProfile?.id,
     controller.state.connectionGeneration, sourceKey, session.id, session.backendId, session.targetId, session.provisionalDraftId, provisionalGeneration]);
   const partnerConversation = usePartnerConversation();
+  const partnerConversationRef = useRef(partnerConversation);
+  partnerConversationRef.current = partnerConversation;
   const guest = controller.state.sessionAccess?.role === "guest";
   const readOnly = taskReadOnly || partnerConversation?.partner?.lifecycle === "paused";
   const partnerPresentation = partnerConversation !== undefined && partnerConversation.kind !== "task";
@@ -629,13 +631,22 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     setResourceCommandPending(false);
   }, [sendOwner]);
   const voiceSendFlight = useRef<object | undefined>(undefined);
+  const partnerReplyQuote = partnerConversation?.replyQuote;
+  const partnerTodoQuote = partnerConversation?.todoQuote;
+  const partnerReplyQuoteRef = useRef(partnerReplyQuote);
+  partnerReplyQuoteRef.current = partnerReplyQuote;
+  const partnerTodoQuoteRef = useRef(partnerTodoQuote);
+  partnerTodoQuoteRef.current = partnerTodoQuote;
   const pairedInput = useMemo<ComposerDraft>(() => ({
     text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds,
+    ...(partnerReplyQuote ? { replyQuote: partnerReplyQuote } : {}),
+    ...(partnerTodoQuote ? { todoQuote: { partnerId: partnerTodoQuote.partnerId, todoId: partnerTodoQuote.todoId, revision: partnerTodoQuote.revision, title: partnerTodoQuote.title } } : {}),
     deliveryMode: draftDeliveryMode ?? deliveryMode, builtinSkillIntent: builtinSkillIntentForText(text, builtinSkillIntentRef.current)
-  }), [text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds, deliveryMode, draftDeliveryMode]);
+  }), [text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds, partnerReplyQuote, partnerTodoQuote, deliveryMode, draftDeliveryMode]);
   const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
   const pairedLabels = draftLabels(controller.state.effectiveLocale);
-  const pairedReady = session.composerDraftSync === true && !guest && !partnerPresentation && !composerLocked
+  const partnerDraftEligible = !partnerPresentation || partnerConversation?.editable === true;
+  const pairedReady = session.composerDraftSync === true && !guest && partnerDraftEligible && !composerLocked
     && !effectiveBashMode && controller.state.connectionState === "connected" && !rewindDraftContinuation;
   useLayoutEffect(() => {
     setPairedNotice(undefined);
@@ -645,7 +656,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const current = () => composerMountedRef.current && sendEpochRef.current === epoch && epoch !== undefined
       && hydratedDraftOwnerRef.current === voiceDictionaryOwnerKey && operationGuardRef.current === operationGuard
       && operationGuard.ownsActivation(token) && operationGuard.draftUnchanged(token) && !operationGuard.activeSubmission(session.id)
-      && !composerIsComposingRef.current && editorDocumentRef.current === pairedInput.editorDocument && attachmentsRef.current === pairedInput.attachments;
+      && !composerIsComposingRef.current && editorDocumentRef.current === pairedInput.editorDocument && attachmentsRef.current === pairedInput.attachments
+      && partnerReplyQuoteRef.current === partnerReplyQuote && partnerTodoQuoteRef.current === partnerTodoQuote;
     const local = async () => {
       flushPendingDraftSave(voiceDictionaryOwnerKey);
       await draftSaveChainRef.current;
@@ -675,11 +687,13 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         attachmentsRef.current = files; editorDocumentRef.current = document; textRef.current = next.text;
         setAttachments(files); setEditorDocument(document); setText(next.text);
         setMentions(next.mentions); replaceInlineMentionRanges(next.inlineMentionRanges ?? []);
+        partnerConversationRef.current?.setReplyQuote?.(next.replyQuote);
+        partnerConversationRef.current?.setTodoQuote?.(next.todoQuote);
         onDraftMutation?.();
         return true;
       }
     });
-  }, [pairedReady, pairedInput, attachmentPolicy, controller.openPairedDraft, controller.readDraftSnapshot,
+  }, [pairedReady, pairedInput, partnerReplyQuote, partnerTodoQuote, attachmentPolicy, controller.openPairedDraft, controller.readDraftSnapshot,
     controller.saveDraftIfRevision, voiceRoot, operationGuard, voiceDictionaryOwnerKey, session.id, session.generation, controller.state.connectionGeneration]);
 
   const sendDraftRef = useRef<(mode?: DeliveryMode, completedDocument?: JSONContent) => void>(() => undefined);
@@ -778,6 +792,12 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         setAttachments((draft?.attachments ?? []).map(withAttachmentPreview));
         setBrowserComments((draft?.browserComments ?? []).map(withBrowserCommentPreview));
         setDeliveryMode(draft?.deliveryMode);
+        if (draft?.replyQuote !== undefined && partnerConversationRef.current?.replyQuote === undefined) {
+          partnerConversationRef.current?.setReplyQuote?.(draft.replyQuote);
+        }
+        if (draft?.todoQuote !== undefined && partnerConversationRef.current?.todoQuote === undefined) {
+          partnerConversationRef.current?.setTodoQuote?.(draft.todoQuote);
+        }
       }
       if (failure !== undefined) setAttachmentError(messageOf(failure));
       hydratedDraftOwnerRef.current = voiceDictionaryOwnerKey;
@@ -1083,6 +1103,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const owner = guard.capture(session.id);
     const draft = {
       text,
+      ...(partnerReplyQuote ? { replyQuote: partnerReplyQuote } : {}),
+      ...(partnerTodoQuote ? { todoQuote: { partnerId: partnerTodoQuote.partnerId, todoId: partnerTodoQuote.todoId, revision: partnerTodoQuote.revision, title: partnerTodoQuote.title } } : {}),
       builtinSkillIntent: builtinSkillIntentForText(text, builtinSkillIntentRef.current),
       editorDocument,
       deliveryMode: draftDeliveryMode ?? deliveryMode,
@@ -1100,7 +1122,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       && sameObjectiveInvocationDraft(persistedRewind.draft, draft)) return;
     persistedRewindDraftRef.current = undefined;
     const pending: PendingComposerDraftSave = {
-      ...(owner.draftRevision > 0 && session.composerDraftSync && !guest && !partnerPresentation && !effectiveBashMode
+      ...(owner.draftRevision > 0 && session.composerDraftSync && !guest && partnerDraftEligible && !effectiveBashMode
         && !rewindDraftContinuation && !submissionKind && !voiceActive
         ? { paired: { backendId: session.backendId, targetId: session.targetId, generation: session.generation } } : {}),
       ownerKey: voiceDictionaryOwnerKey,
@@ -1122,7 +1144,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => {
       ownerWindow.clearTimeout(timer);
     };
-  }, [controller.saveDraft, attachments, browserComments, deliveryMode, draftDeliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, readOnly, rewindDraftContinuation, session.id, session.generation, session.backendId, session.targetId, session.composerDraftSync, guest, partnerPresentation, effectiveBashMode, voiceActive, submissionKind, text, voiceDictionaryOwnerKey]);
+  }, [controller.saveDraft, attachments, browserComments, deliveryMode, draftDeliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, partnerReplyQuote, partnerTodoQuote, partnerDraftEligible, readOnly, rewindDraftContinuation, session.id, session.generation, session.backendId, session.targetId, session.composerDraftSync, guest, effectiveBashMode, voiceActive, submissionKind, text, voiceDictionaryOwnerKey]);
 
   useEffect(() => {
     const continuation = rewindDraftContinuation;
@@ -3626,6 +3648,19 @@ export function sameObjectiveInvocationDraft(left: ComposerDraft, right: Compose
       mentions: draft.mentions,
       inlineMentionRanges: draft.inlineMentionRanges ?? [],
       extraDirectoryIds: draft.extraDirectoryIds ?? null,
+      replyQuote: draft.replyQuote === undefined ? null : {
+        generation: draft.replyQuote.generation.toString(),
+        eventId: draft.replyQuote.eventId,
+        messageId: draft.replyQuote.messageId,
+        role: draft.replyQuote.role,
+        excerpt: draft.replyQuote.excerpt
+      },
+      todoQuote: draft.todoQuote === undefined ? null : {
+        partnerId: draft.todoQuote.partnerId,
+        todoId: draft.todoQuote.todoId,
+        revision: draft.todoQuote.revision.toString(),
+        title: draft.todoQuote.title
+      },
       attachments: draft.attachments.map(comparableAttachment),
       browserComments: (draft.browserComments ?? []).map(({ screenshot, ...comment }) => ({
         ...comment,
@@ -3642,7 +3677,9 @@ function composerDraftIsEmpty(draft: ComposerDraft): boolean {
     && (draft.browserComments?.length ?? 0) === 0
     && draft.mentions.length === 0
     && (draft.inlineMentionRanges?.length ?? 0) === 0
-    && (draft.extraDirectoryIds?.length ?? 0) === 0;
+    && (draft.extraDirectoryIds?.length ?? 0) === 0
+    && draft.replyQuote === undefined
+    && draft.todoQuote === undefined;
 }
 
 function comparableAttachment(attachment: AttachmentDraft): object {

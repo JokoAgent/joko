@@ -5,22 +5,28 @@ import {
   ComposerDraftArtifactMentionSchema,
   ComposerDraftFileSchema,
   ComposerDraftImageAnnotationSchema,
+  ComposerDraftPartnerReplyQuoteSchema,
+  ComposerDraftPartnerTodoQuoteSchema,
   ComposerDraftResourceMentionSchema,
+  ComposerDraftRouteReferenceSchema,
   ComposerDraftSessionMentionSchema,
   ComposerDraftSpanSchema,
   ComposerDraftWorkspaceMentionSchema,
   isAnnotatablePairedDraftImageMediaType,
   isValidPairedDraftFileQuotePath,
+  isValidPairedDraftRouteReferenceHref,
   LocalOnlyDraft,
   PairedComposerDraftSchema,
   pairedDraftAnnotationMaxPoints,
   pairedDraftAnnotationMaxStrokes,
   pairedDraftFileBytes,
   pairedDraftFileCount,
+  pairedDraftHasPartnerQuotes,
   pairedDraftInlineMentions,
   pairedDraftPlainText,
   pairedDraftSessionMentionToken,
   pairedDraftWorkspaceMentionToken,
+  sanitizePairedDraftRouteReferenceLabel,
   taskMessageReferenceHref,
   type PairedComposerDraft,
   type WorkspaceLineRange
@@ -45,10 +51,27 @@ function strokePointCount(strokes: readonly ImageAnnotationStroke[]): number {
 }
 
 export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal, options?: EncodeWebDraftOptions) {
-  if (source.replyQuote || source.todoQuote || source.builtinSkillIntent || source.extraDirectoryIds !== undefined
+  if (source.builtinSkillIntent || source.extraDirectoryIds !== undefined
     || source.browserComments?.length || source.mentions.some(mention => mention.kind === "message")
     || source.attachments.length > pairedDraftFileCount) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
+  if (source.replyQuote) {
+    body.replyQuote = create(ComposerDraftPartnerReplyQuoteSchema, {
+      generation: source.replyQuote.generation,
+      eventId: source.replyQuote.eventId,
+      messageId: source.replyQuote.messageId,
+      role: source.replyQuote.role,
+      excerpt: source.replyQuote.excerpt
+    });
+  }
+  if (source.todoQuote) {
+    body.todoQuote = create(ComposerDraftPartnerTodoQuoteSchema, {
+      partnerId: source.todoQuote.partnerId,
+      todoId: source.todoQuote.todoId,
+      revision: source.todoQuote.revision,
+      title: source.todoQuote.title
+    });
+  }
   const blocks = (source.editorDocument ?? plainTextToComposerDocument(source.text)).content ?? [];
   for (const [i, block] of blocks.entries()) {
     if (i) appendPairedDraftText(body, "\n");
@@ -84,6 +107,44 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal,
         const ref = { sourceSessionId: a.reference, messageId: a.sourceMessageId, eventId: a.sourceEventId, label: a.display };
         if (a.serialized !== taskMessageReferenceHref(ref) || a.href !== a.serialized) throw new LocalOnlyDraft();
         body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "reference", value: ref } }));
+      } else if (node.type === "composerRouteReference" && (a?.kind === "session" || a?.kind === "project")
+        && !a.sourceMessageId && !a.sourceEventId && !a.semanticText && !a.semanticTextTruncated && !a.directoryWorkspaceId
+        && typeof a.reference === "string" && typeof a.href === "string" && typeof a.display === "string" && typeof a.serialized === "string") {
+        const display = sanitizePairedDraftRouteReferenceLabel(a.display);
+        if (!isValidPairedDraftRouteReferenceHref(a.kind, a.reference, a.href)
+          || display === "" || display !== a.display
+          || (a.serialized !== a.href && a.serialized !== `[${display}](${a.href})`)) throw new LocalOnlyDraft();
+        body.spans.push(create(ComposerDraftSpanSchema, {
+          value: {
+            case: "routeReference",
+            value: create(ComposerDraftRouteReferenceSchema, {
+              kind: a.kind,
+              targetId: a.reference,
+              href: a.href,
+              display: a.display,
+              serialized: a.serialized
+            })
+          }
+        }));
+      } else if (node.type === "composerRouteReference" && a?.kind === "path"
+        && typeof a.directoryWorkspaceId === "string" && a.directoryWorkspaceId.length > 0
+        && !a.href && !a.semanticText && !a.semanticTextTruncated
+        && typeof a.reference === "string" && typeof a.display === "string" && typeof a.serialized === "string") {
+        if (!isValidPairedDraftFileQuotePath(a.reference, false) || a.reference.length > 500
+          || a.display !== a.reference || a.serialized !== serializeComposerMentionPath(a.reference, true)) {
+          throw new LocalOnlyDraft();
+        }
+        body.spans.push(create(ComposerDraftSpanSchema, {
+          value: {
+            case: "routeReference",
+            value: create(ComposerDraftRouteReferenceSchema, {
+              kind: "path",
+              targetId: a.directoryWorkspaceId,
+              relativePath: a.reference,
+              directory: true
+            })
+          }
+        }));
       } else throw new LocalOnlyDraft();
     }
   }
@@ -143,12 +204,14 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal,
       body.files.push(create(ComposerDraftFileSchema, { name: item.file.name, mediaType, data: new Uint8Array(await item.file.arrayBuffer()) }));
     }
   }
-  return body.spans.length || body.files.length ? body : undefined;
+  return body.spans.length || body.files.length || body.replyQuote || body.todoQuote ? body : undefined;
 }
 
 export async function encodeNewComposerDraft(source: ComposerDraft, signal: AbortSignal, options?: EncodeWebDraftOptions) {
   const body = await encodeWebDraft(source, signal, options);
-  if (body && (body.resourceMentions.length || body.spans.some(span => span.value.case === "reference" && span.value.value.excerpt === undefined))) throw new LocalOnlyDraft();
+  if (body && (pairedDraftHasPartnerQuotes(body) || body.resourceMentions.length
+    || body.spans.some(span => span.value.case === "reference" && span.value.value.excerpt === undefined
+      || span.value.case === "routeReference" && span.value.value.kind === "path"))) throw new LocalOnlyDraft();
   // Quote IDs are local editor handles. Reuse them only for this lossless round-trip check.
   const original = normalizeComposerDocument(source.editorDocument, source.text);
   const quotes = composerDocumentQuotes(original);
@@ -245,7 +308,9 @@ function projectMixedDraftText(body: PairedComposerDraft) {
       }
     } else if (value.case === "pastedText") buffer += value.value;
     else if (value.case === "reference" && value.value.excerpt === undefined) buffer += taskMessageReferenceHref(value.value);
-    else if (value.case === "reference" || value.case === "fileQuote") {
+    else if (value.case === "routeReference") {
+      buffer += value.value.kind === "path" ? serializeComposerMentionPath(value.value.relativePath, true) : value.value.serialized;
+    } else if (value.case === "reference" || value.case === "fileQuote") {
       flush(false);
       emittedInline = true;
     } else throw new LocalOnlyDraft();
@@ -408,6 +473,33 @@ function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () 
           ...(fq.endLine === undefined ? {} : { endLine: fq.endLine })
         }
       });
+    } else if (value.case === "routeReference") {
+      const rr = value.value;
+      if (rr.kind === "path") {
+        if (!rr.directory || !rr.targetId || !isValidPairedDraftFileQuotePath(rr.relativePath, false)) throw new LocalOnlyDraft();
+        inline.push({
+          type: "composerRouteReference",
+          attrs: {
+            kind: "path",
+            display: rr.relativePath,
+            serialized: serializeComposerMentionPath(rr.relativePath, true),
+            reference: rr.relativePath,
+            directoryWorkspaceId: rr.targetId
+          }
+        });
+      } else if (rr.kind === "session" || rr.kind === "project") {
+        if (!isValidPairedDraftRouteReferenceHref(rr.kind, rr.targetId, rr.href)) throw new LocalOnlyDraft();
+        inline.push({
+          type: "composerRouteReference",
+          attrs: {
+            kind: rr.kind,
+            display: rr.display,
+            serialized: rr.serialized,
+            href: rr.href,
+            reference: rr.targetId
+          }
+        });
+      } else throw new LocalOnlyDraft();
     } else throw new LocalOnlyDraft();
   }
   return normalizeComposerDocument({ type: "doc", content: [...blocks, { type: "paragraph", content: inline }] });
@@ -450,6 +542,20 @@ export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMo
     if (!(kind === "image" ? policy.images : policy.files) || policy.maximumBytes !== undefined && item.data.length > policy.maximumBytes) throw new LocalOnlyDraft();
     return { kind, id: randomUuid(), file: new File([Uint8Array.from(item.data)], item.name, { type: item.mediaType }) };
   });
+  let replyQuote: ComposerDraft["replyQuote"];
+  if (body?.replyQuote !== undefined) {
+    const rq = body.replyQuote;
+    if (rq.role !== "user" && rq.role !== "assistant") throw new LocalOnlyDraft();
+    replyQuote = { generation: rq.generation, eventId: rq.eventId, messageId: rq.messageId, role: rq.role, excerpt: rq.excerpt };
+  }
+  const todoQuote = body?.todoQuote === undefined ? undefined : {
+    partnerId: body.todoQuote.partnerId,
+    todoId: body.todoQuote.todoId,
+    revision: body.todoQuote.revision,
+    title: body.todoQuote.title
+  };
   return { text: composerDocumentPlainText(editorDocument), editorDocument, attachments, deliveryMode, mentions: restored?.mentions ?? [],
+    ...(replyQuote === undefined ? {} : { replyQuote }),
+    ...(todoQuote === undefined ? {} : { todoQuote }),
     ...(restored === undefined ? {} : { inlineMentionRanges: restored.inlineMentionRanges }) };
 }
