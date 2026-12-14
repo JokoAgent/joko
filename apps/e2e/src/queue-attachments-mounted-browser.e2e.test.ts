@@ -35,7 +35,12 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
           stateMayHaveChanged: dispatch === "unknown", recovery: "Review the original input before retrying." };
         const traceId = `failure:${row.operationId}`;
         if (dispatch === "accepted") {
-          transaction.updateQueueState({ queueItemId: row.id, state: "dispatching", traceId });
+          const backendId = transaction.getSession(sessionId).descriptor.backendId;
+          const backendInstanceGeneration = transaction.getBackend(backendId).descriptor.instanceGeneration;
+          transaction.setQueuePaused({ sessionId, paused: false, traceId });
+          expect(transaction.claimNextQueueItem({ sessionId, backendInstanceGeneration, traceId }))
+            .toMatchObject({ id: row.id, attemptId: row.attemptId, backendInstanceGeneration });
+          transaction.setQueuePaused({ sessionId, paused: true, connectionId: manager.connectionId, traceId });
           transaction.updateQueueState({ queueItemId: row.id, state: "backend_accepted", traceId });
         }
         transaction.updateQueueState({ queueItemId: row.id, state: "failed", error, traceId });
