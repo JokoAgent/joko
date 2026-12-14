@@ -1147,6 +1147,7 @@ interface OperationOutcome {
   readonly entityId?: string;
   readonly createdTaskRuntimeGeneration?: number;
   readonly unsupportedReason?: string;
+  readonly preconditionFailure?: string;
   readonly compactSessionOutcome?: "compacted" | "noop";
   readonly memoryReset?: {
     readonly removedEntries?: number;
@@ -8077,7 +8078,10 @@ export function toProtoOperation(
       ? contract.OperationState.CANCELLED : rejected ? contract.OperationState.FAILED : base.state,
     error: record.status === "failed"
       ? mapErrorToProto(record.error)
-      : outcome.unsupportedReason === undefined ? base.error : unsupportedError(record.kind, outcome.unsupportedReason)
+      : outcome.preconditionFailure !== undefined ? mapErrorToProto({
+        code: "invalid_state_transition", message: outcome.preconditionFailure, phase: record.kind,
+        retryable: false, stateMayHaveChanged: false, recovery: "Refresh the original item and review its current state."
+      }) : outcome.unsupportedReason === undefined ? base.error : unsupportedError(record.kind, outcome.unsupportedReason)
   });
 }
 
@@ -8802,6 +8806,7 @@ export function outcomeFromRecord(record: OperationRecord<unknown>): OperationOu
       ...(typeof response["createdTaskRuntimeGeneration"] === "number" && Number.isSafeInteger(response["createdTaskRuntimeGeneration"])
         && response["createdTaskRuntimeGeneration"] > 0 ? { createdTaskRuntimeGeneration: response["createdTaskRuntimeGeneration"] } : {}),
       unsupportedReason: stringValue(response["unsupportedReason"]),
+      preconditionFailure: stringValue(response["preconditionFailure"]),
       ...(response["compactSessionOutcome"] === "compacted" || response["compactSessionOutcome"] === "noop"
         ? { compactSessionOutcome: response["compactSessionOutcome"] }
         : {}),
@@ -20313,7 +20318,7 @@ async function dispatchMutation(
         body: mutation,
         commit: (store) => {
           if (payload.value.requireOrdinaryTask && !host.canReplayViewedTaskAttention(store.getSession(payload.value.sessionId))) {
-            throw new StoreError("The original task is no longer eligible for passive attention replay.");
+            return rejectOperationState("The original task is no longer eligible for passive attention replay.");
           }
           store.acknowledgeSessionAttention({
             sessionId: payload.value.sessionId,
@@ -21361,7 +21366,7 @@ async function dispatchMutation(
         body: mutation,
         commit: (store) => {
           if (payload.value.locked && payload.value.recoverFailedInput && !host.canRecoverFailedQueueInput(store.getQueueItem(current.id))) {
-            throw new StoreError("The original failed queue input is no longer available for editing.");
+            return rejectOperationState("The original failed queue input is no longer available for editing.");
           }
           store.setQueueItemEditLock({
             queueItemId: current.id,
@@ -21375,6 +21380,7 @@ async function dispatchMutation(
           return { accepted: true, resultCase: "queueItem", entityId: current.id } satisfies OperationOutcome;
         }
       });
+      if (!execution.value.accepted) return presented(execution);
       if (payload.value.locked) {
         wakeQueueAfterLockExpiry(host, current.sessionId, () => {
           dependencies.store.expireQueueLocks({
@@ -21433,7 +21439,7 @@ async function dispatchMutation(
         if (!condition || condition.expectedGeneration < 1n) throw invalidArgument("Cancelling a failed input requires the original queue generation.");
         const execution = await host.mutate({ operationId, connection, kind: payload.case, body: mutation, commit: store => {
           const original = store.getQueueItem(current.id);
-          if (!host.canRecoverFailedQueueInput(original)) throw new StoreError("The original failed queue input cannot be discarded.");
+          if (!host.canRecoverFailedQueueInput(original)) return rejectOperationState("The original failed queue input cannot be discarded.");
           store.discardFailedQueueInput({ queueItemId: original.id, connectionId: connection.id, traceId: `operation:${operationId}:failed-input` });
           return { accepted: true, resultCase: "queueItem", entityId: original.id } satisfies OperationOutcome;
         } });
@@ -21503,6 +21509,10 @@ async function dispatchMutation(
           if (durableRun.source !== "user" || durableRun.parentRunId !== undefined) {
             throw new StoreError("Only user-created queued input can be edited.");
           }
+          if (payload.value.recoverFailedInput && (!attachmentEditGeneration
+            || !host.canRecoverFailedQueueInput(durableCurrent) || (requestedDisposition ?? durableCurrent.disposition) !== "prompt")) {
+            return rejectOperationState("The original failed queue input is no longer available for a replacement.");
+          }
           const canonical = dependencies.sessionHost.canonicalQueueItemEdit(durableCurrent, {
             ...publicPrompt,
             disposition: requestedDisposition ?? durableCurrent.disposition
@@ -21512,9 +21522,6 @@ async function dispatchMutation(
             replacementText: splice.replacementText
           })), attachmentEditGeneration, true);
           if (payload.value.recoverFailedInput) {
-            if (!attachmentEditGeneration || !host.canRecoverFailedQueueInput(durableCurrent) || canonical.disposition !== "prompt") {
-              throw new StoreError("The original failed queue input is no longer available for a replacement.");
-            }
             const traceId = `operation:${operationId}:failed-input-replacement`;
             store.discardFailedQueueInput({ queueItemId: durableCurrent.id, connectionId: connection.id, traceId, lockToken: payload.value.lockToken });
             const replacement = host.commitQueuedInput(store, { operationId, sessionId: durableCurrent.sessionId,
@@ -27343,6 +27350,10 @@ async function unsupportedOperation(
     commit: () => ({ accepted: false, resultCase: "acknowledgement", unsupportedReason: reason } satisfies OperationOutcome)
   });
   return presented(execution);
+}
+
+function rejectOperationState(reason: string): OperationOutcome {
+  return { accepted: false, resultCase: "acknowledgement", preconditionFailure: reason };
 }
 
 async function updateSessionOperation(

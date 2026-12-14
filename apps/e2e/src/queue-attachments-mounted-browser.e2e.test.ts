@@ -50,7 +50,15 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
     const discard = cancelQueuedInputMutation(unknown.wire);
     if (discard.payload.case !== "cancelQueueItem") throw new Error("Missing failed input withdrawal.");
     discard.payload.value.discardFailedInput = true;
-    expect((await mutate(discard)).state).toBe(OperationState.FAILED);
+    const refused = await mutate(discard);
+    const rejection = { state: OperationState.FAILED,
+      error: { code: "invalid_state_transition", stateMayHaveChanged: false } };
+    expect(refused).toMatchObject(rejection);
+    expect((await manager.clients.operation.getOperation({ operationId: refused.operationId })).operation).toMatchObject(rejection);
+    const lock = setQueueItemEditLockMutation(unknown.wire, randomUUID(), true);
+    if (lock.payload.case !== "setQueueItemEditLock") throw new Error("Missing failed input edit lock.");
+    lock.payload.value.recoverFailedInput = true;
+    expect(await mutate(lock)).toMatchObject(rejection);
 
     browser = await chromium.launch({ executablePath: browserPath!, headless: true });
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
