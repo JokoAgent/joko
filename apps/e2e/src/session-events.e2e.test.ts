@@ -1199,8 +1199,11 @@ describe("session host, durable events, and reconnect semantics", () => {
           && fromBinary(GetSnapshotRequestSchema, bytes).scope?.kind.case === "owner") ownerSnapshots++;
       });
       await results.getByText(remoteText, { exact: true }).click();
+      const completed = remote.application.store.findVisibleSessionMessageOrigin({ sessionId: remoteTask, role: "assistant", includeRetainedContext: false });
+      expect(completed?.messageId).toBeDefined();
       const task = page.locator(`.timeline[data-timeline-session-id="${remoteTask}"]`);
-      await task.getByText(`Reply from ${remote.adapter().id}: ${remoteText}`, { exact: true }).waitFor();
+      await task.locator(`article[data-message-client-id="${completed!.messageId}"]`)
+        .getByText(`Reply from ${remote.adapter().id}: ${remoteText}`, { exact: true }).waitFor();
       await machineSummary.click();
       const machineB = machine.locator(".machine-switcher__profile-main").filter({ hasText: remote.baseUrl });
       await expect.poll(async () => (await machineB.locator("em").textContent())?.trim()).toBe("Current");

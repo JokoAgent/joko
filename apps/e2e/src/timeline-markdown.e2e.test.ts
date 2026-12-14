@@ -114,7 +114,10 @@ describe("mounted Timeline Markdown documents", () => {
       const cursor = original!.attentionCursor!;
       const indicator = page.locator(`.sidebar .session-row:has([data-session-id="${id}"]) [data-sidebar-right-status="done"]`).first();
       await indicator.waitFor();
-      await timeline.getByText(`Reply from ${profile.id}: ${seen}`, { exact: true }).waitFor();
+      const completed = store.findVisibleSessionMessageOrigin({ sessionId: id, role: "assistant", includeRetainedContext: false });
+      expect(completed?.messageId).toBeDefined();
+      await timeline.locator(`article[data-message-client-id="${completed!.messageId}"]`)
+        .getByText(`Reply from ${profile.id}: ${seen}`, { exact: true }).waitFor();
       release = active.suspendPublicClientConnection(originalPair.id);
       await context.setOffline(true);
       await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
