@@ -763,7 +763,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const currentWorkspacePreparationError = workspacePreparationCurrent && workspacePreparationState === "error"
     ? workspacePreparationError
     : undefined;
-  const offlineTargetReady = targetStaticReady && selected !== undefined && taskQueue?.canQueue(selected.id) === true;
+  const offlineTargetReady = targetStaticReady && taskQueue?.canQueue(selection) === true;
+  const offlineDialogueReady = selection?.kind === "dialogue" && backend !== undefined && taskQueue?.canQueue(selection) === true;
   const usableWorkspace = targetWorkspaceReady || offlineTargetReady ? workspace : undefined;
   const workspacePathStyle = workspacePathStyleForRoot(usableWorkspace?.serverPath);
   const workspaceIdRef = useRef(usableWorkspace?.id); workspaceIdRef.current = usableWorkspace?.id;
@@ -1732,7 +1733,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? backend !== undefined
     : selection?.kind === "target" && selected !== undefined && backend !== undefined && targetWorkspaceReady
       && (startKind === "fresh" || nativeSelectionReady);
-  const canQueueCreation = offlineTargetReady && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
+  const canQueueCreation = (offlineTargetReady || offlineDialogueReady) && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
     && preparation?.adoptOperationId === undefined && worktreeMode !== "existing" && !worktreePreferenceSaving && !worktreeSourceMissing
     && !builtinSkillIntentForText(text, builtinSkillIntentRef.current)
     && !composerBuiltInCommand(text, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
@@ -2596,7 +2597,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       } : undefined;
     if (queueOffline) {
       const current = latestDraftRef.current;
-      if (!taskQueue || !current || !selected || !useComposer || firstInputDisposition || beforeFirstInput || !groupCatalogReady
+      if (!taskQueue || !current || !selection || !useComposer || firstInputDisposition || beforeFirstInput || !groupCatalogReady
         || composerBuiltInCommand(sourceText, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true })) return;
       const attempt = {};
       submissionRef.current = attempt;
@@ -2608,7 +2609,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           || submissionEpochRef.current !== sourceEpoch || editorDocumentRef.current !== sourceDraft
           || attachmentsRef.current !== draftAttachments || browserCommentsRef.current !== draftComments) return;
         await taskQueue.queue({
-          targetId: selected.id, expectedTargetRevision: selected.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
+          selection, expectedTargetRevision: selected?.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
           providerId: selectedModel?.providerId ?? "", modelId: selectedModel?.modelId ?? "",
           ...(execution.effortSelectable && effort.length > 0 ? { effort } : {}), fastMode: execution.fastModeSelectable && fastMode,
           permissionMode: resolvedPermission, planMode: execution.planModeSupported && planMode,

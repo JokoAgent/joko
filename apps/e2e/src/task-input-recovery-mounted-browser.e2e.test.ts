@@ -128,7 +128,7 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
   } finally { release?.(); await context?.close(); await fixture.close(); }
 });
 
-mountedIt("creates independent queued tasks and submits their first messages after reconnecting outside the editor", { timeout: 120_000 }, async () => {
+mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s tasks and submits their first messages after reconnecting outside the editor", { timeout: 120_000 }, async kind => {
   const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
   const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "offline-creation-browser"), {
     executablePath: browserPath, headless: true, locale: "en-US", viewport: { width: 1440, height: 900 }
@@ -136,7 +136,8 @@ mountedIt("creates independent queued tasks and submits their first messages aft
   let context: BrowserContext | undefined, release: (() => void) | undefined;
   try {
     const manager = await fixture.pair("Offline creation inspector"), browserName = "Offline task creator";
-    const targetId = fixture.targetId(), route = `#/tasks/new?target=${encodeURIComponent(targetId)}`;
+    const targetId = fixture.targetId(), route = kind === "project" ? `#/tasks/new?target=${encodeURIComponent(targetId)}`
+      : `#/tasks/new?dialogue=${encodeURIComponent(PI_LIKE_PROFILE.id)}`;
     context = await openBrowser();
     const page = await context.newPage();
     await page.goto(`${fixture.baseUrl}/${route}`);
@@ -169,7 +170,8 @@ mountedIt("creates independent queued tasks and submits their first messages aft
     expect(retained.map(item => item.text)).toEqual(messages);
     expect(retained[0]?.file).toBe("offline-note.txt");
     expect(new Set(retained.flatMap(item => [item.createId, item.firstInputId])).size).toBe(6);
-    expect(retained.every(item => !fixture.application.store.findOperation(item.createId))).toBe(true);
+    expect(retained.every(item => !fixture.application.store.findOperation(item.createId)
+      && (!item.dialogueTargetId || !fixture.application.store.findOperation(item.dialogueTargetId)))).toBe(true);
     await context.close(); context = undefined;
 
     release(); release = undefined;
@@ -187,7 +189,13 @@ mountedIt("creates independent queued tasks and submits their first messages aft
       const operation = (await readOperation())!;
       expect(operation.connectionId).toBe(paired[0]!.id);
       const id = sessionIdFrom(operation);
-      expect(fixture.application.store.getSession(id).descriptor.targetId).toBe(targetId);
+      const taskTarget = fixture.application.store.getSession(id).descriptor.targetId;
+      if (kind === "dialogue") {
+        expect(row.dialogueTargetId).toBeDefined();
+        expect(fixture.application.store.getTarget(taskTarget).descriptor).toMatchObject({ managed: true, trusted: false });
+        expect(fixture.application.store.getOperation(row.dialogueTargetId!)).toMatchObject({ kind: "createTarget", connectionId: paired[0]!.id,
+          status: "completed", response: { resultCase: "target", entityId: taskTarget } });
+      } else expect(taskTarget).toBe(targetId);
       await expect.poll(() => fixture.application.store.listQueueItems({ sessionId: id }).map(item => [item.operationId, item.body.text]), { timeout: 25_000 })
         .toEqual([[row.firstInputId, row.text]]);
       if (row.file) {
@@ -207,18 +215,18 @@ mountedIt("creates independent queued tasks and submits their first messages aft
 });
 
 function retainedCreations(page: Page) {
-  return page.evaluate(() => new Promise<readonly { createId: string; firstInputId: string; text: string; file?: string }[]>((resolve, reject) => {
+  return page.evaluate(() => new Promise<readonly { createId: string; firstInputId: string; text: string; file?: string; dialogueTargetId?: string }[]>((resolve, reject) => {
     const opening = indexedDB.open("joko-ui");
     opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => {
       const db = opening.result, tx = db.transaction("drafts"), cursor = tx.objectStore("drafts").openCursor();
-      const rows: { createId: string; firstInputId: string; text: string; file?: string; enqueued: number }[] = [];
+      const rows: { createId: string; firstInputId: string; text: string; file?: string; dialogueTargetId?: string; enqueued: number }[] = [];
       cursor.onsuccess = () => {
         const row = cursor.result;
         if (!row) return;
         if (String(row.key).startsWith("task-creation-outbox-v1:")) rows.push({ createId: row.value.record.operationId,
           firstInputId: row.value.record.firstInputOperationId, enqueued: row.value.record.enqueuedAt, text: row.value.form.text,
-          file: row.value.form.attachments[0]?.name });
+          file: row.value.form.attachments[0]?.name, dialogueTargetId: row.value.record.dialogueTargetOperationId });
         row.continue();
       };
       tx.oncomplete = () => { db.close(); resolve(rows.sort((a, b) => a.enqueued - b.enqueued)); };

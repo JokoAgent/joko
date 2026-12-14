@@ -1879,11 +1879,14 @@ export class LocalState {
 
   async queueTaskCreation(profile: ConnectionProfile, record: QueuedTaskCreation, form: NewSessionLocalDraft, lastSaved?: NewSessionLocalDraft): Promise<void> {
     const source = normalizeNewSessionLocalDraft(form);
+    const selectionMatches = record.dialogueTargetOperationId ? source?.selection.kind === "dialogue" && source.selection.backendId === record.backendId
+      && record.draft.targetId === "" && record.draft.expectedTargetRevision === undefined && !record.draft.worktree
+      : source?.selection.kind === "target" && source.selection.targetId === record.draft.targetId
+        && record.draft.expectedTargetRevision !== undefined && record.draft.expectedTargetRevision > 0n;
     if (!source || !newTaskFormHasInput(source) || source.attachments.length !== form.attachments.length
       || source.nativeStart.kind !== "fresh" || source.contactsDialogue || source.builtinSkillIntent || source.preparation?.adoptOperationId
-      || source.selection.kind !== "target" || source.selection.targetId !== record.draft.targetId
-      || record.draft.nativeStart.kind !== "fresh" || record.draft.expectedTargetRevision < 1n || record.revision !== 1
-      || record.mutation || record.cancelRequested || record.failure) throw new Error("This new-task draft cannot be queued offline.");
+      || !selectionMatches || record.draft.nativeStart.kind !== "fresh" || record.revision !== 1
+      || record.mutation || record.cancelRequested || record.failure || record.destination || record.destinationStarted) throw new Error("This new-task draft cannot be queued offline.");
     const prefix = taskCreationProfilePrefix(profile), key = prefix + record.operationId;
     const draftKey = newSessionDraftKey(`${profile.serverId}\u0000${profile.id}`);
     const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
@@ -1924,7 +1927,7 @@ export class LocalState {
   }
 
   async updateQueuedTaskCreation(profile: ConnectionProfile, record: QueuedTaskCreation | string,
-    patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure">> | "cancel"
+    patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure" | "destination" | "destinationStarted">> | "cancel"
   ): Promise<QueuedTaskCreation | undefined> {
     const key = taskCreationProfilePrefix(profile) + (typeof record === "string" ? record : record.operationId);
     const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);

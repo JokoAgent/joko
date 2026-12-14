@@ -84,3 +84,29 @@ it("requires the original creation mutation, paired connection and typed nonprov
     error: { nativeSessionImpact: StateImpact.UNCHANGED, queueImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED } })))
     .toEqual({ state: "rejected" });
 });
+
+it("reconciles the same managed Dialogue workspace before submitting its original task operation", async () => {
+  const first = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const source = form("A deferred Dialogue first message"), { expectedTargetRevision: _revision, ...draft } = makeRow(1).draft;
+  const row: QueuedTaskCreation = { ...makeRow(1), draft: { ...draft, targetId: "" }, dialogueTargetOperationId: "managed-target-operation" };
+  await first.queueTaskCreation(profile, row, { ...source, selection: { kind: "dialogue", backendId: row.backendId } });
+  const destination = { id: "resolved-dialogue", revision: 3n, key: "managed-workspace" };
+  const resolveDialogue = vi.fn<(entry: QueuedTaskCreation) => Promise<typeof destination>>().mockRejectedValueOnce(new Error("Target response lost"))
+    .mockResolvedValue(destination);
+  const submit = vi.fn(async (_row: QueuedTaskCreation): Promise<TaskCreationObservation> => ({ state: "created", sessionId: "dialogue", backendId: "backend", generation: 1n }));
+  const access = { current: () => true, targetCurrent: () => true, firstInputKey: () => "untrusted-dialogue-binding",
+    preparationApi: { createSession: vi.fn() }, prepare: async (resolved: NewSessionDraft) => mutation(resolved), resolveDialogue,
+    read: vi.fn(), submit, cancel: vi.fn() };
+  const signal = new AbortController().signal;
+  expect(await replayQueuedTaskCreations(first, profile, signal, access)).toBe(true);
+  expect(submit).not.toHaveBeenCalled();
+  const cold = await LocalState.open();
+  expect(await replayQueuedTaskCreations(cold, profile, signal, access)).toBe(false);
+  expect(resolveDialogue.mock.calls.map(([entry]) => [entry.dialogueTargetOperationId, entry.destinationStarted])).toEqual([
+    [row.dialogueTargetOperationId, true], [row.dialogueTargetOperationId, true]
+  ]);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]?.[0]).toMatchObject({ operationId: row.operationId, mutation: { payload: { case: "createSession", value: { targetId: destination.id } } } });
+  expect((await cold.listOfflineTaskInputs(profile))[0]?.record).toMatchObject({ operationId: row.firstInputOperationId, sessionId: "dialogue" });
+});

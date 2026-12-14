@@ -1080,7 +1080,7 @@ import { setupProviderMutation, setupProviderRuntimeSupported, type SetupProvide
 import type { SetupExtensionPackage } from "@joko/contracts";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputObservation, type TaskInputSubmission } from "./task-input-admission.js";
-import { queuedTaskCreationReceipt, type QueuedTaskCreation, type TaskCreationObservation } from "./offline-task-creation.js";
+import { offlineDialogueDestination, queuedTaskCreationReceipt, type QueuedTaskCreation, type QueuedTaskDestination, type TaskCreationObservation } from "./offline-task-creation.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
@@ -1258,6 +1258,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   readTaskDeletion?(record: PendingTaskDeletion, signal?: AbortSignal): Promise<TaskDeletionReceipt>;
   readTaskInput?(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputObservation>;
   prepareQueuedTaskCreation?(draft: NewSessionDraft, signal: AbortSignal): Promise<import("@joko/contracts").OperationMutation>;
+  resolveQueuedDialogue?(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination | undefined>;
   readQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   submitQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   cancelQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
@@ -3470,22 +3471,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async createTarget(draft: TargetDraft, request?: { readonly operationId: string; readonly signal: AbortSignal }): Promise<string> {
-    const name = draft.name.trim();
-    const serverPath = draft.serverPath.trim();
-    if (name.length === 0) throw new GatewayError("A project name is required.");
-    if (draft.workspaceKind === "userProject" && serverPath.length === 0) throw new GatewayError("A service-node project path is required.");
-    const operation = await this.submit({
-      case: "createTarget",
-      value: {
-        backendId: draft.backendId,
-        displayName: name,
-        workspace: {
-          kind: draft.workspaceKind === "managedDialogue" ? WorkspaceKind.MANAGED_DIALOGUE : WorkspaceKind.USER_PROJECT,
-          serverPath,
-          createIfMissing: draft.createIfMissing
-        }
-      }
-    }, true, [], request?.signal, undefined, request?.operationId);
+    const mutation = this.targetCreationMutation(draft);
+    const operation = await this.submit(mutation.payload, true, mutation.preconditions, request?.signal, undefined, request?.operationId);
     const payload = operation.result?.payload;
     if (payload?.case !== "target" || payload.value.targetId.length === 0) {
       throw new GatewayError("Orchestrator completed project creation without a typed project result.");
@@ -3497,6 +3484,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.refresh();
     request?.signal.throwIfAborted();
     return payload.value.targetId;
+  }
+
+  private targetCreationMutation(draft: TargetDraft): import("@joko/contracts").OperationMutation {
+    const name = draft.name.trim();
+    const serverPath = draft.serverPath.trim();
+    if (name.length === 0) throw new GatewayError("A project name is required.");
+    if (draft.workspaceKind === "userProject" && serverPath.length === 0) throw new GatewayError("A service-node project path is required.");
+    return create(OperationMutationSchema, { payload: {
+      case: "createTarget",
+      value: {
+        backendId: draft.backendId,
+        displayName: name,
+        workspace: {
+          kind: draft.workspaceKind === "managedDialogue" ? WorkspaceKind.MANAGED_DIALOGUE : WorkspaceKind.USER_PROJECT,
+          serverPath,
+          createIfMissing: draft.createIfMissing
+        }
+      }
+    } });
   }
 
   async prepareContactsDialogue(draft: TargetDraft, requestId: string, signal: AbortSignal): Promise<Pick<TargetView, "id" | "revision">> {
@@ -3823,6 +3829,38 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const mutation = this.sessionCreationMutation(draft);
     await this.prepareTargetWorkspace(draft.targetId, draft.expectedTargetRevision, signal);
     return mutation;
+  }
+
+  async resolveQueuedDialogue(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination | undefined> {
+    const operationId = row.dialogueTargetOperationId, connectionId = this.#profile?.id;
+    if (!connectionId || !operationId || this.#taskSharing) throw new GatewayError("The original queued Dialogue is unavailable.");
+    const scope = this.captureActionScope(signal);
+    const mutation = this.targetCreationMutation({ backendId: row.backendId, name: row.draft.name, workspaceKind: "managedDialogue", serverPath: "", createIfMissing: true });
+    const client = createClient(OperationService, scope.transport);
+    let original: Operation | undefined;
+    try { original = (await client.getOperation({ operationId }, { signal: scope.signal, timeoutMs: 15_000 })).operation; }
+    catch (error) { if (ConnectError.from(error).code !== Code.NotFound) throw error; }
+    scope.signal.throwIfAborted();
+    if (!original) original = await this.submit(mutation.payload, true, mutation.preconditions, scope.signal, undefined, operationId, true);
+    if (original.operationId !== operationId || original.connectionId !== connectionId || !original.mutation
+      || sha256HexSync(toBinary(OperationMutationSchema, original.mutation)) !== sha256HexSync(toBinary(OperationMutationSchema, mutation))) {
+      throw new GatewayError("The queued Dialogue Target receipt does not match the retained request.");
+    }
+    if (!TERMINAL_OPERATION_STATES.has(original.state)) return;
+    if (original.state !== OperationState.SUCCEEDED) throw new ConnectError(original.error?.message || "The original Dialogue Target could not be created.", Code.FailedPrecondition);
+    const result = original.result?.payload;
+    if (result?.case !== "target" || !result.value.targetId || result.value.backendId !== row.backendId) {
+      throw new GatewayError("The original queued Dialogue Target has no typed receipt.");
+    }
+    await this.#refreshPromise?.catch(() => undefined);
+    await this.refresh();
+    scope.signal.throwIfAborted();
+    const snapshot = this.#snapshot;
+    const destination = snapshot && offlineDialogueDestination(snapshot, result.value.targetId, row.backendId);
+    if (!destination || destination.revision !== result.value.version?.revision?.value) {
+      throw new ConnectError("The original managed Dialogue workspace changed.", Code.FailedPrecondition);
+    }
+    return destination;
   }
 
   async readQueuedTaskCreation(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation> {

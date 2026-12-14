@@ -2,7 +2,7 @@ import { EntityKind, OperationMutationSchema, OperationState, SessionState, Stat
 import { toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { LocalState } from "./local-state.js";
-import type { AppSnapshot, ConnectionProfile, NewSessionDraft, NewSessionLocalDraft, ProvisionalTaskReceipt } from "./model.js";
+import type { AppSnapshot, ConnectionProfile, NewSessionDraft, NewSessionLocalDraft, ProvisionalTaskReceipt, TargetView } from "./model.js";
 import { ProvisionalDraftTask, type PreparationApi } from "./provisional-draft-task.js";
 import type { PendingTaskInput } from "./task-input-admission.js";
 import { sha256HexSync } from "./web-crypto.js";
@@ -10,15 +10,24 @@ import { sha256HexSync } from "./web-crypto.js";
 export interface QueuedTaskCreation {
   readonly operationId: string;
   readonly firstInputOperationId: string;
-  readonly draft: NewSessionDraft & { readonly expectedTargetRevision: bigint };
+  readonly draft: NewSessionDraft;
   readonly backendId: string;
   readonly targetKey: string;
   readonly enqueuedAt: number;
   readonly revision: number;
+  readonly dialogueTargetOperationId?: string;
+  readonly destinationStarted?: boolean;
+  readonly destination?: QueuedTaskDestination;
   readonly preparation?: ProvisionalTaskReceipt;
   readonly mutation?: OperationMutation;
   readonly cancelRequested?: boolean;
   readonly failure?: "rejected" | "projectChanged" | "bindingChanged" | "cancelled";
+}
+
+export interface QueuedTaskDestination {
+  readonly id: string;
+  readonly revision: bigint;
+  readonly key: string;
 }
 
 export interface QueuedTaskCreationView {
@@ -34,14 +43,37 @@ export type TaskCreationObservation =
 
 export function offlineCreationTargetKey(snapshot: AppSnapshot, id: string): string | undefined {
   const target = snapshot.targets.find(item => item.id === id && !item.archived && item.trusted);
-  const backend = target && snapshot.backends.find(item => item.id === target.backendId);
-  if (!target || target.revision < 1n || !target.workspaceId || backend?.capabilities.get("input.text")?.supported !== true) return;
-  return JSON.stringify([target.id, target.revision.toString(), target.workspaceId, target.backendId, backend.instanceGeneration]);
+  return target && creationTargetKey(snapshot, target);
+}
+
+export function offlineDialogueBackendKey(snapshot: AppSnapshot, backendId: string): string | undefined {
+  const backend = snapshot.backends.find(item => item.id === backendId);
+  if (backend?.capabilities.get("input.text")?.supported === true) return JSON.stringify([backend.id, backend.instanceGeneration]);
+}
+
+function creationTargetKey(snapshot: AppSnapshot, target: TargetView): string | undefined {
+  const backend = snapshot.backends.find(item => item.id === target.backendId);
+  if (backend?.capabilities.get("input.text")?.supported === true && target.revision > 0n && target.workspaceId) {
+    return JSON.stringify([target.id, target.revision.toString(), target.workspaceId, target.backendId, backend.instanceGeneration]);
+  }
+}
+
+export function offlineDialogueDestination(snapshot: AppSnapshot, id: string, backendId: string): QueuedTaskDestination | undefined {
+  const target = snapshot.targets.find(item => item.id === id && !item.archived && !item.trusted && !item.remoteWorkspace && item.backendId === backendId);
+  const workspace = target && snapshot.workspaces.find(item => item.id === target.workspaceId && item.targetId === id);
+  if (!target || workspace?.kind !== "managedDialogue" || workspace.trusted || workspace.remoteWorkspace) return;
+  const key = creationTargetKey(snapshot, target);
+  if (key) return { id, revision: target.revision, key };
+}
+
+export function queuedCreationDraft(row: QueuedTaskCreation): NewSessionDraft | undefined {
+  if (!row.dialogueTargetOperationId) return row.draft;
+  return row.destination ? { ...row.draft, targetId: row.destination.id, expectedTargetRevision: row.destination.revision } : undefined;
 }
 
 export function canCancelQueuedTaskCreation(row: QueuedTaskCreation): boolean {
   const payload = row.mutation?.payload;
-  return !row.failure && !row.cancelRequested && (!row.mutation || payload?.case === "createSession"
+  return !row.failure && !row.cancelRequested && !(row.destinationStarted && !row.destination) && (!row.mutation || payload?.case === "createSession"
     && !payload.value.provisionalDraftId && !payload.value.reuseProvisionalSessionId
     && row.draft.initialPlacement !== "dialogue");
 }
@@ -50,17 +82,18 @@ export function queuedTaskCreationView(row: QueuedTaskCreation, form: NewSession
   return {
     operationId: row.operationId,
     preview: form.text.replace(/\s+/gu, " ").trim().slice(0, 120) || form.attachments[0]?.file.name || row.draft.name,
-    state: row.failure ?? (row.cancelRequested ? "cancelling" : row.mutation ? "creating" : "queued"),
+    state: row.failure ?? (row.cancelRequested ? "cancelling" : row.mutation || row.destinationStarted ? "creating" : "queued"),
     canCancel: canCancelQueuedTaskCreation(row)
   };
 }
 
 export function queuedTaskCreationReceipt(row: QueuedTaskCreation, connectionId: string, operation?: Operation): TaskCreationObservation {
   const mutation = operation?.mutation, payload = mutation?.payload;
+  const draft = queuedCreationDraft(row);
   if (!operation || operation.operationId !== row.operationId || operation.connectionId !== connectionId || !row.mutation
-    || !mutation || payload?.case !== "createSession" || payload.value.targetId !== row.draft.targetId || payload.value.backendId !== row.backendId
-    || !mutation.preconditions.some(item => item.entity?.kind === EntityKind.TARGET && item.entity.id === row.draft.targetId
-      && item.expectedRevision?.value === row.draft.expectedTargetRevision)
+    || !draft || !mutation || payload?.case !== "createSession" || payload.value.targetId !== draft.targetId || payload.value.backendId !== row.backendId
+    || !mutation.preconditions.some(item => item.entity?.kind === EntityKind.TARGET && item.entity.id === draft.targetId
+      && item.expectedRevision?.value === draft.expectedTargetRevision)
     || sha256HexSync(toBinary(OperationMutationSchema, mutation)) !== sha256HexSync(toBinary(OperationMutationSchema, row.mutation))) return { state: "unconfirmed" };
   if (operation.state === OperationState.SUCCEEDED) {
     const result = operation.result?.payload;
@@ -71,7 +104,7 @@ export function queuedTaskCreationReceipt(row: QueuedTaskCreation, connectionId:
       const backendMatches = session.backendId === row.backendId || !!request.taskModelGroup && !!session.backendId
         && session.nativeBinding?.backendId === session.backendId;
       if (!generation || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER) || generation !== observed || !backendMatches
-        || session.targetId !== row.draft.targetId || session.archived || session.state === SessionState.CLOSED
+        || session.targetId !== draft.targetId || session.archived || session.state === SessionState.CLOSED
         || session.permissionMode !== request.permissionMode || session.planMode !== request.planMode
         || model && (session.model?.model?.providerId !== model.providerId || session.model?.model?.modelId !== model.modelId)) return { state: "bindingChanged" };
       return { state: "created", sessionId: session.sessionId, backendId: session.backendId, generation };
@@ -89,6 +122,7 @@ interface QueuedTaskCreationAccess {
   targetCurrent(row: QueuedTaskCreation): boolean;
   firstInputKey(row: QueuedTaskCreation, binding: Extract<TaskCreationObservation, { state: "created" }>): string | undefined;
   prepare(draft: NewSessionDraft, signal: AbortSignal): Promise<OperationMutation>;
+  resolveDialogue?(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination | undefined>;
   read(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   submit(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   cancel(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
@@ -102,7 +136,7 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
     if (record.failure) continue;
     let row = record;
     const assertCurrent = () => { if (signal.aborted || !access.current()) throw new Error("The original task creation connection changed."); };
-    const update = async (patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure">>) => {
+    const update = async (patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure" | "destination" | "destinationStarted">>) => {
       assertCurrent();
       const saved = await local.updateQueuedTaskCreation(profile, row, patch);
       if (!saved) throw new Error("The queued task changed in another window.");
@@ -125,12 +159,21 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
           else await update({ failure: "projectChanged" });
           continue;
         }
+        if (row.dialogueTargetOperationId && !row.destination) {
+          if (!access.resolveDialogue) { retry = true; continue; }
+          if (!row.destinationStarted) await update({ destinationStarted: true });
+          const destination = await access.resolveDialogue(row, signal);
+          if (!destination) { retry = true; continue; }
+          await update({ destination });
+        }
         if (!row.mutation) {
+          const submissionDraft = queuedCreationDraft(row);
+          if (!submissionDraft || !access.targetCurrent(row)) { await update({ failure: "projectChanged" }); continue; }
           const preparation = new ProvisionalDraftTask({ api: access.preparationApi, read: () => row.preparation,
             save: value => update({ preparation: value }), isCurrent: () => !signal.aborted && access.current() && access.targetCurrent(row) });
-          if (row.draft.taskModelGroup && !await preparation.retire()) { retry = true; continue; }
-          const prepared = row.draft.taskModelGroup ? {} : await preparation.take(row.draft, row.operationId);
-          const mutation = await access.prepare({ ...row.draft, ...prepared }, signal);
+          if (submissionDraft.taskModelGroup && !await preparation.retire()) { retry = true; continue; }
+          const prepared = submissionDraft.taskModelGroup ? {} : await preparation.take(submissionDraft, row.operationId);
+          const mutation = await access.prepare({ ...submissionDraft, ...prepared }, signal);
           if (!access.targetCurrent(row)) throw new Error("The original project changed while preparing the queued task.");
           await update({ mutation });
         }
