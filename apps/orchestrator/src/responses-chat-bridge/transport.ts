@@ -29,7 +29,8 @@ export function prepareChatCompletion(
   const deepSeek = official && options.endpoint.hostname === "api.deepseek.com" && /^deepseek/iu.test(options.modelId);
   const gemini = official && options.endpoint.hostname === "generativelanguage.googleapis.com"
     && /^\/v1(?:beta)?\/openai\/chat\/completions\/?$/u.test(options.endpoint.pathname) && /^gemini-/iu.test(options.modelId);
-  return translateResponsesRequestWithContext(body as unknown as ResponsesRequest, {
+  const request = options.codexHistory === true ? codexPromptTools(body) : body;
+  return translateResponsesRequestWithContext(request as unknown as ResponsesRequest, {
     capabilities: {
       developerRole: "system",
       maxTokensField: "max_tokens",
@@ -46,6 +47,28 @@ export function prepareChatCompletion(
 function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
+}
+
+function codexPromptTools(body: Record<string, unknown>): Record<string, unknown> {
+  const input = body["input"];
+  if (!Array.isArray(input)) return body;
+  const isDeclaration = (item: unknown) => record(item)?.["type"] === "additional_tools";
+  const index = input.findIndex(isDeclaration);
+  if (index < 0) return body;
+  const declaration = record(input[index]);
+  const prefix = input.slice(0, index);
+  const history = input.slice(index + 1);
+  // Responses Lite carries the current turn's tools in a developer prefix.
+  // Only that prefix may add callable tools. Imported history supplies none.
+  if (declaration?.["role"] !== "developer" || !Array.isArray(declaration["tools"])
+    || !prefix.every(item => {
+      const message = record(item);
+      return message?.["type"] === "message" && (message["role"] === "developer" || message["role"] === "system");
+    }) || history.some(isDeclaration)) {
+    throw new UnsupportedResponsesFeatureError("input.additional_tools");
+  }
+  const tools = Array.isArray(body["tools"]) ? body["tools"] : [];
+  return { ...body, input: [...prefix, ...history], tools: [...tools, ...declaration["tools"]] };
 }
 
 interface ChatResponseSource {

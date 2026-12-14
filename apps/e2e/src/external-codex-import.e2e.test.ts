@@ -68,6 +68,9 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
     expect(fixture.providerRequests).toHaveLength(0);
     const selected = await submit(owner.clients.operation, owner.connectionId, modelMutation(sessionId, providerId, REAL_PI_MODEL_ID, "", false));
     expect(selected.state, selected.error?.code).toBe(OperationState.SUCCEEDED);
+    const selectedRuntime = fixture.application.sessionHost.getSessionRuntimeControl(sessionId);
+    expect(selectedRuntime.effective).toMatchObject({ providerId, modelId: REAL_PI_MODEL_ID });
+    expect(selectedRuntime.pending).toBeUndefined();
     expect(await readFile(source.path)).toEqual(sourceBytes);
 
     await fixture.close({ removeRoot: false });
@@ -81,7 +84,7 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
     const runId = queueRunIdFrom(sent);
     const { run } = await waitFor(() => clients.run.getRun({ runId }), reply => [RunState.SUCCEEDED, RunState.FAILED, RunState.ABORTED].some(state => state === reply.run?.state),
       "the first Codex turn after the cold import restart", 45_000);
-    expect(run?.state, run?.error?.code).toBe(RunState.SUCCEEDED);
+    expect(run?.state, JSON.stringify({ code: run?.error?.code, providerRequests: fixture.providerRequests.length })).toBe(RunState.SUCCEEDED);
     expect(fixture.application.store.getSession(sessionId).descriptor.binding.nativeSessionId).toBe(binding.nativeSessionId);
     expect(fixture.providerRequests).toHaveLength(1);
     const request = JSON.stringify(fixture.providerRequests[0]?.body);
@@ -90,8 +93,12 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
     expect(request).toContain(nextPrompt);
     expect(request).not.toContain("Session handoff · internal context");
     const timeline = await clients.session.listSessionTimeline({ sessionId, limit: 120 });
-    expect(timeline.events.filter(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.USER
-      && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === originalPrompt))).toHaveLength(1);
+    expect(timeline.events.flatMap(event => event.payload?.kind.case === "externalHistoryImportBoundary" ? [event.payload.kind.value] : []))
+      .toMatchObject([{ finished: false }, { finished: true, nativeSession: true }]);
+    expect(timeline.events.filter(event => event.payload?.kind.case === "messageStarted"
+      && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === originalPrompt))).toHaveLength(1);
+    expect(timeline.events.filter(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT
+      && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === originalAnswer))).toHaveLength(1);
     expect(await readFile(source.path)).toEqual(sourceBytes);
   } finally {
     try { await fixture?.close({ removeRoot: false }); }

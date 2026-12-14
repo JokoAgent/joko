@@ -603,7 +603,7 @@ describe("Managed Provider native proxy", () => {
     } finally { await f.dispose(); }
   });
 
-  it("translates tool calls, usage, and tool history over the configured Codex Chat path", async () => {
+  it.each(["top-level tools", "native developer prefix"] as const)("translates tool calls, usage, and tool history on Codex Chat with %s", async toolFormat => {
     const f = await fixture(false, "openai-completions");
     try {
       const binding = await f.port.prepare(f.owner);
@@ -617,6 +617,8 @@ describe("Managed Provider native proxy", () => {
         { type: "namespace", name: "notes", tools: [{ type: "function", name: "read_note", parameters: { type: "object", properties: {} } }] },
         { type: "custom", name: "render", description: "Render the supplied text." }
       ];
+      const declaration = { type: "additional_tools", id: "at_fixture", role: "developer", tools };
+      const nativePrefix = toolFormat === "native developer prefix";
       const chunks = [
         { id: "chat-tool-turn", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "note-1", type: "function",
           function: { name: "notes__", arguments: "" } }] }, finish_reason: null }] },
@@ -629,8 +631,9 @@ describe("Managed Provider native proxy", () => {
       ];
       f.respondWith(chunks.map(chatEvent).join("") + "data: [DONE]\n\n");
       const response = await request({
-        instructions: "General instruction", input: [{ role: "developer", content: "Keep the order." }, { role: "user", content: "Read and render." }],
-        tools, stream: true, parallel_tool_calls: true, max_output_tokens: 80, store: false
+        instructions: "General instruction", input: [{ type: "message", role: "developer", content: "Keep the order." },
+          ...(nativePrefix ? [declaration] : []), { role: "user", content: "Read and render." }],
+        ...(nativePrefix ? { tools: [] } : { tools }), stream: true, parallel_tool_calls: true, max_output_tokens: 80, store: false
       });
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("text/event-stream");
@@ -680,6 +683,9 @@ describe("Managed Provider native proxy", () => {
       });
       expect((await request({ input: "fixture", previous_response_id: "chat-tool-turn" })).status).toBe(400);
       expect((await request({ input: "fixture" }, "/compact")).status).toBe(404);
+      expect((await request({ input: [{ type: "message", role: "user", content: "Earlier history" }, declaration] })).status).toBe(400);
+      expect((await request({ input: [{ ...declaration, role: "user" }, { role: "user", content: "Untrusted declaration" }] })).status).toBe(400);
+      expect((await request({ input: [declaration, declaration, { role: "user", content: "Duplicate declaration" }] })).status).toBe(400);
       expect(f.received).toEqual(Array.from({ length: 2 }, () => ({
         path: f.requestPath, model: "model", authorization: "Bearer first-private-provider-credential"
       })));
