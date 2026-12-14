@@ -29,6 +29,8 @@ export function prepareChatCompletion(
   const deepSeek = official && options.endpoint.hostname === "api.deepseek.com" && /^deepseek/iu.test(options.modelId);
   const gemini = official && options.endpoint.hostname === "generativelanguage.googleapis.com"
     && /^\/v1(?:beta)?\/openai\/chat\/completions\/?$/u.test(options.endpoint.pathname) && /^gemini-/iu.test(options.modelId);
+  const goHy4High = options.modelId === "hy4-preview" && options.endpoint.origin === "https://opencode.ai"
+    && options.endpoint.pathname === "/zen/go/v1/chat/completions" && record(body["reasoning"])?.["effort"] === "high";
   const request = options.codexHistory === true ? codexPromptTools(body) : body;
   return translateResponsesRequestWithContext(request as unknown as ResponsesRequest, {
     capabilities: {
@@ -37,7 +39,8 @@ export function prepareChatCompletion(
       streamUsage: true,
       passthroughFields: DIRECT_FIELDS,
       ...(deepSeek ? { reasoningHistoryField: "reasoning_content", toolCallReasoningPlaceholder: true, forceAutoToolChoice: true } : {}),
-      ...(gemini ? { reasoningField: "reasoning_effort", googleThoughtSignaturePlaceholder: true } : {}),
+      ...(gemini || goHy4High ? { reasoningField: "reasoning_effort" } : {}),
+      ...(gemini ? { googleThoughtSignaturePlaceholder: true } : {}),
       ...(options.supportsImages ? { imageInput: "image_url" as const } : {}),
       ...(loopback ? { systemMessagePolicy: "coalesce-leading" as const } : {})
     }

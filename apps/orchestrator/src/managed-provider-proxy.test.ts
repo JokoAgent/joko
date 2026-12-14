@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { OperationalStore } from "@joko/store";
 import { createCodexAdapter } from "@joko/adapter-codex";
-import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-claude-code";
+import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
 import { modelTokenPricesAt } from "@joko/core";
 import type { AdapterContext, EventPayload, ManagedProviderRouteOwner, NativeSessionBinding, SessionDescriptor, TargetDescriptor } from "@joko/core";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
@@ -289,6 +289,56 @@ describe("Managed Provider native proxy", () => {
         expect(f.received).toHaveLength(1);
       } finally { lease.release(); binding.dispose(); }
     } finally { await f.dispose(); }
+  });
+
+  it.each([
+    { baseUrl: "https://opencode.ai/zen/go/v1", effort: "high", wireEffort: "high" },
+    { baseUrl: "https://opencode.ai/zen/go/v1", effort: undefined, wireEffort: undefined },
+    { baseUrl: "https://opencode.ai/another/v1", effort: "high", wireEffort: undefined },
+    { baseUrl: "https://proxy.example/zen/go/v1", effort: "high", wireEffort: undefined }
+  ])("sends the OpenCode Go Hy4 request at $baseUrl with $effort only on its declared route", async ({ baseUrl, effort, wireEffort }) => {
+    const modelId = "hy4-preview";
+    const f = await fixture(false, "openai-completions", "saved-go", null, "anthropic-messages", { baseUrl, modelId });
+    const { owner, providers } = f;
+    const port = f.proxy.createRuntime({ backendId: owner.backendId, generation: owner.backendInstanceGeneration,
+      clientProtocol: "anthropic-messages", support: CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, assertCurrent() {} });
+    try {
+      const current = providers.get(owner.backendId, owner.providerId);
+      await providers.upsertConfiguration({
+        providerId: owner.providerId, displayName: "OpenCode Go", kind: "custom_endpoint", enabled: true, expectedVersion: current.version,
+        runtimes: [{ backendId: owner.backendId, credentialOrigin: new URL(baseUrl).origin, credentialBindings: { PROVIDER_KEY: "credential-0" },
+          provider: { id: owner.providerId, api: "anthropic-messages", baseUrl: new URL("/zen/go", baseUrl).href,
+            apiKeyEnv: "PROVIDER_KEY", catalogPresetId: "opencode-go",
+            models: [{ id: modelId, api: "openai-completions", baseUrl, input: ["text"], contextWindow: 1_024_000, maxTokens: 64_000,
+              reasoning: true, defaultEffort: "high", thinkingLevelMap: { low: null, medium: null, high: "high", xhigh: null, max: null } }] } }]
+      });
+      const binding = await port.prepare(owner);
+      expect(binding.protocol).toBe("openai-completions");
+      expect(binding.model.defaultEffort).toBe("high");
+      expect(claudeManagedThinkingLevels(binding.model.thinkingLevels, binding.thinkingLevelMap)).toEqual(["high"]);
+      const lease = await binding.activate({ operationId: "hy4-preview-turn", signal: new AbortController().signal, assertCurrent() {} });
+      try {
+        const prompt = "Use the saved Hy4 preview.";
+        const reply = "Reply from this Go route.";
+        f.respondWith(chatEvent({ id: "go-chat", choices: [{ index: 0, delta: { content: reply }, finish_reason: null }] })
+          + chatEvent({ id: "go-chat", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) + "data: [DONE]\n\n");
+        const response = await fetch(binding.baseUrl + "/v1/messages", {
+          method: "POST", headers: { "content-type": "application/json", "x-api-key": port.environment[port.secretEnvironmentNames[0]!]! },
+          body: JSON.stringify({ model: modelId, messages: [{ role: "user", content: prompt }], max_tokens: 4_096, stream: true,
+            ...(effort === undefined ? {} : { thinking: { type: "adaptive" }, output_config: { effort: binding.thinkingLevelMap[effort] } }) })
+        });
+        expect(response.status).toBe(200);
+        expect(responsesEvents(await response.text())).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: "content_block_delta", delta: { type: "text_delta", text: reply } }), { type: "message_stop" }
+        ]));
+        expect(f.received).toEqual([{ path: new URL(baseUrl).pathname + "/chat/completions", model: modelId,
+          authorization: "Bearer first-private-provider-credential" }]);
+        expect(f.forwardedClaudeKeys).toEqual([undefined]);
+        expect(f.receivedBodies[0]).toMatchObject({ model: modelId, messages: [{ role: "user", content: prompt }], stream: true });
+        if (wireEffort === undefined) expect(f.receivedBodies[0]).not.toHaveProperty("reasoning_effort");
+        else expect(f.receivedBodies[0]).toHaveProperty("reasoning_effort", wireEffort);
+      } finally { lease.release(); binding.dispose(); }
+    } finally { port.dispose(); await f.dispose(); }
   });
 
   it.each([
