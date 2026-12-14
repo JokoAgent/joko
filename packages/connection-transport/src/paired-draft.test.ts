@@ -63,19 +63,22 @@ it("leaves a legacy node's local draft alone and stops polling the missing metho
   } finally { stop(); vi.useRealTimers(); }
 });
 
-it.each(["session", "artifact", "workspace", "resource"] as const)("retains local %s references until the node advertises lossless support", async kind => {
+it.each(["session", "artifact", "workspace", "resource", "indexed"] as const)("retains local %s references until the node advertises lossless support", async kind => {
   vi.useFakeTimers();
   const position = { label: "Earlier task", start: 0, end: 13 };
   const mentions = {
     session: { sessionMentions: [{ sessionId: "source", ...position }] },
     artifact: { artifactMentions: [{ sourceSessionId: "source", artifactId: "artifact", ...position }] },
     workspace: { workspaceMentions: [{ workspaceId: "workspace", relativePath: "Earlier task", ...position }] },
-    resource: { resourceMentions: [{ resourceId: "resource", discoveredRevision: "revision", resourceVersion: 1n, runtimeGeneration: 1n, ...position }] }
+    resource: { resourceMentions: [{ resourceId: "resource", discoveredRevision: "revision", resourceVersion: 1n, runtimeGeneration: 1n, ...position }] },
+    indexed: { sessionMentions: [{ sessionId: "source", textSpanIndex: 1, ...position }] }
   };
-  const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "@Earlier task" } }],
+  const draft = create(PairedComposerDraftSchema, { spans: [
+    ...(kind === "indexed" ? [{ value: { case: "pastedText" as const, value: "kept separately" } }] : []),
+    { value: { case: "text", value: "@Earlier task" } }],
     ...mentions[kind] });
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-  const read = vi.fn(async () => create(ComposerDraftStateSchema));
+  const read = vi.fn(async () => create(ComposerDraftStateSchema, { supportsSessionMentions: kind === "indexed" }));
   const write = vi.fn(), install = vi.fn(), checkpoint = vi.fn(), notify = vi.fn();
   const stop = followPairedDraft({ sessionId: "s", current: () => true, open: async () => ({ read, write, checkpoint }),
     digest: hash, encode: async () => draft, install, notify });

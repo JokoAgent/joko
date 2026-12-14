@@ -57,18 +57,20 @@ message ComposerDraftFile {
 message ComposerDraftSessionMention {
   string session_id = 1;
   string label = 2;
-  // UTF-16 offsets in the trimmed plain draft, using @ followed by the label.
+  // UTF-16 offsets in the trimmed plain draft, or within the indexed text span.
   uint32 start = 3;
   uint32 end = 4;
+  optional uint32 text_span_index = 5;
 }
 
 message ComposerDraftArtifactMention {
   string artifact_id = 1;
   string source_session_id = 2;
   string label = 3;
-  // UTF-16 offsets in the trimmed plain draft, using @ followed by the label.
+  // UTF-16 offsets in the trimmed plain draft, or within the indexed text span.
   uint32 start = 4;
   uint32 end = 5;
+  optional uint32 text_span_index = 6;
 }
 
 message ComposerDraftWorkspaceMention {
@@ -77,9 +79,10 @@ message ComposerDraftWorkspaceMention {
   string label = 3;
   bool directory = 4;
   WorkspaceLineRange line_range = 5;
-  // UTF-16 offsets in the trimmed plain draft, including the directory or line suffix.
+  // UTF-16 offsets in the trimmed plain draft or the indexed text span, including the suffix.
   uint32 start = 6;
   uint32 end = 7;
+  optional uint32 text_span_index = 8;
 }
 
 message ComposerDraftResourceMention {
@@ -88,9 +91,10 @@ message ComposerDraftResourceMention {
   uint64 resource_version = 3;
   uint64 runtime_generation = 4;
   string label = 5;
-  // UTF-16 offsets in the trimmed plain draft, using @ followed by the label.
+  // UTF-16 offsets in the trimmed plain draft, or within the indexed text span.
   uint32 start = 6;
   uint32 end = 7;
+  optional uint32 text_span_index = 8;
 }
 
 message PairedComposerDraft {
@@ -130,6 +134,7 @@ message ComposerDraftState {
   optional bool supports_artifact_mentions = 7;
   optional bool supports_workspace_mentions = 8;
   optional bool supports_resource_mentions = 9;
+  optional bool supports_indexed_mentions = 10;
 }
 
 // The ordinary creation form of this paired node's owner. Exclusive with
@@ -147,6 +152,7 @@ message GetComposerDraftRequest {
   bool supports_artifact_mentions = 6;
   bool supports_workspace_mentions = 7;
   bool supports_resource_mentions = 8;
+  bool supports_indexed_mentions = 9;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -163,6 +169,7 @@ message WriteComposerDraftRequest {
   bool supports_artifact_mentions = 8;
   bool supports_workspace_mentions = 9;
   bool supports_resource_mentions = 10;
+  bool supports_indexed_mentions = 11;
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 

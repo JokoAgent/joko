@@ -11,6 +11,7 @@ import {
   composerDraftFileDigest,
   pairedDraftBytes,
   pairedDraftFileCount,
+  pairedDraftHasIndexedMentions,
   type ComposerDraftSummary,
   type GetComposerDraftRequest,
   type ListComposerDraftsResponse,
@@ -123,10 +124,11 @@ export function composerDraftService(
       if (!permitted) throw new ConnectError("The original draft workspace is unavailable.", Code.PermissionDenied);
     }
   };
-  const assertEditorReferenceSupport = (editor: { supportsArtifactMentions: boolean; supportsWorkspaceMentions: boolean; supportsResourceMentions: boolean },
+  const assertEditorReferenceSupport = (editor: { supportsArtifactMentions: boolean; supportsWorkspaceMentions: boolean; supportsResourceMentions: boolean;
+    supportsIndexedMentions: boolean },
     draft?: PairedComposerDraft) => {
     if (draft && (draft.artifactMentions.length && !editor.supportsArtifactMentions || draft.workspaceMentions.length && !editor.supportsWorkspaceMentions
-      || draft.resourceMentions.length && !editor.supportsResourceMentions)) {
+      || draft.resourceMentions.length && !editor.supportsResourceMentions || !editor.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft))) {
       throw new ConnectError("This editor cannot keep structured references in paired drafts.", Code.FailedPrecondition);
     }
   };
@@ -174,12 +176,14 @@ export function composerDraftService(
         }
       }
       return { state: { revision, digest: headDigest, writerDeviceId, draft, supportsSessionMentions: true, supportsArtifactMentions: true,
-        supportsWorkspaceMentions: true, supportsResourceMentions: true, fileDigests: request.includeFileDigests ? hashes : undefined } };
+        supportsWorkspaceMentions: true, supportsResourceMentions: true, supportsIndexedMentions: true,
+        fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
       const { owner, deviceId } = authorize(context, request);
       if (request.expectedRevision === undefined) throw new ConnectError("Missing draft revision.", Code.InvalidArgument);
-      const needsBase = request.change.case === "patch" || !request.supportsArtifactMentions || !request.supportsWorkspaceMentions || !request.supportsResourceMentions;
+      const needsBase = request.change.case === "patch" || !request.supportsArtifactMentions || !request.supportsWorkspaceMentions
+        || !request.supportsResourceMentions || !request.supportsIndexedMentions;
       const base = needsBase ? store.readComposerDraft(owner, true) : undefined;
       if (base && base.revision !== request.expectedRevision) throw new ConnectError("Draft revision changed.", Code.Aborted);
       const previous = base?.body && fromBinary(PairedComposerDraftSchema, base.body);

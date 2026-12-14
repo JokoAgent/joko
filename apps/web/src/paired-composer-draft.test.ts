@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { ComposerDraftFileSchema, ComposerDraftImageAnnotationSchema, LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes, pairedDraftFileBytes } from "@joko/contracts";
 import { expect, it } from "vitest";
-import { composerDocumentQuotes } from "./composer-quote-document.js";
+import { composerDocumentQuotes, serializeComposerDocument } from "./composer-quote-document.js";
 import { editImageAttachment } from "./image-attachment.js";
 import { decodeWebDraft, encodeNewComposerDraft, encodeWebDraft } from "./paired-composer-draft.js";
 
@@ -59,6 +59,35 @@ it("keeps typed task identities for repeated labels across multiline new and exi
     .toEqual([["first", { from: from[0], to: from[0]! + token.length }], ["second", { from: from[1], to: from[1]! + token.length }]]);
   expect(await encodeWebDraft(restored, signal)).toEqual(wire);
   await expect(encodeNewComposerDraft({ ...source, inlineMentionRanges: source.inlineMentionRanges.slice(1) }, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+});
+
+it("preserves indexed mentions on both sides of selection and pasted-text atoms", async () => {
+  const first = "Look 🎨 @Case notes ", second = " continue in @guide file.md:21–27\n";
+  const last = " with @Background task";
+  const wire = create(PairedComposerDraftSchema, { spans: [
+    { value: { case: "text", value: first } },
+    { value: { case: "reference", value: { sourceSessionId: "source", messageId: "m", eventId: "e", label: "user", role: "user", excerpt: "copied selection" } } },
+    { value: { case: "text", value: second } },
+    { value: { case: "pastedText", value: "pasted\nblock" } },
+    { value: { case: "text", value: last } }
+  ], artifactMentions: [{ artifactId: "notes", sourceSessionId: "source", label: "Case notes", textSpanIndex: 0, start: first.indexOf("@"), end: first.length - 1 }],
+    workspaceMentions: [{ workspaceId: "work", relativePath: "src/guide file.md", label: "guide file.md",
+      lineRange: { startLine: 21, endLine: 27 }, textSpanIndex: 2, start: second.indexOf("@"), end: second.length - 1 }],
+    sessionMentions: [{ sessionId: "background", label: "Background task", textSpanIndex: 4, start: last.indexOf("@"), end: last.length }]
+  });
+  const restored = decodeWebDraft(wire, "prompt", { images: false, files: false });
+  expect(restored.text).toBe('Look 🎨 @"Case notes" \n continue in @"src/guide file.md":21–27\npasted\nblock with @"Background task"');
+  expect(composerDocumentQuotes(restored.editorDocument)).toMatchObject([{ kind: "message", text: "copied selection", sourceEventId: "e" }]);
+  const sent = serializeComposerDocument(restored.editorDocument, restored.inlineMentionRanges);
+  expect(sent.mentionRanges?.map(({ start, end }) => sent.text.slice(start, end)))
+    .toEqual(['@"Case notes"', '@"src/guide file.md":21–27', '@"Background task"']);
+  const signal = new AbortController().signal;
+  expect(await encodeWebDraft(restored, signal)).toEqual(wire);
+  expect(await encodeNewComposerDraft(restored, signal)).toEqual(wire);
+  expect(() => pairedDraftBytes(undefined, wire)).not.toThrow();
+  wire.workspaceMentions[0]!.textSpanIndex = 1;
+  expect(() => pairedDraftBytes(undefined, wire)).toThrow(LocalOnlyDraft);
+  expect(() => decodeWebDraft(wire, "prompt", { images: false, files: false })).toThrow(LocalOnlyDraft);
 });
 
 it("keeps original artifact owners when the draft mixes equal artifact and task labels", async () => {

@@ -79,13 +79,19 @@ export function pairedDraftPlainText(body: PairedComposerDraft): string {
   }).join("");
 }
 
+export function pairedDraftHasIndexedMentions(body: PairedComposerDraft): boolean {
+  return [body.sessionMentions, body.artifactMentions, body.workspaceMentions, body.resourceMentions]
+    .some(mentions => mentions.some(mention => mention.textSpanIndex !== undefined));
+}
+
 export function pairedDraftInlineMentions(body: PairedComposerDraft) {
   return [
     ...body.sessionMentions.map(value => ({ kind: "session" as const, value })),
     ...body.artifactMentions.map(value => ({ kind: "artifact" as const, value })),
     ...body.workspaceMentions.map(value => ({ kind: "workspace" as const, value })),
     ...body.resourceMentions.map(value => ({ kind: "resource" as const, value }))
-  ].sort((left, right) => left.value.start - right.value.start);
+  ].sort((left, right) => (left.value.textSpanIndex ?? 0) - (right.value.textSpanIndex ?? 0)
+    || left.value.start - right.value.start);
 }
 
 export function composerDraftFileDigest(file: ComposerDraftFile, digest: (bytes: Uint8Array) => string): string {
@@ -130,10 +136,15 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
   if (mentions.some(list => list.length > 0)) {
     if (mentions.reduce((total, list) => total + list.length, 0) > 32) throw invalid();
     for (const list of mentions) {
-      if (list.some((item, index) => index > 0 && item.start < list[index - 1]!.end)) throw invalid();
+      for (let index = 1; index < list.length; index += 1) {
+        const previous = list[index - 1]!, item = list[index]!;
+        const previousSpan = previous.textSpanIndex ?? 0, span = item.textSpanIndex ?? 0;
+        if (span < previousSpan || span === previousSpan && item.start < previous.end) throw invalid();
+      }
     }
-    const text = pairedDraftPlainText(body).trim();
-    let end = 0;
+    const mixed = body.spans.some(span => span.value.case !== "text");
+    const plain = mixed ? "" : pairedDraftPlainText(body).trim();
+    let previousSpan: number | undefined, end = 0;
     for (const mention of pairedDraftInlineMentions(body)) {
       switch (mention.kind) {
         case "session":
@@ -154,11 +165,18 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
         }
       }
       const { value } = mention;
+      const { textSpanIndex } = value;
+      if (mixed !== (textSpanIndex !== undefined) || textSpanIndex !== undefined && !Number.isSafeInteger(textSpanIndex)) throw invalid();
+      const span = textSpanIndex === undefined ? undefined : body.spans[textSpanIndex]?.value;
+      if (textSpanIndex !== undefined && span?.case !== "text") throw invalid();
+      const text = span?.case === "text" ? span.value : plain;
+      if (textSpanIndex !== previousSpan) end = 0;
       const token = mention.kind === "workspace" ? pairedDraftWorkspaceMentionToken(mention.value) : pairedDraftSessionMentionToken(value.label);
       if (!Number.isSafeInteger(value.start) || !Number.isSafeInteger(value.end)
         || value.start < end || value.end <= value.start || value.end > text.length
         || text.slice(value.start, value.end) !== token) throw invalid();
       end = value.end;
+      previousSpan = textSpanIndex;
     }
   }
   for (const file of body.files) {

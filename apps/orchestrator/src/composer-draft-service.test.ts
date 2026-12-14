@@ -149,19 +149,25 @@ it("keeps task mentions in saved and patched drafts and rechecks the original ta
     for (const scope of scopes) {
       await client.writeComposerDraft({ ...scope, expectedRevision: 0n, change: { case: "save", value: body } }, web);
       const { state } = await client.getComposerDraft({ ...scope, includeDraft: true, includeFileDigests: true }, mobile);
-      expect(state).toMatchObject({ draft: body, revision: 1n, supportsSessionMentions: true });
-      const edited = create(PairedComposerDraftSchema, { sessionMentions: body.sessionMentions, files: body.files,
-        spans: [{ value: { case: "text", value: "@Earlier task, continue" } }] });
+      expect(state).toMatchObject({ draft: body, revision: 1n, supportsSessionMentions: true, supportsIndexedMentions: true });
+      const edited = create(PairedComposerDraftSchema, { sessionMentions: body.sessionMentions.map(mention => ({ ...mention, textSpanIndex: 1 })), files: body.files,
+        spans: [{ value: { case: "pastedText", value: "kept separately" } }, { value: { case: "text", value: "@Earlier task, continue" } }] });
       const patch = pairedDraftPatch(edited, hash(pairedDraftBytes(scope.sessionId, edited)), state!.fileDigests, hash);
       expect(patch?.files[0]?.source).toEqual({ case: "previousIndex", value: 0 });
-      expect(patch?.sessionMentions).toEqual(body.sessionMentions);
+      expect(patch?.sessionMentions).toEqual(edited.sessionMentions);
+      const capable = { ...scope, supportsIndexedMentions: true };
       sourceShared = false;
       await expect(client.getComposerDraft({ ...scope, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
-      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile))
+      await expect(client.writeComposerDraft({ ...capable, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile))
         .rejects.toMatchObject({ code: Code.PermissionDenied });
       sourceShared = true;
-      await client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile);
-      expect((await client.getComposerDraft({ ...scope, includeDraft: true }, web)).state).toMatchObject({ draft: edited, revision: 2n });
+      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile))
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await client.writeComposerDraft({ ...capable, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile);
+      await expect(client.getComposerDraft({ ...scope, includeDraft: true }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 2n, change: { case: "clear", value: true } }, web))
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect((await client.getComposerDraft({ ...capable, includeDraft: true }, web)).state).toMatchObject({ draft: edited, revision: 2n });
     }
   } finally { store.close(); }
 });

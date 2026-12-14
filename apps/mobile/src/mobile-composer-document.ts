@@ -93,6 +93,12 @@ export type MobileComposerMention = MobileComposerSessionMention
   | MobileComposerResourceMention
   | MobileComposerArtifactMention;
 
+/** Newlines supplied by the editor to present a paired inline quote as a block. */
+interface PairedQuotePadding {
+  readonly before: 0 | 1 | 2;
+  readonly after: 0 | 1 | 2;
+}
+
 export interface MobileComposerQuoteAtom {
   readonly kind: "quote";
   readonly atomId: string;
@@ -104,6 +110,7 @@ export interface MobileComposerQuoteAtom {
   readonly text: string;
   readonly start: number;
   readonly end: number;
+  readonly pairedPadding?: PairedQuotePadding;
 }
 
 /** A copied file excerpt is quoted data, without message or file access authority. */
@@ -117,6 +124,7 @@ export interface MobileComposerFileQuoteAtom {
   readonly text: string;
   readonly start: number;
   readonly end: number;
+  readonly pairedPadding?: PairedQuotePadding;
 }
 
 export interface MobileComposerPastedTextAtom {
@@ -422,9 +430,10 @@ export function mobileComposerDraftsEqual(left: MobileComposerDraft, right: Mobi
     })
     && first.atoms.every((atom, index) => {
       const candidate = second.atoms[index];
-      return candidate !== undefined && atom.kind === candidate.kind && atom.atomId === candidate.atomId
-        && atom.start === candidate.start && atom.end === candidate.end
-        && sameComposerAtomAuthority(atom, candidate);
+      if (candidate === undefined || atom.atomId !== candidate.atomId || atom.start !== candidate.start
+        || atom.end !== candidate.end || !sameComposerAtomAuthority(atom, candidate)) return false;
+      if (!isMobileComposerQuoteAtom(atom) || !isMobileComposerQuoteAtom(candidate)) return true;
+      return atom.pairedPadding?.before === candidate.pairedPadding?.before && atom.pairedPadding?.after === candidate.pairedPadding?.after;
     })
     && first.slashCommands.every((mark, index) => {
       const candidate = second.slashCommands[index];
@@ -1374,7 +1383,8 @@ function normalizeQuoteAtom(
     sourceMessageId: normalizeExactIdentity(atom.sourceMessageId, "quote source message", 1_024),
     sourceEventId: normalizeExactIdentity(atom.sourceEventId, "quote source Event", 1_024),
     sourceRole: atom.sourceRole,
-    text
+    text,
+    ...normalizePairedQuotePadding(atom.pairedPadding)
   };
 }
 
@@ -1402,8 +1412,16 @@ function normalizeFileQuoteAtom(atom: MobileComposerFileQuoteAtom): Omit<MobileC
     sourcePath,
     sourceSessionId: normalizeExactIdentity(atom.sourceSessionId, "quote source task", 1_024),
     ...(startLine === undefined ? {} : { startLine }),
-    ...(endLine === undefined ? {} : { endLine })
+    ...(endLine === undefined ? {} : { endLine }),
+    ...normalizePairedQuotePadding(atom.pairedPadding)
   };
+}
+
+function normalizePairedQuotePadding(padding?: PairedQuotePadding): { pairedPadding?: PairedQuotePadding } {
+  if (padding === undefined) return {};
+  const { before, after } = padding;
+  if (![0, 1, 2].includes(before) || ![0, 1, 2].includes(after)) throw new Error("The paired quote spacing is invalid.");
+  return before || after ? { pairedPadding: { before, after } } : {};
 }
 
 function normalizeFileQuoteSourcePath(value: string): string {

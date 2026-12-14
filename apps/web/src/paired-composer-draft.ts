@@ -153,12 +153,17 @@ export async function encodeNewComposerDraft(source: ComposerDraft, signal: Abor
   const original = normalizeComposerDocument(source.editorDocument, source.text);
   const quotes = composerDocumentQuotes(original);
   let index = 0;
-  const restored = decodeDraftDocument(body, () => quotes[index++]?.id ?? randomUuid());
+  const quoteId = () => quotes[index++]?.id ?? randomUuid();
+  const restored = body && containsInlineMentions(body) ? restoreInlineMentions(body, quoteId).editorDocument : decodeDraftDocument(body, quoteId);
   if (source.text !== composerDocumentPlainText(restored) || JSON.stringify(original) !== JSON.stringify(restored)) throw new LocalOnlyDraft();
   return body;
 }
 
 function encodeInlineMentions(source: ComposerDraft, body: PairedComposerDraft): void {
+  if (body.spans.some(span => span.value.case !== "text")) {
+    encodeIndexedMentions(source, body);
+    return;
+  }
   const raw = pairedDraftPlainText(body);
   const text = raw.trim();
   const ranges = normalizeComposerInlineMentionRanges(source.inlineMentionRanges, text, source.mentions);
@@ -170,36 +175,119 @@ function encodeInlineMentions(source: ComposerDraft, body: PairedComposerDraft):
     const mention = mentions.get(mentionId);
     if (!mention || mention.kind === "message") throw new LocalOnlyDraft();
     wire += text.slice(cursor, from);
-    const start = wire.length - leading;
-    if (mention.kind === "workspace") {
-      const suffix = workspaceLineSuffix(mention.lineRange);
-      if (!mention.workspaceId || !mention.label.endsWith(suffix)) throw new LocalOnlyDraft();
-      const metadata = { workspaceId: mention.workspaceId, relativePath: mention.reference,
-        label: mention.label.slice(0, mention.label.length - suffix.length), directory: mention.directory === true, lineRange: mention.lineRange };
-      if (mention.token !== webWorkspaceMentionPresentation(metadata).token) throw new LocalOnlyDraft();
-      const token = pairedDraftWorkspaceMentionToken(metadata);
-      wire += token;
-      body.workspaceMentions.push(create(ComposerDraftWorkspaceMentionSchema, { ...metadata, start, end: start + token.length }));
-    } else {
-      if (mention.token !== serializeComposerMentionPath(mention.label)) throw new LocalOnlyDraft();
-      wire += pairedDraftSessionMentionToken(mention.label);
-      const position = { label: mention.label, start, end: wire.length - leading };
-      if (mention.kind === "artifact") {
-        body.artifactMentions.push(create(ComposerDraftArtifactMentionSchema, { artifactId: mention.reference,
-          sourceSessionId: mention.sourceSessionId, ...position }));
-      } else if (mention.kind === "resource") {
-        if (!/^[1-9][0-9]{0,19}$/u.test(mention.resourceVersion) || !Number.isSafeInteger(mention.runtimeGeneration)
-          || mention.runtimeGeneration < 1) throw new LocalOnlyDraft();
-        body.resourceMentions.push(create(ComposerDraftResourceMentionSchema, { resourceId: mention.reference,
-          discoveredRevision: mention.discoveredRevision, resourceVersion: BigInt(mention.resourceVersion),
-          runtimeGeneration: BigInt(mention.runtimeGeneration), ...position }));
-      } else body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.reference, ...position }));
-    }
+    wire += encodeWebMention(body, mention, wire.length - leading);
     cursor = to;
   }
   wire += text.slice(cursor) + raw.slice(leading + text.length);
   body.spans = [];
   appendPairedDraftText(body, wire);
+}
+
+type InlineWebMention = Exclude<ComposerDraft["mentions"][number], { kind: "message" }>;
+
+function encodeWebMention(body: PairedComposerDraft, mention: InlineWebMention,
+  start: number, textSpanIndex?: number): string {
+  if (mention.kind === "workspace") {
+    const suffix = workspaceLineSuffix(mention.lineRange);
+    if (!mention.workspaceId || !mention.label.endsWith(suffix)) throw new LocalOnlyDraft();
+    const metadata = { workspaceId: mention.workspaceId, relativePath: mention.reference,
+      label: mention.label.slice(0, mention.label.length - suffix.length), directory: mention.directory === true, lineRange: mention.lineRange };
+    if (mention.token !== webWorkspaceMentionPresentation(metadata).token) throw new LocalOnlyDraft();
+    const token = pairedDraftWorkspaceMentionToken(metadata);
+    body.workspaceMentions.push(create(ComposerDraftWorkspaceMentionSchema, { ...metadata, start, end: start + token.length, textSpanIndex }));
+    return token;
+  }
+  if (mention.token !== serializeComposerMentionPath(mention.label)) throw new LocalOnlyDraft();
+  const token = pairedDraftSessionMentionToken(mention.label);
+  const position = { label: mention.label, start, end: start + token.length, textSpanIndex };
+  if (mention.kind === "artifact") {
+    body.artifactMentions.push(create(ComposerDraftArtifactMentionSchema, { artifactId: mention.reference,
+      sourceSessionId: mention.sourceSessionId, ...position }));
+  } else if (mention.kind === "resource") {
+    if (!/^[1-9][0-9]{0,19}$/u.test(mention.resourceVersion) || !Number.isSafeInteger(mention.runtimeGeneration)
+      || mention.runtimeGeneration < 1) throw new LocalOnlyDraft();
+    body.resourceMentions.push(create(ComposerDraftResourceMentionSchema, { resourceId: mention.reference,
+      discoveredRevision: mention.discoveredRevision, resourceVersion: BigInt(mention.resourceVersion),
+      runtimeGeneration: BigInt(mention.runtimeGeneration), ...position }));
+  } else body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.reference, ...position }));
+  return token;
+}
+
+interface WebDraftTextRun { readonly spanIndex: number; readonly start: number; readonly plainStart: number; readonly length: number }
+
+/** Project only editable text back to the Web composer's plain-text offsets. */
+function projectMixedDraftText(body: PairedComposerDraft) {
+  const runs: WebDraftTextRun[] = [];
+  let raw = "", buffer = "";
+  let hasTextBlock = false, emittedInline = false;
+  const flush = (includeEmpty: boolean) => {
+    if (!includeEmpty && buffer === "") return;
+    if (hasTextBlock) raw += "\n";
+    raw += buffer;
+    buffer = "";
+    hasTextBlock = true;
+    emittedInline = true;
+  };
+  const paragraph = () => {
+    flush(!emittedInline);
+    emittedInline = false;
+  };
+  for (const [spanIndex, { value }] of body.spans.entries()) {
+    if (value.case === "text") {
+      let start = 0;
+      for (const [index, part] of value.value.split("\n").entries()) {
+        if (index) { paragraph(); start += 1; }
+        if (part) {
+          runs.push({ spanIndex, start, plainStart: raw.length + Number(hasTextBlock) + buffer.length, length: part.length });
+          buffer += part;
+          start += part.length;
+        }
+      }
+    } else if (value.case === "pastedText") buffer += value.value;
+    else if (value.case === "reference" && value.value.excerpt === undefined) buffer += taskMessageReferenceHref(value.value);
+    else if (value.case === "reference" || value.case === "fileQuote") {
+      flush(false);
+      emittedInline = true;
+    } else throw new LocalOnlyDraft();
+  }
+  paragraph();
+  return { raw, runs };
+}
+
+interface IndexedTextEdit { readonly end: number; readonly prefix: string }
+
+function editIndexedText(body: PairedComposerDraft, edits: Map<number, IndexedTextEdit>, index: number, start: number, end: number,
+  replacement: (offset: number) => string) {
+  const current = body.spans[index]?.value, previous = edits.get(index) ?? { end: 0, prefix: "" };
+  if (current?.case !== "text" || start < previous.end || end > current.value.length || start >= end) throw new LocalOnlyDraft();
+  const prefix = previous.prefix + current.value.slice(previous.end, start), value = replacement(prefix.length);
+  edits.set(index, { end, prefix: prefix + value });
+  return { start: prefix.length, end: prefix.length + value.length };
+}
+
+function editedTextSpans(body: PairedComposerDraft, edits: ReadonlyMap<number, IndexedTextEdit>) {
+  return body.spans.map((span, index) => {
+    const edit = edits.get(index);
+    return edit === undefined || span.value.case !== "text" ? span : create(ComposerDraftSpanSchema,
+      { value: { case: "text", value: edit.prefix + span.value.value.slice(edit.end) } });
+  });
+}
+
+function encodeIndexedMentions(source: ComposerDraft, body: PairedComposerDraft): void {
+  const { raw, runs } = projectMixedDraftText(body);
+  const text = raw.trim();
+  const ranges = normalizeComposerInlineMentionRanges(source.inlineMentionRanges, text, source.mentions);
+  if (!ranges || text !== source.text) throw new LocalOnlyDraft();
+  const leading = raw.length - raw.trimStart().length, edits = new Map<number, IndexedTextEdit>();
+  const mentions = new Map(source.mentions.map(value => [value.id, value]));
+  for (const { mentionId, from, to } of ranges) {
+    const first = from + leading, last = to + leading, mention = mentions.get(mentionId);
+    const run = runs.find(candidate => first >= candidate.plainStart && last <= candidate.plainStart + candidate.length);
+    if (!run || !mention || mention.kind === "message") throw new LocalOnlyDraft();
+    const start = run.start + first - run.plainStart;
+    editIndexedText(body, edits, run.spanIndex, start, start + last - first, offset => encodeWebMention(body, mention, offset, run.spanIndex));
+  }
+  body.spans = editedTextSpans(body, edits);
 }
 
 type WorkspaceDraftLineRange = Pick<WorkspaceLineRange, "startLine" | "endLine">;
@@ -215,7 +303,8 @@ function webWorkspaceMentionPresentation(mention: {
   return { label: mention.label + suffix, token: serializeComposerMentionPath(mention.relativePath, mention.directory) + suffix };
 }
 
-function restoreInlineMentions(body: PairedComposerDraft) {
+function restoreInlineMentions(body: PairedComposerDraft, quoteId: () => string = randomUuid) {
+  if (body.spans.some(span => span.value.case !== "text")) return restoreIndexedMentions(body, quoteId);
   const raw = pairedDraftPlainText(body), text = raw.trim();
   const leading = raw.length - raw.trimStart().length;
   let display = "", cursor = 0;
@@ -223,32 +312,65 @@ function restoreInlineMentions(body: PairedComposerDraft) {
   const inlineMentionRanges: NonNullable<ComposerDraft["inlineMentionRanges"]>[number][] = [];
   for (const item of pairedDraftInlineMentions(body)) {
     const mention = item.value;
-    const wireToken = item.kind === "workspace" ? pairedDraftWorkspaceMentionToken(item.value) : pairedDraftSessionMentionToken(mention.label);
-    if (mention.start < cursor || mention.end > text.length || text.slice(mention.start, mention.end) !== wireToken) {
+    if (mention.textSpanIndex !== undefined || mention.start < cursor || mention.end > text.length
+      || text.slice(mention.start, mention.end) !== wireMentionToken(item)) {
       throw new LocalOnlyDraft();
     }
     display += text.slice(cursor, mention.start);
-    const from = display.length, id = randomUuid();
-    const presentation = item.kind === "workspace" ? webWorkspaceMentionPresentation(item.value)
-      : { label: mention.label, token: serializeComposerMentionPath(mention.label) };
-    display += presentation.token;
-    const common = { id, ...presentation };
-    if (item.kind === "workspace") {
-      const { workspaceId, relativePath, directory, lineRange } = item.value;
-      mentions.push({ ...common, kind: "workspace", workspaceId, reference: relativePath, ...(directory ? { directory } : {}),
-        ...(lineRange ? { lineRange: { startLine: lineRange.startLine, endLine: lineRange.endLine } } : {}) });
-    } else if (item.kind === "artifact") {
-      mentions.push({ ...common, kind: "artifact", reference: item.value.artifactId, sourceSessionId: item.value.sourceSessionId });
-    } else if (item.kind === "resource") {
-      const { resourceId, discoveredRevision, resourceVersion, runtimeGeneration } = item.value;
-      mentions.push({ ...common, kind: "resource", reference: resourceId, discoveredRevision, resourceVersion: resourceVersion.toString(),
-        runtimeGeneration: Number(runtimeGeneration) });
-    } else mentions.push({ ...common, kind: "session", reference: item.value.sessionId });
-    inlineMentionRanges.push({ mentionId: id, from, to: display.length });
+    const from = display.length, restored = restoredWebMention(item);
+    display += restored.token;
+    mentions.push(restored);
+    inlineMentionRanges.push({ mentionId: restored.id, from, to: display.length });
     cursor = mention.end;
   }
   const editorDocument = plainTextToComposerDocument(raw.slice(0, leading) + display + text.slice(cursor) + raw.slice(leading + text.length));
   return { editorDocument, mentions, inlineMentionRanges };
+}
+
+type WireMention = ReturnType<typeof pairedDraftInlineMentions>[number];
+
+function wireMentionToken(item: WireMention): string {
+  return item.kind === "workspace" ? pairedDraftWorkspaceMentionToken(item.value) : pairedDraftSessionMentionToken(item.value.label);
+}
+
+function restoredWebMention(item: WireMention): InlineWebMention {
+  const common = { id: randomUuid(), label: item.value.label, token: serializeComposerMentionPath(item.value.label) };
+  if (item.kind === "workspace") {
+    const { workspaceId, relativePath, directory, lineRange } = item.value;
+    return { ...common, ...webWorkspaceMentionPresentation(item.value), kind: "workspace", workspaceId, reference: relativePath,
+      ...(directory ? { directory } : {}), ...(lineRange ? { lineRange: { startLine: lineRange.startLine, endLine: lineRange.endLine } } : {}) };
+  }
+  if (item.kind === "artifact") return { ...common, kind: "artifact", reference: item.value.artifactId, sourceSessionId: item.value.sourceSessionId };
+  if (item.kind === "resource") {
+    const { resourceId, discoveredRevision, resourceVersion, runtimeGeneration } = item.value;
+    return { ...common, kind: "resource", reference: resourceId, discoveredRevision, resourceVersion: resourceVersion.toString(),
+      runtimeGeneration: Number(runtimeGeneration) };
+  }
+  return { ...common, kind: "session", reference: item.value.sessionId };
+}
+
+function restoreIndexedMentions(body: PairedComposerDraft, quoteId: () => string) {
+  const edits = new Map<number, IndexedTextEdit>();
+  const entries = pairedDraftInlineMentions(body).map(item => {
+    const { textSpanIndex, start, end } = item.value;
+    const span = textSpanIndex === undefined ? undefined : body.spans[textSpanIndex]?.value;
+    if (textSpanIndex === undefined || span?.case !== "text" || span.value.slice(start, end) !== wireMentionToken(item)) throw new LocalOnlyDraft();
+    const mention = restoredWebMention(item);
+    const position = editIndexedText(body, edits, textSpanIndex, start, end, () => mention.token);
+    return { mention, textSpanIndex, ...position };
+  });
+  const updated = { ...body, spans: editedTextSpans(body, edits) };
+  const editorDocument = decodeDraftDocument(updated, quoteId);
+  const { raw, runs } = projectMixedDraftText(updated);
+  if (composerDocumentPlainText(editorDocument) !== raw.trim()) throw new LocalOnlyDraft();
+  const leading = raw.length - raw.trimStart().length;
+  const inlineMentionRanges = entries.map(({ mention, textSpanIndex, start, end }) => {
+    const run = runs.find(candidate => candidate.spanIndex === textSpanIndex && start >= candidate.start && end <= candidate.start + candidate.length);
+    if (!run) throw new LocalOnlyDraft();
+    const offset = run.plainStart - run.start - leading;
+    return { mentionId: mention.id, from: start + offset, to: end + offset };
+  });
+  return { editorDocument, mentions: entries.map(entry => entry.mention), inlineMentionRanges };
 }
 
 function containsInlineMentions(body: PairedComposerDraft): boolean {
@@ -256,7 +378,6 @@ function containsInlineMentions(body: PairedComposerDraft): boolean {
 }
 
 function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () => string): JSONContent {
-  if (body && containsInlineMentions(body)) return restoreInlineMentions(body).editorDocument;
   const blocks: JSONContent[] = [], inline: JSONContent[] = [];
   for (const { value } of body?.spans ?? []) {
     if (value.case === "text") {

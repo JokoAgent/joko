@@ -17,13 +17,14 @@ import {
   pairedDraftAnnotationMaxStrokes,
   pairedDraftFileBytes,
   pairedDraftFileCount,
+  pairedDraftHasIndexedMentions,
   pairedDraftInlineMentions,
   pairedDraftSessionMentionToken,
   pairedDraftWorkspaceMentionToken,
   taskMessageReferenceHref,
   type PairedComposerDraft
 } from "@joko/contracts";
-import { emptyMobileComposerDraft, mobileComposerAtomToken, normalizeMobileComposerDraft, type MobileComposerAtom,
+import { emptyMobileComposerDraft, isMobileComposerQuoteAtom, mobileComposerAtomToken, normalizeMobileComposerDraft, type MobileComposerAtom,
   type MobileComposerDraft, type MobileComposerMention } from "./mobile-composer-document";
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
 import { normalizeMobileComposerAttachment, type MobileAttachmentPolicy, type MobileComposerAttachment } from "./mobile-attachments";
@@ -68,28 +69,23 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
     || totalBytes > pairedDraftFileBytes) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
   const leading = source.text.length - source.text.trimStart().length;
-  for (const mention of source.mentions) {
-    if (source.atoms.length) throw new LocalOnlyDraft();
-    const position = { label: mention.displayText, start: mention.start - leading, end: mention.end - leading };
-    const token = mention.kind === "workspace" ? pairedDraftWorkspaceMentionToken({ ...mention, label: position.label }) : pairedDraftSessionMentionToken(position.label);
-    if (source.text.slice(mention.start, mention.end) !== token) throw new LocalOnlyDraft();
-    if (mention.kind === "workspace") {
-      body.workspaceMentions.push(create(ComposerDraftWorkspaceMentionSchema, { workspaceId: mention.workspaceId,
-        relativePath: mention.relativePath, directory: mention.directory, lineRange: mention.lineRange, ...position }));
-    } else if (mention.kind === "artifact") {
-      body.artifactMentions.push(create(ComposerDraftArtifactMentionSchema, { artifactId: mention.artifactId,
-        sourceSessionId: mention.sourceSessionId, ...position }));
-    } else if (mention.kind === "resource") {
-      if (!/^[1-9][0-9]{0,19}$/u.test(mention.resourceVersion) || !/^[1-9][0-9]{0,19}$/u.test(mention.runtimeGeneration)) throw new LocalOnlyDraft();
-      body.resourceMentions.push(create(ComposerDraftResourceMentionSchema, { resourceId: mention.resourceId,
-        discoveredRevision: mention.discoveredRevision, resourceVersion: BigInt(mention.resourceVersion),
-        runtimeGeneration: BigInt(mention.runtimeGeneration), ...position }));
-    } else body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.sessionId, ...position }));
-  }
+  const indexed = source.atoms.length > 0 && source.mentions.length > 0;
+  const textSpans: { start: number; end: number; index: number }[] = [];
+  const appendText = (start: number, end: number) => {
+    if (start >= end) return;
+    textSpans.push({ start, end, index: body.spans.length });
+    appendPairedDraftText(body, source.text.slice(start, end));
+  };
   let cursor = 0;
-  for (const a of source.atoms) {
+  for (const [index, a] of source.atoms.entries()) {
     if (parseMobileIncomingSharePartIdentity(a.atomId)) throw new LocalOnlyDraft();
-    appendPairedDraftText(body, source.text.slice(cursor, a.start));
+    const padding = indexed && isMobileComposerQuoteAtom(a) ? a.pairedPadding : undefined;
+    const before = padding?.before ?? 0, after = padding?.after ?? 0;
+    const paddedStart = a.start - before, paddedEnd = a.end + after;
+    const left = paddedStart >= cursor && source.text.slice(paddedStart, a.start) === "\n".repeat(before) ? paddedStart : a.start;
+    const right = paddedEnd <= (source.atoms[index + 1]?.start ?? source.text.length)
+      && source.text.slice(a.end, paddedEnd) === "\n".repeat(after) ? paddedEnd : a.end;
+    appendText(cursor, left);
     if (a.kind === "pasted-text") body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "pastedText", value: a.text } }));
     else if (a.kind === "quote") body.spans.push(create(ComposerDraftSpanSchema, { value: { case: "reference", value: {
       sourceSessionId: a.sourceSessionId, messageId: a.sourceMessageId, eventId: a.sourceEventId,
@@ -109,9 +105,29 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
         sourceSessionId: a.sessionId, messageId: a.messageId, eventId: a.eventId, label: a.displayText
       } } }));
     } else throw new LocalOnlyDraft();
-    cursor = a.end;
+    cursor = right;
   }
-  appendPairedDraftText(body, source.text.slice(cursor));
+  appendText(cursor, source.text.length);
+  for (const mention of source.mentions) {
+    const span = source.atoms.length ? textSpans.find(candidate => candidate.start <= mention.start && candidate.end >= mention.end) : undefined;
+    if (source.atoms.length && span === undefined) throw new LocalOnlyDraft();
+    const offset = span?.start ?? leading;
+    const position = { label: mention.displayText, start: mention.start - offset, end: mention.end - offset, textSpanIndex: span?.index };
+    const token = mention.kind === "workspace" ? pairedDraftWorkspaceMentionToken({ ...mention, label: position.label }) : pairedDraftSessionMentionToken(position.label);
+    if (source.text.slice(mention.start, mention.end) !== token) throw new LocalOnlyDraft();
+    if (mention.kind === "workspace") {
+      body.workspaceMentions.push(create(ComposerDraftWorkspaceMentionSchema, { workspaceId: mention.workspaceId,
+        relativePath: mention.relativePath, directory: mention.directory, lineRange: mention.lineRange, ...position }));
+    } else if (mention.kind === "artifact") {
+      body.artifactMentions.push(create(ComposerDraftArtifactMentionSchema, { artifactId: mention.artifactId,
+        sourceSessionId: mention.sourceSessionId, ...position }));
+    } else if (mention.kind === "resource") {
+      if (!/^[1-9][0-9]{0,19}$/u.test(mention.resourceVersion) || !/^[1-9][0-9]{0,19}$/u.test(mention.runtimeGeneration)) throw new LocalOnlyDraft();
+      body.resourceMentions.push(create(ComposerDraftResourceMentionSchema, { resourceId: mention.resourceId,
+        discoveredRevision: mention.discoveredRevision, resourceVersion: BigInt(mention.resourceVersion),
+        runtimeGeneration: BigInt(mention.runtimeGeneration), ...position }));
+    } else body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.sessionId, ...position }));
+  }
   for (const a of source.attachments) {
     if (parseMobileIncomingSharePartIdentity(a.attachmentId)) throw new LocalOnlyDraft();
     // An uploaded Blob ID alone never authorizes a download.
@@ -158,16 +174,26 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
   policy: MobileAttachmentPolicy | undefined, newId: () => string, signal: AbortSignal) {
   const atoms: MobileComposerAtom[] = [], attachments: MobileComposerAttachment[] = [];
   const extraOwnedIds: string[] = [];
+  const textSpanOffsets = new Map<number, number>();
+  const indexed = body !== undefined && pairedDraftHasIndexedMentions(body);
   let text = "";
-  for (const { value } of body?.spans ?? []) {
-    if (value.case === "text") { text += value.value; continue; }
+  for (const [index, { value }] of (body?.spans ?? []).entries()) {
+    if (value.case === "text") { textSpanOffsets.set(index, text.length); text += value.value; continue; }
+    const quote = value.case === "fileQuote" || value.case === "reference" && value.value.excerpt !== undefined;
+    const next = body?.spans[index + 1]?.value;
+    const before: 0 | 1 | 2 = indexed && quote && text && !text.endsWith("\n\n") ? text.endsWith("\n") ? 1 : 2 : 0;
+    const nextText = next?.case === "text" ? next.value : "";
+    const after: 0 | 1 | 2 = indexed && quote && next && !nextText.startsWith("\n\n") ? nextText.startsWith("\n") ? 1 : 2 : 0;
+    text += "\n".repeat(before);
     const position = { atomId: newId(), start: text.length, end: text.length };
+    const pairedPadding = before || after ? { pairedPadding: { before, after } } : {};
     let atom: MobileComposerAtom;
     if (value.case === "pastedText") atom = { ...position, kind: "pasted-text", text: value.value };
     else if (value.case === "fileQuote") {
       const fq = value.value;
       atom = {
         ...position,
+        ...pairedPadding,
         kind: "file-quote",
         sourceSessionId: fq.sourceSessionId,
         sourcePath: fq.sourcePath,
@@ -179,17 +205,20 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
       const ref = value.value, href = taskMessageReferenceHref(ref);
       if (ref.excerpt === undefined) atom = { ...position, kind: "route-reference", routeKind: "session", href,
         serialized: href, displayText: ref.label, sessionId: ref.sourceSessionId, messageId: ref.messageId, eventId: ref.eventId, referenceMessage: true };
-      else if (ref.role === "user" || ref.role === "assistant") atom = { ...position, kind: "quote", text: ref.excerpt,
+      else if (ref.role === "user" || ref.role === "assistant") atom = { ...position, ...pairedPadding, kind: "quote", text: ref.excerpt,
         sourceSessionId: ref.sourceSessionId, sourceMessageId: ref.messageId, sourceEventId: ref.eventId, sourceRole: ref.role };
       else throw new LocalOnlyDraft();
     } else throw new LocalOnlyDraft();
     text += mobileComposerAtomToken(atom);
     atoms.push({ ...atom, end: text.length });
+    text += "\n".repeat(after);
   }
   const leading = text.length - text.trimStart().length;
   const mentions: MobileComposerMention[] = (body ? pairedDraftInlineMentions(body) : []).map(mention => {
-    const { label, start, end } = mention.value;
-    const position = { mentionId: newId(), displayText: label, start: start + leading, end: end + leading };
+    const { label, start, end, textSpanIndex } = mention.value;
+    const offset = textSpanIndex === undefined ? leading : textSpanOffsets.get(textSpanIndex);
+    if (offset === undefined) throw new LocalOnlyDraft();
+    const position = { mentionId: newId(), displayText: label, start: start + offset, end: end + offset };
     if (mention.kind === "workspace") {
       const { workspaceId, relativePath, directory, lineRange } = mention.value;
       return { kind: "workspace", workspaceId, relativePath, directory, ...position,

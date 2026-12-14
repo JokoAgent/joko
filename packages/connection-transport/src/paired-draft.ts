@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
-import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, composerDraftFileDigest, pairedDraftBytes,
+import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, composerDraftFileDigest, pairedDraftBytes, pairedDraftHasIndexedMentions,
   type ComposerDraftPatch, type ComposerDraftState, type ComposerDraftSummary, type PairedComposerDraft } from "@joko/contracts";
 
 export interface DraftCheckpoint {
@@ -35,7 +35,7 @@ export function newComposerDraftPort(transport: Transport, serverId: string, sig
 function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; generation: bigint } | { newComposer: { serverId: string } },
   signal: AbortSignal): PairedDraftPort {
   const client = createClient(ComposerDraftService, transport);
-  const editor = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true };
+  const editor = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true, supportsIndexedMentions: true };
   function checked(state?: ComposerDraftState) {
     signal.throwIfAborted();
     if (!state || state.digest !== "" && !/^[a-f0-9]{64}$/u.test(state.digest)) throw new Error("Invalid draft receipt.");
@@ -367,7 +367,8 @@ export function assertNodeSupportsPairedDraftReferences(node: ComposerDraftState
   if (draft && (draft.sessionMentions.length && !node.supportsSessionMentions
     || draft.artifactMentions.length && !node.supportsArtifactMentions
     || draft.workspaceMentions.length && !node.supportsWorkspaceMentions
-    || draft.resourceMentions.length && !node.supportsResourceMentions)) {
+    || draft.resourceMentions.length && !node.supportsResourceMentions
+    || !node.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft))) {
     throw new LocalOnlyDraft("This node cannot keep structured references in paired drafts.");
   }
 }

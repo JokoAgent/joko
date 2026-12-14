@@ -4,7 +4,7 @@ import { ComposerDraftFileSchema, ComposerDraftImageAnnotationSchema, LocalOnlyD
 import { expect, it, vi } from "vitest";
 import { decodeMobileDraft, encodeMobileDraft, finishMobileDraftInstall, waitForMobileDraftInstall } from "./paired-composer-draft";
 import { MobileAttachmentFiles, type MobileAttachmentFileDriver } from "./mobile-attachment-files";
-import { emptyMobileComposerDraft, mobileComposerInput } from "./mobile-composer-document";
+import { cloneMobileComposerDraft, emptyMobileComposerDraft, mobileComposerDraftsEqual, mobileComposerInput } from "./mobile-composer-document";
 
 it("keeps a failed save unacknowledged and never releases the previous draft's bytes", async () => {
   const files = new MobileAttachmentFiles(), owner = { profileId: "profile", sessionId: "s" };
@@ -85,6 +85,35 @@ it("keeps distinct task identities for repeated labels with UTF-16 offsets and l
   wire.sessionMentions[1]!.start = wire.sessionMentions[0]!.start;
   expect(() => pairedDraftBytes("destination", wire)).toThrow(LocalOnlyDraft);
   await expect(decodeMobileDraft(wire, "profile", files, undefined, () => `mention-${++id}`, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+});
+
+it("preserves a file line reference and an artifact mention beside the original mobile quote and paste", async () => {
+  const files = new MobileAttachmentFiles(), signal = new AbortController().signal;
+  const before = " 🎨 @Guide.md:8–9\n", after = " and @Case notes";
+  const wire = create(PairedComposerDraftSchema, { spans: [
+    { value: { case: "text", value: before } },
+    { value: { case: "fileQuote", value: { sourceSessionId: "s", sourcePath: "guide.md", excerpt: "source note", startLine: 1 } } },
+    { value: { case: "pastedText", value: "one\ntwo" } },
+    { value: { case: "text", value: after } }
+  ], workspaceMentions: [{ workspaceId: "workspace", relativePath: "guide.md", label: "Guide.md", lineRange: { startLine: 8, endLine: 9 },
+    textSpanIndex: 0, start: before.indexOf("@"), end: before.length - 1 }],
+  artifactMentions: [{ artifactId: "notes", sourceSessionId: "s", label: "Case notes", textSpanIndex: 3, start: after.indexOf("@"), end: after.length }] });
+  let id = 0;
+  const { draft } = await decodeMobileDraft(wire, "profile", files, undefined, () => `inline-${++id}`, signal);
+  expect(draft.atoms).toMatchObject([{ kind: "file-quote", sourceSessionId: "s", text: "source note", pairedPadding: { before: 1, after: 2 } },
+    { kind: "pasted-text", text: "one\ntwo" }]);
+  expect(draft.text).toContain("\n\n⟦Quote from File⟧\n\n");
+  expect(draft.mentions.map(({ start, end }) => draft.text.slice(start, end))).toEqual(["@Guide.md:8–9", "@Case notes"]);
+  const input = mobileComposerInput(draft);
+  expect(input.parts.slice(1).map(part => part.content.case)).toEqual(["workspaceMention", "artifactMention"]);
+  const sentText = input.parts.flatMap(part => part.content.case === "text" ? [part.content.value] : []).join("");
+  expect(input.mentionRanges.map(({ start, end }) => sentText.slice(start, end))).toEqual(["@Guide.md:8–9", "@Case notes"]);
+  const restored = cloneMobileComposerDraft(draft);
+  expect(mobileComposerDraftsEqual(draft, restored)).toBe(true);
+  expect(await encodeMobileDraft(restored, "profile", files, signal)).toEqual(wire);
+  wire.artifactMentions[0]!.textSpanIndex = undefined;
+  expect(() => pairedDraftBytes("s", wire)).toThrow(LocalOnlyDraft);
+  await expect(decodeMobileDraft(wire, "profile", files, undefined, () => `inline-${++id}`, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });
 
 it("restores mixed paired references and sends original artifact IDs and source tasks", async () => {
