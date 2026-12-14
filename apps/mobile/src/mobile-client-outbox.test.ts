@@ -727,6 +727,8 @@ describe("durable ordinary mobile task inputs", () => {
   it("restores the original accepted input before its own early reply on a cold offline open without resending", async () => {
     const f = await fixture(), first = f.makeClient();
     const operationId = "reply-before-history";
+    f.detail.scope = create(SnapshotScopeSchema, { kind: { case: "session", value: { sessionId: "session", recentTimelineItems: 0 } } });
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
     await first.client.start();
     await first.client.send(plainTextMobileComposerDraft("Sent from this phone"), { operationId });
     f.publishHistory(false);
@@ -785,6 +787,64 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit.mock.calls.map(call => call[1])).toEqual([operationId]);
     expect(f.network.getOperation).not.toHaveBeenCalled();
   });
+
+  it.each(["observed predecessor", "known empty task", "busy task"] as const)(
+    "restores outbox timeline placement after cold reconnect (%s)", async initial => {
+      const f = await fixture(), first = f.makeClient(), operationId = "anchored-original-input";
+      const input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Earlier task input" } }] });
+      const prior = acceptedHistory("prior", input, 8), later = acceptedHistory("later", input, 11);
+      const initialHistory = initial === "known empty task" ? [] : [prior];
+      f.detail.timeline = initialHistory;
+      if (initial === "busy task") f.detail.sessions[0]!.state = SessionState.RUNNING;
+      await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+      await first.client.start();
+      await first.client.send(plainTextMobileComposerDraft("Keep my original placement"), { operationId });
+      const [waiting] = first.client.taskOutboxItems();
+      expect(waiting?.state).toBe("queued");
+      const anchor = initial === "observed predecessor" ? { precedingEventIds: [prior.eventId],
+        after: { generation: serviceEpoch.toString(), sequence: "8" } }
+        : initial === "known empty task" ? { firstInSession: true } : undefined;
+      expect(waiting?.timelineAnchor).toEqual(anchor);
+      const events = [...initialHistory, later], localRow = `optimistic-user:${operationId}`;
+      expect(projectMobilePendingOutboxRows(timelineRows(events), [waiting!], false, events).at(-1)?.id).toBe(localRow);
+      first.client.dispose();
+
+      f.publishHistory(false);
+      f.detail.sessions[0]!.state = SessionState.IDLE;
+      f.detail.timeline = events;
+      f.detail.resumeCursor = later.cursor;
+      f.online();
+      const reconnected = f.makeClient();
+      await reconnected.client.start();
+      await reconnected.client.reconcile();
+      expect(reconnected.client.taskOutboxItems()).toMatchObject([{ operationId, state: "accepted" }]);
+      reconnected.client.dispose();
+      f.online(false);
+      const cold = f.makeClient();
+      await cold.client.start();
+      const records = cold.client.taskOutboxItems(), visible = cold.client.state.detail!.timeline;
+      expect(records[0]?.timelineAnchor).toEqual(anchor);
+      expect(projectMobilePendingOutboxRows(timelineRows(visible), records, false, visible).map(row => row.id)).toEqual(
+        initial === "observed predecessor" ? ["message-prior", localRow, "message-later"]
+          : initial === "known empty task" ? [localRow, "message-later"] : ["message-prior", "message-later", localRow]);
+      if (initial === "observed predecessor") {
+        expect(projectMobilePendingOutboxRows(timelineRows([later]), records, false, [later]).map(row => row.id))
+          .toEqual([localRow, "message-later"]);
+        const foreign = clone(EventSchema, prior), restarted = clone(EventSchema, later);
+        foreign.identity!.targetId = "other-target";
+        restarted.cursor!.generation++;
+        expect(projectMobilePendingOutboxRows(timelineRows([foreign, restarted]), records, false, [foreign, restarted]).map(row => row.id))
+          .toEqual(["message-prior", "message-later", localRow]);
+      }
+      expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([operationId]);
+      const history = acceptedHistory(operationId, f.detail.queueItems[0]!.input!, 12);
+      f.detail.timeline = [...events, history];
+      f.detail.resumeCursor = history.cursor;
+      f.online();
+      await cold.client.refresh();
+      expect(cold.client.taskOutboxItems()).toEqual([]);
+      expect(f.network.submit).toHaveBeenCalledOnce();
+    });
 
   it.each(["detail", "manifest"] as const)("keeps an accepted input across a failed offline %s write and hands it to disk once", async (failure) => {
     const f = await fixture(), first = f.makeClient();

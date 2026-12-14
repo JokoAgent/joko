@@ -6,6 +6,12 @@ import { normalizeMobileComposerDraft, type MobileComposerDraft } from "./mobile
 
 export type MobileTaskOutboxOwner = Pick<MobileConnectionProfile, "profileId" | "origin" | "serverId" | "connectionId" | "deviceId">;
 
+export const mobileTaskOutboxPredecessorLimit = 16;
+export type MobileTaskOutboxTimelineAnchor = { readonly firstInSession: true } | {
+  readonly precedingEventIds: readonly string[];
+  readonly after?: { readonly generation: string; readonly sequence: string };
+};
+
 export interface MobileTaskOutboxRecord {
   readonly id: string;
   readonly operationId: string;
@@ -25,6 +31,7 @@ export interface MobileTaskOutboxRecord {
   readonly storageIds: readonly string[];
   /** Reconciled before delivery, including after an interrupted composer handoff. */
   readonly sourceDraft?: MobileComposerDraft;
+  readonly timelineAnchor?: MobileTaskOutboxTimelineAnchor;
   readonly state: "staging" | "queued" | "confirming" | "failed" | "restoring" | "accepted" | "settled";
   readonly attempted: boolean;
   /** The node owns delivery. Keep the local input until its exact history is saved. */
@@ -107,7 +114,7 @@ export class MobileTaskOutboxStore {
   }
 
   update(record: MobileTaskOutboxRecord, patch: Partial<Pick<MobileTaskOutboxRecord,
-    "operationId" | "input" | "sourceDraft" | "state" | "attempted" | "queueReceipt" | "failureKind" | "error" | "uploadAttachmentId">>): Promise<MobileTaskOutboxRecord> {
+    "operationId" | "input" | "sourceDraft" | "timelineAnchor" | "state" | "attempted" | "queueReceipt" | "failureKind" | "error" | "uploadAttachmentId">>): Promise<MobileTaskOutboxRecord> {
     return this.#mutate((records) => {
       if (!records.includes(record)) throw new Error("The retained task input changed.");
       const next = readRecord({ ...record, ...patch });
@@ -279,10 +286,17 @@ export function mobileTaskOutboxQueueMatches(record: MobileTaskOutboxRecord, ite
 
 export function mobileTaskOutboxEventMatches(record: MobileTaskOutboxRecord, event: Event): boolean {
   const receipt = record.queueReceipt, identity = event.identity;
-  return receipt !== undefined && event.eventId !== "" && identity !== undefined && identity.operationId === record.operationId
+  return receipt !== undefined && identity !== undefined && identity.operationId === record.operationId
     && identity.queueItemId === receipt.queueItemId && identity.runId === receipt.runId
-    && identity.sessionId === record.sessionId && identity.backendId === record.backendId && identity.targetId === record.targetId
-    && identity.generation.toString() === record.runtimeGeneration;
+    && mobileTaskOutboxTimelineEventMatches(record, event);
+}
+
+export function mobileTaskOutboxTimelineEventMatches(
+  task: Pick<MobileTaskOutboxRecord, "sessionId" | "backendId" | "targetId" | "runtimeGeneration">, event: Event
+): boolean {
+  const identity = event.identity;
+  return event.eventId !== "" && identity?.sessionId === task.sessionId && identity.backendId === task.backendId
+    && identity.targetId === task.targetId && identity.generation.toString() === task.runtimeGeneration;
 }
 
 export function mobileTaskOutboxHistoryMatches(record: MobileTaskOutboxRecord, event: Event): boolean {
@@ -340,6 +354,7 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
     || Object.keys(rebalance).sort().join(",") !== "remember,suggestionKey" || !/^rebalance_[a-f0-9]{64}$/u.test(rebalance.suggestionKey)
     || typeof rebalance.remember !== "boolean")) throw new Error("The retained account switch does not match its original confirmation.");
   const input = normalizeMobileComposerDraft(record.input);
+  const timelineAnchor = readTimelineAnchor(record.timelineAnchor);
   if (record.uploadAttachmentId !== undefined && (typeof record.uploadAttachmentId !== "string" || record.attempted
     || !["queued", "failed"].includes(record.state) || record.state === "failed" && record.failureKind !== "preparation"
     || input.attachments.filter(item => item.attachmentId === record.uploadAttachmentId && item.state === "local").length !== 1)) {
@@ -357,6 +372,7 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
     createdAt: record.createdAt, deliveryMode: record.deliveryMode, permissionMode: record.permissionMode, planMode: record.planMode,
     ...(record.modelJson === undefined ? {} : { modelJson: record.modelJson }), input, storageIds: [...record.storageIds],
     ...(record.sourceDraft === undefined ? {} : { sourceDraft: normalizeMobileComposerDraft(record.sourceDraft) }),
+    ...(timelineAnchor ? { timelineAnchor } : {}),
     state: record.state, attempted: record.attempted,
     ...(receipt === undefined ? {} : { queueReceipt: { queueItemId: receipt.queueItemId, runId: receipt.runId,
       ...(receipt.inputKey === undefined ? {} : { inputKey: receipt.inputKey }),
@@ -368,4 +384,14 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
     ...(rebalance ? { providerGroupRebalance: { suggestionKey: rebalance.suggestionKey, remember: rebalance.remember } } : {}),
     ...(record.uploadAttachmentId === undefined ? {} : { uploadAttachmentId: record.uploadAttachmentId })
   };
+}
+
+function readTimelineAnchor(value: unknown): MobileTaskOutboxTimelineAnchor | undefined {
+  if (storedProperty(value, "firstInSession") === true) return { firstInSession: true };
+  const ids = storedProperty(value, "precedingEventIds");
+  if (!Array.isArray(ids) || !ids.length || ids.length > mobileTaskOutboxPredecessorLimit
+    || !ids.every(validIdentity) || new Set(ids).size !== ids.length) return undefined;
+  const after = storedProperty(value, "after"), generation = storedProperty(after, "generation"), sequence = storedProperty(after, "sequence");
+  return { precedingEventIds: [...ids], ...(typeof generation === "string" && typeof sequence === "string"
+    && /^[1-9]\d{0,19}$/u.test(generation) && /^[1-9]\d{0,19}$/u.test(sequence) ? { after: { generation, sequence } } : {}) };
 }

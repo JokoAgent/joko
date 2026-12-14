@@ -26,7 +26,8 @@ import { inboxCompletionTime, retainedInboxCompletion, unreadInboxRunTimes, Offl
 import { SetSessionSnoozeMutationSchema, type TaskSnoozeChoice } from "@joko/contracts";
 import { MobileTaskOutboxStore, mobileTaskOutboxHistoryDeleted, mobileTaskOutboxHistoryMatches, mobileTaskOutboxModel,
   mobileTaskOutboxOwnerMatches, mobileTaskOutboxQueueMatches, mobileTaskOutboxSessionMatches,
-  type MobileTaskOutboxRecord } from "./mobile-task-outbox";
+  type MobileTaskOutboxRecord, type MobileTaskOutboxTimelineAnchor } from "./mobile-task-outbox";
+import { captureMobileTaskOutboxTimelineAnchor } from "./mobile-pending-send";
 import { projectPartnerSessionTask } from "@joko/contracts";
 import { TaskShareMethod, SetSessionRuntimeMutationSchema, type JoinedTaskShare, type TaskSharingApi, type TaskShareRuntimeControl } from "@joko/contracts";
 import { mobileTaskSharingApi, mobileJoinedTaskNetwork, assertMobileSharedTaskSnapshot,
@@ -12440,6 +12441,7 @@ export class MobileClient {
     const credential = this.#ready();
     const authorityKey = this.#taskAuthorityKey();
     if (!authorityKey) throw new Error("The current task authority is unavailable.");
+    const timelineAnchor = observer.ordinarySourceKey && this.#taskOutbox ? this.#taskOutboxTimelineAnchor(session) : undefined;
     const epoch = this.#epoch, signal = this.#abort!.signal, sourceGeneration = this.#taskGeneration();
     const mayRestoreArchived = !this.#joinedTask && (session.archived || session.state === SessionState.ARCHIVED);
     const connectionCurrent = (): boolean => this.#current(epoch) && !signal.aborted && this.#foreground
@@ -12626,6 +12628,7 @@ export class MobileClient {
           backendId: session.backendId, targetId: session.targetId, runtimeGeneration: generation.toString(),
           createdAt: sentAt, deliveryMode: QueueDeliveryMode.PROMPT, permissionMode: session.permissionMode,
           planMode: session.planMode, input: sendDraft, storageIds: [], state: "accepted", attempted: true,
+          ...(timelineAnchor ? { timelineAnchor } : {}),
           queueReceipt: { queueItemId: item.queueItemId, runId: item.runId, inputKey: taskOutboxQueueInputKey(item) }
         };
         if (!mobileTaskOutboxQueueMatches(copy, item)) return;
@@ -12731,9 +12734,12 @@ export class MobileClient {
     if (this.#state.busy) throw new Error("Finish the current operation before retrying this input.");
     const operationId = record.failureKind === "rejected" ? this.newId() : record.operationId;
     if (record.failureKind === "rejected" && operationId === record.operationId) throw new Error("A new operation identity is required to retry a rejected input.");
+    const session = this.#selectedSession();
+    const timelineAnchor = operationId === record.operationId ? record.timelineAnchor
+      : session && mobileTaskOutboxSessionMatches(record, session) ? this.#taskOutboxTimelineAnchor(session) : undefined;
     await store.update(record, { state: "queued", attempted: record.failureKind === "rejected" ? false : record.attempted,
       error: undefined, failureKind: undefined, uploadAttachmentId: undefined,
-      operationId });
+      operationId, timelineAnchor });
     this.#publishTaskOutbox();
     if (this.#state.status === "connected") await this.reconcile();
   }
@@ -12806,6 +12812,7 @@ export class MobileClient {
     if (!authority || !profile || !session || !generation || generation < 1n || !backend || !supportsText(backend)
       || session.archived || [SessionState.CLOSED, SessionState.ARCHIVED].includes(session.state)
       || !input.text.trim() && input.attachments.length === 0) throw new Error("A current task and a message or attachment are required for the outbox.");
+    const timelineAnchor = this.#taskOutboxTimelineAnchor(session);
     const action = this.#claimMutation();
     const storageIds: string[] = [];
     let committed = false;
@@ -12856,6 +12863,7 @@ export class MobileClient {
         runtimeGeneration: generation.toString(), createdAt: sentAt, deliveryMode: observer.deliveryMode ?? QueueDeliveryMode.PROMPT,
         permissionMode: session.permissionMode, planMode: session.planMode,
         ...(modelJson === undefined ? {} : { modelJson }), ...(providerGroupRebalance ? { providerGroupRebalance } : {}),
+        ...(timelineAnchor ? { timelineAnchor } : {}),
         input: normalizeMobileComposerDraft({ ...input, attachments }), storageIds, sourceDraft: input, state: "staging", attempted: false });
       committed = true;
       record = await this.#finishTaskOutboxHandoff(record);
@@ -18278,6 +18286,18 @@ export class MobileClient {
 
   #timelineEvents(): readonly Event[] {
     return mobileStateTimelineEvents(this.#state);
+  }
+
+  #taskOutboxTimelineAnchor(session: Session): MobileTaskOutboxTimelineAnchor | undefined {
+    const { detail, window: historicalWindow, historyEnd } = this.#state;
+    if (!detail || historicalWindow !== undefined || [SessionState.CREATING, SessionState.RUNNING, SessionState.WAITING, SessionState.RECOVERING].includes(session.state)
+      || detail.queueItems.some(item => item.sessionId === session.sessionId && activeTaskOutboxQueueItem(item))
+      || detail.runs.some(run => run.sessionId === session.sessionId && [RunState.ACCEPTED, RunState.QUEUED, RunState.DISPATCHING,
+        RunState.DISPATCH_UNKNOWN, RunState.RUNNING, RunState.WAITING, RunState.RETRYING].includes(run.state))) return undefined;
+    const scope = detail.scope?.kind;
+    const historyComplete = historyEnd || scope?.case === "session" && scope.value.sessionId === session.sessionId
+      && scope.value.recentTimelineItems > 0 && !isTruncatedSessionTimeline(detail);
+    return captureMobileTaskOutboxTimelineAnchor(session, this.#timelineEvents(), historyComplete);
   }
 
   #assertFilesGalleryOpenCurrent(
