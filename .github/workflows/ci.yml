@@ -348,7 +348,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'guest memory approval label|fails closed on old Interaction JSON|keeps the cleared draft revision|expires an old composer draft'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'imports portable media only after receiving bytes are readable|uses both memory scopes on ordinary turns|rejects a late guest memory approval|retires the original private index'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-network-runtime.test.ts -t 'keeps private memory tools out of native guest turns|pauses guest inference|counts a native guest turn'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-network-runtime.test.ts -t 'keeps private memory tools out of native guest turns|pauses guest inference|counts a native guest turn|keeps two live Threads|keeps occupied topics queued'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'disables native auto-memory and dream|advertises native auto-memory'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'isolates native memory for a restricted Codex|keeps Codex native memory fixed'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/artifact-store.test.ts

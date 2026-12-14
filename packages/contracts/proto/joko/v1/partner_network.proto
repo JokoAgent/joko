@@ -125,6 +125,7 @@ message PartnerNetworkRoom {
   bool supports_guest_requests = 23;
   bool supports_guest_memory = 24;
   bool supports_idle_guest_reply_limit = 25;
+  bool supports_occupied_execution_claims = 26;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -226,7 +227,12 @@ message MediaPartnerNetworkResponse { PartnerNetworkAttachment attachment = 1; u
 // No Connection bearer or arbitrary RPC is accepted by the foreign surface.
 message AcceptPartnerNetworkRequest { string operation_id = 1; string invitation = 2; string home_server_id = 3; string display_name = 4; string credential_sha256 = 5; }
 message AcceptPartnerNetworkResponse { PartnerNetworkRoom room = 1; string member_id = 2; }
-message ClaimPartnerNetworkRequest { string room_id = 1; string actor_id = 2; }
+message ClaimPartnerNetworkRequest {
+  string room_id = 1;
+  string actor_id = 2;
+  // Skip the topics of these executions while their home service still owns the native lanes.
+  repeated string occupied_execution_ids = 3;
+}
 message ClaimPartnerNetworkResponse { PartnerNetworkExecution execution = 1; PartnerNetworkSnapshot snapshot = 2; }
 message SettlePartnerNetworkRequest {
   string room_id = 1; string execution_id = 2; uint64 lease = 3; string action = 4; string text = 5; string failure_code = 6;

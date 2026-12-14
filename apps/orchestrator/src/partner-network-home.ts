@@ -230,8 +230,8 @@ export class PartnerNetworkHome {
     const row = this.#room(request.joinId, request.roomId), response = await this.#client(row, auth).client.mediaPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);
     return create(contract.MediaPartnerNetworkResponseSchema, { ...response, $typeName: undefined });
   }
-  async claim(joinId: string, actorId: string): Promise<contract.ClaimPartnerNetworkResponse> {
-    const row = this.#get(joinId), result = await this.#client(row).client.claimPartnerNetwork({ roomId: row.roomId, actorId }, { signal: this.signal }); this.#check();
+  async claim(joinId: string, actorId: string, occupiedExecutionIds: string[] = []): Promise<contract.ClaimPartnerNetworkResponse> {
+    const row = this.#get(joinId), result = await this.#client(row).client.claimPartnerNetwork({ roomId: row.roomId, actorId, occupiedExecutionIds }, { signal: this.signal }); this.#check();
     if (result.execution && (result.execution.roomId !== row.roomId || result.execution.actorId !== actorId || !result.snapshot?.room)) throw invalid();
     if (result.snapshot?.room) this.#validateRoom(result.snapshot.room, row); return result;
   }

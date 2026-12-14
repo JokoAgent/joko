@@ -526,16 +526,19 @@ export class PartnerNetworkStore {
       || job.accessMode !== "owner" && actor.guestAccess !== job.accessMode) throw new PartnerNetworkStoreError("denied", "This execution lease or companion authorization has ended.");
     return { room, actor, job: clone(job) };
   }
-  claim(roomId: string, ownerId: string, actorId: string): NetworkExecution | undefined {
+  claim(roomId: string, ownerId: string, actorId: string, occupiedExecutionIds: readonly string[] = []): NetworkExecution | undefined {
     return this.store.transaction(() => {
       const { room } = this.assertJoined(roomId, ownerId); if (room.state !== "active") return undefined;
       const actor = room.members.find(member => member.id === actorId && member.ownerId === ownerId && member.kind === "partner" && member.state === "joined"); if (!actor) throw new PartnerNetworkStoreError("denied");
+      if (occupiedExecutionIds.length > 4) throw new PartnerNetworkStoreError("invalid", "Too many occupied conversation executions.");
+      const occupied = new Set(occupiedExecutionIds.map(networkIdentity));
       let jobs = this.executions(room.id); for (const job of jobs) if (job.status === "running" && job.leaseExpiresAt <= this.now()) this.#end(job, "unknown", "lease-expired");
       jobs = this.executions(room.id);
       for (const ended of jobs.filter(job => ["completed", "failed", "cancelled", "unknown"].includes(job.status) && !["plan-decision", "plan-step"].includes(job.kind ?? ""))) this.#settleRound(room, ended, false);
       jobs = this.executions(room.id);
       const scope = (job: NetworkExecution) => job.planId ? `plan:${job.planId}` : this.message(room.id, job.sourceMessageId).threadRootId;
-      const busy = new Set(jobs.filter(job => job.actorId === actorId && job.status === 'running' && job.leaseExpiresAt > this.now()).map(scope));
+      const busy = new Set(jobs.filter(job => job.actorId === actorId
+        && (occupied.has(job.id) || job.status === "running" && job.leaseExpiresAt > this.now())).map(scope));
       const queued = jobs.filter(item => item.actorId === actorId && item.status === "queued" && item.accessRevision === actor.accessRevision
         && partnerNetworkCanRequestReply(room, actor, item.requesterId)
         && !busy.has(scope(item)) && this.rounds.canClaim(item, jobs))

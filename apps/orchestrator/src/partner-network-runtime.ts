@@ -146,8 +146,13 @@ export class PartnerNetworkRuntime {
           if (actor.kind !== "partner" || actor.ownerId !== room.selfId || actor.homeServerId !== this.options.host.options.serverId || actor.state !== "joined") continue;
           if (this.#active.size >= 4) continue;
           try {
-            const claimed = room.joinId ? await this.options.home.claim(room.joinId, actor.id)
-              : this.options.host.claim(create(contract.ClaimPartnerNetworkRequestSchema, { roomId: room.id, actorId: actor.id }), room.selfId);
+            const occupiedExecutionIds = [...this.#active.values()]
+              .filter(work => work.snapshot.room?.hostServerId === room.hostServerId && work.job.roomId === room.id && work.job.actorId === actor.id)
+              .map(work => work.job.id);
+            // Older authorities may lease an already occupied topic as soon as the old execution is terminal.
+            if (room.joinId && occupiedExecutionIds.length > 0 && !room.supportsOccupiedExecutionClaims) continue;
+            const claimed = room.joinId ? await this.options.home.claim(room.joinId, actor.id, occupiedExecutionIds)
+              : this.options.host.claim(create(contract.ClaimPartnerNetworkRequestSchema, { roomId: room.id, actorId: actor.id, occupiedExecutionIds }), room.selfId);
             this.#lifetime.signal.throwIfAborted();
             if (!claimed.execution || !claimed.snapshot) continue;
             const job = claimed.execution;

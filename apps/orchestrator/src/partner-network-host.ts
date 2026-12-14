@@ -22,7 +22,8 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     readSequence: BigInt(self?.readSequence ?? 0), selfId, joinId, replyMode: room.replyMode, speakingMode: room.speakingMode,
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
-    allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true });
+    allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
+    supportsOccupiedExecutionClaims: true });
 }
 function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: string): contract.PartnerNetworkActor {
   return create(contract.PartnerNetworkActorSchema, { id: actor.id, kind: actor.kind, name: actor.name, ownerId: actor.ownerId,
@@ -195,7 +196,7 @@ export class PartnerNetworkHost {
     return networkMessage(this.storage.react({ operationId: request.operationId, roomId: request.roomId, actorId, messageId: request.messageId, emoji: request.emoji, add: request.add }));
   }
   claim(request: contract.ClaimPartnerNetworkRequest, actorId: string): contract.ClaimPartnerNetworkResponse {
-    const job = this.storage.claim(request.roomId, actorId, request.actorId);
+    const job = this.storage.claim(request.roomId, actorId, request.actorId, request.occupiedExecutionIds);
     return create(contract.ClaimPartnerNetworkResponseSchema, job ? { execution: networkExecution(job), snapshot: this.executionSnapshot(request.roomId, job.id, job.lease, actorId) } : {});
   }
   executionSnapshot(roomId: string, executionId: string, lease: number, actorId: string): contract.PartnerNetworkSnapshot {

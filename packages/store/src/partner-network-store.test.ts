@@ -39,6 +39,7 @@ describe("conversation authority and foreign membership", () => {
   it('allows one companion to work in separate topics concurrently while serializing each original topic', () => {
     const f = fixture(true), companion = networkPartnerId('home-a', 'helper');
     const rootA = f.send('Topic A', f.ownerId, 'root-a', []), rootB = f.send('Topic B', f.ownerId, 'root-b', []);
+    const rootC = f.send('Topic C', f.ownerId, 'root-c', []);
     f.manage('stop');
     const topic = (operationId: string, root: string) => f.store.send({ operationId, roomId: f.room.id, actorId: f.ownerId,
       text: operationId, mentions: [companion], mentionAll: false, threadRootId: root, quoteId: '', attachments: [] });
@@ -48,6 +49,9 @@ describe("conversation authority and foreign membership", () => {
     expect([first.sourceMessageId, second.sourceMessageId]).toEqual([a.id, b.id]);
     expect(f.store.claim(f.room.id, f.ownerId, companion)).toBeUndefined();
     f.store.settle({ roomId: f.room.id, ownerId: f.ownerId, executionId: first.id, lease: first.lease, action: 'complete', text: 'Done A', failureCode: '' });
+    const c = topic('topic-c-one', rootC.id);
+    expect(f.store.claim(f.room.id, f.ownerId, companion, [first.id])?.sourceMessageId).toBe(c.id);
+    expect(f.store.executions(f.room.id).find(job => job.sourceMessageId === same.id)).toMatchObject({ status: 'queued', lease: 0 });
     expect(f.store.claim(f.room.id, f.ownerId, companion)?.sourceMessageId).toBe(same.id);
     expect(f.store.validateExecution(f.room.id, second.id, second.lease, f.ownerId).job.sourceMessageId).toBe(b.id);
   });

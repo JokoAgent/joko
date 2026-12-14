@@ -278,13 +278,25 @@ describe("Built-in conversation authority and execution", () => {
     expect(shared.appendSystemPrompt).not.toContain("Do not share the full note.");
     expect(shared.appendSystemPrompt).not.toContain("Keep the private identity");
     expect(provider.toolsForSession(shared.sessionId, targetId)).toEqual([]);
+    let finishStop!: () => void;
+    const stopGate = new Promise<void>(resolve => { finishStop = resolve; });
+    const stopLane = f.lanes.stop.bind(f.lanes);
+    const stop = vi.spyOn(f.lanes, "stop").mockImplementation(async sessionId => {
+      if (sessionId === shared.sessionId) await stopGate;
+      return stopLane(sessionId);
+    });
     try {
-      await configure(false);
-      expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.status).toBe("cancelled");
-    } finally { release(); }
-    await finished(f);
+      try {
+        await configure(false);
+        expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.status).toBe("cancelled");
+      } finally { release(); }
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(shared.sessionId));
+      const after = await f.foreignSend("Native tools after the summary grant was withdrawn.");
+      await f.network.tick();
+      expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === after.id)).toMatchObject({ status: "queued", lease: 0 });
+      expect(f.adapter.groupContexts).toHaveLength(2);
+    } finally { finishStop(); }
 
-    await f.foreignSend("Native tools after the summary grant was withdrawn.");
     const next = await contextAt(3);
     expect(next.sessionId).toBe(ordinary.sessionId);
     expect(next.appendSystemPrompt).not.toContain("Share the Tuesday handover");
@@ -384,6 +396,30 @@ describe("Built-in conversation authority and execution", () => {
     const replies = f.host.storage.messages(f.room.id).filter(message => message.authorId === actor.id && message.threadRootId);
     expect(replies.every(message => message.threadRootId === rootB.id)).toBe(true);
   }, 20_000);
+
+  it("keeps occupied topics queued when the companion claims over its authenticated Home connection", async () => {
+    const f = await fixture(), { joinId } = f.joined, roomId = f.room.id;
+    const room = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId,
+      operationId: "add-remote-claim-companion", expectedRevision: BigInt(f.host.storage.get(roomId).revision),
+      action: "add-partner", actorId: f.partner.id }), authority());
+    const companion = room.members.find(member => member.kind === "partner" && member.ownerId === room.selfId)!;
+    expect(room.supportsOccupiedExecutionClaims).toBe(true);
+    const send = (operationId: string, mentions: string[], threadRootId = "") => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId, joinId, operationId, text: operationId, mentions, threadRootId }), authority());
+    const root = await send("remote-claim-thread-root", []);
+    const first = await send("remote-claim-first", [companion.id]);
+    const held = (await f.foreign.claim(joinId, companion.id, [])).execution!;
+    expect(held.sourceMessageId).toBe(first.id);
+    await f.foreign.settle(joinId, create(contract.SettlePartnerNetworkRequestSchema,
+      { roomId, executionId: held.id, lease: held.lease, action: "complete", text: "Original result" }));
+
+    const same = await send("remote-claim-same", [companion.id]);
+    const different = await send("remote-claim-different", [companion.id], root.id);
+    expect((await f.foreign.claim(joinId, companion.id, [held.id])).execution?.sourceMessageId).toBe(different.id);
+    expect(f.host.storage.executions(roomId).find(job => job.sourceMessageId === same.id)).toMatchObject({ status: "queued", lease: 0 });
+    expect((await f.foreign.claim(joinId, companion.id, [])).execution?.sourceMessageId).toBe(same.id);
+  }, 15_000);
+
   it("fences hidden group restoration to the current human and revision through owner and guest RPCs", async () => {
     const f = await fixture(), roomId = f.room.id;
     const hidden = (await f.manage("remove-list")).room!;
