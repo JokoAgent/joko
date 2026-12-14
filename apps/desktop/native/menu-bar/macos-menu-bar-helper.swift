@@ -819,6 +819,14 @@ final class StatusController: NSObject, NSWindowDelegate {
     return (rect, screen)
   }
 
+  func visibleSystemStatus() -> [String: Any]? {
+    guard statusItem.isVisible, let button = statusItem.button, !button.isHidden, button.toolTip != nil,
+          let window = button.window, window.isVisible, let anchor = statusAnchor(),
+          anchor.rect.maxY > anchor.screen.visibleFrame.maxY else { return nil }
+    return ["type": "previewSystemStatus", "windowNumber": window.windowNumber,
+            "title": button.attributedTitle.string, "accessibilityLabel": button.accessibilityLabel() ?? ""]
+  }
+
   /// Keeps the panel's right edge under the status item (inside the screen) and its top just
   /// below the menu bar. Every page shares the narrow width; a detail page may grow the
   /// panel, and the usage and manage pages take their own height.
@@ -3532,6 +3540,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       NSApp.terminate(nil)
       return
     }
+    if args.contains("--inspect-system-status") {
+      reportPreviewSystemStatus(remaining: 40)
+      return
+    }
     if let index = args.firstIndex(of: "--appearance"), index + 1 < args.count {
       NSApp.appearance = NSAppearance(named: args[index + 1] == "dark" ? .darkAqua : .aqua)
     }
@@ -3564,6 +3576,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           NSApp.terminate(nil)
         }
       }
+    }
+  }
+
+  private func reportPreviewSystemStatus(remaining: Int) {
+    if let status = controller?.visibleSystemStatus() {
+      Bridge.emit(status)
+      NSApp.terminate(nil)
+    } else if remaining > 0 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+        self?.reportPreviewSystemStatus(remaining: remaining - 1)
+      }
+    } else {
+      Bridge.emit(["type": "error", "message": "The native status item did not appear in the system menu bar."])
+      NSApp.terminate(nil)
     }
   }
 

@@ -3,13 +3,14 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { capabilityNames, CreateTargetMutationSchema, OperationMutationSchema, TargetWorkspaceInputSchema,
-  OperationState, RunState, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
+import { buildMenubarView, capabilityNames, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, OperationMutationSchema,
+  TargetWorkspaceInputSchema, OperationState, RunState, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -22,6 +23,7 @@ import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess
 
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
+const macPackagedIt = process.platform === "darwin" ? packagedIt : it.skip;
 const instructions = "Keep the packaged window evidence in the task.";
 const revisedInstructions = "Use the latest instruction from the other window.";
 const streaming = "Toggle streaming fade-in motion";
@@ -67,6 +69,39 @@ packagedIt("imports original histories from the packaged Home and the current pr
     await pairSettingsDesktop(page, source);
     await verifyImports(page);
   });
+});
+
+macPackagedIt("displays the duration-selected quota in the packaged native system menu bar", { timeout: 45_000 }, async () => {
+  const executable = await realpath(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
+  const bundledHelper = resolve(dirname(executable), "../Resources/native-menu-bar/joko-macos-menu-bar-helper");
+  expect(await realpath(bundledHelper)).toBe(bundledHelper);
+  const directory = await mkdtemp(join(tmpdir(), "joko-menu-bar-status-"));
+  try {
+    const now = Date.UTC(2026, 11, 12, 12);
+    const emptyScope = { daily: [], models: { 7: [], 30: [], 90: [] }, devices: [] };
+    const fixture = join(directory, "quota.json");
+    for (const [windowMinutes, selected] of [[360, "82%"], [361, "7%"]] as const) {
+      const view = buildMenubarView({ nowMs: now, updatedAtMs: now, locale: "en", moneySymbol: "$",
+        settings: { ...DEFAULT_MENUBAR_SETTINGS, statusText: "lowest", privacy: true },
+        uiStrings: MENU_BAR_MESSAGES.en, t: (key, vars = {}) => (MENU_BAR_MESSAGES.en[key] ?? key)
+          .replace(/\{\{(\w+)\}\}/gu, (_match, field: string) => String(vars[field] ?? "")),
+        harnessLogos: { first: "", second: "", other: "" }, tasks: [], usage: { days: [], scopes: { local: emptyScope, all: emptyScope } },
+        sources: [{ kind: "subscription", id: "fixture-account", providerId: "fixture-provider", family: "generic", brand: "Quota fixture",
+          logoSvg: "", account: "fixture-private@example.invalid", plan: "Fixture", credits: null, creditsUnlimited: false, prepaidUsd: null,
+          updatedAtMs: now, device: { id: "fixture-device", name: "Fixture device" }, windows: [
+            { kind: "custom", label: "Burst", usedPercent: 93, resetsAtMs: now + 3_600_000, windowMinutes },
+            { kind: "custom", label: "Cycle", usedPercent: 18, resetsAtMs: now + 3 * 86_400_000, windowMinutes: 10_080 }
+          ] }] });
+      expect(view.statusTextByMode.lowest).toBe(selected);
+      await writeFile(fixture, JSON.stringify(view), { mode: 0o600 });
+      const { stdout } = await promisify(execFile)(bundledHelper, ["--preview", fixture, "--inspect-system-status"], { timeout: 15_000 });
+      const receipt = stdout.trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(receipt).toEqual([{ type: "previewSystemStatus", windowNumber: expect.any(Number), title: ` ${selected}`,
+        accessibilityLabel: `Joko, ${selected}` }]);
+      expect(Number(receipt[0]?.["windowNumber"])).toBeGreaterThan(0);
+      console.info("Native system menu bar quota", JSON.stringify({ windowMinutes, title: selected, visibility: "system menu bar" }));
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 windowsPackagedIt("opens an invitation from another node in the packaged guest task and sends its first attributed input", { timeout: 150_000 }, async () => {
