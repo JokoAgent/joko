@@ -58,6 +58,12 @@ afterEach(async () => {
 describe("MorphPopover", () => {
   it.each([false, true])("keeps fade targets at their final geometry throughout opening and dismissal (reduced motion=%s)", async reduced => {
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(360);
+    vi.stubGlobal("visualViewport", Object.assign(new EventTarget(), {
+      offsetLeft: 18,
+      offsetTop: 312,
+      width: 328,
+      height: 440
+    }));
     vi.stubGlobal("matchMedia", vi.fn(() => mediaQuery(reduced)));
     const clipping = await renderHarness({ motion: "fade" });
     const trigger = required(clipping.querySelector<HTMLButtonElement>("button"));
@@ -65,9 +71,9 @@ describe("MorphPopover", () => {
     vi.spyOn(root, "getBoundingClientRect").mockReturnValue(triggerRect());
     await act(async () => { trigger.focus(); trigger.click(); });
     const panel = required(document.body.querySelector<HTMLElement>(".morph-popover__panel"));
-    const geometry = () => [panel.style.left, panel.style.bottom, panel.style.width, panel.style.height];
+    const geometry = () => [panel.style.left, panel.style.top, panel.style.bottom, panel.style.width, panel.style.height];
     const docked = geometry();
-    expect(docked).toEqual(["20px", "274px", "300px", "240px"]);
+    expect(docked).toEqual(["26px", "538px", "auto", "300px", "206px"]);
     expect(panel.style.transition).toBe(reduced ? "none" : `opacity ${MORPH_POPOVER_DURATION_MS}ms ease-out`);
     await act(async () => { flushFrames(); vi.advanceTimersByTime(MORPH_POPOVER_DURATION_MS); });
     expect(geometry()).toEqual(docked);
