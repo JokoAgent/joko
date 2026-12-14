@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -24,6 +25,7 @@ import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
 const macPackagedIt = process.platform === "darwin" ? packagedIt : it.skip;
+const nativeFilePackagedIt = process.platform === "win32" || process.platform === "darwin" ? packagedIt : it.skip;
 const instructions = "Keep the packaged window evidence in the task.";
 const revisedInstructions = "Use the latest instruction from the other window.";
 const streaming = "Toggle streaming fade-in motion";
@@ -69,6 +71,72 @@ packagedIt("imports original histories from the packaged Home and the current pr
     await pairSettingsDesktop(page, source);
     await verifyImports(page);
   });
+});
+
+nativeFilePackagedIt("opens an original paired room image in the default system application from the packaged preview", { timeout: 150_000 }, async () => {
+  fixture = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "packaged-room-reader" });
+  const home = await fixture.pair("Room reader observer");
+  const foreign = await RealPiSystemFixture.start({ taskSharing: true });
+  try {
+    const owner = (await foreign.pair("Original room owner")).clients.partnerNetwork;
+    const name = "Packaged original room image";
+    const room = (await owner.createPartnerNetwork({ operationId: crypto.randomUUID(), name, displayName: "Photo owner" })).room!;
+    const fileName = "Original room image.png";
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const upload = await owner.mediaPartnerNetwork({ action: "begin", roomId: room.id, operationId: crypto.randomUUID(),
+      name: fileName, mediaType: "image/png", sizeBytes: BigInt(bytes.length) });
+    const written = await owner.mediaPartnerNetwork({ action: "write", roomId: room.id, mediaId: upload.attachment!.id, offset: 0n, data: bytes });
+    expect(written).toMatchObject({ complete: true, offset: BigInt(bytes.length), attachment: upload.attachment });
+    const message = (await owner.sendPartnerNetwork({ roomId: room.id, operationId: crypto.randomUUID(),
+      text: "The original room photo", attachments: [written.attachment!] })).message!;
+    const current = (await owner.getPartnerNetwork({ roomId: room.id })).snapshot!.room!;
+    const { invitation } = await owner.invitePartnerNetwork({ roomId: room.id, expectedRevision: current.revision,
+      operationId: crypto.randomUUID() });
+
+    const { application, profilePath } = await launchSettingsDesktop(), page = await application.firstWindow();
+    await pairSettingsDesktop(page, fixture);
+    await page.evaluate(() => { location.hash = "/partners"; });
+    await page.locator(".partner-network-section").getByRole("button", { name: "Enter invitation link…", exact: true }).click();
+    const joinRoom = page.getByRole("dialog", { name: "Enter invitation link…", exact: true });
+    await joinRoom.getByLabel("Invitation link", { exact: true }).fill(invitation);
+    await joinRoom.getByLabel("Your display name").fill("Packaged room reader");
+    await joinRoom.getByRole("button", { name: "Read invitation", exact: true }).click();
+    await joinRoom.getByText(name, { exact: false }).waitFor();
+    await joinRoom.getByRole("button", { name: "Accept and join", exact: true }).click();
+    const title = page.locator(".partner-group-header h1").filter({ hasText: name });
+    await title.waitFor();
+    expect(await title.textContent()).toBe(name);
+    const joined = (await home.clients.partnerNetwork.listPartnerNetwork({})).rooms.find(value => value.id === room.id)!;
+    expect(joined).toMatchObject({ id: room.id, hostServerId: room.hostServerId });
+    expect(joined.joinId).toBeTruthy();
+    expect(new URL(page.url()).hash).toBe(`#/partners/groups/${encodeURIComponent(`network:${joined.joinId}:${room.id}`)}`);
+    const detail = (await home.clients.partnerNetwork.getPartnerNetwork({ roomId: joined.id, joinId: joined.joinId })).snapshot!;
+    expect(detail.messages.find(row => row.id === message.id)?.attachments).toEqual([written.attachment]);
+
+    const photo = page.locator(".partner-network-photo").filter({ has: page.getByRole("img", { name: fileName, exact: true }) });
+    await photo.click();
+    const preview = page.locator('.workspace-image-lightbox[role="dialog"]');
+    await preview.waitFor();
+    await preview.getByRole("button", { name: "File actions", exact: true }).click();
+    const more = preview.locator(".native-file-actions__open-with > summary");
+    if (await more.count()) await more.click();
+    await preview.getByRole("menuitem", { name: "Open with default app", exact: true }).click();
+    // The preview closes only on the real shell.openPath success reply. The main process may retain a file even on an unknown reply.
+    await preview.waitFor({ state: "hidden", timeout: 25_000 });
+    await expect.poll(() => photo.evaluate(element => document.activeElement === element)).toBe(true);
+    const opened = join(profilePath, "opened-files");
+    const manifest = JSON.parse(await readFile(join(opened, "files.json"), "utf8")) as {
+      version: number; entries: { id: string; name: string; bytes: number; state: string }[];
+    };
+    expect(manifest.version).toBe(1);
+    expect(manifest.entries).toEqual([expect.objectContaining({ name: fileName, bytes: bytes.length, state: "retained" })]);
+    const original = manifest.entries[0]!;
+    expect(original.id).toMatch(/^[a-f0-9-]{36}$/u);
+    const materialized = await readFile(join(opened, original.id, original.name));
+    expect(materialized).toEqual(bytes);
+    console.info("Packaged room image opened", JSON.stringify({ platform: process.platform, byteCount: bytes.length,
+      sha256: createHash("sha256").update(materialized).digest("hex") }));
+  } finally { await foreign.close({ removeRoot: true }); }
 });
 
 macPackagedIt("navigates and sends from the packaged macOS main window at its narrow split size", { timeout: 120_000 }, async () => {
