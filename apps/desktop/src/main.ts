@@ -3385,6 +3385,7 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     if (clipboard.readText("clipboard") !== sentinel || !clipboard.readImage("clipboard").isEmpty()) {
       throw new Error("Packaged smoke could not establish its system clipboard sentinel.");
     }
+    await waitForPackagedSmokeTimelineClipboardBlocks(window, fixture);
     await clickPackagedSmokeTimelineCopy(window, ".timeline-code-block", ":scope > button.timeline-code-block__copy");
     await waitForPackagedSmokeTimelineTextClipboard(
       window,
