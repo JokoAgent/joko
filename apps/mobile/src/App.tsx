@@ -471,6 +471,9 @@ const client = new MobileClient(
 );
 client.connectionEntrySupported = mobileEntrySupported;
 client.connectionEntryIrohMode = mobileEntryIrohMode();
+const saveEditedTaskDraft = (identity: MobileComposerDraftIdentity, draft: MobileComposerDraft) => {
+  mobileComposerDrafts.save(identity, draft, client.pairedTaskDraftReplayOwner?.(identity));
+};
 const readOnlyDictionary = new MobileVoiceDictionaryReadOnlyController(mobileReadOnlyDictionaryCache,
   (profileId, signal) => client.voiceDictionaryReadOnlyTransport(profileId, signal));
 const partnerRoster = new MobilePartnerRoster(mobilePlainStorage,
@@ -734,6 +737,23 @@ export function App() {
   const [deviceId, setDeviceId] = useState<string>();
   const [remoteDesktopEntry, setRemoteDesktopEntry] = useState<MobileRemoteDesktopEntry>();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
+  useEffect(() => {
+    if (!foreground || state.status !== "connected" || updates.forced || !client.replayPairedTaskDrafts) return;
+    const lifetime = new AbortController();
+    const openEditorId = page === "task" ? state.selectedId : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = 1000;
+    const run = () => {
+      const again = (retry: boolean) => {
+        if (!retry || lifetime.signal.aborted) return;
+        timer = setTimeout(run, delay);
+        delay = Math.min(delay * 2, 15_000);
+      };
+      void client.replayPairedTaskDrafts(openEditorId, lifetime.signal).then(again, () => again(true));
+    };
+    run();
+    return () => { lifetime.abort(); if (timer !== undefined) clearTimeout(timer); };
+  }, [foreground, page, state.activeProfileId, state.owner?.generation, state.selectedId, state.status, updates.forced]);
   useMobileHomeSurfaces(client, state, locale.effectiveLocale, foreground);
   const [remoteDesktopForeground, setRemoteDesktopForeground] = useState(AppState.currentState === "active");
   const remoteDesktopLifecycle = useRef<MobileRemoteDesktopLifecycleHandler | undefined>(undefined);
@@ -6253,7 +6273,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     const selection = { start: value.text.length, end: value.text.length };
     composerSelectionRef.current = selection;
     setComposerSelection(selection);
-    if (identity) mobileComposerDrafts.save(identity, value);
+    if (identity) saveEditedTaskDraft(identity, value);
   };
   const voice = useMobileVoiceInput({
     transport: voiceTransport,
@@ -6275,7 +6295,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       setComposerSelection(selection);
       const identity = draftIdentityRef.current;
       if (!persist || !identity) return;
-      mobileComposerDrafts.save(identity, value);
+      saveEditedTaskDraft(identity, value);
       const identityKey = mobileComposerDraftIdentityKey(identity);
       void mobileComposerDrafts.flush(identity).catch((failure) => {
         if (taskMountedRef.current && draftIdentityRef.current
@@ -6556,7 +6576,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       const result = resource && !isMobileAppCommandCandidate(exact)
         ? replaceMobileRuntimeResourceCommandRun(lease.sourceDraft, lease.activation, exact, resource, randomUUID())
         : replaceMobileRuntimeCommandRun(lease.sourceDraft, lease.activation, exact);
-      if (!mobileComposerDrafts.saveIfRevision(identity, result.draft, lease.revision)) {
+      if (!mobileComposerDrafts.saveIfRevision(identity, result.draft, lease.revision, client.pairedTaskDraftReplayOwner?.(identity))) {
         throw new Error(mobileMessage(locale, "task.error.commandInsertChanged"));
       }
       composerDraftRef.current = result.draft;
@@ -7000,7 +7020,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         await waitForMobileDraftInstall(identity);
         if (signal.aborted || !current()) return;
         const port = client.openPairedDraft(identity.sessionId, key, signal);
-        return port && { ...port, checkpoint: (next?: import("@joko/connection-transport").DraftCheckpoint) => mobileComposerDrafts.pairedDraftCheckpoint(identity, next) };
+        const replayOwner = client.pairedTaskDraftReplayOwner?.(identity);
+        return port && { ...port, checkpoint: (next?: import("@joko/connection-transport").DraftCheckpoint) =>
+          mobileComposerDrafts.pairedDraftCheckpoint(identity, next, replayOwner, () => client.taskHeaderSourceKey() === key) };
       },
       encode: async signal => { await local(); return encodeMobileDraft(draft, identity.profileId, mobileAttachmentFiles, signal); },
       install: async (body, signal, acknowledge) => {
@@ -7100,7 +7122,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       const result = insertMobileSessionMention(draft, composerSelection, candidate, randomUUID());
       setDraft(result.draft);
       setComposerSelection(result.selection);
-      if (draftIdentityRef.current) mobileComposerDrafts.save(draftIdentityRef.current, result.draft);
+      if (draftIdentityRef.current) saveEditedTaskDraft(draftIdentityRef.current, result.draft);
       setSessionMentionsVisible(false);
       setSessionMentionError("");
       setTimeout(() => composerInputRef.current?.focus(), 0);
@@ -7153,7 +7175,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     }
     setDraft(result.draft);
     setComposerSelection(result.selection);
-    if (queueOwner === undefined) mobileComposerDrafts.save(identity, result.draft);
+    if (queueOwner === undefined) saveEditedTaskDraft(identity, result.draft);
     setWorkspaceMentionsVisible(false);
     setTimeout(() => composerInputRef.current?.focus(), 0);
   };
@@ -7182,7 +7204,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       : insertMobileArtifactMention(draft, composerSelection, current, randomUUID());
     setDraft(result.draft);
     setComposerSelection(result.selection);
-    mobileComposerDrafts.save(identity, result.draft);
+    saveEditedTaskDraft(identity, result.draft);
     setCatalogMentionsVisible(false);
     setTimeout(() => composerInputRef.current?.focus(), 0);
   };
@@ -7191,7 +7213,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       const result = removeMobileComposerMention(draft, mentionId);
       setDraft(result.draft);
       setComposerSelection(result.selection);
-      if (draftIdentityRef.current) mobileComposerDrafts.save(draftIdentityRef.current, result.draft);
+      if (draftIdentityRef.current) saveEditedTaskDraft(draftIdentityRef.current, result.draft);
     } catch (error) {
       setLocalError(errorText(error));
     }
@@ -7268,7 +7290,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       composerSelectionRef.current = result.selection;
       setDraft(result.draft);
       setComposerSelection(result.selection);
-      mobileComposerDrafts.save(identity, result.draft);
+      saveEditedTaskDraft(identity, result.draft);
       setTimeout(() => composerInputRef.current?.focus(), 0);
       if (result.insertedAtomIds.length > 0) {
         void enrichMobileComposerRouteReferences(
@@ -7292,7 +7314,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           composerSelectionRef.current = resolved.selection;
           setDraft(resolved.draft);
           setComposerSelection(resolved.selection);
-          mobileComposerDrafts.save(identity, resolved.draft);
+          saveEditedTaskDraft(identity, resolved.draft);
         }).catch(() => undefined);
       }
     } catch (failure) {
@@ -7374,7 +7396,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           const retainedDraft = mobileComposerDrafts.readSync(lease.identity);
           return retainedDraft !== null && mobileComposerDraftsEqual(retainedDraft, committed);
         },
-        saveIfRevision: (next, revision) => mobileComposerDrafts.saveIfRevision(lease.identity, next, revision),
+        saveIfRevision: (next, revision) => mobileComposerDrafts.saveIfRevision(lease.identity, next, revision, client.pairedTaskDraftReplayOwner?.(lease.identity)),
         signal: lease.controller.signal,
         snapshot: lease.snapshot,
         snapshotMatches: (stored) => mobileComposerDraftsEqual(stored ?? emptyMobileComposerDraft(), lease.draft),
@@ -7433,7 +7455,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       composerSelectionRef.current = result.selection;
       setDraft(result.draft);
       setComposerSelection(result.selection);
-      mobileComposerDrafts.save(identity, result.draft);
+      saveEditedTaskDraft(identity, result.draft);
       setComposerAtomId(undefined);
     } catch (failure) {
       setLocalError(errorText(failure));
@@ -7448,7 +7470,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       composerSelectionRef.current = result.selection;
       setDraft(result.draft);
       setComposerSelection(result.selection);
-      mobileComposerDrafts.save(identity, result.draft);
+      saveEditedTaskDraft(identity, result.draft);
       setComposerAtomId(undefined);
     } catch (failure) {
       setLocalError(errorText(failure));
@@ -7516,7 +7538,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         queueEditRef.current = updated;
         setQueueEdit(updated);
       }
-      mobileComposerDrafts.save(identity, result.draft);
+      saveEditedTaskDraft(identity, result.draft);
       setQuoteSelection(undefined);
     } catch (failure) {
       setQuoteSelection(undefined);
@@ -7654,7 +7676,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       const replyQuote = normalizeMobileReplyQuote({ generation: generation.toString(), eventId: latest.eventId, messageId: latest.id,
         role: latest.kind, excerpt: text.length > 280 ? text.slice(0, 279) + '…' : text });
       const next = { ...(active?.stashedDraft ?? composerDraftRef.current), replyQuote };
-      if (active) { const updated = { ...active, stashedDraft: next }; queueEditRef.current = updated; setQueueEdit(updated); mobileComposerDrafts.save(identity, next); }
+      if (active) { const updated = { ...active, stashedDraft: next }; queueEditRef.current = updated; setQueueEdit(updated); saveEditedTaskDraft(identity, next); }
       else { saveNormalDraft(next, identity); composerInputRef.current?.focus(); }
       return;
     }
@@ -7679,7 +7701,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           draft: active?.stashedDraft ?? composerDraftRef.current, locale, atomId: `message-reference-${randomUUID()}` });
         if (active) {
           const updated = { ...active, stashedDraft: result.draft }; queueEditRef.current = updated; setQueueEdit(updated);
-          mobileComposerDrafts.save(identity, result.draft);
+          saveEditedTaskDraft(identity, result.draft);
         } else {
           saveNormalDraft(result.draft, identity); setComposerSelection(result.selection); composerSelectionRef.current = result.selection;
           setTimeout(() => { if (taskMountedRef.current && AppState.currentState === "active" && draftIdentityRef.current
@@ -9119,7 +9141,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
               composerSelectionRef.current = result.selection;
               setDraft(result.draft);
               setComposerSelection(result.selection);
-              mobileComposerDrafts.save(identity, result.draft);
+              saveEditedTaskDraft(identity, result.draft);
             }}
             onError={setLocalError}
             onBlur={() => {

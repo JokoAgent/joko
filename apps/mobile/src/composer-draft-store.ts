@@ -1,4 +1,4 @@
-import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
+import { shouldRecordDraftCheckpoint, type DraftCheckpoint } from "@joko/connection-transport";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import {
   cloneMobileComposerDraft,
@@ -22,6 +22,11 @@ export interface MobileComposerDraftSnapshot {
   readonly draft?: MobileComposerDraft;
 }
 
+export interface MobilePairedTaskDraftEdit extends MobileComposerDraftSnapshot {
+  readonly identity: MobileComposerDraftIdentity;
+  readonly replayOwner: string;
+}
+
 const storagePrefix = "joko.mobile.composer-draft.v1";
 const persistDebounceMilliseconds = 400;
 const maximumStoredCharacters = 12_100_000;
@@ -35,6 +40,7 @@ export class MobileComposerDraftStore {
   readonly #operations = new Map<string, Promise<void>>();
   readonly #listeners = new Set<MobileComposerDraftErrorListener>();
   readonly #revisions = new Map<string, number>();
+  readonly #replayOwners = new Map<string, string>();
   readonly #retiredProfiles = new Set<string>();
 
   constructor(readonly driver: MobilePlainStorageDriver) {}
@@ -49,7 +55,7 @@ export class MobileComposerDraftStore {
     const key = identityKey(identity);
     if (this.#cleared.has(key)) return null;
     const draft = this.#memory.get(key);
-    return draft === undefined ? null : cloneMobileComposerDraft(draft);
+    return draft === undefined || !hasDraftContent(draft) ? null : cloneMobileComposerDraft(draft);
   }
 
   async read(identity: MobileComposerDraftIdentity): Promise<MobileComposerDraft | null> {
@@ -57,7 +63,7 @@ export class MobileComposerDraftStore {
     if (this.#retiredProfiles.has(exact.profileId)) return null;
     const key = identityKey(exact);
     const current = this.#memory.get(key);
-    if (current !== undefined) return cloneMobileComposerDraft(current);
+    if (current !== undefined) return this.readSync(exact);
     if (this.#cleared.has(key)) return null;
 
     let stored: string | null;
@@ -71,13 +77,14 @@ export class MobileComposerDraftStore {
 
     if (this.#retiredProfiles.has(exact.profileId)) return null;
     const newer = this.#memory.get(key);
-    if (newer !== undefined) return cloneMobileComposerDraft(newer);
+    if (newer !== undefined) return this.readSync(exact);
     if (this.#cleared.has(key) || stored === null) return null;
     try {
-      const draft = readRecord(stored, exact);
+      const { draft, replayOwner } = readRecord(stored, exact);
       this.#memory.set(key, draft);
+      if (replayOwner !== undefined) this.#replayOwners.set(key, replayOwner);
       this.#identities.set(key, exact);
-      return cloneMobileComposerDraft(draft);
+      return this.readSync(exact);
     } catch (cause) {
       const error = storageError("read", cause);
       this.#notify(exact, error);
@@ -90,7 +97,9 @@ export class MobileComposerDraftStore {
     if (this.#retiredProfiles.has(exact.profileId)) return null;
     try {
       const stored = await this.driver.getItem(storageKey(exact));
-      return stored === null || this.#retiredProfiles.has(exact.profileId) ? null : cloneMobileComposerDraft(readRecord(stored, exact));
+      if (stored === null || this.#retiredProfiles.has(exact.profileId)) return null;
+      const { draft } = readRecord(stored, exact);
+      return hasDraftContent(draft) ? cloneMobileComposerDraft(draft) : null;
     } catch (cause) {
       const error = storageError("read", cause);
       this.#notify(exact, error);
@@ -111,7 +120,7 @@ export class MobileComposerDraftStore {
     if (this.#retiredProfiles.has(exact.profileId)) return null;
     const raw = await this.driver.getItem(operationInputKey(exact, operationId));
     if (raw === null || this.#retiredProfiles.has(exact.profileId)) return null;
-    const value = readRecord(raw, exact);
+    const { draft: value } = readRecord(raw, exact);
     if (value.attachments.length !== 0 || value.slashCommands.length !== 0) throw new Error("Saved operation input contains unavailable attachment leases or commands.");
     return cloneMobileComposerDraft(value);
   }
@@ -121,29 +130,31 @@ export class MobileComposerDraftStore {
     await this.#enqueue(exact, () => this.driver.removeItem(operationInputKey(exact, operationId)));
   }
 
-  save(identity: MobileComposerDraftIdentity, draft: MobileComposerDraft): void {
+  save(identity: MobileComposerDraftIdentity, draft: MobileComposerDraft, replayOwner?: string): void {
     const exact = normalizeIdentity(identity);
     if (this.#retiredProfiles.has(exact.profileId)) return;
     const value = normalizeMobileComposerDraft(draft);
+    const serialized = hasDraftContent(value) || replayOwner !== undefined ? serializeRecord(exact, value, replayOwner) : undefined;
     const key = identityKey(exact);
     this.#cancelTimer(key);
     this.#bumpRevision(key);
     this.#identities.set(key, exact);
     this.#dirty.add(key);
-    if (value.text.length === 0 && value.mentions.length === 0 && value.atoms.length === 0
-      && value.slashCommands.length === 0 && value.attachments.length === 0 && !value.replyQuote && !value.todoQuote) {
+    if (replayOwner === undefined) this.#replayOwners.delete(key);
+    else this.#replayOwners.set(key, replayOwner);
+    if (serialized === undefined) {
       this.#memory.delete(key);
       this.#cleared.add(key);
       void this.#removeIfCurrent(exact).catch(() => undefined);
       return;
     }
 
-    const serialized = serializeRecord(exact, value);
+    const revision = this.#revisions.get(key)!;
     this.#memory.set(key, value);
     this.#cleared.delete(key);
     const timer = setTimeout(() => {
       this.#timers.delete(key);
-      void this.#persistIfCurrent(exact, value, serialized).catch(() => undefined);
+      void this.#persistIfCurrent(exact, revision, serialized).catch(() => undefined);
     }, persistDebounceMilliseconds);
     this.#timers.set(key, timer);
   }
@@ -155,23 +166,82 @@ export class MobileComposerDraftStore {
     this.#cancelTimer(key);
     this.#bumpRevision(key);
     this.#memory.delete(key);
+    this.#replayOwners.delete(key);
     this.#cleared.add(key);
     this.#dirty.add(key);
     this.#identities.set(key, exact);
     await this.#removeIfCurrent(exact);
   }
 
-  async pairedDraftCheckpoint(identity: MobileComposerDraftIdentity, next?: import("@joko/connection-transport").DraftCheckpoint) {
+  async pairedDraftCheckpoint(identity: MobileComposerDraftIdentity, next?: DraftCheckpoint,
+    replayOwner?: string, current?: () => boolean) {
     const exact = normalizeIdentity(identity), key = storageKey(exact) + ".paired";
     if (this.#retiredProfiles.has(exact.profileId)) throw new Error("The draft profile was retired.");
     this.#identities.set(identityKey(exact), exact);
-    let prior: import("@joko/connection-transport").DraftCheckpoint | undefined;
+    let prior: DraftCheckpoint | undefined;
     await this.#enqueue(exact, async () => {
       const raw = await this.driver.getItem(key);
-      prior = raw === null ? undefined : JSON.parse(raw);
-      if (next && shouldRecordDraftCheckpoint(prior, next)) await this.driver.setItem(key, JSON.stringify(next));
+      if (current && !current()) throw new Error("The paired task draft owner changed.");
+      const record = raw === null ? undefined : JSON.parse(raw) as DraftCheckpoint | { replayOwner: string; receipt: DraftCheckpoint };
+      prior = record && "receipt" in record ? record.replayOwner === replayOwner ? record.receipt : undefined
+        : replayOwner === undefined ? record : undefined;
+      if (next && shouldRecordDraftCheckpoint(prior, next)) {
+        await this.driver.setItem(key, JSON.stringify(replayOwner === undefined ? next : { replayOwner, receipt: next }));
+      }
     });
     return prior;
+  }
+
+  async pendingPairedTaskDrafts(profileId: string, signal: AbortSignal): Promise<readonly MobilePairedTaskDraftEdit[]> {
+    assertLocalId(profileId, "connection profile");
+    const prefix = `${storagePrefix}.${profileId}.`;
+    const known = new Set([...this.#identities.values()].filter(identity => identity.profileId === profileId).map(identity => identity.sessionId));
+    for (const key of await this.driver.getAllKeys?.() ?? []) {
+      if (key.startsWith(prefix) && /^[a-zA-Z0-9_-]{1,128}$/u.test(key.slice(prefix.length))) known.add(key.slice(prefix.length));
+    }
+    const pending: MobilePairedTaskDraftEdit[] = [];
+    for (const sessionId of known) {
+      if (signal.aborted || this.#retiredProfiles.has(profileId)) return [];
+      const identity = { profileId, sessionId }, key = identityKey(identity);
+      try {
+        if (!this.#memory.has(key) && !this.#cleared.has(key)) {
+          const raw = await this.driver.getItem(storageKey(identity));
+          if (signal.aborted || this.#retiredProfiles.has(profileId)) return [];
+          if (raw !== null && !this.#memory.has(key) && !this.#cleared.has(key)) {
+            const { draft, replayOwner } = readRecord(raw, identity);
+            if (replayOwner !== undefined) {
+              this.#identities.set(key, identity);
+              this.#memory.set(key, draft);
+              this.#replayOwners.set(key, replayOwner);
+            }
+          }
+        }
+        if (!this.#replayOwners.has(key)) continue;
+        await this.flush(identity);
+        const replayOwner = this.#replayOwners.get(key);
+        if (replayOwner !== undefined && !this.#dirty.has(key)) {
+          const draft = this.readSync(identity);
+          pending.push({ identity, replayOwner, revision: this.#revisions.get(key) ?? 0, ...(draft ? { draft } : {}) });
+        }
+      } catch (error) {
+        if (!signal.aborted) this.#notify(identity, storageError("read", error));
+      }
+    }
+    return pending;
+  }
+
+  pendingPairedTaskDraftCurrent(edit: MobilePairedTaskDraftEdit): boolean {
+    const key = identityKey(edit.identity);
+    return !this.#retiredProfiles.has(edit.identity.profileId) && !this.#dirty.has(key)
+      && this.#replayOwners.get(key) === edit.replayOwner && (this.#revisions.get(key) ?? 0) === edit.revision;
+  }
+
+  async settlePairedTaskDraft(edit: MobilePairedTaskDraftEdit): Promise<void> {
+    if (!this.pendingPairedTaskDraftCurrent(edit)) return;
+    if (edit.draft) {
+      this.save(edit.identity, edit.draft);
+      await this.flush(edit.identity);
+    } else await this.clear(edit.identity);
   }
 
   async clearProfile(profileId: string): Promise<void> {
@@ -184,7 +254,7 @@ export class MobileComposerDraftStore {
       known.push(storageKey(identity), storageKey(identity) + ".paired");
       this.#cancelTimer(key);
       this.#memory.delete(key); this.#dirty.delete(key); this.#cleared.delete(key);
-      this.#identities.delete(key); this.#revisions.delete(key);
+      this.#identities.delete(key); this.#revisions.delete(key); this.#replayOwners.delete(key);
     }
     await Promise.allSettled([...this.#operations].filter(([key]) => key.startsWith(prefix)).map(([, operation]) => operation));
     const storageScope = `${storagePrefix}.${encodeURIComponent(profileId)}.`;
@@ -217,13 +287,14 @@ export class MobileComposerDraftStore {
   saveIfRevision(
     identity: MobileComposerDraftIdentity,
     draft: MobileComposerDraft,
-    expectedRevision: number
+    expectedRevision: number,
+    replayOwner?: string
   ): boolean {
     const exact = normalizeIdentity(identity);
     const key = identityKey(exact);
     if (this.#retiredProfiles.has(exact.profileId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
       || (this.#revisions.get(key) ?? 0) !== expectedRevision) return false;
-    this.save(exact, draft);
+    this.save(exact, draft, replayOwner);
     return true;
   }
 
@@ -254,7 +325,7 @@ export class MobileComposerDraftStore {
       const exact = this.#identities.get(key);
       const draft = this.#memory.get(key);
       if (!exact) return;
-      if (draft !== undefined) await this.#persistIfCurrent(exact, draft, serializeRecord(exact, draft));
+      if (draft !== undefined) await this.#persistIfCurrent(exact, this.#revisions.get(key) ?? 0, serializeRecord(exact, draft, this.#replayOwners.get(key)));
       else if (this.#cleared.has(key)) await this.#removeIfCurrent(exact);
     }));
     await Promise.all([...this.#operations.entries()]
@@ -264,15 +335,14 @@ export class MobileComposerDraftStore {
 
   async #persistIfCurrent(
     identity: MobileComposerDraftIdentity,
-    draft: MobileComposerDraft,
+    revision: number,
     serialized: string
   ): Promise<void> {
     const key = identityKey(identity);
-    const current = this.#memory.get(key);
-    if (this.#cleared.has(key) || current === undefined || !mobileComposerDraftsEqual(current, draft)) return;
-    await this.#enqueue(identity, () => this.driver.setItem(storageKey(identity), serialized));
-    const latest = this.#memory.get(key);
-    if (!this.#cleared.has(key) && latest !== undefined && mobileComposerDraftsEqual(latest, draft)) this.#dirty.delete(key);
+    const current = () => !this.#cleared.has(key) && this.#memory.has(key) && (this.#revisions.get(key) ?? 0) === revision;
+    if (!current()) return;
+    await this.#enqueue(identity, async () => { if (current()) await this.driver.setItem(storageKey(identity), serialized); });
+    if (current()) this.#dirty.delete(key);
   }
 
   async #removeIfCurrent(identity: MobileComposerDraftIdentity): Promise<void> {
@@ -340,13 +410,13 @@ function operationInputKey(identity: MobileComposerDraftIdentity, operationId: s
   return `${storageKey(identity)}.operation-input.${encodeURIComponent(operationId)}`;
 }
 
-function serializeRecord(identity: MobileComposerDraftIdentity, draft: MobileComposerDraft): string {
-  const serialized = JSON.stringify({ version: 1, identity: normalizeIdentity(identity), draft: normalizeMobileComposerDraft(draft) });
+function serializeRecord(identity: MobileComposerDraftIdentity, draft: MobileComposerDraft, replayOwner?: string): string {
+  const serialized = JSON.stringify({ version: 1, identity: normalizeIdentity(identity), draft: normalizeMobileComposerDraft(draft), replayOwner });
   if (serialized.length > maximumStoredCharacters) throw new Error("The local Joko structured task draft is too large.");
   return serialized;
 }
 
-function readRecord(serialized: string, identity: MobileComposerDraftIdentity): MobileComposerDraft {
+function readRecord(serialized: string, identity: MobileComposerDraftIdentity): { draft: MobileComposerDraft; replayOwner?: string } {
   if (serialized.length > maximumStoredCharacters) throw new Error("saved task draft is too large");
   const value: unknown = JSON.parse(serialized);
   if (!isRecord(value) || value["version"] !== 1 || !isRecord(value["identity"])
@@ -357,7 +427,14 @@ function readRecord(serialized: string, identity: MobileComposerDraftIdentity): 
     || !Array.isArray(value["draft"]["attachments"])) {
     throw new Error("structured task draft identity or envelope mismatch");
   }
-  return normalizeMobileComposerDraft(value["draft"] as unknown as MobileComposerDraft);
+  const replayOwner = value["replayOwner"];
+  return { draft: normalizeMobileComposerDraft(value["draft"] as unknown as MobileComposerDraft),
+    ...(typeof replayOwner === "string" && replayOwner.length > 0 && replayOwner.length <= 4096 ? { replayOwner } : {}) };
+}
+
+function hasDraftContent(draft: MobileComposerDraft): boolean {
+  return !!(draft.text.length || draft.mentions.length || draft.atoms.length || draft.slashCommands.length
+    || draft.attachments.length || draft.replyQuote || draft.todoQuote);
 }
 
 function assertLocalId(value: string, label: string): void {

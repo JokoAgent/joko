@@ -1,6 +1,6 @@
 import { Code, ConnectError } from "@connectrpc/connect";
-import { LocalOnlyDraft, pairedDraftBytes, type PairedComposerDraft } from "@joko/contracts";
-import { assertNodeSupportsPairedDraftReferences, pairedDraftDirection, pairedDraftPatch, type DraftCheckpoint, type PairedDraftPort } from "@joko/connection-transport";
+import { LocalOnlyDraft } from "@joko/contracts";
+import { publishPairedDraftEdit, type PairedDraftPort } from "@joko/connection-transport";
 import type { LocalState } from "./local-state.js";
 import type { AppSnapshot, ConnectionProfile, SessionView, TargetView } from "./model.js";
 import { dialogueBackends, newSessionTargets } from "./components/new-session-options.js";
@@ -32,29 +32,6 @@ export function newDraftOriginCurrent(row: PairedNewDraftOrigin, snapshot: AppSn
     && item.revision === project.revision && item.trusted);
 }
 
-async function publishSavedDraft(id: string | undefined, draft: PairedComposerDraft | undefined, port: PairedDraftPort,
-  active: () => boolean | Promise<boolean>, checkpoint: (next?: DraftCheckpoint) => Promise<DraftCheckpoint | undefined>) {
-  const digest = draft ? sha256HexSync(pairedDraftBytes(id, draft)) : "";
-  if (!await active()) return false;
-  const head = await port.read(false);
-  const base = await checkpoint();
-  if (!await active()) return false;
-  const direction = pairedDraftDirection(base, head, digest);
-  if (direction === "pull" || direction === "conflict") return false;
-  let receipt = head;
-  if (direction === "push") {
-    assertNodeSupportsPairedDraftReferences(head, draft);
-    await checkpoint({ revision: head.revision.toString(), digest: head.digest, pending: digest });
-    if (!await active()) return false;
-    const patch = port.writePatch && draft && pairedDraftPatch(draft, digest, head.fileDigests, sha256HexSync);
-    receipt = patch && port.writePatch ? await port.writePatch(head.revision, patch) : await port.write(head.revision, draft);
-    if (receipt.revision !== head.revision + 1n || receipt.digest !== digest) throw new Error("Draft acknowledgement changed.");
-  }
-  if (!await active()) return false;
-  await checkpoint({ revision: receipt.revision.toString(), digest });
-  return true;
-}
-
 const retryable = (error: unknown) => !(error instanceof LocalOnlyDraft) && ![Code.PermissionDenied, Code.Unauthenticated,
   Code.NotFound, Code.FailedPrecondition, Code.InvalidArgument, Code.Unimplemented].includes(ConnectError.from(error).code);
 
@@ -82,8 +59,9 @@ export async function flushPairedDraftOutbox(
       const port = open(row);
       if (!port) continue;
       const draft = await encodeWebDraft(snap.draft, signal);
-      if (await publishSavedDraft(row.id, draft, port, active,
-        next => local.pairedDraftCheckpoint(profile, row.id, row.generation, "application", next))) {
+      if (await publishPairedDraftEdit(row.id, draft, { ...port,
+        checkpoint: next => local.pairedDraftCheckpoint(profile, row.id, row.generation, "application", next)
+      }, active, sha256HexSync)) {
         await local.pendingPairedDraftCurrent(profile, row, true);
       }
     } catch (error) {
@@ -103,7 +81,8 @@ export async function flushPairedDraftOutbox(
         builtinSkillIntent: draft.builtinSkillIntent, deliveryMode: "prompt",
         ...(draft.voiceDictation === true ? { voiceDictation: true } : {}) }, signal);
       const port = active() && newComposer.open();
-      if (port) await publishSavedDraft(undefined, body, port, active, next => local.newComposerCheckpoint(profile, next, row));
+      if (port) await publishPairedDraftEdit(undefined, body, { ...port, checkpoint: next => local.newComposerCheckpoint(profile, next, row) },
+        active, sha256HexSync);
     } catch (error) {
       if (!signal.aborted && retryable(error)) retry = true;
     }

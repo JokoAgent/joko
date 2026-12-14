@@ -5,6 +5,7 @@ import { connectionEntryCandidates, initialConnectionEntries, resolvePreparedCon
 import { EndpointTrustError } from "@joko/connection-transport/trust";
 import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
+  ComposerDraftStateSchema, pairedDraftBytes,
   EntityKind, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
   RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState,
   QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
@@ -138,6 +139,7 @@ async function fixture(savedCredential = credential) {
     inspect: vi.fn(async () => { if (!online) throw new Error("Network is offline"); return node; }),
     readOwner: vi.fn(async (_credential: PairedCredential) => ({ connection, device, snapshot: owner })),
     readSession: vi.fn(async (_credential: PairedCredential, _sessionId: string) => clone(SnapshotSchema, detail)),
+    pairedDraft: vi.fn<NonNullable<MobileNetwork["pairedDraft"]>>(),
     streamOwner: vi.fn(async function* (_credential: PairedCredential, _cursor: unknown, signal: AbortSignal) {
       if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     }),
@@ -154,7 +156,7 @@ async function fixture(savedCredential = credential) {
     }))
   };
   const makeClient = () => {
-    const drafts = new MobileComposerDraftStore(plain);
+    const drafts = new MobileComposerDraftStore({ ...plain, async getAllKeys() { return [...values.keys()]; } });
     const client = new MobileClient(network as unknown as MobileNetwork, storage, { async scan() { return []; } },
       () => `00000000-0000-4000-8000-${(++sequence).toString(16).padStart(12, "0")}`, "android", () => clock, undefined, undefined, drafts, files,
       undefined, undefined, undefined, undefined, cache);
@@ -190,6 +192,59 @@ async function preparedFixture() {
 }
 
 describe("durable ordinary mobile task inputs", () => {
+  it("replays a saved paired draft after cold reconnect, reconciles a lost receipt and fences the original task binding", async () => {
+    const f = await fixture();
+    const identity = { profileId: credential.profileId, sessionId: "session" };
+    f.owner.sessions[0]!.composerDraftSync = f.detail.sessions[0]!.composerDraftSync = true;
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+    const offline = f.makeClient();
+    await offline.client.start();
+    await offline.client.select(identity.sessionId);
+    expect(offline.client.state.status).toBe("offline");
+    const owner = offline.client.pairedTaskDraftReplayOwner(identity);
+    expect(owner).toEqual(expect.any(String));
+    offline.drafts.save(identity, plainTextMobileComposerDraft("Draft saved before reconnect"), owner);
+    await offline.drafts.flush(identity);
+    offline.client.dispose();
+
+    let remote = create(ComposerDraftStateSchema, { revision: 0n });
+    let loseReceipt = true;
+    const write = vi.fn<ReturnType<NonNullable<MobileNetwork["pairedDraft"]>>["write"]>(async (expectedRevision, draft) => {
+      expect(expectedRevision).toBe(remote.revision);
+      const digest = draft ? createHash("sha256").update(pairedDraftBytes(identity.sessionId, draft)).digest("hex") : "";
+      remote = create(ComposerDraftStateSchema, { revision: expectedRevision + 1n, digest, draft });
+      if (loseReceipt) { loseReceipt = false; throw new ConnectError("response lost", Code.Unavailable); }
+      return remote;
+    });
+    f.network.pairedDraft.mockImplementation(() => ({ read: async () => remote, write }));
+    f.online();
+    const { client, drafts } = f.makeClient();
+    await client.start();
+    const signal = new AbortController().signal;
+    await expect(client.replayPairedTaskDrafts(identity.sessionId, signal)).resolves.toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    await expect(client.replayPairedTaskDrafts(undefined, signal)).resolves.toBe(true);
+    expect(f.network.pairedDraft.mock.calls[0]?.slice(0, 3)).toEqual([expect.objectContaining(credential), identity.sessionId, nativeGeneration]);
+    expect(remote.draft?.spans).toMatchObject([{ value: { case: "text", value: "Draft saved before reconnect" } }]);
+    await expect(client.replayPairedTaskDrafts(undefined, signal)).resolves.toBe(false);
+    expect(write).toHaveBeenCalledOnce();
+    await expect(drafts.pendingPairedTaskDrafts(identity.profileId, signal)).resolves.toEqual([]);
+
+    drafts.save(identity, emptyMobileComposerDraft(), owner);
+    await expect(client.replayPairedTaskDrafts(undefined, signal)).resolves.toBe(false);
+    expect(remote).toMatchObject({ revision: 2n, digest: "" });
+    expect(remote.draft).toBeUndefined();
+
+    drafts.save(identity, plainTextMobileComposerDraft("Old task generation"), owner);
+    f.owner.sessions[0]!.nativeBinding!.runtimeGeneration++;
+    f.detail.sessions[0]!.nativeBinding!.runtimeGeneration++;
+    await client.refresh();
+    await expect(client.replayPairedTaskDrafts(undefined, signal)).resolves.toBe(false);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(f.network.submit).not.toHaveBeenCalled();
+    await expect(drafts.read(identity)).resolves.toMatchObject({ text: "Old task generation" });
+  });
+
   it("uses the guarded offline inbox mutation for an online subscribed task and refuses when its schedule is disabled", async () => {
     const f = await fixture();
     const schedule = create(ScheduleSchema, { scheduleId: "bound", sessionId: "session", state: ScheduleState.ENABLED, version: { revision: { value: 5n } } });

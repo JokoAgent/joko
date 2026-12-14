@@ -13,7 +13,9 @@ import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTarget
 import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@joko/contracts";
 import { projectProviderGroupRebalance, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import { assertMobileExtensionPackagePreview, type MobileExtensionPackagePreview } from "./mobile-extension-packages";
-import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
+import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, publishPairedDraftEdit, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
+import { LocalOnlyDraft } from "@joko/contracts";
+import { encodeMobileDraft } from "./paired-composer-draft";
 import type { ProviderDescriptor, SessionArchivePreview } from "@joko/contracts";
 import { InteractionSchema, splitQuestionReferences } from "@joko/contracts";
 import { clipBareHttpAutolinkText } from "./mobile-markdown-url-boundary";
@@ -16183,6 +16185,42 @@ export class MobileClient {
     return this.network.pairedDraft?.(credential, id, task.nativeBinding.runtimeGeneration, AbortSignal.any([signal, owner.signal]));
   }
 
+  pairedTaskDraftReplayOwner(identity: MobileComposerDraftIdentity): string | undefined {
+    if (this.#joinedTask || this.#state.selectedId !== identity.sessionId || !this.#taskAuthorityKey(true)) return undefined;
+    const credential = this.#credential ?? this.#profiles.find(profile => profile.profileId === this.#activeProfileId);
+    return credential?.profileId === identity.profileId ? pairedTaskDraftOwner(credential, this.#selectedSession()) : undefined;
+  }
+
+  async replayPairedTaskDrafts(openEditorId: string | undefined, signal: AbortSignal): Promise<boolean> {
+    const credential = this.#credential, controller = this.#abort, drafts = this.composerDrafts, files = this.attachmentFiles;
+    const owner = this.#automationOwnerKey(), network = this.network;
+    if (!credential || !controller || !owner || !drafts || !files || !network.pairedDraft || this.#joinedTask) return false;
+    const request = AbortSignal.any([signal, controller.signal]);
+    const active = () => !request.aborted && this.#credential === credential && this.#automationOwnerKey() === owner && !this.#joinedTask;
+    const task = (id: string) => uniqueValue(this.#state.owner?.sessions ?? [], candidate => candidate.sessionId === id);
+    let retry = false;
+    for (const edit of await drafts.pendingPairedTaskDrafts(credential.profileId, request)) {
+      const { identity } = edit;
+      const current = () => active() && identity.sessionId !== openEditorId && drafts.pendingPairedTaskDraftCurrent(edit)
+        && pairedTaskDraftOwner(credential, task(identity.sessionId)) === edit.replayOwner;
+      if (!current()) continue;
+      const session = task(identity.sessionId)!;
+      try {
+        const draft = edit.draft && await encodeMobileDraft(edit.draft, identity.profileId, files, request);
+        if (!current()) continue;
+        const port = network.pairedDraft(credential, identity.sessionId, session.nativeBinding!.runtimeGeneration, request);
+        const published = await publishPairedDraftEdit(identity.sessionId, draft, { ...port,
+          checkpoint: next => drafts.pairedDraftCheckpoint(identity, next, edit.replayOwner, current)
+        }, current, bytes => bytesToHex(sha256(bytes)));
+        if (published && current()) await drafts.settlePairedTaskDraft(edit);
+      } catch (error) {
+        if (current() && !(error instanceof LocalOnlyDraft) && ![Code.PermissionDenied, Code.Unauthenticated, Code.NotFound,
+          Code.FailedPrecondition, Code.InvalidArgument, Code.Unimplemented].includes(ConnectError.from(error).code)) retry = true;
+      }
+    }
+    return retry || !request.aborted && !active();
+  }
+
   pairedDraftPresenceOwnerKey(): string | undefined {
     const credential = this.#credential;
     if (!credential || !this.#abort || this.#abort.signal.aborted || !this.#current(this.#epoch)
@@ -20344,6 +20382,13 @@ function mobileImageOutputFileName(value: string, mediaType: string): string {
 
 function mobileCredentialKey(credential: Pick<PairedCredential, "profileId" | "connectionId" | "deviceId" | "serverId">): string {
   return [credential.profileId, credential.connectionId, credential.deviceId, credential.serverId].join("\u001f");
+}
+
+function pairedTaskDraftOwner(profile: MobileConnectionProfile, task: Session | undefined): string | undefined {
+  const generation = task?.nativeBinding?.runtimeGeneration;
+  if (!task?.composerDraftSync || task.archived || task.state === SessionState.CLOSED || !generation) return undefined;
+  return JSON.stringify([mobileCredentialKey(profile), profile.origin, profile.endpointPublicKey ?? "", task.sessionId,
+    task.backendId, task.targetId, generation.toString()]);
 }
 
 function filesComposerSourceIsCurrent(files: MobileFilesState, source: MobileFilesComposerSource): boolean {

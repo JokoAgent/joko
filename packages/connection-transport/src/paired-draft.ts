@@ -69,6 +69,32 @@ export function pairedDraftDirection(base: DraftCheckpoint | undefined, head: Pi
   return local === base.digest ? "pull" : "conflict";
 }
 
+/** Publish a saved edit when its editor is closed. Pulls and conflicts still belong to an open editor. */
+export async function publishPairedDraftEdit(
+  sessionId: string | undefined, draft: PairedComposerDraft | undefined, binding: PairedDraftBinding,
+  current: () => boolean | Promise<boolean>, hash: (bytes: Uint8Array) => string
+): Promise<boolean> {
+  const digest = draft ? hash(pairedDraftBytes(sessionId, draft)) : "";
+  if (!await current()) return false;
+  const head = await binding.read(false);
+  const base = await binding.checkpoint();
+  if (!await current()) return false;
+  const direction = pairedDraftDirection(base, head, digest);
+  if (direction === "pull" || direction === "conflict") return false;
+  let receipt = head;
+  if (direction === "push") {
+    assertNodeSupportsPairedDraftReferences(head, draft);
+    await binding.checkpoint({ revision: head.revision.toString(), digest: head.digest, pending: digest });
+    if (!await current()) return false;
+    const patch = binding.writePatch && draft && pairedDraftPatch(draft, digest, head.fileDigests, hash);
+    receipt = patch && binding.writePatch ? await binding.writePatch(head.revision, patch) : await binding.write(head.revision, draft);
+    if (receipt.revision !== head.revision + 1n || receipt.digest !== digest) throw new Error("Draft acknowledgement changed.");
+  }
+  if (!await current()) return false;
+  await binding.checkpoint({ revision: receipt.revision.toString(), digest });
+  return true;
+}
+
 export type DraftNotice = { kind: "local" | "waiting" }
   | { kind: "conflict"; revision: string; resolve: (choice: "push" | "pull") => void };
 

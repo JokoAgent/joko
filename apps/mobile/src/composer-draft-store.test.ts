@@ -54,6 +54,29 @@ describe("mobile composer draft store", () => {
     await expect(new MobileComposerDraftStore(memory.driver).read(first)).resolves.toBeNull();
   });
 
+  it("keeps a durable paired clear and guards a newer local edit from a late receipt", async () => {
+    const memory = memoryDriver();
+    const driver = { ...memory.driver, async getAllKeys() { return [...memory.values.keys()]; } };
+    const store = new MobileComposerDraftStore(driver);
+    store.save(first, emptyMobileComposerDraft(), "original-pair");
+    store.save(second, plainTextMobileComposerDraft("Local draft without a paired edit"));
+    await store.flush();
+
+    const reopened = new MobileComposerDraftStore(driver);
+    const signal = new AbortController().signal;
+    const [clear] = await reopened.pendingPairedTaskDrafts(first.profileId, signal);
+    expect(clear).toEqual({ identity: first, revision: 0, replayOwner: "original-pair" });
+    await expect(reopened.read(first)).resolves.toBeNull();
+    reopened.save(first, plainTextMobileComposerDraft("Newer local edit"), "original-pair");
+    await reopened.settlePairedTaskDraft(clear!);
+    const [newer] = await reopened.pendingPairedTaskDrafts(first.profileId, signal);
+    expect(newer?.draft?.text).toBe("Newer local edit");
+    await reopened.settlePairedTaskDraft(newer!);
+    const finished = new MobileComposerDraftStore(driver);
+    await expect(finished.pendingPairedTaskDrafts(first.profileId, signal)).resolves.toEqual([]);
+    await expect(finished.read(first)).resolves.toMatchObject({ text: "Newer local edit" });
+  });
+
   it("persists exact file quote occurrences under the current task draft without manufacturing message authority", async () => {
     const memory = memoryDriver(); const store = new MobileComposerDraftStore(memory.driver);
     const draft = appendMobileFileSelectionQuote(plainTextMobileComposerDraft("Question"), {
