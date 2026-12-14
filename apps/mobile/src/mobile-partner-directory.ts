@@ -186,7 +186,7 @@ export function assertMobilePartnerDirectorySession(
 export function projectMobilePartnerReadResponse(
   partnerId: string,
   requestedCursor: bigint,
-  response: MarkPartnerReadResponse
+  response: Pick<MarkPartnerReadResponse, "activity">
 ): MobilePartnerActivity {
   const activity = projectActivity(response.activity);
   if (activity.partnerId !== partnerId || activity.readThroughCursor < requestedCursor) {

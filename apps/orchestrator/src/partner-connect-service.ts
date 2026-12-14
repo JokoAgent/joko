@@ -425,7 +425,7 @@ export function createPartnerConnectService(
       assertPermissionOwner(context);
       return partnerRpc(() => {
         owner().acknowledgeReply(request);
-        return create(contract.MarkPartnerReadResponseSchema, { activity: toProtoActivity(activity(request.partnerId)) });
+        return create(contract.AcknowledgePartnerReplyResponseSchema, { activity: toProtoActivity(activity(request.partnerId)) });
       });
     },
     listPartnerPrivateThreads: (request, context) => {

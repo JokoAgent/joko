@@ -643,6 +643,9 @@ message AcknowledgePartnerReplyRequest {
   uint64 expected_runtime_generation = 3;
   uint64 through_cursor = 4;
 }
+message AcknowledgePartnerReplyResponse {
+  PartnerActivity activity = 1;
+}
 
 message ListPartnerPrivateThreadsRequest {
   string partner_id = 1;
