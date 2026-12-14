@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,7 +8,7 @@ import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import { defaultClassifyEnv, type NormalizedMessage, type SourceAdapter } from "@joko/agent-import";
 import { EventSchema, ExternalSessionImportService } from "@joko/contracts";
 import { OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -548,6 +548,73 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     } finally {
       first.close(); finishCleanup(); reopened?.close(); restoredStore?.close(); store.close();
     }
+  });
+
+  it.each([true, false])("recovers an interruption inside native adoption with source available = %s", async sourceAvailable => {
+    const root = await realpath(await makeTempDir()), project = join(root, "project"), nativeId = randomUUID();
+    const path = join(root, `${nativeId}.jsonl`), key = `claude:${nativeId}`;
+    const original = JSON.stringify({ type: "user", uuid: randomUUID(), sessionId: nativeId, cwd: project,
+      message: { role: "user", content: "Keep the original transcript." } }) + "\n";
+    await mkdir(project);
+    await writeFile(path, original);
+    const { size, mtimeMs } = await lstat(path);
+    const [base] = syntheticAdapters(project, join(root, "missing"));
+    let sourcePresent = true;
+    const adapter: SourceAdapter = { ...base!, async scan(options) {
+      const observed = await base!.scan(options);
+      return { ...observed, sessions: sourcePresent ? observed.sessions.map(session => ({ ...session, sourceSessionId: nativeId,
+        locator: path, nativeTranscript: { profileRoot: root, path, size, modifiedAt: mtimeMs } })) : [] };
+    } };
+    const databasePath = join(root, "operations.db"), firstStore = new OperationalStore(databasePath);
+    registerLocalBackends(firstStore);
+    const adoption: boolean[] = [];
+    const binding = { generation: 1, opaqueRef: "owned:interrupted-native", nativeSessionId: "interrupted-native" };
+    const options = { homeDir: root, dataDirectory: join(root, "data"), adapters: [adapter],
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] },
+      async stageNativeHistory() {
+        return { binding, entryIds: ["native-1"], assertCurrent() {}, async release(adopted: boolean) { adoption.push(adopted); } };
+      } };
+    const first = new ExternalSessionImportManager({ ...options, store: firstStore });
+    const createSession = firstStore.createSession.bind(firstStore);
+    const interrupted = vi.spyOn(firstStore, "createSession").mockImplementationOnce((...args) => {
+      createSession(...args);
+      first.close();
+      throw new Error("Fixture interrupted the open adoption transaction.");
+    });
+    let reopenedStore: OperationalStore | undefined, reopened: ExternalSessionImportManager | undefined;
+    try {
+      const { requestId } = await first.start([key]);
+      await first.waitForJob(requestId);
+      expect(interrupted).toHaveBeenCalledOnce();
+      expect(adoption).toEqual([false]);
+      expect(firstStore.listSessions({ includeDeleted: true, excludeHidden: false })).toEqual([]);
+      expect(firstStore.findSetting("service", "external-session-import-records", key)).toBeUndefined();
+      expect(firstStore.findSetting("service", "external-session-import-jobs", requestId)?.value).toMatchObject({
+        view: { status: "running", items: [{ status: "queued", sessionId: null, messagesWritten: 0 }] }
+      });
+      firstStore.close();
+      if (!sourceAvailable) { await rm(path); sourcePresent = false; }
+      reopenedStore = new OperationalStore(databasePath);
+      reopened = new ExternalSessionImportManager({ ...options, store: reopenedStore });
+      reopened.recoverInterruptedImports();
+      const job = await reopened.waitForJob(requestId);
+      expect(job?.status).toBe("done");
+      if (sourceAvailable) {
+        const sessions = reopenedStore.listSessions({ includeDeleted: true, excludeHidden: false });
+        expect(sessions).toHaveLength(1);
+        const { id: sessionId, binding: adopted } = sessions[0]!.descriptor;
+        expect(job?.items).toMatchObject([{ key, status: "ready", mode: "native", messagesWritten: 2, sessionId }]);
+        expect(adopted).toEqual(binding);
+        expect(reopenedStore.listEvents({ sessionId })).toHaveLength(4);
+        expect(reopenedStore.countRuns({ sessionId, includeCleared: true })).toBe(0);
+        expect(adoption).toEqual([false, true]);
+        expect(await readFile(path, "utf8")).toBe(original);
+      } else {
+        expect(job?.items).toMatchObject([{ key, status: "failed", issue: "not-found", sessionId: null, messagesWritten: 0 }]);
+        expect(reopenedStore.listSessions({ includeDeleted: true, excludeHidden: false })).toEqual([]);
+        expect(adoption).toEqual([false]);
+      }
+    } finally { interrupted.mockRestore(); first.close(); reopened?.close(); reopenedStore?.close(); firstStore.close(); }
   });
 
   it("repairs an unused legacy source ID without replacing a managed native import or changing the transcript", async () => {
