@@ -114,6 +114,7 @@ jobs:
       - &portable_browser
         name: Prepare the mounted Web and installed browser
         id: portable_browser
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           case "$RUNNER_OS" in
