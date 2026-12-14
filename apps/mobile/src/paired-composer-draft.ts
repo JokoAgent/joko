@@ -4,6 +4,7 @@ import {
   checkPairedDraftRoundTrip,
   ComposerDraftFileSchema,
   ComposerDraftImageAnnotationSchema,
+  ComposerDraftSessionMentionSchema,
   ComposerDraftSpanSchema,
   isAnnotatablePairedDraftImageMediaType,
   isValidPairedDraftFileQuotePath,
@@ -13,11 +14,12 @@ import {
   pairedDraftAnnotationMaxStrokes,
   pairedDraftFileBytes,
   pairedDraftFileCount,
+  pairedDraftSessionMentionToken,
   taskMessageReferenceHref,
   type PairedComposerDraft
 } from "@joko/contracts";
 import { emptyMobileComposerDraft, mobileComposerAtomToken, normalizeMobileComposerDraft, type MobileComposerAtom,
-  type MobileComposerDraft } from "./mobile-composer-document";
+  type MobileComposerDraft, type MobileComposerSessionMention } from "./mobile-composer-document";
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
 import { normalizeMobileComposerAttachment, type MobileAttachmentPolicy, type MobileComposerAttachment } from "./mobile-attachments";
 import { canAnnotateMobileImage, normalizeMobileAnnotationStrokes } from "./mobile-image-annotation";
@@ -57,9 +59,17 @@ export async function finishMobileDraftInstall(owner: DraftOwner, persisted: Pro
 
 export async function encodeMobileDraft(source: MobileComposerDraft, profileId: string, files: MobileAttachmentFiles, signal: AbortSignal) {
   const totalBytes = source.attachments.reduce((n, a) => n + a.byteSize + (a.annotation?.source.byteSize ?? 0), 0);
-  if (source.replyQuote || source.todoQuote || source.mentions.length || source.slashCommands.length || source.attachments.length > pairedDraftFileCount
+  if (source.replyQuote || source.todoQuote || source.slashCommands.length || source.attachments.length > pairedDraftFileCount
     || totalBytes > pairedDraftFileBytes) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
+  const leading = source.text.length - source.text.trimStart().length;
+  for (const mention of source.mentions) {
+    if (source.atoms.length || mention.kind !== "session" || source.text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.displayText)) {
+      throw new LocalOnlyDraft();
+    }
+    body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.sessionId, label: mention.displayText,
+      start: mention.start - leading, end: mention.end - leading }));
+  }
   let cursor = 0;
   for (const a of source.atoms) {
     if (parseMobileIncomingSharePartIdentity(a.atomId)) throw new LocalOnlyDraft();
@@ -160,6 +170,9 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
     text += mobileComposerAtomToken(atom);
     atoms.push({ ...atom, end: text.length });
   }
+  const leading = text.length - text.trimStart().length;
+  const mentions: MobileComposerSessionMention[] = (body?.sessionMentions ?? []).map(mention => ({ kind: "session", mentionId: newId(),
+    sessionId: mention.sessionId, displayText: mention.label, start: mention.start + leading, end: mention.end + leading }));
   const discard = async () => {
     await Promise.all([
       ...attachments.map(a => files.remove(profileId, a).catch(() => undefined)),
@@ -227,7 +240,7 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
       }
     }
     let draft: MobileComposerDraft;
-    try { draft = normalizeMobileComposerDraft({ ...emptyMobileComposerDraft(), text, atoms, attachments }); }
+    try { draft = normalizeMobileComposerDraft({ ...emptyMobileComposerDraft(), text, atoms, attachments, mentions }); }
     catch { throw new LocalOnlyDraft("The mobile editor cannot preserve this draft's message blocks."); }
     checkPairedDraftRoundTrip(body, await encodeMobileDraft(draft, profileId, files, signal));
     return { draft, discard };

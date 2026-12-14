@@ -52,9 +52,18 @@ message ComposerDraftFile {
   ComposerDraftImageAnnotation annotation = 4;
 }
 
+message ComposerDraftSessionMention {
+  string session_id = 1;
+  string label = 2;
+  // UTF-16 offsets in the trimmed plain draft, using @ followed by the label.
+  uint32 start = 3;
+  uint32 end = 4;
+}
+
 message PairedComposerDraft {
   repeated ComposerDraftSpan spans = 1;
   repeated ComposerDraftFile files = 2;
+  repeated ComposerDraftSessionMention session_mentions = 3;
 }
 
 message ComposerDraftFileChange {
@@ -69,6 +78,7 @@ message ComposerDraftPatch {
   // Indices refer to attachments in the expected revision of this composer.
   repeated ComposerDraftFileChange files = 2;
   string expected_digest = 3;
+  repeated ComposerDraftSessionMention session_mentions = 4;
 }
 
 message ComposerDraftState {
@@ -77,6 +87,7 @@ message ComposerDraftState {
   string writer_device_id = 3;
   PairedComposerDraft draft = 4;
   repeated string file_digests = 5;
+  optional bool supports_session_mentions = 6;
 }
 
 // The ordinary creation form of this paired node's owner. Exclusive with

@@ -114,6 +114,55 @@ it("shares only the original task's draft between live paired editors and fences
   } finally { store.close(); }
 });
 
+it("keeps task mentions in saved and patched drafts and rechecks the original task on read and write", async () => {
+  const store = new OperationalStore(":memory:");
+  try {
+    store.upsertBackend({ id: "pi", displayName: "Pi", version: "fixture", health: "healthy", adapterKind: "fixture",
+      instanceGeneration: 0, installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
+      models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "work", backendId: "pi", displayName: "Work", workspaceRoot: "/work", managed: false, trusted: true });
+    for (const id of ["source", "destination"]) {
+      store.createSession({ id, backendId: "pi", targetId: "work", title: id, binding: { opaqueRef: `${id}-native`, generation: 1 },
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    }
+    const connections = new ConnectionManager(store);
+    const pair = (kind: "mobile" | "web") => {
+      const device = { kind, defaultName: kind }, issue = connections.issuePairing(kind, device);
+      const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: kind });
+      return { headers: { authorization: `Bearer ${paired.authKey}` } };
+    };
+    const web = pair("web"), mobile = pair("mobile");
+    let sourceShared = true;
+    const client = createClient(ComposerDraftService, createRouterTransport(router =>
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1",
+        sessionHost: { canSyncComposerDraft: session => session.descriptor.id !== "source" || sourceShared } }))));
+    const scopes = [{ sessionId: "destination", generation: 1n }, { newComposer: { serverId: "node-1" } }];
+    const body = create(PairedComposerDraftSchema, {
+      spans: [{ value: { case: "text", value: "@Earlier task" } }],
+      sessionMentions: [{ sessionId: "source", label: "Earlier task", start: 0, end: 13 }],
+      files: [{ name: "note.txt", mediaType: "text/plain", data: Uint8Array.of(42) }]
+    });
+    const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    for (const scope of scopes) {
+      await client.writeComposerDraft({ ...scope, expectedRevision: 0n, change: { case: "save", value: body } }, web);
+      const { state } = await client.getComposerDraft({ ...scope, includeDraft: true, includeFileDigests: true }, mobile);
+      expect(state).toMatchObject({ draft: body, revision: 1n, supportsSessionMentions: true });
+      const edited = create(PairedComposerDraftSchema, { sessionMentions: body.sessionMentions, files: body.files,
+        spans: [{ value: { case: "text", value: "@Earlier task, continue" } }] });
+      const patch = pairedDraftPatch(edited, hash(pairedDraftBytes(scope.sessionId, edited)), state!.fileDigests, hash);
+      expect(patch?.files[0]?.source).toEqual({ case: "previousIndex", value: 0 });
+      expect(patch?.sessionMentions).toEqual(body.sessionMentions);
+      sourceShared = false;
+      await expect(client.getComposerDraft({ ...scope, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile))
+        .rejects.toMatchObject({ code: Code.PermissionDenied });
+      sourceShared = true;
+      await client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile);
+      expect((await client.getComposerDraft({ ...scope, includeDraft: true }, web)).state).toMatchObject({ draft: edited, revision: 2n });
+    }
+  } finally { store.close(); }
+});
+
 it("validates cross-session selections, file quotes, annotated images, and streams authorized draft presence", async () => {
   let now = 1_000_000;
   const store = new OperationalStore(":memory:", { now: () => now });

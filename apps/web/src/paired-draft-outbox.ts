@@ -43,6 +43,7 @@ async function publishSavedDraft(id: string | undefined, draft: PairedComposerDr
   if (direction === "pull" || direction === "conflict") return false;
   let receipt = head;
   if (direction === "push") {
+    if (draft?.sessionMentions.length && !head.supportsSessionMentions) throw new LocalOnlyDraft("This node cannot keep task references in paired drafts.");
     await checkpoint({ revision: head.revision.toString(), digest: head.digest, pending: digest });
     if (!await active()) return false;
     const patch = port.writePatch && draft && pairedDraftPatch(draft, digest, head.fileDigests, sha256HexSync);

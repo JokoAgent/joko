@@ -66,6 +66,27 @@ it("restores original quote and paste atoms and never resolves a Blob ID from a 
   expect(read).toHaveBeenCalledWith("profile", "a", 1, "1".repeat(64), signal);
 });
 
+it("keeps distinct task identities for repeated labels with UTF-16 offsets and literal whitespace", async () => {
+  const files = new MobileAttachmentFiles(), signal = new AbortController().signal;
+  const label = "Earlier task", token = `@${label}`;
+  const text = `  Compare 🎨 ${token}\nwith ${token}  `;
+  const offsets = [text.indexOf(token), text.lastIndexOf(token)];
+  const wire = create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "text", value: text } }],
+    sessionMentions: offsets.map((start, index) => ({ sessionId: `source-${index}`, label, start: start - 2, end: start - 2 + token.length }))
+  });
+  let id = 0;
+  const { draft } = await decodeMobileDraft(wire, "profile", files, undefined, () => `mention-${++id}`, signal);
+  expect(draft.text).toBe(text);
+  expect(draft.mentions).toEqual(offsets.map((start, index) => ({
+    kind: "session", mentionId: `mention-${index + 1}`, sessionId: `source-${index}`, displayText: label, start, end: start + token.length
+  })));
+  expect(await encodeMobileDraft(draft, "profile", files, signal)).toEqual(wire);
+  wire.sessionMentions[1]!.start = wire.sessionMentions[0]!.start;
+  expect(() => pairedDraftBytes("destination", wire)).toThrow(LocalOnlyDraft);
+  await expect(decodeMobileDraft(wire, "profile", files, undefined, () => `mention-${++id}`, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+});
+
 it("round-trips file snippet quotes with line ranges and annotated image attachments on mobile and cleans up on error", async () => {
   const stored = new Map<string, Uint8Array>();
   const driver: MobileAttachmentFileDriver = {

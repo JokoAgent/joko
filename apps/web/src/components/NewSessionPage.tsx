@@ -1829,7 +1829,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         const latest = latestDraftRef.current;
         if (!current() || !latest || latest.draft.editorDocument !== editorDocument) return false;
         const document = next.editorDocument!, files = next.attachments.map(withAttachmentPreview);
-        const merged = { ...latest.draft, editorDocument: document, text: next.text, attachments: files };
+        const merged = { ...latest.draft, editorDocument: document, text: next.text, attachments: files,
+          mentions: next.mentions, inlineMentionRanges: next.inlineMentionRanges ?? [] };
         latestDraftRef.current = { controller: latest.controller, draft: merged };
         revokeAttachments(attachmentsRef.current);
         editorDocumentRef.current = document;
@@ -1839,6 +1840,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         setEditorDocument(document);
         setText(next.text);
         setAttachments(files);
+        replaceMentions(next.mentions, next.inlineMentionRanges ?? []);
         await enqueueNewSessionDraftSave(draftSaveChainRef, { current: latest.controller }, merged);
         return true;
       }

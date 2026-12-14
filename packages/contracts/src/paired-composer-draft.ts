@@ -46,6 +46,20 @@ export function appendPairedDraftText(body: PairedComposerDraft, text: string): 
 
 export class LocalOnlyDraft extends Error {}
 
+export function pairedDraftSessionMentionToken(label: string): string {
+  if (!label || label.length > 256 || label.trim() !== label || /[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(label)) {
+    throw new LocalOnlyDraft("This task reference cannot be transferred in full.");
+  }
+  return `@${label}`;
+}
+
+export function pairedDraftPlainText(body: PairedComposerDraft): string {
+  return body.spans.map(({ value }) => {
+    if (value.case !== "text") throw new LocalOnlyDraft("This task reference is not in ordinary text.");
+    return value.value;
+  }).join("");
+}
+
 export function composerDraftFileDigest(file: ComposerDraftFile, digest: (bytes: Uint8Array) => string): string {
   return digest(toBinary(ComposerDraftFileSchema, file, { writeUnknownFields: false }));
 }
@@ -84,6 +98,17 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
     } else throw invalid();
   }
   if (chars > 256 * 1024) throw invalid();
+  if (body.sessionMentions.length) {
+    if (body.sessionMentions.length > 32) throw invalid();
+    const text = pairedDraftPlainText(body).trim();
+    let end = 0;
+    for (const mention of body.sessionMentions) {
+      if (!isValidDraftSessionId(mention.sessionId) || !Number.isSafeInteger(mention.start) || !Number.isSafeInteger(mention.end)
+        || mention.start < end || mention.end <= mention.start || mention.end > text.length
+        || text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.label)) throw invalid();
+      end = mention.end;
+    }
+  }
   for (const file of body.files) {
     bytes += file.data.byteLength;
     if (!file.data.length || bytes > pairedDraftFileBytes || !isValidDraftFileName(file.name)

@@ -63,6 +63,25 @@ it("leaves a legacy node's local draft alone and stops polling the missing metho
   } finally { stop(); vi.useRealTimers(); }
 });
 
+it("retains local task references until the node advertises lossless support", async () => {
+  vi.useFakeTimers();
+  const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "@Earlier task" } }],
+    sessionMentions: [{ sessionId: "source", label: "Earlier task", start: 0, end: 13 }] });
+  const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+  const read = vi.fn(async () => create(ComposerDraftStateSchema));
+  const write = vi.fn(), install = vi.fn(), checkpoint = vi.fn(), notify = vi.fn();
+  const stop = followPairedDraft({ sessionId: "s", current: () => true, open: async () => ({ read, write, checkpoint }),
+    digest: hash, encode: async () => draft, install, notify });
+  try {
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(read).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith({ kind: "local" });
+    expect(checkpoint.mock.calls).toEqual([[]]);
+    expect(write).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  } finally { stop(); vi.useRealTimers(); }
+});
+
 it.each([true, false])("reconciles an attachment edit with an editor reporting file digests: %s", async supportsPatch => {
   vi.useFakeTimers();
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

@@ -58,6 +58,32 @@ it("replays only an edited new form after reopening storage and reconciles a los
   expect(await local.readNewSessionDraft(scope)).toMatchObject({ text: "typed offline", modelId: "private-setting" });
 });
 
+it("keeps a saved task mention pending on an older node and publishes its identity after upgrade", async () => {
+  const first = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const token = '@"Earlier task"';
+  await first.saveNewSessionDraft(scope, { ...form(token),
+    mentions: [{ id: "local-mention", kind: "session", reference: "source-task", label: "Earlier task", token }],
+    inlineMentionRanges: [{ mentionId: "local-mention", from: 0, to: token.length }]
+  }, origin);
+  const local = await LocalState.open();
+  const head = receipt(0n, "");
+  const write = vi.fn(async (revision: bigint, body?: PairedComposerDraft) => {
+    expect(body?.sessionMentions).toMatchObject([{ sessionId: "source-task", label: "Earlier task", start: 0, end: 13 }]);
+    return receipt(revision + 1n, sha256HexSync(pairedDraftBytes(undefined, body!)));
+  });
+  const port = { read: async () => head, write };
+  expect(await replay(local, port)).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+  expect(await local.newComposerCheckpoint(profile)).toBeUndefined();
+  expect((await local.pendingNewComposerDraft(profile))?.draft.mentions).toMatchObject([{ reference: "source-task" }]);
+  head.supportsSessionMentions = true;
+  expect(await replay(local, port)).toBe(false);
+  expect(write).toHaveBeenCalledOnce();
+  expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
+  expect((await local.readNewSessionDraft(scope))?.text).toBe(token);
+});
+
 it("retains a newer empty-input tombstone when the previous new-form acknowledgement arrives late", async () => {
   const local = await LocalState.open();
   await local.saveProfile(profile, "paired");

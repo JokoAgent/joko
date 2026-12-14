@@ -69,7 +69,7 @@ export function pairedDraftPatch(draft: PairedComposerDraft, expectedDigest: str
   if (!previous.length || !draft.files.length) return undefined;
   const indices = draft.files.map(file => previous.indexOf(composerDraftFileDigest(file, digest)));
   if (indices.every(index => index < 0)) return undefined;
-  return create(ComposerDraftPatchSchema, { spans: draft.spans, expectedDigest, files: draft.files.map((file, i) => ({
+  return create(ComposerDraftPatchSchema, { spans: draft.spans, sessionMentions: draft.sessionMentions, expectedDigest, files: draft.files.map((file, i) => ({
     source: indices[i]! < 0 ? { case: "upload" as const, value: file } : { case: "previousIndex" as const, value: indices[i]! }
   })) });
 }
@@ -314,6 +314,7 @@ export function followPairedDraft(options: {
         return;
       }
       if (direction === "push") {
+        if (local.draft?.sessionMentions.length && !head.supportsSessionMentions) throw new LocalOnlyDraft("This node cannot keep task references in paired drafts.");
         await binding.checkpoint({ ...receipt, pending: local.digest });
         if (!current()) return;
         const patch = binding.writePatch && local.draft && pairedDraftPatch(local.draft, local.digest, head.fileDigests, options.digest);

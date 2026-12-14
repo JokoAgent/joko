@@ -36,6 +36,31 @@ it("preserves literal whitespace and explicit reference identity and leaves devi
   expect(() => decodeWebDraft(wire, "prompt", { images: false, files: false })).toThrow(LocalOnlyDraft);
 });
 
+it("keeps typed task identities for repeated labels across multiline new and existing drafts", async () => {
+  const token = '@"Earlier task"';
+  const label = "Earlier task";
+  const text = `Compare 🎨 ${token}\nwith ${token}`;
+  const from = [text.indexOf(token), text.lastIndexOf(token)];
+  const mentions = ["first", "second"].map(reference => ({ id: reference, kind: "session" as const, reference, label, token }));
+  const source = { text, mentions, deliveryMode: "prompt" as const, attachments: [], inlineMentionRanges: mentions.map((mention, i) => ({
+    mentionId: mention.id, from: from[i]!, to: from[i]! + token.length
+  })) };
+  const signal = new AbortController().signal;
+  const wireText = `Compare 🎨 @${label}\nwith @${label}`;
+  const wire = await encodeNewComposerDraft(source, signal);
+  expect(wire?.spans).toMatchObject([{ value: { case: "text", value: wireText } }]);
+  expect(wire?.sessionMentions).toMatchObject([wireText.indexOf(`@${label}`), wireText.lastIndexOf(`@${label}`)].map((start, i) => ({
+    label, sessionId: mentions[i]!.reference, start, end: start + label.length + 1
+  })));
+  const restored = decodeWebDraft(wire, "prompt", { images: false, files: false });
+  expect(restored.text).toBe(text);
+  expect(restored.mentions.map(value => value.reference)).toEqual(["first", "second"]);
+  expect(restored.inlineMentionRanges?.map(({ mentionId, ...range }) => [restored.mentions.find(value => value.id === mentionId)?.reference, range]))
+    .toEqual([["first", { from: from[0], to: from[0]! + token.length }], ["second", { from: from[1], to: from[1]! + token.length }]]);
+  expect(await encodeWebDraft(restored, signal)).toEqual(wire);
+  await expect(encodeNewComposerDraft({ ...source, inlineMentionRanges: source.inlineMentionRanges.slice(1) }, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
+});
+
 it("preserves file snippet quotes and annotated image attachments across encode/decode and invalidates stale render cache on edit", async () => {
   const strokes = [{ points: [{ x: 0.1, y: 0.25 }, { x: 0.75, y: 0.8 }] }] as const;
   const wire = create(PairedComposerDraftSchema, {

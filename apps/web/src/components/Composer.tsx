@@ -672,6 +672,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         revokeAttachments(attachmentsRef.current);
         attachmentsRef.current = files; editorDocumentRef.current = document; textRef.current = next.text;
         setAttachments(files); setEditorDocument(document); setText(next.text);
+        setMentions(next.mentions); replaceInlineMentionRanges(next.inlineMentionRanges ?? []);
         onDraftMutation?.();
         return true;
       }

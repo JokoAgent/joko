@@ -85,6 +85,7 @@ export function composerDraftService(
         throw new ConnectError("The original message is unavailable in this task.", Code.FailedPrecondition);
       }
     }
+    for (const mention of draft.sessionMentions) assertSourceSession(mention.sessionId);
   };
   const toSummary = (record: ComposerDraftSummaryRecord, generation: bigint): ComposerDraftSummary =>
     create(ComposerDraftSummarySchema, {
@@ -128,7 +129,8 @@ export function composerDraftService(
           fileDigests.set(headDigest, hashes);
         }
       }
-      return { state: { revision, digest: headDigest, writerDeviceId, draft, fileDigests: request.includeFileDigests ? hashes : undefined } };
+      return { state: { revision, digest: headDigest, writerDeviceId, draft, supportsSessionMentions: true,
+        fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
       const { owner, deviceId } = authorize(context, request);
@@ -148,7 +150,7 @@ export function composerDraftService(
           if (!file) throw new ConnectError("Draft attachment is unavailable at the requested revision.", Code.InvalidArgument);
           return file;
         });
-        draft = create(PairedComposerDraftSchema, { spans: patch.spans, files });
+        draft = create(PairedComposerDraftSchema, { spans: patch.spans, files, sessionMentions: patch.sessionMentions });
       }
       if (draft) {
         try { body = pairedDraftBytes(typeof owner === "string" ? owner : undefined, draft); }

@@ -4,6 +4,7 @@ import {
   appendPairedDraftText,
   ComposerDraftFileSchema,
   ComposerDraftImageAnnotationSchema,
+  ComposerDraftSessionMentionSchema,
   ComposerDraftSpanSchema,
   isAnnotatablePairedDraftImageMediaType,
   isValidPairedDraftFileQuotePath,
@@ -13,6 +14,8 @@ import {
   pairedDraftAnnotationMaxStrokes,
   pairedDraftFileBytes,
   pairedDraftFileCount,
+  pairedDraftPlainText,
+  pairedDraftSessionMentionToken,
   taskMessageReferenceHref,
   type PairedComposerDraft
 } from "@joko/contracts";
@@ -22,6 +25,8 @@ import { materializeImageAttachment } from "./image-attachment.js";
 import type { AttachmentDraft, ComposerDraft, DeliveryMode } from "./model.js";
 import type { ComposerAttachmentPolicy } from "./components/composer-behavior.js";
 import { randomUuid } from "./web-crypto.js";
+import { normalizeComposerInlineMentionRanges } from "./composer-mention-ranges.js";
+import { serializeComposerMentionPath } from "./composer-mention-path.js";
 
 export interface EncodeWebDraftOptions {
   readonly materializeImage?: (attachment: AttachmentDraft, signal: AbortSignal) => Promise<File>;
@@ -35,7 +40,7 @@ function strokePointCount(strokes: readonly ImageAnnotationStroke[]): number {
 
 export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal, options?: EncodeWebDraftOptions) {
   if (source.replyQuote || source.todoQuote || source.builtinSkillIntent || source.extraDirectoryIds !== undefined
-    || source.browserComments?.length || source.mentions.length || source.inlineMentionRanges?.length
+    || source.browserComments?.length || source.mentions.some(mention => mention.kind !== "session")
     || source.attachments.length > pairedDraftFileCount) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
   const blocks = (source.editorDocument ?? plainTextToComposerDocument(source.text)).content ?? [];
@@ -76,6 +81,7 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal,
       } else throw new LocalOnlyDraft();
     }
   }
+  if (source.mentions.length || source.inlineMentionRanges?.length) encodeSessionMentions(source, body);
   let totalBytes = 0;
   for (const item of source.attachments) {
     signal.throwIfAborted();
@@ -146,7 +152,51 @@ export async function encodeNewComposerDraft(source: ComposerDraft, signal: Abor
   return body;
 }
 
+function encodeSessionMentions(source: ComposerDraft, body: PairedComposerDraft): void {
+  const raw = pairedDraftPlainText(body);
+  const text = raw.trim();
+  const ranges = normalizeComposerInlineMentionRanges(source.inlineMentionRanges, text, source.mentions);
+  if (!ranges || text !== source.text) throw new LocalOnlyDraft();
+  const mentions = new Map(source.mentions.map(value => [value.id, value]));
+  const leading = raw.length - raw.trimStart().length;
+  let wire = raw.slice(0, leading), cursor = 0;
+  for (const { mentionId, from, to } of ranges) {
+    const mention = mentions.get(mentionId);
+    if (mention?.kind !== "session" || mention.token !== serializeComposerMentionPath(mention.label)) throw new LocalOnlyDraft();
+    wire += text.slice(cursor, from);
+    const start = wire.length - leading;
+    wire += pairedDraftSessionMentionToken(mention.label);
+    body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.reference, label: mention.label, start, end: wire.length - leading }));
+    cursor = to;
+  }
+  wire += text.slice(cursor) + raw.slice(leading + text.length);
+  body.spans = [];
+  appendPairedDraftText(body, wire);
+}
+
+function restoreSessionMentions(body: PairedComposerDraft) {
+  const raw = pairedDraftPlainText(body), text = raw.trim();
+  const leading = raw.length - raw.trimStart().length;
+  let display = "", cursor = 0;
+  const mentions: ComposerDraft["mentions"][number][] = [];
+  const inlineMentionRanges: NonNullable<ComposerDraft["inlineMentionRanges"]>[number][] = [];
+  for (const mention of body.sessionMentions) {
+    if (mention.start < cursor || mention.end > text.length || text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.label)) {
+      throw new LocalOnlyDraft();
+    }
+    display += text.slice(cursor, mention.start);
+    const from = display.length, id = randomUuid(), token = serializeComposerMentionPath(mention.label);
+    display += token;
+    mentions.push({ id, kind: "session", reference: mention.sessionId, label: mention.label, token });
+    inlineMentionRanges.push({ mentionId: id, from, to: display.length });
+    cursor = mention.end;
+  }
+  const editorDocument = plainTextToComposerDocument(raw.slice(0, leading) + display + text.slice(cursor) + raw.slice(leading + text.length));
+  return { editorDocument, mentions, inlineMentionRanges };
+}
+
 function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () => string): JSONContent {
+  if (body?.sessionMentions.length) return restoreSessionMentions(body).editorDocument;
   const blocks: JSONContent[] = [], inline: JSONContent[] = [];
   for (const { value } of body?.spans ?? []) {
     if (value.case === "text") {
@@ -183,7 +233,8 @@ function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () 
 }
 
 export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMode: DeliveryMode, policy: ComposerAttachmentPolicy): ComposerDraft {
-  const editorDocument = decodeDraftDocument(body, randomUuid);
+  const restored = body?.sessionMentions.length ? restoreSessionMentions(body) : undefined;
+  const editorDocument = restored?.editorDocument ?? decodeDraftDocument(body, randomUuid);
   const files = body?.files ?? [];
   if (policy.maximumItems !== undefined && files.length > policy.maximumItems) throw new LocalOnlyDraft();
   const attachments: AttachmentDraft[] = files.map(item => {
@@ -218,5 +269,6 @@ export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMo
     if (!(kind === "image" ? policy.images : policy.files) || policy.maximumBytes !== undefined && item.data.length > policy.maximumBytes) throw new LocalOnlyDraft();
     return { kind, id: randomUuid(), file: new File([Uint8Array.from(item.data)], item.name, { type: item.mediaType }) };
   });
-  return { text: composerDocumentPlainText(editorDocument), editorDocument, attachments, deliveryMode, mentions: [] };
+  return { text: composerDocumentPlainText(editorDocument), editorDocument, attachments, deliveryMode, mentions: restored?.mentions ?? [],
+    ...(restored === undefined ? {} : { inlineMentionRanges: restored.inlineMentionRanges }) };
 }
