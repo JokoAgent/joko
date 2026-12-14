@@ -93,7 +93,7 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
   if (!await sidebar.evaluate(element => element.classList.contains("is-open"))) {
     await page.getByRole("button", { name: "Open navigation", exact: true }).click();
   }
-  await sidebar.getByText(title, { exact: true }).click();
+  await sidebar.locator(`button[data-session-id="${sessionId}"]`).click();
   const pane = page.getByRole("main", { name: title, exact: true });
   await expect.poll(() => pane.getAttribute("data-input-session-id")).toBe(sessionId);
   if (await sidebar.evaluate(element => element.classList.contains("is-open"))) await page.keyboard.press("Escape");
