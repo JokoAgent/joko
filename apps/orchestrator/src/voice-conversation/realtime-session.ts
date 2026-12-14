@@ -1,22 +1,401 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { IncomingMessage } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { Agent, ProxyAgent, WebSocket as UndiciWebSocket } from "undici";
+import { ProxyAgent, WebSocket as UndiciWebSocket } from "undici";
 import WsWebSocket from "ws";
 import { DesktopRealtimeCaptureState as CaptureState, OPENAI_REALTIME_SPEED, type DesktopRealtimePlaybackPosition } from "@joko/contracts";
 import { createSocks5Dispatcher } from "@joko/outbound-network";
 import type { RealtimeConnection } from "./models.js";
 import { GLM_REALTIME_MODEL, glmSessionUpdate } from "./realtime-protocol.js";
 import { handoffTaskFunction, RealtimeTaskHandoffs, type RealtimeHandoffEvent } from "./realtime-handoff.js";
+import {
+  clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
+  getCachedOpeningGreetingAudio,
+  openingGreetingGuideSignature,
+  OPENING_GREETING_CACHE_MAX_BYTES,
+  OPENING_GREETING_CACHE_MIN_BYTES,
+  storeCachedOpeningGreetingAudio,
+  syncOpeningGreetingAudioCacheSignature
+} from "./opening-greeting-cache.js";
+export {
+  clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
+  getCachedOpeningGreetingAudio,
+  openingGreetingGuideSignature,
+  OPENING_GREETING_CACHE_MAX_BYTES,
+  OPENING_GREETING_CACHE_MAX_ENTRIES,
+  OPENING_GREETING_CACHE_MIN_BYTES,
+  OPENING_GREETING_CACHE_TTL_MS,
+  storeCachedOpeningGreetingAudio,
+  syncOpeningGreetingAudioCacheSignature,
+  type OpeningGreetingGuideInput
+} from "./opening-greeting-cache.js";
 
 const NORMAL_CLOSE_TIMEOUT_MS = 1_000;
 const REALTIME_WS_CONNECTING = 0;
 const REALTIME_WS_OPEN = 1;
+const HANDSHAKE_BODY_MAX_BYTES = 4_096;
+const HANDSHAKE_BODY_TIMEOUT_MS = 500;
+const OPENING_GREETING_CHUNK_BYTES = 4_800;
 export const REALTIME_PING_INTERVAL_MS = 25_000;
 export const REALTIME_PONG_TIMEOUT_MS = 10_000;
 export const REALTIME_MUTE_KEEPALIVE_IDLE_MS = 20_000;
 export const REALTIME_MUTE_KEEPALIVE_MAX_MS = 5 * 60_000;
 export const REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX = "mute_keepalive_";
 export const REALTIME_MUTE_CLOSE_SILENCE_BYTES = 44_800;
+export const MAX_REALTIME_RETRY_AFTER_MS = 10_000;
+export const DEFAULT_REALTIME_DIAL_RETRY_DELAYS_MS: readonly number[] = [300, 1_000];
+export const QWEN_DIAL_RATE_LIMIT_MAX_RETRIES = 3;
+export const QWEN_DIAL_RATE_LIMIT_MIN_DELAY_MS = 1_200;
+export const QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS = 3_500;
+export const RECENT_SERVER_EVENTS_LIMIT = 16;
+export const PRE_ROLL_AUDIO_MAX_BYTES = 32_000;
+export const RECONNECT_AUDIO_MAX_BYTES = 384_000;
+export const SPEECH_ENERGY_RMS_THRESHOLD = 250;
+
+const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.:/-]{1,64}$/u;
+const STREAMING_DELTA_SERVER_EVENTS = new Set([
+  "response.audio.delta",
+  "response.output_audio.delta",
+  "response.audio_transcript.delta",
+  "response.output_audio_transcript.delta",
+  "response.text.delta",
+  "response.function_call_arguments.delta"
+]);
+const DIAL_RATE_LIMIT_TOKENS = new Set([
+  "429",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "throttling.ratequota",
+  "too_many_requests"
+]);
+const ALLOCATED_QUOTA_EXCEEDED = /^allocated quota exceeded[.!]?$/iu;
+const QUOTA_EXHAUSTED_MESSAGE_RE = /\b(?:quota[_ ]exceeded|insufficient[_ ]quota|budget[_ ]exceeded|insufficient[_ ]balance|billing[_ ]hard[_ ]limit|credit[_ ]balance[_ ]exhausted|spend[_ ]limit[_ ]exceeded|usage[_ ]limit[_ ]exceeded|exceeded your current quota)\b/iu;
+
+export interface RealtimeAudioTrace {
+  readonly durationMs: number;
+  readonly voiced: boolean;
+}
+
+export interface BufferedAudioChunk {
+  readonly pcm: ArrayBuffer;
+  readonly trace?: RealtimeAudioTrace;
+}
+
+export interface ReconnectAudioBuffer {
+  chunks: BufferedAudioChunk[];
+  bytes: number;
+  hasSpeech: boolean;
+  overflowed: boolean;
+  inputId?: string;
+  requiresSpeakerGate?: true;
+}
+
+export function createReconnectAudioBuffer(): ReconnectAudioBuffer {
+  return { chunks: [], bytes: 0, hasSpeech: false, overflowed: false };
+}
+
+export function hasSpeechEnergy(pcm: ArrayBuffer | Uint8Array): boolean {
+  const bytes = pcm instanceof Uint8Array ? pcm : new Uint8Array(pcm);
+  const sampleCount = Math.floor(bytes.byteLength / 2);
+  if (sampleCount <= 0) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let sumSquares = 0;
+  for (let i = 0; i < sampleCount; i += 1) {
+    const sample = view.getInt16(i * 2, true);
+    sumSquares += sample * sample;
+  }
+  return Math.sqrt(sumSquares / sampleCount) >= SPEECH_ENERGY_RMS_THRESHOLD;
+}
+
+function toArrayBufferCopy(pcm: ArrayBuffer | Uint8Array): ArrayBuffer {
+  if (pcm instanceof Uint8Array) {
+    const copy = new Uint8Array(pcm.byteLength);
+    copy.set(pcm);
+    return copy.buffer;
+  }
+  return pcm.slice(0);
+}
+
+export function appendPreRollAudioChunk(
+  buffer: ReconnectAudioBuffer,
+  pcm: ArrayBuffer | Uint8Array,
+  trace?: RealtimeAudioTrace
+): void {
+  const copy = toArrayBufferCopy(pcm);
+  if (copy.byteLength <= 0) return;
+  if (copy.byteLength > PRE_ROLL_AUDIO_MAX_BYTES) {
+    const trimmed = copy.slice(copy.byteLength - PRE_ROLL_AUDIO_MAX_BYTES);
+    buffer.chunks = [{ pcm: trimmed, trace }];
+    buffer.bytes = trimmed.byteLength;
+    buffer.hasSpeech = hasSpeechEnergy(trimmed);
+    buffer.overflowed = false;
+    return;
+  }
+  buffer.chunks.push({ pcm: copy, trace });
+  buffer.bytes += copy.byteLength;
+  while (buffer.bytes > PRE_ROLL_AUDIO_MAX_BYTES && buffer.chunks.length > 1) {
+    const evicted = buffer.chunks.shift();
+    if (evicted) buffer.bytes -= evicted.pcm.byteLength;
+  }
+  buffer.hasSpeech = buffer.chunks.some((chunk) => hasSpeechEnergy(chunk.pcm));
+  buffer.overflowed = false;
+}
+
+export function appendReconnectAudioChunk(
+  buffer: ReconnectAudioBuffer,
+  pcm: ArrayBuffer | Uint8Array,
+  trace?: RealtimeAudioTrace
+): void {
+  const copy = toArrayBufferCopy(pcm);
+  if (copy.byteLength <= 0 || buffer.overflowed) return;
+  const speech = hasSpeechEnergy(copy);
+  if (!buffer.hasSpeech && !speech) {
+    appendPreRollAudioChunk(buffer, copy, trace);
+    return;
+  }
+  buffer.hasSpeech = true;
+  if (buffer.bytes + copy.byteLength > RECONNECT_AUDIO_MAX_BYTES) {
+    buffer.overflowed = true;
+    buffer.chunks = [];
+    buffer.bytes = 0;
+    return;
+  }
+  buffer.chunks.push({ pcm: copy, trace });
+  buffer.bytes += copy.byteLength;
+}
+
+export interface RealtimeHandshakeRefusal {
+  readonly httpStatus?: number;
+  readonly shouldRetry?: boolean;
+  readonly retryAfterMs?: number;
+  readonly errorCode?: string;
+  readonly errorType?: string;
+  readonly quotaExceeded: boolean;
+}
+
+export interface RealtimeDisconnectDetails {
+  readonly httpStatus?: number;
+  readonly closeCode?: number;
+  readonly closeReasonToken?: string;
+  readonly errorCode?: string;
+  readonly errorType?: string;
+  readonly quotaExceeded?: boolean;
+  readonly shouldRetry?: boolean;
+  readonly retryAfterMs?: number;
+}
+
+export interface RealtimeDisconnectInfo {
+  readonly reason: string;
+  readonly recoverable: boolean;
+  readonly wasReady: boolean;
+  readonly dialRateLimited?: true;
+  readonly uptimeMs: number;
+  readonly stage: "websocket_handshake" | "session_setup" | "active";
+  readonly httpStatus?: number;
+  readonly closeCode?: number;
+  readonly closeReasonToken?: string;
+  readonly errorCode?: string;
+  readonly errorType?: string;
+  readonly quotaExceeded?: boolean;
+  readonly shouldRetry?: boolean;
+  readonly retryAfterMs?: number;
+  readonly recentServerEvents?: readonly string[];
+}
+
+function safeDiagToken(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) value = String(value);
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return SAFE_DIAG_TOKEN.test(trimmed) ? trimmed : undefined;
+}
+
+export function parseShouldRetryHeader(
+  headers: Record<string, string | string[] | undefined> | undefined
+): boolean | undefined {
+  const raw = headers?.["x-should-retry"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "false" || normalized === "0") return false;
+  if (normalized === "true" || normalized === "1") return true;
+  return undefined;
+}
+
+export function parseRetryAfterMs(
+  headers: Record<string, string | string[] | undefined> | undefined,
+  now = Date.now()
+): number | undefined {
+  const raw = headers?.["retry-after"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1_000);
+    return undefined;
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) return Math.max(0, Math.ceil(parsedDate - now));
+  return undefined;
+}
+
+function normalizeRawHeaders(
+  headers: ReadonlyArray<Buffer | string> | null | undefined
+): Record<string, string> {
+  const record: Record<string, string> = {};
+  if (!headers) return record;
+  for (let i = 0; i + 1 < headers.length; i += 2) {
+    const key = String(headers[i]).toLowerCase();
+    const value = String(headers[i + 1]);
+    if (!(key in record)) record[key] = value;
+  }
+  return record;
+}
+
+export function isRealtimeQuotaErrorPayload(
+  message: unknown,
+  code: unknown,
+  type: unknown
+): boolean {
+  for (const token of [code, type]) {
+    if (typeof token === "string") {
+      const normalized = token.trim().toLowerCase();
+      if (normalized && (QUOTA_ERROR_CODES.has(normalized) || QUOTA_EXHAUSTED_MESSAGE_RE.test(token))) {
+        return true;
+      }
+    }
+  }
+  return typeof message === "string" && message.trim().length > 0 && QUOTA_EXHAUSTED_MESSAGE_RE.test(message);
+}
+
+function classifyCloseReason(rawReason: string): {
+  readonly closeReasonToken?: string;
+  readonly quotaExceeded: boolean;
+} {
+  const trimmed = rawReason.trim();
+  if (!trimmed) return { quotaExceeded: false };
+  if (QUOTA_ERROR_CODES.has(trimmed.toLowerCase()) || QUOTA_EXHAUSTED_MESSAGE_RE.test(trimmed)) {
+    return { closeReasonToken: "quota_exceeded", quotaExceeded: true };
+  }
+  if (/^websocket passthrough error$/iu.test(trimmed)) {
+    return { closeReasonToken: "websocket_passthrough_error", quotaExceeded: false };
+  }
+  if (/^session expired$/iu.test(trimmed)) {
+    return { closeReasonToken: "session_expired", quotaExceeded: false };
+  }
+  if (/^idle timeout$/iu.test(trimmed)) {
+    return { closeReasonToken: "idle_timeout", quotaExceeded: false };
+  }
+  if (/^response[_ ]idle[_ ]timeout$/iu.test(trimmed)) {
+    return { closeReasonToken: "response_idle_timeout", quotaExceeded: false };
+  }
+  if (/^(?:rate[_ ]limit[_ ](?:exceeded|error)|too[_ ]many[_ ]requests)$/iu.test(trimmed)) {
+    return { closeReasonToken: "rate_limit_exceeded", quotaExceeded: false };
+  }
+  if (/^(?:going[_ ]away|server[_ ](?:restarting|shutdown)|service[_ ]restart|(?:pod[_ ])?draining)$/iu.test(trimmed)) {
+    return { closeReasonToken: "going_away", quotaExceeded: false };
+  }
+  if (/^(?:upstream[_ ](?:closed|error|disconnect(?:ed)?)|backend[_ ]error)$/iu.test(trimmed)) {
+    return { closeReasonToken: "upstream_closed", quotaExceeded: false };
+  }
+  if (/^(?:missing[_ ]usage|invalid[_ ]usage|usage[_ ]error|billing[_ ]error)$/iu.test(trimmed)) {
+    return { closeReasonToken: "missing_usage", quotaExceeded: false };
+  }
+  return { quotaExceeded: false };
+}
+
+export function readRealtimeHandshakeRefusal(
+  response: Pick<IncomingMessage, "statusCode" | "headers" | "on" | "once" | "off" | "destroy" | "destroyed" | "readableEnded">,
+  onDone: (refusal: RealtimeHandshakeRefusal) => void,
+  now = Date.now
+): () => void {
+  const status = response.statusCode;
+  const httpStatus = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+    ? status
+    : undefined;
+  const shouldRetry = parseShouldRetryHeader(response.headers);
+  const retryAfterMs = parseRetryAfterMs(response.headers, now());
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let settled = false;
+
+  const cleanup = () => {
+    clearTimeout(timer);
+    response.off("data", onData);
+    response.off("end", finish);
+    response.off("close", finish);
+    response.off("error", finish);
+  };
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    if (!response.destroyed) response.destroy();
+    const bodyText = totalBytes > 0 ? Buffer.concat(chunks, totalBytes).toString("utf8") : "";
+    let errorCode: string | undefined;
+    let errorType: string | undefined;
+    let parsedMessage: unknown;
+    if (bodyText.trim()) {
+      try {
+        const parsed = JSON.parse(bodyText) as {
+          error?: { code?: unknown; type?: unknown; message?: unknown };
+        };
+        if (parsed && typeof parsed === "object" && parsed.error && typeof parsed.error === "object") {
+          errorCode = safeDiagToken(parsed.error.code);
+          errorType = safeDiagToken(parsed.error.type);
+          parsedMessage = parsed.error.message;
+        }
+      } catch {
+        // Non-JSON error bodies are still scanned for quota messages below.
+      }
+    }
+    const quotaExceeded =
+      httpStatus === 402 ||
+      (bodyText.length > 0 && QUOTA_EXHAUSTED_MESSAGE_RE.test(bodyText)) ||
+      isRealtimeQuotaErrorPayload(parsedMessage, errorCode, errorType);
+    onDone({
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(shouldRetry !== undefined ? { shouldRetry } : {}),
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      ...(errorCode ? { errorCode } : {}),
+      ...(errorType ? { errorType } : {}),
+      quotaExceeded
+    });
+  };
+
+  const onData = (chunk: Buffer | string) => {
+    if (settled) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const remaining = HANDSHAKE_BODY_MAX_BYTES - totalBytes;
+    if (remaining > 0) {
+      const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+      chunks.push(slice);
+      totalBytes += slice.byteLength;
+    }
+    if (totalBytes >= HANDSHAKE_BODY_MAX_BYTES) finish();
+  };
+
+  const timer = setTimeout(finish, HANDSHAKE_BODY_TIMEOUT_MS);
+  timer.unref?.();
+  response.on("data", onData);
+  response.once("end", finish);
+  response.once("close", finish);
+  response.once("error", finish);
+  if (response.readableEnded || response.destroyed) {
+    finish();
+  }
+
+  return () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    if (!response.destroyed) response.destroy();
+  };
+}
 
 export interface RealtimeSocket {
   readonly readyState: number;
@@ -32,9 +411,15 @@ export interface RealtimeSocket {
   removeListener?: (event: string, listener: (...args: any[]) => void) => unknown;
 }
 
-export type RealtimeDial = (binding: RealtimeConnection, signal: AbortSignal, assertCurrent: () => void, handshakeStatus?: (status: number) => void) => Promise<RealtimeSocket>;
+export type RealtimeDial = (
+  binding: RealtimeConnection,
+  signal: AbortSignal,
+  assertCurrent: () => void,
+  handshakeStatus?: (status: number) => void,
+  handshakeMeta?: (meta: RealtimeHandshakeRefusal) => void
+) => Promise<RealtimeSocket>;
 export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) => Promise<string | undefined | null>): RealtimeDial {
-  return async (binding, signal, assertCurrent, handshakeStatus) => {
+  return async (binding, signal, assertCurrent, handshakeStatus, handshakeMeta) => {
     const target = new URL(binding.url); target.protocol = target.protocol === "wss:" ? "https:" : "http:";
     const proxy = await resolveProxy?.(target.href, signal); signal.throwIfAborted(); assertCurrent();
     if (!proxy) {
@@ -44,20 +429,26 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
       });
       // Prevent unhandled EventEmitter 'error' crashes when teardown races an async socket error.
       socket.on("error", () => {});
-      if (handshakeStatus) {
+      let cancelRefusalRead: (() => void) | undefined;
+      if (handshakeStatus || handshakeMeta) {
         socket.once("upgrade", response => {
-          if (typeof response.statusCode === "number") handshakeStatus(response.statusCode);
+          if (typeof response.statusCode === "number") handshakeStatus?.(response.statusCode);
         });
         socket.once("unexpected-response", (_request, response) => {
-          if (typeof response.statusCode === "number") handshakeStatus(response.statusCode);
-          response.resume();
-          socket.emit("error", new Error(`Unexpected server response: ${response.statusCode ?? 0}`));
-          socket.terminate();
+          cancelRefusalRead = readRealtimeHandshakeRefusal(response, refusal => {
+            cancelRefusalRead = undefined;
+            if (refusal.httpStatus !== undefined) handshakeStatus?.(refusal.httpStatus);
+            handshakeMeta?.(refusal);
+            socket.emit("error", new Error(`Unexpected server response: ${refusal.httpStatus ?? 0}`));
+            socket.terminate();
+          });
         });
       }
       const release = () => {
         signal.removeEventListener("abort", release);
         socket.removeEventListener("close", release);
+        cancelRefusalRead?.();
+        cancelRefusalRead = undefined;
         try {
           if (socket.readyState === REALTIME_WS_CONNECTING || socket.readyState === REALTIME_WS_OPEN) {
             socket.terminate();
@@ -72,9 +463,20 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
     const dispatcher = /^socks5h?:/.test(proxy)
       ? createSocks5Dispatcher(proxy, { webSocket, signal }) : new ProxyAgent({ uri: proxy, webSocket });
     try {
-      const observed = handshakeStatus ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
+      const observed = (handshakeStatus || handshakeMeta) ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
         ...handler, onHeaders(status, headers, resume, statusText) {
-          handshakeStatus(status);
+          handshakeStatus?.(status);
+          if (handshakeMeta && status !== 101) {
+            const normalizedHeaders = normalizeRawHeaders(headers as ReadonlyArray<Buffer | string> | null);
+            const shouldRetry = parseShouldRetryHeader(normalizedHeaders);
+            const retryAfterMs = parseRetryAfterMs(normalizedHeaders);
+            handshakeMeta({
+              httpStatus: status,
+              ...(shouldRetry !== undefined ? { shouldRetry } : {}),
+              ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+              quotaExceeded: status === 402
+            });
+          }
           return handler.onHeaders?.(status, headers, resume, statusText) ?? true;
         }
       })) : dispatcher;
@@ -292,11 +694,29 @@ export class RealtimeVoiceSession {
   #closed = false;
   #wire?: AbortController;
   #reconnecting = false;
+  #reconnectAttempt = 0;
+  #reconnectAudioLost = false;
   #standby = false;
   #captureState = CaptureState.UNSPECIFIED;
   #connectedAt = 0;
+  #connectStartedAt = 0;
   #retryIndex = 0;
   #lastInputAccepted = false;
+  #lastDisconnect: RealtimeDisconnectInfo | null = null;
+  readonly #recentServerEvents: Array<{ type: string; count: number }> = [];
+  #preRollAudio: ReconnectAudioBuffer = createReconnectAudioBuffer();
+  #pendingUserAudio: ReconnectAudioBuffer | null = null;
+  #reconnectAudio: ReconnectAudioBuffer | null = null;
+  #replayedAudioThroughMs?: number;
+  #inputAudioMs = 0;
+  readonly #canonicalInputIds = new Map<string, string>();
+  #pendingGreetingCapture: {
+    readonly key: string;
+    responseId: string | null;
+    chunks: Buffer[];
+    bytes: number;
+    aborted: boolean;
+  } | null = null;
   readonly #pendingResults = new Map<string, string>();
   #previewResponse?: string;
   #previewBytes = 0;
@@ -346,8 +766,12 @@ export class RealtimeVoiceSession {
   constructor(readonly binding: RealtimeConnection, readonly selectedVoice: string, readonly instructions: string,
     readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial,
     handoff?: (inputId: string) => Promise<boolean>, readonly recovery?: {
-      readonly context: () => string | ResumeContext; readonly delays?: readonly number[];
+      readonly context: (options?: { readonly excludeTurnId?: string }) => string | ResumeContext;
+      readonly delays?: readonly number[];
+      readonly dialDelays?: readonly number[];
+      readonly qwenDialDelayRangeMs?: readonly [number, number];
       readonly omitAssistantTurn?: (itemId: string) => void;
+      readonly pendingSpeakerGateAudio?: () => Iterable<{ readonly pcm: ArrayBuffer; readonly trace?: RealtimeAudioTrace }>;
     }) {
     if (handoff) this.#handoffs = new RealtimeTaskHandoffs(binding.protocol === "glm-realtime",
       id => { const input = this.#inputs.get(id); return input?.committed ? input.state : undefined; },
@@ -362,16 +786,78 @@ export class RealtimeVoiceSession {
   async open(mode: "conversation" | "preview" = "conversation"): Promise<void> {
     if (this.#closed || this.#wire || this.#lifetime.signal.aborted || mode === "preview" && (this.#handoffs || this.recovery)) throw new Error("realtime_unavailable");
     this.#preview = mode === "preview";
-    try { await this.#connect(false); } catch (error) { this.close(); throw error; }
+    const dialDelays = mode === "conversation" && this.recovery
+      ? (this.recovery.dialDelays ?? DEFAULT_REALTIME_DIAL_RETRY_DELAYS_MS)
+      : [];
+    const [qwenMinDelayMs, qwenMaxDelayMs] = this.recovery?.qwenDialDelayRangeMs
+      ?? [QWEN_DIAL_RATE_LIMIT_MIN_DELAY_MS, QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS];
+    try {
+      for (let attempt = 1; ; attempt += 1) {
+        this.assertCurrent();
+        try {
+          await this.#connect(false);
+          return;
+        } catch (error) {
+          if (this.#closed || this.#lifetime.signal.aborted) throw error;
+          const failure = this.#lastDisconnect;
+          const rateLimited = failure?.dialRateLimited === true;
+          const retryAfterMs = failure?.retryAfterMs ?? 0;
+          const maxAttempts = 1 + (
+            rateLimited && dialDelays.length > 0
+              ? QWEN_DIAL_RATE_LIMIT_MAX_RETRIES
+              : dialDelays.length
+          );
+          const canRetry =
+            attempt < maxAttempts &&
+            Boolean(failure?.recoverable) &&
+            failure?.shouldRetry !== false &&
+            retryAfterMs <= MAX_REALTIME_RETRY_AFTER_MS &&
+            (!rateLimited || retryAfterMs <= Math.max(qwenMaxDelayMs, MAX_REALTIME_RETRY_AFTER_MS)) &&
+            failure?.reason !== "dial_timeout" &&
+            failure?.httpStatus !== 408;
+          if (!canRetry) throw error;
+          const delayMs = rateLimited
+            ? Math.min(
+                MAX_REALTIME_RETRY_AFTER_MS,
+                Math.max(qwenMinDelayMs, retryAfterMs) +
+                  Math.floor(Math.random() * (Math.max(0, qwenMaxDelayMs - Math.max(qwenMinDelayMs, retryAfterMs)) + 1))
+              )
+            : Math.min(MAX_REALTIME_RETRY_AFTER_MS, Math.max(dialDelays[attempt - 1] ?? 0, retryAfterMs));
+          if (delayMs > 0) {
+            await delay(delayMs, undefined, { signal: this.#lifetime.signal });
+          }
+        }
+      }
+    } catch (error) { this.close(); throw error; }
   }
   async #connect(resume: boolean): Promise<void> {
     this.assertCurrent();
     const wire = new AbortController(); this.#wire = wire;
     const signal = AbortSignal.any([this.#lifetime.signal, wire.signal]);
-    const timeout = setTimeout(() => wire.abort(), 15_000);
+    const connectStartedAt = Date.now();
+    this.#connectStartedAt = connectStartedAt;
+    this.#recentServerEvents.length = 0;
+    let socketOpened = false;
+    let dialTimedOut = false;
     let httpStatus: number | undefined;
+    let handshakeMeta: RealtimeHandshakeRefusal | undefined;
+    const timeout = setTimeout(() => {
+      dialTimedOut = true;
+      this.#recordDisconnect("dial_timeout", true, false, false, {});
+      wire.abort();
+    }, 15_000);
+    timeout.unref?.();
     try {
-      const socket = await this.dial(this.binding, signal, this.assertCurrent, status => { httpStatus = status; });
+      const socket = await this.dial(
+        this.binding,
+        signal,
+        this.assertCurrent,
+        status => { httpStatus = status; },
+        meta => {
+          handshakeMeta = meta;
+          if (meta.httpStatus !== undefined) httpStatus = meta.httpStatus;
+        }
+      );
       if (signal.aborted) {
         try {
           if (socket.readyState === REALTIME_WS_CONNECTING && typeof socket.terminate === "function") socket.terminate();
@@ -392,13 +878,45 @@ export class RealtimeVoiceSession {
       await new Promise<void>((resolve, reject) => {
         const aborted = () => reject(new Error("realtime_unavailable"));
         signal.addEventListener("abort", aborted, { once: true });
-        const disconnected = (recoverable: boolean) => {
+        const disconnected = (recoverable: boolean, reason = "socket_close", details?: RealtimeDisconnectDetails) => {
           if (this.#closed || signal.aborted || this.#wire !== wire) return;
           this.#clearKeepaliveTimers();
           if (this.#previewDone && recoverable) { this.#socket = undefined; wire.abort(); return; }
           const wasReady = this.#ready;
+          const mergedDetails: RealtimeDisconnectDetails = {
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+            ...(handshakeMeta?.shouldRetry !== undefined ? { shouldRetry: handshakeMeta.shouldRetry } : {}),
+            ...(handshakeMeta?.retryAfterMs !== undefined ? { retryAfterMs: handshakeMeta.retryAfterMs } : {}),
+            ...(handshakeMeta?.errorCode ? { errorCode: handshakeMeta.errorCode } : {}),
+            ...(handshakeMeta?.errorType ? { errorType: handshakeMeta.errorType } : {}),
+            ...(handshakeMeta?.quotaExceeded ? { quotaExceeded: true } : {}),
+            ...details
+          };
+          const effectiveRecoverable =
+            recoverable &&
+            !mergedDetails.quotaExceeded &&
+            mergedDetails.shouldRetry !== false &&
+            (mergedDetails.retryAfterMs === undefined || mergedDetails.retryAfterMs <= MAX_REALTIME_RETRY_AFTER_MS) &&
+            !isNonRecoverableRealtimeHttpStatus(mergedDetails.httpStatus);
+          this.#recordDisconnect(
+            mergedDetails.quotaExceeded ? "quota_exceeded" : reason,
+            effectiveRecoverable,
+            wasReady,
+            socketOpened,
+            mergedDetails,
+            !resume
+          );
+          if (this.#pendingGreetingCapture) {
+            this.#pendingGreetingCapture.aborted = true;
+            this.#pendingGreetingCapture = null;
+          }
+          if (wasReady && effectiveRecoverable && this.#canBufferAudio()) {
+            this.#reconnectAudio = this.#capturePendingUserAudio() ?? createReconnectAudioBuffer();
+          } else if (wasReady) {
+            this.#reconnectAudio = null;
+          }
           this.#ready = false; this.#socket = undefined; wire.abort();
-          if (!recoverable || isNonRecoverableRealtimeHttpStatus(httpStatus)) { this.close(); return; }
+          if (!effectiveRecoverable) { this.close(); return; }
           if (wasReady && this.recovery) {
             if (Date.now() - this.#connectedAt >= 30_000) this.#retryIndex = 0;
             this.#recover();
@@ -407,11 +925,21 @@ export class RealtimeVoiceSession {
         };
         let speed = this.binding.protocol === "openai-realtime" ? this.binding.speed ?? OPENAI_REALTIME_SPEED.default : undefined;
         const native = this.binding.protocol === "qwen-audio-realtime";
-        const context = resume ? this.recovery?.context() : undefined;
+        const excludeTurnId =
+          resume &&
+          this.#reconnectAudio?.inputId &&
+          this.#reconnectAudio.hasSpeech &&
+          !this.#reconnectAudio.overflowed &&
+          this.#reconnectAudio.chunks.length > 0 &&
+          this.#canBufferAudio()
+            ? this.#reconnectAudio.inputId
+            : undefined;
+        const context = resume ? this.recovery?.context(excludeTurnId ? { excludeTurnId } : undefined) : undefined;
         const instructions = context === undefined ? this.instructions
           : this.instructions + "\n" + (typeof context === "string" ? context : context.instructions);
         const configure = () => {
           if (this.#closed || signal.aborted || this.#wire !== wire) return;
+          socketOpened = true;
           try {
             if (this.binding.protocol === "glm-realtime") {
               this.#send(glmSessionUpdate(this.selectedVoice, this.#preview ? undefined : instructions, this.#handoffs !== undefined));
@@ -438,13 +966,42 @@ export class RealtimeVoiceSession {
           } catch { this.close(); }
         };
         socket.addEventListener("open", configure, { once: true });
-        socket.addEventListener("close", event => disconnected(!isNonRecoverableRealtimeCloseCode(event.code)
-          && !(native && event.reason === "response_idle_timeout")), { once: true });
+        socket.addEventListener("close", event => {
+          const code = typeof event?.code === "number" ? event.code : undefined;
+          const rawReason = typeof event?.reason === "string" ? event.reason : "";
+          const qwenInitialQuota1007 =
+            !resume && !this.#ready && native && code === 1007 && ALLOCATED_QUOTA_EXCEEDED.test(rawReason.trim());
+          const classified = qwenInitialQuota1007
+            ? { closeReasonToken: "allocated_quota_exceeded", quotaExceeded: false }
+            : classifyCloseReason(rawReason);
+          const recoverable = qwenInitialQuota1007 || (
+            !isNonRecoverableRealtimeCloseCode(code) &&
+            !classified.quotaExceeded &&
+            !(native && (rawReason === "response_idle_timeout" || classified.closeReasonToken === "response_idle_timeout"))
+          );
+          disconnected(
+            recoverable,
+            native && rawReason === "response_idle_timeout"
+              ? "native_idle_timeout"
+              : classified.quotaExceeded
+                ? "quota_exceeded"
+                : "socket_close",
+            {
+              ...(code !== undefined ? { closeCode: code } : {}),
+              ...(classified.closeReasonToken ? { closeReasonToken: classified.closeReasonToken } : {}),
+              ...(classified.quotaExceeded ? { quotaExceeded: true } : {})
+            }
+          );
+        }, { once: true });
         socket.addEventListener("error", () => {
           if (signal.aborted || this.#wire !== wire) return;
-          if (isNonRecoverableRealtimeHttpStatus(httpStatus)) { disconnected(false); return; }
+          if (handshakeMeta?.quotaExceeded || handshakeMeta?.shouldRetry === false || isNonRecoverableRealtimeHttpStatus(httpStatus)) {
+            disconnected(false, handshakeMeta?.quotaExceeded ? "quota_exceeded" : "socket_error");
+            return;
+          }
           // A protocol close can follow an error. Give it the chance to classify retirement first.
-          const fallback = setTimeout(() => disconnected(true), 125);
+          const fallback = setTimeout(() => disconnected(true, "socket_error"), 125);
+          fallback.unref?.();
           signal.addEventListener("abort", () => clearTimeout(fallback), { once: true });
         }, { once: true });
         socket.addEventListener("message", event => {
@@ -454,6 +1011,7 @@ export class RealtimeVoiceSession {
             this.#lastDataAt = Date.now();
             if (typeof event.data !== "string" || event.data.length > 2 * 1024 * 1024) throw new Error("realtime_message");
             const item = JSON.parse(event.data);
+            this.#recordRecentServerEvent(item.type);
             if (item.type === "session.updated") {
               if (this.binding.protocol === "glm-realtime" && (item.session?.model && item.session.model !== GLM_REALTIME_MODEL ||
                 item.session?.turn_detection?.create_response === true)) throw new Error("realtime_configuration");
@@ -463,9 +1021,12 @@ export class RealtimeVoiceSession {
                   for (const turn of context.turns) this.#send(textItem(turn.role, turn.text));
                 }
                 this.#connectedAt = Date.now();
+                this.#inputAudioMs = 0;
               }
               this.#ready = true;
-              if (becameReady) this.#startKeepalive(socket, wire, signal, disconnected);
+              if (becameReady) {
+                this.#startKeepalive(socket, wire, signal, recoverable => disconnected(recoverable, "pong_timeout"));
+              }
               signal.removeEventListener("abort", aborted); resolve();
             }
             else if (item.type === "error") {
@@ -479,30 +1040,202 @@ export class RealtimeVoiceSession {
               const raw = item.error;
               const error = native && typeof raw?.type !== "string" && typeof raw?.message === "string"
                 && raw.message.includes("InternalError.Algo.InvalidParameter") ? { ...raw, type: "invalid_request_error" } : raw;
+              const errorCode = safeDiagToken(error?.code);
+              const errorType = safeDiagToken(error?.type);
+              const normalizedCode = errorCode?.toLowerCase() ?? "";
+              const normalizedType = errorType?.toLowerCase() ?? "";
+              const rawMessage = typeof error?.message === "string" ? error.message.trim() : "";
               if (this.#isMuteKeepaliveRejection(error)) {
                 this.#muteKeepaliveRejected = true;
                 return;
               }
-              if (native && error?.code === "response_idle_timeout") disconnected(false);
-              else if (!this.#isCancellationReply(error) && !(native && this.#rejectedNativeRequest(error)))
-                disconnected(recoverableProviderError(error));
+              if (
+                !resume && !this.#ready && native &&
+                !NON_RECOVERABLE_ERROR_CODES.has(normalizedCode) &&
+                (!NON_RECOVERABLE_ERROR_TYPES.has(normalizedType) || normalizedType === "invalid_request_error") &&
+                (DIAL_RATE_LIMIT_TOKENS.has(normalizedCode) ||
+                  DIAL_RATE_LIMIT_TOKENS.has(normalizedType) ||
+                  ALLOCATED_QUOTA_EXCEEDED.test(rawMessage) ||
+                  /^rate limit exceeded(?:[.!]|, please retry[.!]?)?$/iu.test(rawMessage))
+              ) {
+                disconnected(true, "dial_rate_limit", { errorCode, errorType });
+                return;
+              }
+              const quotaExceeded = isRealtimeQuotaErrorPayload(error?.message, error?.code, error?.type);
+              if (native && error?.code === "response_idle_timeout") {
+                disconnected(false, "native_idle_timeout", { errorCode, errorType });
+              } else if (!this.#isCancellationReply(error) && !(native && this.#rejectedNativeRequest(error))) {
+                disconnected(!quotaExceeded && recoverableProviderError(error), quotaExceeded ? "quota_exceeded" : "provider_error", {
+                  errorCode,
+                  errorType,
+                  ...(quotaExceeded ? { quotaExceeded: true } : {})
+                });
+              }
             }
             else if (!this.#preview && this.#ready && item.type === "response.done" && item.response?.status === "failed"
-              && item.response?.id === this.#wireResponse) disconnected(recoverableProviderError(item.response.status_details?.error));
+              && item.response?.id === this.#wireResponse) {
+              const statusError = item.response.status_details?.error;
+              const quotaExceeded = isRealtimeQuotaErrorPayload(statusError?.message, statusError?.code, statusError?.type);
+              disconnected(
+                !quotaExceeded && recoverableProviderError(statusError),
+                quotaExceeded ? "quota_exceeded" : "response_failed",
+                {
+                  errorCode: safeDiagToken(statusError?.code),
+                  errorType: safeDiagToken(statusError?.type),
+                  ...(quotaExceeded ? { quotaExceeded: true } : {})
+                }
+              );
+            }
             else if (this.#ready) this.#event(item);
           } catch { this.close(); }
         });
         if (socket.readyState === REALTIME_WS_OPEN) configure();
-        else if (socket.readyState !== REALTIME_WS_CONNECTING) disconnected(true);
+        else if (socket.readyState !== REALTIME_WS_CONNECTING) disconnected(true, "socket_closed_before_open");
       });
     } catch (error) {
-      if (isNonRecoverableRealtimeHttpStatus(httpStatus)) this.close();
+      if (!dialTimedOut && (handshakeMeta?.quotaExceeded || handshakeMeta?.shouldRetry === false || isNonRecoverableRealtimeHttpStatus(httpStatus))) {
+        this.close();
+      }
       throw error;
     } finally { clearTimeout(timeout); if (!this.#ready) wire.abort(); }
   }
 
   get reconnecting(): boolean { return this.#reconnecting && !this.#standby && !this.#ready; }
+  get reconnectAttempt(): number { return this.reconnecting ? this.#reconnectAttempt : 0; }
+  get reconnectAudioLost(): boolean { return this.#reconnectAudioLost; }
+  get lastDisconnect(): RealtimeDisconnectInfo | null { return this.#lastDisconnect; }
   get drafts(): Iterable<RealtimeDraft> { return this.#drafts.values(); }
+  #canBufferAudio(): boolean {
+    return !this.#preview && this.#captureState !== CaptureState.MUTED && this.#captureState !== CaptureState.DICTATION;
+  }
+  #recordRecentServerEvent(rawType: unknown): void {
+    const type = safeDiagToken(rawType);
+    if (!type) return;
+    if (STREAMING_DELTA_SERVER_EVENTS.has(type)) {
+      for (let i = this.#recentServerEvents.length - 1; i >= 0; i -= 1) {
+        const entry = this.#recentServerEvents[i]!;
+        if (entry.type === type) {
+          entry.count += 1;
+          return;
+        }
+        if (!STREAMING_DELTA_SERVER_EVENTS.has(entry.type)) break;
+      }
+    } else {
+      const tail = this.#recentServerEvents.at(-1);
+      if (tail && tail.type === type) {
+        tail.count += 1;
+        return;
+      }
+    }
+    this.#recentServerEvents.push({ type, count: 1 });
+    if (this.#recentServerEvents.length > RECENT_SERVER_EVENTS_LIMIT) {
+      this.#recentServerEvents.shift();
+    }
+  }
+  #snapshotRecentServerEvents(): string[] {
+    return this.#recentServerEvents.map((entry) => entry.count > 1 ? `${entry.type}x${entry.count}` : entry.type);
+  }
+  #recordDisconnect(
+    reason: string,
+    recoverable: boolean,
+    wasReady: boolean,
+    socketOpened: boolean,
+    details: RealtimeDisconnectDetails,
+    initialDial = false
+  ): void {
+    const stage: RealtimeDisconnectInfo["stage"] = wasReady
+      ? "active"
+      : socketOpened
+        ? "session_setup"
+        : "websocket_handshake";
+    const native = this.binding.protocol === "qwen-audio-realtime";
+    const dialRateLimited =
+      recoverable &&
+      initialDial &&
+      !wasReady &&
+      native &&
+      (reason === "dial_rate_limit" ||
+        details.httpStatus === 429 ||
+        (details.closeCode === 1011 && (!details.closeReasonToken || details.closeReasonToken === "websocket_passthrough_error")) ||
+        (details.closeCode === 1007 && details.closeReasonToken === "allocated_quota_exceeded"));
+    const recentServerEvents = this.#snapshotRecentServerEvents();
+    this.#lastDisconnect = {
+      reason,
+      recoverable,
+      wasReady,
+      ...(dialRateLimited ? { dialRateLimited: true } : {}),
+      uptimeMs: Math.max(0, Date.now() - (wasReady ? this.#connectedAt : this.#connectStartedAt)),
+      stage,
+      ...(details.httpStatus !== undefined ? { httpStatus: details.httpStatus } : {}),
+      ...(details.closeCode !== undefined ? { closeCode: details.closeCode } : {}),
+      ...(details.closeReasonToken ? { closeReasonToken: details.closeReasonToken } : {}),
+      ...(details.errorCode ? { errorCode: details.errorCode } : {}),
+      ...(details.errorType ? { errorType: details.errorType } : {}),
+      ...(details.quotaExceeded ? { quotaExceeded: true } : {}),
+      ...(details.shouldRetry !== undefined ? { shouldRetry: details.shouldRetry } : {}),
+      ...(details.retryAfterMs !== undefined ? { retryAfterMs: details.retryAfterMs } : {}),
+      ...(recentServerEvents.length ? { recentServerEvents } : {})
+    };
+  }
+  #capturePendingUserAudio(): ReconnectAudioBuffer | null {
+    const source = this.#pendingUserAudio ?? this.#preRollAudio;
+    const buffered: ReconnectAudioBuffer = {
+      chunks: source.chunks.slice(),
+      bytes: source.bytes,
+      hasSpeech: source.hasSpeech,
+      overflowed: source.overflowed,
+      ...(source.inputId ? { inputId: source.inputId } : {}),
+      ...(source.requiresSpeakerGate ? { requiresSpeakerGate: true } : {})
+    };
+    for (const chunk of this.recovery?.pendingSpeakerGateAudio?.() ?? []) {
+      if (chunk.pcm.byteLength > 0) {
+        buffered.requiresSpeakerGate = true;
+        appendReconnectAudioChunk(buffered, chunk.pcm, chunk.trace);
+      }
+      if (buffered.overflowed) break;
+    }
+    return buffered.hasSpeech ? buffered : null;
+  }
+  #canonicalInputId(id: string): string {
+    return this.#canonicalInputIds.get(id) ?? id;
+  }
+  #retainAudio(pcm: Uint8Array): void {
+    if (!this.#canBufferAudio()) return;
+    const speaking = this.#speaking !== undefined;
+    if (this.#pendingUserAudio && (speaking || this.#replayedAudioThroughMs !== undefined)) {
+      appendReconnectAudioChunk(this.#pendingUserAudio, pcm);
+    }
+    if ((!this.#pendingUserAudio || !speaking) && this.#requestedInput === undefined && this.#queuedInput === undefined) {
+      appendPreRollAudioChunk(this.#preRollAudio, pcm);
+    }
+  }
+  #replayBufferedAudio(): void {
+    const buffered = this.#reconnectAudio;
+    this.#reconnectAudio = null;
+    if (!buffered || !buffered.hasSpeech || !this.#canBufferAudio()) return;
+    if (buffered.overflowed || buffered.chunks.length === 0) {
+      this.#reconnectAudioLost = true;
+      return;
+    }
+    this.#pendingUserAudio = { ...buffered, chunks: buffered.chunks.slice() };
+    this.#replayedAudioThroughMs = this.#inputAudioMs + buffered.bytes / 32;
+    try {
+      for (const chunk of buffered.chunks) {
+        const pcm = new Uint8Array(chunk.pcm);
+        const bytes = this.#encodeInputPcm(pcm);
+        if (bytes.length) {
+          this.#send({ type: "input_audio_buffer.append", audio: bytes.toString("base64") });
+          this.#hasUnclosedInputAudio = true;
+          this.#inputAudioMs += pcm.byteLength / 32;
+        }
+      }
+      this.#reconnectAudioLost = false;
+    } catch {
+      this.#pendingUserAudio = null;
+      this.#replayedAudioThroughMs = undefined;
+      this.#reconnectAudioLost = true;
+    }
+  }
   #caption(id: string, role: RealtimeDraft["role"], value: string, append: boolean): void {
     if (!id || id.length > 256) return;
     const previous = this.#drafts.get(role);
@@ -526,35 +1259,53 @@ export class RealtimeVoiceSession {
     this.#wireResponse = this.#requestedInput = this.#queuedInput = this.#speaking = this.#response = undefined;
     this.#discardRequested = this.#continuation = false;
     this.#resamplePosition = 0; this.#lastSample = undefined;
+    this.#preRollAudio = createReconnectAudioBuffer();
+    this.#pendingUserAudio = null;
+    this.#replayedAudioThroughMs = undefined;
     this.#outputs.clear(); this.#cancelEvents.clear(); this.#deletedItems.clear();
     this.#hasUnclosedInputAudio = false;
     this.#muteKeepaliveEvents.clear();
     this.#interruptThrough = undefined;
     this.#dropAudio(this.#responseGeneration);
     this.#interrupted = true; this.#wake?.();
-    if (this.#canPark()) { this.#standby = true; return; }
+    if (this.#canPark()) { this.#reconnectAudio = null; this.#standby = true; return; }
     this.#reconnect(false);
   }
   #reconnect(immediate: boolean): void {
     if (this.#reconnecting) return;
     this.#reconnecting = true;
+    this.#reconnectAttempt = 0;
+    let nextAttemptMinDelayMs = Math.min(MAX_REALTIME_RETRY_AFTER_MS, this.#lastDisconnect?.retryAfterMs ?? 0);
     void (async () => {
       try {
         const delays = this.recovery?.delays ?? [1000, 2500, 5000];
         while (immediate || this.#retryIndex < delays.length) {
-          if (!immediate) await delay(delays[this.#retryIndex]!, undefined, { signal: this.#lifetime.signal });
-          if (this.#canPark()) { this.#standby = true; return; }
+          this.#reconnectAttempt += 1;
+          const waitMs = immediate ? 0 : Math.max(delays[this.#retryIndex]!, nextAttemptMinDelayMs);
+          nextAttemptMinDelayMs = 0;
+          if (waitMs > 0) await delay(waitMs, undefined, { signal: this.#lifetime.signal });
+          if (this.#canPark()) { this.#reconnectAudio = null; this.#standby = true; return; }
           if (!immediate) this.#retryIndex++;
           immediate = false;
           this.assertCurrent();
-          try { await this.#connect(true); } catch { this.#lifetime.signal.throwIfAborted(); continue; }
+          try { await this.#connect(true); } catch {
+            this.#lifetime.signal.throwIfAborted();
+            nextAttemptMinDelayMs = Math.min(MAX_REALTIME_RETRY_AFTER_MS, this.#lastDisconnect?.retryAfterMs ?? 0);
+            continue;
+          }
           if (!this.#ready) continue;
+          this.#reconnectAttempt = 0;
+          this.#replayBufferedAudio();
           this.#requestReply();
           return;
         }
         this.close();
       } catch { /* Endpoint, credential or call ownership was retired. */ }
-      finally { this.#reconnecting = false; if (!this.#ready && !this.#standby) this.close(); }
+      finally {
+        this.#reconnecting = false;
+        this.#reconnectAttempt = 0;
+        if (!this.#ready && !this.#standby) this.close();
+      }
     })();
   }
 
@@ -751,9 +1502,20 @@ export class RealtimeVoiceSession {
       this.#requestedInput = undefined;
       this.#continuation = false;
       this.#handoffs?.begin(response, this.#speaking ? undefined : origin ?? undefined);
+      if (this.#pendingGreetingCapture && this.#pendingGreetingCapture.responseId === null && !this.#pendingGreetingCapture.aborted) {
+        this.#pendingGreetingCapture.responseId = response;
+      }
       if (this.#discardRequested) { this.#discardRequested = false; this.interrupt(); }
     } else if (type === "response.done" && event.response?.id) {
       this.#handoffs?.done(event.response.id, event.response.status === "completed", event.response.output);
+      if (this.#pendingGreetingCapture && this.#pendingGreetingCapture.responseId === event.response.id) {
+        const capture = this.#pendingGreetingCapture;
+        this.#pendingGreetingCapture = null;
+        if (!capture.aborted && event.response.status === "completed"
+          && capture.bytes >= OPENING_GREETING_CACHE_MIN_BYTES && capture.bytes <= OPENING_GREETING_CACHE_MAX_BYTES) {
+          storeCachedOpeningGreetingAudio(capture.key, Buffer.concat(capture.chunks, capture.bytes));
+        }
+      }
       for (const item of this.#outputs.values()) {
         if (item.response !== event.response.id) continue;
         item.done = true;
@@ -770,6 +1532,29 @@ export class RealtimeVoiceSession {
         const input = this.#input(id);
         if (input.started) return;
         input.started = true;
+        const replayBoundary = this.#replayedAudioThroughMs;
+        const replay = this.#pendingUserAudio;
+        const audioStartMs = typeof (event as { audio_start_ms?: unknown }).audio_start_ms === "number"
+          ? (event as { audio_start_ms: number }).audio_start_ms
+          : undefined;
+        this.#replayedAudioThroughMs = undefined;
+        if (replay && replayBoundary !== undefined && (audioStartMs === undefined || audioStartMs < replayBoundary)) {
+          if (replay.inputId) this.#canonicalInputIds.set(id, replay.inputId);
+          else replay.inputId = id;
+        } else {
+          this.#pendingUserAudio = {
+            ...this.#preRollAudio,
+            chunks: this.#preRollAudio.chunks.slice(),
+            hasSpeech: true,
+            inputId: id
+          };
+          this.#reconnectAudioLost = false;
+        }
+        this.#preRollAudio = createReconnectAudioBuffer();
+      }
+      if (this.#pendingGreetingCapture) {
+        this.#pendingGreetingCapture.aborted = true;
+        this.#pendingGreetingCapture = null;
       }
       this.#handoffs?.clear();
       this.#drafts.delete("user"); this.#captionInput = id;
@@ -798,9 +1583,14 @@ export class RealtimeVoiceSession {
       if (id === this.#captionInput) { this.#drafts.delete("user"); this.#captionInput = undefined; }
       const input = this.#inputs.get(id);
       if (!input || input.state !== "pending") return;
+      const canonicalId = this.#canonicalInputId(id);
+      if (this.#pendingUserAudio?.inputId === canonicalId || this.#pendingUserAudio?.inputId === id) {
+        this.#pendingUserAudio = null;
+        this.#replayedAudioThroughMs = undefined;
+      }
       const text = event.transcript;
       if (type.endsWith(".completed") && typeof text === "string" && text.length <= 32_000 && text.trim()) {
-        this.transcript(id, "user", text);
+        this.transcript(canonicalId, "user", text);
         input.state = "ready";
       } else input.state = "failed";
       this.#handoffs?.flush();
@@ -812,6 +1602,14 @@ export class RealtimeVoiceSession {
         const bytes = Buffer.from(event.delta, "base64");
         if (bytes.length % 2 || this.#bytes + bytes.length > 2 * 1024 * 1024) throw new Error("realtime_limit");
         if (bytes.length) {
+          if (this.#pendingGreetingCapture && this.#pendingGreetingCapture.responseId === responseId && !this.#pendingGreetingCapture.aborted) {
+            if (this.#pendingGreetingCapture.bytes + bytes.length > OPENING_GREETING_CACHE_MAX_BYTES) {
+              this.#pendingGreetingCapture.aborted = true;
+            } else {
+              this.#pendingGreetingCapture.chunks.push(bytes);
+              this.#pendingGreetingCapture.bytes += bytes.length;
+            }
+          }
           const contentIndex = event.content_index ?? 0;
           if ((id !== undefined && (typeof id !== "string" || id.length > 256)) || !Number.isSafeInteger(contentIndex)
             || contentIndex < 0 || contentIndex > 0xffffffff) throw new Error("realtime_audio");
@@ -868,13 +1666,19 @@ export class RealtimeVoiceSession {
     if (sequence === this.#inputSequence && digest === this.#lastInput) return this.#lastInputAccepted;
     if (sequence !== this.#inputSequence + 1n) throw new Error("realtime_sequence");
     if (this.reconnecting || this.#standby || this.recovery && this.#socket?.readyState !== REALTIME_WS_OPEN) {
+      if (this.reconnecting && this.#canBufferAudio()) {
+        this.#reconnectAudio ??= createReconnectAudioBuffer();
+        appendReconnectAudioChunk(this.#reconnectAudio, pcm);
+      }
       this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = false;
       return false;
     }
+    this.#retainAudio(pcm);
     const bytes = this.#encodeInputPcm(pcm);
     if (bytes.length) {
       this.#send({ type: "input_audio_buffer.append", audio: bytes.toString("base64") });
       this.#hasUnclosedInputAudio = true;
+      this.#inputAudioMs += pcm.byteLength / 32;
     }
     this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = true; return true;
   }
@@ -887,9 +1691,19 @@ export class RealtimeVoiceSession {
       this.#captureState = captureState;
       if (captureState === CaptureState.MUTED) {
         this.#mutedSince = Date.now();
+        this.#preRollAudio = createReconnectAudioBuffer();
+        this.#pendingUserAudio = null;
+        this.#reconnectAudio = null;
+        this.#replayedAudioThroughMs = undefined;
         this.#sendMuteCloseSilence();
       } else {
         this.#mutedSince = undefined;
+        if (captureState === CaptureState.DICTATION) {
+          this.#preRollAudio = createReconnectAudioBuffer();
+          this.#pendingUserAudio = null;
+          this.#reconnectAudio = null;
+          this.#replayedAudioThroughMs = undefined;
+        }
       }
       this.#wakeStandby(); this.#requestReply();
     }
@@ -918,6 +1732,10 @@ export class RealtimeVoiceSession {
   }
   interrupt(position?: PlaybackPosition, throughResponse?: number): void {
     this.check();
+    if (this.#pendingGreetingCapture) {
+      this.#pendingGreetingCapture.aborted = true;
+      this.#pendingGreetingCapture = null;
+    }
     if (this.reconnecting || this.#standby) return;
     const through = throughResponse ?? this.#responseGeneration;
     if (through > this.#responseGeneration) throw new Error("realtime_sequence");
@@ -964,6 +1782,46 @@ export class RealtimeVoiceSession {
   deliverResult(taskId: string, text: string): void {
     this.check();
     this.#pendingResults.set(taskId, text.slice(0, 32_000)); this.#wakeStandby(); this.#requestReply();
+  }
+
+  playOpeningGreeting(cacheKey: string, prompt?: string): "cached" | "requested" | "skipped" {
+    this.check();
+    if (this.#preview || !cacheKey.trim()) return "skipped";
+    const cachedPcm = getCachedOpeningGreetingAudio(cacheKey);
+    if (cachedPcm && cachedPcm.byteLength >= OPENING_GREETING_CACHE_MIN_BYTES && cachedPcm.byteLength % 2 === 0) {
+      if (++this.#responseGeneration > 2000) throw new Error("realtime_limit");
+      const item: OutputItem = {
+        response: `cached_greeting_${this.#responseGeneration}`,
+        generation: this.#responseGeneration,
+        itemId: "",
+        contentIndex: 0,
+        samples: cachedPcm.byteLength / 2,
+        delivered: 0,
+        done: true,
+        reconciled: true
+      };
+      for (let offset = 0; offset < cachedPcm.byteLength; offset += OPENING_GREETING_CHUNK_BYTES) {
+        const slice = cachedPcm.subarray(offset, Math.min(offset + OPENING_GREETING_CHUNK_BYTES, cachedPcm.byteLength));
+        this.#chunks.push({ item, pcm: Buffer.from(slice) });
+        this.#bytes += slice.byteLength;
+      }
+      this.#wake?.();
+      return "cached";
+    }
+    if (!prompt?.trim() || !this.#ready || this.#socket?.readyState !== REALTIME_WS_OPEN || this.#wireResponse || this.#requestedInput !== undefined) {
+      return "skipped";
+    }
+    this.#pendingGreetingCapture = {
+      key: cacheKey,
+      responseId: null,
+      chunks: [],
+      bytes: 0,
+      aborted: false
+    };
+    this.#requestedInput = null;
+    this.#send(textItem("user", prompt.trim()));
+    this.#createResponse(false);
+    return "requested";
   }
 
   startPreview(text: string): void {
@@ -1038,7 +1896,19 @@ export class RealtimeVoiceSession {
     this.#hasUnclosedInputAudio = false;
     this.#muteKeepaliveEvents.clear();
     this.#drafts.clear(); this.#captionInput = undefined;
-    this.#reconnecting = this.#standby = false; this.#pendingResults.clear();
+    this.#reconnecting = this.#standby = false;
+    this.#reconnectAttempt = 0;
+    this.#reconnectAudioLost = false;
+    this.#preRollAudio = createReconnectAudioBuffer();
+    this.#pendingUserAudio = null;
+    this.#reconnectAudio = null;
+    this.#replayedAudioThroughMs = undefined;
+    this.#canonicalInputIds.clear();
+    if (this.#pendingGreetingCapture) {
+      this.#pendingGreetingCapture.aborted = true;
+      this.#pendingGreetingCapture = null;
+    }
+    this.#pendingResults.clear();
     this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
     this.#handoffs?.clear(); this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#responses.clear();
     this.#cancelEvents.clear();

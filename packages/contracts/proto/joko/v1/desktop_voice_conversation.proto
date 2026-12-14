@@ -153,6 +153,10 @@ message ControlDesktopVoiceConversationResponse {
   // The first sample of this PCM chunk, when identified by the provider.
   DesktopRealtimePlaybackPosition realtime_playback = 16;
   optional uint32 interrupt_through_response = 17;
-  // The same owned call is reconnecting. Audio offered during this interval is not forwarded.
+  // The same owned call is reconnecting. Audio offered during this interval is buffered when listening.
   optional bool realtime_reconnecting = 18;
+  // One-based reconnect attempt while realtime_reconnecting is true.
+  optional uint32 realtime_reconnect_attempt = 19;
+  // Set when speech buffered across a reconnect overflowed or could not be replayed.
+  optional bool realtime_reconnect_audio_lost = 20;
 }

@@ -280,3 +280,86 @@ it.each([
     if (devices) Object.defineProperty(navigator, 'mediaDevices', devices); else Reflect.deleteProperty(navigator, 'mediaDevices');
   }
 });
+
+it('keeps listening quiet on reconnect attempt 1, shows reconnecting on attempt 2, and surfaces reconnect audio loss', async () => {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const before = Object.getOwnPropertyDescriptor(window, 'jokoDesktop');
+  const devices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const track = { enabled: true, stop: vi.fn(), addEventListener: vi.fn() };
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })) }
+  });
+  vi.stubGlobal('AudioContext', class {
+    currentTime = 0; state = 'running'; destination = {};
+    resume = vi.fn(async () => {}); suspend = vi.fn(async () => {}); close = vi.fn(async () => {});
+  });
+  const capture = vi.spyOn(WebAudioVoicePcmCapture.prototype, 'start').mockResolvedValue(undefined);
+
+  const selection = { backendId: 'backend', providerId: 'provider', modelId: 'gpt-realtime', protocol: 'openai-realtime', voice: 'marin' };
+  const preference = create(DesktopVoiceConversationPreferenceSchema, { realtime: selection, revision: 1n });
+  let callId = '';
+  let reconnectState: { reconnecting: boolean; attempt?: number; audioLost?: boolean } = { reconnecting: true, attempt: 1 };
+  let releaseRead = () => {};
+  Object.defineProperty(window, 'jokoDesktop', {
+    configurable: true,
+    value: {
+      microphone: { onRelease: () => () => {} },
+      voiceConversation: {
+        control: async (_node: string, bytes: Uint8Array) => {
+          const request = fromBinary(ControlDesktopVoiceConversationRequestSchema, bytes);
+          if (request.action === Action.START) callId = request.callId;
+          if (request.action === Action.END) { callId = ''; releaseRead(); }
+          if (request.action === Action.REALTIME_READ) {
+            await new Promise<void>(resolve => { releaseRead = resolve; });
+          }
+          return toBinary(ControlDesktopVoiceConversationResponseSchema, create(ControlDesktopVoiceConversationResponseSchema, {
+            preference,
+            realtimeModels: [{ ...selection, protocolLocked: true, displayName: 'Realtime', providerName: 'My key' }],
+            ...(callId ? { call: { callId, kind: 'realtime' } } : {}),
+            audioSequence: request.audioSequence,
+            sampleRate: 24_000,
+            accepted: true,
+            ...(callId ? {
+              realtimeReconnecting: reconnectState.reconnecting,
+              ...(reconnectState.attempt !== undefined ? { realtimeReconnectAttempt: reconnectState.attempt } : {}),
+              ...(reconnectState.audioLost ? { realtimeReconnectAudioLost: true } : {})
+            } : {})
+          }));
+        }
+      }
+    }
+  });
+
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const statuses = () => [...document.querySelectorAll('[role="dialog"] [role="status"]')].map(el => el.textContent ?? '');
+  try {
+    await act(async () => root.render(<DesktopVoiceConversationPanel
+      controller={{ state: { effectiveLocale: 'en' } } as unknown as AppController}
+      session={{ id: 'owner-task', generation: 4n, name: 'Partner' } as SessionView}
+      serverId="node" onClose={() => {}} />));
+    const startBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Start call')!;
+    await act(async () => startBtn.click());
+
+    // Attempt 1 keeps Listening status without warning banner.
+    expect(statuses()).toContain('Listening');
+    expect(statuses().some(line => line.includes('Reconnecting to the voice provider'))).toBe(false);
+
+    // Attempt 2 surfaces reconnecting banner; audio loss surfaces explicit warning on next poll.
+    reconnectState = { reconnecting: true, attempt: 2, audioLost: true };
+    await vi.waitFor(() => {
+      expect(statuses()).toContain('Reconnecting to the voice provider. Wait before speaking.');
+      expect(statuses()).toContain('Some speech could not be recovered while reconnecting. Please repeat what you just said.');
+    }, { timeout: 2_500 });
+  } finally {
+    releaseRead();
+    capture.mockRestore();
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    if (before) Object.defineProperty(window, 'jokoDesktop', before); else delete (window as { jokoDesktop?: unknown }).jokoDesktop;
+    if (devices) Object.defineProperty(navigator, 'mediaDevices', devices); else Reflect.deleteProperty(navigator, 'mediaDevices');
+  }
+});

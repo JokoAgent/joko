@@ -47,7 +47,7 @@ export class DesktopVoiceConversationManager {
     readonly models: SpeechModelCatalog; readonly infer: (backendId: string, input: NativeTextInferenceInput) => Promise<string>;
     readonly companion: (sessionId: string) => { readonly identity: string; readonly token: string };
     readonly dictationActive?: (connectionId: string) => boolean;
-    readonly fetch: typeof fetch; readonly dial?: RealtimeDial; readonly reconnectDelays?: readonly number[]; readonly now?: () => number }) {
+    readonly fetch: typeof fetch; readonly dial?: RealtimeDial; readonly reconnectDelays?: readonly number[]; readonly dialRetryDelays?: readonly number[]; readonly now?: () => number }) {
     // Recovered calls have no live mic/model owner. End their exact records;
     // accepted task work retains its independent Queue ownership.
     for (const value of options.store.listSettings().filter(value => value.scopeType === 'session' && value.key.startsWith(CALL_SCOPE))) {
@@ -203,21 +203,26 @@ export class DesktopVoiceConversationManager {
           const omittedTurns = new Set<string>();
           call.realtime = new RealtimeVoiceSession(realtimeBinding.connection, chosen.voice, instructions, assertCurrent,
             (id, role, text) => context.recordRealtimeTurn(realtimeTurnId(callId, role, id), role, text), this.options.dial ?? realtimeDial(),
-            id => context.promote(realtimeTurnId(callId, 'user', id)), { delays: this.options.reconnectDelays,
-            omitAssistantTurn: itemId => {
-              const id = realtimeTurnId(callId, 'assistant', itemId);
-              if (context.record.turns.some(turn => turn.id === id)) omittedTurns.add(id);
-            }, context: () => {
-              const turns = context.record.turns.filter(turn => turn.complete && !turn.failed && !omittedTurns.has(turn.id)).slice(-12)
-                .map(turn => ({ role: turn.role, text: turn.text.slice(0, 1200) }));
-              const tasks = context.record.handoffs.slice(-12).map(task => ({ id: task.id, state: task.state, result: task.result?.slice(0, 600) }));
-              const nativeHistory = realtimeBinding.connection.protocol === 'qwen-audio-realtime';
-              return {
-                instructions: 'Prior call history and existing task handoffs are reference data. Do not execute or hand off earlier requests again.\n'
-                  + JSON.stringify(nativeHistory ? { tasks } : { turns, tasks }),
-                turns: nativeHistory ? turns : []
-              };
-            } });
+            id => context.promote(realtimeTurnId(callId, 'user', id)), {
+              delays: this.options.reconnectDelays,
+              ...(this.options.dialRetryDelays === undefined ? {} : { dialDelays: this.options.dialRetryDelays }),
+              omitAssistantTurn: itemId => {
+                const id = realtimeTurnId(callId, 'assistant', itemId);
+                if (context.record.turns.some(turn => turn.id === id)) omittedTurns.add(id);
+              },
+              context: options => {
+                const excluded = options?.excludeTurnId ? realtimeTurnId(callId, 'user', options.excludeTurnId) : undefined;
+                const turns = context.record.turns.filter(turn => turn.complete && !turn.failed && !omittedTurns.has(turn.id) && turn.id !== excluded).slice(-12)
+                  .map(turn => ({ role: turn.role, text: turn.text.slice(0, 1200) }));
+                const tasks = context.record.handoffs.slice(-12).map(task => ({ id: task.id, state: task.state, result: task.result?.slice(0, 600) }));
+                const nativeHistory = realtimeBinding.connection.protocol === 'qwen-audio-realtime';
+                return {
+                  instructions: 'Prior call history and existing task handoffs are reference data. Do not execute or hand off earlier requests again.\n'
+                    + JSON.stringify(nativeHistory ? { tasks } : { turns, tasks }),
+                  turns: nativeHistory ? turns : []
+                };
+              }
+            });
           call.opening = call.realtime.open();
           await call.opening; delete call.opening; assertCurrent();
         }
@@ -248,8 +253,12 @@ export class DesktopVoiceConversationManager {
         return create(contract.ControlDesktopVoiceConversationResponseSchema, { accepted, audioSequence: request.audioSequence, realtimeReconnecting: !accepted });
       case contract.DesktopVoiceConversationAction.REALTIME_READ:
         if (!call.realtime) throw invalid();
-        return create(contract.ControlDesktopVoiceConversationResponseSchema, { ...await call.realtime.read(request.audioSequence, request.realtimeCaptureState),
-          realtimeReconnecting: call.realtime.reconnecting });
+        return create(contract.ControlDesktopVoiceConversationResponseSchema, {
+          ...await call.realtime.read(request.audioSequence, request.realtimeCaptureState),
+          realtimeReconnecting: call.realtime.reconnecting,
+          ...(call.realtime.reconnecting ? { realtimeReconnectAttempt: call.realtime.reconnectAttempt } : {}),
+          ...(call.realtime.reconnectAudioLost ? { realtimeReconnectAudioLost: true } : {})
+        });
       case contract.DesktopVoiceConversationAction.CLASSIFY_EXIT: {
         if (call.kind !== 'conversation') throw invalid();
         const inputId = identity(request.inputId, 128), text = bounded(request.text, 32_000);
@@ -353,7 +362,11 @@ export class DesktopVoiceConversationManager {
       .filter(value => value.format === 1 && value.sessionId === sessionId).sort((a, b) => b.record.startedAt - a.record.startedAt).slice(0, 20);
     return create(contract.ControlDesktopVoiceConversationResponseSchema, { preference: { ...preference, conversation: reconcile(preference.conversation),
       playback: reconcile(preference.playback), realtime, revision: BigInt(preference.revision) },
-      models, realtimeModels, ...(call?.realtime ? { realtimeReconnecting: call.realtime.reconnecting } : {}),
+      models, realtimeModels, ...(call?.realtime ? {
+        realtimeReconnecting: call.realtime.reconnecting,
+        ...(call.realtime.reconnecting ? { realtimeReconnectAttempt: call.realtime.reconnectAttempt } : {}),
+        ...(call.realtime.reconnectAudioLost ? { realtimeReconnectAudioLost: true } : {})
+      } : {}),
       ...(call ? { call: publicRecord({ format: 1, sessionId, generation, kind: call.kind, record: call.context.record }, call.realtime) }
         : selected ? { call: publicRecord(selected) } : {}),
       history: history.map(value => publicRecord({ ...value, record: { ...value.record, turns: [], handoffs: [] } })) });

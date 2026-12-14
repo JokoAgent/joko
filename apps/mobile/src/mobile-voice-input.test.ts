@@ -648,6 +648,35 @@ describe("voice insertion ownership", () => {
     });
     expect(reconcileMobileVoiceInsertion("hello voice", "hello edited", insertion)).toEqual({ overlapped: true });
   });
+
+  it("exposes held unemitted PCM chunks via SpeakerGate.pendingAudioChunks() in capture order", async () => {
+    let releaseVad!: (flags: boolean[]) => void;
+    const gate = new SpeakerGate({
+      enrolledEmbedding: new Float32Array([1, 0, 0, 0]),
+      engine: {
+        resetVad: async () => undefined,
+        detectSpeech: () => new Promise<boolean[]>((resolve) => { releaseVad = resolve; }),
+        embed: async () => new Float32Array([1, 0, 0, 0])
+      }
+    });
+    const emitted: ArrayBuffer[] = [];
+    gate.begin((chunk) => emitted.push(chunk));
+    const first = new Int16Array(512).fill(1200);
+    const second = new Int16Array(512).fill(2400);
+    gate.push(first.buffer as ArrayBuffer, { durationMs: 32, voiced: true });
+    gate.push(second.buffer as ArrayBuffer, { durationMs: 32, voiced: true });
+
+    const pending = [...gate.pendingAudioChunks()];
+    expect(pending).toHaveLength(2);
+    expect(new Int16Array(pending[0]!.pcm)[0]).toBe(1200);
+    expect(new Int16Array(pending[1]!.pcm)[0]).toBe(2400);
+    expect(pending[0]!.trace).toEqual({ durationMs: 32, voiced: true });
+    expect(emitted).toHaveLength(0);
+
+    gate.abort();
+    expect([...gate.pendingAudioChunks()]).toHaveLength(0);
+    releaseVad?.([true, true]);
+  });
 });
 
 function voiceSession(patch: Partial<MobileVoiceSession> = {}): MobileVoiceSession {

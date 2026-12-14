@@ -28,6 +28,7 @@ const en = { title: 'Voice conversation', body: 'Talk in a separate call context
   readFailed: 'Read aloud failed. Check the selected voice and try again.',
   microphoneLost: 'The microphone disconnected. Start a new call to continue.', unsentMessage: 'Unsent message',
   reconnecting: 'Reconnecting to the voice provider. Wait before speaking.',
+  reconnectAudioLost: 'Some speech could not be recovered while reconnecting. Please repeat what you just said.',
   loading: 'Loading', noCalls: 'No calls yet', truncated: 'The voice list is limited. You can enter an exact ID.',
   voicesUnavailable: 'Account voices could not be loaded. Public reference voices remain available.',
   ready: 'Ready', close: 'Close', missing: 'Saved model is currently unavailable', inherited: 'Use conversation voice',
@@ -42,6 +43,7 @@ const zh: typeof en = { title: '持续语音', body: '在独立通话上下文�
   readFailed: '朗读失败。请检查所选音色，再试一次。',
   microphoneLost: '麦克风已断开。请重新开始通话。', unsentMessage: '尚未发送的消息',
   reconnecting: '正在重新连接语音服务，请稍后再说话。',
+  reconnectAudioLost: '重连期间部分语音未能恢复，请再说一遍刚才的内容。',
   truncated: '音色列表已达到上限，仍可输入准确 ID。', voicesUnavailable: '未能读取账号音色，仍可选择公开参考音色。', ready: '就绪', close: '关闭', missing: '已保存的模型当前不可用', inherited: '使用通话音色',
   speaker: '助手', user: '你', failed: '失败，请明确重试', accepted: '任务已接纳', completed: '任务已完成', sending: '正在发送', paused: '任务需要你的处理。完成原提问或批准后，再恢复收听。', microphone: '麦克风', none: '尚未选择', cancelled: '通话已结束', details: '查看通话', returned: '任务结果', countdown: '通话将在以下秒数后结束', continueCall: '继续聊', questionDraft: '尚未提交的问题答案', retryQuestion: '用于原问题', questionHint: '可口述当前提问卡的选项；自由回答和多选请明确说“确认”。', waiting: '正在等待任务接纳后结束通话' };
 const protocols = ['openai', 'elevenlabs', 'minimax', 'qwen-tts', 'dashscope-tts'] as const;
@@ -422,7 +424,8 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     {active && dictating && <p role="status">{controller.state.effectiveLocale === 'zh-CN' ? '听写正在使用麦克风。' : 'Dictation is using the microphone.'}</p>}
     {error && <p role="alert">{text.unavailable}<Button disabled={busy} onClick={() => { void read(); }}>{text.retry}</Button></p>}
     {microphoneLost && <p role="alert">{text.microphoneLost}</p>}
-    {active && value?.realtimeReconnecting && <p role="status">{text.reconnecting}</p>}
+    {active && value?.realtimeReconnecting && (value.realtimeReconnectAttempt === undefined || value.realtimeReconnectAttempt >= 2) && <p role="status">{text.reconnecting}</p>}
+    {active && value?.realtimeReconnectAudioLost && <p role="status">{text.reconnectAudioLost}</p>}
     {playbackFailed && <p role="alert">{text.readFailed}</p>}
     {settings && <div className="desktop-voice-conversation__settings">
       {!!value?.realtimeModels.length && <fieldset disabled={busy || blocked}><legend>{controller.state.effectiveLocale === 'zh-CN' ? '双向实时语音' : 'Two-way realtime voice'}</legend>

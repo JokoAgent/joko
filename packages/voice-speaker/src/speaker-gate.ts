@@ -1,4 +1,4 @@
-type AudioTrace = { readonly durationMs: number; readonly voiced: boolean };
+export type AudioTrace = { readonly durationMs: number; readonly voiced: boolean };
 
 /**
  * Receives audio that already passed an AudioGate, in capture order. Chunks
@@ -16,6 +16,8 @@ export interface AudioGate {
   /** Starts a fresh run. Audio from an earlier run is never emitted again. */
   begin(emit: AudioGateEmit): void;
   push(chunk: ArrayBuffer, trace?: AudioTrace): void;
+  /** Returns PCM chunks currently held by the gate before emission, in capture order. */
+  pendingAudioChunks?(): Iterable<{ pcm: ArrayBuffer; trace?: AudioTrace }>;
   /** Decides everything still held and emits it. Resolves once emitted. */
   finish(): Promise<void>;
   /** Drops held audio without emitting it (cancel / failure). */
@@ -201,6 +203,12 @@ export class SpeakerGate implements AudioGate {
     this.vadCarry = concatFloat(this.vadCarry, toFloat(samples));
     const token = this.runToken;
     this.enqueue(token, () => this.analyze(token));
+  }
+
+  *pendingAudioChunks(): Iterable<{ pcm: ArrayBuffer; trace?: AudioTrace }> {
+    for (const { samples, trace } of this.held) {
+      yield { pcm: samples.buffer as ArrayBuffer, trace };
+    }
   }
 
   drain(): Promise<void> {
