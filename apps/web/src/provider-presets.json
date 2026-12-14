@@ -559,6 +559,23 @@
     ]
   },
   {
+    "id": "opencode",
+    "regionHint": "global",
+    "name": "OpenCode Zen",
+    "docsUrl": "https://opencode.ai/docs/zen/",
+    "runtimes": {
+      "claude-code": {"baseUrl":"https://opencode.ai/zen/v1","wireProtocol":"openai-chat","modelsUrl":"https://opencode.ai/zen/v1/models"},
+      "codex": {"baseUrl":"https://opencode.ai/zen/v1","wireProtocol":"openai-chat","modelsUrl":"https://opencode.ai/zen/v1/models"},
+      "pi": {"baseUrl":"https://opencode.ai/zen/v1","wireProtocol":"openai-chat","modelsUrl":"https://opencode.ai/zen/v1/models"}
+    },
+    "models": [
+      {"id":"amazon-ergo-1.0","name":"Amazon Ergo 1.0","defaultEnabled":true,"contextWindow":1048576,"maxOutputTokens":131072,"supportsImageInput":false,"requiredInterfaceId":"opencode-inference-openai-completions"},
+      {"id":"deepseek-v4.1-flash-ultra-fast","name":"DeepSeek V4.1 Flash Ultra Fast","defaultEnabled":false,"contextWindow":1000000,"maxOutputTokens":384000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-inference-openai-completions"},
+      {"id":"tinsel-alpha-free","name":"Tinsel Alpha Free","defaultEnabled":false,"contextWindow":1048576,"maxOutputTokens":524288,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"},
+      {"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 Free","defaultEnabled":false,"contextWindow":4194304,"maxOutputTokens":4194304,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"}
+    ]
+  },
+  {
     "id": "opencode-go",
     "regionHint": "global",
     "name": "OpenCode Go",

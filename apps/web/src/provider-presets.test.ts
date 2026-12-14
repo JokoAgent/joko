@@ -244,9 +244,9 @@ it("keeps both regional routes together and identifies each MiMo plan before sel
   expect(providerPresetMatches(providerPresets.find(preset => preset.id === "xiaomi-token-plan-sgp")!, "新加坡")).toBe(true);
 });
 
-it("adds only the four supported Zen wizard seeds without changing old suggestions, discovery or the root", () => {
+it("keeps Zen catalog suggestions separately routed from the four selected wizard seeds", () => {
   const zen = providerPresets.find(item => item.id === "opencode")!;
-  const root = "https://opencode.ai/inference/anthropic", endpoint = "https://opencode.ai/inference/openai/v1";
+  const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
   const ids = ["amazon-ergo-1.0", "deepseek-v4.1-flash-ultra-fast", "tinsel-alpha-free", "subq-savant-1.4-free"];
   // Local Claude can select per-model APIs without supporting advanced options.
   expect(claude.providerRuntimeSupport!.fields).toContain("modelEndpoint");
@@ -256,10 +256,12 @@ it("adds only the four supported Zen wizard seeds without changing old suggestio
     const fresh = new WeakSet<ProviderModelConfigurationView>();
     const runtime = providerPresetRuntime(zen, backend, fresh)!;
     expect(runtime.endpoint).toBe(root);
-    expect(runtime.compatibility).toBe("anthropic");
+    expect(runtime.compatibility).toBe("openaiCompletions");
     const oldModels = runtime.models.filter(model => !ids.includes(model.modelId));
     expect({ ...runtime, models: oldModels }).toEqual(previous);
-    expect(oldModels.some(model => model.modelId === "claude-opus-4-7")).toBe(true);
+    expect(oldModels.find(model => model.modelId === "claude-opus-4-7")).toMatchObject({
+      endpoint: "https://opencode.ai/zen", compatibility: "anthropic", defaultVisible: false
+    });
     const seeds = runtime.models.filter(model => ids.includes(model.modelId));
     expect(seeds.map(model => model.modelId)).toEqual(ids);
     expect(seeds.map(model => model.defaultVisible)).toEqual([true, false, false, false]);
@@ -268,7 +270,7 @@ it("adds only the four supported Zen wizard seeds without changing old suggestio
     for (const seed of seeds) {
       expect(seed.endpoint).toBe(endpoint);
       expect(seed.compatibilityOptions).toBeUndefined();
-      expect(discoveredProviderModelInterface(seed.modelId, backend, root, zen.id)).toBeUndefined();
+      expect(discoveredProviderModelInterface(seed.modelId, backend, root, zen.id)?.baseUrl).toBe(endpoint);
     }
     for (const other of ["https://opencode.ai/zen/go", "https://relay.example.test/v1"]) {
       const replacement = { ...seeds[0]!, name: "My edited row", endpoint: "https://opencode.ai/mine" };
@@ -278,44 +280,60 @@ it("adds only the four supported Zen wizard seeds without changing old suggestio
       // Editing an existing binding has no new-wizard provenance.
       expect(updateProviderPresetEndpoint(zen, runtime, backend, other).models.filter(model => ids.includes(model.modelId))).toEqual(seeds);
       const retargeted = { ...zen, runtimes: { [backend.id]: { baseUrl: other, wireProtocol: "anthropic-messages" } } };
-      expect(providerPresetRuntime(retargeted, backend)!.models.some(model => ids.includes(model.modelId))).toBe(false);
+      expect(providerPresetRuntime(retargeted, backend)).toBeUndefined();
     }
   }
   for (const [protocols, fields, accepted] of [
-    [["anthropic"], ["modelEndpoint"], []],
+    [["anthropic"], ["modelEndpoint"], undefined],
     [["anthropic", "openaiCompletions"], ["modelEndpoint"], ids.slice(0, 2)],
-    [["anthropic", "openaiResponses"], ["modelEndpoint"], ids.slice(2)],
+    [["anthropic", "openaiResponses"], ["modelEndpoint"], undefined],
     [["anthropic", "openaiResponses", "openaiCompletions"], ["modelEndpoint"], ids],
-    [["anthropic", "openaiResponses", "openaiCompletions"], ["modelCompatibility"], []]
+    [["anthropic", "openaiResponses", "openaiCompletions"], ["modelCompatibility"], undefined]
   ] as const) {
-    const limited = providerPresetRuntime(zen, { ...claude, providerRuntimeSupport: { protocols, fields } })!;
-    expect(limited.models.filter(model => ids.includes(model.modelId)).map(model => model.modelId)).toEqual(accepted);
+    const limited = providerPresetRuntime(zen, { ...claude, providerRuntimeSupport: { protocols, fields } });
+    expect(limited?.models.filter(model => ids.includes(model.modelId)).map(model => model.modelId)).toEqual(accepted);
   }
 });
 
-it("restricts Codex Zen to its own root and supported seeds, without changing edited or saved models", () => {
+it.each([claude, codex, pi])("uses the Zen directory and exact model routes for $name while keeping edited rows", original => {
   const zen = providerPresets.find(item => item.id === "opencode")!;
-  const backend: BackendView = { ...codex, providerRuntimeSupport: { ...codex.providerRuntimeSupport!,
-    fields: [...codex.providerRuntimeSupport!.fields, "modelsEndpoint"] } };
+  const backendId = original.id as "claude-code" | "codex" | "pi";
+  const backend: BackendView = { ...original, providerRuntimeSupport: { ...original.providerRuntimeSupport!,
+    fields: [...original.providerRuntimeSupport!.fields, "modelsEndpoint"] } };
   const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
   const fresh = new WeakSet<ProviderModelConfigurationView>();
   const runtime = providerPresetRuntime(zen, backend, fresh)!;
+  const seedIds = ["amazon-ergo-1.0", "deepseek-v4.1-flash-ultra-fast", "tinsel-alpha-free", "subq-savant-1.4-free"];
+  const seeds = runtime.models.filter(row => seedIds.includes(row.modelId));
   expect(runtime).toMatchObject({ endpoint: root, modelsEndpoint: root + "/models", compatibility: "openaiCompletions" });
-  expect(runtime.models.map(row => row.modelId)).toEqual(["amazon-ergo-1.0", "deepseek-v4.1-flash-ultra-fast", "tinsel-alpha-free", "subq-savant-1.4-free"]);
-  expect(runtime.models.map(row => row.defaultVisible)).toEqual([true, false, false, false]);
-  expect(runtime.models.map(row => row.inputModalities)).toEqual([["text"], ["text"], ["text", "image"], ["text", "image"]]);
-  expect(runtime.models.map(row => row.compatibility)).toEqual(["openaiCompletions", "openaiCompletions", "openaiResponses", "openaiResponses"]);
-  for (const row of runtime.models) expect(row).toMatchObject({ endpoint, contextWindowTokens: 0, maximumOutputTokens: 0 });
+  expect(seeds.map(row => row.modelId)).toEqual(seedIds);
+  expect(seeds.map(row => row.defaultVisible)).toEqual([true, false, false, false]);
+  expect(seeds.map(row => row.inputModalities)).toEqual([
+    ["text"], backendId === "codex" ? ["text"] : ["text", "image"], ["text", "image"], ["text", "image"]
+  ]);
+  expect(seeds.map(row => row.compatibility)).toEqual(["openaiCompletions", "openaiCompletions", "openaiResponses", "openaiResponses"]);
+  const limits = backend.providerRuntimeSupport!.fields.includes("modelLimits");
+  for (const [i, row] of seeds.entries()) {
+    expect(row).toMatchObject({ endpoint, contextWindowTokens: limits ? [1_048_576, 1_000_000, 1_048_576, 4_194_304][i] : 0,
+      maximumOutputTokens: limits ? [131_072, 384_000, 524_288, 4_194_304][i] : 0 });
+    expect(discoveredProviderModelInterface(row.modelId, backend, root, zen.id)).toMatchObject({
+      baseUrl: endpoint, api: i < 2 ? "openai-completions" : "openai-responses"
+    });
+  }
+  expect(updateProviderPresetEndpoint(zen, runtime, backend, root + "/", fresh)).toEqual({ ...runtime, endpoint: root + "/" });
   expect(providerPresetRuntime(zen, { ...backend, providerRuntimeSupport: { protocols: ["openaiCompletions"], fields: [] } })).toBeUndefined();
-  expect(providerPresetRuntime(zen, { ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!, protocols: ["openaiCompletions"] } })!.models)
-    .toEqual(runtime.models.slice(0, 2));
+  expect(providerPresetRuntime(zen, { ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!, protocols: ["openaiCompletions"] } })!.models
+    .filter(row => seedIds.includes(row.modelId))).toEqual(seeds.slice(0, 2));
   for (const other of ["https://opencode.ai/zen/go/v1", "https://relay.example.test/v1"]) {
-    expect(providerPresetRuntime({ ...zen, runtimes: { codex: { ...zen.runtimes.codex!, baseUrl: other } } }, backend)).toBeUndefined();
-    const edited = { ...runtime.models[0]!, name: "Custom model" };
+    expect(providerPresetRuntime({ ...zen, runtimes: { [backendId]: { ...zen.runtimes[backendId]!, baseUrl: other } } }, backend)).toBeUndefined();
+    expect(discoveredProviderModelInterface("subq-savant-1.4-free", backend, other, zen.id)).toBeUndefined();
+    const edited = { ...seeds[0]!, name: "Custom model" };
     const moved = updateProviderPresetEndpoint(zen, { ...runtime, models: [edited, ...runtime.models.slice(1)] }, backend, other, fresh);
     expect(moved.modelsEndpoint).toBeUndefined();
-    expect(moved.models).toEqual([edited]);
-    expect(updateProviderPresetEndpoint(zen, runtime, backend, other)).toEqual({ ...runtime, endpoint: other });
+    expect(moved.models.filter(row => seedIds.includes(row.modelId))).toEqual([edited]);
+    const saved = updateProviderPresetEndpoint(zen, runtime, backend, other);
+    expect(saved).toMatchObject({ endpoint: other, modelsEndpoint: runtime.modelsEndpoint });
+    expect(saved.models.filter(row => seedIds.includes(row.modelId))).toEqual(seeds);
   }
 });
 
@@ -353,7 +371,7 @@ it("requires each OpenCode Go seed's exact same-product inference interface for 
 
 it("keeps provider defaults specific to the Backend and selects exact model interfaces within that origin", () => {
   expect(providerPresets.length).toBeGreaterThan(38);
-  expect(providerInterfaceProfiles).toHaveLength(90);
+  expect(providerInterfaceProfiles).toHaveLength(92);
   const router = providerPresets.find(item => item.id === "openrouter")!;
   expect(providerPresetRuntime(router, claude)).toMatchObject({ endpoint: "https://openrouter.ai/api", compatibility: "anthropic" });
   expect(providerPresetRuntime(router, codex)).toMatchObject({ endpoint: "https://openrouter.ai/api/v1", compatibility: "openaiResponses" });
