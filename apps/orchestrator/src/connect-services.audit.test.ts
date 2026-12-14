@@ -289,14 +289,22 @@ it.each(["before-write", "revoked", "stale-precondition", "rollback", "lost-repl
     try {
       const nested = cold.getOperation(childId);
       expect(nested).toMatchObject({ status: "completed", connectionId: owner.id, response: { sessionId } });
+      const originalBinding = cold.getSession(sessionId).descriptor.binding;
       expect(cold.getOperation(request.operationId)).toMatchObject({ status: "completed", connectionId: owner.id, bodyHash: operationBodyHash(mutation),
-        revision: nested.revision, response: { accepted: true, resultCase: "session", entityId: sessionId } });
-      const receipt = { state: contract.OperationState.SUCCEEDED, result: { payload: { case: "session", value: { sessionId } } } };
+        revision: nested.revision, response: { accepted: true, resultCase: "session", entityId: sessionId, createdTaskRuntimeGeneration: originalBinding.generation } });
+      const receipt = { state: contract.OperationState.SUCCEEDED, result: {
+        createdTaskRuntimeGeneration: BigInt(originalBinding.generation), payload: { case: "session", value: { sessionId } }
+      } };
       expect(terminal.value.operation).toMatchObject(receipt);
       const coldWake = vi.fn();
       const stopCold = cold.subscribeOperationChanges(coldWake);
       expect((await restarted.operations.getOperation({ operationId: request.operationId }, auth)).operation).toMatchObject(receipt);
       expect((await restarted.operations.submitOperation(request, auth)).operation).toMatchObject(receipt);
+      cold.updateSession(sessionId, { binding: { ...originalBinding, generation: originalBinding.generation + 1 } });
+      expect((await restarted.operations.getOperation({ operationId: request.operationId }, auth)).operation).toMatchObject({ ...receipt,
+        result: { ...receipt.result, payload: { case: "session", value: { sessionId,
+          nativeBinding: { runtimeGeneration: BigInt(originalBinding.generation + 1) } } } }
+      });
       stopCold();
       expect(coldWake).not.toHaveBeenCalled();
       const changed = create(contract.OperationMutationSchema, { payload: mutation.payload, preconditions: mutation.preconditions.slice(0, 1) });

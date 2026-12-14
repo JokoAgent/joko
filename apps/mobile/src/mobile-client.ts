@@ -20406,14 +20406,16 @@ export class MobileClient {
       if (!originalProject()) return;
       receipt = await this.network.submit(credential, original.createOperationId, this.#newTaskCreateMutation(original), signal);
     }
-    if (!current() || !this.#matchesNewTaskCreation(receipt, original) || !isTerminal(receipt.state) || unknownCreationOutcome(receipt)) return;
+    if (!current() || !receipt.mutation || !this.#matchesNewTaskCreation(receipt, original) || !isTerminal(receipt.state) || unknownCreationOutcome(receipt)) return;
     if (receipt.state !== OperationState.SUCCEEDED) {
       await drafts.clearSubmission(identity, original.createOperationId, receipt.error?.message || "The original task creation was declined.");
       return;
     }
     const session = this.#createdNewTaskSession(receipt, original)!;
-    if (session.state === SessionState.CLOSED) {
-      await drafts.clearSubmission(identity, original.createOperationId, "The created task is closed. Its first message is retained here.");
+    const observed = session.nativeBinding!.runtimeGeneration;
+    const created = receipt.result?.createdTaskRuntimeGeneration ?? (observed === 1n ? observed : undefined);
+    if (!created || session.archived || session.state === SessionState.CLOSED || observed !== created) {
+      await drafts.clearSubmission(identity, original.createOperationId, "The original created task binding is unavailable. Its first message is retained here.");
       return;
     }
     const model = session.model?.model;
@@ -20421,7 +20423,7 @@ export class MobileClient {
       providerId: model.providerId, modelId: model.modelId, ...(session.model.effortId ? { effortId: session.model.effortId } : {}),
       fastMode: decodeModelSpeed(session.model)
     } } : undefined;
-    const sending = await drafts.advanceToSending(identity, original.createOperationId, session.sessionId, session.nativeBinding!.runtimeGeneration, adopted);
+    const sending = await drafts.advanceToSending(identity, original.createOperationId, session.sessionId, created, adopted);
     if (current()) await this.#queueCreatedTaskInput(identity, sending, credential, signal, current, session);
   }
 

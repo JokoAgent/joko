@@ -1895,6 +1895,8 @@ message OperationResult {
     SetupSettingsGroupResult setup_settings_group = 41;
     GlobalMemoryTidyResult global_memory_tidy = 42;
   }
+  // The committed CreateSession generation. The Session payload is a live projection.
+  optional uint64 created_task_runtime_generation = 43;
 }
 
 message ProviderModelWithdrawalCandidate {

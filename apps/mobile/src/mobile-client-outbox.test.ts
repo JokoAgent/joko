@@ -317,7 +317,8 @@ describe("durable ordinary mobile task inputs", () => {
       { title: "First offline task", text: "First retained input" },
       { title: "Rejected offline task", text: "Keep rejected input editable" },
       { title: "Second offline task", text: "Second retained input" },
-      { title: "Cancelled offline task", text: "Keep cancelled input editable" }
+      { title: "Cancelled offline task", text: "Keep cancelled input editable" },
+      { title: "Rebound offline task", text: "Keep input for the original binding" }
     ];
     const bytes = new TextEncoder().encode("Retained document");
     const sha256Hex = createHash("sha256").update(bytes).digest("hex");
@@ -330,7 +331,7 @@ describe("durable ordinary mobile task inputs", () => {
     }
     const queued = offline.client.state.newTaskOutbox!;
     expect(queued.map(item => item.name)).toEqual(projects.map(project => project.title));
-    const [first, rejected, second, cancelled] = queued;
+    const [first, rejected, second, cancelled, rebound] = queued;
     await offline.client.cancelQueuedNewTask(cancelled!.operationId);
     expect(f.network.submit).not.toHaveBeenCalled();
     expect(offline.newTaskDrafts.readSync({ profileId: credential.profileId })).toBeNull();
@@ -355,12 +356,14 @@ describe("durable ordinary mobile task inputs", () => {
           receipts.set(operationId, denied);
           return denied;
         }
-        expect([first!.operationId, second!.operationId]).toContain(operationId);
+        expect([first!.operationId, second!.operationId, rebound!.operationId]).toContain(operationId);
         const session = create(SnapshotSchema, { sessions: [{ sessionId: `task-${operationId}`, backendId: "backend", targetId: "target",
-          state: SessionState.IDLE, permissionMode: PermissionMode.ASK, nativeBinding: { runtimeGeneration: nativeGeneration } }] }).sessions[0]!;
+          state: SessionState.IDLE, permissionMode: PermissionMode.ASK, nativeBinding: {
+            runtimeGeneration: operationId === rebound!.operationId ? nativeGeneration + 1n : nativeGeneration
+          } }] }).sessions[0]!;
         f.owner.sessions.push(session);
         const accepted = create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
-          result: { payload: { case: "session", value: session } } });
+          result: { createdTaskRuntimeGeneration: nativeGeneration, payload: { case: "session", value: session } } });
         receipts.set(operationId, accepted);
         if (!lostFirstResponse && operationId === first!.operationId) {
           lostFirstResponse = true;
@@ -384,7 +387,7 @@ describe("durable ordinary mobile task inputs", () => {
     await client.reconcile();
     expect(lostFirstResponse).toBe(true);
     const createCalls = f.network.submit.mock.calls.filter(([, , mutation]) => mutation.payload.case === "createSession");
-    expect(createCalls.map(([, id]) => id)).toEqual([first!.operationId, rejected!.operationId, second!.operationId]);
+    expect(createCalls.map(([, id]) => id)).toEqual([first!.operationId, rejected!.operationId, second!.operationId, rebound!.operationId]);
     const messages = f.network.submit.mock.calls.flatMap(([, operationId, mutation]) =>
       mutation.payload.case === "sendInput" ? [{ operationId, sessionId: mutation.payload.value.sessionId,
         text: mutation.payload.value.input?.parts.flatMap(({ content }) => content.case === "text" ? [content.value] : []).join(""),
@@ -398,9 +401,9 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.uploadBlob).toHaveBeenCalledOnce();
     expect(client.state.selectedId).toBe("session");
     const retained = await newTaskDrafts.queuedCreations(credential.profileId);
-    expect(retained.map(({ draft }) => draft.input.text)).toEqual([projects[1]!.text, projects[3]!.text]);
+    expect(retained.map(({ draft }) => draft.input.text)).toEqual([projects[1]!.text, projects[3]!.text, projects[4]!.text]);
     await expect(client.restoreQueuedNewTask(cancelled!.operationId)).resolves.toMatchObject({ input: { text: projects[3]!.text } });
-    await expect(newTaskDrafts.queuedCreations(credential.profileId)).resolves.toHaveLength(1);
+    await expect(newTaskDrafts.queuedCreations(credential.profileId)).resolves.toHaveLength(2);
   });
 
   it("uses the guarded offline inbox mutation for an online subscribed task and refuses when its schedule is disabled", async () => {

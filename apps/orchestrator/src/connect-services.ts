@@ -1145,6 +1145,7 @@ interface OperationOutcome {
   readonly pickedDirectory?: PickedExtensionDirectory;
   readonly resultCase?: contract.OperationResult["payload"]["case"];
   readonly entityId?: string;
+  readonly createdTaskRuntimeGeneration?: number;
   readonly unsupportedReason?: string;
   readonly compactSessionOutcome?: "compacted" | "noop";
   readonly memoryReset?: {
@@ -8413,7 +8414,9 @@ function operationResult(
   } catch {
     // A tombstoned result remains a successful acknowledgement in operation history.
   }
-  return create(contract.OperationResultSchema, { payload });
+  return create(contract.OperationResultSchema, { payload,
+    ...(payload.case === "session" && outcome.createdTaskRuntimeGeneration !== undefined
+      ? { createdTaskRuntimeGeneration: BigInt(outcome.createdTaskRuntimeGeneration) } : {}) });
 }
 
 function operationRecordStatus(state: contract.OperationState | undefined): OperationRecord["status"] | undefined {
@@ -8780,6 +8783,8 @@ export function outcomeFromRecord(record: OperationRecord<unknown>): OperationOu
       ...(response["pickedDirectory"] === undefined ? {} : { pickedDirectory: pickedExtensionDirectoryFromRecord(response["pickedDirectory"]) }),
       resultCase: stringValue(response["resultCase"]) as OperationOutcome["resultCase"],
       entityId: stringValue(response["entityId"]),
+      ...(typeof response["createdTaskRuntimeGeneration"] === "number" && Number.isSafeInteger(response["createdTaskRuntimeGeneration"])
+        && response["createdTaskRuntimeGeneration"] > 0 ? { createdTaskRuntimeGeneration: response["createdTaskRuntimeGeneration"] } : {}),
       unsupportedReason: stringValue(response["unsupportedReason"]),
       ...(response["compactSessionOutcome"] === "compacted" || response["compactSessionOutcome"] === "noop"
         ? { compactSessionOutcome: response["compactSessionOutcome"] }
@@ -19735,6 +19740,8 @@ async function dispatchMutation(
       }
       const sessionId = reuseProvisionalSessionId ?? createSessionIdForOperation(operationId);
       const outcome = { accepted: true, resultCase: "session", entityId: sessionId } satisfies OperationOutcome;
+      const commit = (store: OperationalStore): OperationOutcome => ({ ...outcome,
+        createdTaskRuntimeGeneration: store.getSession(sessionId).descriptor.binding.generation });
       if (nativeStart?.case === "clone" || nativeStart?.case === "fork") {
         const sourceId = nativeStart.value.sourceProductSessionId;
         const sourceMessage = derivationSourceMessageInput(
@@ -19758,7 +19765,7 @@ async function dispatchMutation(
           kind: payload.case,
           body: mutation,
           precondition: (store) => validatePreconditions(store, mutation),
-          commit: () => outcome,
+          commit,
           effect: async () => {
             const nested = await dependencies.sessionHost.deriveSession({
               operationId: nestedId,
@@ -19812,7 +19819,7 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         precondition: (store) => validatePreconditions(store, mutation),
-        commit: () => outcome,
+        commit,
         preserveClaimOnEffectFailure: () => {
           const adoption = dependencies.store.findNativeCatalogAdoptionForRequest(operationId);
           return adoption?.state === "claimed" || adoption?.state === "unknown";
