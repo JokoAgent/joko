@@ -12,7 +12,7 @@ import type { AdapterContext, PromptInput, SessionTree, SessionTreeNode } from "
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffTaskTitle, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
@@ -72,7 +72,8 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
-  | "original-runtime-handoff" | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input" | WallpaperFrame;
+  | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
+  | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -223,8 +224,9 @@ afterEach(async () => {
 }, 90_000);
 
 nativeIt("pairs with a trusted node key, sends through native rich input, opens canonical resources, and resumes without resending", {
-  // The accepted-input check adds a second isolated process reopen to the native workflow.
-  timeout: 840_000
+  // The core path takes about 12 minutes on hosted runners. Keep time for the
+  // independent appearance, handoff and offline-creation proofs on that APK.
+  timeout: 1_320_000
 }, async () => {
   if (!serial || !/^emulator-\d+$/u.test(serial) || !avd?.startsWith("joko-")
     || !adbExecutable || !isAbsolute(adbExecutable) || !apkPath || !isAbsolute(apkPath)) {
@@ -241,10 +243,7 @@ nativeIt("pairs with a trusted node key, sends through native rich input, opens 
     evidence.scenarioResult = "passed";
   } catch (error) {
     evidence.scenarioResult = "failed";
-    if (activeStep !== undefined) {
-      activeStep.result = "failed";
-      activeStep.elapsedMs = elapsed() - activeStep.startedAfterMs;
-    }
+    failActiveStep();
     throw error;
   } finally { await persistEvidence(); }
 });
@@ -853,10 +852,60 @@ async function runNativeScenario(): Promise<void> {
   expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
   await completeStep();
 
+  const deviceId = mobileDevices[0]!.id, connectionId = mobileConnections[0]!.id;
+  const proofs = [
+    ["accepted input and delivery", () => verifyAndroidAcceptedInput(current, manager, profile.id, connectionId)],
+    ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
+    ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
+    ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)]
+  ] as const;
+  const failures: Error[] = [];
+  let recoverHome = false;
+  for (const [label, verify] of proofs) {
+    try {
+      if (recoverHome) {
+        // A failed assertion still fails the job. Reopen the same app and saved
+        // node so the next independent task can provide its own receipt.
+        await stopAndroidApplication();
+        await connectSavedAndroidNode();
+        recoverHome = false;
+      }
+      await verify();
+    } catch (error) {
+      failActiveStep();
+      await persistEvidence();
+      failures.push(new Error(`Native ${label} failed`, { cause: error }));
+      recoverHome = true;
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, "The packaged Android checks did not all pass.");
+}
+
+const shows = (item: AndroidUiNode, value: string): boolean => item.text === value || item.contentDescription === value;
+
+async function returnToAndroidTasks(): Promise<void> {
+  if ((await nodes()).some(item => item.enabled && item.clickable && shows(item, "Back to Tasks"))) {
+    await tap("Back to Tasks", true);
+  }
+  await waitNode(item => item.enabled && item.clickable && shows(item, "Create Partner or group"), "the paired Android Home");
+}
+
+async function stopAndroidApplication(): Promise<void> {
+  await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
+  expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
+}
+
+async function connectSavedAndroidNode(): Promise<void> {
+  await launch();
+  await tap("Saved nodes");
+  await tap("Connect", true);
+}
+
+async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string, connectionId: string): Promise<void> {
   await beginStep("restore-accepted-input");
   const recoveryTitle = "Accepted input recovery";
   const recoveryTask = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
-    createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: recoveryTitle })));
+    createSessionMutation({ backendId, targetId: current.targetId(backendId), displayName: recoveryTitle })));
   const recoveryGeneration = BigInt(current.application.store.getSession(recoveryTask).descriptor.binding.generation);
   const priorRun = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
     sendInputMutation(recoveryTask, recoveryGeneration, recoverySeed)));
@@ -868,9 +917,8 @@ async function runNativeScenario(): Promise<void> {
     && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === recoveryPreviousReply))).toBe(true);
   const recoveryQueue = async () => (await manager.clients.queue.getQueueControl({ sessionId: recoveryTask })).queueControl!;
   expect((await submit(manager.clients.operation, manager.connectionId, pauseQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
-  await tap("Back to Tasks", true);
+  await returnToAndroidTasks();
   await openFixtureTask(recoveryTitle);
-  const shows = (item: AndroidUiNode, value: string) => item.text === value || item.contentDescription === value;
   try {
     await waitNode(item => shows(item, recoveryTitle), "the original recovery task after opening the home row");
     await scrollToNode(item => shows(item, recoveryPreviousReply), "the latest visible reply before staging the native input", "later", "task.timeline");
@@ -883,39 +931,58 @@ async function runNativeScenario(): Promise<void> {
   const recoveryStore = current.application.store;
   const acceptedRows = () => recoveryStore.listQueueItems({ sessionId: recoveryTask }).filter(item => item.body.text === recoveryInput);
   const admitted = (await waitFor(async () => acceptedRows(), rows => rows.length === 1 && rows[0]?.state === "accepted", "one host admission while the queue is paused"))[0]!;
-  expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(mobileConnections[0]!.id);
+  expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(connectionId);
   const timelineInput = (item: AndroidUiNode) => item.resourceId?.endsWith("message.userBody") === true && shows(item, recoveryInput);
   const persistedReceipt = (item: AndroidUiNode) => item.resourceId?.endsWith("task.pending-send.accepted-receipt") === true && shows(item, "Accepted by Joko");
   const acceptedPosition = async (frame: "persisted-accepted-input" | "recovered-accepted-input"): Promise<void> => {
-    // The host Queue can reduce the timeline viewport. Read the actual tail inside that viewport before judging the row.
-    await scrollToNode(persistedReceipt, "the persistent receipt below the previous turn", "later", "task.timeline");
-    const items = await waitFor(nodes, visible => visible.some(timelineInput) && visible.some(persistedReceipt)
-      && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
-    "the original accepted input in the native timeline", 25_000);
-    const input = items.find(timelineInput)!;
-    expect(input.bounds.y1).toBeLessThan(items.find(persistedReceipt)!.bounds.y2);
-    await screenshot(frame);
-    const original = items.find(item => shows(item, recoveryPreviousReply));
-    if (original) {
-      expect(original.bounds.y1).toBeLessThan(input.bounds.y1);
-    } else {
-      // The visible queue can shorten the timeline. Reveal the original reply
-      // by scrolling strictly toward older messages from the admitted input.
-      await scrollToNode(item => shows(item, recoveryPreviousReply), "the reply before the accepted input", "earlier", "task.timeline");
-      await scrollToNode(timelineInput, "the admitted input after its reply", "later", "task.timeline");
+    const previousReply = (item: AndroidUiNode) => shows(item, recoveryPreviousReply);
+    try {
+      // The Home tap finishes before the independently loaded Task View mounts.
+      await waitFor(nodes, visible => visible.some(item => shows(item, recoveryTitle))
+        && visible.some(item => item.resourceId?.endsWith("task.timeline") === true)
+        && visible.some(item => previousReply(item) || shows(item, recoverySeed) || timelineInput(item)
+          || shows(item, "workspace Diff Produced")), "the loaded original task timeline", 40_000);
+      // Seek after the timeline mounts so a reduced viewport can be scrolled.
+      await scrollToNode(persistedReceipt, "the persistent receipt below the previous turn", "later", "task.timeline");
+      const items = await waitFor(nodes, visible => visible.some(timelineInput) && visible.some(persistedReceipt)
+        && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
+      "the original accepted input in the native timeline", 25_000);
+      const input = items.find(timelineInput)!;
+      expect(input.bounds.y1).toBeLessThan(items.find(persistedReceipt)!.bounds.y2);
+      await screenshot(frame);
+      const original = items.find(previousReply);
+      if (original) {
+        expect(original.bounds.y1).toBeLessThan(input.bounds.y1);
+      } else {
+        // A visible Queue can shorten the timeline. Start at the admitted row
+        // and reach the original reply by scrolling toward older messages.
+        await scrollToNode(previousReply, "the reply before the accepted input", "earlier", "task.timeline");
+        await scrollToNode(timelineInput, "the admitted input after its reply", "later", "task.timeline");
+      }
+    } catch (error) {
+      await screenshot(`${frame}-error`).catch(() => undefined);
+      const visible = await nodes().catch(() => []);
+      const observations = [
+        { name: "original-task", match: (item: AndroidUiNode) => shows(item, recoveryTitle) },
+        { name: "timeline", match: (item: AndroidUiNode) => item.resourceId?.endsWith("task.timeline") === true },
+        { name: "original-preceding-reply", match: previousReply },
+        { name: "matching-native-input", match: timelineInput },
+        { name: "durable-input-marker", match: persistedReceipt },
+        { name: "host-queue", match: (item: AndroidUiNode) => shows(item, "Queue") || shows(item, "Queued 1 · Queued") },
+        { name: "offline", match: (item: AndroidUiNode) => shows(item, "This Joko node is offline") }
+      ].map(({ name, match }) => ({ name, bounds: visible.filter(match).map(node => ({ ...node.bounds, scrollable: node.scrollable === true })) }));
+      console.info(JSON.stringify({ phase: frame, observations, webRtcSignalingRequests: current.webRtcSignalingRequests }));
+      throw error;
     }
   };
   await acceptedPosition("persisted-accepted-input");
-  await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
-  expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
-  await launch();
-  await tap("Saved nodes");
-  await tap("Connect", true);
+  await stopAndroidApplication();
+  await connectSavedAndroidNode();
   await openFixtureTask(recoveryTitle);
   await acceptedPosition("recovered-accepted-input");
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId, item.state]))
     .toEqual([[admitted.id, admitted.operationId, admitted.runId, "accepted"]]);
-  expect(current.adapter(profile.id).sendCalls.some(input => input.text === recoveryInput)).toBe(false);
+  expect(current.adapter(backendId).sendCalls.some(input => input.text === recoveryInput)).toBe(false);
   await completeStep();
 
   await beginStep("settle-restored-input");
@@ -927,22 +994,30 @@ async function runNativeScenario(): Promise<void> {
     return inputs.length === 1 && !!reply && inputs[0]!.bounds.y1 < reply.bounds.y1 && !items.some(item => shows(item, "Accepted by Joko"));
   }, "one canonical native input followed by its own reply", 25_000);
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId])).toEqual([[admitted.id, admitted.operationId, admitted.runId]]);
-  expect(current.adapter(profile.id).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
+  expect(current.adapter(backendId).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
   await screenshot("recovered-canonical-input");
   await completeStep();
+}
 
+async function verifyAndroidReadingAppearance(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string): Promise<void> {
   await beginStep("read-over-imported-wallpaper");
+  const title = "Original wallpaper reading task";
+  const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+    createSessionMutation({ backendId, targetId: current.targetId(backendId), displayName: title })));
+  const generation = BigInt(current.application.store.getSession(sessionId).descriptor.binding.generation);
   const readingRun = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
-    sendInputMutation(recoveryTask, recoveryGeneration, nativeWallpaperPrompt)));
+    sendInputMutation(sessionId, generation, nativeWallpaperPrompt)));
   await waitFor(() => manager.clients.run.getRun({ runId: readingRun }), result => result.run?.state === RunState.SUCCEEDED,
     "the wallpaper reading sample on the same task");
-  await tap("Back to Tasks", true);
-  await verifyAndroidWallpaper(recoveryTitle);
+  await returnToAndroidTasks();
+  await verifyAndroidWallpaper(title);
   await completeStep();
+}
 
+async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string): Promise<void> {
   await beginStep("open-original-runtime-handoff");
-  const handoff = await provisionNativeHandoff(current, manager, profile.id);
-  await tap("Back to Tasks", true);
+  const handoff = await provisionNativeHandoff(current, manager, backendId);
+  await returnToAndroidTasks();
   await openFixtureTask(nativeHandoffTaskTitle);
   const view = await scrollToNode(item => item.clickable && shows(item, "View handoff"), "the original handoff card", "earlier", "task.timeline");
   await waitNode(item => shows(item, handoff.metrics), "the original coverage, work entries and token estimate");
@@ -959,68 +1034,69 @@ async function runNativeScenario(): Promise<void> {
   await interaction("tap", () => tapNode(hide));
   await waitFor(nodes, items => items.some(item => shows(item, "View handoff")) && !items.some(preview), "the collapsed original handoff");
   await completeStep();
+}
 
-  if (connectionTransport === "https") {
-    await beginStep("restore-offline-task-creation");
-    const port = reversedPort!, targetId = current.targetId(profile.id);
-    const title = "Retained native offline task", text = "Keep the original offline sextant message";
-    const task = async () => (await manager.clients.session.listSessions({ targetId })).sessions.filter(item => item.displayName === title);
-    const offline = (item: AndroidUiNode) => shows(item, "This Joko node is offline");
-    const openEditor = async () => {
-      const action = await waitNode(item => item.clickable && item.enabled && (shows(item, "New task") || shows(item, "New")), "the native new-task action");
-      await interaction("tap", () => tapNode(action));
-    };
-    const assertQueued = async () => {
-      await waitFor(nodes, items => items.some(item => shows(item, "Queued new tasks"))
-        && items.some(item => shows(item, title)) && items.some(item => shows(item, "Waiting for the original node")), "the original queued task in the native editor");
-      expect(await task()).toEqual([]);
-    };
-    await tap("Back to Tasks", true);
-    try {
-      await adb("reverse", "--remove", port);
-      current.dropPublicConnections();
-      await waitNode(offline, "the offline view of the original node", 40_000);
-      await openEditor();
-      await tap(projectLabel, true);
-      await fill("Task name", title, true);
-      await fill("First message", text, true);
-      await tap("Queue new task", true);
-      await assertQueued();
-      await screenshot("offline-creation-queued");
-      await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
-      expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
-      await launch();
-      await tap("Saved nodes");
-      await tap("Connect", true);
-      await waitNode(offline, "the cached home for the same saved pairing", 40_000);
-      await openEditor();
-      await assertQueued();
-      await screenshot("offline-creation-reopened");
-    } finally { await adb("reverse", port, port); }
-    await tap("Back to Tasks", true);
-    const retry = (await nodes()).find(item => item.clickable && item.enabled && shows(item, "Retry"));
-    if (retry) await interaction("tap", () => tapNode(retry));
-    const [created] = await waitFor(task, tasks => tasks.length === 1, "the original queued mobile creation", 40_000);
-    const store = current.application.store;
-    const queued = await waitFor(async () => store.listQueueItems({ sessionId: created!.sessionId }), items => items.length === 1,
-      "the first input on the original project");
-    const operationId = queued[0]!.operationId;
-    expect(queued[0]!.body.text).toBe(text);
-    expect(operationId).toMatch(/-first-input$/u);
-    const creation = store.getOperation(operationId.slice(0, -"-first-input".length));
-    expect(creation).toMatchObject({ status: "completed", connectionId: mobileConnections[0]!.id });
-    expect(store.getOperation(operationId)).toMatchObject({ status: "completed", connectionId: mobileConnections[0]!.id });
-    await waitFor(() => manager.clients.run.getRun({ runId: queued[0]!.runId }), result => result.run?.state === RunState.SUCCEEDED,
-      "the original first-input Run after native reopen");
-    await openFixtureTask(title);
-    await scrollToNode(item => shows(item, text), "the original first message in the newly created task", "earlier", "task.timeline");
-    expect(await task()).toHaveLength(1);
-    expect(store.listConnections().filter(connection => connection.deviceId === mobileDevices[0]!.id).map(connection => connection.id))
-      .toEqual([mobileConnections[0]!.id]);
-    expect(current.adapter(profile.id).sendCalls.filter(input => input.text === text)).toHaveLength(1);
-    await screenshot("offline-creation-original-input");
-    await completeStep();
-  }
+async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string,
+  projectLabel: string, deviceId: string, connectionId: string): Promise<void> {
+  await beginStep("restore-offline-task-creation");
+  const port = reversedPort!, targetId = current.targetId(backendId);
+  const title = "Retained native offline task", text = "Keep the original offline sextant message";
+  const task = async () => (await manager.clients.session.listSessions({ targetId })).sessions.filter(item => item.displayName === title);
+  const offline = (item: AndroidUiNode) => shows(item, "This Joko node is offline");
+  const openEditor = async () => {
+    const action = await waitNode(item => item.clickable && item.enabled && (shows(item, "New task") || shows(item, "New")), "the native new-task action");
+    await interaction("tap", () => tapNode(action));
+  };
+  const assertQueued = async () => {
+    await waitFor(nodes, items => items.some(item => shows(item, "Queued new tasks"))
+      && items.some(item => shows(item, title)) && items.some(item => shows(item, "Waiting for the original node")), "the original queued task in the native editor");
+    expect(await task()).toEqual([]);
+  };
+  await returnToAndroidTasks();
+  // Terminate the app's existing transport before removing the only reverse
+  // locator. A surviving WebRTC data channel could otherwise stay online.
+  await stopAndroidApplication();
+  try {
+    await adb("reverse", "--remove", port);
+    current.dropPublicConnections();
+    await connectSavedAndroidNode();
+    await waitNode(offline, "the offline view of the original node", 40_000);
+    await openEditor();
+    await tap(projectLabel, true);
+    await fill("Task name", title, true);
+    await fill("First message", text, true);
+    await tap("Queue new task", true);
+    await assertQueued();
+    await screenshot("offline-creation-queued");
+    await stopAndroidApplication();
+    await connectSavedAndroidNode();
+    await waitNode(offline, "the cached home for the same saved pairing", 40_000);
+    await openEditor();
+    await assertQueued();
+    await screenshot("offline-creation-reopened");
+  } finally { await adb("reverse", port, port); }
+  await tap("Back to Tasks", true);
+  const retry = (await nodes()).find(item => item.clickable && item.enabled && shows(item, "Retry"));
+  if (retry) await interaction("tap", () => tapNode(retry));
+  const [created] = await waitFor(task, tasks => tasks.length === 1, "the original queued mobile creation", 40_000);
+  const store = current.application.store;
+  const queued = await waitFor(async () => store.listQueueItems({ sessionId: created!.sessionId }), items => items.length === 1,
+    "the first input on the original project");
+  const operationId = queued[0]!.operationId;
+  expect(queued[0]!.body.text).toBe(text);
+  expect(operationId).toMatch(/-first-input$/u);
+  const creation = store.getOperation(operationId.slice(0, -"-first-input".length));
+  expect(creation).toMatchObject({ status: "completed", connectionId });
+  expect(store.getOperation(operationId)).toMatchObject({ status: "completed", connectionId });
+  await waitFor(() => manager.clients.run.getRun({ runId: queued[0]!.runId }), result => result.run?.state === RunState.SUCCEEDED,
+    "the original first-input Run after native reopen");
+  await openFixtureTask(title);
+  await scrollToNode(item => shows(item, text), "the original first message in the newly created task", "earlier", "task.timeline");
+  expect(await task()).toHaveLength(1);
+  expect(store.listConnections().filter(connection => connection.deviceId === deviceId).map(connection => connection.id)).toEqual([connectionId]);
+  expect(current.adapter(backendId).sendCalls.filter(input => input.text === text)).toHaveLength(1);
+  await screenshot("offline-creation-original-input");
+  await completeStep();
 }
 
 async function nativeHandoffPreviewIsVisible(expected: string): Promise<boolean> {
@@ -1300,6 +1376,13 @@ async function beginStep(name: EvidenceStepName): Promise<void> {
     result: "running", assertions: [], actions: [], screenshots: [] };
   evidence!.steps.push(activeStep);
   await persistEvidence();
+}
+
+function failActiveStep(): void {
+  if (!activeStep) return;
+  activeStep.result = "failed";
+  activeStep.elapsedMs = elapsed() - activeStep.startedAfterMs;
+  activeStep = undefined;
 }
 
 async function completeStep(): Promise<void> {
