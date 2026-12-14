@@ -620,6 +620,24 @@ describe("Shared conversation UI receipts", () => {
       action: "set-access", actorId: "partner", value: "read-only-project"
     }), expect.anything());
   });
+
+  it("sets the companion's trusted member from its original Web group settings", async () => {
+    const f = setup();
+    const group = create(wire.PartnerNetworkRoomSchema, { ...room, supportsGuestRequests: true,
+      members: [room.members[0]!, create(wire.PartnerNetworkActorSchema, { ...room.members[1]!,
+        guestRequests: create(wire.PartnerNetworkGuestRequestsSchema, { trustedOnly: true }) }),
+        create(wire.PartnerNetworkActorSchema, { id: "known-guest", kind: "human", state: "joined", name: "Alex" })] });
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
+    f.api.managePartnerNetwork.mockResolvedValue(create(wire.ManagePartnerNetworkResponseSchema, { room: group }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const alex = [...document.querySelectorAll<HTMLLabelElement>('[role="dialog"] label')].find(label => label.textContent === "Alex");
+    const choice = alex?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(choice?.checked).toBe(false);
+    await act(async () => { choice!.click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", expectedRevision: 1n,
+      action: "set-guest-requests", actorId: "partner", guestRequests: { trustedOnly: true, trustedMemberIds: ["known-guest"] } }), expect.anything());
+  });
 });
 
 async function editNetworkDraftImage(parent: ParentNode, draw: boolean): Promise<void> {

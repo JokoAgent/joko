@@ -381,9 +381,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     if (!snapshot.hasMore || search.pages >= 5) { setError(m.sourceUnavailable); return; }
     search.pages++; search.reading = true; void read(true).finally(() => { search.reading = false; });
   }, [focusId, messages, snapshot]);
-  const manage = async (action: string, actorId = "", value = "") => {
+  const manage = async (action: string, actorId = "", value = "", guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">) => {
     if (!room || busy) return; setBusy(true); setError(undefined);
-    try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal: lifetime.current.signal });
+    try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, guestRequests, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted && result.room) {
         if (["archive", "dissolve", "leave", "remove-list"].includes(action)) void setGroupPinned(profile, networkPinId(room), false).catch(() => undefined);
         setSnapshot(previous => create(wire.PartnerNetworkSnapshotSchema, { ...(previous ?? create(wire.PartnerNetworkSnapshotSchema)), room: result.room }));
@@ -711,7 +711,7 @@ function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, do
       labels={{ close: m.close, copy: m.copy, copied: t("workspace.imageCopied"), copyFailed: t("workspace.imageCopyFailed"), saveAs: t("workspace.imageSaveAs"), saveFailed: t("workspace.imageSaveFailed"), annotate: t("workspace.imageAnnotate"), discardAnnotation: t("workspace.imageDiscardAnnotation"), undoAnnotation: t("workspace.imageUndoAnnotation"), sendToChat: t("workspace.imageSendToChat"), sendFailed: t("workspace.imageSendFailed"), zoomIn: t("timeline.zoomIn"), zoomOut: t("timeline.zoomOut"), fitImage: t("timeline.fitImage"), actualSize: t("timeline.actualSize"), loading: m.loading, unavailable: m.unavailable }} />}
   </div>;
 }
-function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string): Promise<void>; onClose(): void }) {
+function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
   const [name, setName] = useState(room.name), [invitation, setInvitation] = useState<wire.InvitePartnerNetworkResponse>(), [reusable, setReusable] = useState(true), [expiry, setExpiry] = useState("0"), [error, setError] = useState<string>(), [inviting, setInviting] = useState(false);
   const [memberQuery, setMemberQuery] = useState("");
@@ -745,6 +745,9 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
     {visibleMembers.map(actor => <div className="partner-network-member" key={actor.id}><strong>{wire.partnerNetworkActorName(actor, room)}</strong><small>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</small>
       {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><label>{m.nickname}<input aria-label={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChange={event => setNicknames(previous => ({ ...previous, [actor.id]: event.target.value }))} /></label><Button disabled={busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname} onClick={() => { void manage("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }}>{m.save}</Button></>}
       {actor.kind === "partner" && <label>{m.access}<select disabled={busy || actor.ownerId !== room.selfId} value={actor.guestAccess} onChange={event => event.target.value === "tools" ? confirm("set-access", actor.id, "tools", m.accessWarning) : event.target.value === "read-only-project" ? confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning) : void manage("set-access", actor.id, event.target.value)}><option value="none">{m.accessNone}</option><option value="chat">{m.accessChat}</option><option value="read-only-project">{m.accessReadOnlyProject}</option><option value="tools">{m.accessTools}</option></select></label>}
+      {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
+        && <NetworkGuestRequestSettings room={room} actor={actor} busy={busy} label={m.trustedGuestRequests}
+          save={(trustedOnly, trustedMemberIds) => { void manage("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds }); }} />}
       {actor.kind === "partner" && actor.ownerId === room.selfId && <Button disabled={busy} onClick={() => confirm("remove-partner", actor.id)}>{m.removePartner}</Button>}
       {actor.kind === "human" && owner && actor.id !== room.selfId && <><Button disabled={busy} onClick={() => confirm("set-role", actor.id, "owner")}>{m.transfer}</Button><Button disabled={busy} onClick={() => { void manage("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }}>{actor.role === "admin" ? m.member : m.admin}</Button></>}
       {actor.kind === "human" && admin && actor.id !== room.selfId && actor.role !== "owner" && <Button disabled={busy} onClick={() => confirm("remove-member", actor.id)}>{m.remove}</Button>}
@@ -758,4 +761,17 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
     {self?.state === "joined" && (self.role !== "owner" || room.members.filter(actor => actor.kind === "human" && actor.role === "owner" && actor.state === "joined").length > 1 || room.state === "dissolved") && <Button disabled={busy} onClick={() => confirm("leave")}>{m.leave}</Button>}
     <Button disabled={busy} onClick={() => { void manage("remove-list"); }}>{m.removeList}</Button>
   </div></Modal>;
+}
+
+function NetworkGuestRequestSettings({ room, actor, busy, label, save }: { room: wire.PartnerNetworkRoom; actor: wire.PartnerNetworkActor;
+  busy: boolean; label: string; save(trustedOnly: boolean, trustedMemberIds: string[]): void }) {
+  const { members, trusted, trustedOnly } = wire.partnerNetworkGuestChoices(room, actor);
+  return <div>
+    <label className="partner-group-check"><input type="checkbox" checked={trustedOnly} disabled={busy}
+      onChange={event => save(event.currentTarget.checked, trusted)} />{label}</label>
+    {trustedOnly && members.map(member => <label className="partner-group-check" key={member.id}>
+      <input type="checkbox" checked={trusted.includes(member.id)} disabled={busy} onChange={event => save(true,
+        event.currentTarget.checked ? [...trusted, member.id] : trusted.filter(id => id !== member.id))} />{wire.partnerNetworkActorName(member, room)}
+    </label>)}
+  </div>;
 }

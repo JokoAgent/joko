@@ -113,6 +113,48 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("keeps the trusted guest list owner-only, admits the selected requester and retires a reply when trust is removed", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    const target = { roomId: f.room.id, joinId: f.joined.joinId };
+    const policy = (trustedMemberIds: string[]) => ({ trustedOnly: true, trustedMemberIds });
+    const setTrusted = (trustedMemberIds: string[]) => f.owner.managePartnerNetwork({ roomId: f.room.id, operationId: crypto.randomUUID(),
+      expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "set-guest-requests", actorId: actor.id,
+      guestRequests: policy(trustedMemberIds) });
+    const foreignView = async () => (await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).room!
+      .members.find(member => member.id === actor.id)!;
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId: "guest-writes-trust",
+      expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "set-guest-requests", actorId: actor.id,
+      guestRequests: policy([f.joined.selfId]) }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await setTrusted([]);
+    const blocked = await f.foreignSend("First request without a grant.");
+    expect(await foreignView()).toMatchObject({ canRequestReply: false });
+    expect(f.host.storage.executions(f.room.id).some(job => job.sourceMessageId === blocked.id)).toBe(false);
+    expect(f.host.storage.plans.eligible(f.host.storage.get(f.room.id), f.joined.selfId)).toEqual([]);
+
+    const updated = await setTrusted([f.joined.selfId]);
+    expect(updated.room?.members.find(member => member.id === actor.id)?.guestRequests).toMatchObject(policy([f.joined.selfId]));
+    const guest = await foreignView();
+    expect(guest.canRequestReply).toBe(true);
+    expect(guest.guestRequests).toBeUndefined();
+    expect(f.host.storage.plans.eligible(f.host.storage.get(f.room.id), f.joined.selfId).map(member => member.id)).toEqual([actor.id]);
+    const admitted = await f.foreignSend("The trusted request.");
+    let release!: (text: string) => void;
+    f.adapter.infer.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await f.network.tick();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    try {
+      await setTrusted([]);
+      expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === admitted.id)?.status).toBe("cancelled");
+    } finally { release("Late output from a retired guest reply"); }
+    await f.network.tick(); await finished(f);
+    expect(f.host.storage.messages(f.room.id).some(message => message.text.includes("Late output from a retired guest reply"))).toBe(false);
+    expect(f.host.storage.messages(f.room.id).some(message => message.id === blocked.id)).toBe(true);
+    const own = (await f.owner.sendPartnerNetwork({ operationId: "owner-keeps-companion", roomId: f.room.id,
+      text: "The companion owner's request.", mentions: [actor.id] })).message!;
+    await f.network.tick(); await finished(f);
+    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === own.id)).toMatchObject({ accessMode: "owner", status: "completed" });
+  }, 15_000);
+
   it("delivers the completed native task's generated image through the existing room media owner without forwarding private tool observations", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!, bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
     f.adapter.groupReply = async context => {

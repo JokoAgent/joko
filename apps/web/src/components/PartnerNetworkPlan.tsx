@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { partnerGroupMessages, partnerNetworkMessages, partnerNetworkQueueWindow, partnerNetworkActorName, type PartnerNetworkPlan, type PartnerNetworkRoom } from "@joko/contracts";
+import { partnerGroupMessages, partnerNetworkMessages, partnerNetworkQueueWindow, partnerNetworkActorName, partnerNetworkPlanMembers, type PartnerNetworkPlan, type PartnerNetworkRoom } from "@joko/contracts";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { Button } from "./ui.js";
 
@@ -11,7 +11,7 @@ export function NetworkPlanCard({ plan, room, locale, busy, action }: { plan: Pa
   useEffect(() => { if (plan.status !== "running") return; const timer = setInterval(() => setNow(Date.now()), 1_000); return () => clearInterval(timer); }, [plan.status]);
   const manager = room.selfId === plan.requesterId || room.members.some(actor => actor.id === room.selfId && actor.state === "joined" && ["owner", "admin"].includes(actor.role));
   const editable = !talk && manager && (plan.status === "proposed" || plan.status === "waiting"), proposed = plan.status === "proposed";
-  const candidates = room.members.filter(actor => actor.kind === "partner" && actor.state === "joined" && (actor.ownerId === room.selfId || actor.guestAccess !== "none"));
+  const candidates = partnerNetworkPlanMembers(room, plan.requesterId);
   const actorName = (id: string) => { const actor = room.members.find(actor => actor.id === id); return actor ? partnerNetworkActorName(actor, room) : m.memberUnavailable; };
   const label = (status: string) => ({ pending: m.pending, running: talk ? n.speaking : m.running, completed: talk ? n.spoken : m.done, failed: m.failed, proposed: m.proposed, waiting: m.waiting,
     stopped: m.stopped, dismissed: m.dismissed, superseded: m.superseded })[status] ?? status;

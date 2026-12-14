@@ -19,7 +19,15 @@ message PartnerNetworkActor {
   uint64 access_revision = 10;
   string description = 11;
   string nickname = 12;
+  // Only the companion owner receives the private member selection.
+  PartnerNetworkGuestRequests guest_requests = 13;
+  optional bool can_request_reply = 14;
 }
+message PartnerNetworkGuestRequests {
+  bool trusted_only = 1;
+  repeated string trusted_member_ids = 2;
+}
+message PartnerNetworkPlanCandidates { repeated string actor_ids = 1; }
 message PartnerNetworkAttachment {
   string id = 1;
   string name = 2;
@@ -108,6 +116,7 @@ message PartnerNetworkRoom {
   bool supports_mention_audiences = 21;
   // Room reader state. Never advance message or thread cursors for failures.
   repeated PartnerNetworkFailurePointer pending_failures = 22;
+  bool supports_guest_requests = 23;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -126,6 +135,7 @@ message PartnerNetworkSnapshot {
   uint64 thread_read_sequence = 8;
   bool thread_following = 9;
   bool reader_state_supported = 10;
+  PartnerNetworkPlanCandidates plan_candidates = 11;
 }
 message PartnerNetworkExecution {
   string id = 1;
@@ -187,7 +197,7 @@ message ManagePartnerNetworkRequest {
   string join_id = 3;
   uint64 expected_revision = 4;
   // rename, archive, restore, dissolve, leave, remove-list, restore-list,
-  // remove-member, set-role, nickname, add-partner, remove-partner, set-access,
+  // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
   // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode.
   string action = 5;
   string actor_id = 6;
@@ -197,6 +207,7 @@ message ManagePartnerNetworkRequest {
   string thread_root_id = 10;
   optional bool following = 11;
   repeated PartnerNetworkFailurePointer seen_failures = 12;
+  PartnerNetworkGuestRequests guest_requests = 13;
 }
 message ManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message ReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
@@ -261,7 +272,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   string join_id = 3;
   uint64 expected_revision = 4;
   // rename, archive, restore, dissolve, leave, remove-list, restore-list,
-  // remove-member, set-role, nickname, add-partner, remove-partner, set-access,
+  // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
   // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode.
   string action = 5;
   string actor_id = 6;
@@ -271,6 +282,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   string thread_root_id = 10;
   optional bool following = 11;
   repeated PartnerNetworkFailurePointer seen_failures = 12;
+  PartnerNetworkGuestRequests guest_requests = 13;
 }
 message PartnerNetworkGuestServiceManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message PartnerNetworkGuestServiceReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }

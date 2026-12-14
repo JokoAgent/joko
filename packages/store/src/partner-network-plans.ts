@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { OperationalStore } from "./operational-store.js";
-import { networkHash, networkIdentity, networkText, PartnerNetworkStoreError,
+import { networkHash, networkIdentity, networkText, partnerNetworkCanRequestReply, PartnerNetworkStoreError,
   type NetworkActor, type NetworkAttachment, type NetworkExecution, type NetworkMessage, type NetworkRoom } from "./partner-network-store.js";
 
 export interface NetworkPlanStep {
@@ -48,8 +48,9 @@ export class PartnerNetworkPlans {
     const next = { ...plan, revision: plan.revision + 1, updatedAt: this.port.now() };
     this.port.store.setSetting("service", this.#scope(plan.roomId), `plan:${plan.id}`, next); return structuredClone(next);
   }
-  eligible(room: NetworkRoom, requesterId: string): NetworkActor[] { return room.members.filter(actor => actor.kind === "partner" && actor.state === "joined"
-    && room.members.some(owner => owner.id === actor.ownerId && owner.state === "joined") && (actor.ownerId === requesterId || actor.guestAccess !== "none")); }
+  eligible(room: NetworkRoom, requesterId: string): NetworkActor[] {
+    return room.members.filter(actor => partnerNetworkCanRequestReply(room, actor, requesterId));
+  }
   #organizer(room: NetworkRoom, requesterId: string): NetworkActor | undefined {
     const members = this.eligible(room, requesterId); return members.find(actor => actor.id === room.organizerId) ?? members[0];
   }

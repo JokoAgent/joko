@@ -9,7 +9,9 @@ export interface NetworkActor {
   role: "owner" | "admin" | "member"; state: "joined" | "left" | "removed";
   guestAccess: "none" | "chat" | "read-only-project" | "tools"; accessRevision: number; description: string; nickname: string;
   credentialDigest: string; readSequence: number; unreadSequence: number; removedFromList: boolean;
+  guestRequests?: NetworkGuestRequests;
 }
+export interface NetworkGuestRequests { readonly trustedOnly: boolean; readonly trustedMemberIds: readonly string[]; }
 export interface NetworkRoom {
   format: 1; id: string; name: string; hostServerId: string; hostOrigin: string; revision: number;
   state: "active" | "archived" | "dissolved"; members: NetworkActor[]; latestSequence: number;
@@ -57,6 +59,14 @@ export function networkText(value: string, maximum: number, allowEmpty = false):
 export const networkHumanId = (serverId: string): string => `person:${networkHash(networkIdentity(serverId))}`;
 export const networkPartnerId = (serverId: string, partnerId: string): string => `partner:${networkHash([networkIdentity(serverId), networkIdentity(partnerId)])}`;
 
+export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: NetworkActor, requesterId: string): boolean {
+  return companion.kind === "partner" && companion.state === "joined"
+    && room.members.some(member => member.id === companion.ownerId && member.kind === "human" && member.state === "joined")
+    && (companion.ownerId === requesterId || companion.guestAccess !== "none"
+      && room.members.some(member => member.id === requesterId && member.kind === "human" && member.state === "joined")
+      && (companion.guestRequests?.trustedOnly !== true || companion.guestRequests.trustedMemberIds.includes(requesterId)));
+}
+
 /** One writer owns room state, member grants, timeline, queue and immutable effect receipts. */
 export class PartnerNetworkStore {
   readonly plans: PartnerNetworkPlans;
@@ -101,6 +111,9 @@ export class PartnerNetworkStore {
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
       || !room.members.every(member => ["human", "partner"].includes(member.kind) && ["joined", "left", "removed"].includes(member.state)
         && ["owner", "admin", "member"].includes(member.role) && ["none", "chat", "read-only-project", "tools"].includes(member.guestAccess)
+        && (member.guestRequests === undefined || member.kind === "partner" && typeof member.guestRequests.trustedOnly === "boolean"
+          && Array.isArray(member.guestRequests.trustedMemberIds) && member.guestRequests.trustedMemberIds.length <= 100
+          && member.guestRequests.trustedMemberIds.every(id => typeof id === "string"))
         && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
         && Number.isSafeInteger(member.accessRevision) && member.accessRevision >= 1 && typeof member.credentialDigest === "string")) throw new PartnerNetworkStoreError("invalid", "Rebuild incompatible development conversation data.");
     const accepted = clone(room);
@@ -190,7 +203,8 @@ export class PartnerNetworkStore {
       nickname: "", credentialDigest: "", readSequence: 0, unreadSequence: 0, removedFromList: false }); this.#capacity(room);
   }
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
-    partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean }): NetworkRoom {
+    partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean;
+    guestRequests?: NetworkGuestRequests }): NetworkRoom {
     const current = this.get(input.roomId), restoring = input.action === "restore-list";
     this.member(current, input.actorId, input.action !== "remove-list");
     if (restoring) {
@@ -227,6 +241,19 @@ export class PartnerNetworkStore {
         case "remove-partner": if (!target || target.kind !== "partner" || target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.state = "left"; target.accessRevision++; this.#cancel(room.id, target.id); break;
         case "set-access": if (!target || target.kind !== "partner" || target.ownerId !== actor.id || target.state !== "joined" || !["none", "chat", "read-only-project", "tools"].includes(input.value)) throw new PartnerNetworkStoreError("denied");
           target.guestAccess = input.value as NetworkActor["guestAccess"]; target.accessRevision++; this.#cancel(room.id, target.id); break;
+        case "set-guest-requests": {
+          this.#active(room);
+          if (!target || target.kind !== "partner" || target.ownerId !== actor.id || target.state !== "joined") throw new PartnerNetworkStoreError("denied");
+          const policy = input.guestRequests;
+          if (!policy || input.value || policy.trustedMemberIds.length > 100
+            || policy.trustedMemberIds.some(id => id === actor.id || !room.members.some(member => member.id === id
+              && member.kind === "human" && member.state === "joined"))) throw new PartnerNetworkStoreError("invalid");
+          target.guestRequests = { trustedOnly: policy.trustedOnly, trustedMemberIds: [...new Set(policy.trustedMemberIds)].sort() };
+          for (const job of this.executions(room.id)) if (job.actorId === target.id && !partnerNetworkCanRequestReply(room, target, job.requesterId)) {
+            this.#end(job, "cancelled");
+          }
+          break;
+        }
         case "revoke-link": { const link = this.#rows<NetworkLink>("host", "link:").find(item => item.roomId === room.id && item.id === input.value);
           if (!link) throw new PartnerNetworkStoreError("not_found"); this.#put("host", `link:${link.digest}`, { ...link, state: "revoked" }); break; }
         case "reply-mode": if (room.singleSpeaker || !["all", "mentioned"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.replyMode = input.value as NetworkRoom["replyMode"]; break;
@@ -349,7 +376,7 @@ export class PartnerNetworkStore {
   #queue(room: NetworkRoom, requesterId: string, message: NetworkMessage, roundId: string, selected?: readonly string[]): void {
     if (message.kind === "thread-share" || message.kind === "task") return;
     const original = roundId === message.id ? undefined : this.rounds.continuation(room.id, message.id);
-    const responders = room.members.filter(actor => actor.kind === "partner" && actor.state === "joined" && (actor.ownerId === requesterId || actor.guestAccess !== "none")
+    const responders = room.members.filter(actor => partnerNetworkCanRequestReply(room, actor, requesterId)
       && (selected ? selected.includes(actor.id) : original ? original.includes(actor.id) : message.kind === "member-joined" || (message.mentions.length ? message.mentions.includes(actor.id) : room.replyMode === "all")));
     const ordered = message.mentions.length ? [...responders].sort((a, b) => message.mentions.indexOf(a.id) - message.mentions.indexOf(b.id)) : responders;
     const turns = this.rounds.start({ room, requesterId, message, roundId, responders: original ? original.filter(id => responders.some(actor => actor.id === id)) : ordered.map(actor => actor.id), mentionAll: message.mentionAll === true, continued: roundId !== message.id });
@@ -357,7 +384,7 @@ export class PartnerNetworkStore {
   }
   #queueTurns(room: NetworkRoom, requesterId: string, message: NetworkMessage, roundId: string, turns: readonly NetworkRoundTurn[]): void {
     for (const turn of turns) {
-      const actor = room.members.find(member => member.id === turn.actorId && member.kind === "partner" && member.state === "joined" && (member.ownerId === requesterId || member.guestAccess !== "none")); if (!actor) continue;
+      const actor = room.members.find(member => member.id === turn.actorId && partnerNetworkCanRequestReply(room, member, requesterId)); if (!actor) continue;
       const job: NetworkExecution = { id: networkRoundJobId(roundId, turn.circle, actor.id), roomId: room.id, requesterId, sourceMessageId: message.id,
         accessMode: actor.ownerId === requesterId ? "owner" : actor.guestAccess as "chat" | "read-only-project" | "tools", accessRevision: actor.accessRevision,
         status: "queued", lease: 0, leaseExpiresAt: 0, failureCode: "", roundId, ...turn, kind: message.kind === "member-joined" ? "member-joined" : "reply" };
@@ -450,7 +477,7 @@ export class PartnerNetworkStore {
     const { room } = this.assertJoined(roomId, ownerId); this.#active(room); const job = this.#get<NetworkExecution>(room.id, `execution:${networkIdentity(executionId)}`);
     const actor = job && room.members.find(member => member.id === job.actorId && member.kind === "partner" && member.ownerId === ownerId && member.state === "joined");
     if (!job || !actor || job.status !== "running" || job.lease !== lease || job.leaseExpiresAt <= this.now() || job.accessRevision !== actor.accessRevision
-      || !room.members.some(member => member.id === job.requesterId && member.state === "joined") || job.accessMode === "owner" && job.requesterId !== actor.ownerId
+      || !partnerNetworkCanRequestReply(room, actor, job.requesterId) || job.accessMode === "owner" && job.requesterId !== actor.ownerId
       || job.accessMode !== "owner" && actor.guestAccess !== job.accessMode) throw new PartnerNetworkStoreError("denied", "This execution lease or companion authorization has ended.");
     return { room, actor, job: clone(job) };
   }
@@ -465,6 +492,7 @@ export class PartnerNetworkStore {
       const scope = (job: NetworkExecution) => job.planId ? `plan:${job.planId}` : this.message(room.id, job.sourceMessageId).threadRootId;
       const busy = new Set(jobs.filter(job => job.actorId === actorId && job.status === 'running' && job.leaseExpiresAt > this.now()).map(scope));
       const job = jobs.filter(item => item.actorId === actorId && item.status === "queued" && item.accessRevision === actor.accessRevision
+        && partnerNetworkCanRequestReply(room, actor, item.requesterId)
         && !busy.has(scope(item)) && this.rounds.canClaim(item, jobs))
         .sort((left, right) => this.message(room.id, left.sourceMessageId).sequence - this.message(room.id, right.sourceMessageId).sequence
           || (left.circle ?? 0) - (right.circle ?? 0) || left.ordinal - right.ordinal)[0];
@@ -522,7 +550,7 @@ export class PartnerNetworkStore {
     });
   }
   #settleRound(room: NetworkRoom, job: NetworkExecution, published: boolean): void {
-    const eligible = room.members.filter(actor => actor.kind === "partner" && actor.state === "joined" && (actor.ownerId === job.requesterId || actor.guestAccess !== "none")).map(actor => actor.id);
+    const eligible = room.members.filter(actor => partnerNetworkCanRequestReply(room, actor, job.requesterId)).map(actor => actor.id);
     const turns = this.rounds.settled({ room, job, jobs: this.executions(room.id), published, eligible });
     if (turns.length) this.#queueTurns(room, job.requesterId, this.message(room.id, job.sourceMessageId), job.roundId, turns);
   }

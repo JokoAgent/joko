@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { PartnerNetworkStore, PartnerNetworkStoreError, networkHash, networkHumanId, networkIdentity, networkText,
+import { PartnerNetworkStore, PartnerNetworkStoreError, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
@@ -16,15 +16,20 @@ export const networkDigest = (secret: string): string => networkHash(secret);
 export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): contract.PartnerNetworkRoom {
   const self = room.members.find(member => member.id === selfId);
   return create(contract.PartnerNetworkRoomSchema, { id: room.id, name: room.name, hostServerId: room.hostServerId, hostOrigin: room.hostOrigin,
-    revision: BigInt(room.revision), state: room.state, members: room.members.map(networkActor), latestSequence: BigInt(room.latestSequence),
+    revision: BigInt(room.revision), state: room.state,
+    members: room.members.map(actor => networkActor(actor, room, self?.state === "joined" ? selfId : undefined)), latestSequence: BigInt(room.latestSequence),
     readSequence: BigInt(self?.readSequence ?? 0), selfId, joinId, replyMode: room.replyMode, speakingMode: room.speakingMode,
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
-    organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true, allowMentionAllPartners: room.allowMentionAllPartners === true });
+    organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
+    allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true });
 }
-function networkActor(actor: NetworkActor): contract.PartnerNetworkActor {
+function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: string): contract.PartnerNetworkActor {
   return create(contract.PartnerNetworkActorSchema, { id: actor.id, kind: actor.kind, name: actor.name, ownerId: actor.ownerId,
     homeServerId: actor.homeServerId, partnerId: actor.partnerId, role: actor.role, state: actor.state, guestAccess: actor.guestAccess,
-    accessRevision: BigInt(actor.accessRevision), description: actor.description, nickname: actor.nickname });
+    accessRevision: BigInt(actor.accessRevision), description: actor.description, nickname: actor.nickname,
+    ...(actor.kind === "partner" && requesterId ? { canRequestReply: partnerNetworkCanRequestReply(room, actor, requesterId) } : {}),
+    ...(actor.kind === "partner" && actor.ownerId === requesterId && actor.guestRequests
+      ? { guestRequests: { trustedOnly: actor.guestRequests.trustedOnly, trustedMemberIds: [...actor.guestRequests.trustedMemberIds] } } : {}) });
 }
 export function networkMessage(message: NetworkMessage, readerId?: string): contract.PartnerNetworkMessage {
   return create(contract.PartnerNetworkMessageSchema, { ...message, sequence: BigInt(message.sequence), createdAtMs: BigInt(message.createdAt),
@@ -161,6 +166,7 @@ export class PartnerNetworkHost {
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })) }));
   }
   manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean): contract.PartnerNetworkRoom {
+    if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
     if (request.action === "mark-failures-read") {
       if (request.actorId || request.throughSequence || request.value || request.following !== undefined
         || request.threadRootId || request.partner) throw new PartnerNetworkStoreError("invalid");
@@ -177,7 +183,9 @@ export class PartnerNetworkHost {
     }
     return this.#room(this.storage.manage({ operationId: request.operationId, roomId: request.roomId, actorId, expectedRevision: networkInteger(request.expectedRevision),
       action: request.action, targetId: request.actorId, value: request.value, throughSequence: networkInteger(request.throughSequence), threadRootId: request.threadRootId,
-      ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}) }), actorId);
+      ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}),
+      ...(request.guestRequests === undefined ? {} : { guestRequests: { trustedOnly: request.guestRequests.trustedOnly,
+        trustedMemberIds: request.guestRequests.trustedMemberIds } }) }), actorId);
   }
   react(request: contract.ReactPartnerNetworkRequest, actorId: string): contract.PartnerNetworkMessage {
     return networkMessage(this.storage.react({ operationId: request.operationId, roomId: request.roomId, actorId, messageId: request.messageId, emoji: request.emoji, add: request.add }));
@@ -199,7 +207,8 @@ export class PartnerNetworkHost {
       if (!messages.some(message => message.id === id)) messages.push(this.storage.message(roomId, id));
     }
     return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: [...new Map(messages.map(message => [message.id, message])).values()].map(message => networkMessage(message, actorId)),
-      executions: [networkExecution(job)], plans: plan ? [networkPlan(plan)] : [] });
+      executions: [networkExecution(job)], plans: plan ? [networkPlan(plan)] : [],
+      ...(job.kind === "plan-decision" ? { planCandidates: { actorIds: this.storage.plans.eligible(room, job.requesterId).map(actor => actor.id) } } : {}) });
   }
   readExecution(request: contract.GetPartnerNetworkExecutionRequest, actorId: string): contract.GetPartnerNetworkExecutionResponse {
     const snapshot = this.executionSnapshot(request.roomId, request.executionId, networkInteger(request.lease), actorId);

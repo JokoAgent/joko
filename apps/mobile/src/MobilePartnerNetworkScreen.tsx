@@ -225,9 +225,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!snapshot && !denied) refresh();
     return () => scope.abort();
   }, [api?.ownerKey, roomSignal, foreground, Boolean(selected), selectedPollingStopped]);
-  const action = async (type: string, actorId = "", value = "") => {
+  const action = async (type: string, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">) => {
     if (!api || !target || !room || busy || roomSignal.aborted) return; setBusy(true);
-    try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}) }, { signal: roomSignal });
+    try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, guestRequests, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}) }, { signal: roomSignal });
       if (!roomSignal.aborted && response.room) {
         if (["leave", "remove-list", "archive", "dissolve"].includes(type)) {
           void setMobileGroupPinned(storage, recentScope, federatedPartnerNetworkPinId(room), false).catch(() => undefined);
@@ -475,6 +475,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {room && visibleMembers.map(actor => <View style={[styles.row, { borderColor: colors.border }]} key={actor.id}><Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(actor, room!)}</Text><Text style={{ color: colors.muted }}>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</Text>{actor.kind === "partner" && <Text style={{ color: colors.muted }}>{actor.guestAccess === "tools" ? m.accessTools : actor.guestAccess === "read-only-project" ? m.accessReadOnlyProject : actor.guestAccess === "chat" ? m.accessChat : m.accessNone}</Text>}
         {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><TextInput accessibilityLabel={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChangeText={value => setNicknames(previous => ({ ...previous, [actor.id]: value }))} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{button(m.save, () => { void action("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }, busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname)}</>}
         {actor.kind === "partner" && actor.ownerId === room.selfId && <>{button(m.accessNone, () => { void action("set-access", actor.id, "none"); }, busy)}{button(m.accessChat, () => { void action("set-access", actor.id, "chat"); }, busy)}{button(m.accessReadOnlyProject, () => confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning), busy)}{button(m.accessTools, () => confirm("set-access", actor.id, "tools", m.accessWarning), busy)}</>}
+        {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
+          && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} label={m.trustedGuestRequests}
+            save={(trustedOnly, trustedMemberIds) => { void action("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds }); }} />}
         {actor.kind === "partner" && actor.ownerId === room.selfId && button(m.removePartner, () => confirm("remove-partner", actor.id), busy)}
         {actor.kind === "human" && actor.id !== room.selfId && self?.role === "owner" && <>{button(m.transfer, () => confirm("set-role", actor.id, "owner"), busy)}{button(actor.role === "admin" ? m.member : m.admin, () => { void action("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }, busy)}</>}
         {actor.kind === "human" && actor.id !== room.selfId && admin && actor.role !== "owner" && button(m.remove, () => confirm("remove-member", actor.id), busy)}
@@ -484,6 +487,24 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     {image && foreground && <MobileImageLightbox session={image} locale={locale} onClose={() => setImage(undefined)} onSave={async () => {}} />}
   </MobileKeyboardAvoidingView>;
 }
+function MobileGuestRequestSettings({ room, actor, busy, colors, label, save }: { room: contract.PartnerNetworkRoom; actor: contract.PartnerNetworkActor;
+  busy: boolean; colors: MobilePartnersColors; label: string; save(trustedOnly: boolean, trustedMemberIds: string[]): void }) {
+  const { members, trusted, trustedOnly } = contract.partnerNetworkGuestChoices(room, actor);
+  return <>
+    <Pressable accessibilityRole="switch" accessibilityState={{ checked: trustedOnly, disabled: busy }} disabled={busy}
+      style={[styles.button, { borderColor: trustedOnly ? colors.accent : colors.border }]} onPress={() => save(!trustedOnly, trusted)}>
+      <Text style={{ color: colors.ink }}>{label}</Text>
+    </Pressable>
+    {trustedOnly && members.map(member => {
+      const selected = trusted.includes(member.id);
+      return <Pressable key={member.id} accessibilityRole="checkbox" accessibilityState={{ checked: selected, disabled: busy }} disabled={busy}
+        style={[styles.button, { borderColor: selected ? colors.accent : colors.border }]}
+        onPress={() => save(true, selected ? trusted.filter(id => id !== member.id) : [...trusted, member.id])}>
+        <Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(member, room)}</Text>
+      </Pressable>;
+    })}
+  </>;
+}
 function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?: contract.PartnerNetworkPlan; room: contract.PartnerNetworkRoom; colors: MobilePartnersColors; locale: string; busy: boolean; action(action: string, plan: contract.PartnerNetworkPlan, position?: number, actorId?: string): void }) {
   const [expanded, setExpanded] = useState(false), n = contract.partnerNetworkMessages(locale), talk = plan?.kind === "talk";
   const m = contract.partnerGroupMessages(locale), status = (value: string) => ({ pending: m.pending, running: m.running, completed: m.done, failed: m.failed, proposed: m.proposed, waiting: m.waiting, stopped: m.stopped, dismissed: m.dismissed, superseded: m.superseded } as Record<string, string>)[value] ?? m.memberUnavailable;
@@ -492,7 +513,7 @@ function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?
   const control = (label: string, actionName: string) => <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy }} disabled={busy} onPress={() => plan && action(actionName, plan)} style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
   const edit = (step: contract.PartnerNetworkPlanStep) => {
     if (!plan || talk || !manager || !["proposed", "waiting"].includes(plan.status) || step.status === "completed") return;
-    const candidates = room.members.filter(actor => actor.kind === "partner" && actor.state === "joined" && (actor.ownerId === plan.requesterId || actor.guestAccess !== "none"));
+    const candidates = contract.partnerNetworkPlanMembers(room, plan.requesterId);
     Alert.alert(m.reassign, "", [{ text: n.cancel, style: "cancel" }, ...candidates.map(actor => ({ text: contract.partnerNetworkActorName(actor, room), onPress: () => action("reassign", plan, step.position, actor.id) })),
       ...plan.status === "proposed" && plan.steps.length > 1 ? [{ text: m.remove, style: "destructive" as const, onPress: () => action("remove-step", plan, step.position) }] : []]);
   };

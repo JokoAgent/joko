@@ -390,7 +390,9 @@ export class PartnerNetworkRuntime {
   async #decide(work: Work, signal: AbortSignal): Promise<contract.PartnerNetworkPlanDecision> {
     const room = work.snapshot.room!, source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId);
     if (!source || source.deleted) throw new Error("input-unavailable");
-    const members = room.members.filter(actor => actor.kind === "partner" && actor.state === "joined" && (actor.ownerId === work.job.requesterId || actor.guestAccess !== "none"));
+    const planCandidates = work.snapshot.planCandidates === undefined ? undefined : new Set(work.snapshot.planCandidates.actorIds);
+    const members = room.members.filter(actor => actor.kind === "partner" && actor.state === "joined"
+      && (planCandidates ? planCandidates.has(actor.id) : actor.ownerId === work.job.requesterId || actor.guestAccess !== "none"));
     const previous = work.snapshot.plans.find(plan => plan.id === work.job.planId), quote = source.quoteId ? work.snapshot.messages.find(message => message.id === source.quoteId && !message.deleted) : undefined;
     const stillCurrent = () => { try { signal.throwIfAborted(); this.#assert(work); return true; } catch { return false; } };
     const result = await this.options.decidePlan?.({ mode: work.job.decisionMode === "forced" ? "forced" : work.job.decisionMode === "revise" ? "revise" : "auto",
