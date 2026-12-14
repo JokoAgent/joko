@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -12,7 +12,8 @@ import { claudeProjectDirectoryName, claudeProjectKeyStem, MAXIMUM_PROJECT_KEY_L
 const MAXIMUM_BYTES = 96 * 1024 * 1024;
 const BACKUP_SLOTS = 64;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const PORTABLE_STAGING_NAME = /^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.portable\.tmp$/u;
+const STAGE_ID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const PORTABLE_STAGING_NAME = new RegExp(`^\\.${STAGE_ID}\\.portable\\.tmp$`, "u");
 
 interface ClaudeTranscriptSource {
   readonly profile: string;
@@ -85,17 +86,18 @@ async function ensureStoredTranscriptBackup(
   await assertDirectory(directory);
   const hash = createHash("sha256").update(bytes).digest();
   const key = hash.toString("base64url").slice(0, 18);
-  const legacy = await matchingLegacyBackup(path, directory, bytes, identity, hash.toString("hex"), assertCurrent);
-  if (legacy !== undefined) return legacy;
-  let target = `${path}.bak.${key}`;
-  for (let slot = 0; slot < BACKUP_SLOTS; slot += 1) {
-    target = `${path}.bak.${backupSlot(key, slot)}`;
-    const existing = await optionalStat(target);
-    if (existing === undefined) break;
-    if (await backupMatchesBytes(target, existing, bytes, identity)) return target;
-    if (slot === BACKUP_SLOTS - 1) throw invalidTranscript();
+  const version = `${hash.toString("hex")}-${(identity.mode & 0o777).toString(8)}`;
+  const sourceName = basename(path).replaceAll(".", "\\.");
+  const stagingName = new RegExp(`^${sourceName}(?:\\.bak\\.${version}\\.pending-${STAGE_ID}|\\.backup-[A-Za-z0-9_-]{11}\\.tmp)$`, "u");
+  const firstSlot = await findBackupSlot(path, key, bytes, identity, stagingName, assertCurrent);
+  if (firstSlot.complete) return firstSlot.path;
+  const legacy = await matchingLegacyBackup(path, directory, bytes, identity, version, stagingName, assertCurrent);
+  if (legacy !== undefined) {
+    if (!legacy.staged) return legacy.path;
+    const promoted = await publishBackup(legacy.path, legacy.identity, path, key, bytes, identity, stagingName, assertCurrent);
+    if (promoted !== undefined) return promoted;
   }
-  const temporary = join(directory, `.${randomUUID()}.claude-backup.tmp`);
+  const temporary = `${path}.backup-${randomBytes(8).toString("base64url")}.tmp`;
   assertCurrent();
   const handle = await open(temporary, "wx", 0o600);
   try {
@@ -106,16 +108,8 @@ async function ensureStoredTranscriptBackup(
     } finally {
       await handle.close();
     }
-    await assertDirectory(directory);
-    assertCurrent();
-    try {
-      await rename(temporary, target);
-    } catch (renameError) {
-      const existing = await optionalStat(target);
-      if (existing === undefined || !(await backupMatchesBytes(target, existing, bytes, identity))) {
-        throw renameError;
-      }
-    }
+    const target = await publishBackup(temporary, await optionalStat(temporary), path, key, bytes, identity, stagingName, assertCurrent);
+    if (target === undefined) throw invalidTranscript();
     return target;
   } finally {
     await unlink(temporary).catch(error => {
@@ -124,15 +118,61 @@ async function ensureStoredTranscriptBackup(
   }
 }
 
+async function findBackupSlot(path: string, key: string, bytes: Buffer, source: Stats, stagingName: RegExp,
+  assertCurrent: () => void): Promise<{ path: string; complete: boolean }> {
+  for (let slot = 0; slot < BACKUP_SLOTS; slot += 1) {
+    const target = `${path}.bak.${backupSlot(key, slot)}`;
+    let existing = await optionalStat(target);
+    if (existing === undefined) return { path: target, complete: false };
+    if (existing.nlink === 2 && backupPermissionsMatch(existing, source)) {
+      await recoverNativeHistoryPublish(target, bytes, stagingName, assertCurrent);
+      existing = await optionalStat(target);
+      if (existing === undefined) return { path: target, complete: false };
+    }
+    if (await backupMatchesBytes(target, existing, bytes, source)) return { path: target, complete: true };
+  }
+  throw invalidTranscript();
+}
+
+async function publishBackup(staged: string, stagedIdentity: Stats | undefined, path: string, key: string, bytes: Buffer,
+  source: Stats, stagingName: RegExp, assertCurrent: () => void): Promise<string | undefined> {
+  for (let attempt = 0; attempt < BACKUP_SLOTS; attempt += 1) {
+    const slot = await findBackupSlot(path, key, bytes, source, stagingName, assertCurrent);
+    if (slot.complete) return slot.path;
+    await assertDirectory(dirname(path));
+    const observed = await optionalStat(staged);
+    if (stagedIdentity === undefined || observed === undefined || !sameBackup(stagedIdentity, observed)
+      || await realpath(staged).catch(() => undefined) !== resolve(staged)) return undefined;
+    assertCurrent();
+    try { await link(staged, slot.path); }
+    catch (error) {
+      if (["EEXIST", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+      throw error;
+    }
+    // The destination is published exclusively. Both names can be recovered
+    // by the next repair if the process stops before this cleanup.
+    const linked = await optionalStat(slot.path);
+    const remainingStage = await optionalStat(staged);
+    if (linked?.nlink === 2 && remainingStage !== undefined && sameBackup(linked, remainingStage)
+      && linked.dev === observed.dev && linked.ino === observed.ino && linked.size === observed.size && linked.mtimeMs === observed.mtimeMs) {
+      assertCurrent();
+      await unlink(staged).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+    }
+    const complete = await optionalStat(slot.path);
+    if (complete !== undefined && await backupMatchesBytes(slot.path, complete, bytes, source)) return slot.path;
+    throw invalidTranscript();
+  }
+  throw invalidTranscript();
+}
+
 function backupSlot(key: string, slot: number): string {
   const suffix = slot === 0 ? "" : `-${slot}`;
   return key.slice(0, key.length - suffix.length) + suffix;
 }
 
 async function matchingLegacyBackup(path: string, directory: string, bytes: Buffer, identity: Stats,
-  digestHex: string, assertCurrent: () => void): Promise<string | undefined> {
+  version: string, stagingName: RegExp, assertCurrent: () => void): Promise<{ path: string; identity: Stats; staged: boolean } | undefined> {
   const prefix = basename(path) + ".bak.";
-  const version = `${digestHex}-${(identity.mode & 0o777).toString(8)}`;
   const modeKey = createHash("sha256").update(version).digest("base64url").slice(0, 18);
   const slots = new Set(Array.from({ length: BACKUP_SLOTS }, (_, slot) => backupSlot(modeKey, slot)));
   const entries = await opendir(directory).catch(error => {
@@ -140,22 +180,26 @@ async function matchingLegacyBackup(path: string, directory: string, bytes: Buff
     throw error;
   });
   if (!entries) return undefined;
-  // Only completed backups of this exact transcript are reusable. Bound the
-  // optional search; a miss simply creates a new content-addressed backup.
+  // Bound the optional search and prefer a completed copy over promotion.
+  let pending: { path: string; identity: Stats; staged: true } | undefined;
   let scanned = 0, candidates = 0;
   for await (const entry of entries) {
     if (++scanned > 4096) break;
-    if (!entry.name.startsWith(prefix) || !entry.isFile()) continue;
-    const name = entry.name.slice(prefix.length);
-    if (!slots.has(name) && !/^\d{8}-\d{9}(?:-\d+)?$/u.test(name)
-      && name !== version && !(name.startsWith(version + "-") && /^\d+$/u.test(name.slice(version.length + 1)))) continue;
+    if (!entry.isFile()) continue;
+    const staged = stagingName.test(entry.name);
+    const name = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : "";
+    const completed = slots.has(name) || /^\d{8}-\d{9}(?:-\d+)?$/u.test(name)
+      || name === version || name.startsWith(version + "-") && /^\d+$/u.test(name.slice(version.length + 1));
+    if (!completed && (!staged || pending !== undefined)) continue;
     if (++candidates > 8) break;
     assertCurrent();
     const candidate = join(directory, entry.name);
     const observed = await optionalStat(candidate);
-    if (observed && await backupMatchesBytes(candidate, observed, bytes, identity)) return candidate;
+    if (!observed || !await backupMatchesBytes(candidate, observed, bytes, identity)) continue;
+    if (!staged) return { path: candidate, identity: observed, staged: false };
+    pending = { path: candidate, identity: observed, staged: true };
   }
-  return undefined;
+  return pending;
 }
 
 function sameBackup(before: Stats, after: Stats): boolean {
@@ -163,11 +207,15 @@ function sameBackup(before: Stats, after: Stats): boolean {
     && (process.platform === "win32" || before.mode === after.mode && before.uid === after.uid);
 }
 
+function backupPermissionsMatch(observed: Stats, source: Stats): boolean {
+  return process.platform === "win32" || observed.uid === source.uid && (observed.mode & 0o777) === (source.mode & 0o777);
+}
+
 async function backupMatchesBytes(path: string, observed: Stats, expected: Buffer, source: Stats): Promise<boolean> {
   if (!observed.isFile() || observed.isSymbolicLink() || observed.nlink !== 1 || observed.size !== expected.byteLength) {
     return false;
   }
-  if (process.platform !== "win32" && (observed.uid !== source.uid || (observed.mode & 0o777) !== (source.mode & 0o777))) return false;
+  if (!backupPermissionsMatch(observed, source)) return false;
   if (await realpath(path).catch(() => undefined) !== resolve(path)) return false;
   const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const handle = await open(path, flags).catch(() => undefined);

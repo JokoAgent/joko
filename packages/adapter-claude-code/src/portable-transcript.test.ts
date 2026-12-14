@@ -248,12 +248,34 @@ describe("Claude portable transcript project ownership", () => {
     } finally { await rm(f.root, { recursive: true, force: true }); }
   });
 
+  it.each(["pending", "named", "already published"])("finishes a verified same-transcript %s backup", async kind => {
+    const f = await backupFixture();
+    try {
+      const staged = kind === "pending" ? f.path + ".bak." + f.version + ".pending-" + randomUUID()
+        : f.path + ".backup-abcdefghijk.tmp";
+      await writeFile(staged, f.raw, { mode: f.mode });
+      const originalStage = await lstat(staged);
+      if (kind === "already published") await link(staged, f.target);
+      const occupied = Buffer.alloc(f.raw.length, 0x61);
+      if (kind === "pending") await writeFile(f.target, occupied, { mode: f.mode });
+
+      await repairClaudeStoredTranscript(f.source);
+      const published = kind === "pending" ? f.collision : f.target;
+      expect(await readFile(f.path)).toEqual(f.clean);
+      expect(await readFile(published)).toEqual(f.raw);
+      expect(await lstat(published)).toMatchObject({ ino: originalStage.ino, mode: originalStage.mode, nlink: 1 });
+      await expect(lstat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+      if (kind === "pending") expect(await readFile(f.target)).toEqual(occupied);
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
   it("rejects adjacent, temporary, partial and different same-length transcript backups", async () => {
     const f = await backupFixture();
     try {
       const candidates = [
         [join(f.directory, randomUUID() + ".jsonl.bak.20261212-120000123"), f.raw],
-        [f.path + ".bak." + f.version + ".pending-" + randomUUID(), f.raw],
+        [join(f.directory, randomUUID() + ".jsonl.backup-abcdefghijk.tmp"), f.raw],
+        [f.path + ".bak." + f.version + ".pending-" + randomUUID(), f.clean],
         [join(f.directory, "." + randomUUID() + ".claude-backup.tmp"), f.raw],
         [f.path + ".bak.20261212-120000123-other", f.raw],
         [f.path + ".bak.20261212-120000123-1", f.clean],
