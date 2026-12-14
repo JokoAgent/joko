@@ -7228,6 +7228,9 @@ const en = {
   ,"modelPicker.keyboardHint": "↑↓ navigate · Enter choose · Esc close"
   ,"modelPicker.sourceDisconnected": "Source disconnected"
   ,"modelPicker.modelMissing": "The selected model is no longer in this source's catalog."
+  ,"modelPicker.sharePaused": "Access to this shared model is paused."
+  ,"modelPicker.shareRemoved": "Access to this shared model has ended."
+  ,"modelPicker.shareUnavailable": "The computer or Provider sharing this model is currently unavailable."
   ,"modelPicker.nativeUnavailable": "The runtime's default model route is unavailable."
   ,"modelPicker.sourceRecoveryDraft": "Your selection and draft are kept. Check the source or choose another model, then send when ready."
   ,"modelPicker.checkSource": "Check source again"
@@ -12172,6 +12175,9 @@ const zhBase: Record<MessageKey, string> = {
   "modelPicker.groupUsage": "已使用 {percent}%",
   "modelPicker.groupPrivateUsage": "分享账户的配额不对外显示",
   "modelPicker.modelMissing": "所选模型已不在此来源的目录中。",
+  "modelPicker.sharePaused": "此共享模型的访问已暂停。",
+  "modelPicker.shareRemoved": "此共享模型的访问已结束。",
+  "modelPicker.shareUnavailable": "共享此模型的电脑或供应商当前不可用。",
   "modelPicker.nativeUnavailable": "运行时的默认模型路由不可用。",
   "modelPicker.sourceRecoveryDraft": "已保留模型选择和草稿。请检查来源或选择其他模型，准备好后再发送。",
   "modelPicker.checkSource": "重新检查来源",

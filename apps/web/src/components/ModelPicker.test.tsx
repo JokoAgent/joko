@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { create } from "@bufbuild/protobuf";
+import { ListProviderSharesResponseSchema, RefreshProviderSharingResponseSchema, type ListProviderSharesResponse } from "@joko/contracts";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,6 +76,70 @@ describe("ModelPicker", () => {
       await click("modelPicker.connectSource");
       expect(window.location.hash).toBe(kind === "share" ? "#/settings/sharing" : "#/settings/providers");
       expect(container.textContent).toContain("modelPicker.sourceRecoveryDraft");
+    } finally { window.history.replaceState(null, "", originalUrl); }
+  });
+
+  it.each([
+    ["paused", "modelPicker.sharePaused"], ["removed", "modelPicker.shareRemoved"], ["unavailable", "modelPicker.shareUnavailable"]
+  ] as const)("recovers the exact %s grant after its model disappears", async (state, reason) => {
+    const selection = models[0]!;
+    const original = { joinId: "original-grant", backendId: selection.backendId, providerId: selection.providerId, providerName: "Original share", state };
+    const list = vi.fn(async () => create(ListProviderSharesResponseSchema, { received: [
+      { ...original, joinId: "other-grant", providerId: "other-provider", state: "active" }, original
+    ] }));
+    const refreshGrant = vi.fn(async () => create(RefreshProviderSharingResponseSchema, { received: [{ ...original, state: "removed" }] }));
+    const refresh = vi.fn(async () => undefined), refreshProviderModels = vi.fn(async () => undefined);
+    const controller = { refresh, refreshProviderModels, providerSharing: { list, refresh: refreshGrant }, getArtifactUrl: vi.fn(),
+      state: { connectionState: "connected", connectionGeneration: 1, snapshot: { providers: [], generation: 1n } }
+    } as unknown as AppController;
+    const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+    roots.push(root);
+    const originalUrl = window.location.href;
+    try {
+      await act(async () => root.render(<ModelSourceNotice controller={controller} backend={undefined} selection={selection} model={undefined} t={key => key} />));
+      const button = (key: string) => required([...container.querySelectorAll("button")].find(candidate => candidate.textContent === key));
+      expect(container.textContent).toContain(reason);
+      expect(container.textContent).toContain("Original share");
+      expect(container.textContent).toContain("modelPicker.sourceRecoveryDraft");
+      expect(container.textContent).not.toContain("providerLogin.signIn");
+      await act(async () => button("modelPicker.checkSource").click());
+      expect(refreshGrant).toHaveBeenCalledOnce();
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(refreshProviderModels).not.toHaveBeenCalled();
+      expect(container.textContent).toContain("modelPicker.shareRemoved");
+      await act(async () => button("modelPicker.connectSource").click());
+      expect(window.location.hash).toBe("#/settings/sharing");
+    } finally { window.history.replaceState(null, "", originalUrl); }
+  });
+
+  it("ignores a retired pairing's grant and an unrelated current grant", async () => {
+    const selection = models[0]!;
+    const exactGrant = { joinId: "retired-grant", backendId: selection.backendId, providerId: selection.providerId, state: "paused" };
+    let finish!: (value: ListProviderSharesResponse) => void;
+    const pending = new Promise<ListProviderSharesResponse>(resolve => { finish = resolve; });
+    const retiredList = vi.fn((_signal: AbortSignal) => pending);
+    const currentList = vi.fn(async () => create(ListProviderSharesResponseSchema, { received: [
+      { ...exactGrant, joinId: "unrelated-grant", backendId: "other-backend", state: "removed" }
+    ] }));
+    const original = { getArtifactUrl: vi.fn(), state: { connectionState: "connected", connectionGeneration: 1,
+      activeProfile: { id: "first-home", serverId: "home-one" }, snapshot: { providers: [], generation: 1n } } };
+    const mounted = document.body.appendChild(document.createElement("div")), root = createRoot(mounted);
+    roots.push(root);
+    const backend = { id: selection.backendId, name: "Current backend" } as BackendView;
+    const render = (controller: unknown) => act(async () => root.render(<ModelSourceNotice controller={controller as AppController}
+      backend={backend} selection={selection} model={undefined} t={key => key} />));
+    const connect = () => required([...mounted.querySelectorAll("button")].find(button => button.textContent === "modelPicker.connectSource"));
+    const originalUrl = window.location.href;
+    try {
+      await render({ ...original, providerSharing: { list: retiredList } });
+      expect(connect().disabled).toBe(true);
+      await render({ ...original, state: { ...original.state, connectionGeneration: 2, activeProfile: { id: "other-home", serverId: "home-two" } },
+        providerSharing: { list: currentList } });
+      expect(retiredList.mock.calls[0]?.[0].aborted).toBe(true);
+      await act(async () => finish(create(ListProviderSharesResponseSchema, { received: [exactGrant] })));
+      expect(mounted.textContent).not.toMatch(/modelPicker\.share(?:Paused|Removed)/u);
+      await act(async () => connect().click());
+      expect(window.location.hash).toBe("#/settings/providers");
     } finally { window.history.replaceState(null, "", originalUrl); }
   });
   it("uses a visible verified copy when the ordinary representative is hidden, and retains an explicit device search", async () => {

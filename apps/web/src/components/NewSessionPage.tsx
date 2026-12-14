@@ -121,7 +121,8 @@ import {
   newSessionTargets,
   newSessionSelectionValue,
   parseNewSessionSelection,
-  resolveNewSessionExecutionOptions
+  resolveNewSessionExecutionOptions,
+  unavailableRemoteDialogueBackend
 } from "./new-session-options.js";
 import { nativeSessionDiscoveryAvailability } from "./session-discovery.js";
 import { ModelPicker, type ModelPickerSelection } from "./ModelPicker.js";
@@ -702,8 +703,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     });
   };
   const selected = selection?.kind === "target" ? snapshot.targets.find((target) => target.id === selection.targetId) : undefined;
+  const unavailableDialogueBackend = selection?.kind === "dialogue"
+    ? unavailableRemoteDialogueBackend(snapshot.backends, snapshot.settings.backendSettings, selection.backendId) : undefined;
   const backend = selection?.kind === "dialogue"
-    ? eligibleDialogueBackends.find((candidate) => candidate.id === selection.backendId)
+    ? eligibleDialogueBackends.find((candidate) => candidate.id === selection.backendId) ?? unavailableDialogueBackend
     : snapshot.backends.find((candidate) => candidate.id === selected?.backendId);
   const suggestionCatalogRuntimeSessionId = snapshot.sessions.find((item) => item.backendId === backend?.id
     && item.runtimeAttached === true && item.state !== "closed" && !item.archived
@@ -773,7 +776,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? workspacePreparationError
     : undefined;
   const offlineTargetReady = targetStaticReady && taskQueue?.canQueue(selection) === true;
-  const offlineDialogueReady = selection?.kind === "dialogue" && backend !== undefined && taskQueue?.canQueue(selection) === true;
+  const offlineDialogueReady = selection?.kind === "dialogue" && backend !== undefined && unavailableDialogueBackend === undefined
+    && taskQueue?.canQueue(selection) === true;
   const usableWorkspace = targetWorkspaceReady || offlineTargetReady ? workspace : undefined;
   const workspacePathStyle = workspacePathStyleForRoot(usableWorkspace?.serverPath);
   const workspaceIdRef = useRef(usableWorkspace?.id); workspaceIdRef.current = usableWorkspace?.id;
@@ -1329,7 +1333,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
             ? undefined
             : draft.selection.kind === "target"
               ? contactsDraft === undefined ? draft.selection : undefined
-              : parseNewSessionSelection(newSessionSelectionValue(draft.selection), projectTargets, eligibleDialogueBackends))
+              : parseNewSessionSelection(newSessionSelectionValue(draft.selection), projectTargets, eligibleDialogueBackends)
+                ?? (contactsDraft === undefined && unavailableRemoteDialogueBackend(snapshot.backends, snapshot.settings.backendSettings,
+                  draft.selection.backendId) ? draft.selection : undefined))
           ?? defaultNewSessionSelection(activeTargets, eligibleDialogueBackends, preferredBackend);
       const restored = draft === undefined || restoredSelection === undefined
         ? undefined
@@ -1432,7 +1438,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   }, [hydrated, profileScope, projectPickerRequest?.requestId, openPickerRequestId]);
 
   useEffect(() => {
-    if (selection?.kind === "target") return;
+    if (selection?.kind === "target" || unavailableDialogueBackend !== undefined) return;
     const stillValid = selection === undefined
       ? undefined
       : parseNewSessionSelection(selectionKey, projectTargets, eligibleDialogueBackends);
@@ -1444,7 +1450,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setStartKind("fresh");
     setNativeReference("");
     setNativeSelectionWarning(undefined);
-  }, [selectionKey, snapshot.backends, snapshot.settings.backendSettings, snapshot.targets]);
+  }, [selectionKey, unavailableDialogueBackend, snapshot.backends, snapshot.settings.backendSettings, snapshot.targets]);
 
   useLayoutEffect(() => {
     if (selection?.kind !== "target" || !hydrated || hydratedProfileScope !== profileScope || submittingRef.current
@@ -1778,7 +1784,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   );
   const hasInput = !composerDocumentIsEmpty(editorDocument) || attachments.length > 0 || browserComments.length > 0;
   const validContext = selection?.kind === "dialogue"
-    ? backend !== undefined
+    ? backend !== undefined && unavailableDialogueBackend === undefined
     : selection?.kind === "target" && selected !== undefined && backend !== undefined && targetWorkspaceReady
       && (startKind === "fresh" || nativeSelectionReady);
   const canQueueCreation = (offlineTargetReady || offlineDialogueReady) && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined

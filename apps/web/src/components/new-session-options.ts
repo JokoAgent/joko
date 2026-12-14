@@ -59,6 +59,17 @@ export function dialogueBackends(
     && (settings === undefined || backendAcceptsNewTasks(backend.id, settings)));
 }
 
+export function unavailableRemoteDialogueBackend(
+  backends: readonly BackendView[],
+  settings: BackendNewTaskSettings,
+  backendId: string
+): BackendView | undefined {
+  if (!backendAcceptsNewTasks(backendId, settings)) return undefined;
+  return backends.find(backend => backend.id === backendId && backend.health === "unavailable"
+    && backend.capabilities.get("model.remote_execution")?.supported === true
+    && backend.capabilities.get("input.text")?.supported === true);
+}
+
 export function newSessionSelectionValue(selection: NewSessionDraftSelection): string {
   return selection.kind === "target" ? `target:${selection.targetId}` : `dialogue:${selection.backendId}`;
 }

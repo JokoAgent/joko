@@ -20,7 +20,7 @@ export function modelSourceAccess(
   if (selection !== undefined) {
     const authentication = modelSourceAuthentication(selection, providers);
     const reason = model === undefined ? "modelMissing"
-      : !isRoutableConversationModel(model) ? "sourceDisconnected"
+      : backend?.health === "unavailable" || !isRoutableConversationModel(model) ? "sourceDisconnected"
       : authentication !== undefined ? "authentication" : undefined;
     return { available: reason === undefined, ...(reason === undefined ? {} : { reason }),
       ...(authentication === undefined ? {} : { authentication, authenticationState: authentication.authenticationState }) };

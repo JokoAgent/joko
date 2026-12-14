@@ -4,7 +4,7 @@ import { act, forwardRef, useImperativeHandle } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
+import { ComposerDraftStateSchema, ListProviderSharesResponseSchema, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
 import { sha256HexSync } from "../web-crypto.js";
 import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 
@@ -763,6 +763,46 @@ describe("new-task native draft recovery", () => {
     await rerender({ ...api, state: { ...api.state, snapshot: makeSnapshot(true) } });
     await act(async () => sendButton(container).click());
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId: provider.id, modelId: selectedModel.modelId, effort: "high", fastMode: true }),
+      expect.objectContaining({ text: "Continue this task" }), expect.anything());
+  });
+
+  it.each(["cold", "open"] as const)("keeps the original shared Dialogue and its draft when the source becomes unavailable on a %s form", async entry => {
+    vi.useFakeTimers();
+    const base = snapshot();
+    const selection = { kind: "dialogue", backendId: "received-backend" } as const;
+    const model: ModelView = {
+      backendId: selection.backendId, providerId: "received-provider", providerName: "Shared source", modelId: "received-model", name: "Shared model",
+      available: true, supportsImages: false, supportsFast: false, inputModalities: ["text"], outputModalities: ["text"],
+      efforts: [], contextWindow: 8192, maximumOutputTokens: 2048, inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, currencyCode: "USD",
+      source: { kind: "share", displayName: "Original computer", nodeId: "original-home", nodeName: "Original computer", nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false }
+    };
+    const shared = { ...base.backends[0]!, id: selection.backendId, capabilities: new Map([...base.backends[0]!.capabilities,
+      ["model.switch", { name: "model.switch", supported: true, options: [] }],
+      ["model.remote_execution", { name: "model.remote_execution", supported: true, options: [] }]]) };
+    const withShare = (ready: boolean): AppSnapshot => ({ ...base,
+      backends: [...base.backends, { ...shared, health: ready ? "healthy" : "unavailable" }], models: ready ? [model] : [] });
+    const draft: NewSessionLocalDraft = { ...restoredDraft(), selection, nativeStart: { kind: "fresh" }, providerId: model.providerId, modelId: model.modelId };
+    const api = Object.assign(controller({ discover: async () => [], draft, snapshotValue: withShare(entry === "open") }), {
+      providerSharing: { list: vi.fn(async () => create(ListProviderSharesResponseSchema, { received: [{
+        joinId: "original-grant", backendId: selection.backendId, providerId: model.providerId, providerName: model.providerName, state: "paused"
+      }] })) }
+    }) as AppController;
+    const onSubmit = vi.fn(async () => undefined);
+    const { container, rerender } = await renderPage(api, onSubmit);
+    expect(sendButton(container).disabled).toBe(entry === "cold");
+    if (entry === "open") await rerender({ ...api, state: { ...api.state, snapshot: withShare(false) } });
+    expect(container.querySelector(".composer__source-notice")?.textContent).toContain("modelPicker.sharePaused");
+    expect(sendButton(container).disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(500); });
+    expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({ selection, providerId: model.providerId,
+      modelId: model.modelId, text: "Continue this task" }));
+    await rerender({ ...api, state: { ...api.state, snapshot: withShare(true) } });
+    expect(container.querySelector(".composer__source-notice")).toBeNull();
+    expect(sendButton(container).disabled).toBe(false);
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selection, providerId: model.providerId, modelId: model.modelId }),
       expect.objectContaining({ text: "Continue this task" }), expect.anything());
   });
 
