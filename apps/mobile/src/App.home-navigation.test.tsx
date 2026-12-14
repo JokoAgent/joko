@@ -584,6 +584,22 @@ it("shows the inbox clearing acknowledgement only after the final Done succeeds 
   expect(host.textContent).toContain(message("taskInbox.cleared"));
 });
 
+it("keeps an archived collaboration Worker in Home history with Restore disabled", async () => {
+  const owner = state.owner!;
+  const archived = owner.sessions.find(session => session.sessionId === "archived")!;
+  const active = create(SessionSchema, { ...archived, sessionId: "active-worker", displayName: "Active Worker",
+    archived: false, collaborationWorker: true });
+  archived.collaborationWorker = true;
+  await render({ state: { ...state, owner: create(SnapshotSchema, { ...owner, sessions: [...owner.sessions, active] }) } });
+  expect(host.querySelector('button[aria-label="Open task Active Worker"]')).toBeNull();
+  await render({ viewState: { ...viewState, statusFilter: "archived" } });
+  expect(button("Open task Past")).toBeDefined();
+  await press(mobileMessage("en", "home.optionsFor", { name: "Past" }));
+  expect(button(message("common.restore")).disabled).toBe(true);
+  await press(message("common.restore"));
+  expect(setSessionArchived).not.toHaveBeenCalled();
+});
+
 it.each(["pinned", "subscribed", "generated"] as const)("keeps a %s task when Done marks it read and queues the same offline inbox choice", async source => {
   const { owner } = unreadTaskProjection();
   const session = owner.sessions.find(item => item.sessionId === "current")!;
