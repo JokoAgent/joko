@@ -1643,6 +1643,11 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx
 
+      - name: Verify the original model grant and paired task owner
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ModelPicker.test.tsx src/components/NewSessionPage.native-recovery.test.tsx src/desktop-menu-bar.controller.test.tsx src/controller.artifact-owner.test.tsx -t 'grant after its model disappears|retired pairing.s grant|original shared Dialogue|connection handoff|observed on its live stream|stale cross-machine task open|old qualified route'
+
       - name: Verify project preferences and saved automation ownership
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
