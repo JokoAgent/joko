@@ -157,6 +157,10 @@ jobs:
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/mac-native-task-status-host.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeTaskStatusBridge.test.tsx src/components/NativeTaskStatusBridge.remote.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
+      - name: Verify the native import filters beside external history on the mounted Settings page
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        env: *mounted_env
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/native-catalog-import-mounted-browser.e2e.test.ts
       - name: Verify settings and configuration receipts on two paired nodes
         id: paired_settings
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}

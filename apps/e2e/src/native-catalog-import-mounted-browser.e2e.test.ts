@@ -163,6 +163,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await pairMountedNode(page, fixture, "Catalog reviewer");
     const catalog = page.locator("#settings-panel-import");
     const search = catalog.getByRole("searchbox", { name: "Search by title, project, or path" });
+    const updatedFilter = catalog.locator(".task-import-controls").getByRole("radiogroup", { name: "Updated", exact: true });
     const titles = catalog.locator(".task-import-row strong");
     const footer = catalog.locator(".task-import-footer p");
     const progress = catalog.getByRole("progressbar", { name: "Importing", exact: true });
@@ -185,7 +186,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await catalog.locator(".task-import-select-all").getByRole("checkbox").click();
     await expect.poll(() => footer.textContent()).toBe("51 selected · Known size: 1,073,741,824 B · Unknown sizes: 49");
     await search.fill("  QuaRTz  ");
-    await catalog.getByRole("radio", { name: "Last 7 days", exact: true }).click();
+    await updatedFilter.getByRole("radio", { name: "Last 7 days", exact: true }).click();
     await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft"]);
     expect(await footer.textContent()).toContain("50 outside the current filters");
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
@@ -197,7 +198,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     expect(await progress.count()).toBe(0);
     expect(await footer.textContent()).toContain("51 selected");
     expect(bound).toEqual([]);
-    await catalog.getByRole("radio", { name: "Last 30 days", exact: true }).click();
+    await updatedFilter.getByRole("radio", { name: "Last 30 days", exact: true }).click();
     await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft", "Quartz notes"]);
     await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();
     await expect.poll(() => footer.textContent()).toBe("1 selected · Source size: 1,073,741,824 B");
