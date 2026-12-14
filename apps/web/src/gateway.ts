@@ -1656,8 +1656,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       }
       if (abort.signal.aborted || this.#abort !== abort || this.#transport !== transport) return;
       this.#sharedTaskReady = true;
-      this.#callbacks.onState?.("connected");
+      this.#callbacks.onState?.(options?.snapshotOnly !== true && this.browserReportedOffline() ? "offline" : "connected");
       if (options?.snapshotOnly !== true) {
+        this.watchBrowserNetwork(abort.signal);
         if (this.#taskSharing !== undefined) this.publishLiveSnapshot(true);
         if (!this.#taskSharing && this.#callbacks.onLiveSnapshot) this.#stopInputHandoffWatch = watchInputHandoffTasks({ transport, signal: abort.signal,
           isCurrent: () => this.#abort === abort && this.#transport === transport,
@@ -1778,6 +1779,29 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   private publishLiveSnapshot(connected: boolean): void {
     this.#liveSnapshotConnected = connected;
     this.#callbacks.onLiveSnapshot?.(connected ? this.#snapshot : undefined);
+  }
+
+  private browserReportedOffline(): boolean {
+    return !this.#taskSharing && this.#profile?.managedLocal !== true && globalThis.window?.navigator.onLine === false;
+  }
+
+  private watchBrowserNetwork(signal: AbortSignal): void {
+    const view = globalThis.window;
+    if (!view || this.#taskSharing || this.#profile?.managedLocal === true) return;
+    const current = () => !signal.aborted && this.#abort?.signal === signal;
+    const offline = () => { if (current()) this.#callbacks.onState?.("offline", "Connection interrupted; retrying…"); };
+    const online = () => {
+      if (!current() || !this.#liveSnapshotConnected) return;
+      void this.refresh().then(() => {
+        if (current() && this.#liveSnapshotConnected && !this.browserReportedOffline()) this.#callbacks.onState?.("connected");
+      }, () => undefined);
+    };
+    view.addEventListener("offline", offline);
+    view.addEventListener("online", online);
+    signal.addEventListener("abort", () => {
+      view.removeEventListener("offline", offline);
+      view.removeEventListener("online", online);
+    }, { once: true });
   }
 
   async refresh(): Promise<void> {
@@ -13452,7 +13476,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         if (!accepting || accepted || signal.aborted || this.#abort?.signal !== signal) return;
         accepted = true;
         if (!this.#liveSnapshotConnected) this.publishLiveSnapshot(true);
-        this.#callbacks.onState?.("connected");
+        this.#callbacks.onState?.(this.browserReportedOffline() ? "offline" : "connected");
       };
       try {
         // Renew the owner snapshot before a newly accepted stream restores
@@ -13637,7 +13661,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           return;
         }
         this.#callbacks.onError?.(gatewayError);
-        this.#callbacks.onState?.(gatewayError.offline ? "offline" : "reconnecting", "Connection interrupted; retrying…");
+        this.#callbacks.onState?.(gatewayError.offline || this.browserReportedOffline() ? "offline" : "reconnecting", "Connection interrupted; retrying…");
         await abortableDelay(delay, signal);
         delay = Math.min(delay * 2, 10_000);
       } finally {
