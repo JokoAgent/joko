@@ -1026,7 +1026,7 @@ it("queues the offline first message through the new-task form and opens a fresh
   await newTaskDrafts.flush(identity);
   state = { ...state, status: "offline", owner: create(SnapshotSchema, { ...state.owner!,
     backends: [{ backendId: "backend", capabilities: { capabilities: [
-      { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED }
+      create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })
     ] } }], targets: state.owner!.targets.map(target => ({ ...target, state: TargetState.ACTIVE })) }) };
   canQueueOfflineNewTask.mockImplementation(target => target === "project");
   onTestFinished(() => { canQueueOfflineNewTask.mockImplementation(() => false); });

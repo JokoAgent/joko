@@ -341,7 +341,7 @@ describe("durable ordinary mobile task inputs", () => {
     let lostFirstResponse = false;
     f.network.getOperation.mockImplementation(async (_owner, id) => receipts.get(id));
     f.network.readSession.mockImplementation(async (_owner, sessionId) => create(SnapshotSchema, {
-      ...f.owner, scope: { kind: { case: "session", value: { sessionId } } },
+      ...f.owner, scope: create(SnapshotScopeSchema, { kind: { case: "session", value: { sessionId } } }),
       sessions: f.owner.sessions.filter(candidate => candidate.sessionId === sessionId)
     }));
     f.network.submit.mockImplementation(async (owner, operationId, mutation) => {
