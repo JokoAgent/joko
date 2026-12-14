@@ -107,7 +107,8 @@ describe("Messaging gateway", () => {
             replyQuoteDm: "off",
             replyQuoteGroup: "first",
             groupActivation: { oc_primary: "mention", oc_muted: "disabled" },
-            groupPermissionMode: "bypassPermissions"
+            groupPermissionMode: "bypassPermissions",
+            sessionNotifications: false
           },
           lastConnectedAt: 7_250
         }),
@@ -174,7 +175,8 @@ describe("Messaging gateway", () => {
       replyQuoteDm: "first" as const,
       replyQuoteGroup: "all" as const,
       groupActivation: { oc_new: "always" as const },
-      groupPermissionMode: "ask" as const
+      groupPermissionMode: "ask" as const,
+      sessionNotifications: true
     };
     await fixture.gateway.createFeishuMessagingConnection("lark", feishuConfiguration, signal);
     await fixture.gateway.createWeComMessagingConnection({ botId: " bot_new " }, signal);

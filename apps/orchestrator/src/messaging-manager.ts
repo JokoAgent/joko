@@ -87,6 +87,8 @@ import {
   type MessagingDeliveryRecord,
   type MessagingInboundRequestRecord,
   type InteractionRecord,
+  type MessagingNotificationOriginKind,
+  type MessagingNotificationReplyRecord,
   type MessagingRouteRecord,
   type OperationalStore,
   type PutMessagingRouteInput,
@@ -190,6 +192,8 @@ export interface FeishuMessagingConfiguration {
   readonly groupActivation: Readonly<Record<string, "mention" | "always" | "disabled">>;
   /** Group history is untrusted; bypass requires an explicit channel setting. */
   readonly groupPermissionMode: "ask" | "bypassPermissions";
+  /** Send private DM notifications for ordinary local tasks while desktop is unfocused. */
+  readonly sessionNotifications: boolean;
 }
 
 export const DEFAULT_FEISHU_MESSAGING_CONFIGURATION = Object.freeze({
@@ -199,7 +203,8 @@ export const DEFAULT_FEISHU_MESSAGING_CONFIGURATION = Object.freeze({
   replyQuoteDm: "off",
   replyQuoteGroup: "all",
   groupActivation: Object.freeze({}),
-  groupPermissionMode: "ask"
+  groupPermissionMode: "ask",
+  sessionNotifications: false
 } as const satisfies Omit<FeishuMessagingConfiguration, "appId">);
 
 export interface WeComMessagingConfiguration {
@@ -592,6 +597,10 @@ export interface MessagingManagerOptions {
   };
   /** Test-only acceleration of the fixed Telegram/Discord trailing throttle. */
   readonly replyStreamTiming?: { readonly telegramMs: number; readonly discordMs: number };
+  /** Reports whether the desktop window is currently focused (suppresses unfocused Feishu DM notifications). */
+  readonly isDesktopFocused?: () => boolean;
+  /** Excludes private/internal sessions from unfocused Feishu DM notifications. */
+  readonly suppressSessionNotifications?: (sessionId: string) => boolean;
   readonly now?: () => number;
   readonly idFactory?: () => string;
 }
@@ -656,6 +665,9 @@ export class MessagingManager {
   readonly #replyStreams = new Map<string, { readonly connectionId: string; readonly generation: number; readonly blocks: Map<string, string>;
     readonly tools: Map<string, string>; flushed: string; pendingId?: string; timer?: ReturnType<typeof setTimeout> }>();
   readonly #replyStreamTiming: { readonly telegramMs: number; readonly discordMs: number };
+  readonly #isDesktopFocused: () => boolean;
+  readonly #suppressSessionNotifications: (sessionId: string) => boolean;
+  readonly #inFlightFeishuNotifications = new Map<string, Set<Promise<void>>>();
 
   constructor(options: MessagingManagerOptions) {
     this.#store = options.store;
@@ -666,6 +678,8 @@ export class MessagingManager {
     this.#contacts = options.contacts;
     this.#now = options.now ?? Date.now;
     this.#replyStreamTiming = options.replyStreamTiming ?? { telegramMs: 1500, discordMs: 1300 };
+    this.#isDesktopFocused = options.isDesktopFocused ?? (() => false);
+    this.#suppressSessionNotifications = options.suppressSessionNotifications ?? (() => false);
     this.#idFactory = options.idFactory ?? randomUUID;
     this.#pollTimeoutSeconds = boundedInteger(options.pollTimeoutSeconds ?? 50, 0, 50, "poll timeout");
     this.#retryDelayMs = boundedInteger(options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS, 1, 60_000, "retry delay");
@@ -1705,11 +1719,46 @@ export class MessagingManager {
     }
   }
 
+  /** Reports whether a Session is associated with Feishu/Lark output.
+   * Defaults to excluding isolated notification-only origins so ordinary local
+   * tasks that merely emitted an unfocused DM notification are never treated as
+   * Feishu-routed conversations. */
+  hasFeishuOutputAssociation(
+    sessionId: string,
+    options?: { readonly includeNotifications?: boolean }
+  ): boolean {
+    const activeBound = this.#store.listMessagingConversations({ sessionId, statuses: ["active"] }).some((conversation) => {
+      const connection = this.#store.findMessagingConnection(conversation.connectionId);
+      return connection !== undefined
+        && (connection.channel === "feishu" || connection.channel === "lark")
+        && connection.generation === conversation.channelGeneration;
+    });
+    if (activeBound) return true;
+    if (options?.includeNotifications !== true) return false;
+    return this.#store.listMessagingNotificationOriginsBySession(sessionId).length > 0;
+  }
+
   /** Called only after SessionHost has made the open Interaction durable. */
   onInteractionOpened(input: { readonly sessionId: string; readonly interactionId: string }): void {
     if (!this.#initialized || this.#closed) return;
     const origin = this.#interactionConversation(input.sessionId, input.interactionId);
-    if (origin === undefined) return;
+    if (origin === undefined) {
+      const interaction = this.#store.getInteraction(input.interactionId);
+      if (interaction.sessionId !== input.sessionId || interaction.status !== "open") return;
+      const notificationReply = interaction.runId === undefined
+        ? undefined
+        : this.#store.findMessagingNotificationReplyByRunId(interaction.runId);
+      if (notificationReply !== undefined && notificationReply.sessionId === input.sessionId && notificationReply.status === "queued") {
+        void this.#deliverFeishuNotificationReplyWaitingInput(notificationReply, interaction);
+        return;
+      }
+      if (interaction.runId !== undefined) {
+        const run = this.#store.findRun(interaction.runId)?.descriptor;
+        if (run !== undefined && run.source === "system") return;
+      }
+      void this.#notifyFeishuSessionEvent(input.sessionId, "waiting_input", { interactionId: input.interactionId });
+      return;
+    }
     const connection = this.#store.findMessagingConnection(origin.connectionId);
     if (connection === undefined || connection.generation !== origin.channelGeneration || !connection.enabled) return;
     const interaction = this.#store.getInteraction(input.interactionId);
@@ -1794,6 +1843,481 @@ export class MessagingManager {
       && sameMessagingAddress(owner, event.address);
   }
 
+  #feishuNotificationSendingKey(connectionId: string, generation: number, ownerUserId: string): string {
+    return `${connectionId}\0${generation}\0${ownerUserId}`;
+  }
+
+  #trackFeishuNotificationSend(key: string, task: Promise<void>): void {
+    const pending = this.#inFlightFeishuNotifications.get(key) ?? new Set<Promise<void>>();
+    this.#inFlightFeishuNotifications.set(key, pending);
+    pending.add(task);
+    const cleanup = () => {
+      pending.delete(task);
+      if (pending.size === 0) this.#inFlightFeishuNotifications.delete(key);
+    };
+    void task.then(cleanup, cleanup);
+  }
+
+  async #notifyFeishuSessionEvent(
+    sessionId: string,
+    kind: MessagingNotificationOriginKind,
+    ref: { readonly runId?: string; readonly interactionId?: string }
+  ): Promise<void> {
+    if (!this.#initialized || this.#closed || this.#isDesktopFocused()) return;
+    if (this.#suppressSessionNotifications(sessionId)) return;
+    const session = this.#store.findSession(sessionId)?.descriptor;
+    if (
+      session === undefined
+      || session.deletedAt !== undefined
+      || session.archived
+      || session.hidden
+      || isCollaborationWorkerSession(this.#store, sessionId)
+    ) return;
+    if (this.hasFeishuOutputAssociation(sessionId)) return;
+
+    const title = redactSecrets(session.title.trim() || "Untitled task").slice(0, 120);
+    let rawText: string;
+    if (kind === "completed") {
+      if (ref.runId === undefined) return;
+      const run = this.#store.findRun(ref.runId)?.descriptor;
+      if (run === undefined || (run.source !== "user" && run.source !== "schedule")) return;
+      const outputText = redactSecrets(this.#completedRunOutput(sessionId, ref.runId).text).trim();
+      const preview = outputText && outputText !== "NO_REPLY"
+        ? `\n\n${outputText.length > 400 ? `${outputText.slice(0, 400)}…` : outputText}`
+        : "";
+      rawText = `Task completed: ${title}${preview}\n\nReply to this message to continue this task.`;
+    } else if (kind === "failed") {
+      if (ref.runId === undefined) return;
+      const run = this.#store.findRun(ref.runId)?.descriptor;
+      if (run === undefined || (run.source !== "user" && run.source !== "schedule")) return;
+      const detail = run.error?.message ? `\n\n${redactSecrets(run.error.message).slice(0, 400)}` : "";
+      rawText = `Task failed: ${title}${detail}\n\nReply to this message to continue this task.`;
+    } else {
+      if (ref.interactionId === undefined) return;
+      const interaction = this.#store.getInteraction(ref.interactionId);
+      if (interaction.sessionId !== sessionId || interaction.status !== "open") return;
+      const cardText = messagingInteractionCard(interaction, "feishu")?.text ?? interaction.payload.title;
+      const detail = cardText.trim() ? `\n\n${redactSecrets(cardText.trim()).slice(0, 400)}` : "";
+      rawText = `Task needs input: ${title}${detail}\n\nReply to this message to continue this task.`;
+    }
+
+    const candidates = this.#store.listMessagingConnections().filter((connection) => {
+      if (!connection.enabled || (connection.channel !== "feishu" && connection.channel !== "lark")) return false;
+      if (connection.ownerProviderUserId === undefined) return false;
+      try {
+        return decodeFeishuConnection(connection).sessionNotifications === true;
+      } catch {
+        return false;
+      }
+    });
+    if (candidates.length === 0) return;
+
+    const tasks: Promise<void>[] = [];
+    for (const connection of candidates) {
+      const worker = this.#workers.get(connection.id);
+      if (
+        worker === undefined
+        || worker.generation !== connection.generation
+        || worker.controller.signal.aborted
+        || worker.transport === undefined
+        || (worker.transport.channel !== "feishu" && worker.transport.channel !== "lark")
+        || worker.transport.channel !== connection.channel
+      ) continue;
+      const transport = worker.transport;
+      const ownerUserId = connection.ownerProviderUserId!;
+      const config = decodeFeishuConnection(connection);
+      const channel = connection.channel as "feishu" | "lark";
+      const text = splitFeishuText(boundedOutboundText(rawText, channel))[0];
+      if (!text) continue;
+      let address: MessagingAddress;
+      try {
+        address = transport.ownerAddress();
+      } catch {
+        continue;
+      }
+      const key = this.#feishuNotificationSendingKey(connection.id, connection.generation, ownerUserId);
+      const delivery = (async () => {
+        try {
+          const assertCurrent = () => {
+            if (this.#closed || worker.controller.signal.aborted) {
+              throw new MessagingTransportError("cancelled", "Feishu notification connection closed.", { retryable: false, effect: "none" });
+            }
+            const live = this.#store.findMessagingConnection(connection.id);
+            if (
+              live === undefined
+              || !live.enabled
+              || live.generation !== connection.generation
+              || live.ownerProviderUserId !== ownerUserId
+              || decodeFeishuConnection(live).appId !== config.appId
+              || !decodeFeishuConnection(live).sessionNotifications
+            ) {
+              throw new MessagingTransportError("cancelled", "Feishu notification settings changed.", { retryable: false, effect: "none" });
+            }
+          };
+          assertCurrent();
+          const receipt = await transport.sendTextPart({
+            address,
+            text,
+            signal: worker.controller.signal,
+            assertCurrent
+          });
+          if (this.#closed) return;
+          const live = this.#store.findMessagingConnection(connection.id);
+          if (
+            live === undefined
+            || !live.enabled
+            || live.generation !== connection.generation
+            || live.ownerProviderUserId !== ownerUserId
+          ) return;
+          this.#store.recordMessagingNotificationOrigin({
+            connectionId: connection.id,
+            expectedChannelGeneration: connection.generation,
+            channel,
+            botContextId: config.appId,
+            ownerUserId,
+            providerMessageId: receipt.providerMessageId,
+            providerChatId: receipt.address.providerConversationId,
+            sessionId,
+            kind,
+            ...(ref.runId === undefined ? {} : { runId: ref.runId }),
+            ...(ref.interactionId === undefined ? {} : { interactionId: ref.interactionId }),
+            createdAt: this.#now()
+          });
+        } catch (error) {
+          if (!worker.controller.signal.aborted) {
+            this.#recordFailure("FEISHU_NOTIFICATION_FAILED", connection.id, error);
+          }
+        }
+      })();
+      this.#trackFeishuNotificationSend(key, delivery);
+      tasks.push(delivery);
+    }
+    if (tasks.length > 0) await Promise.allSettled(tasks);
+  }
+
+  async #tryHandleFeishuNotificationReply(
+    connection: MessagingConnectionRecord,
+    transport: FeishuTransportPort,
+    event: MessagingInboundMessage,
+    signal: AbortSignal,
+    acknowledge?: () => Promise<void>
+  ): Promise<boolean> {
+    if (event.address.conversationKind !== "direct" || !event.speaker.isOwner || event.speaker.isBot) return false;
+    if (event.replyContext === null && event.address.providerThreadId === null) return false;
+    const live = this.#store.findMessagingConnection(connection.id);
+    if (
+      live === undefined
+      || !live.enabled
+      || live.generation !== connection.generation
+      || live.ownerProviderUserId === undefined
+      || live.ownerProviderUserId !== event.speaker.providerUserId
+    ) return false;
+    const config = decodeFeishuConnection(live);
+    const ownerUserId = live.ownerProviderUserId;
+    const lookupOrigin = () => {
+      if (event.replyContext !== null) {
+        const direct = this.#store.findMessagingNotificationOrigin({
+          connectionId: live.id,
+          channelGeneration: live.generation,
+          ownerUserId,
+          providerMessageId: event.replyContext.providerMessageId,
+          botContextId: config.appId
+        });
+        if (direct !== undefined) return direct;
+      }
+      if (event.address.providerThreadId !== null) {
+        return this.#store.findMessagingNotificationOriginByThread({
+          connectionId: live.id,
+          channelGeneration: live.generation,
+          ownerUserId,
+          providerThreadId: event.address.providerThreadId,
+          botContextId: config.appId
+        });
+      }
+      return undefined;
+    };
+
+    let origin = lookupOrigin();
+    if (origin === undefined) {
+      const pendingKey = this.#feishuNotificationSendingKey(live.id, live.generation, ownerUserId);
+      const snapshot = new Set(this.#inFlightFeishuNotifications.get(pendingKey));
+      if (snapshot.size > 0) {
+        const remaining = new Map(
+          [...snapshot].map((operation) => [
+            operation,
+            operation.then(() => ({ operation }), () => ({ operation }))
+          ])
+        );
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 10_000);
+        });
+        const onAbort = () => {};
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          while (origin === undefined && remaining.size > 0 && !signal.aborted) {
+            const settled = await Promise.race([...remaining.values(), timeout]);
+            origin = lookupOrigin();
+            if (settled === null) break;
+            remaining.delete(settled.operation);
+          }
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+          signal.removeEventListener("abort", onAbort);
+        }
+      }
+    }
+    if (origin === undefined) return false;
+
+    const providerRequestId = event.providerRequestIds[0] ?? event.messageId;
+    const existingReply = this.#store.findMessagingNotificationReplyByProviderRequest({
+      connectionId: live.id,
+      channelGeneration: live.generation,
+      providerRequestId
+    });
+    if (existingReply !== undefined) {
+      await acknowledge?.();
+      return true;
+    }
+
+    const target = this.#store.findSession(origin.sessionId)?.descriptor;
+    if (
+      target === undefined
+      || target.deletedAt !== undefined
+      || target.archived
+      || target.hidden
+      || isCollaborationWorkerSession(this.#store, origin.sessionId)
+    ) {
+      try {
+        await transport.sendTextPart({
+          address: event.address,
+          text: "The original task is no longer available.",
+          replyToMessageId: event.messageId,
+          signal
+        });
+      } catch (error) {
+        if (!signal.aborted) this.#recordFailure("FEISHU_NOTIFICATION_REPLY_NOTICE_FAILED", live.id, error);
+      }
+      await acknowledge?.();
+      return true;
+    }
+
+    const stagedArtifactIds: string[] = [];
+    const stagedBlobs: BlobRef[] = [];
+    const unsupported = [...event.unsupported];
+    try {
+      for (const attachment of event.attachments) {
+        signal.throwIfAborted();
+        this.#requireWorkerConnection(live.id, live.generation);
+        const media = await downloadInboundAttachment(transport, attachment, signal);
+        signal.throwIfAborted();
+        this.#requireWorkerConnection(live.id, live.generation);
+        if ("unsupported" in media) {
+          unsupported.push(media.unsupported);
+          continue;
+        }
+        const artifact = await this.#artifacts.ingestBytes(media.downloaded.bytes, {
+          fileName: media.downloaded.fileName,
+          mimeType: media.mimeType,
+          expiresAt: this.#now() + ATTACHMENT_STAGING_TTL_MS
+        });
+        stagedArtifactIds.push(artifact.id);
+        stagedBlobs.push(this.#store.getArtifact(artifact.id).blob);
+      }
+      const sections: string[] = [];
+      if (event.text.trim() !== "") sections.push(event.text);
+      if (unsupported.length > 0) {
+        sections.push(unsupported.map((part) => `[Unsupported ${part.code}] ${part.label}`).join("\n"));
+      }
+      if (sections.length === 0 && stagedBlobs.length === 0) {
+        await acknowledge?.();
+        return true;
+      }
+      const prompt: PromptInput = {
+        text: sections.join("\n\n"),
+        images: stagedBlobs.filter((blob) => blob.mimeType.startsWith("image/")).map((blob) => ({ blob })),
+        files: stagedBlobs.filter((blob) => !blob.mimeType.startsWith("image/")).map((blob) => ({ blob })),
+        mentions: [],
+        disposition: "prompt"
+      };
+      const operationId = `messaging-notification-reply-${live.id}-${live.generation}-${providerRequestId}`;
+      const matchedOrigin = origin;
+      this.#sessionHost.enqueueServiceInput({
+        operationId,
+        sessionId: matchedOrigin.sessionId,
+        prompt,
+        source: "system",
+        onAdmitted: (store, admitted) => {
+          for (const blob of stagedBlobs) {
+            store.adoptSessionArtifact({ blob, sessionId: admitted.sessionId, runId: admitted.runId });
+          }
+          store.createMessagingNotificationReply({
+            connectionId: live.id,
+            expectedChannelGeneration: live.generation,
+            originId: matchedOrigin.id,
+            providerRequestId,
+            providerMessageId: event.messageId,
+            providerConversationId: event.address.providerConversationId,
+            providerThreadId: event.address.providerThreadId,
+            sessionId: matchedOrigin.sessionId,
+            operationId,
+            runId: admitted.runId,
+            attemptId: admitted.attemptId,
+            queueItemId: admitted.queueItemId,
+            createdAt: this.#now()
+          });
+        }
+      });
+    } catch (error) {
+      if (stagedArtifactIds.length > 0) this.#store.releaseArtifactStaging(stagedArtifactIds);
+      throw error;
+    }
+    await acknowledge?.();
+    return true;
+  }
+
+  async #settleFeishuNotificationReply(
+    reply: MessagingNotificationReplyRecord,
+    outcome: "completed" | "aborted" | "failed"
+  ): Promise<void> {
+    if (reply.status !== "queued") return;
+    const status = outcome === "completed" ? "completed" : outcome === "aborted" ? "cancelled" : "failed";
+    const connection = this.#store.findMessagingConnection(reply.connectionId);
+    const worker = connection === undefined ? undefined : this.#workers.get(connection.id);
+    if (
+      connection !== undefined
+      && connection.enabled
+      && connection.generation === reply.channelGeneration
+      && (connection.channel === "feishu" || connection.channel === "lark")
+      && connection.ownerProviderUserId !== undefined
+      && worker !== undefined
+      && worker.generation === connection.generation
+      && !worker.controller.signal.aborted
+      && worker.transport !== undefined
+      && worker.transport.channel === connection.channel
+      && (outcome === "completed" || outcome === "failed")
+    ) {
+      const channel = connection.channel;
+      const config = decodeFeishuConnection(connection);
+      const address: MessagingAddress = {
+        channel,
+        connectionId: connection.id,
+        providerConversationId: reply.providerConversationId,
+        providerThreadId: reply.providerThreadId || null,
+        conversationKind: "direct"
+      };
+      let rawText = "";
+      if (outcome === "completed") {
+        const output = this.#completedRunOutput(reply.sessionId, reply.runId);
+        const bounded = boundedOutboundText(output.text, channel);
+        if (bounded.trim() !== "" && bounded.trim() !== "NO_REPLY") rawText = bounded;
+      } else {
+        const run = this.#store.findRun(reply.runId)?.descriptor;
+        rawText = run?.error?.message
+          ? `Task run failed: ${redactSecrets(run.error.message).slice(0, 400)}`
+          : "Task run failed.";
+      }
+      if (rawText !== "") {
+        const parts = splitFeishuText(rawText);
+        for (const [index, part] of parts.entries()) {
+          try {
+            const receipt = await worker.transport.sendTextPart({
+              address,
+              text: part,
+              ...(index === 0 ? { replyToMessageId: reply.providerMessageId } : {}),
+              signal: worker.controller.signal
+            });
+            if (!this.#closed) {
+              this.#store.recordMessagingNotificationOrigin({
+                connectionId: connection.id,
+                expectedChannelGeneration: connection.generation,
+                channel,
+                botContextId: config.appId,
+                ownerUserId: connection.ownerProviderUserId,
+                providerMessageId: receipt.providerMessageId,
+                providerChatId: receipt.address.providerConversationId,
+                sessionId: reply.sessionId,
+                kind: outcome,
+                runId: reply.runId,
+                createdAt: this.#now()
+              });
+            }
+          } catch (error) {
+            if (!worker.controller.signal.aborted) {
+              this.#recordFailure("FEISHU_NOTIFICATION_REPLY_DELIVERY_FAILED", connection.id, error);
+            }
+            break;
+          }
+        }
+      }
+    }
+    this.#store.settleMessagingNotificationReply({
+      replyId: reply.id,
+      status,
+      updatedAt: this.#now()
+    });
+  }
+
+  async #deliverFeishuNotificationReplyWaitingInput(
+    reply: MessagingNotificationReplyRecord,
+    interaction: InteractionRecord
+  ): Promise<void> {
+    const connection = this.#store.findMessagingConnection(reply.connectionId);
+    const worker = connection === undefined ? undefined : this.#workers.get(connection.id);
+    if (
+      connection === undefined
+      || !connection.enabled
+      || connection.generation !== reply.channelGeneration
+      || (connection.channel !== "feishu" && connection.channel !== "lark")
+      || connection.ownerProviderUserId === undefined
+      || worker === undefined
+      || worker.generation !== connection.generation
+      || worker.controller.signal.aborted
+      || worker.transport === undefined
+      || worker.transport.channel !== connection.channel
+    ) return;
+    const channel = connection.channel;
+    const config = decodeFeishuConnection(connection);
+    const address: MessagingAddress = {
+      channel,
+      connectionId: connection.id,
+      providerConversationId: reply.providerConversationId,
+      providerThreadId: reply.providerThreadId || null,
+      conversationKind: "direct"
+    };
+    const cardText = messagingInteractionCard(interaction, channel)?.text ?? interaction.payload.title;
+    const detail = cardText.trim() ? `\n\n${redactSecrets(cardText.trim()).slice(0, 400)}` : "";
+    const text = splitFeishuText(boundedOutboundText(`Task needs input:${detail}\n\nOpen Joko or reply here to continue.`, channel))[0];
+    if (!text) return;
+    try {
+      const receipt = await worker.transport.sendTextPart({
+        address,
+        text,
+        replyToMessageId: reply.providerMessageId,
+        signal: worker.controller.signal
+      });
+      if (!this.#closed) {
+        this.#store.recordMessagingNotificationOrigin({
+          connectionId: connection.id,
+          expectedChannelGeneration: connection.generation,
+          channel,
+          botContextId: config.appId,
+          ownerUserId: connection.ownerProviderUserId,
+          providerMessageId: receipt.providerMessageId,
+          providerChatId: receipt.address.providerConversationId,
+          sessionId: reply.sessionId,
+          kind: "waiting_input",
+          interactionId: interaction.id,
+          createdAt: this.#now()
+        });
+      }
+    } catch (error) {
+      if (!worker.controller.signal.aborted) {
+        this.#recordFailure("FEISHU_NOTIFICATION_WAITING_INPUT_FAILED", connection.id, error);
+      }
+    }
+  }
+
   #settlePartnerTaskReturn(sessionId: string, runId: string, outcome: "completed" | "aborted" | "failed"): void {
     const runtime = this.#partnerRuntime;
     if (!runtime) return;
@@ -1844,7 +2368,15 @@ export class MessagingManager {
     if (input.recovering || input.outcome === 'failed' && recovery?.reason === 'context_overflow' && recovery.replaySafe && recovery.sourceRunId === input.runId) return;
     const request = this.#store.findMessagingInboundRequestByRunId(input.runId);
     if (request === undefined) {
+      const notificationReply = this.#store.findMessagingNotificationReplyByRunId(input.runId);
+      if (notificationReply !== undefined && notificationReply.sessionId === input.sessionId) {
+        await this.#settleFeishuNotificationReply(notificationReply, input.outcome);
+        return;
+      }
       this.#settlePartnerTaskReturn(input.sessionId, input.runId, input.outcome);
+      if (input.outcome === "completed" || input.outcome === "failed") {
+        await this.#notifyFeishuSessionEvent(input.sessionId, input.outcome, { runId: input.runId });
+      }
       return;
     }
     if (request.runId === input.runId) {
@@ -2538,6 +3070,10 @@ export class MessagingManager {
           && await this.#processSlackCommand(activeConnection, event, acknowledge)) {
           continue;
         }
+        if ((activeConnection.channel === "feishu" || activeConnection.channel === "lark")
+          && await this.#tryHandleFeishuNotificationReply(activeConnection, transport as FeishuTransportPort, event, signal, acknowledge)) {
+          continue;
+        }
         if (!await this.#settleTextInteraction(activeConnection, event, undefined, contextToken, acknowledge)) {
           await this.#admitMessage(activeConnection, transport, event, signal, contextToken, acknowledge);
         }
@@ -2582,7 +3118,13 @@ export class MessagingManager {
     if (imessage && this.#store.findMessagingInboundRequestByProviderId({
       connectionId: connection.id, channelGeneration: connection.generation, providerRequestId: event.providerRequestIds[0]!
     })) return undefined;
-    const conversation = this.#ensureConversation(connection, event.address, event.occurredAt);
+    const conversation = this.#store.findMessagingConversationByAddress({
+      connectionId: connection.id,
+      channelGeneration: connection.generation,
+      providerConversationId: event.address.providerConversationId,
+      ...(event.address.providerThreadId === null ? {} : { providerThreadId: event.address.providerThreadId })
+    });
+    if (conversation === undefined) return undefined;
     const acceptsIMessageReply = (delivery: MessagingDeliveryRecord, exact: boolean): boolean => {
       if (event.occurredAt < delivery.createdAt) return false;
       const card = interactionDeliveryPayload(delivery.payload);
@@ -7262,7 +7804,7 @@ function decodeFeishuConnection(connection: MessagingConnectionRecord): FeishuMe
 function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration {
   if (!isRecord(value) || value["format"] !== 1) throw invalid("Feishu configuration is invalid.");
   const keys = Object.keys(value).sort();
-  const expected = [
+  const baseExpected = [
     "appId",
     "emojiReactions",
     "format",
@@ -7272,7 +7814,10 @@ function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration
     "replyQuoteDm",
     "replyQuoteGroup"
   ].sort();
-  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) {
+  const extendedExpected = [...baseExpected, "sessionNotifications"].sort();
+  const matchesBase = keys.length === baseExpected.length && keys.every((key, index) => key === baseExpected[index]);
+  const matchesExtended = keys.length === extendedExpected.length && keys.every((key, index) => key === extendedExpected[index]);
+  if (!matchesBase && !matchesExtended) {
     throw invalid("Feishu configuration shape is invalid.");
   }
   const appId = feishuProviderId(value["appId"], "app ID", 256);
@@ -7281,7 +7826,9 @@ function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration
   const replyQuoteDm = value["replyQuoteDm"];
   const replyQuoteGroup = value["replyQuoteGroup"];
   const groupPermissionMode = value["groupPermissionMode"];
+  const sessionNotifications = value["sessionNotifications"] === undefined ? false : value["sessionNotifications"];
   if (typeof lifecycleAnnouncements !== "boolean") throw invalid("Feishu lifecycle announcement mode is invalid.");
+  if (typeof sessionNotifications !== "boolean") throw invalid("Feishu session notification mode is invalid.");
   if (!isOneOf(emojiReactions, ["off", "minimal", "expressive"] as const)) {
     throw invalid("Feishu reaction mode is invalid.");
   }
@@ -7312,7 +7859,8 @@ function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration
     replyQuoteDm,
     replyQuoteGroup,
     groupActivation,
-    groupPermissionMode
+    groupPermissionMode,
+    sessionNotifications
   };
 }
 

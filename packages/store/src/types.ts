@@ -1257,6 +1257,46 @@ export interface MessagingInteractionRecord {
   readonly revision: bigint;
 }
 
+export type MessagingNotificationOriginKind = "completed" | "waiting_input" | "failed";
+
+/** Isolated Feishu/Lark DM notification provenance for ordinary local tasks.
+ * Strictly separated from messaging_conversations so notification-only tasks
+ * are never mistaken for Feishu-bound conversations. */
+export interface MessagingNotificationOriginRecord {
+  readonly id: string;
+  readonly connectionId: string;
+  readonly channelGeneration: number;
+  readonly channel: "feishu" | "lark";
+  readonly botContextId: string;
+  readonly ownerUserId: string;
+  readonly providerMessageId: string;
+  readonly providerChatId: string;
+  readonly sessionId: SessionId;
+  readonly kind: MessagingNotificationOriginKind;
+  readonly runId?: RunId;
+  readonly interactionId?: InteractionId;
+  readonly createdAt: UnixMillis;
+}
+
+export interface MessagingNotificationReplyRecord {
+  readonly id: string;
+  readonly connectionId: string;
+  readonly channelGeneration: number;
+  readonly originId: string;
+  readonly providerRequestId: string;
+  readonly providerMessageId: string;
+  readonly providerConversationId: string;
+  readonly providerThreadId: string;
+  readonly sessionId: SessionId;
+  readonly operationId: OperationId;
+  readonly runId: RunId;
+  readonly attemptId: AttemptId;
+  readonly queueItemId: QueueItemId;
+  readonly status: "queued" | "completed" | "failed" | "cancelled";
+  readonly createdAt: UnixMillis;
+  readonly updatedAt: UnixMillis;
+}
+
 export type MakerMemoryKind = "user" | "feedback" | "project" | "reference" | "digest";
 
 /** Owner-private memory content. Callers must never copy these fields into Events or diagnostics. */

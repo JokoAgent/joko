@@ -5302,6 +5302,7 @@ export interface FeishuMessagingConfigurationView {
   /** Keys are exact Feishu/Lark chat IDs. */
   readonly groupActivation: Readonly<Record<string, "mention" | "always" | "disabled">>;
   readonly groupPermissionMode: "ask" | "bypassPermissions";
+  readonly sessionNotifications?: boolean;
 }
 
 export interface WeComMessagingConfigurationView {

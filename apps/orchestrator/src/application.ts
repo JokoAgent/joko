@@ -755,6 +755,7 @@ export interface OrchestratorApplicationDependencies {
   readonly messagingCreateWeChatAuthorization?: () => WeChatAuthorizationPort;
   readonly messagingPollTimeoutSeconds?: number;
   readonly messagingRetryDelayMs?: number;
+  readonly isDesktopFocused?: () => boolean;
   /** Test-only host seams; production uses the macOS environment, simctl and pinned driver. */
 }
 
@@ -2692,7 +2693,11 @@ export async function createOrchestratorApplication(
       : { pollTimeoutSeconds: dependencies.messagingPollTimeoutSeconds }),
     ...(dependencies.messagingRetryDelayMs === undefined
       ? {}
-      : { retryDelayMs: dependencies.messagingRetryDelayMs })
+      : { retryDelayMs: dependencies.messagingRetryDelayMs }),
+    ...(dependencies.isDesktopFocused === undefined
+      ? {}
+      : { isDesktopFocused: dependencies.isDesktopFocused }),
+    suppressSessionNotifications: (sessionId) => suppressPrivateSessionNotifications(sessionId)
   });
   let partnerRoutines: PartnerRoutineManager | undefined;
   mcpApps = new McpAppsManager({ store, vault: credentialVault, config: id => mcpRouter.appServerConfig(id),

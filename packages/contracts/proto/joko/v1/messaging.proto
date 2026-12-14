@@ -180,6 +180,10 @@ message FeishuMessagingConfiguration {
   FeishuReplyQuoteMode reply_quote_group = 5;
   repeated FeishuGroupActivationRule group_activation_rules = 6;
   PermissionMode group_permission_mode = 7;
+  // Deliver private DM notifications for ordinary local tasks while unfocused.
+  // Notification-only tasks stay isolated in messaging_notification_origins and
+  // are never bound as Feishu-routed conversations.
+  optional bool session_notifications = 8;
 }
 
 message FeishuGroupActivationRule {

@@ -26358,7 +26358,8 @@ function mapFeishuMessagingConfiguration(
     replyQuoteDm,
     replyQuoteGroup,
     groupActivation,
-    groupPermissionMode
+    groupPermissionMode,
+    sessionNotifications: value.sessionNotifications === true
   };
 }
 
@@ -26392,7 +26393,8 @@ function protoFeishuMessagingConfiguration(
     }),
     groupPermissionMode: value.groupPermissionMode === "ask"
       ? ProtoPermissionMode.ASK
-      : ProtoPermissionMode.BYPASS_PERMISSIONS
+      : ProtoPermissionMode.BYPASS_PERMISSIONS,
+    sessionNotifications: value.sessionNotifications === true
   };
 }
 

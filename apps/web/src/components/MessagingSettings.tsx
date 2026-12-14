@@ -76,7 +76,8 @@ const DEFAULT_FEISHU_CONFIGURATION = Object.freeze({
   replyQuoteDm: "off",
   replyQuoteGroup: "all",
   groupActivation: Object.freeze({}),
-  groupPermissionMode: "ask"
+  groupPermissionMode: "ask",
+  sessionNotifications: false
 } as const satisfies Omit<FeishuMessagingConfigurationView, "appId">);
 
 type MessagingCreateChannel = "telegram" | "discord" | "dingtalk" | "feishu" | "lark" | "wecom" | "slack";
@@ -1448,6 +1449,7 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
   const [dmQuote, setDmQuote] = useState(initial.replyQuoteDm);
   const [groupQuote, setGroupQuote] = useState(initial.replyQuoteGroup);
   const [groupPermissionMode, setGroupPermissionMode] = useState(initial.groupPermissionMode);
+  const [sessionNotifications, setSessionNotifications] = useState(initial.sessionNotifications === true);
   const [groups, setGroups] = useState(groupActivationText(initial.groupActivation));
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -1459,6 +1461,7 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
     setDmQuote(current.replyQuoteDm);
     setGroupQuote(current.replyQuoteGroup);
     setGroupPermissionMode(current.groupPermissionMode);
+    setSessionNotifications(current.sessionNotifications === true);
     setGroups(groupActivationText(current.groupActivation));
   }, [connection, open]);
   const parsedGroups = parseFeishuGroupActivation(groups);
@@ -1474,7 +1477,8 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
         replyQuoteDm: dmQuote,
         replyQuoteGroup: groupQuote,
         groupActivation: parsedGroups,
-        groupPermissionMode
+        groupPermissionMode,
+        sessionNotifications
       });
     }}>
       <label className="messaging-form__wide"><span>{t("messaging.feishuAppId")}</span><input ref={inputRef} value={appId} onChange={(event) => setAppId(event.target.value)} autoComplete="off" spellCheck={false} /></label>
@@ -1485,6 +1489,8 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
       <label><span>{t("messaging.feishuGroupPermission")}</span><SelectControl value={groupPermissionMode} onChange={(event) => setGroupPermissionMode(event.target.value as typeof groupPermissionMode)}><option value="ask">{t("messaging.permissionAsk")}</option><option value="bypassPermissions">{t("messaging.permissionBypass")}</option></SelectControl></label>
       <label className="messaging-choice-row"><CheckboxControl checked={lifecycleAnnouncements} onChange={(event) => setLifecycleAnnouncements(event.target.checked)} aria-label={t("messaging.lifecycleAnnouncements")} /><span>{t("messaging.lifecycleAnnouncements")}</span></label>
       <p className="messaging-form__hint">{t("messaging.lifecycleAnnouncementsBody")}</p>
+      <label className="messaging-choice-row"><CheckboxControl checked={sessionNotifications} onChange={(event) => setSessionNotifications(event.target.checked)} aria-label={t("messaging.feishuSessionNotifications")} /><span>{t("messaging.feishuSessionNotifications")}</span></label>
+      <p className="messaging-form__hint">{t("messaging.feishuSessionNotificationsBody")}</p>
       <label className="messaging-form__wide"><span>{t("messaging.feishuGroupActivation")}</span><textarea value={groups} onChange={(event) => setGroups(event.target.value)} rows={5} placeholder={"oc_xxxxxxxx=mention\noc_yyyyyyyy=always"} aria-invalid={parsedGroups === undefined} /></label>
       <p className="messaging-form__hint messaging-form__wide">{parsedGroups === undefined ? t("messaging.feishuGroupActivationInvalid") : t("messaging.feishuGroupActivationBody")}</p>
       <p className="messaging-form__warning messaging-form__wide">{t("messaging.feishuGroupSafety")}</p>
@@ -1853,6 +1859,7 @@ function feishuConfigurationEqual(
     && left.replyQuoteDm === right.replyQuoteDm
     && left.replyQuoteGroup === right.replyQuoteGroup
     && left.groupPermissionMode === right.groupPermissionMode
+    && Boolean(left.sessionNotifications) === Boolean(right.sessionNotifications)
     && activationRulesEqual(left.groupActivation, right.groupActivation);
 }
 

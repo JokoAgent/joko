@@ -1159,6 +1159,129 @@ describe("OperationalStore messaging", () => {
     });
     expect(fixture.store.findMessagingConversationContext(nextConversation.id)).toBeUndefined();
   });
+
+  it("persists isolated Feishu notification origins and single-turn replies without touching messaging_conversations", () => {
+    const fixture = createFixture();
+    const feishu = fixture.store.createMessagingConnection({
+      id: "feishu-notify",
+      channel: "feishu",
+      configuration: {
+        format: 1,
+        appId: "cli_notify",
+        lifecycleAnnouncements: false,
+        emojiReactions: "minimal",
+        replyQuoteDm: "off",
+        replyQuoteGroup: "all",
+        groupActivation: {},
+        groupPermissionMode: "ask",
+        sessionNotifications: true
+      },
+      createdAt: 10
+    });
+    const session = fixture.store.createSession({
+      id: "local-task-1",
+      targetId: "target-1",
+      backendId: "backend-1",
+      title: "Local Task",
+      binding: { opaqueRef: "local-task-1-ref", generation: 0 },
+      pinned: false,
+      archived: false,
+      permissionMode: "ask",
+      planMode: false,
+      fastMode: false,
+      createdAt: 11,
+      updatedAt: 11
+    });
+
+    const origin = fixture.store.recordMessagingNotificationOrigin({
+      connectionId: feishu.id,
+      expectedChannelGeneration: feishu.generation,
+      channel: "feishu",
+      botContextId: "cli_notify",
+      ownerUserId: "ou_owner",
+      providerMessageId: "om_notify_1",
+      providerChatId: "ou_owner",
+      sessionId: session.descriptor.id,
+      kind: "completed",
+      runId: "run-local-1",
+      createdAt: 20
+    });
+    // Idempotent duplicate record returns the same origin row.
+    const duplicate = fixture.store.recordMessagingNotificationOrigin({
+      connectionId: feishu.id,
+      expectedChannelGeneration: feishu.generation,
+      channel: "feishu",
+      botContextId: "cli_notify",
+      ownerUserId: "ou_owner",
+      providerMessageId: "om_notify_1",
+      providerChatId: "ou_owner",
+      sessionId: session.descriptor.id,
+      kind: "completed",
+      createdAt: 21
+    });
+    expect(duplicate.id).toBe(origin.id);
+    expect(fixture.store.listMessagingConversations({ sessionId: session.descriptor.id })).toHaveLength(0);
+    expect(fixture.store.findMessagingNotificationOrigin({
+      connectionId: feishu.id,
+      channelGeneration: feishu.generation,
+      ownerUserId: "ou_owner",
+      providerMessageId: "om_notify_1",
+      botContextId: "cli_notify"
+    })?.sessionId).toBe(session.descriptor.id);
+
+    seedQueueLineage(fixture.store, session.descriptor.id, "notify-reply", "follow up", 30);
+    const reply = fixture.store.createMessagingNotificationReply({
+      connectionId: feishu.id,
+      expectedChannelGeneration: feishu.generation,
+      originId: origin.id,
+      providerRequestId: "feishu:cb-1",
+      providerMessageId: "om_reply_1",
+      providerConversationId: "ou_owner",
+      providerThreadId: "omt_notify_thread",
+      sessionId: session.descriptor.id,
+      operationId: "operation-notify-reply",
+      runId: "run-notify-reply",
+      attemptId: "attempt-notify-reply",
+      queueItemId: "queue-notify-reply",
+      createdAt: 31
+    });
+    expect(reply.status).toBe("queued");
+
+    fixture.reopen();
+    expect(fixture.store.listMessagingConversations({ sessionId: session.descriptor.id })).toHaveLength(0);
+    expect(fixture.store.listMessagingNotificationOriginsBySession(session.descriptor.id)).toHaveLength(1);
+    expect(fixture.store.findMessagingNotificationOriginByThread({
+      connectionId: feishu.id,
+      channelGeneration: feishu.generation,
+      ownerUserId: "ou_owner",
+      providerThreadId: "omt_notify_thread",
+      botContextId: "cli_notify"
+    })?.id).toBe(origin.id);
+    expect(fixture.store.findMessagingNotificationReplyByRunId("run-notify-reply")?.id).toBe(reply.id);
+    expect(fixture.store.findMessagingNotificationReplyByProviderRequest({
+      connectionId: feishu.id,
+      channelGeneration: feishu.generation,
+      providerRequestId: "feishu:cb-1"
+    })?.id).toBe(reply.id);
+
+    const settled = fixture.store.settleMessagingNotificationReply({
+      replyId: reply.id,
+      status: "completed",
+      updatedAt: 40
+    });
+    expect(settled.status).toBe("completed");
+    expect(() => fixture.store.recordMessagingNotificationOrigin({
+      connectionId: feishu.id,
+      expectedChannelGeneration: feishu.generation + 1,
+      channel: "feishu",
+      botContextId: "cli_notify",
+      ownerUserId: "ou_owner",
+      providerMessageId: "om_stale",
+      sessionId: session.descriptor.id,
+      kind: "completed",
+      createdAt: 41
+    })).toThrow(StoreError);
+  });
 });
 
 function createFixture(): {

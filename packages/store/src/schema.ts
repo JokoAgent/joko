@@ -3184,7 +3184,58 @@ CREATE TABLE new_composer_drafts (
   CHECK ((body IS NULL AND digest = '') OR (body IS NOT NULL AND length(digest) = 64 AND length(body) BETWEEN 1 AND 22020096))
 ) STRICT;
 `;
-export const BASELINE_SCHEMA = schemaBeforeNewComposer + newComposerSchema;
+const schemaBeforeMessagingNotificationOrigins = schemaBeforeNewComposer + newComposerSchema;
+const messagingNotificationOriginsSchema = `
+CREATE TABLE messaging_notification_origins (
+  id TEXT PRIMARY KEY CHECK (
+    length(trim(id)) BETWEEN 1 AND 256 AND instr(id, char(0)) = 0
+  ),
+  connection_id TEXT NOT NULL REFERENCES messaging_channels(id) ON DELETE CASCADE,
+  channel_generation INTEGER NOT NULL CHECK (channel_generation >= 1),
+  channel TEXT NOT NULL CHECK (channel IN ('feishu', 'lark')),
+  bot_context_id TEXT NOT NULL CHECK (length(trim(bot_context_id)) BETWEEN 1 AND 256 AND instr(bot_context_id, char(0)) = 0),
+  owner_user_id TEXT NOT NULL CHECK (length(trim(owner_user_id)) BETWEEN 1 AND 256 AND instr(owner_user_id, char(0)) = 0),
+  provider_message_id TEXT NOT NULL CHECK (length(trim(provider_message_id)) BETWEEN 1 AND 512 AND instr(provider_message_id, char(0)) = 0),
+  provider_chat_id TEXT NOT NULL CHECK (length(provider_chat_id) <= 512 AND instr(provider_chat_id, char(0)) = 0),
+  session_id TEXT NOT NULL REFERENCES product_sessions(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('completed', 'waiting_input', 'failed')),
+  run_id TEXT CHECK (run_id IS NULL OR (length(trim(run_id)) BETWEEN 1 AND 256 AND instr(run_id, char(0)) = 0)),
+  interaction_id TEXT CHECK (interaction_id IS NULL OR (length(trim(interaction_id)) BETWEEN 1 AND 256 AND instr(interaction_id, char(0)) = 0)),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  UNIQUE (connection_id, channel_generation, provider_message_id)
+) STRICT;
+CREATE INDEX messaging_notification_origins_lookup_idx
+  ON messaging_notification_origins(connection_id, channel_generation, owner_user_id, provider_message_id);
+CREATE INDEX messaging_notification_origins_session_idx
+  ON messaging_notification_origins(session_id, created_at DESC);
+
+CREATE TABLE messaging_notification_replies (
+  id TEXT PRIMARY KEY CHECK (
+    length(trim(id)) BETWEEN 1 AND 256 AND instr(id, char(0)) = 0
+  ),
+  connection_id TEXT NOT NULL REFERENCES messaging_channels(id) ON DELETE CASCADE,
+  channel_generation INTEGER NOT NULL CHECK (channel_generation >= 1),
+  origin_id TEXT NOT NULL REFERENCES messaging_notification_origins(id) ON DELETE CASCADE,
+  provider_request_id TEXT NOT NULL CHECK (length(trim(provider_request_id)) BETWEEN 1 AND 512 AND instr(provider_request_id, char(0)) = 0),
+  provider_message_id TEXT NOT NULL CHECK (length(trim(provider_message_id)) BETWEEN 1 AND 512 AND instr(provider_message_id, char(0)) = 0),
+  provider_conversation_id TEXT NOT NULL CHECK (length(trim(provider_conversation_id)) BETWEEN 1 AND 512 AND instr(provider_conversation_id, char(0)) = 0),
+  provider_thread_id TEXT NOT NULL CHECK (length(provider_thread_id) <= 512 AND instr(provider_thread_id, char(0)) = 0),
+  session_id TEXT NOT NULL REFERENCES product_sessions(id) ON DELETE CASCADE,
+  operation_id TEXT NOT NULL UNIQUE REFERENCES operations(id) ON DELETE RESTRICT,
+  run_id TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE RESTRICT,
+  attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(id) ON DELETE RESTRICT,
+  queue_item_id TEXT NOT NULL UNIQUE REFERENCES queue_items(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'completed', 'failed', 'cancelled')),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
+  UNIQUE (connection_id, channel_generation, provider_request_id)
+) STRICT;
+CREATE INDEX messaging_notification_replies_run_idx
+  ON messaging_notification_replies(run_id);
+CREATE INDEX messaging_notification_replies_thread_idx
+  ON messaging_notification_replies(connection_id, channel_generation, provider_conversation_id, provider_thread_id, created_at DESC);
+`;
+export const BASELINE_SCHEMA = schemaBeforeMessagingNotificationOrigins + messagingNotificationOriginsSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3194,7 +3245,8 @@ export const SCHEMA_BASELINE_ID = baselineId(BASELINE_SCHEMA);
 export const additiveSchemaBaselines = Object.freeze({
   beforeComposerDrafts: baselineId(schemaBeforeComposerDrafts),
   beforeMemoryRepositories: baselineId(schemaBeforeMemoryRepositories),
-  beforeNewComposer: baselineId(schemaBeforeNewComposer)
+  beforeNewComposer: baselineId(schemaBeforeNewComposer),
+  beforeMessagingNotificationOrigins: baselineId(schemaBeforeMessagingNotificationOrigins)
 });
 
 let expectedSchemaCatalogId: string | undefined;
@@ -3322,9 +3374,15 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
     const previous = row?.["baseline_id"];
-    const upgrade = previous === additiveSchemaBaselines.beforeComposerDrafts ? composerDraftSchema + memoryRepositorySchema + newComposerSchema
-      : previous === additiveSchemaBaselines.beforeMemoryRepositories ? memoryRepositorySchema + newComposerSchema
-      : previous === additiveSchemaBaselines.beforeNewComposer ? newComposerSchema : undefined;
+    const upgrade = previous === additiveSchemaBaselines.beforeComposerDrafts
+      ? composerDraftSchema + memoryRepositorySchema + newComposerSchema + messagingNotificationOriginsSchema
+      : previous === additiveSchemaBaselines.beforeMemoryRepositories
+        ? memoryRepositorySchema + newComposerSchema + messagingNotificationOriginsSchema
+        : previous === additiveSchemaBaselines.beforeNewComposer
+          ? newComposerSchema + messagingNotificationOriginsSchema
+          : previous === additiveSchemaBaselines.beforeMessagingNotificationOrigins
+            ? messagingNotificationOriginsSchema
+            : undefined;
     if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
       database.exec("BEGIN IMMEDIATE");
       try {

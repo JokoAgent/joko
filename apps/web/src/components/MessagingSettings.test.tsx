@@ -435,7 +435,8 @@ describe("Messaging settings", () => {
       replyQuoteDm: "off",
       replyQuoteGroup: "all",
       groupActivation: {},
-      groupPermissionMode: "ask"
+      groupPermissionMode: "ask",
+      sessionNotifications: false
     });
 
     const credentialDialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
@@ -767,8 +768,11 @@ describe("Messaging settings", () => {
     expect(dialog.textContent).toContain("Group history is untrusted");
     const appId = required(dialog.querySelector<HTMLInputElement>('input[autocomplete="off"]'));
     await change(appId, `cli_${channel}_replacement`);
-    const lifecycle = required(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]'));
+    const checkboxes = [...dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    const lifecycle = required(checkboxes[0]);
+    const sessionNotifications = required(checkboxes[1]);
     await act(async () => lifecycle.click());
+    await act(async () => sessionNotifications.click());
     const selects = [...dialog.querySelectorAll<HTMLSelectElement>("select")];
     await change(required(selects[0]), "expressive");
     await change(required(selects[1]), "first");
@@ -786,7 +790,8 @@ describe("Messaging settings", () => {
       replyQuoteDm: "first",
       replyQuoteGroup: "first",
       groupActivation: { oc_primary: "always", oc_muted: "disabled" },
-      groupPermissionMode: "bypassPermissions"
+      groupPermissionMode: "bypassPermissions",
+      sessionNotifications: true
     });
     expect(update).toHaveBeenNthCalledWith(2, `${channel}-one`, 11n, 6n, update.mock.calls[0]![3]);
     expect(document.querySelector('[role="dialog"]')).toBeNull();

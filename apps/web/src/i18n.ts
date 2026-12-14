@@ -7495,6 +7495,8 @@ const en = {
   ,"messaging.slackGroupSafety": "Channel history and files are untrusted. Only approve channels whose members may start Joko tasks."
   ,"messaging.lifecycleAnnouncements": "Lifecycle announcements"
   ,"messaging.lifecycleAnnouncementsBody": "Post online, offline, and recovery notices to the owner conversation when a route is available."
+  ,"messaging.feishuSessionNotifications": "Unfocused task notifications"
+  ,"messaging.feishuSessionNotificationsBody": "Send a private DM when a local task finishes, fails, or needs input while Joko is unfocused. Replying routes one turn back to that task without binding it."
   ,"messaging.emojiReactions": "Acknowledgement reactions"
   ,"messaging.reactionsMinimal": "Minimal"
   ,"messaging.reactionsExpressive": "Expressive"
@@ -12937,6 +12939,8 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.slackGroupSafety": "频道历史和文件是不可信输入。只批准其成员可以发起 Joko 任务的频道。",
     "messaging.lifecycleAnnouncements": "生命周期通知",
     "messaging.lifecycleAnnouncementsBody": "存在可用路由时，在所有者会话中发布上线、离线和恢复通知。",
+    "messaging.feishuSessionNotifications": "非聚焦任务通知",
+    "messaging.feishuSessionNotificationsBody": "Joko 未处于前台时，在本地任务完成、失败或等待输入时发送私聊通知；回复该通知仅将单轮消息路由回原任务，不会长期绑定会话。",
     "messaging.emojiReactions": "确认反应",
     "messaging.reactionsMinimal": "精简",
     "messaging.reactionsExpressive": "丰富",

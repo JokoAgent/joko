@@ -222,6 +222,9 @@ import type {
   MessagingInboundRequestRecord,
   MessagingInboundRequestStatus,
   MessagingInteractionRecord,
+  MessagingNotificationOriginKind,
+  MessagingNotificationOriginRecord,
+  MessagingNotificationReplyRecord,
   MessagingRouteRecord,
   MessageEmbeddingJob,
   MessageEmbeddingStatus,
@@ -8481,6 +8484,243 @@ export class OperationalStore {
       messagingTimestamp(at, "interaction recovery time"),
       asSqlInteger(this.requireActiveRevision())
     ).changes));
+  }
+
+  recordMessagingNotificationOrigin(input: {
+    readonly id?: string;
+    readonly connectionId: string;
+    readonly expectedChannelGeneration: number;
+    readonly channel: "feishu" | "lark";
+    readonly botContextId: string;
+    readonly ownerUserId: string;
+    readonly providerMessageId: string;
+    readonly providerChatId?: string;
+    readonly sessionId: string;
+    readonly kind: MessagingNotificationOriginKind;
+    readonly runId?: string;
+    readonly interactionId?: string;
+    readonly createdAt?: number;
+  }): MessagingNotificationOriginRecord {
+    return this.write(() => {
+      const connection = this.getMessagingConnection(input.connectionId);
+      if (connection.generation !== input.expectedChannelGeneration || connection.channel !== input.channel) {
+        throw new StoreError("Messaging connection generation changed before recording notification origin.");
+      }
+      const botContextId = nonBlank(input.botContextId, "Messaging notification bot context ID");
+      const ownerUserId = nonBlank(input.ownerUserId, "Messaging notification owner user ID");
+      const providerMessageId = nonBlank(input.providerMessageId, "Messaging notification message ID");
+      const providerChatId = (input.providerChatId ?? "").trim();
+      const sessionId = nonBlank(input.sessionId, "Messaging notification Session ID");
+      const createdAt = messagingTimestamp(input.createdAt ?? this.now(), "notification origin time");
+      const existing = this.database.prepare(`
+        SELECT * FROM messaging_notification_origins
+        WHERE connection_id = ? AND channel_generation = ? AND provider_message_id = ?
+      `).get(connection.id, connection.generation, providerMessageId) as Row | undefined;
+      if (existing !== undefined) return messagingNotificationOriginFromRow(existing);
+      const id = input.id === undefined ? `mno_${randomUUID()}` : nonBlank(input.id, "Messaging notification origin ID");
+      this.database.prepare(`
+        INSERT INTO messaging_notification_origins (
+          id, connection_id, channel_generation, channel, bot_context_id, owner_user_id,
+          provider_message_id, provider_chat_id, session_id, kind, run_id, interaction_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        connection.id,
+        connection.generation,
+        input.channel,
+        botContextId,
+        ownerUserId,
+        providerMessageId,
+        providerChatId,
+        sessionId,
+        input.kind,
+        input.runId === undefined ? null : nonBlank(input.runId, "Messaging notification Run ID"),
+        input.interactionId === undefined ? null : nonBlank(input.interactionId, "Messaging notification Interaction ID"),
+        createdAt
+      );
+      const inserted = this.database.prepare(
+        "SELECT * FROM messaging_notification_origins WHERE id = ?"
+      ).get(id) as Row;
+      return messagingNotificationOriginFromRow(inserted);
+    });
+  }
+
+  findMessagingNotificationOrigin(query: {
+    readonly connectionId: string;
+    readonly channelGeneration: number;
+    readonly ownerUserId: string;
+    readonly providerMessageId: string;
+    readonly botContextId?: string;
+  }): MessagingNotificationOriginRecord | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT * FROM messaging_notification_origins
+      WHERE connection_id = ? AND channel_generation = ? AND owner_user_id = ? AND provider_message_id = ?
+        ${query.botContextId === undefined ? "" : "AND bot_context_id = ?"}
+      LIMIT 1
+    `).get(
+      nonBlank(query.connectionId, "Messaging connection ID"),
+      query.channelGeneration,
+      nonBlank(query.ownerUserId, "Messaging notification owner user ID"),
+      nonBlank(query.providerMessageId, "Messaging notification message ID"),
+      ...(query.botContextId === undefined ? [] : [nonBlank(query.botContextId, "Messaging notification bot context ID")])
+    ) as Row | undefined;
+    return row === undefined ? undefined : messagingNotificationOriginFromRow(row);
+  }
+
+  findMessagingNotificationOriginByThread(query: {
+    readonly connectionId: string;
+    readonly channelGeneration: number;
+    readonly ownerUserId: string;
+    readonly providerThreadId: string;
+    readonly botContextId?: string;
+  }): MessagingNotificationOriginRecord | undefined {
+    this.assertOpen();
+    const threadId = nonBlank(query.providerThreadId, "Messaging notification thread ID");
+    const row = this.database.prepare(`
+      SELECT origin.*
+      FROM messaging_notification_replies reply
+      JOIN messaging_notification_origins origin ON origin.id = reply.origin_id
+      WHERE reply.connection_id = ? AND reply.channel_generation = ?
+        AND reply.provider_conversation_id = ? AND reply.provider_thread_id = ?
+        AND origin.owner_user_id = ?
+        ${query.botContextId === undefined ? "" : "AND origin.bot_context_id = ?"}
+      ORDER BY reply.created_at DESC
+      LIMIT 1
+    `).get(
+      nonBlank(query.connectionId, "Messaging connection ID"),
+      query.channelGeneration,
+      nonBlank(query.ownerUserId, "Messaging notification owner user ID"),
+      threadId,
+      nonBlank(query.ownerUserId, "Messaging notification owner user ID"),
+      ...(query.botContextId === undefined ? [] : [nonBlank(query.botContextId, "Messaging notification bot context ID")])
+    ) as Row | undefined;
+    return row === undefined ? undefined : messagingNotificationOriginFromRow(row);
+  }
+
+  listMessagingNotificationOriginsBySession(sessionId: string, limit = 50): MessagingNotificationOriginRecord[] {
+    this.assertOpen();
+    const rows = this.database.prepare(`
+      SELECT * FROM messaging_notification_origins
+      WHERE session_id = ?
+      ORDER BY created_at DESC
+      LIMIT ?
+    `).all(nonBlank(sessionId, "Session ID"), Math.max(1, Math.min(500, Math.trunc(limit)))) as Row[];
+    return rows.map(messagingNotificationOriginFromRow);
+  }
+
+  findMessagingNotificationReplyByProviderRequest(query: {
+    readonly connectionId: string;
+    readonly channelGeneration: number;
+    readonly providerRequestId: string;
+  }): MessagingNotificationReplyRecord | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT * FROM messaging_notification_replies
+      WHERE connection_id = ? AND channel_generation = ? AND provider_request_id = ?
+      LIMIT 1
+    `).get(
+      nonBlank(query.connectionId, "Messaging connection ID"),
+      query.channelGeneration,
+      nonBlank(query.providerRequestId, "Messaging notification reply request ID")
+    ) as Row | undefined;
+    return row === undefined ? undefined : messagingNotificationReplyFromRow(row);
+  }
+
+  findMessagingNotificationReplyByRunId(runId: string): MessagingNotificationReplyRecord | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT * FROM messaging_notification_replies
+      WHERE run_id = ?
+      LIMIT 1
+    `).get(nonBlank(runId, "Run ID")) as Row | undefined;
+    return row === undefined ? undefined : messagingNotificationReplyFromRow(row);
+  }
+
+  createMessagingNotificationReply(input: {
+    readonly id?: string;
+    readonly connectionId: string;
+    readonly expectedChannelGeneration: number;
+    readonly originId: string;
+    readonly providerRequestId: string;
+    readonly providerMessageId: string;
+    readonly providerConversationId: string;
+    readonly providerThreadId?: string | null;
+    readonly sessionId: string;
+    readonly operationId: string;
+    readonly runId: string;
+    readonly attemptId: string;
+    readonly queueItemId: string;
+    readonly createdAt?: number;
+  }): MessagingNotificationReplyRecord {
+    return this.write(() => {
+      const connection = this.getMessagingConnection(input.connectionId);
+      if (connection.generation !== input.expectedChannelGeneration) {
+        throw new StoreError("Messaging connection generation changed before recording notification reply.");
+      }
+      const providerRequestId = nonBlank(input.providerRequestId, "Messaging notification reply request ID");
+      const existing = this.findMessagingNotificationReplyByProviderRequest({
+        connectionId: connection.id,
+        channelGeneration: connection.generation,
+        providerRequestId
+      });
+      if (existing !== undefined) return existing;
+      const id = input.id === undefined ? `mnr_${randomUUID()}` : nonBlank(input.id, "Messaging notification reply ID");
+      const at = messagingTimestamp(input.createdAt ?? this.now(), "notification reply time");
+      this.database.prepare(`
+        INSERT INTO messaging_notification_replies (
+          id, connection_id, channel_generation, origin_id, provider_request_id, provider_message_id,
+          provider_conversation_id, provider_thread_id, session_id, operation_id, run_id, attempt_id,
+          queue_item_id, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+      `).run(
+        id,
+        connection.id,
+        connection.generation,
+        nonBlank(input.originId, "Messaging notification origin ID"),
+        providerRequestId,
+        nonBlank(input.providerMessageId, "Messaging notification reply message ID"),
+        nonBlank(input.providerConversationId, "Messaging notification reply conversation ID"),
+        input.providerThreadId ?? "",
+        nonBlank(input.sessionId, "Session ID"),
+        nonBlank(input.operationId, "Operation ID"),
+        nonBlank(input.runId, "Run ID"),
+        nonBlank(input.attemptId, "Attempt ID"),
+        nonBlank(input.queueItemId, "Queue item ID"),
+        at,
+        at
+      );
+      const inserted = this.database.prepare(
+        "SELECT * FROM messaging_notification_replies WHERE id = ?"
+      ).get(id) as Row;
+      return messagingNotificationReplyFromRow(inserted);
+    });
+  }
+
+  settleMessagingNotificationReply(input: {
+    readonly replyId: string;
+    readonly status: "completed" | "failed" | "cancelled";
+    readonly updatedAt?: number;
+  }): MessagingNotificationReplyRecord {
+    return this.write(() => {
+      const id = nonBlank(input.replyId, "Messaging notification reply ID");
+      const current = this.database.prepare(
+        "SELECT * FROM messaging_notification_replies WHERE id = ?"
+      ).get(id) as Row | undefined;
+      if (current === undefined) throw new StoreError("Messaging notification reply was not found.");
+      const record = messagingNotificationReplyFromRow(current);
+      if (record.status !== "queued") return record;
+      const at = Math.max(record.createdAt, messagingTimestamp(input.updatedAt ?? this.now(), "notification reply settlement time"));
+      this.database.prepare(`
+        UPDATE messaging_notification_replies
+        SET status = ?, updated_at = ?
+        WHERE id = ? AND status = 'queued'
+      `).run(input.status, at, id);
+      const updated = this.database.prepare(
+        "SELECT * FROM messaging_notification_replies WHERE id = ?"
+      ).get(id) as Row;
+      return messagingNotificationReplyFromRow(updated);
+    });
   }
 
   /** Exact creation provenance excludes service workers from ordinary project
@@ -23833,6 +24073,45 @@ function messagingGroupObservationFromRow(row: Row): MessagingGroupObservationRe
     occurredAt: numberValue(row["occurred_at"]),
     createdAt: numberValue(row["created_at"]),
     revision: toBigInt(row["revision"])
+  };
+}
+
+function messagingNotificationOriginFromRow(row: Row): MessagingNotificationOriginRecord {
+  return {
+    id: stringValue(row["id"]),
+    connectionId: stringValue(row["connection_id"]),
+    channelGeneration: numberValue(row["channel_generation"]),
+    channel: enumValue(row["channel"], ["feishu", "lark"] as const),
+    botContextId: stringValue(row["bot_context_id"]),
+    ownerUserId: stringValue(row["owner_user_id"]),
+    providerMessageId: stringValue(row["provider_message_id"]),
+    providerChatId: stringValue(row["provider_chat_id"]),
+    sessionId: stringValue(row["session_id"]),
+    kind: enumValue(row["kind"], ["completed", "waiting_input", "failed"] as const),
+    ...optionalString("runId", row["run_id"]),
+    ...optionalString("interactionId", row["interaction_id"]),
+    createdAt: numberValue(row["created_at"])
+  };
+}
+
+function messagingNotificationReplyFromRow(row: Row): MessagingNotificationReplyRecord {
+  return {
+    id: stringValue(row["id"]),
+    connectionId: stringValue(row["connection_id"]),
+    channelGeneration: numberValue(row["channel_generation"]),
+    originId: stringValue(row["origin_id"]),
+    providerRequestId: stringValue(row["provider_request_id"]),
+    providerMessageId: stringValue(row["provider_message_id"]),
+    providerConversationId: stringValue(row["provider_conversation_id"]),
+    providerThreadId: stringValue(row["provider_thread_id"]),
+    sessionId: stringValue(row["session_id"]),
+    operationId: stringValue(row["operation_id"]),
+    runId: stringValue(row["run_id"]),
+    attemptId: stringValue(row["attempt_id"]),
+    queueItemId: stringValue(row["queue_item_id"]),
+    status: enumValue(row["status"], ["queued", "completed", "failed", "cancelled"] as const),
+    createdAt: numberValue(row["created_at"]),
+    updatedAt: numberValue(row["updated_at"])
   };
 }
 

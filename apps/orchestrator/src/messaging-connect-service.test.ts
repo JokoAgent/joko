@@ -425,7 +425,8 @@ describe("MessagingService", () => {
             chatId: "oc_group",
             activation: contract.FeishuGroupActivation.MENTION
           }],
-          groupPermissionMode: contract.PermissionMode.BYPASS_PERMISSIONS
+          groupPermissionMode: contract.PermissionMode.BYPASS_PERMISSIONS,
+          sessionNotifications: false
         }
       });
       expect(created.connection?.ownerProviderUserId).toBeUndefined();
@@ -493,7 +494,8 @@ describe("MessagingService", () => {
             chatId: "oc_second",
             activation: contract.FeishuGroupActivation.ALWAYS
           })],
-          groupPermissionMode: contract.PermissionMode.ASK
+          groupPermissionMode: contract.PermissionMode.ASK,
+          sessionNotifications: true
         })
       }
     ), context);
@@ -510,7 +512,8 @@ describe("MessagingService", () => {
           chatId: "oc_second",
           activation: contract.FeishuGroupActivation.ALWAYS
         }],
-        groupPermissionMode: contract.PermissionMode.ASK
+        groupPermissionMode: contract.PermissionMode.ASK,
+        sessionNotifications: true
       }
     });
 
