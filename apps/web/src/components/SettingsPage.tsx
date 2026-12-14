@@ -1947,6 +1947,14 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     const current = controllerRef.current;
     if (nativeImportScanOwner(current.state) === scanOwnerKey) await current.refresh();
   }, [scanOwnerKey]);
+  const openExternalImport = (sessionId: string): void => {
+    const isCurrent = () => activeScope.current && nativeImportScanOwner(controllerRef.current.state) === scanOwnerKey;
+    if (!isCurrent()) return;
+    runAction(`open-external-import:${sessionId}`, async () => {
+      await controllerRef.current.refresh();
+      if (isCurrent()) controllerRef.current.navigate({ kind: "session", sessionId }, { isCurrent });
+    });
+  };
   const [scanState, setScanState] = useState<{ readonly key: string; readonly value?: NativeImportScan }>(() => ({
     key: scanCacheKey,
     value: nativeImportScanCache.get(scanCacheKey)
@@ -2585,10 +2593,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         projectDirectory={project?.directory}
         initialJobId={externalJobId}
         locale={controller.state.effectiveLocale}
-        onOpenSession={(sessionId) => {
-          const current = controllerRef.current;
-          if (nativeImportScanOwner(current.state) === scanOwnerKey) current.navigate({ kind: "session", sessionId });
-        }}
+        onOpenSession={openExternalImport}
         onRefreshSessions={refreshExternalImport}
       />
     )}

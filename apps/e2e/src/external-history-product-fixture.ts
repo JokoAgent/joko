@@ -70,8 +70,11 @@ async function verifyHomeImport(page: Page, fixture: RealPiSystemFixture): Promi
   await page.waitForURL(/#\/settings\/import\?job=[a-z0-9-]+/u);
   const panel = page.getByTestId("external-import-job");
   await panel.getByText("Import finished: 3 ready · 0 need folder · 0 failed", { exact: true }).waitFor();
+  const historyTitle = "History from project task 4";
+  const imported = fixture.application.store.listSessions().find(session => session.descriptor.title === historyTitle);
+  expect(imported).toBeDefined();
   await panel.getByTestId("external-import-item-pi:home-4").getByRole("button", { name: "Open task", exact: true }).click();
-  await page.getByText("History from project task 4", { exact: true }).last().waitFor();
+  await verifyOpenHistory(page, historyTitle, imported!.descriptor.id);
   expect(fixture.application.store.listSessions()).toHaveLength(3);
 }
 
@@ -94,11 +97,20 @@ async function verifyProjectImport(page: Page, fixture: RealPiSystemFixture): Pr
   await panel.getByRole("button", { name: "Import selected (1)", exact: true }).click();
   const batch = panel.getByTestId("external-import-job");
   await batch.getByText("Import finished: 1 ready · 0 need folder · 0 failed", { exact: true }).waitFor();
-  await batch.getByTestId("external-import-item-pi:scoped-recent").getByRole("button", { name: "Open task", exact: true }).click();
-  await page.getByText("Scoped history recent", { exact: true }).last().waitFor();
+  const historyTitle = "Scoped history recent";
   const sessions = fixture.application.store.listSessions();
   expect(sessions).toHaveLength(4);
-  expect(sessions.find(session => session.descriptor.title === "Scoped history recent")?.descriptor).toMatchObject({
+  const imported = sessions.find(session => session.descriptor.title === historyTitle);
+  expect(imported?.descriptor).toMatchObject({
     backendId: "pi", targetId: "workspace-real-pi"
   });
+  await batch.getByTestId("external-import-item-pi:scoped-recent").getByRole("button", { name: "Open task", exact: true }).click();
+  await verifyOpenHistory(page, historyTitle, imported!.descriptor.id);
+}
+
+async function verifyOpenHistory(page: Page, title: string, sessionId: string): Promise<void> {
+  const task = page.getByRole("main", { name: title, exact: true });
+  await task.waitFor();
+  expect(await task.getAttribute("data-input-session-id")).toBe(sessionId);
+  await task.locator(".timeline").getByText(title, { exact: true }).waitFor();
 }

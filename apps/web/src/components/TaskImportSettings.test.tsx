@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import type { ExternalSessionImportClient } from "@joko/connection-transport";
-import { ScanExternalSessionsResponseSchema } from "@joko/contracts";
+import { ExternalSessionImportJobSchema, ScanExternalSessionsResponseSchema } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
@@ -327,6 +327,31 @@ describe("TaskImportSettings", () => {
     await render("missing");
     expect(host.textContent).toContain("settings.sessionImport.projectUnavailable");
     expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("refreshes the saved external task before opening it when the project changes: %s", async (changed) => {
+    const refreshed = deferred<void>();
+    const navigate = vi.fn<AppController["navigate"]>();
+    const current = controller({ scanNativeSessionCatalog: async () => catalog([]), refresh: () => refreshed.promise });
+    const key = "pi:scoped";
+    const external: ExternalSessionImportClient = {
+      scan: async () => create(ScanExternalSessionsResponseSchema, { candidates: [{ key, title: "Imported project task" }] }),
+      getJob: async () => create(ExternalSessionImportJobSchema, { requestId: "saved-batch", status: "done",
+        items: [{ key, title: "Imported project task", sessionId: "original-imported-task", status: "ready" }] }),
+      start: vi.fn(), cancel: vi.fn(), relocate: vi.fn(), async *watch() {}
+    };
+    let opened: Promise<void> | undefined;
+    const { host, render } = projectImportFixture({ ...current, navigate, externalSessionImport: () => external },
+      `external-open-${changed}`, (_key, action) => { opened = action(); }, false, "saved-batch");
+    await render("orchard");
+    await waitFor(() => host.querySelector('[data-testid="external-import-item-pi:scoped"]') !== null);
+    await act(async () => buttonWithText(host, "Open task").click());
+    expect(current.refresh).toHaveBeenCalledOnce();
+    expect(navigate).not.toHaveBeenCalled();
+    if (changed) await render("pear");
+    await act(async () => { refreshed.resolve(undefined); await opened; });
+    if (changed) expect(navigate).not.toHaveBeenCalled();
+    else expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "original-imported-task" }, { isCurrent: expect.any(Function) });
   });
 
   it("starts exactly 50 eligible imports totaling exactly 1 GiB without a bulk review", async () => {
@@ -1105,7 +1130,7 @@ describe("TaskImportSettings", () => {
   });
 });
 
-function projectImportFixture(current: AppController, key: string, runAction: RunAction, catalogSupported = true) {
+function projectImportFixture(current: AppController, key: string, runAction: RunAction, catalogSupported = true, externalJobId?: string) {
   const source = backend(key, catalogSupported, "Local source");
   const targets = ["Orchard", "Pear"].map((name) => ({
     id: name.toLowerCase(), backendId: source.id, name, workspaceId: "workspace-" + name, workspaceName: name,
@@ -1124,7 +1149,7 @@ function projectImportFixture(current: AppController, key: string, runAction: Ru
   roots.push(root);
   const clear = vi.fn();
   const render = (projectId?: string) => act(async () => root.render(<TaskImportSettings
-    controller={current} snapshot={snapshot} projectId={projectId} onClearProject={clear}
+    controller={current} snapshot={snapshot} projectId={projectId} externalJobId={externalJobId} onClearProject={clear}
     runAction={runAction} onSuccess={() => undefined} t={t}
   />));
   return { host, render, clear };
