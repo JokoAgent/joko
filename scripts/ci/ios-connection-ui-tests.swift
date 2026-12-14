@@ -636,8 +636,11 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedExternalImport()
     }
 
-    private func tapModelControl(_ element: XCUIElement) {
-        wait(element, "exists == true AND enabled == true", timeout: 15)
+    private func tapModelControl(_ element: XCUIElement, _ name: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 15), .completed,
+                       "The paired task flow could not reach \(name).", file: file, line: line)
         element.tap()
     }
 
@@ -645,9 +648,9 @@ final class JokoConnectionUITests: XCTestCase {
         let vision = app.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", #"Show models: .*\bVision\b.*"#)).firstMatch
         let test = app.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", #"Show models: .*\bTest\b.*"#)).firstMatch
         let multimodal = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Test Multimodal")).firstMatch
-        tapModelControl(vision)
+        tapModelControl(vision, "the Vision provider filter")
         XCTAssertTrue(multimodal.waitForExistence(timeout: 10), "The other provider must have its own visible model.")
-        tapModelControl(test)
+        tapModelControl(test, "the Test provider filter")
         wait(test, "selected == true")
         let base = app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES[c] %@", "Test Text.*Saved favorite.*Effort Off.*")).firstMatch
         let fast = app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES[c] %@", "Test Text.*Saved favorite.*Effort Medium.*Fast.*")).firstMatch
@@ -665,24 +668,35 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func checkPairedModelFavorites() throws {
-        tapModelControl(app.buttons["Task actions"].firstMatch)
-        tapModelControl(app.buttons["Controls"].firstMatch)
+        tapModelControl(app.buttons["Task actions"].firstMatch, "Task actions")
+        let firstAction = app.buttons["Rename"].firstMatch
+        let controls = app.buttons["Controls"].firstMatch
+        if !controls.exists || !controls.isHittable {
+            wait(firstAction, "exists == true AND hittable == true", timeout: 15)
+            // SwiftUI's task options Form can materialize rows only after scrolling the presented sheet.
+            let form = app.collectionViews.containing(.button, identifier: "Rename").firstMatch
+            for _ in 0..<6 where !controls.exists || !controls.isHittable {
+                if form.exists && form.isHittable { form.swipeUp() } else { app.swipeUp() }
+            }
+        }
+        wait(controls, "exists == true AND hittable == true", timeout: 10)
+        tapModelControl(controls, "Controls in the task options sheet")
         let fast = inspectModelFavorites()
         screenshot("14-task-model-favorites")
-        tapModelControl(fast)
+        tapModelControl(fast, "the medium-effort fast favorite")
         let apply = app.buttons["Apply model settings"].firstMatch
         wait(apply, "exists == true AND enabled == true")
         try requireModelPickerReceipt("staged")
-        tapModelControl(apply)
+        tapModelControl(apply, "Apply model settings")
         wait(app.buttons["Close task controls"].firstMatch, "exists == false", timeout: 20)
         try requireModelPickerReceipt("applied")
 
-        tapModelControl(app.buttons["Back to Tasks"].firstMatch)
+        tapModelControl(app.buttons["Back to Tasks"].firstMatch, "Back to Tasks after applying a model")
         let newTask = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "New task", "New")).firstMatch
-        tapModelControl(newTask)
+        tapModelControl(newTask, "New task")
         let project = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Project Pi-like Fake target")).firstMatch
-        tapModelControl(project)
-        tapModelControl(app.buttons["Model"].firstMatch)
+        tapModelControl(project, "the original project on the new-task form")
+        tapModelControl(app.buttons["Model"].firstMatch, "Model on the new-task form")
         _ = inspectModelFavorites()
         screenshot("15-new-task-model-favorites")
         try requireModelPickerReceipt("new-task")
@@ -694,10 +708,10 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func checkPairedExternalImport() throws {
-        tapModelControl(app.buttons["Model"].firstMatch)
-        tapModelControl(app.buttons["Back to Tasks"].firstMatch)
-        tapModelControl(app.buttons["Open menu"].firstMatch)
-        tapModelControl(app.buttons["Settings"].firstMatch)
+        tapModelControl(app.buttons["Model"].firstMatch, "the open new-task model picker")
+        tapModelControl(app.buttons["Back to Tasks"].firstMatch, "Back to Tasks from the new-task form")
+        tapModelControl(app.buttons["Open menu"].firstMatch, "Open menu")
+        tapModelControl(app.buttons["Settings"].firstMatch, "Settings")
         let open = app.buttons["Import from other AI tools"].firstMatch
         for _ in 0..<6 where !open.exists || !open.isHittable { app.swipeUp() }
         wait(open, "exists == true AND hittable == true", timeout: 15)
@@ -707,15 +721,15 @@ final class JokoConnectionUITests: XCTestCase {
         let codexTitle = "Codex project history checkpoint"
         let pi = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND identifier BEGINSWITH 'mobile-session-import-row-'", piTitle)).firstMatch
         let codex = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND identifier BEGINSWITH 'mobile-session-import-row-'", codexTitle)).firstMatch
-        tapModelControl(app.buttons["Pi (1)"].firstMatch)
-        tapModelControl(pi)
+        tapModelControl(app.buttons["Pi (1)"].firstMatch, "the Pi source filter")
+        tapModelControl(pi, "the original Pi history")
         XCTAssertFalse(codex.exists)
-        tapModelControl(app.buttons["Codex (1)"].firstMatch)
-        tapModelControl(codex)
+        tapModelControl(app.buttons["Codex (1)"].firstMatch, "the Codex source filter")
+        tapModelControl(codex, "the original Codex history")
         XCTAssertFalse(pi.exists)
-        tapModelControl(app.buttons["Import (2)"].firstMatch)
+        tapModelControl(app.buttons["Import (2)"].firstMatch, "Import (2)")
         try requireExternalImportReceipt("staged")
-        tapModelControl(app.buttons["Confirm import (2)"].firstMatch)
+        tapModelControl(app.buttons["Confirm import (2)"].firstMatch, "Confirm import (2)")
         XCTAssertTrue(app.staticTexts["Importing 2 tasks"].firstMatch.waitForExistence(timeout: 20))
         screenshot("16-cross-project-import-progress")
         try requireExternalImportReceipt("running")
