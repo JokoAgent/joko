@@ -23,6 +23,9 @@ import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
 import { editImageAttachment, materializeImageAttachment } from "../image-attachment.js";
 import { sameImageAnnotationStrokes } from "../image-annotations.js";
 import { WorkspaceImageLightbox } from "./WorkspaceImageLightbox.js";
+import { NativeFileActionsMenu, type NativeArtifactFileActions } from "./NativeFileCopyMenu.js";
+import { captureNativeFileOpen, NATIVE_FILE_OPEN_MAXIMUM_BYTES, openNativeArtifactFile, openNativeArtifactFileWithApplication } from "../native-file-actions.js";
+import { readPartnerNetworkAttachmentBytes } from "../partner-network-media.js";
 import { NetworkPlanCard, NetworkPlanFollowUp, NetworkProjectSetting } from "./PartnerNetworkPlan.js";
 import { NetworkOwnerControls } from "./PartnerNetworkOwnerControls.js";
 import { readNetworkDraft, writeNetworkDraft, type NetworkComposerDraft } from "../partner-network-drafts.js";
@@ -676,7 +679,10 @@ function NetworkFailureNotice({ jobs, room, locale }: { jobs?: readonly wire.Par
     {room?.members.find(actor => actor.id === job.actorId)?.name}: {wire.partnerNetworkFailureMessage(job.failureCode, locale)}</p>)}</>;
 }
 function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, download }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; attachment: wire.PartnerNetworkAttachment; owner: string; previewAllowed: boolean; m: Copy; t: Translator; download(): void }) {
-  const anchor = useRef<HTMLDivElement>(null), [source, setSource] = useState<string>(), [error, setError] = useState(false), [open, setOpen] = useState(false);
+  const mediaOwner = JSON.stringify([owner, target.roomId, target.joinId, attachment.id, attachment.name, attachment.mediaType, attachment.sizeBytes.toString()]);
+  const anchor = useRef<HTMLDivElement>(null), thumbnail = useRef<HTMLButtonElement>(null);
+  const [loaded, setLoaded] = useState<{ owner: string; url: string }>(), [error, setError] = useState(false), [opened, setOpened] = useState<string>();
+  const source = loaded?.owner === mediaOwner ? loaded.url : undefined;
   const preview = useRef<AbortController | undefined>(undefined), [previewing, setPreviewing] = useState(false);
   const htmlViewer = previewAllowed && wire.partnerNetworkHtmlName(attachment.name) && attachment.sizeBytes > 0n && attachment.sizeBytes <= BigInt(wire.PARTNER_NETWORK_HTML_LIMIT) ? window.jokoDesktop?.partnerNetworkHtml : undefined;
   useEffect(() => () => { preview.current?.abort(); }, [api, owner, htmlViewer, target.roomId, target.joinId, attachment.id, attachment.name, attachment.mediaType, attachment.sizeBytes]);
@@ -695,19 +701,37 @@ function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, do
       try { if (attachment.sizeBytes > 20n * 1024n * 1024n) throw new Error(); const chunks: Uint8Array<ArrayBuffer>[] = []; let offset = 0n;
         while (offset < attachment.sizeBytes) { const response = await api.mediaPartnerNetwork({ ...target, action: "read", mediaId: attachment.id, offset }, { signal: scope.signal }); scope.signal.throwIfAborted();
           if (response.offset !== offset + BigInt(response.data.length) || !response.data.length || response.offset > attachment.sizeBytes) throw new Error(); chunks.push(Uint8Array.from(response.data)); offset = response.offset; }
-        scope.signal.throwIfAborted(); url = URL.createObjectURL(new Blob(chunks, { type: attachment.mediaType })); setSource(url);
+        scope.signal.throwIfAborted(); url = URL.createObjectURL(new Blob(chunks, { type: attachment.mediaType })); setLoaded({ owner: mediaOwner, url });
       } catch { if (!scope.signal.aborted) setError(true); }
     };
     const observer = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { observer?.disconnect(); void load(); } }, { rootMargin: "200px" });
     if (observer && anchor.current) observer.observe(anchor.current); else void load();
     return () => { scope.abort(); observer?.disconnect(); if (url) URL.revokeObjectURL(url); };
-  }, [api, owner, attachment.id, htmlViewer]);
-  return <div ref={anchor} className="partner-network-media">{image && !htmlViewer ? source ? <button type="button" className="partner-network-photo" onClick={() => setOpen(true)}><img src={source} alt={attachment.name} /></button> : <span>{attachment.name} · {error ? m.unavailable : m.loading}</span> : <>
+  }, [api, mediaOwner, image, htmlViewer]);
+  const loadNativeFile = async (signal: AbortSignal) => new Blob([
+    await readPartnerNetworkAttachmentBytes(api, target, attachment, NATIVE_FILE_OPEN_MAXIMUM_BYTES, signal)
+  ], { type: attachment.mediaType });
+  const actions: NativeArtifactFileActions | undefined = previewAllowed ? {
+    openFile: async (_id, name, size, context) => {
+      const host = captureNativeFileOpen();
+      if (!host) return { status: "unavailable" };
+      if (size > NATIVE_FILE_OPEN_MAXIMUM_BYTES) return { status: "failed", reason: "capacity" };
+      return openNativeArtifactFile(await loadNativeFile(context.signal), name, context, host);
+    },
+    openFileWithApplication: async (_id, name, size, list, application, context) => {
+      if (size > NATIVE_FILE_OPEN_MAXIMUM_BYTES) return { status: "failed", reason: "capacity" };
+      return openNativeArtifactFileWithApplication(await loadNativeFile(context.signal), name, list, application, context);
+    }
+  } : undefined;
+  return <div ref={anchor} className="partner-network-media">{image && !htmlViewer ? source ? <button ref={thumbnail} type="button" className="partner-network-photo" onClick={() => setOpened(mediaOwner)}><img src={source} alt={attachment.name} /></button> : <span>{attachment.name} · {error ? m.unavailable : m.loading}</span> : <>
     {htmlViewer && <Button onClick={() => { void showHtml(); }}>{previewing ? t("common.close") : t("partnerNetwork.previewHtml", { name: attachment.name })}</Button>}
     <Button onClick={download}>{attachment.name} · {m.download}</Button>
     {htmlViewer && error && <span role="alert">{m.unavailable}</span>}
   </>}
-    {open && source && <WorkspaceImageLightbox ownerKey={`${owner}:${attachment.id}`} src={source} name={attachment.name} mediaType={attachment.mediaType} showZoomControls onClose={() => setOpen(false)} onDownload={() => download()}
+    {opened === mediaOwner && source && <WorkspaceImageLightbox ownerKey={mediaOwner} src={source} name={attachment.name} mediaType={attachment.mediaType}
+      showZoomControls returnFocus={thumbnail.current ?? undefined} onClose={() => setOpened(undefined)} onDownload={() => download()}
+      toolbarActions={close => <NativeFileActionsMenu actions={actions} artifactId={attachment.id} blobId={attachment.id} name={attachment.name}
+        byteSize={Number(attachment.sizeBytes)} sourceRevealAvailable={false} ownerKey={mediaOwner} onOpened={close} t={t} />}
       labels={{ close: m.close, copy: m.copy, copied: t("workspace.imageCopied"), copyFailed: t("workspace.imageCopyFailed"), saveAs: t("workspace.imageSaveAs"), saveFailed: t("workspace.imageSaveFailed"), annotate: t("workspace.imageAnnotate"), discardAnnotation: t("workspace.imageDiscardAnnotation"), undoAnnotation: t("workspace.imageUndoAnnotation"), sendToChat: t("workspace.imageSendToChat"), sendFailed: t("workspace.imageSendFailed"), zoomIn: t("timeline.zoomIn"), zoomOut: t("timeline.zoomOut"), fitImage: t("timeline.fitImage"), actualSize: t("timeline.actualSize"), loading: m.loading, unavailable: m.unavailable }} />}
   </div>;
 }

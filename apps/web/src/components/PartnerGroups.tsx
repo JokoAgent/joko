@@ -19,7 +19,7 @@ import { editImageAttachment, materializeImageAttachment } from "../image-attach
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { TimelineTextAttachmentLightbox } from "./TimelineTextAttachmentLightbox.js";
 import { timelineArtifactSupportsTextPreview } from "./timeline-text-attachment.js";
-import { NativeArtifactFileActionsMenu } from "./NativeFileCopyMenu.js";
+import { NativeArtifactFileActionsMenu, NativeFileActionsContext } from "./NativeFileCopyMenu.js";
 import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
 import { localProjectPickerOwner, sameProjectPickerOwner } from "./ProjectEditor.js";
 import { InteractionDialog } from "./InteractionDialog.js";
@@ -223,7 +223,10 @@ function GroupAttachments({ message, view, controller, m, t }: { message: groupW
     <ArtifactDownloadButton ownerKey={`${ownerKey}:${item.id}`} connectionOwner={controller.state.activeProfile} label={item.name} errorLabel={m.unavailable}
       action={context => controller.downloadArtifact(item.blob!.blobId, item.name, context)}><Paperclip />{item.name}</ArtifactDownloadButton>
     <NativeArtifactFileActionsMenu actions={actions} artifact={artifact} ownerKey={`${ownerKey}:${item.id}:native-file`} t={t} />
-  </div>; })}{open && <TimelineImageLightbox ownerKey={ownerKey} images={images} startImageId={open.id} returnFocus={open.trigger} t={t} loadUrl={load} onDownload={controller.downloadArtifact} onClose={() => setOpen(undefined)} />}
+  </div>; })}{open && <NativeFileActionsContext.Provider value={controller.state.connectionState === "connected" ? actions : undefined}>
+    <TimelineImageLightbox ownerKey={ownerKey} images={images} startImageId={open.id} returnFocus={open.trigger} t={t}
+      loadUrl={load} onDownload={controller.downloadArtifact} onClose={() => setOpen(undefined)} />
+  </NativeFileActionsContext.Provider>}
     {textPreview && <TimelineTextAttachmentLightbox ownerKey={`${ownerKey}:${textPreview.artifact.id}`} artifact={textPreview.artifact} returnFocus={textPreview.trigger}
       loadUrl={load} onDownload={controller.downloadArtifact} onClose={() => setTextPreview(undefined)}
       toolbarActions={close => <NativeArtifactFileActionsMenu actions={actions} artifact={textPreview.artifact} ownerKey={`${ownerKey}:${textPreview.artifact.id}:preview-file`} onOpened={close} t={t} />}

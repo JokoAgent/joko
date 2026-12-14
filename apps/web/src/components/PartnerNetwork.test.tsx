@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Blob as NodeBlob } from "node:buffer";
 import { webcrypto } from "node:crypto";
 import { locks } from "node:worker_threads";
 import { act, type ReactNode } from "react";
@@ -124,6 +125,49 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
     expect(viewer.close).toHaveBeenCalledExactlyOnceWith(requestId);
     expect(view.element.textContent).not.toContain("partnerNetwork.previewHtml");
+  });
+
+  it("keeps the original room image preview until its native open receipt succeeds", async () => {
+    const f = setup(), bytes = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZfekAAAAASUVORK5CYII=", "base64"));
+    const photo = create(wire.PartnerNetworkAttachmentSchema, {
+      id: "media:photo", name: "original room image.png", mediaType: "image/png", sizeBytes: BigInt(bytes.length)
+    });
+    const read = vi.fn(async (_input: wire.MediaPartnerNetworkRequest) => create(wire.MediaPartnerNetworkResponseSchema,
+      { attachment: photo, offset: photo.sizeBytes, complete: true, data: bytes }));
+    Object.assign(f.api, { mediaPartnerNetwork: read });
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "image-message", authorId: room.selfId, sequence: 1n, attachments: [photo] }));
+    const openFile = vi.fn<NonNullable<Window["jokoDesktop"]>["openFile"]>()
+      .mockResolvedValueOnce({ status: "unknown" }).mockResolvedValueOnce({ status: "opened" });
+    vi.stubGlobal("jokoDesktop", { capabilities: ["files.open"], openFile, cancelFileOpen: vi.fn(async () => undefined) });
+    vi.stubGlobal("Blob", NodeBlob);
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = () => "blob:original-room-image";
+      static revokeObjectURL = () => undefined;
+    });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const thumbnail = view.element.querySelector<HTMLButtonElement>(".partner-network-photo")!;
+    await act(async () => thumbnail.click());
+    const dialog = () => document.querySelector<HTMLElement>('.workspace-image-lightbox[role="dialog"]');
+    const open = () => button("media.openFile", dialog()!);
+
+    read.mockResolvedValueOnce(create(wire.MediaPartnerNetworkResponseSchema, {
+      attachment: { ...photo, id: "different-room-photo" }, offset: photo.sizeBytes, complete: true, data: bytes
+    }));
+    await act(async () => { open().click(); await settle(); });
+    expect(openFile).not.toHaveBeenCalled();
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("media.fileOpenFailed");
+    await act(async () => { open().click(); await settle(); });
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("media.fileOpenUnknown");
+    await act(async () => { open().click(); await new Promise(resolve => setTimeout(resolve, 220)); });
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(thumbnail);
+    expect(openFile).toHaveBeenCalledTimes(2);
+    expect(openFile.mock.calls.map(([request]) => request.file)).toEqual([
+      { name: photo.name, mediaType: photo.mediaType, bytes }, { name: photo.name, mediaType: photo.mediaType, bytes }
+    ]);
+    expect(read.mock.calls.map(([request]) => request)).toEqual(Array.from({ length: 4 }, () => ({
+      roomId: room.id, joinId: "", action: "read", mediaId: photo.id, offset: 0n
+    })));
   });
   it("lets a slow earlier history page reach the conversation across periodic refreshes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

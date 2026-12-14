@@ -344,6 +344,11 @@ jobs:
         run: |
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerAutonomyPanel.test.tsx src/components/PartnerGlanceComputers.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerGlanceSheet.test.tsx
+      - name: Verify the native open receipt for an original room image
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/partner-network-html-preview.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerNetwork.test.tsx -t 'HTML attachment|room image preview'
       - name: Check Partner snooze on Web and Mobile and wake with a public Pi reply
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -1608,7 +1613,7 @@ jobs:
       - name: Verify confirmed native file open receipts in attachment previews
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeFileCopyMenu.test.tsx src/components/Timeline.viewport.test.tsx -t 'closes only the current gallery|keeps a text attachment preview|retires the chosen Windows'
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeFileCopyMenu.test.tsx src/components/Timeline.viewport.test.tsx src/components/PartnerNetwork.test.tsx -t 'closes only the current gallery|keeps a text attachment preview|retires the chosen Windows|keeps the original room image preview'
 
       - name: Check the loaded glTF maximize control and transparent image in Chromium
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
