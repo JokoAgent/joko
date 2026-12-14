@@ -304,7 +304,9 @@ describe("connection credential lifecycle", () => {
 
   it.each([DeviceKind.DESKTOP, DeviceKind.WEB])("reports live native default names only for an authenticated Desktop Device %s", async (kind) => {
     const getInfo = vi.fn(async () => ({ defaultDeviceName: "First OS name" }));
-    vi.stubGlobal("window", { jokoDesktop: { appInfo: { get: getInfo } } });
+    vi.stubGlobal("window", Object.assign(new EventTarget(), {
+      navigator: { onLine: true }, jokoDesktop: { appInfo: { get: getInfo } }
+    }));
     const requests: GetSnapshotRequest[] = [];
     const snapshots: ReturnType<typeof mapSnapshot>[] = [];
     const calls: string[] = [];
