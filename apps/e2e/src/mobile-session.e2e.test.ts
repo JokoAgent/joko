@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
@@ -53,6 +53,73 @@ class MobileMessageFixtureAdapter extends InstrumentedFakeAdapter {
     });
     await super.send(input, context);
   }
+}
+
+interface RetainedMobileInput {
+  readonly operationId: string;
+  readonly state: string;
+  readonly queueReceipt?: { readonly queueItemId: string; readonly runId: string };
+  readonly timelineAnchor?: { readonly precedingEventIds: readonly string[] };
+}
+
+interface PairedMobilePhone {
+  readonly state: { readonly status: string; readonly activeProfileId?: string; readonly detail?: Snapshot;
+    readonly newTaskOutbox?: readonly { operationId: string; profileId: string; name: string }[] };
+  start(): Promise<void>;
+  requestPairing(origin: string, name: string): Promise<string>;
+  pair(origin: string, code: string, name: string): Promise<void>;
+  connectSaved(profileId: string): Promise<void>;
+  select(task: string): Promise<void>;
+  create(target: string, name: string, input: unknown): Promise<{ queued?: boolean; created: boolean; sent: boolean }>;
+  send(input: unknown, options: { operationId: string }): Promise<boolean>;
+  refresh(): Promise<void>;
+  refreshQueuedNewTasks(): Promise<void>;
+  taskOutboxItems(): readonly RetainedMobileInput[];
+  dispose(): void;
+}
+
+async function mobileDiskStorage(directory: string) {
+  await mkdir(directory);
+  const file = (key: string) => join(directory, `${Buffer.from(key).toString("base64url")}.data`);
+  const removeItem = (key: string) => rm(file(key), { force: true });
+  return {
+    getItem: async (key: string) => {
+      try { return await readFile(file(key), "utf8"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+    },
+    setItem: async (key: string, value: string) => {
+      const staging = join(directory, randomUUID());
+      await writeFile(staging, value);
+      await rename(staging, file(key));
+    },
+    removeItem,
+    getAllKeys: async () => (await readdir(directory)).filter(entry => entry.endsWith(".data"))
+      .map(entry => Buffer.from(entry.slice(0, -5), "base64url").toString()),
+    multiRemove: async (keys: readonly string[]) => { await Promise.all(keys.map(removeItem)); }
+  };
+}
+
+async function pairedMobilePhoneFactory(root: string) {
+  type Driver = Awaited<ReturnType<typeof mobileDiskStorage>>;
+  type DraftStore = { queuedCreations(profileId: string): Promise<readonly {
+    draft: { targetId: string; name: string; input: { text: string } }
+  }[]> };
+  const [{ mobileNetwork }, { MobileClient }, { createMobileStorage }, { MobileOfflineCache }, { MobileComposerDraftStore },
+    { MobileNewTaskDraftStore }, { plainTextMobileComposerDraft }, plain, secure] = await Promise.all([
+    vi.importActual<{ mobileNetwork: unknown }>("../../mobile/src/network.js"),
+    vi.importActual<{ MobileClient: new (...args: unknown[]) => PairedMobilePhone }>("../../mobile/src/mobile-client.js"),
+    vi.importActual<{ createMobileStorage(plain: Driver, secure: Driver & { isAvailable(): Promise<boolean> }): unknown }>("../../mobile/src/connection-storage.js"),
+    vi.importActual<{ MobileOfflineCache: new (driver: Driver, now: () => number, id: () => string) => unknown }>("../../mobile/src/mobile-offline-cache.js"),
+    vi.importActual<{ MobileComposerDraftStore: new (driver: Driver) => unknown }>("../../mobile/src/composer-draft-store.js"),
+    vi.importActual<{ MobileNewTaskDraftStore: new (driver: Driver) => DraftStore }>("../../mobile/src/new-task-draft-store.js"),
+    vi.importActual<{ plainTextMobileComposerDraft(text: string): unknown }>("../../mobile/src/mobile-composer-document.js"),
+    mobileDiskStorage(join(root, "phone-plain")), mobileDiskStorage(join(root, "phone-secure"))
+  ]);
+  return { plainTextMobileComposerDraft, queuedCreations: (profileId: string) => new MobileNewTaskDraftStore(plain).queuedCreations(profileId),
+    phone: () => new MobileClient(mobileNetwork,
+    createMobileStorage(plain, { ...secure, isAvailable: async () => true }), { scan: async () => [] }, randomUUID,
+    "android", Date.now, undefined, new MobileNewTaskDraftStore(plain), new MobileComposerDraftStore(plain), undefined, undefined,
+    undefined, undefined, undefined, new MobileOfflineCache(plain, Date.now, randomUUID)) };
 }
 
 class MobileInteractionFixtureAdapter extends InstrumentedFakeAdapter {
@@ -243,55 +310,15 @@ describe("native mobile device through the durable product chain", () => {
   });
 
   it("keeps the original paused online input anchored after a cold mobile connection", async () => {
-    interface Driver {
-      getItem(key: string): Promise<string | null>;
-      setItem(key: string, value: string): Promise<void>;
-      removeItem(key: string): Promise<void>;
-      getAllKeys(): Promise<string[]>;
-      multiRemove(keys: readonly string[]): Promise<void>;
-    }
-    interface RetainedInput {
-      readonly operationId: string;
-      readonly state: string;
-      readonly queueReceipt?: { readonly queueItemId: string; readonly runId: string };
-      readonly timelineAnchor?: { readonly precedingEventIds: readonly string[] };
-    }
-    interface Phone {
-      readonly state: { readonly activeProfileId?: string; readonly detail?: Snapshot };
-      start(): Promise<void>;
-      requestPairing(origin: string, name: string): Promise<string>;
-      pair(origin: string, code: string, name: string): Promise<void>;
-      connectSaved(profileId: string): Promise<void>;
-      select(task: string): Promise<void>;
-      send(input: unknown, options: { operationId: string }): Promise<boolean>;
-      refresh(): Promise<void>;
-      taskOutboxItems(): readonly RetainedInput[];
-      dispose(): void;
-    }
-    const [{ mobileNetwork }, { MobileClient }, { createMobileStorage }, { MobileOfflineCache }, { MobileComposerDraftStore },
-      { plainTextMobileComposerDraft }, { projectMobilePendingOutboxRows }, { timelineRows }] = await Promise.all([
-      vi.importActual<{ mobileNetwork: unknown }>("../../mobile/src/network.js"),
-      vi.importActual<{ MobileClient: new (...args: unknown[]) => Phone }>("../../mobile/src/mobile-client.js"),
-      vi.importActual<{ createMobileStorage(plain: Driver, secure: Driver & { isAvailable(): Promise<boolean> }): unknown }>("../../mobile/src/connection-storage.js"),
-      vi.importActual<{ MobileOfflineCache: new (driver: Driver, now: () => number, id: () => string) => unknown }>("../../mobile/src/mobile-offline-cache.js"),
-      vi.importActual<{ MobileComposerDraftStore: new (driver: Driver) => unknown }>("../../mobile/src/composer-draft-store.js"),
-      vi.importActual<{ plainTextMobileComposerDraft(text: string): unknown }>("../../mobile/src/mobile-composer-document.js"),
-      vi.importActual<{ projectMobilePendingOutboxRows(rows: readonly unknown[], records: readonly RetainedInput[], connected: boolean,
+    fixture = await OrchestratorE2eFixture.start({ createAdapter: profile => new MobileMessageFixtureAdapter(profile), collaborationGoals: true });
+    const active = fixture;
+    const [{ phone, plainTextMobileComposerDraft }, { projectMobilePendingOutboxRows }, { timelineRows }] = await Promise.all([
+      pairedMobilePhoneFactory(active.rootDirectory),
+      vi.importActual<{ projectMobilePendingOutboxRows(rows: readonly unknown[], records: readonly RetainedMobileInput[], connected: boolean,
         events: readonly Event[]): readonly { eventId: string; pendingSend?: { outboxId: string; phase: string } }[] }>("../../mobile/src/mobile-pending-send.js"),
       vi.importActual<{ timelineRows(events: readonly Event[]): readonly unknown[] }>("../../mobile/src/timeline.js")
     ]);
-    const driver = (): Driver => {
-      const values = new Map<string, string>();
-      return { getItem: async key => values.get(key) ?? null, setItem: async (key, value) => { values.set(key, value); },
-        removeItem: async key => { values.delete(key); }, getAllKeys: async () => [...values.keys()],
-        multiRemove: async keys => { for (const key of keys) values.delete(key); } };
-    };
-    const plain = driver(), secure = { ...driver(), isAvailable: async () => true };
-    const phone = () => new MobileClient(mobileNetwork, createMobileStorage(plain, secure), { scan: async () => [] }, randomUUID,
-      "android", Date.now, undefined, undefined, new MobileComposerDraftStore(plain), undefined, undefined, undefined, undefined,
-      undefined, new MobileOfflineCache(plain, Date.now, randomUUID));
-    fixture = await OrchestratorE2eFixture.start({ createAdapter: profile => new MobileMessageFixtureAdapter(profile), collaborationGoals: true });
-    const active = fixture, owner = await active.pair("Original paused input owner");
+    const owner = await active.pair("Original paused input owner");
     const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
       createSessionMutation({ backendId: active.adapter().id, targetId: active.targetId(), displayName: "Paused input recovery" })));
     const generation = () => BigInt(active.application.store.getSession(sessionId).descriptor.binding.generation);
@@ -302,7 +329,7 @@ describe("native mobile device through the durable product chain", () => {
     const queue = async () => (await owner.clients.queue.getQueueControl({ sessionId })).queueControl!;
     expect((await submit(owner.clients.operation, owner.connectionId, pauseQueueMutation(await queue()))).state).toBe(OperationState.SUCCEEDED);
     const original = phone();
-    let cold: Phone | undefined;
+    let cold: PairedMobilePhone | undefined;
     try {
       await original.start();
       const challenge = await original.requestPairing(active.baseUrl, "Paused input phone");
@@ -316,7 +343,7 @@ describe("native mobile device through the durable product chain", () => {
       expect(await original.send(plainTextMobileComposerDraft(text), { operationId })).toBe(true);
       const [item] = active.application.store.listQueueItems({ sessionId }).filter(record => record.operationId === operationId);
       expect(item).toMatchObject({ state: "accepted", body: { text } });
-      const assertOriginal = (client: Phone) => {
+      const assertOriginal = (client: PairedMobilePhone) => {
         const [record] = client.taskOutboxItems();
         expect(record).toMatchObject({ operationId, state: "accepted",
           queueReceipt: { queueItemId: item!.id, runId: item!.runId }, timelineAnchor: { precedingEventIds: expect.arrayContaining([priorReply!.eventId]) } });
@@ -348,6 +375,75 @@ describe("native mobile device through the durable product chain", () => {
       expect(active.adapter().sendCalls.filter(input => input.text === text)).toHaveLength(1);
     } finally { original.dispose(); cold?.dispose(); }
   }, 45_000);
+
+  it("creates each original offline mobile task and first input once after a disk reopen", async () => {
+    fixture = await OrchestratorE2eFixture.start({ createAdapter: profile => new MobileMessageFixtureAdapter(profile) });
+    const active = fixture, store = active.application.store, targetId = active.targetId();
+    const manager = await active.pair("Offline creation inspector"), deviceName = "Offline creation phone";
+    const { phone, plainTextMobileComposerDraft, queuedCreations } = await pairedMobilePhoneFactory(active.rootDirectory);
+    const original = phone();
+    let restored: PairedMobilePhone | undefined;
+    let resume: ReturnType<OrchestratorE2eFixture["suspendPublicClientConnection"]> | undefined;
+    try {
+      await original.start();
+      const challenge = await original.requestPairing(active.baseUrl, deviceName);
+      await original.pair(active.baseUrl, active.pairingCode(challenge), deviceName);
+      const profileId = original.state.activeProfileId!;
+      expect(profileId).toBeTruthy();
+      const device = store.listDevices().find(row => row.name === deviceName)!;
+      const connection = store.listConnections().find(row => row.deviceId === device.id && row.state === "active")!;
+      resume = active.suspendPublicClientConnection(connection.id);
+      await original.refresh();
+      expect(original.state.status).toBe("offline");
+      expect(resume.blockedRequests).toBeGreaterThan(0);
+
+      const requests = [
+        { name: "First original offline mobile task", text: "First message for the retained compass" },
+        { name: "Second original offline mobile task", text: "First message for the retained lantern" }
+      ];
+      for (const request of requests) {
+        expect(await original.create(targetId, request.name, plainTextMobileComposerDraft(request.text)))
+          .toMatchObject({ queued: true, created: false, sent: false });
+      }
+      const pending = original.state.newTaskOutbox!;
+      expect(pending.map(item => [item.profileId, item.name])).toEqual(requests.map(request => [profileId, request.name]));
+      expect((await queuedCreations(profileId)).map(({ draft }) => [draft.targetId, draft.name, draft.input.text]))
+        .toEqual(requests.map(request => [targetId, request.name, request.text]));
+      expect(new Set(pending.map(item => item.operationId)).size).toBe(2);
+      expect((await manager.clients.session.listSessions({ targetId })).sessions).toEqual([]);
+      expect(pending.map(item => store.findOperation(item.operationId))).toEqual([undefined, undefined]);
+
+      original.dispose();
+      restored = phone();
+      await restored.start();
+      await restored.connectSaved(profileId);
+      expect(restored.state.status).toBe("offline");
+      await restored.refreshQueuedNewTasks();
+      expect(restored.state.newTaskOutbox).toEqual(pending);
+      expect(active.adapter().sendCalls).toEqual([]);
+
+      resume();
+      await restored.connectSaved(profileId);
+      expect(restored.state.status).toBe("connected");
+      const sessions = await waitFor(() => manager.clients.session.listSessions({ targetId }), result => result.sessions.length === 2,
+        "both original mobile creations");
+      for (const [index, request] of requests.entries()) {
+        const adopted = sessions.sessions.find(item => item.displayName === request.name)!;
+        expect(adopted).toMatchObject({ targetId });
+        const originalOperation = pending[index]!.operationId;
+        expect(store.getOperation(originalOperation)).toMatchObject({ connectionId: connection.id, status: "completed" });
+        const [item] = store.listQueueItems({ sessionId: adopted.sessionId });
+        expect(item).toMatchObject({ operationId: `${originalOperation}-first-input`, body: { text: request.text } });
+        await waitFor(() => manager.clients.run.getRun({ runId: item!.runId }), result => result.run?.state === RunState.SUCCEEDED,
+          "the paired task's original first-input Run");
+        expect(store.listQueueItems({ sessionId: adopted.sessionId })).toHaveLength(1);
+      }
+      await waitFor(async () => restored!.state.newTaskOutbox, rows => rows?.length === 0, "both visited records to settle on the paired phone");
+      await restored.refresh();
+      expect(store.listConnections().filter(row => row.deviceId === device.id).map(row => row.id)).toEqual([connection.id]);
+      expect(active.adapter().sendCalls.map(input => input.text)).toEqual(requests.map(request => request.text));
+    } finally { resume?.(); original.dispose(); restored?.dispose(); }
+  }, 75_000);
 
   it("reads canonical mobile music and its independent cover through authenticated HTTP and retires exact preview copy leases", async () => {
     const { mobileNetwork } = await vi.importActual<{ mobileNetwork: unknown }>("../../mobile/src/network.js");
