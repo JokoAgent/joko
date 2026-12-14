@@ -5991,6 +5991,7 @@ export interface NewSessionLocalDraft {
     readonly enabled: boolean;
     readonly sourceRef?: string;
     readonly refreshRemote: boolean;
+    readonly linked?: Pick<LinkedWorktreeSummaryView, "worktreeKey" | "branch">;
   };
   readonly text: string;
   /** Ordered rich-text source of truth for the delayed first message. */

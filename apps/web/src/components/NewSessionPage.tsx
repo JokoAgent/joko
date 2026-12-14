@@ -399,6 +399,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     readonly paired?: PairedNewDraftOrigin } | undefined>(undefined);
   const lastSavedDraftRef = useRef<NewSessionLocalDraft | undefined>(undefined);
   const queuedEmptyDocumentRef = useRef<JSONContent | undefined>(undefined);
+  const [retainedLinkedCheckout, setRetainedLinkedCheckout] = useState<{
+    readonly owner: string; readonly worktreeKey: string; readonly branch: string;
+  }>();
   const contactsDialogueRef = useRef<NewSessionLocalDraft["contactsDialogue"]>(undefined);
   const restoredExecutionRef = useRef<NewSessionLocalDraft | undefined>(undefined);
   const consumedModelRequestRef = useRef<string | undefined>(undefined);
@@ -1001,6 +1004,19 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const currentWorktreeSummary = supportsWorktreeWorkspaceSummary && ownsWorktreeState && worktreeSummary?.targetId === selected?.id
     ? worktreeSummary
     : undefined;
+  const linkedCheckoutToRestore = retainedLinkedCheckout?.owner === worktreeOwnerKey ? retainedLinkedCheckout : undefined;
+  useEffect(() => {
+    if (!linkedCheckoutToRestore || !currentWorktreeSummary) return;
+    const checkout = currentWorktreeSummary.linkedWorktrees.find(item => item.worktreeKey === linkedCheckoutToRestore.worktreeKey);
+    if (!checkout || linkedCheckoutToRestore.branch && checkout.branch !== linkedCheckoutToRestore.branch) {
+      setWorktreeError(checkout ? t("worktreeBar.branchDrifted", { expected: linkedCheckoutToRestore.branch,
+        actual: checkout.branch || t("worktreeBar.detachedHead") }) : t("newTask.outbox.linkedCheckoutUnavailable"));
+      return;
+    }
+    setWtExistingWorktree(checkout);
+    setRetainedLinkedCheckout(undefined);
+    setWorktreeError(undefined);
+  }, [linkedCheckoutToRestore, currentWorktreeSummary, t]);
   const projectWorktreeKey = worktreeApplicable
     ? normalizeWorktreeProjectKey(currentWorktreeSummary?.repositoryRoot || usableWorkspace?.serverPath || selected?.id || "")
     : "";
@@ -1253,6 +1269,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setRecommendationRestored(false);
     setWorktreeAuthority(undefined);
     setWtExistingWorktree(undefined);
+    setRetainedLinkedCheckout(undefined);
     setWtOneOff(false);
     setWtUseMainOnce(false);
     setWorktreeSummary(undefined);
@@ -1377,6 +1394,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setWorktreeChoice(draftTarget && draft?.worktree ? {
         owner: worktreeOwnerKeyFor(draftTarget), sourceRef: draft.worktree.sourceRef, refreshRemote: draft.worktree.refreshRemote
       } : undefined);
+      if (draftTarget && draft?.worktree?.linked) setRetainedLinkedCheckout({ owner: worktreeOwnerKeyFor(draftTarget), ...draft.worktree.linked });
       setDraftError(hydrationError);
       setHydratedProfileScope(hydrationOwnerScope);
       if (draftResult.status === "fulfilled" && pendingResult.status === "fulfilled" && !pending
@@ -1674,6 +1692,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   useEffect(() => {
     if (!hydrated || hydratedProfileScope !== profileScope || submitting) return;
     if (queuedEmptyDocumentRef.current === editorDocument && attachments.length === 0 && browserComments.length === 0) return;
+    const linkedCheckout = wtExistingWorktree ?? linkedCheckoutToRestore;
     const draft: NewSessionLocalDraft = {
       ...(taskModelGroupId === undefined || !taskModelGroupsAllowed ? {} : { taskModelGroupId }),
       ...(contactsDialogueRef.current === undefined ? {} : { contactsDialogue: contactsDialogueRef.current }),
@@ -1692,7 +1711,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       worktree: {
         enabled: worktreeEnabled,
         ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
-        refreshRemote: refreshWorktreeRemote
+        refreshRemote: refreshWorktreeRemote,
+        ...(linkedCheckout ? { linked: { worktreeKey: linkedCheckout.worktreeKey, branch: linkedCheckout.branch } } : {})
       },
       text,
       ...(voiceDictation && text.trim() !== "" ? { voiceDictation: true } : {}),
@@ -1719,7 +1739,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
-    attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, voiceDictation, worktreeEnabled, worktreeSourceRef]);
+    attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, linkedCheckoutToRestore, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, voiceDictation, worktreeEnabled, worktreeSourceRef, wtExistingWorktree?.worktreeKey, wtExistingWorktree?.branch]);
 
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
   const attachmentsAllowed = draftAttachmentsAllowed(draftMedia, attachmentPolicy);
@@ -1734,15 +1754,15 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     : selection?.kind === "target" && selected !== undefined && backend !== undefined && targetWorkspaceReady
       && (startKind === "fresh" || nativeSelectionReady);
   const canQueueCreation = (offlineTargetReady || offlineDialogueReady) && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
-    && preparation?.adoptOperationId === undefined && worktreeMode !== "existing" && !worktreePreferenceSaving && !worktreeSourceMissing
+    && preparation?.adoptOperationId === undefined && !linkedCheckoutToRestore && !worktreePreferenceSaving && !worktreeSourceMissing
     && !builtinSkillIntentForText(text, builtinSkillIntentRef.current)
     && !composerBuiltInCommand(text, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
   const modelRouteReady = groupPreview?.selected !== undefined || modelSourceAccess(backend, modelSelection, selectedModel, snapshot.providers).available;
-  const worktreeDecisionReady = !worktreePreferenceRelevant || (
+  const worktreeDecisionReady = !linkedCheckoutToRestore && (!worktreePreferenceRelevant || (
     ownsWorktreeState && !worktreePreferenceSaving
     && (!worktreeIsolationRequested || (worktreeCatalogReady && !worktreeSourceMissing))
     && (worktreeMode !== "existing" || (!worktreeLoading && worktreeError === undefined))
-  );
+  ));
   const contactsReady = contactsDraft === undefined || (contactsOwnerCurrent && contactsDialogueRef.current !== undefined
     && contactsTrust !== undefined && contactsTrust.connectionGeneration === controller.state.connectionGeneration
     && contactsTrust.backendId === backend?.id);
@@ -2616,7 +2636,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           ...(taskModelGroup === undefined ? {} : { taskModelGroup }), ...(worktree === undefined ? {} : { worktree })
         }, { ...current.draft, text: sourceText, editorDocument: sourceEditorDocument, mentions: sourceMentions, inlineMentionRanges: sourceRanges,
           attachments: sourceAttachments, browserComments: sourceBrowserComments, extraDirectoryIds: sourceInput.extraDirectoryIds,
-          voiceDictation: sourceInput.voiceDictation }, lastSavedDraftRef.current);
+          voiceDictation: sourceInput.voiceDictation,
+          worktree: { enabled: worktreeEnabled, refreshRemote: refreshWorktreeRemote, sourceRef: worktreeSourceRef,
+            ...(worktreeMode === "existing" && wtExistingWorktree ? { linked: { worktreeKey: wtExistingWorktree.worktreeKey, branch: wtExistingWorktree.branch } } : {}) }
+        }, lastSavedDraftRef.current);
         if (submissionScopeRef.current === sourceScope && editorDocumentRef.current === sourceDraft) {
           clearAcceptedSource(true);
         }
@@ -3240,9 +3263,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
             t={t}
             onRetryProbe={() => setWorktreeProbeRevision((value) => value + 1)}
             onSetProjectWorktreeEnabled={updateWorktreeEnabled}
-            onSelectExistingWorktree={setWtExistingWorktree}
-            onSetOneOff={setWtOneOff}
-            onSetUseMainOnce={setWtUseMainOnce}
+            onSelectExistingWorktree={value => { setRetainedLinkedCheckout(undefined); if (linkedCheckoutToRestore) setWorktreeError(undefined); setWtExistingWorktree(value); }}
+            onSetOneOff={value => { setRetainedLinkedCheckout(undefined); if (linkedCheckoutToRestore) setWorktreeError(undefined); setWtOneOff(value); }}
+            onSetUseMainOnce={value => { setRetainedLinkedCheckout(undefined); if (linkedCheckoutToRestore) setWorktreeError(undefined); setWtUseMainOnce(value); }}
             onSelectSourceRef={setWorktreeSourceRef}
             onSetRefreshRemote={setRefreshWorktreeRemote}
             onRefreshWorkspaceSummary={() => setWorktreeProbeRevision((value) => value + 1)}

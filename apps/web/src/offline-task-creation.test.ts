@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { Blob, File } from "node:buffer";
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { EntityKind, OperationMutationSchema, OperationSchema, OperationState, StateImpact } from "@joko/contracts";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -109,4 +110,31 @@ it("reconciles the same managed Dialogue workspace before submitting its origina
   expect(submit).toHaveBeenCalledOnce();
   expect(submit.mock.calls[0]?.[0]).toMatchObject({ operationId: row.operationId, mutation: { payload: { case: "createSession", value: { targetId: destination.id } } } });
   expect((await cold.listOfflineTaskInputs(profile))[0]?.record).toMatchObject({ operationId: row.firstInputOperationId, sessionId: "dialogue" });
+});
+
+it("keeps the approved linked checkout and preserves the first input when its branch drifts", async () => {
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  const fixed = { ...makeRow(1), linkedWorktree: { worktreeKey: "link-one", branch: "original" } };
+  const changed = { ...makeRow(2), linkedWorktree: { worktreeKey: "link-two", branch: "before" } };
+  for (const row of [fixed, changed]) await local.queueTaskCreation(profile, row,
+    { ...form(row.draft.name), worktree: { enabled: false, refreshRemote: false, linked: row.linkedWorktree } });
+  const resolveLinkedWorktree = vi.fn(async (row: QueuedTaskCreation) => {
+    if (row.linkedWorktree?.worktreeKey === "link-one") return { id: "linked-target", revision: 6n, key: "linked-authority" };
+    throw new ConnectError("The queued task's worktree changed branches.", Code.FailedPrecondition);
+  });
+  const submit = vi.fn(async (_row: QueuedTaskCreation): Promise<TaskCreationObservation> => ({ state: "created", sessionId: "linked-task", backendId: "backend", generation: 1n }));
+  const access = { current: () => true, targetCurrent: () => true, firstInputKey: () => "linked-task-binding", prepare: async (resolved: NewSessionDraft) => mutation(resolved),
+    preparationApi: { createSession: vi.fn() }, resolveLinkedWorktree, read: vi.fn(), submit, cancel: vi.fn() };
+  const signal = new AbortController().signal;
+  await replayQueuedTaskCreations(local, profile, signal, access);
+  expect(resolveLinkedWorktree.mock.calls.map(([row]) => row.linkedWorktree)).toEqual([fixed.linkedWorktree, changed.linkedWorktree]);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]?.[0]).toMatchObject({ operationId: fixed.operationId, mutation: {
+    payload: { case: "createSession", value: { targetId: "linked-target" } }, preconditions: [{ expectedRevision: { value: 6n } }]
+  } });
+  expect((await local.listOfflineTaskInputs(profile))[0]?.record.sessionId).toBe("linked-task");
+  await local.restoreQueuedTaskCreation(profile, changed.operationId);
+  expect(await local.readNewSessionDraft(`${profile.serverId}\u0000${profile.id}`)).toMatchObject({ text: changed.draft.name,
+    worktree: { linked: changed.linkedWorktree } });
 });

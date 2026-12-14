@@ -1883,9 +1883,12 @@ export class LocalState {
       && record.draft.targetId === "" && record.draft.expectedTargetRevision === undefined && !record.draft.worktree
       : source?.selection.kind === "target" && source.selection.targetId === record.draft.targetId
         && record.draft.expectedTargetRevision !== undefined && record.draft.expectedTargetRevision > 0n;
+    const linked = source?.worktree?.linked;
+    const linkedMatches = !record.linkedWorktree || !!linked && !record.dialogueTargetOperationId && !record.draft.worktree
+      && linked.worktreeKey === record.linkedWorktree.worktreeKey && linked.branch === record.linkedWorktree.branch;
     if (!source || !newTaskFormHasInput(source) || source.attachments.length !== form.attachments.length
       || source.nativeStart.kind !== "fresh" || source.contactsDialogue || source.builtinSkillIntent || source.preparation?.adoptOperationId
-      || !selectionMatches || record.draft.nativeStart.kind !== "fresh" || record.revision !== 1
+      || !selectionMatches || !linkedMatches || record.draft.nativeStart.kind !== "fresh" || record.revision !== 1
       || record.mutation || record.cancelRequested || record.failure || record.destination || record.destinationStarted) throw new Error("This new-task draft cannot be queued offline.");
     const prefix = taskCreationProfilePrefix(profile), key = prefix + record.operationId;
     const draftKey = newSessionDraftKey(`${profile.serverId}\u0000${profile.id}`);
@@ -2755,10 +2758,14 @@ function normalizeNewSessionWorktreeDraft(
     typeof sourceRef !== "string" || sourceRef.length === 0 || sourceRef.length > 1_024
     || sourceRef !== sourceRef.trim() || /[\u0000-\u001f\u007f\u2028\u2029]/u.test(sourceRef)
   )) return undefined;
+  const linked = record["linked"] as Partial<NonNullable<NonNullable<NewSessionLocalDraft["worktree"]>["linked"]>> | undefined;
+  if (linked !== undefined && (!linked || typeof linked.worktreeKey !== "string" || !linked.worktreeKey || linked.worktreeKey.length > 1024
+    || typeof linked.branch !== "string" || linked.branch.length > 1024 || /[\u0000-\u001f\u007f]/u.test(linked.worktreeKey + linked.branch))) return undefined;
   return {
     enabled: record["enabled"] === true,
     ...(sourceRef === undefined ? {} : { sourceRef }),
-    refreshRemote: record["refreshRemote"] === true
+    refreshRemote: record["refreshRemote"] === true,
+    ...(linked === undefined ? {} : { linked: { worktreeKey: linked.worktreeKey!, branch: linked.branch! } })
   };
 }
 

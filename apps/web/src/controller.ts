@@ -4350,12 +4350,15 @@ export function useAppController(): AppController {
             if (!key || !backendId || selection.kind === "target" && (expected === undefined || target?.revision !== expected)) {
               throw new Error("The original workspace is unavailable for offline creation.");
             }
-            const ownedDraft = sessionDraftWithPersonalization({ ...options, expectedTargetRevision: expected, targetId: selectedTargetId ?? "" },
+            const linkedWorktree = selection.kind === "target" ? source.worktree?.linked : undefined;
+            const ownedDraft = sessionDraftWithPersonalization({ ...options, worktree: linkedWorktree ? undefined : options.worktree,
+              expectedTargetRevision: expected, targetId: selectedTargetId ?? "" },
               personalizationPromptForOwner(preferencesRef.current.personalizationPrompts, profile.serverId));
             return enqueue(scope(), () => {
               if (targetKey(selection) !== key) throw new Error("The original paired workspace changed before the task could be queued.");
               return draftStore.queueTaskCreation(profile, { revision: 1, operationId: randomUuid(), firstInputOperationId: randomUuid(),
                 ...(selection.kind === "dialogue" ? { dialogueTargetOperationId: randomUuid() } : {}),
+                ...(linkedWorktree === undefined ? {} : { linkedWorktree }),
                 draft: ownedDraft, targetKey: key, backendId, enqueuedAt: Date.now(),
                 preparation: source.preparation }, source, lastSaved);
             });
@@ -4826,12 +4829,14 @@ export function useAppController(): AppController {
         targetCurrent: row => row.dialogueTargetOperationId
           ? offlineDialogueBackendKey(snapshotRef.current, row.backendId) === row.targetKey && (!row.destination
             || offlineDialogueDestination(snapshotRef.current, row.destination.id, row.backendId)?.key === row.destination.key)
-          : offlineCreationTargetKey(snapshotRef.current, row.draft.targetId) === row.targetKey,
+          : offlineCreationTargetKey(snapshotRef.current, row.draft.targetId) === row.targetKey && (!row.destination
+            || offlineCreationTargetKey(snapshotRef.current, row.destination.id) === row.destination.key),
         firstInputKey: (row, binding) => snapshotRef.current.sessions.some(item => item.id === binding.sessionId && item.generation === binding.generation
           && item.backendId === binding.backendId && item.targetId === queuedCreationDraft(row)?.targetId)
           ? offlineOrdinaryInputKey(snapshotRef.current, binding.sessionId, binding.generation) : undefined,
         prepare: (draft, signal) => client.prepareQueuedTaskCreation!(draft, signal),
         ...(client.resolveQueuedDialogue ? { resolveDialogue: (row, signal) => client.resolveQueuedDialogue!(row, signal) } : {}),
+        ...(client.resolveQueuedLinkedWorktree ? { resolveLinkedWorktree: (row, signal) => client.resolveQueuedLinkedWorktree!(row, signal) } : {}),
         read: (row, signal) => client.readQueuedTaskCreation!(row, signal),
         submit: (row, signal) => client.submitQueuedTaskCreation!(row, signal),
         cancel: (row, signal) => client.cancelQueuedTaskCreation!(row, signal)

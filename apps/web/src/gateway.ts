@@ -1080,7 +1080,7 @@ import { setupProviderMutation, setupProviderRuntimeSupported, type SetupProvide
 import type { SetupExtensionPackage } from "@joko/contracts";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputObservation, type TaskInputSubmission } from "./task-input-admission.js";
-import { offlineDialogueDestination, queuedTaskCreationReceipt, type QueuedTaskCreation, type QueuedTaskDestination, type TaskCreationObservation } from "./offline-task-creation.js";
+import { offlineCreationTargetKey, offlineDialogueDestination, queuedTaskCreationReceipt, type QueuedTaskCreation, type QueuedTaskDestination, type TaskCreationObservation } from "./offline-task-creation.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
@@ -1259,6 +1259,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   readTaskInput?(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputObservation>;
   prepareQueuedTaskCreation?(draft: NewSessionDraft, signal: AbortSignal): Promise<import("@joko/contracts").OperationMutation>;
   resolveQueuedDialogue?(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination | undefined>;
+  resolveQueuedLinkedWorktree?(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination>;
   readQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   submitQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   cancelQueuedTaskCreation?(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
@@ -3861,6 +3862,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new ConnectError("The original managed Dialogue workspace changed.", Code.FailedPrecondition);
     }
     return destination;
+  }
+
+  async resolveQueuedLinkedWorktree(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination> {
+    const linked = row.linkedWorktree;
+    if (!linked || !this.#profile || this.#taskSharing) throw new GatewayError("The original linked worktree is unavailable.");
+    const resolved = await this.resolveTargetLinkedWorktree(row.draft.targetId, linked.worktreeKey, signal);
+    if (linked.branch && resolved.branch !== linked.branch) throw new ConnectError("The queued task's worktree changed branches.", Code.FailedPrecondition);
+    const target = resolved.target, key = this.#snapshot && offlineCreationTargetKey(this.#snapshot, target.id);
+    if (!key || target.backendId !== row.backendId) throw new ConnectError("The original linked worktree is no longer available.", Code.FailedPrecondition);
+    return { id: target.id, revision: target.revision, key };
   }
 
   async readQueuedTaskCreation(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation> {

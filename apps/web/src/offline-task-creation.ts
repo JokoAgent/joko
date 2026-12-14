@@ -16,6 +16,7 @@ export interface QueuedTaskCreation {
   readonly enqueuedAt: number;
   readonly revision: number;
   readonly dialogueTargetOperationId?: string;
+  readonly linkedWorktree?: { readonly worktreeKey: string; readonly branch: string };
   readonly destinationStarted?: boolean;
   readonly destination?: QueuedTaskDestination;
   readonly preparation?: ProvisionalTaskReceipt;
@@ -67,7 +68,7 @@ export function offlineDialogueDestination(snapshot: AppSnapshot, id: string, ba
 }
 
 export function queuedCreationDraft(row: QueuedTaskCreation): NewSessionDraft | undefined {
-  if (!row.dialogueTargetOperationId) return row.draft;
+  if (!row.dialogueTargetOperationId && !row.linkedWorktree) return row.draft;
   return row.destination ? { ...row.draft, targetId: row.destination.id, expectedTargetRevision: row.destination.revision } : undefined;
 }
 
@@ -123,6 +124,7 @@ interface QueuedTaskCreationAccess {
   firstInputKey(row: QueuedTaskCreation, binding: Extract<TaskCreationObservation, { state: "created" }>): string | undefined;
   prepare(draft: NewSessionDraft, signal: AbortSignal): Promise<OperationMutation>;
   resolveDialogue?(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination | undefined>;
+  resolveLinkedWorktree?(row: QueuedTaskCreation, signal: AbortSignal): Promise<QueuedTaskDestination | undefined>;
   read(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   submit(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
   cancel(row: QueuedTaskCreation, signal: AbortSignal): Promise<TaskCreationObservation>;
@@ -159,12 +161,18 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
           else await update({ failure: "projectChanged" });
           continue;
         }
-        if (row.dialogueTargetOperationId && !row.destination) {
-          if (!access.resolveDialogue) { retry = true; continue; }
+        if ((row.dialogueTargetOperationId && !row.destination) || row.linkedWorktree) {
+          const resolve = row.linkedWorktree ? access.resolveLinkedWorktree : access.resolveDialogue;
+          if (!resolve) { retry = true; continue; }
           if (!row.destinationStarted) await update({ destinationStarted: true });
-          const destination = await access.resolveDialogue(row, signal);
+          const destination = await resolve(row, signal);
           if (!destination) { retry = true; continue; }
-          await update({ destination });
+          if (!row.destination) await update({ destination });
+          else if (row.destination.key !== destination.key) {
+            if (row.mutation) retry = true;
+            else await update({ failure: "projectChanged" });
+            continue;
+          }
         }
         if (!row.mutation) {
           const submissionDraft = queuedCreationDraft(row);
