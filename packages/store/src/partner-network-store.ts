@@ -10,11 +10,14 @@ export interface NetworkActor {
   guestAccess: "none" | "chat" | "read-only-project" | "tools"; accessRevision: number; description: string; nickname: string;
   credentialDigest: string; readSequence: number; unreadSequence: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
+  guestReplyCount?: number;
 }
 export interface NetworkGuestRequests {
   readonly trustedOnly: boolean;
   readonly trustedMemberIds: readonly string[];
   readonly allowGuestMemory?: boolean;
+  readonly idleReplyLimit?: number;
+  readonly idleReplyLimitEnabled?: boolean;
 }
 export interface NetworkRoom {
   format: 1; id: string; name: string; hostServerId: string; hostOrigin: string; revision: number;
@@ -46,11 +49,14 @@ export interface NetworkExecution {
   failedAt?: number;
   circle?: number; parallel?: boolean; contextThroughSequence?: number;
   kind?: "reply" | "member-joined" | "plan-decision" | "plan-step"; planId?: string; planPosition?: number; decisionMode?: "auto" | "forced" | "revise";
+  guestReplyAdmitted?: boolean;
 }
 export class PartnerNetworkStoreError extends Error {
   constructor(readonly code: "invalid" | "denied" | "not_found" | "changed" | "expired", message = "The conversation is unavailable.") { super(message); }
 }
 const SCOPE = "partner-network.v1";
+const DEFAULT_IDLE_GUEST_REPLIES = 5;
+const MAX_IDLE_GUEST_REPLIES = 50;
 const clone = <T>(value: T): T => structuredClone(value);
 export const networkHash = (value: unknown): string => operationBodyHash(value).slice("sha256:".length);
 export function networkIdentity(value: string): string {
@@ -69,6 +75,19 @@ export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: Netw
     && (companion.ownerId === requesterId || companion.guestAccess !== "none"
       && room.members.some(member => member.id === requesterId && member.kind === "human" && member.state === "joined")
       && (companion.guestRequests?.trustedOnly !== true || companion.guestRequests.trustedMemberIds.includes(requesterId)));
+}
+
+export function partnerNetworkIdleGuestRepliesPaused(actor: NetworkActor): boolean {
+  const limit = idleGuestReplyLimit(actor);
+  return limit > 0 && (actor.guestReplyCount ?? 0) >= limit;
+}
+
+function idleGuestReplyLimit(actor: NetworkActor): number {
+  return actor.guestRequests?.idleReplyLimitEnabled ? actor.guestRequests.idleReplyLimit ?? DEFAULT_IDLE_GUEST_REPLIES : 0;
+}
+
+function validIdleGuestReplyLimit(value: number | undefined): boolean {
+  return value === undefined || Number.isSafeInteger(value) && value >= 1 && value <= MAX_IDLE_GUEST_REPLIES;
 }
 
 /** One writer owns room state, member grants, timeline, queue and immutable effect receipts. */
@@ -118,7 +137,10 @@ export class PartnerNetworkStore {
         && (member.guestRequests === undefined || member.kind === "partner" && typeof member.guestRequests.trustedOnly === "boolean"
           && Array.isArray(member.guestRequests.trustedMemberIds) && member.guestRequests.trustedMemberIds.length <= 100
           && member.guestRequests.trustedMemberIds.every(id => typeof id === "string")
-          && (member.guestRequests.allowGuestMemory === undefined || typeof member.guestRequests.allowGuestMemory === "boolean"))
+          && (member.guestRequests.allowGuestMemory === undefined || typeof member.guestRequests.allowGuestMemory === "boolean")
+          && (member.guestRequests.idleReplyLimitEnabled === undefined || typeof member.guestRequests.idleReplyLimitEnabled === "boolean")
+          && validIdleGuestReplyLimit(member.guestRequests.idleReplyLimit))
+        && validIdleGuestReplyLimit(member.guestReplyCount)
         && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
         && Number.isSafeInteger(member.accessRevision) && member.accessRevision >= 1 && typeof member.credentialDigest === "string")) throw new PartnerNetworkStoreError("invalid", "Rebuild incompatible development conversation data.");
     const accepted = clone(room);
@@ -246,17 +268,30 @@ export class PartnerNetworkStore {
         case "remove-partner": if (!target || target.kind !== "partner" || target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.state = "left"; target.accessRevision++; this.#cancel(room.id, target.id); break;
         case "set-access": if (!target || target.kind !== "partner" || target.ownerId !== actor.id || target.state !== "joined" || !["none", "chat", "read-only-project", "tools"].includes(input.value)) throw new PartnerNetworkStoreError("denied");
           target.guestAccess = input.value as NetworkActor["guestAccess"]; target.accessRevision++; this.#cancel(room.id, target.id); break;
+        case "resume-idle-guest-replies":
         case "set-guest-requests": {
           this.#active(room);
           if (!target || target.kind !== "partner" || target.ownerId !== actor.id || target.state !== "joined") throw new PartnerNetworkStoreError("denied");
+          if (input.action === "resume-idle-guest-replies") {
+            if (input.value || input.guestRequests) throw new PartnerNetworkStoreError("invalid");
+            delete target.guestReplyCount;
+            break;
+          }
           const policy = input.guestRequests;
-          if (!policy || input.value || policy.trustedMemberIds.length > 100
+          if (!policy || input.value || policy.trustedMemberIds.length > 100 || !validIdleGuestReplyLimit(policy.idleReplyLimit)
+            || policy.idleReplyLimitEnabled !== undefined && typeof policy.idleReplyLimitEnabled !== "boolean"
             || policy.trustedMemberIds.some(id => id === actor.id || !room.members.some(member => member.id === id
               && member.kind === "human" && member.state === "joined"))) throw new PartnerNetworkStoreError("invalid");
-          const allowGuestMemory = policy.allowGuestMemory ?? target.guestRequests?.allowGuestMemory;
-          const guestMemoryRevoked = target.guestRequests?.allowGuestMemory === true && allowGuestMemory === false;
+          const previous = target.guestRequests;
+          const allowGuestMemory = policy.allowGuestMemory ?? previous?.allowGuestMemory;
+          const guestMemoryRevoked = previous?.allowGuestMemory === true && allowGuestMemory === false;
+          const idleReplyLimit = policy.idleReplyLimit ?? previous?.idleReplyLimit;
+          const idleReplyLimitEnabled = policy.idleReplyLimitEnabled ?? previous?.idleReplyLimitEnabled;
+          const changedLimit = (idleReplyLimit ?? DEFAULT_IDLE_GUEST_REPLIES) !== (previous?.idleReplyLimit ?? DEFAULT_IDLE_GUEST_REPLIES);
+          if (policy.idleReplyLimitEnabled === false || policy.idleReplyLimitEnabled === true && !previous?.idleReplyLimitEnabled || changedLimit) delete target.guestReplyCount;
           target.guestRequests = { trustedOnly: policy.trustedOnly, trustedMemberIds: [...new Set(policy.trustedMemberIds)].sort(),
-            ...(allowGuestMemory === undefined ? {} : { allowGuestMemory }) };
+            ...(allowGuestMemory === undefined ? {} : { allowGuestMemory }), ...(idleReplyLimit === undefined ? {} : { idleReplyLimit }),
+            ...(idleReplyLimitEnabled === undefined ? {} : { idleReplyLimitEnabled }) };
           for (const job of this.executions(room.id)) {
             if (job.actorId !== target.id) continue;
             if (!partnerNetworkCanRequestReply(room, target, job.requesterId) || guestMemoryRevoked
@@ -363,6 +398,7 @@ export class PartnerNetworkStore {
       }
       const message = this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text, mentions, mentionAll: input.mentionAllPartners === true,
         threadRootId: input.threadRootId, quoteId: input.quoteId, attachments: [...input.attachments] });
+      for (const companion of joined) if (companion.kind === "partner" && companion.ownerId === actor.id) delete companion.guestReplyCount;
       const specific = named.some(id => id !== actor.id && joined.some(member => member.id === id && member.kind === "partner"));
       const directed = named.length > 0 || broadcast;
       const mayReply = specific || input.mentionAllPartners === true || (!directed && room.replyMode === "all");
@@ -501,22 +537,38 @@ export class PartnerNetworkStore {
       jobs = this.executions(room.id);
       const scope = (job: NetworkExecution) => job.planId ? `plan:${job.planId}` : this.message(room.id, job.sourceMessageId).threadRootId;
       const busy = new Set(jobs.filter(job => job.actorId === actorId && job.status === 'running' && job.leaseExpiresAt > this.now()).map(scope));
-      const job = jobs.filter(item => item.actorId === actorId && item.status === "queued" && item.accessRevision === actor.accessRevision
+      const queued = jobs.filter(item => item.actorId === actorId && item.status === "queued" && item.accessRevision === actor.accessRevision
         && partnerNetworkCanRequestReply(room, actor, item.requesterId)
         && !busy.has(scope(item)) && this.rounds.canClaim(item, jobs))
         .sort((left, right) => this.message(room.id, left.sourceMessageId).sequence - this.message(room.id, right.sourceMessageId).sequence
-          || (left.circle ?? 0) - (right.circle ?? 0) || left.ordinal - right.ordinal)[0];
-      if (!job) return undefined;
-      const next = { ...job, status: "running" as const, lease: job.lease + 1, leaseExpiresAt: this.now() + 30_000,
-        ...(["plan-decision", "plan-step"].includes(job.kind ?? "") ? {} : { contextThroughSequence: this.rounds.contextThrough(room, job) }) };
-      this.#put(room.id, `execution:${job.id}`, next); this.#save(room); return next;
+          || (left.circle ?? 0) - (right.circle ?? 0) || left.ordinal - right.ordinal);
+      const limit = idleGuestReplyLimit(actor);
+      const awaitingAdmission = limit > 0 ? jobs.filter(job => job.actorId === actorId && job.status === "running"
+        && !job.guestReplyAdmitted && this.#limitedGuestReply(job)).length : 0;
+      let completedWithoutReply = false;
+      for (const job of queued) {
+        if (limit > 0 && this.#limitedGuestReply(job)) {
+          if (partnerNetworkIdleGuestRepliesPaused(actor)) {
+            this.#completePausedGuestReply(room, actor, job);
+            completedWithoutReply = true;
+            continue;
+          }
+          // Other threads may already hold the available dispatch slots.
+          if ((actor.guestReplyCount ?? 0) + awaitingAdmission >= limit) continue;
+        }
+        const next = { ...job, status: "running" as const, lease: job.lease + 1, leaseExpiresAt: this.now() + 30_000,
+          ...(["plan-decision", "plan-step"].includes(job.kind ?? "") ? {} : { contextThroughSequence: this.rounds.contextThrough(room, job) }) };
+        this.#put(room.id, `execution:${job.id}`, next); this.#save(room); return next;
+      }
+      if (completedWithoutReply) this.#save(room);
+      return undefined;
     });
   }
   settle(input: NetworkExecutionSettlement): NetworkExecution {
     this.assertJoined(input.roomId, input.ownerId);
     return this.store.transaction(() => {
       const old = this.#get<NetworkExecution>(input.roomId, `execution:${networkIdentity(input.executionId)}`);
-      if (old && ["plan-decision", "plan-step"].includes(old.kind ?? "") && input.action !== "renew") {
+      if (old && ["plan-decision", "plan-step"].includes(old.kind ?? "") && ["complete", "fail"].includes(input.action)) {
         const receipt = this.plans.receipt(input); if (receipt) return receipt;
       }
       if (old?.lease === input.lease && ["completed", "failed"].includes(old.status)) {
@@ -539,6 +591,19 @@ export class PartnerNetworkStore {
           text: "Read-only project access requires a supported local engine.", mentions: [], quoteId: "", attachments: [] });
       }
       if (input.action === "renew") return this.#put(room.id, `execution:${job.id}`, { ...job, leaseExpiresAt: this.now() + 30_000 });
+      if (input.action === "admit-guest-reply") {
+        if (!this.#limitedGuestReply(job) || input.text || input.failureCode || input.attachments?.length || input.decision || input.capabilityNoticeCode
+          || input.seenNoteIds?.length || input.completionId) {
+          throw new PartnerNetworkStoreError("invalid");
+        }
+        if (job.guestReplyAdmitted) return job;
+        if (this.#recordGuestReplyAdmission(actor, job)) {
+          if (idleGuestReplyLimit(actor) > 0) this.#save(room);
+          return job;
+        }
+        const ended = this.#completePausedGuestReply(room, actor, job);
+        this.#save(room); return ended;
+      }
       if (!["complete", "fail"].includes(input.action)) throw new PartnerNetworkStoreError("invalid");
       const text = networkText(input.text, 24_000, true);
       for (const attachment of input.attachments ?? []) { const saved = this.media(room.id, attachment.id);
@@ -546,10 +611,14 @@ export class PartnerNetworkStore {
       if ((input.attachments?.length ?? 0) > 20) throw new PartnerNetworkStoreError("invalid");
       const failureCode = input.action === "fail" && ["model-unavailable", "runtime-unavailable", "failed", "timeout", "outcome-unknown", "input-unavailable", "workdir-unavailable",
         "IMAGE_INPUT_UNSUPPORTED", "MODEL_UNAVAILABLE", "AUTH_REQUIRED", "RATE_LIMITED", "UPSTREAM_OVERLOADED", "QUOTA_EXCEEDED", "NETWORK_ERROR", "RUNTIME_TIMEOUT", "RUNTIME_ERROR", "READ_ONLY_ENGINE_UNSUPPORTED"].includes(input.failureCode) ? input.failureCode : input.action === "fail" ? "failed" : "";
+      // Older homes may first report an accepted guest turn when it settles.
+      const admitted = input.action !== "complete" || input.capabilityNoticeCode !== undefined
+        || !this.#limitedGuestReply(job) || this.#recordGuestReplyAdmission(actor, job);
       if (["plan-decision", "plan-step"].includes(job.kind ?? "")) {
-        const ended = this.plans.settle(room, actor, job, input, failureCode); this.#save(room); return ended;
+        const ended = this.plans.settle(room, actor, job, input, failureCode, !admitted); this.#save(room); return ended;
       }
-      const published = input.action === "complete" && (!!text.trim() || !!input.attachments?.length) && text.trim() !== "NO_REPLY" && this.rounds.mayPublish(job);
+      const published = admitted && input.action === "complete" && (!!text.trim() || !!input.attachments?.length)
+        && text.trim() !== "NO_REPLY" && this.rounds.mayPublish(job);
       if (published) {
         const source = this.message(room.id, job.sourceMessageId), owner = this.member(room, actor.ownerId);
         this.#append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`, text, mentions: [], threadRootId: source.threadRootId,
@@ -558,6 +627,24 @@ export class PartnerNetworkStore {
       this.#put(room.id, `settlement:${job.id}:${job.lease}`, { inputHash: networkHash(input) }); this.#save(room);
       const ended = this.#end(job, input.action === "complete" ? "completed" : "failed", failureCode); this.#settleRound(room, ended, published); return ended;
     });
+  }
+  #limitedGuestReply(job: NetworkExecution): boolean {
+    return job.accessMode !== "owner" && (job.kind === undefined || job.kind === "reply"
+      || job.kind === "plan-step" && !!job.planId && this.plans.get(job.roomId, job.planId).kind === "talk");
+  }
+  #completePausedGuestReply(room: NetworkRoom, actor: NetworkActor, job: NetworkExecution): NetworkExecution {
+    if (job.kind === "plan-step") return this.plans.settle(room, actor, job, { roomId: room.id, ownerId: actor.ownerId,
+      executionId: job.id, lease: job.lease, action: "complete", text: "NO_REPLY", failureCode: "", completionId: "idle-guest-limit" }, "", true);
+    const ended = this.#end(job, "completed");
+    this.#settleRound(room, ended, false); return ended;
+  }
+  #recordGuestReplyAdmission(actor: NetworkActor, job: NetworkExecution): boolean {
+    if (job.guestReplyAdmitted) return true;
+    if (partnerNetworkIdleGuestRepliesPaused(actor)) return false;
+    if (idleGuestReplyLimit(actor) > 0) actor.guestReplyCount = (actor.guestReplyCount ?? 0) + 1;
+    job.guestReplyAdmitted = true;
+    this.#put(job.roomId, `execution:${job.id}`, job);
+    return true;
   }
   #settleRound(room: NetworkRoom, job: NetworkExecution, published: boolean): void {
     const eligible = room.members.filter(actor => partnerNetworkCanRequestReply(room, actor, job.requesterId)).map(actor => actor.id);

@@ -31,6 +31,26 @@ describe("authority-owned single-speaker groups", () => {
     expect(f.store.executions(f.room.id)).toMatchObject([{ id: job.id, sourceMessageId: source.id, status: "running" }]);
   });
 
+  it("skips a paused guest speaker and advances the same queue with notes to the next companion", () => {
+    const f = fixture(2), guest = f.join(), a = f.actors[0]!.id, b = f.actors[1]!.id;
+    f.manage("set-guest-requests", f.ownerId, { targetId: a,
+      guestRequests: { trustedOnly: false, trustedMemberIds: [], idleReplyLimitEnabled: true, idleReplyLimit: 1 } });
+    f.send("Please join the conversation", [a], "", guest);
+    f.settle(a, "NO_REPLY");
+    const source = f.send("Discuss together", [], "", guest);
+    const note = f.send("More detail for the first speaker", [], "", guest);
+    const plan = f.store.plans.current(f.room.id)!;
+    expect(plan).toMatchObject({ kind: "talk", currentStep: 0, noteMessageIds: [note.id] });
+
+    expect(f.store.claim(f.room.id, f.ownerId, a)).toBeUndefined();
+    expect(f.store.plans.get(f.room.id, plan.id)).toMatchObject({ status: "running", currentStep: 1,
+      steps: [{ actorId: a, status: "completed", resultMessageId: "" }, { actorId: b, status: "running" }] });
+    expect(f.store.executions(f.room.id).find(job => job.planId === plan.id && job.actorId === a)).toMatchObject({ status: "completed", lease: 0 });
+    expect(f.settle(b, "The next speaker's answer").job.sourceMessageId).toBe(source.id);
+    expect(f.store.plans.get(f.room.id, plan.id).status).toBe("completed");
+    expect(f.store.messages(f.room.id).filter(message => message.authorId === a)).toEqual([]);
+  });
+
   it("creates one deterministic queue, automatically finishes five turns, and retains the exact sixth-turn receipt", () => {
     const f = fixture(), source = f.send("Everyone give a view"), initial = f.store.plans.current(f.room.id)!;
     expect(initial).toMatchObject({ kind: "talk", organizerId: "", status: "running", sourceMessageId: source.id });

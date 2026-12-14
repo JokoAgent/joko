@@ -644,6 +644,40 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", expectedRevision: 1n,
       action: "set-guest-requests", actorId: "partner", guestRequests: { trustedOnly: true, trustedMemberIds: ["known-guest"] } }), expect.anything());
   });
+
+  it("sets and resumes the guest reply limit from the companion's group settings", async () => {
+    const f = setup(), copy = wire.partnerNetworkMessages("en");
+    let group = create(wire.PartnerNetworkRoomSchema, { ...room, supportsGuestRequests: true, supportsIdleGuestReplyLimit: true });
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
+    f.api.managePartnerNetwork.mockImplementation(async request => {
+      const actor = group.members[1]!;
+      group = create(wire.PartnerNetworkRoomSchema, { ...group, revision: group.revision + 1n, members: [group.members[0]!,
+        { ...actor, guestRequests: create(wire.PartnerNetworkGuestRequestsSchema, { ...actor.guestRequests, ...request.guestRequests, $typeName: undefined }),
+          idleGuestRepliesPaused: request.guestRequests?.idleReplyLimit === 3 }] });
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: group });
+    });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const checkbox = [...dialog.querySelectorAll("label")].find(label => label.textContent === copy.limitIdleGuestReplies)!.querySelector("input")!;
+    expect(checkbox.checked).toBe(false);
+    await act(async () => { checkbox.click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenLastCalledWith(expect.objectContaining({ action: "set-guest-requests", actorId: "partner",
+      guestRequests: { trustedOnly: false, trustedMemberIds: [], idleReplyLimitEnabled: true } }), expect.anything());
+    const input = dialog.querySelector<HTMLInputElement>('input[type="number"]')!;
+    expect(input.value).toBe("5");
+    await fill(input, "51");
+    expect(button(copy.saveIdleGuestReplyLimit, dialog).disabled).toBe(true);
+    await fill(input, "3");
+    await act(async () => { button(copy.saveIdleGuestReplyLimit, dialog).click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 2n,
+      guestRequests: { trustedOnly: false, trustedMemberIds: [], idleReplyLimit: 3 } }), expect.anything());
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe(copy.idleGuestRepliesPaused);
+    await act(async () => { button(copy.resumeIdleGuestReplies, dialog).click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 3n, actorId: "partner",
+      action: "resume-idle-guest-replies" }), expect.anything());
+    expect(dialog.querySelector('[role="status"]')).toBeNull();
+  });
 });
 
 async function editNetworkDraftImage(parent: ParentNode, draw: boolean): Promise<void> {

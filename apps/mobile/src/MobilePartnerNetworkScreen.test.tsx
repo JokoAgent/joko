@@ -538,3 +538,26 @@ it("sets the companion's trusted member from its original mobile group settings"
   expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", expectedRevision: 1n,
     action: "set-guest-requests", actorId: "partner", guestRequests: { trustedOnly: true, trustedMemberIds: ["known-guest"] } }), expect.anything());
 });
+
+it("updates the enabled guest reply limit and resumes it on the mobile companion settings", async () => {
+  const f = fixture(), copy = contract.partnerNetworkMessages("en");
+  f.room.supportsGuestRequests = true;
+  f.room.supportsIdleGuestReplyLimit = true;
+  f.room.members[1]!.guestRequests = create(contract.PartnerNetworkGuestRequestsSchema, { idleReplyLimitEnabled: true, idleReplyLimit: 4 });
+  f.room.members[1]!.idleGuestRepliesPaused = true;
+  await mount(f);
+  await click("Shared room");
+  await click("Group settings");
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const limit = dialog.querySelector<HTMLInputElement>(`input[aria-label="${copy.idleGuestReplyLimit}"]`)!;
+  expect(limit.value).toBe("4");
+  expect(dialog.textContent).toContain(copy.idleGuestRepliesPaused);
+  await fill("0", copy.idleGuestReplyLimit);
+  expect(Array.from(dialog.querySelectorAll("button")).find(item => item.textContent === copy.saveIdleGuestReplyLimit)?.disabled).toBe(true);
+  await fill("7", copy.idleGuestReplyLimit);
+  await click(copy.saveIdleGuestReplyLimit, dialog);
+  expect(f.manage).toHaveBeenLastCalledWith(expect.objectContaining({ action: "set-guest-requests", actorId: "partner",
+    guestRequests: { trustedOnly: false, trustedMemberIds: [], idleReplyLimit: 7 } }), expect.anything());
+  await click(copy.resumeIdleGuestReplies, dialog);
+  expect(f.manage).toHaveBeenLastCalledWith(expect.objectContaining({ action: "resume-idle-guest-replies", actorId: "partner" }), expect.anything());
+});

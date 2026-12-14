@@ -115,6 +115,89 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("pauses guest inference after an admitted silent reply and resumes from the owner's settings or message", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    const target = { roomId: f.room.id, joinId: f.joined.joinId };
+    const ownerActor = async () => (await f.owner.getPartnerNetwork({ roomId: f.room.id })).snapshot!.room!.members.find(member => member.id === actor.id)!;
+    const policy = async (patch: Partial<contract.PartnerNetworkGuestRequests>) => f.owner.managePartnerNetwork({ roomId: f.room.id,
+      operationId: crypto.randomUUID(), expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "set-guest-requests", actorId: actor.id,
+      guestRequests: { trustedOnly: false, trustedMemberIds: [], ...patch } });
+
+    expect(f.room.supportsIdleGuestReplyLimit).toBe(true);
+    const oldRequest = { roomId: f.room.id, operationId: "previous-guest-settings", action: "set-guest-requests", actorId: actor.id,
+      expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), guestRequests: { trustedOnly: false, trustedMemberIds: [] } };
+    const oldReceipt = f.host.storage.manage({ roomId: oldRequest.roomId, operationId: oldRequest.operationId, action: oldRequest.action,
+      actorId: f.host.selfId, expectedRevision: Number(oldRequest.expectedRevision), targetId: actor.id, value: "", throughSequence: 0,
+      threadRootId: "", guestRequests: { ...oldRequest.guestRequests, allowGuestMemory: undefined } });
+    expect((await f.owner.managePartnerNetwork(oldRequest)).room?.revision).toBe(BigInt(oldReceipt.revision));
+    await expect(policy({ idleReplyLimit: 0 })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(policy({ idleReplyLimit: 51 })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await policy({ idleReplyLimitEnabled: true, idleReplyLimit: 1 });
+    f.adapter.infer.mockResolvedValueOnce("NO_REPLY");
+    const first = await f.foreignSend("The first request may get no visible answer.");
+    await f.network.tick(); await finished(f);
+    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === first.id)).toMatchObject({ status: "completed", guestReplyAdmitted: true });
+    expect(f.host.storage.messages(f.room.id).some(message => message.authorId === actor.id)).toBe(false);
+    expect(await ownerActor()).toMatchObject({ idleGuestRepliesPaused: true });
+
+    const paused = await f.foreignSend("The next guest request should stay silent.");
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.infer).toHaveBeenCalledTimes(1);
+    expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === paused.id)).toMatchObject({ status: "completed", lease: 0 });
+    const foreign = (await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).room!.members.find(member => member.id === actor.id)!;
+    expect(foreign.guestRequests).toBeUndefined();
+    expect(foreign.idleGuestRepliesPaused).toBeUndefined();
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId: "foreign-resume",
+      expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "resume-idle-guest-replies", actorId: actor.id }), authority()))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+
+    await policy({ allowGuestMemory: true });
+    expect(await ownerActor()).toMatchObject({ idleGuestRepliesPaused: true, guestRequests: { idleReplyLimitEnabled: true, idleReplyLimit: 1 } });
+    await f.manage("resume-idle-guest-replies", actor.id);
+    expect(await ownerActor()).toMatchObject({ idleGuestRepliesPaused: false });
+    await f.foreignSend("A guest request after manual resume.");
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.infer).toHaveBeenCalledTimes(2);
+    expect(await ownerActor()).toMatchObject({ idleGuestRepliesPaused: true });
+
+    await f.owner.sendPartnerNetwork({ operationId: "owner-activity-guest-reset", roomId: f.room.id, text: "An owner message for the humans.", mentionAll: true });
+    expect(await ownerActor()).toMatchObject({ idleGuestRepliesPaused: false });
+    await f.foreignSend("A guest request after owner activity.");
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.infer).toHaveBeenCalledTimes(3);
+    expect(await ownerActor()).toMatchObject({ idleGuestRepliesPaused: true });
+    await policy({ idleReplyLimitEnabled: false });
+    await policy({ idleReplyLimitEnabled: true });
+    expect(await ownerActor()).toMatchObject({ idleGuestRepliesPaused: false, guestRequests: { idleReplyLimitEnabled: true, idleReplyLimit: 1 } });
+  }, 20_000);
+
+  it("counts a native guest turn when the backend accepts it before the result arrives", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    await f.manage("set-access", actor.id, "tools");
+    await f.owner.managePartnerNetwork({ roomId: f.room.id, operationId: "native-guest-limit", action: "set-guest-requests", actorId: actor.id,
+      expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), guestRequests: { idleReplyLimitEnabled: true, idleReplyLimit: 1 } });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    f.adapter.groupReply = async context => {
+      await gate;
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "NO_REPLY" }] });
+      await context.emit({ type: "done", outcome: "completed" });
+    };
+    const source = await f.foreignSend("One native guest turn.");
+    await f.network.tick();
+    try {
+      await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id))
+        .toMatchObject({ status: "running", guestReplyAdmitted: true }));
+      expect(f.adapter.groupContexts).toHaveLength(1);
+      expect(f.host.storage.messages(f.room.id).some(message => message.authorId === actor.id)).toBe(false);
+    } finally { finish(); }
+    await finished(f);
+    await f.foreignSend("Guest turn after the limit.");
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.groupContexts).toHaveLength(1);
+    expect(f.adapter.infer).not.toHaveBeenCalled();
+  }, 15_000);
+
   it("shares only authorized companion summaries on a guest turn and retires its late reply when memory access is withdrawn", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const targetId = f.partner.homeTargetId;

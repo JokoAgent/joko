@@ -22,11 +22,16 @@ message PartnerNetworkActor {
   // Only the companion owner receives the private member selection.
   PartnerNetworkGuestRequests guest_requests = 13;
   optional bool can_request_reply = 14;
+  // Only the companion owner sees the state of their consecutive guest reply limit.
+  optional bool idle_guest_replies_paused = 15;
 }
 message PartnerNetworkGuestRequests {
   bool trusted_only = 1;
   repeated string trusted_member_ids = 2;
   optional bool allow_guest_memory = 3;
+  // The maximum remains saved when the limit is disabled. Omitting either field retains it.
+  optional uint32 idle_reply_limit = 4;
+  optional bool idle_reply_limit_enabled = 5;
 }
 message PartnerNetworkPlanCandidates { repeated string actor_ids = 1; }
 message PartnerNetworkAttachment {
@@ -119,6 +124,7 @@ message PartnerNetworkRoom {
   repeated PartnerNetworkFailurePointer pending_failures = 22;
   bool supports_guest_requests = 23;
   bool supports_guest_memory = 24;
+  bool supports_idle_guest_reply_limit = 25;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

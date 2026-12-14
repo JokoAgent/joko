@@ -476,8 +476,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><TextInput accessibilityLabel={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChangeText={value => setNicknames(previous => ({ ...previous, [actor.id]: value }))} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{button(m.save, () => { void action("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }, busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname)}</>}
         {actor.kind === "partner" && actor.ownerId === room.selfId && <>{button(m.accessNone, () => { void action("set-access", actor.id, "none"); }, busy)}{button(m.accessChat, () => { void action("set-access", actor.id, "chat"); }, busy)}{button(m.accessReadOnlyProject, () => confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning), busy)}{button(m.accessTools, () => confirm("set-access", actor.id, "tools", m.accessWarning), busy)}</>}
         {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
-          && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} label={m.trustedGuestRequests} memoryLabel={m.guestMemory}
-            save={(trustedOnly, trustedMemberIds, allowGuestMemory) => { void action("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds, allowGuestMemory }); }} />}
+          && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} labels={m}
+            save={policy => { void action("set-guest-requests", actor.id, "", policy); }}
+            resume={() => { void action("resume-idle-guest-replies", actor.id); }} />}
         {actor.kind === "partner" && actor.ownerId === room.selfId && button(m.removePartner, () => confirm("remove-partner", actor.id), busy)}
         {actor.kind === "human" && actor.id !== room.selfId && self?.role === "owner" && <>{button(m.transfer, () => confirm("set-role", actor.id, "owner"), busy)}{button(actor.role === "admin" ? m.member : m.admin, () => { void action("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }, busy)}</>}
         {actor.kind === "human" && actor.id !== room.selfId && admin && actor.role !== "owner" && button(m.remove, () => confirm("remove-member", actor.id), busy)}
@@ -487,26 +488,51 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     {image && foreground && <MobileImageLightbox session={image} locale={locale} onClose={() => setImage(undefined)} onSave={async () => {}} />}
   </MobileKeyboardAvoidingView>;
 }
-function MobileGuestRequestSettings({ room, actor, busy, colors, label, memoryLabel, save }: { room: contract.PartnerNetworkRoom; actor: contract.PartnerNetworkActor;
-  busy: boolean; colors: MobilePartnersColors; label: string; memoryLabel: string; save(trustedOnly: boolean, trustedMemberIds: string[], allowGuestMemory?: boolean): void }) {
+function MobileGuestRequestSettings({ room, actor, busy, colors, labels, save, resume }: { room: contract.PartnerNetworkRoom; actor: contract.PartnerNetworkActor;
+  busy: boolean; colors: MobilePartnersColors; labels: ReturnType<typeof contract.partnerNetworkMessages>;
+  save(policy: Omit<contract.PartnerNetworkGuestRequests, "$typeName">): void; resume(): void }) {
   const { members, trusted, trustedOnly, allowGuestMemory } = contract.partnerNetworkGuestChoices(room, actor);
+  const limitEnabled = actor.guestRequests?.idleReplyLimitEnabled === true;
+  const cap = actor.guestRequests?.idleReplyLimit ?? contract.DEFAULT_IDLE_GUEST_REPLY_LIMIT;
+  const [capDraft, setCapDraft] = useState<{ value: string; original: number }>();
+  const capText = capDraft?.original === cap ? capDraft.value : String(cap);
+  const nextCap = contract.parseIdleGuestReplyLimit(capText);
+  const setPolicy = (patch: Partial<Omit<contract.PartnerNetworkGuestRequests, "$typeName">>) => save({ trustedOnly, trustedMemberIds: trusted, ...patch });
   return <>
     <Pressable accessibilityRole="switch" accessibilityState={{ checked: trustedOnly, disabled: busy }} disabled={busy}
-      style={[styles.button, { borderColor: trustedOnly ? colors.accent : colors.border }]} onPress={() => save(!trustedOnly, trusted)}>
-      <Text style={{ color: colors.ink }}>{label}</Text>
+      style={[styles.button, { borderColor: trustedOnly ? colors.accent : colors.border }]} onPress={() => setPolicy({ trustedOnly: !trustedOnly })}>
+      <Text style={{ color: colors.ink }}>{labels.trustedGuestRequests}</Text>
     </Pressable>
     {trustedOnly && members.map(member => {
       const selected = trusted.includes(member.id);
       return <Pressable key={member.id} accessibilityRole="checkbox" accessibilityState={{ checked: selected, disabled: busy }} disabled={busy}
         style={[styles.button, { borderColor: selected ? colors.accent : colors.border }]}
-        onPress={() => save(true, selected ? trusted.filter(id => id !== member.id) : [...trusted, member.id])}>
+        onPress={() => setPolicy({ trustedMemberIds: selected ? trusted.filter(id => id !== member.id) : [...trusted, member.id] })}>
         <Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(member, room)}</Text>
       </Pressable>;
     })}
     {room.supportsGuestMemory && (actor.guestAccess === "chat" || actor.guestAccess === "read-only-project") && <Pressable
       accessibilityRole="switch" accessibilityState={{ checked: allowGuestMemory, disabled: busy }} disabled={busy}
       style={[styles.button, { borderColor: allowGuestMemory ? colors.accent : colors.border }]}
-      onPress={() => save(trustedOnly, trusted, !allowGuestMemory)}><Text style={{ color: colors.ink }}>{memoryLabel}</Text></Pressable>}
+      onPress={() => setPolicy({ allowGuestMemory: !allowGuestMemory })}><Text style={{ color: colors.ink }}>{labels.guestMemory}</Text></Pressable>}
+    {room.supportsIdleGuestReplyLimit && <>
+      <Pressable accessibilityRole="switch" accessibilityState={{ checked: limitEnabled, disabled: busy }} disabled={busy}
+        style={[styles.button, { borderColor: limitEnabled ? colors.accent : colors.border }]}
+        onPress={() => { setCapDraft(undefined); setPolicy({ idleReplyLimitEnabled: !limitEnabled }); }}>
+        <Text style={{ color: colors.ink }}>{labels.limitIdleGuestReplies}</Text>
+      </Pressable>
+      {limitEnabled && <><Text style={{ color: colors.muted }}>{labels.idleGuestReplyLimit}</Text>
+        <TextInput accessibilityLabel={labels.idleGuestReplyLimit} keyboardType="number-pad" maxLength={2} editable={!busy} value={capText}
+          onChangeText={value => setCapDraft({ value, original: cap })} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
+        <Pressable accessibilityRole="button" disabled={busy || nextCap === undefined || nextCap === cap}
+          style={[styles.button, { borderColor: colors.border }]} onPress={() => { if (nextCap !== undefined && nextCap !== cap) setPolicy({ idleReplyLimit: nextCap }); }}>
+          <Text style={{ color: colors.ink }}>{labels.saveIdleGuestReplyLimit}</Text>
+        </Pressable></>}
+      {actor.idleGuestRepliesPaused && <><Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{labels.idleGuestRepliesPaused}</Text>
+        <Pressable accessibilityRole="button" disabled={busy} style={[styles.button, { borderColor: colors.border }]} onPress={resume}>
+          <Text style={{ color: colors.ink }}>{labels.resumeIdleGuestReplies}</Text>
+        </Pressable></>}
+    </>}
   </>;
 }
 function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?: contract.PartnerNetworkPlan; room: contract.PartnerNetworkRoom; colors: MobilePartnersColors; locale: string; busy: boolean; action(action: string, plan: contract.PartnerNetworkPlan, position?: number, actorId?: string): void }) {

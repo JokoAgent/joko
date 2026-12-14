@@ -5,6 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { PartnerNetworkStore, PartnerNetworkStoreError, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
+  partnerNetworkIdleGuestRepliesPaused,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
@@ -21,7 +22,7 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     readSequence: BigInt(self?.readSequence ?? 0), selfId, joinId, replyMode: room.replyMode, speakingMode: room.speakingMode,
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
-    allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true });
+    allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true });
 }
 function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: string): contract.PartnerNetworkActor {
   return create(contract.PartnerNetworkActorSchema, { id: actor.id, kind: actor.kind, name: actor.name, ownerId: actor.ownerId,
@@ -29,7 +30,8 @@ function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: stri
     accessRevision: BigInt(actor.accessRevision), description: actor.description, nickname: actor.nickname,
     ...(actor.kind === "partner" && requesterId ? { canRequestReply: partnerNetworkCanRequestReply(room, actor, requesterId) } : {}),
     ...(actor.kind === "partner" && actor.ownerId === requesterId && actor.guestRequests
-      ? { guestRequests: { ...actor.guestRequests, trustedMemberIds: [...actor.guestRequests.trustedMemberIds] } } : {}) });
+      ? { guestRequests: { ...actor.guestRequests, trustedMemberIds: [...actor.guestRequests.trustedMemberIds] },
+        idleGuestRepliesPaused: partnerNetworkIdleGuestRepliesPaused(actor) } : {}) });
 }
 export function networkMessage(message: NetworkMessage, readerId?: string): contract.PartnerNetworkMessage {
   return create(contract.PartnerNetworkMessageSchema, { ...message, sequence: BigInt(message.sequence), createdAtMs: BigInt(message.createdAt),
@@ -185,7 +187,9 @@ export class PartnerNetworkHost {
       action: request.action, targetId: request.actorId, value: request.value, throughSequence: networkInteger(request.throughSequence), threadRootId: request.threadRootId,
       ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}),
       ...(request.guestRequests === undefined ? {} : { guestRequests: { trustedOnly: request.guestRequests.trustedOnly,
-        trustedMemberIds: request.guestRequests.trustedMemberIds, allowGuestMemory: request.guestRequests.allowGuestMemory } }) }), actorId);
+        trustedMemberIds: request.guestRequests.trustedMemberIds, allowGuestMemory: request.guestRequests.allowGuestMemory,
+        ...(request.guestRequests.idleReplyLimit === undefined ? {} : { idleReplyLimit: request.guestRequests.idleReplyLimit }),
+        ...(request.guestRequests.idleReplyLimitEnabled === undefined ? {} : { idleReplyLimitEnabled: request.guestRequests.idleReplyLimitEnabled }) } }) }), actorId);
   }
   react(request: contract.ReactPartnerNetworkRequest, actorId: string): contract.PartnerNetworkMessage {
     return networkMessage(this.storage.react({ operationId: request.operationId, roomId: request.roomId, actorId, messageId: request.messageId, emoji: request.emoji, add: request.add }));

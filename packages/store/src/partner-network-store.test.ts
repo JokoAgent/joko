@@ -52,6 +52,35 @@ describe("conversation authority and foreign membership", () => {
     expect(f.store.validateExecution(f.room.id, second.id, second.lease, f.ownerId).job.sourceMessageId).toBe(b.id);
   });
 
+  it("reserves the guest reply limit across threads and counts admission even when the turn fails", () => {
+    const f = fixture(true), companion = networkPartnerId("home-a", "helper");
+    const rootA = f.send("Topic A"), rootB = f.send("Topic B");
+    f.invite("thread-guest"); f.accept("thread-guest");
+    f.manage("stop");
+    f.store.manage({ roomId: f.room.id, operationId: "limit", actorId: f.ownerId, expectedRevision: f.current().revision,
+      targetId: companion, action: "set-guest-requests", value: "", throughSequence: 0,
+      guestRequests: { trustedOnly: false, trustedMemberIds: [], idleReplyLimitEnabled: true, idleReplyLimit: 1 } });
+    const topic = (operationId: string, threadRootId: string) => f.store.send({ operationId, roomId: f.room.id, actorId: f.guestId,
+      text: operationId, mentions: [companion], mentionAll: false, threadRootId, quoteId: "", attachments: [] });
+    const first = topic("first-guest-thread", rootA.id), second = topic("second-guest-thread", rootB.id);
+    const claim = () => f.store.claim(f.room.id, f.ownerId, companion);
+    const claimed = claim()!;
+    expect(claimed.sourceMessageId).toBe(first.id);
+    expect(claim()).toBeUndefined();
+    expect(f.store.executions(f.room.id).find(job => job.sourceMessageId === second.id)?.status).toBe("queued");
+
+    const admission = { roomId: f.room.id, ownerId: f.ownerId, executionId: claimed.id, lease: claimed.lease,
+      action: "admit-guest-reply", text: "", failureCode: "" };
+    expect(() => f.store.settle({ ...admission, ownerId: f.guestId })).toThrow();
+    expect(f.store.settle(admission)).toMatchObject({ status: "running", guestReplyAdmitted: true });
+    expect(f.store.settle(admission)).toMatchObject({ status: "running", guestReplyAdmitted: true });
+    f.store.settle({ ...admission, action: "fail", failureCode: "runtime-unavailable" });
+    const secondWriter = new PartnerNetworkStore(f.database);
+    expect(secondWriter.get(f.room.id).members.find(actor => actor.id === companion)?.guestReplyCount).toBe(1);
+    expect(claim()).toBeUndefined();
+    expect(f.store.executions(f.room.id).find(job => job.sourceMessageId === second.id)).toMatchObject({ status: "completed", lease: 0 });
+  });
+
   it("revokes foreign owner credentials and all old invitations without changing local history or roles", () => {
     const f = fixture(); f.invite("guest", true); f.accept("guest");
     f.send("Keep this original message", f.guestId);

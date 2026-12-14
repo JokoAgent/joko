@@ -181,19 +181,24 @@ export class PartnerNetworkPlans {
     const old = this.port.store.findSetting<{ digest: string; job: NetworkExecution }>("service", this.#scope(input.roomId), key)?.value;
     if (!old) return undefined; if (old.digest !== networkHash(input)) throw new PartnerNetworkStoreError("changed"); return structuredClone(old.job);
   }
-  settle(room: NetworkRoom, actor: NetworkActor, job: NetworkExecution, input: NetworkExecutionSettlement, failureCode: string): NetworkExecution {
+  settle(room: NetworkRoom, actor: NetworkActor, job: NetworkExecution, input: NetworkExecutionSettlement, failureCode: string, suppressTalkReply = false): NetworkExecution {
     if (job.kind === "plan-decision") return this.#settleDecision(room, actor, job, input, failureCode);
     const plan = this.get(room.id, job.planId ?? ""), step = plan.steps[job.planPosition ?? -1];
     if (plan.status !== "running" || plan.currentStep !== job.planPosition || step?.status !== "running" || step.actorId !== actor.id || step.executionId !== job.id) throw new PartnerNetworkStoreError("denied");
     const key = this.#settlementKey(job, input.completionId ?? "");
     if (input.action === "complete") {
-      const seen = new Set(input.seenNoteIds ?? []);
-      if ([...seen].some(id => !plan.noteMessageIds.includes(id))) throw new PartnerNetworkStoreError("invalid");
-      if (plan.noteMessageIds.some(id => !seen.has(id))) {
-        this.#receipt(key, input, job); return job;
+      if (suppressTalkReply) {
+        if (plan.kind !== "talk") throw new PartnerNetworkStoreError("invalid");
+      } else {
+        const seen = new Set(input.seenNoteIds ?? []);
+        if ([...seen].some(id => !plan.noteMessageIds.includes(id))) throw new PartnerNetworkStoreError("invalid");
+        if (plan.noteMessageIds.some(id => !seen.has(id))) {
+          this.#receipt(key, input, job); return job;
+        }
       }
       const owner = room.members.find(member => member.id === actor.ownerId)!;
-      const text = networkText(input.text, 24_000, true), publish = plan.kind !== "talk" || text.trim() !== "NO_REPLY" && (!!text.trim() || !!input.attachments?.length);
+      const text = networkText(input.text, 24_000, true);
+      const publish = !suppressTalkReply && (plan.kind !== "talk" || text.trim() !== "NO_REPLY" && (!!text.trim() || !!input.attachments?.length));
       const message = publish ? this.port.append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`,
         text, mentions: [], threadRootId: "", quoteId: "", attachments: [...input.attachments ?? []], planId: plan.id }) : undefined;
       step.status = "completed"; step.resultMessageId = message?.id ?? ""; step.failureCode = ""; step.finishedAt = this.port.now();

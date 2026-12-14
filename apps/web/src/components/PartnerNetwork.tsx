@@ -746,8 +746,9 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
       {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><label>{m.nickname}<input aria-label={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChange={event => setNicknames(previous => ({ ...previous, [actor.id]: event.target.value }))} /></label><Button disabled={busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname} onClick={() => { void manage("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }}>{m.save}</Button></>}
       {actor.kind === "partner" && <label>{m.access}<select disabled={busy || actor.ownerId !== room.selfId} value={actor.guestAccess} onChange={event => event.target.value === "tools" ? confirm("set-access", actor.id, "tools", m.accessWarning) : event.target.value === "read-only-project" ? confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning) : void manage("set-access", actor.id, event.target.value)}><option value="none">{m.accessNone}</option><option value="chat">{m.accessChat}</option><option value="read-only-project">{m.accessReadOnlyProject}</option><option value="tools">{m.accessTools}</option></select></label>}
       {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
-        && <NetworkGuestRequestSettings room={room} actor={actor} busy={busy} label={m.trustedGuestRequests} memoryLabel={m.guestMemory}
-          save={(trustedOnly, trustedMemberIds, allowGuestMemory) => { void manage("set-guest-requests", actor.id, "", { trustedOnly, trustedMemberIds, allowGuestMemory }); }} />}
+        && <NetworkGuestRequestSettings room={room} actor={actor} busy={busy} labels={m}
+          save={policy => { void manage("set-guest-requests", actor.id, "", policy); }}
+          resume={() => { void manage("resume-idle-guest-replies", actor.id); }} />}
       {actor.kind === "partner" && actor.ownerId === room.selfId && <Button disabled={busy} onClick={() => confirm("remove-partner", actor.id)}>{m.removePartner}</Button>}
       {actor.kind === "human" && owner && actor.id !== room.selfId && <><Button disabled={busy} onClick={() => confirm("set-role", actor.id, "owner")}>{m.transfer}</Button><Button disabled={busy} onClick={() => { void manage("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }}>{actor.role === "admin" ? m.member : m.admin}</Button></>}
       {actor.kind === "human" && admin && actor.id !== room.selfId && actor.role !== "owner" && <Button disabled={busy} onClick={() => confirm("remove-member", actor.id)}>{m.remove}</Button>}
@@ -763,18 +764,32 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
   </div></Modal>;
 }
 
-function NetworkGuestRequestSettings({ room, actor, busy, label, memoryLabel, save }: { room: wire.PartnerNetworkRoom; actor: wire.PartnerNetworkActor;
-  busy: boolean; label: string; memoryLabel: string; save(trustedOnly: boolean, trustedMemberIds: string[], allowGuestMemory?: boolean): void }) {
+function NetworkGuestRequestSettings({ room, actor, busy, labels, save, resume }: { room: wire.PartnerNetworkRoom; actor: wire.PartnerNetworkActor;
+  busy: boolean; labels: Copy; save(policy: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): void; resume(): void }) {
   const { members, trusted, trustedOnly, allowGuestMemory } = wire.partnerNetworkGuestChoices(room, actor);
+  const limitEnabled = actor.guestRequests?.idleReplyLimitEnabled === true;
+  const cap = actor.guestRequests?.idleReplyLimit ?? wire.DEFAULT_IDLE_GUEST_REPLY_LIMIT;
+  const [capDraft, setCapDraft] = useState<{ value: string; original: number }>();
+  const capText = capDraft?.original === cap ? capDraft.value : String(cap);
+  const nextCap = wire.parseIdleGuestReplyLimit(capText);
+  const setPolicy = (patch: Partial<Omit<wire.PartnerNetworkGuestRequests, "$typeName">>) => save({ trustedOnly, trustedMemberIds: trusted, ...patch });
   return <div>
     <label className="partner-group-check"><input type="checkbox" checked={trustedOnly} disabled={busy}
-      onChange={event => save(event.currentTarget.checked, trusted)} />{label}</label>
+      onChange={event => setPolicy({ trustedOnly: event.currentTarget.checked })} />{labels.trustedGuestRequests}</label>
     {trustedOnly && members.map(member => <label className="partner-group-check" key={member.id}>
-      <input type="checkbox" checked={trusted.includes(member.id)} disabled={busy} onChange={event => save(true,
-        event.currentTarget.checked ? [...trusted, member.id] : trusted.filter(id => id !== member.id))} />{wire.partnerNetworkActorName(member, room)}
+      <input type="checkbox" checked={trusted.includes(member.id)} disabled={busy} onChange={event => setPolicy({ trustedMemberIds:
+        event.currentTarget.checked ? [...trusted, member.id] : trusted.filter(id => id !== member.id) })} />{wire.partnerNetworkActorName(member, room)}
     </label>)}
     {room.supportsGuestMemory && (actor.guestAccess === "chat" || actor.guestAccess === "read-only-project") && <label className="partner-group-check">
-      <input type="checkbox" checked={allowGuestMemory} disabled={busy} onChange={event => save(trustedOnly, trusted, event.currentTarget.checked)} />{memoryLabel}
+      <input type="checkbox" checked={allowGuestMemory} disabled={busy} onChange={event => setPolicy({ allowGuestMemory: event.currentTarget.checked })} />{labels.guestMemory}
     </label>}
+    {room.supportsIdleGuestReplyLimit && <>
+      <label className="partner-group-check"><input type="checkbox" checked={limitEnabled} disabled={busy}
+        onChange={event => { setCapDraft(undefined); setPolicy({ idleReplyLimitEnabled: event.currentTarget.checked }); }} />{labels.limitIdleGuestReplies}</label>
+      {limitEnabled && <><label>{labels.idleGuestReplyLimit}<input type="number" min="1" max="50" step="1" value={capText} disabled={busy}
+        onChange={event => setCapDraft({ value: event.currentTarget.value, original: cap })} /></label>
+        <Button disabled={busy || nextCap === undefined || nextCap === cap} onClick={() => { if (nextCap !== undefined) setPolicy({ idleReplyLimit: nextCap }); }}>{labels.saveIdleGuestReplyLimit}</Button></>}
+      {actor.idleGuestRepliesPaused && <><p role="status">{labels.idleGuestRepliesPaused}</p><Button disabled={busy} onClick={resume}>{labels.resumeIdleGuestReplies}</Button></>}
+    </>}
   </div>;
 }

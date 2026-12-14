@@ -215,17 +215,28 @@ export class PartnerNetworkRuntime {
     const budget = setInterval(() => { const now = Date.now(); if (!work.sessionId || !this.options.lanes.hasPendingInteraction(work.sessionId)) elapsed += now - observedAt;
       observedAt = now; if (elapsed >= 2 * 60 * 60_000) timeout.abort(new Error("timeout")); }, 1_000); budget.unref();
     const renew = setInterval(() => { void this.#renew(work).catch(() => work.abort.abort()); }, 10_000); renew.unref();
+    let dispatchReceipt: Promise<void> | undefined;
+    const admitGuestReply = async () => {
+      if (!work.snapshot.room?.supportsIdleGuestReplyLimit || work.job.accessMode === "owner"
+        || work.job.kind && work.job.kind !== "reply" && this.#plan(work)?.kind !== "talk") return;
+      dispatchReceipt ??= this.#settle(work, "admit-guest-reply").then(result => {
+        if (result.status !== "running") work.abort.abort();
+        this.#assert(work);
+      });
+      await dispatchReceipt;
+    };
+    const onAccepted = () => { void admitGuestReply().catch(() => work.abort.abort()); };
     let completionPrepared = false;
     try {
       for (let pass = 0; !work.completed; pass++) {
         this.#assert(work); let text = "", decision: contract.PartnerNetworkPlanDecision | undefined, attachments: readonly contract.PartnerNetworkAttachment[] = [];
         if (work.job.kind === "plan-step") await this.#observe(work);
         if (work.job.kind === "plan-decision") decision = await this.#decide(work, signal);
-        else if (work.job.accessMode === "chat") text = await this.#chat(work, signal);
+        else if (work.job.accessMode === "chat") text = await this.#chat(work, signal, admitGuestReply);
         else if (work.job.accessMode === "read-only-project") {
           const configuredProject = this.options.planWorkspaces?.project(work.snapshot.room!) || "";
           if (!configuredProject) {
-            text = await this.#chat(work, signal);
+            text = await this.#chat(work, signal, admitGuestReply);
           } else {
             const canonicalProject = await this.options.planWorkspaces!.validateProject(configuredProject, () => this.#assert(work));
             work.readOnlyProjectDir = canonicalProject;
@@ -249,7 +260,7 @@ export class PartnerNetworkRuntime {
               ? `\n\nSome group attachments could not be included in this turn. Respect each file's explicit delivery status and never invent missing contents.\n<attachment-delivery>${JSON.stringify(delivery.unavailable).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-delivery>`
               : "";
             const prompt = `${this.#prompt(work)}${networkPlan ? `\n\n${this.#stepPrompt(work)}` : ""}${deliveryNote}`;
-            const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted: () => {} });
+            const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted });
             this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
           }
         } else {
@@ -270,7 +281,7 @@ export class PartnerNetworkRuntime {
             ? `\n\nSome group attachments could not be included in this turn. Respect each file's explicit delivery status and never invent missing contents.\n<attachment-delivery>${JSON.stringify(delivery.unavailable).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-delivery>`
             : "";
           const prompt = `${this.#prompt(work)}${networkPlan ? `\n\n${this.#stepPrompt(work, prepared?.path, prepared?.branch)}` : ""}${deliveryNote}`;
-          const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted: () => {} });
+          const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted });
           this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
           let omittedAttachments = 0;
           const replyImageBatch = result.runId ? await this.#replyImages(work, result.runId, signal) : { items: [], omitted: 0 };
@@ -309,6 +320,7 @@ export class PartnerNetworkRuntime {
             text = text.trim() && text.trim() !== "NO_REPLY" ? `${notice}\n\n${text}` : notice;
           }
         }
+        await dispatchReceipt;
         this.#assert(work);
         if (work.job.accessMode === "chat" || work.job.accessMode === "read-only-project") {
           const privateRoots = [
@@ -547,7 +559,7 @@ export class PartnerNetworkRuntime {
     this.#assert(work);
     return this.options.memory.groupGuestMemorySnapshot(work.partner.homeTargetId);
   }
-  async #chat(work: Work, signal: AbortSignal): Promise<string> {
+  async #chat(work: Work, signal: AbortSignal, admitGuestReply: () => Promise<void>): Promise<string> {
     const actor = work.snapshot.room!.members.find(member => member.id === work.job.actorId)!;
     const inputs = await this.#chatAttachments(work, signal);
     const user = `${this.#prompt(work)}${work.job.kind === "plan-step" ? `\n\n${this.#stepPrompt(work)}` : ""}\n\n<attachment-data>${JSON.stringify(inputs.files).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-data>`;
@@ -572,10 +584,12 @@ export class PartnerNetworkRuntime {
         const managed = this.options.routes.resolve(route);
         if (managed) {
           const assertManaged = () => { current(); if (this.options.routes.resolve(route)?.generationId !== managed.generationId) throw new Error("The selected model credential changed."); };
+          await admitGuestReply(); assertManaged();
           const answer = await requestConversationInference({ route: managed, system, user, images: inputs.images, maxTokens: Math.min(4096, model.maxOutputTokens), modelOutputLimit: model.maxOutputTokens, timeoutMs: 90_000, signal, assertCurrent: assertManaged }); assertManaged(); return answer;
         }
         const adapter = this.options.adapters().find(value => value.id === route.backendId && value.inferNativeText);
         if (!adapter?.inferNativeText) continue;
+        await admitGuestReply(); current();
         const answer = await adapter.inferNativeText({ system, user, images: inputs.images, maxTokens: Math.min(4096, model.maxOutputTokens), timeoutMs: 90_000, signal, backendInstanceGeneration: generation,
           providerId: route.providerId, modelId: route.modelId, assertCurrent: current,
           assertModelAllowed: (providerId, modelId) => { current(); if (providerId !== route.providerId || modelId !== route.modelId) throw new Error("Model billing identity changed."); } }); current(); return answer;
