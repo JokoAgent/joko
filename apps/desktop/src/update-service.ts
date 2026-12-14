@@ -85,7 +85,7 @@ export interface DesktopUpdateServiceOptions {
   readonly currentVersion: string;
   readonly appImagePath?: string;
   readonly feedUrl?: string;
-  readonly prepareToApply: () => Promise<void>;
+  readonly prepareToApply: (version: string) => Promise<void>;
   readonly recoverAfterApplyFailure?: () => Promise<void>;
   readonly clock?: DesktopUpdateClock;
   readonly enableBackgroundPolling?: boolean;
@@ -583,7 +583,7 @@ export function createDesktopUpdateService(options: DesktopUpdateServiceOptions)
       return { accepted: false, reason: "not-ready" };
     }
     try {
-      await options.prepareToApply();
+      await options.prepareToApply(version);
     } catch {
       // The verified installer is still intact. Keep the durable ready state so
       // the renderer can surface the command result and the user can retry.

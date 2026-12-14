@@ -151,6 +151,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.git-push.test.tsx src/components/QueueStrip.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/InspectorWorkspace.test.tsx -t 'main window width'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/main-inspector-geometry.test.ts test/preload-deep-link.test.ts src/window-maximize-recovery.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/update-auto-relaunch.test.ts test/update-service.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx src/components/ExtensionCard.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx src/components/AppShortcutsSettings.test.tsx src/app-shortcuts.test.ts src/components/SchedulesPage.worktree.test.tsx src/components/SchedulesPage.run-now.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SkillTools.test.tsx src/contacts-sync-settings.test.tsx

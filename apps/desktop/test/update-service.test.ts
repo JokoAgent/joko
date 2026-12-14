@@ -407,8 +407,8 @@ describe("desktop update service", () => {
     expect(prepareToApply).not.toHaveBeenCalled();
     expect(driver.relaunchToInstall).not.toHaveBeenCalled();
     await expect(service.relaunch("3.0.0")).resolves.toEqual({ accepted: true });
-    expect(prepareToApply).toHaveBeenCalledOnce();
-    expect(driver.relaunchToInstall).toHaveBeenCalledOnce();
+    expect(prepareToApply).toHaveBeenCalledExactlyOnceWith("3.0.0");
+    expect(driver.relaunchToInstall).toHaveBeenCalledExactlyOnceWith("3.0.0");
   });
 
   it("does not apply the old staged build while its replacement is downloading", async () => {

@@ -475,6 +475,7 @@ import {
   isDesktopUpdateActivityQuietForAutoRelaunch,
   type DesktopUpdateAutoRelaunchPolicy
 } from "./update-auto-relaunch.js";
+import { createUpdateRelaunchPresentation, hasUpdateRelaunchPresentation, recordUpdateRelaunchPresentation } from "./update-relaunch-presentation.js";
 import { createDesktopUpdateAutoSettingsStore, type DesktopUpdateAutoSettingsStore } from "./update-auto-settings.js";
 import {
   createDesktopUpdateChannelSettingsStore,
@@ -728,6 +729,9 @@ const nativeTaskStatusSupported = isNativeTaskStatusAvailable({
 const desktopAttentionBadgeSupported = process.platform === "darwin" || process.platform === "win32"
   || process.platform === "linux";
 let mainWindow: BrowserWindow | undefined;
+const usesUpdateRelaunchPresentation = process.platform === "darwin" && app.isPackaged && !packagedSmoke;
+let startupUpdatePresentation: "reading" | "pending" | undefined = usesUpdateRelaunchPresentation ? "reading" : undefined;
+let updatePresentationAllowsShow: (() => boolean) | undefined;
 let noteMainWindowRestore: (() => void) | undefined;
 const desktopRemoteDesktopViewerPrewarm = new DesktopRemoteDesktopViewerPrewarmScheduler<BrowserWindow>({
   isCurrent: (window) => window === mainWindow && !quitting,
@@ -1336,6 +1340,10 @@ if (!app.requestSingleInstanceLock()) {
   // packaged smoke before `app_ready` can ever be observed.
   void app.whenReady().then(async () => {
     recordPackagedSmokeProgress("app_ready");
+    if (startupUpdatePresentation === "reading") {
+      const shouldRestore = await hasUpdateRelaunchPresentation(updatePresentationPath(), app.getVersion(), Date.now()).catch(() => false);
+      startupUpdatePresentation = shouldRestore ? "pending" : undefined;
+    }
     registerPackagedAppProtocol();
     initializeDesktopUpdateChannelSettings();
     await requireDesktopUpdateChannelSettings().initialize();
@@ -2036,21 +2044,59 @@ function createWindow(): void {
     let initialPresentationHandled = false;
     let alreadyShown = false;
     window.once("show", () => { alreadyShown = true; });
-    const presentInitialWindow = (): void => {
-      if (initialPresentationHandled || mainWindow !== window || window.isDestroyed() || !canShowDesktopWindow({
-        quitting,
-        channelQuitHandoffPending: desktopUpdateChannelQuitHandoffPending,
-        nativeInstallQuitHandoffPending: desktopUpdateNativeInstallQuitHandoffPending,
-        completeExitQuitHandoffPending: desktopCompleteExitQuitHandoffPending
-      })) return;
+    const canPresent = () => mainWindow === window && !window.isDestroyed() && canShowDesktopWindow({
+      quitting,
+      channelQuitHandoffPending: desktopUpdateChannelQuitHandoffPending,
+      nativeInstallQuitHandoffPending: desktopUpdateNativeInstallQuitHandoffPending,
+      completeExitQuitHandoffPending: desktopCompleteExitQuitHandoffPending
+    });
+    const schedulePrewarm = (): void => {
+      if (initialPresentationHandled) return;
       initialPresentationHandled = true;
-      if (!alreadyShown && !window.isMinimized()) window.show();
       desktopRemoteDesktopViewerPrewarm.schedule(window);
     };
-    window.once("ready-to-show", presentInitialWindow);
-    if (process.platform === "linux") {
-      // A hidden Linux window can finish loading without emitting ready-to-show.
-      windowContents.once("did-finish-load", presentInitialWindow);
+    if (startupUpdatePresentation === "pending") {
+      startupUpdatePresentation = undefined;
+      const recovery = createUpdateRelaunchPresentation({
+        readScreen: () => { try { return powerMonitor.getSystemIdleState(1); } catch { return "unknown"; } },
+        current: canPresent,
+        focused: () => window.isFocused(),
+        present: () => {
+          showWindowFromTray(window);
+          promoteExternalWindowActivation(process.platform, app, window);
+          schedulePrewarm();
+        },
+        settled: () => {
+          removeRecoveryListeners();
+          schedulePrewarm();
+          void deletePrivateFile(updatePresentationPath()).catch(() => undefined);
+        }
+      });
+      const closeRecovery = () => { recovery.dispose(); removeRecoveryListeners(); };
+      const removeRecoveryListeners = () => {
+        if (updatePresentationAllowsShow === recovery.canPresent) updatePresentationAllowsShow = undefined;
+        powerMonitor.removeListener("lock-screen", recovery.locked);
+        powerMonitor.removeListener("unlock-screen", recovery.unlocked);
+        window.removeListener("focus", recovery.focused);
+        window.removeListener("closed", closeRecovery);
+      };
+      updatePresentationAllowsShow = recovery.canPresent;
+      powerMonitor.on("lock-screen", recovery.locked);
+      powerMonitor.on("unlock-screen", recovery.unlocked);
+      window.on("focus", recovery.focused);
+      window.once("closed", closeRecovery);
+      window.once("ready-to-show", recovery.ready);
+    } else {
+      const presentInitialWindow = (): void => {
+        if (initialPresentationHandled || !canPresent()) return;
+        if (!alreadyShown && !window.isMinimized()) window.show();
+        schedulePrewarm();
+      };
+      window.once("ready-to-show", presentInitialWindow);
+      if (process.platform === "linux") {
+        // A hidden Linux window can finish loading without emitting ready-to-show.
+        windowContents.once("did-finish-load", presentInitialWindow);
+      }
     }
   }
   if (packagedSmoke) {
@@ -7167,6 +7213,7 @@ function sendDesktopDeepLinkNavigation(claim: DesktopDeepLinkDelivery): boolean 
 }
 
 function showMainWindow(): boolean {
+  if (startupUpdatePresentation !== undefined || updatePresentationAllowsShow?.() === false) return false;
   if (!canShowDesktopWindow({
     quitting,
     channelQuitHandoffPending: desktopUpdateChannelQuitHandoffPending,
@@ -7602,8 +7649,18 @@ async function initializeDesktopUpdateService(): Promise<void> {
     appImagePath: appImage?.path,
     feedUrl,
     enableBackgroundPolling: false,
-    prepareToApply: stopManagedOrchestratorForUpdateApply,
-    recoverAfterApplyFailure: recoverManagedOrchestratorAfterUpdateApplyFailure
+    prepareToApply: async version => {
+      await stopManagedOrchestratorForUpdateApply();
+      if (usesUpdateRelaunchPresentation) {
+        await recordUpdateRelaunchPresentation(updatePresentationPath(), {
+          sourceVersion: app.getVersion(), targetVersion: version, issuedAt: Date.now()
+        }).catch(() => { process.stderr.write("JOKO_DESKTOP_UPDATE_PRESENTATION_MARKER_FAILED\n"); });
+      }
+    },
+    recoverAfterApplyFailure: async () => {
+      if (usesUpdateRelaunchPresentation) await deletePrivateFile(updatePresentationPath()).catch(() => undefined);
+      await recoverManagedOrchestratorAfterUpdateApplyFailure();
+    }
   });
   service.onStatus((status) => {
     broadcastDesktopUpdateStatus(status);
@@ -7612,6 +7669,10 @@ async function initializeDesktopUpdateService(): Promise<void> {
     }
   });
   desktopUpdateService = service;
+}
+
+function updatePresentationPath(): string {
+  return join(app.getPath("userData"), "update-presentation", "launch.json");
 }
 
 function initializeDesktopUpdateAutoSettings(): void {

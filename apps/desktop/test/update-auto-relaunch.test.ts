@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DesktopUpdateRelaunchResult, DesktopUpdateStatus } from "../src/channels.js";
@@ -11,6 +14,77 @@ import {
   type DesktopUpdateAutoRelaunchClock,
   type DesktopUpdateIdleState
 } from "../src/update-auto-relaunch.js";
+import { createUpdateRelaunchPresentation, hasUpdateRelaunchPresentation, recordUpdateRelaunchPresentation } from "../src/update-relaunch-presentation.js";
+
+describe("macOS update relaunch presentation", () => {
+  it("keeps recovery bound to the exact installed version across process starts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-update-presentation-"));
+    const path = join(root, "receipt", "launch.json");
+    try {
+      const marker = { sourceVersion: "1.2.3", targetVersion: "1.2.4", issuedAt: 1_000 };
+      await recordUpdateRelaunchPresentation(path, marker);
+      await expect(hasUpdateRelaunchPresentation(path, "1.2.3", 1_100)).resolves.toBe(false);
+      await expect(hasUpdateRelaunchPresentation(path, "1.2.4", 1_150)).resolves.toBe(true);
+      await expect(hasUpdateRelaunchPresentation(path, "1.2.4", 1_200)).resolves.toBe(true);
+      await expect(hasUpdateRelaunchPresentation(path, "1.3.0", 1_300)).resolves.toBe(false);
+      await expect(hasUpdateRelaunchPresentation(path, "1.2.4", 1_350)).resolves.toBe(false);
+      await recordUpdateRelaunchPresentation(path, marker);
+      await expect(hasUpdateRelaunchPresentation(path, "1.2.4", 1_000 + 25 * 60 * 60 * 1000)).resolves.toBe(false);
+    } finally { await rm(root, { force: true, recursive: true }); }
+  });
+
+  it("defers the original window until unlock, honors relock, and cancels recovery after focus", () => {
+    vi.useFakeTimers();
+    try {
+      let screen: DesktopUpdateIdleState = "locked", focused = false;
+      const present = vi.fn(), settled = vi.fn();
+      const recovery = createUpdateRelaunchPresentation({ readScreen: () => screen, current: () => true,
+        focused: () => focused, present, settled });
+      recovery.ready();
+      expect(recovery.canPresent()).toBe(false);
+      vi.advanceTimersByTime(5_000);
+      expect(present).not.toHaveBeenCalled();
+      focused = true;
+      recovery.focused();
+      expect(settled).not.toHaveBeenCalled();
+      focused = false;
+      screen = "active";
+      recovery.unlocked();
+      vi.advanceTimersByTime(500);
+      screen = "locked";
+      recovery.locked();
+      vi.advanceTimersByTime(5_000);
+      expect(present).not.toHaveBeenCalled();
+      screen = "active";
+      recovery.unlocked();
+      vi.advanceTimersByTime(750);
+      expect(present).toHaveBeenCalledOnce();
+      focused = true;
+      recovery.focused();
+      vi.advanceTimersByTime(5_000);
+      expect(present).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("pauses on an unknown lock state and bounds presentation retries after unlock", () => {
+    vi.useFakeTimers();
+    try {
+      const present = vi.fn(), settled = vi.fn();
+      const recovery = createUpdateRelaunchPresentation({ readScreen: () => "unknown", current: () => true,
+        focused: () => false, present, settled });
+      recovery.ready();
+      vi.advanceTimersByTime(5_000);
+      expect(present).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      recovery.unlocked();
+      vi.advanceTimersByTime(5_000);
+      expect(present).toHaveBeenCalledTimes(3);
+      expect(settled).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});
 
 describe("desktop idle auto-relaunch policy", () => {
   it("requires a present sixty-second-old authority timestamp at the final native boundary", () => {
