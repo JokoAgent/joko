@@ -43,11 +43,14 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
       version: { revision: { value: 0n } }, kind: ProviderKind.LOCAL_KEYLESS,
       runtimes: [{ backendId: "codex", endpoint: providerRoute.baseUrl, keyless: true,
         apiCompatibility: ProviderApiCompatibility.OPENAI_COMPLETIONS, models: [{ modelId: REAL_PI_MODEL_ID,
-          displayName: "Isolated inference model", contextWindowTokens: 64_000n, maximumOutputTokens: 4_096n }] }] });
+          displayName: "Isolated inference model" }] }] });
     const configured = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
       payload: { case: "upsertProvider", value: { provider } }
     }));
     expect(configured.state, configured.error?.code).toBe(OperationState.SUCCEEDED);
+    expect(fixture.application.providers!.resolveInferenceRoute("codex", providerId, REAL_PI_MODEL_ID)).toMatchObject({
+      modelId: REAL_PI_MODEL_ID, api: "openai-completions", baseUrl: providerRoute.baseUrl
+    });
 
     const imports = owner.clients.externalSessionImport;
     const key = `codex:${source.id}`;
