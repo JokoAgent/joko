@@ -5368,22 +5368,30 @@ function ProviderModelCatalogWindow({ model, backendNames, t }: {
   readonly backendNames: ReadonlyMap<string, string>;
   readonly t: Translator;
 }): JSX.Element {
-  const windows = model.routes.map(({ contextWindow }) => Number.isSafeInteger(contextWindow) && contextWindow > 0 ? contextWindow : 0);
-  const first = windows[0] ?? 0;
-  if (model.capability === "chat" && windows.some((value) => value !== first)) {
-    const details = model.routes.map((route, index) => {
+  const chat = model.capability === "chat";
+  const windows = model.routes.map(route => {
+    const working = chat ? route.ownerWorkingContextTokens : undefined;
+    const tokens = working ?? route.contextWindow;
+    return { route, tokens: Number.isSafeInteger(tokens) && tokens > 0 ? tokens : 0, effective: working !== undefined };
+  });
+  const first = windows[0]?.tokens ?? 0;
+  const hasEffective = windows.some(({ effective }) => effective);
+  const heading = hasEffective ? t("settings.modelAdvanced.effectiveContext") : `${t("settings.modelCatalog")} · ${t("settings.contextWindow")}`;
+  if (chat && windows.some(({ tokens }) => tokens !== first)) {
+    const details = windows.map(({ route, tokens, effective }) => {
       const engine = backendNames.get(route.backendId) ?? route.backendId;
-      const tokens = windows[index] ?? 0;
       if (!tokens) return `${engine}: ${t("settings.modelAdvanced.undeclared")}`;
       const source = route.metadata?.contextWindowSource;
-      const label = t(source === "estimated" ? "settings.modelAdvanced.estimated" : source === "declared" ? "settings.modelAdvanced.declared" : "settings.modelAdvanced.sourceUnknown");
+      const label = effective ? t("settings.modelAdvanced.effectiveContext")
+        : t(source === "estimated" ? "settings.modelAdvanced.estimated" : source === "declared" ? "settings.modelAdvanced.declared" : "settings.modelAdvanced.sourceUnknown");
       return `${engine}: ${tokens.toLocaleString("en-US")} · ${label}`;
     });
-    const title = [`${t("settings.modelCatalog")} · ${t("settings.contextWindow")}`, ...details].join("\n");
+    const title = [heading, ...details].join("\n");
     return <span className="provider-model-row__context" title={title}>—</span>;
   }
-  const value = model.capability === "chat" ? first : Math.max(0, ...windows);
-  return <span className="provider-model-row__context">{value === 0 ? "" : formatCompactTokenCount(value)}</span>;
+  const value = chat ? first : Math.max(0, ...windows.map(({ tokens }) => tokens));
+  const title = hasEffective && value > 0 ? `${heading} · ${value.toLocaleString("en-US")}` : undefined;
+  return <span className="provider-model-row__context" title={title}>{value === 0 ? "" : formatCompactTokenCount(value)}</span>;
 }
 
 function ProviderUnifiedModelRow({ model, capability = false, pickerOwnerId, pickerPreferences, backendIds, backendNames, onAdjustSeparately, onAdvanced, onSetModelEnabled, t }: {

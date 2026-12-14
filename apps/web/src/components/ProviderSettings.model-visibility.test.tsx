@@ -1334,7 +1334,7 @@ describe("ProviderSettings model visibility", () => {
     expect(confirmProviderModelWithdrawals.mock.calls[1]).toEqual(confirmProviderModelWithdrawals.mock.calls[0]);
   });
 
-  it("filters merged chat rows by a single alias without dropping sibling catalog windows or reading working settings", async () => {
+  it("filters merged chat rows by alias and uses the owner snapshot's exact working windows", async () => {
     const base = emptySnapshot();
     const backends = ["A", "B"].map((id) => ({ id, name: `Runtime ${id}`, version: "1", health: "healthy" as const, capabilities: new Map() }));
     const configuration = provider("provider", "Provider", {
@@ -1357,8 +1357,9 @@ describe("ProviderSettings model visibility", () => {
     document.body.append(container);
     const root = createRoot(container);
     roots.push(root);
-    await act(async () => root.render(<ProviderSettings controller={controller} snapshot={snapshot}
+    const render = (view: typeof snapshot) => act(async () => root.render(<ProviderSettings controller={controller} snapshot={view}
       runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />));
+    await render(snapshot);
 
     const search = required(container.querySelector<HTMLInputElement>(".provider-model-search input"));
     expect(container.querySelectorAll(".provider-model-row")).toHaveLength(9);
@@ -1373,6 +1374,17 @@ describe("ProviderSettings model visibility", () => {
     expect(partial.textContent).toBe("—");
     expect(partial.title).toBe("Model catalog · Context window tokens\nRuntime A: Not declared\nRuntime B: 128,000 · Source not declared");
     expect(container.querySelector(".provider-model-row__divergence")).toBeNull();
+    await render({ ...snapshot, models: snapshot.models.map(model => ["same", "alias/same", "partial"].includes(model.modelId)
+      ? { ...model, ownerWorkingContextTokens: 256_000 } : model) });
+    const mixed = required(container.querySelector<HTMLElement>(".provider-model-row__context"));
+    expect(mixed.textContent).toBe("—");
+    expect(mixed.title).toBe("Effective budget\nRuntime A: 256,000 · Effective budget\nRuntime B: 128,000 · Source not declared");
+    await setControlValue(search, "alias/same");
+    const sameBudget = required(container.querySelector<HTMLElement>(".provider-model-row__context"));
+    expect(sameBudget.textContent).toBe("256K");
+    expect(sameBudget.title).toBe("Effective budget · 256,000");
+    await render(snapshot);
+    expect(required(container.querySelector<HTMLElement>(".provider-model-row__context")).textContent).toBe("128K");
     await setControlValue(search, "");
     expect(container.querySelectorAll(".provider-model-row [role=switch]")).toHaveLength(9);
     expect(vi.mocked(controller.refreshProviderModels).mock.calls).toEqual([["A", undefined, true], ["B", undefined, true]]);

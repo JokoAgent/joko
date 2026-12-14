@@ -55,7 +55,8 @@ export function projectModelSource(
   const adapter = backend.adapterKind === "claude-agent-sdk-stdio" ? "claude-code" : backend.adapterKind;
   const display = kind === contract.ModelSourceKind.LOCAL && dependencies.localModelCatalogSettings && ["pi", "claude-code", "codex"].includes(adapter)
     ? dependencies.providers?.modelCatalogDisplay(dependencies.localModelCatalogSettings, backend.id, adapter, providerId, model.key!.modelId) : undefined;
-  return { ...model, source, available, ...(display?.name === undefined ? {} : { displayName: display.name }),
+  return { ...model, source, available, ...(kind === contract.ModelSourceKind.LOCAL ? {} : { ownerWorkingContextTokens: undefined }),
+    ...(display?.name === undefined ? {} : { displayName: display.name }),
     ...(display?.description === undefined ? {} : { description: display.description }) };
 }
 

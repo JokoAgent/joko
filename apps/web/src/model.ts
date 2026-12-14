@@ -429,6 +429,7 @@ export interface ModelView {
   readonly supportsUltrafast?: boolean;
   readonly efforts: readonly string[];
   readonly contextWindow: number;
+  readonly ownerWorkingContextTokens?: number;
   readonly maximumOutputTokens: number;
   readonly inputCostMicrosPerMillion?: number;
   readonly outputCostMicrosPerMillion?: number;

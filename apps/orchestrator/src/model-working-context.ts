@@ -108,6 +108,26 @@ export class ModelWorkingContextCoordinator {
     return this.state(owner.ownerId).entries.find(entry => key(entry.target) === key(target))?.overrideTokens
       ?? (route.model.contextWindowDisplayOnly ? undefined : defaultWorkingContext(route.model));
   }
+  /** Capture the node's route settings once for the owning model catalog. */
+  catalogWindowProjection(): (target: ModelRouteTarget, model: ProviderModel) => number | undefined {
+    const owner = this.options.currentOwner();
+    if (!owner) return () => undefined;
+    let entries: readonly Entry[];
+    try { entries = this.state(owner.ownerId).entries; }
+    catch (error) {
+      if (error instanceof ModelWorkingContextError && error.reason === "invalid") return () => undefined;
+      throw error;
+    }
+    const overrides = new Map(entries.flatMap(entry =>
+      entry.overrideTokens === undefined ? [] : [[key(entry.target), entry.overrideTokens] as const]));
+    return (target, model) => {
+      const configured = overrides.get(key(target));
+      if (configured === undefined && model.defaultWorkingContextTokens === undefined) return undefined;
+      const route = this.options.resolveRoute(target);
+      if (!route?.supported) return undefined;
+      return configured ?? (route.model.contextWindowDisplayOnly ? undefined : defaultWorkingContext(route.model));
+    };
+  }
   async read(query: ModelWorkingContextQuery, signal?: AbortSignal): Promise<ModelWorkingContextView> {
     const targets = validateTargets(query); const owner = this.owner(signal);
     const source = this.source(targets);

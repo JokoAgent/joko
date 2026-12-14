@@ -42,16 +42,18 @@ it("applies local display metadata only on a native route owned by this service"
   const display = vi.fn(() => ({ name: "Local model", description: "Local note" }));
   const dependencies = { ...f.dependencies, providers: { modelCatalogDisplay: display }, localModelCatalogSettings: new LocalModelCatalogSettings(".", f.store) };
   const project = (id: string) => projectModelSource(dependencies, create(contract.ModelDescriptorSchema, {
-    backendId: id, key: { providerId: "account", modelId: "old" }, displayName: "Original", available: true
+    backendId: id, key: { providerId: "account", modelId: "old" }, displayName: "Original", available: true, ownerWorkingContextTokens: 4000n
   }));
-  expect(project("owner")).toMatchObject({ displayName: "Local model", description: "Local note" });
+  expect(project("owner")).toMatchObject({ displayName: "Local model", description: "Local note", ownerWorkingContextTokens: 4000n });
   expect(project("opaque-remote")).toMatchObject({ displayName: "Original", source: { kind: contract.ModelSourceKind.DEVICE } });
+  expect(project("opaque-remote").ownerWorkingContextTokens).toBeUndefined();
   expect(project("plugin").displayName).toBe("Original");
   f.groups.update({ backendId: "owner", providerId: "account" }, { strategy: "least_busy", autoSwitch: true, members: [
     { key: "member", kind: "device", backendId: "opaque-remote", nativeBackendId: "native", nodeId: "other", providerId: "account",
       displayName: "Other", capacity: 1, weight: 1, paused: false }
   ] }, 0n);
   expect(project("owner")).toMatchObject({ displayName: "Original", source: { kind: contract.ModelSourceKind.GROUP } });
+  expect(project("owner").ownerWorkingContextTokens).toBeUndefined();
   expect(display).toHaveBeenCalledTimes(1);
 });
 it("offers one group source, replaces the anchor catalog with the live union, and retains grouped favorite copies", () => {

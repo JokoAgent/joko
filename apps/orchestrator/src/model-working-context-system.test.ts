@@ -66,7 +66,8 @@ async function openNode(root: string, generation: number, sharedCompaction = fal
   const transport = createConnectTransport({ baseUrl, httpVersion: "1.1",
     interceptors: [next => request => { request.header.set("authorization", `Bearer ${paired.authKey}`); return next(request); }] });
   const client = createClient(contract.BackendService, transport), operations = createClient(contract.OperationService, transport);
-  return { store, contexts, providers, budgets, host, adapters, paired, operations, client, baseUrl, async close() { active = false; await server.close(); await host.dispose(); store.close(); } };
+  const events = createClient(contract.EventService, transport);
+  return { store, contexts, providers, budgets, host, adapters, paired, operations, client, events, baseUrl, async close() { active = false; await server.close(); await host.dispose(); store.close(); } };
 }
 
 describe("node model working-context composition", () => {
@@ -243,6 +244,9 @@ describe("node model working-context composition", () => {
     const root = await mkdtemp(join(tmpdir(), "joko-model-context-node-"));
     let node = await openNode(root, 1);
     try {
+      const backend = node.store.getBackend(secondPiModel.backendId).descriptor;
+      node.store.upsertBackend({ ...backend, models: backend.models.map(model => model.modelId === secondPiModel.modelId
+        ? { ...model, defaultWorkingContextTokens: 16_000 } : model) });
       const initial = await node.client.getModelWorkingContext({ target: targets[0], relatedTargets: [targets[1]!] });
       expect(initial.context).toMatchObject({ customized: false, mixed: false, canConfigure: true,
         defaultContextWindowTokens: 32_000n, effectiveContextWindowTokens: 32_000n });
@@ -252,6 +256,17 @@ describe("node model working-context composition", () => {
       const mixed = await node.client.getModelWorkingContext({ target: targets[0], relatedTargets: [targets[1]!, targets[2]!] });
       expect(mixed.context?.mixed).toBe(true);
       expect(targets.map(target => node.store.getBackend(target.backendId).descriptor.models[0]?.contextWindow)).toEqual(capacities);
+      const owner = (await node.events.getSnapshot({ scope: { kind: { case: "owner", value: {} } } })).snapshot!;
+      const modelFor = (models: readonly contract.ModelDescriptor[], target: typeof targets[number]) =>
+        models.find(model => model.backendId === target.backendId && model.key?.modelId === target.modelId)!;
+      expect(targets.map(target => modelFor(owner.models, target).contextWindowTokens)).toEqual(capacities.map(BigInt));
+      expect(targets.map(target => modelFor(owner.models, target).ownerWorkingContextTokens)).toEqual([256_000n, 256_000n, undefined]);
+      expect(modelFor(owner.models, secondPiModel)).toMatchObject({ contextWindowTokens: 32_000n, ownerWorkingContextTokens: 16_000n });
+      const listed = await node.client.listModels({ providerId: targets[0]!.providerId });
+      expect(targets.map(target => modelFor(listed.models, target).ownerWorkingContextTokens)).toEqual([256_000n, 256_000n, undefined]);
+      const scoped = (await node.events.getSnapshot({ scope: { kind: { case: "backend", value: { backendId: targets[0]!.backendId } } } })).snapshot!;
+      expect(modelFor(scoped.models, targets[0]!)).toMatchObject({ contextWindowTokens: 32_000n });
+      expect(modelFor(scoped.models, targets[0]!).ownerWorkingContextTokens).toBeUndefined();
       await expect(node.client.setModelWorkingContext({ operationId: "stale-route-edit", target: targets[0], relatedTargets: [targets[1]!],
         contextWindowTokens: 48_000n, expectedRevision: initial.context!.revision, expectedSourceRevision: initial.context!.sourceRevision }))
         .rejects.toMatchObject({ code: Code.Aborted });
@@ -268,6 +283,9 @@ describe("node model working-context composition", () => {
       expect(reset.context?.limitTokens).toBeUndefined();
       expect(targets.map(target => node.contexts.resolve(target))).toEqual(capacities);
       expect(targets.map(target => node.store.getBackend(target.backendId).descriptor.models[0]?.contextWindow)).toEqual(capacities);
+      const listed = await node.client.listModels({ providerId: targets[0]!.providerId });
+      expect(listed.models.filter(model => model.key?.modelId !== secondPiModel.modelId).every(model =>
+        model.ownerWorkingContextTokens === undefined)).toBe(true);
     } finally { await node.close(); }
   });
 });

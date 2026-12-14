@@ -2993,10 +2993,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const providerAuthentication = new Map(
         dependencies.providers?.list().map((provider) => [providerDescriptorKey(provider.backendId, provider.provider.id), provider.authenticationState] as const) ?? []
       );
+      const workingWindow = dependencies.modelWorkingContext?.catalogWindowProjection();
       const values = records.flatMap((record) => backendCatalogModels(dependencies, record.descriptor)
         .filter((model) => request.providerId === "" || model.providerId === request.providerId)
         .map((model) => {
-          const descriptor = ownerModelDescriptor(dependencies, record.descriptor.id, model);
+          const descriptor = ownerModelDescriptor(dependencies, record.descriptor.id, model, workingWindow);
           const authenticationState = managedProviderCatalogApplies(dependencies, record.descriptor.id)
             ? providerAuthentication.get(providerDescriptorKey(record.descriptor.id, model.providerId))
             : undefined;
@@ -11898,8 +11899,11 @@ function modelPriceOverrideView(
   });
 }
 
-function ownerModelDescriptor(dependencies: ConnectServiceDependencies, backendId: string, model: ProviderModel): contract.ModelDescriptor {
+function ownerModelDescriptor(dependencies: ConnectServiceDependencies, backendId: string, model: ProviderModel,
+  workingWindow?: ReturnType<ModelWorkingContextCoordinator["catalogWindowProjection"]>): contract.ModelDescriptor {
   const descriptor = toProtoModelDescriptor(backendId, model);
+  const limit = workingWindow?.({ backendId, providerId: model.providerId, modelId: model.modelId }, model);
+  if (limit !== undefined) descriptor.ownerWorkingContextTokens = BigInt(limit);
   const override = dependencies.store.findModelPriceOverride(usageOwnerId(dependencies), backendId, model.providerId, model.modelId);
   const effective = override === undefined ? undefined : modelPricesWithOverride(model, override, { at: (dependencies.now ?? Date.now)() });
   if (effective !== undefined) descriptor.ownerPriceOverride = protoModelPriceQuote({
@@ -16723,13 +16727,14 @@ async function enrichSnapshot(
     model
   ] as const));
   if (owner) {
+    const workingWindow = dependencies.modelWorkingContext?.catalogWindowProjection();
     for (const backend of projected.backends) {
       const record = backendRecords.get(backend.backendId);
       if (record === undefined) continue;
       for (const model of backendCatalogModels(dependencies, record.descriptor)) {
         projectedModelMap.set(
           modelDescriptorKey(backend.backendId, model.providerId, model.modelId),
-          ownerModelDescriptor(dependencies, backend.backendId, model)
+          ownerModelDescriptor(dependencies, backend.backendId, model, workingWindow)
         );
       }
     }

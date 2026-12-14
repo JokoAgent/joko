@@ -9914,7 +9914,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope(signal);
     const response = await createClient(BackendService, scope.transport).setModelWorkingContext({ operationId: randomUuid(), target: workingContextRoute(target), relatedTargets: (target.relatedTargets ?? []).map(workingContextRoute), expectedRevision: { value: observed.revision }, expectedSourceRevision: observed.sourceRevision, ...(tokens === undefined ? {} : { contextWindowTokens: BigInt(tokens) }) }, { signal: scope.signal });
     scope.signal.throwIfAborted();
-    return mapModelWorkingContext(response.context, target);
+    const saved = mapModelWorkingContext(response.context, target);
+    this.scheduleEventRefresh();
+    return saved;
   }
 
   async resetModelWorkingContext(target: ModelWorkingContextTarget, observed: Pick<ModelWorkingContextView, "revision" | "sourceRevision">, signal?: AbortSignal): Promise<ModelWorkingContextView> {
@@ -9922,7 +9924,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope(signal);
     const response = await createClient(BackendService, scope.transport).resetModelWorkingContext({ operationId: randomUuid(), target: workingContextRoute(target), relatedTargets: (target.relatedTargets ?? []).map(workingContextRoute), expectedRevision: { value: observed.revision }, expectedSourceRevision: observed.sourceRevision }, { signal: scope.signal });
     scope.signal.throwIfAborted();
-    return mapModelWorkingContext(response.context, target);
+    const saved = mapModelWorkingContext(response.context, target);
+    this.scheduleEventRefresh();
+    return saved;
   }
 
   async setModelAutoCompactionThreshold(target: ModelWorkingContextRoute, observed: Pick<ModelWorkingContextView, "revision" | "sourceRevision">, percent: number | null, signal?: AbortSignal): Promise<ModelWorkingContextView> {
@@ -17595,6 +17599,7 @@ function mapModel(
     supportsUltrafast: model.supportsUltrafastMode,
     efforts: model.effortLevels.sort((left, right) => left.order - right.order).map((effort) => effort.effortId),
     contextWindow: numberValue(model.contextWindowTokens),
+    ...(model.ownerWorkingContextTokens === undefined ? {} : { ownerWorkingContextTokens: numberValue(model.ownerWorkingContextTokens) }),
     maximumOutputTokens: numberValue(model.maximumOutputTokens),
     inputCostMicrosPerMillion: model.inputCostMicrosPerMillion === undefined ? undefined : numberValueSigned(model.inputCostMicrosPerMillion),
     outputCostMicrosPerMillion: model.outputCostMicrosPerMillion === undefined ? undefined : numberValueSigned(model.outputCostMicrosPerMillion),
