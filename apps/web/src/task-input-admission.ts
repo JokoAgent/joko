@@ -70,7 +70,7 @@ export interface TaskInputStorage {
   readTaskInput(profile: ConnectionProfile, id: string, surface: SessionDraftSurface, operationId: string): Promise<PendingTaskInput | undefined>;
   stageTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, draft: ComposerDraft, consumesComposer?: boolean): Promise<boolean>;
   markTaskInputIssued(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, digest: string): Promise<void>;
-  finishTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, restore: boolean): Promise<TaskInputRecovery | undefined>;
+  finishTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, restore: boolean, accepted?: boolean): Promise<TaskInputRecovery | undefined>;
 }
 
 export interface OfflineTaskInputStorage extends TaskInputStorage {
@@ -156,7 +156,7 @@ export function bindTaskInputRecovery(profile: ConnectionProfile, local: TaskInp
       signal?.throwIfAborted(); access.current();
       const outcome = observed === "missing" ? "unconfirmed" : observed;
       if (outcome !== "unconfirmed") {
-        const restored = await local.finishTaskInput(profile, surface, saved, outcome === "rejected");
+        const restored = await local.finishTaskInput(profile, surface, saved, outcome === "rejected", outcome === "accepted");
         if (restored) access.restored(saved.sessionId, restored);
         changed(saved.sessionId);
       }
@@ -199,7 +199,7 @@ export async function replayOfflineTaskInputs(
     if (blocked.has(record.sessionId) || !access.current(record)) continue;
     let issued = record.mutationDigest === undefined ? undefined : record;
     const finish = async (input: PendingTaskInput, restore: boolean) => {
-      const restored = await local.finishTaskInput(profile, surface, input, restore);
+      const restored = await local.finishTaskInput(profile, surface, input, restore, !restore);
       if (restored) access.restored(record.sessionId, restored);
       access.settled?.(input, !restore);
     };

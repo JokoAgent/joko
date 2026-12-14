@@ -21,6 +21,11 @@ export interface PairedDraftBinding extends PairedDraftPort {
   checkpoint(next?: DraftCheckpoint): Promise<DraftCheckpoint | undefined>;
 }
 
+export interface NewComposerClearReceipt {
+  readonly base: DraftCheckpoint;
+  readonly submitted: string;
+}
+
 /** An acknowledgement can arrive after the next edit began at that same revision. */
 export function shouldRecordDraftCheckpoint(prior: DraftCheckpoint | undefined, next: DraftCheckpoint): boolean {
   if (!prior) return true;
@@ -139,23 +144,26 @@ export function prepareNewComposerClear(
     if (!base) return;
     const draft = await encode(signal);
     if (!draft) return;
-    return { binding, base, submitted: digest(pairedDraftBytes(undefined, draft)) };
+    return { binding, receipt: { base, submitted: digest(pairedDraftBytes(undefined, draft)) } };
   })().catch(() => undefined);
 
   return async () => {
     const saved = await source;
     if (!saved) return;
-    const { binding, base } = saved;
-    const head = await binding.read(false);
-    if (head.digest !== saved.submitted) return;
-    const revision = BigInt(base.revision);
-    if (!(head.revision === revision && head.digest === base.digest)
-      && !(head.revision === revision + 1n && head.digest === base.pending)) return;
-    const ack = await binding.write(head.revision);
-    if (ack.revision === head.revision + 1n && ack.digest === "") {
-      await binding.checkpoint({ revision: ack.revision.toString(), digest: "" });
-    }
+    await consumeNewComposerDraft(saved.binding, saved.receipt);
   };
+}
+
+/** Use the original write base, including a matching save whose response was lost. */
+export async function consumeNewComposerDraft(binding: PairedDraftBinding, { base, submitted }: NewComposerClearReceipt,
+  current: () => boolean | Promise<boolean> = () => true): Promise<void> {
+  const head = await binding.read(false), revision = BigInt(base.revision);
+  if (head.digest !== submitted || !(head.revision === revision && head.digest === base.digest)
+    && !(head.revision === revision + 1n && head.digest === base.pending) || !await current()) return;
+  const ack = await binding.write(head.revision);
+  if (ack.revision === head.revision + 1n && ack.digest === "" && await current()) {
+    await binding.checkpoint({ revision: ack.revision.toString(), digest: "" });
+  }
 }
 
 export interface PairedDraftPresenceState {

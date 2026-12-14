@@ -1,6 +1,6 @@
 import { Code, ConnectError } from "@connectrpc/connect";
-import { LocalOnlyDraft } from "@joko/contracts";
-import { publishPairedDraftEdit, type PairedDraftPort } from "@joko/connection-transport";
+import { LocalOnlyDraft, pairedDraftBytes } from "@joko/contracts";
+import { consumeNewComposerDraft, publishPairedDraftEdit, type DraftCheckpoint, type NewComposerClearReceipt, type PairedDraftPort } from "@joko/connection-transport";
 import type { LocalState } from "./local-state.js";
 import type { AppSnapshot, ConnectionProfile, SessionView, TargetView } from "./model.js";
 import { dialogueBackends, newSessionTargets } from "./components/new-session-options.js";
@@ -22,6 +22,12 @@ export interface PairedNewDraftOrigin {
   target?: Pick<TargetView, "id" | "revision" | "workspaceId">;
 }
 export interface PendingPairedNewDraft extends PairedNewDraftOrigin { token: string }
+export interface PairedNewDraftClear extends NewComposerClearReceipt {
+  readonly origin: PairedNewDraftOrigin;
+}
+export interface PendingPairedNewDraftClear extends PairedNewDraftClear {
+  readonly operationId: string;
+}
 
 export function newDraftOriginCurrent(row: PairedNewDraftOrigin, snapshot: AppSnapshot): boolean {
   if (!dialogueBackends(snapshot.backends, snapshot.settings.backendSettings).some(item =>
@@ -35,13 +41,23 @@ export function newDraftOriginCurrent(row: PairedNewDraftOrigin, snapshot: AppSn
 const retryable = (error: unknown) => !(error instanceof LocalOnlyDraft) && ![Code.PermissionDenied, Code.Unauthenticated,
   Code.NotFound, Code.FailedPrecondition, Code.InvalidArgument, Code.Unimplemented].includes(ConnectError.from(error).code);
 
+export async function preparePairedNewDraftClear(origin: PairedNewDraftOrigin, base: DraftCheckpoint | undefined,
+  form: NewSessionLocalDraft, signal: AbortSignal): Promise<PairedNewDraftClear | undefined> {
+  if (!base || !base.digest && !base.pending) return;
+  const body = await encodeNewComposerDraft({ ...form, deliveryMode: "prompt" }, signal);
+  if (!body) return;
+  const submitted = sha256HexSync(pairedDraftBytes(undefined, body));
+  if (base.digest === submitted || base.pending === submitted) return { origin, base, submitted };
+}
+
 /** Reconnect replays only the saved edit. Choosing a conflict or installing a remote draft requires its editor. */
 export async function flushPairedDraftOutbox(
   local: Pick<LocalState, "listPendingPairedDrafts" | "readDraftSnapshot" | "pairedDraftCheckpoint" | "pendingPairedDraftCurrent"
-    | "pendingNewComposerDraft" | "pendingNewComposerDraftCurrent" | "newComposerCheckpoint">,
+    | "pendingNewComposerDraft" | "pendingNewComposerDraftCurrent" | "newComposerCheckpoint"
+    | "pendingNewComposerClear" | "finishNewComposerClear">,
   profile: ConnectionProfile, signal: AbortSignal,
   current: (row: PendingPairedDraft) => boolean, open: (row: PendingPairedDraft) => PairedDraftPort | undefined,
-  newComposer?: { current(row: PendingPairedNewDraft): boolean; open(): PairedDraftPort | undefined }
+  newComposer?: { current(row: PairedNewDraftOrigin): boolean; open(): PairedDraftPort | undefined }
 ): Promise<boolean> {
   let retry = false;
   for (const row of await local.listPendingPairedDrafts(profile)) {
@@ -69,6 +85,21 @@ export async function flushPairedDraftOutbox(
     }
   }
   if (newComposer && !signal.aborted) {
+    const clear = await local.pendingNewComposerClear(profile);
+    if (clear && newComposer.current(clear.origin)) {
+      const active = async () => !signal.aborted && newComposer.current(clear.origin)
+        && (await local.pendingNewComposerClear(profile))?.operationId === clear.operationId && !signal.aborted && newComposer.current(clear.origin);
+      try {
+        const port = await active() && newComposer.open();
+        if (port) {
+          await consumeNewComposerDraft({ ...port, checkpoint: next => local.newComposerCheckpoint(profile, next) }, clear, active);
+          if (await active()) await local.finishNewComposerClear(profile, clear.operationId);
+        }
+      } catch (error) {
+        if (!signal.aborted && retryable(error)) retry = true;
+        else if (await active()) await local.finishNewComposerClear(profile, clear.operationId);
+      }
+    }
     try {
       const saved = await local.pendingNewComposerDraft(profile);
       if (!saved) return retry;

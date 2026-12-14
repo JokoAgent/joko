@@ -262,6 +262,8 @@ mountedIt.each(["before commit", "after commit"] as const)("recovers creation st
   try {
     const manager = await fixture.pair("Interrupted creation observer"), browserName = "Interrupted task creator";
     const origin = fixture.baseUrl, targetId = fixture.targetId(), route = `#/tasks/new?target=${encodeURIComponent(targetId)}`;
+    const formScope = { newComposer: { serverId: fixture.application.serverId } };
+    const readPairedForm = async () => (await manager.clients.composerDraft.getComposerDraft({ ...formScope, includeDraft: true })).state;
     const host = fixture.application.sessionHost, mutate = host.mutate.bind(host);
     let interruptedOperation: string | undefined;
     const submitted: string[] = [];
@@ -286,6 +288,10 @@ mountedIt.each(["before commit", "after commit"] as const)("recovers creation st
     const picker = page.waitForEvent("filechooser");
     await page.getByRole("menuitem", { name: /Attach image or file/u }).click();
     await (await picker).setFiles({ name: "online-note.txt", mimeType: "text/plain", buffer: Buffer.from(bytes) });
+    await expect.poll(readPairedForm, { timeout: 15_000 }).toMatchObject({ writerDeviceId: owner.deviceId, draft: {
+      spans: [{ value: { case: "text", value: source } }], files: [{ name: "online-note.txt" }]
+    } });
+    const published = (await readPairedForm())!;
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => interruptedOperation).toEqual(expect.any(String));
     const [retained] = await retainedCreations(page);
@@ -300,12 +306,19 @@ mountedIt.each(["before commit", "after commit"] as const)("recovers creation st
     releaseConnection = fixture.suspendPublicClientConnection(owner.id);
     await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
     await expect.poll(() => editor.textContent()).toBe("");
+    const newer = cut === "after commit" ? (await manager.clients.composerDraft.writeComposerDraft({ ...formScope,
+      expectedRevision: published.revision, change: { case: "save", value: { spans: [{ value: { case: "text", value: "A newer paired draft" } }] } }
+    })).state : undefined;
     await context.close(); context = undefined;
     releaseReply(); releaseConnection(); releaseConnection = undefined;
 
     context = await openBrowser();
     const reopened = await context.newPage();
     await reopened.goto(`${origin}/#/settings`);
+    let reconciledDraft = false;
+    reopened.on("response", response => {
+      if (response.ok() && response.url().endsWith("/joko.v1.ComposerDraftService/GetComposerDraft")) reconciledDraft = true;
+    });
     await reconnectSavedMountedNode(reopened, origin);
     const readCreate = async () => (await manager.clients.operation.getOperation({ operationId: queued.createId }).catch(() => undefined))?.operation;
     await expect.poll(async () => (await readCreate())?.state, { timeout: 25_000 }).toBe(OperationState.SUCCEEDED);
@@ -322,6 +335,10 @@ mountedIt.each(["before commit", "after commit"] as const)("recovers creation st
     expect(submitted).toEqual(cut === "after commit" ? [queued.createId] : [queued.createId, queued.createId]);
     expect(new URL(reopened.url()).hash).toContain("/settings");
     await expect.poll(() => retainedCreations(reopened)).toEqual([]);
+    await expect.poll(() => reconciledDraft, { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => pendingComposerClear(reopened)).toBe(false);
+    if (newer) expect(await readPairedForm()).toMatchObject({ digest: newer.digest, revision: newer.revision, writerDeviceId: newer.writerDeviceId });
+    else await expect.poll(readPairedForm).toMatchObject({ digest: "", revision: published.revision + 1n, writerDeviceId: owner.deviceId });
 
     // The same connected path still opens a task when its initiating form stays active.
     if (cut === "before commit") {
@@ -337,6 +354,18 @@ mountedIt.each(["before commit", "after commit"] as const)("recovers creation st
     }
   } finally { releaseReply(); releaseConnection?.(); await context?.close(); await fixture.close(); }
 });
+
+function pendingComposerClear(page: Page) {
+  return page.evaluate(() => new Promise<boolean>((resolve, reject) => {
+    const open = indexedDB.open("joko-ui");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const database = open.result, transaction = database.transaction("drafts"), request = transaction.objectStore("drafts").getAllKeys();
+      transaction.onerror = () => { database.close(); reject(transaction.error); };
+      transaction.oncomplete = () => { database.close(); resolve(request.result.some(key => typeof key === "string" && key.endsWith("\u0000paired-clear"))); };
+    };
+  }));
+}
 
 function retainedCreations(page: Page) {
   type RetainedCreation = { createId: string; firstInputId: string; text: string; file?: string; dialogueTargetId?: string; linked?: string };

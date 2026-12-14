@@ -3,7 +3,7 @@ import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type Image
 import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import type { DraftCheckpoint } from "@joko/connection-transport";
-import type { PendingPairedDraft, PairedDraftTask, PairedNewDraftOrigin, PendingPairedNewDraft } from "./paired-draft-outbox.js";
+import type { PendingPairedDraft, PairedDraftTask, PairedNewDraftOrigin, PendingPairedNewDraft, PairedNewDraftClear, PendingPairedNewDraftClear } from "./paired-draft-outbox.js";
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
 import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, retireEndpointTrust, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
@@ -778,14 +778,15 @@ function taskInputPrefix(profile: ConnectionProfile, id: string, surface: Sessio
   return taskInputProfilePrefix(profile) + sessionDraftKey(profile.serverId, profile.id, id, surface);
 }
 
-function storedTaskInput(value: unknown, id: string): { record: PendingTaskInput; draft: PersistedComposerDraft; sourceRevision?: number; position: number } | undefined {
+function storedTaskInput(value: unknown, id: string) {
   if (value === undefined) return;
-  const saved = value as { record?: PendingTaskInput; draft?: PersistedComposerDraft; sourceRevision?: number; position?: number } | null;
+  const saved = value as { record?: PendingTaskInput; draft?: PersistedComposerDraft; sourceRevision?: number; position?: number;
+    pairedNewDraftClear?: PairedNewDraftClear } | null;
   const record = validTaskInput(saved?.record);
   if (record.sessionId !== id || !saved?.draft || typeof saved.draft.text !== "string" || !Array.isArray(saved.draft.attachments)
     || saved.sourceRevision !== undefined && (!Number.isSafeInteger(saved.sourceRevision) || saved.sourceRevision < 0)
     || typeof saved.position !== "number" || !Number.isSafeInteger(saved.position) || saved.position < 1) throw new Error("The original input draft is invalid.");
-  return { record, draft: saved.draft, sourceRevision: saved.sourceRevision, position: saved.position };
+  return { record, draft: saved.draft, sourceRevision: saved.sourceRevision, position: saved.position, pairedNewDraftClear: saved.pairedNewDraftClear };
 }
 function validSessionDraftSurface(surface: string): surface is SessionDraftSurface {
   if (surface === "application" || surface === "partner-window") return true;
@@ -1414,6 +1415,22 @@ export class LocalState {
       && saved?.pairedOutbox?.token === row.token;
   }
 
+  async pendingNewComposerClear(profile: ConnectionProfile): Promise<PendingPairedNewDraftClear | undefined> {
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE]), done = transactionDone(tx);
+    const [owner, row] = await Promise.all([requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      requestResult<PendingPairedNewDraftClear | undefined>(tx.objectStore(DRAFT_STORE).get(pairedNewComposerClearKey(profile)))]);
+    await done;
+    if (owner && row?.origin.owner === extensionSettingsProfileKey(owner) && row.origin.owner === extensionSettingsProfileKey(profile)) return row;
+  }
+
+  async finishNewComposerClear(profile: ConnectionProfile, operationId: string): Promise<void> {
+    const key = pairedNewComposerClearKey(profile);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const row = await requestResult<PendingPairedNewDraftClear | undefined>(store.get(key));
+    if (row?.operationId === operationId && row.origin.owner === extensionSettingsProfileKey(profile)) store.delete(key);
+    await done;
+  }
+
   async newComposerCheckpoint(profile: ConnectionProfile, next?: DraftCheckpoint, expected?: PendingPairedNewDraft) {
     const pin = extensionSettingsProfileKey(profile);
     const draftKey = newSessionDraftKey(profile.serverId + "\u0000" + profile.id), key = draftKey + "\u0000paired";
@@ -1690,11 +1707,12 @@ export class LocalState {
     if (record.offline) this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: record.sessionId }));
   }
 
-  async finishTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, restore: boolean): Promise<TaskInputRecovery | undefined> {
+  async finishTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, restore: boolean, accepted = false): Promise<TaskInputRecovery | undefined> {
     const key = taskInputPrefix(profile, record.sessionId, surface) + "\u0000" + record.operationId, draftKey = sessionDraftKey(profile.serverId, profile.id, record.sessionId, surface);
-    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const tx = this.#database.transaction([DRAFT_STORE, PROFILE_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
     const saved = storedTaskInput(await requestResult(store.get(key)), record.sessionId);
     let restored: TaskInputRecovery | undefined;
+    let pairedClearPending = false;
     if (saved?.record.operationId === record.operationId && saved.record.generation === record.generation && saved.record.mutationDigest === record.mutationDigest) {
       if (restore) {
         const previous = currentDraftRecord(await requestResult(store.get(draftKey))), revision = (previous?.revision ?? 0) + 1;
@@ -1703,10 +1721,20 @@ export class LocalState {
         const draft = previous && previous.revision !== saved.sourceRevision ? mergeRejectedComposerDraft(input, restoreComposerDraft(previous.draft)) : input;
         store.put({ revision, draft: persistComposerDraft(draft) }, draftKey);
         restored = { input, draft, revision };
+      } else if (accepted && record.mutationDigest && saved.pairedNewDraftClear?.origin.owner === extensionSettingsProfileKey(profile)) {
+        const clear = saved.pairedNewDraftClear, clearKey = pairedNewComposerClearKey(profile);
+        const [owner, prior] = await Promise.all([requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+          requestResult<PendingPairedNewDraftClear | undefined>(store.get(clearKey))]);
+        if (owner && clear.origin.owner === extensionSettingsProfileKey(owner)
+          && (!prior || prior.origin.owner !== clear.origin.owner || BigInt(prior.base.revision) <= BigInt(clear.base.revision))) {
+          store.put({ ...clear, operationId: record.operationId } satisfies PendingPairedNewDraftClear, clearKey);
+          pairedClearPending = true;
+        }
       }
       store.delete(key);
     }
     await done;
+    if (pairedClearPending) this.pairedDraftChanges.dispatchEvent(new Event("pending"));
     if (record.offline && saved?.record.mutationDigest === record.mutationDigest) {
       this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: record.sessionId }));
     }
@@ -1985,7 +2013,8 @@ export class LocalState {
     const form = restoreNewSessionLocalDraft(saved.form), position = (previousPosition ?? 0) + 1;
     if (!form || !Number.isSafeInteger(position) || position < 1) { await done; return false; }
     store.put(position, prefix);
-    store.add({ record: input, draft: persistComposerDraft({ ...form, deliveryMode: "prompt" }), position }, key);
+    store.add({ record: input, draft: persistComposerDraft({ ...form, deliveryMode: "prompt" }), position,
+      pairedNewDraftClear: saved.record.pairedNewDraftClear }, key);
     store.delete(queued);
     await done;
     this.queuedTaskCreationChanges.dispatchEvent(new Event("change"));
@@ -3315,6 +3344,10 @@ function safeMediaType(value: unknown): string {
 function newSessionDraftKey(scope: string): string {
   if (scope.length === 0) throw new Error("A new-task draft scope is required.");
   return `${NEW_SESSION_DRAFT_PREFIX}${scope}`;
+}
+
+function pairedNewComposerClearKey(profile: ConnectionProfile): string {
+  return `${newSessionDraftKey(`${profile.serverId}\u0000${profile.id}`)}\u0000paired-clear`;
 }
 
 function recentProjectsKey(scope: string): string {

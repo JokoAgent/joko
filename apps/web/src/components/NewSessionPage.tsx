@@ -2674,7 +2674,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         if (!mountedRef.current || submissionRef.current !== attempt || submissionScopeRef.current !== sourceScope
           || submissionEpochRef.current !== sourceEpoch || editorDocumentRef.current !== sourceDraft
           || attachmentsRef.current !== draftAttachments || browserCommentsRef.current !== draftComments) return;
-        await taskQueue.queue(stagedDraft, stagedForm(current.draft, stagedDraft.selection), lastSavedDraftRef.current);
+        await taskQueue.queue(stagedDraft, stagedForm(current.draft, stagedDraft.selection), lastSavedDraftRef.current, { paired: current.paired });
         if (submissionScopeRef.current === sourceScope && editorDocumentRef.current === sourceDraft) {
           clearAcceptedSource(true);
         }
@@ -2694,9 +2694,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       && sourceDraft === pairedInput.editorDocument && sourceText === pairedInput.text
       ? prepareNewComposerClear(controller.openNewComposerDraft, signal => encodeNewComposerDraft(pairedInput, signal), sha256HexSync)
       : undefined;
-    const acceptFirstInput = (acceptance?: FirstInputAcceptance): void => {
+    const acceptFirstInput = (acceptance?: FirstInputAcceptance, durableClear = false): void => {
       if (acceptance === undefined) return;
-      if (acceptance.kind === "sent") void clearPaired?.().catch(() => undefined);
+      if (acceptance.kind === "sent" && !durableClear) void clearPaired?.().catch(() => undefined);
       if (!clearDraftOnAccepted && onAccepted === undefined) return;
       clearAcceptedSource();
       void provisionalTask.accepted().catch(() => undefined);
@@ -2823,10 +2823,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         const latest = latestDraftRef.current;
         if (!latest) throw new Error(t("composer.inputUnavailable"));
         await onSubmit(stagedDraft, sourceInput, { ...owner, preserveSourceDraft: true,
+          onFirstInputAccepted: acceptance => acceptFirstInput(acceptance, true),
           queueFirstInput: presentation => taskQueue.queue(stagedDraft, stagedForm(latest.draft, stagedDraft.selection), lastSavedDraftRef.current, {
-            ...presentation, staged: () => {
-              const profile = controllerRef.current.state.activeProfile;
-              if (profile && `${profile.serverId}\u0000${profile.id}` === profileScope) sourceStaged = clearAcceptedSource(true);
+            paired: latest.paired, presentation: {
+              ...presentation,
+              staged: () => {
+                const profile = controllerRef.current.state.activeProfile;
+                if (profile && `${profile.serverId}\u0000${profile.id}` === profileScope) sourceStaged = clearAcceptedSource(true);
+              }
             }
           }) });
         return;

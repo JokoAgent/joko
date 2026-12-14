@@ -3,6 +3,7 @@ import { toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { LocalState } from "./local-state.js";
 import type { AppSnapshot, ConnectionProfile, NewSessionDraft, NewSessionLocalDraft, ProvisionalTaskReceipt, TargetView } from "./model.js";
+import type { PairedNewDraftClear } from "./paired-draft-outbox.js";
 import { ProvisionalDraftTask, type PreparationApi } from "./provisional-draft-task.js";
 import type { PendingTaskInput } from "./task-input-admission.js";
 import { sha256HexSync } from "./web-crypto.js";
@@ -20,6 +21,7 @@ export interface QueuedTaskCreation {
   readonly destinationStarted?: boolean;
   readonly destination?: QueuedTaskDestination;
   readonly preparation?: ProvisionalTaskReceipt;
+  readonly pairedNewDraftClear?: PairedNewDraftClear;
   readonly mutation?: OperationMutation;
   readonly cancelRequested?: boolean;
   readonly failure?: "rejected" | "projectChanged" | "bindingChanged" | "cancelled";

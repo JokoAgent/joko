@@ -19,7 +19,7 @@ import { createIrohClientIdentity, createTailcatClientIdentity, endpointIdentity
 import type { NativeTaskStatusLiveSource } from "./native-task-status-sources.js";
 import { nativeTaskStatusProfileKey, type NativeTaskStatusRoute } from "./native-task-status-projection.js";
 import { assertSavedConnectionOwner } from "./connection-owner.js";
-import { flushPairedDraftOutbox, newDraftOriginCurrent, type PairedDraftTask, type PairedNewDraftOrigin, type PendingPairedDraft } from "./paired-draft-outbox.js";
+import { flushPairedDraftOutbox, newDraftOriginCurrent, preparePairedNewDraftClear, type PairedDraftTask, type PairedNewDraftOrigin, type PendingPairedDraft } from "./paired-draft-outbox.js";
 import type { NativeTaskStatusCompletionSource } from "./native-task-status-completion.js";
 import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
@@ -503,7 +503,10 @@ export interface AppController extends OperationApi {
   readonly queuedTaskCreations?: {
     canQueue(selection: NewSessionDraftSelection): boolean;
     canStart?(selection: NewSessionDraftSelection): boolean;
-    queue(draft: DelayedNewSessionDraft, source: NewSessionLocalDraft, lastSaved?: NewSessionLocalDraft, presentation?: QueuedTaskCreationPresentation): Promise<void>;
+    queue(draft: DelayedNewSessionDraft, source: NewSessionLocalDraft, lastSaved?: NewSessionLocalDraft, options?: {
+      readonly presentation?: QueuedTaskCreationPresentation;
+      readonly paired?: PairedNewDraftOrigin;
+    }): Promise<void>;
     list(): Promise<readonly QueuedTaskCreationView[]>;
     subscribe(update: () => void): () => void;
     cancel(operationId: string): Promise<void>;
@@ -4349,7 +4352,8 @@ export function useAppController(): AppController {
         return {
           canQueue: selection => connectionStateRef.current === "offline" && targetKey(selection) !== undefined,
           canStart,
-          queue: async (draft, source, lastSaved, presentation) => {
+          queue: async (draft, source, lastSaved, queueOptions) => {
+            const { presentation, paired } = queueOptions ?? {};
             const { selection, ...options } = draft;
             const key = targetKey(selection), selectedTargetId = selection.kind === "target" ? selection.targetId : undefined;
             const target = snapshotRef.current.targets.find(item => item.id === selectedTargetId);
@@ -4364,14 +4368,17 @@ export function useAppController(): AppController {
               expectedTargetRevision: expected, targetId: selectedTargetId ?? "" },
               personalizationPromptForOwner(preferencesRef.current.personalizationPrompts, profile.serverId));
             const operationId = randomUuid(), firstInputOperationId = randomUuid();
-            const stage = () => enqueue(scope(), () => {
-              presentation?.signal.throwIfAborted();
+            const stage = () => enqueue(scope(), async () => {
+              if (targetKey(selection) !== key) throw new Error("The original paired workspace changed before the task could be queued.");
+              const pairedNewDraftClear = paired?.owner === owner && newDraftOriginCurrent(paired, snapshotRef.current)
+                ? await draftStore.newComposerCheckpoint(profile).then(base => preparePairedNewDraftClear(paired, base, source,
+                  new AbortController().signal)).catch(() => undefined) : undefined;
               if (targetKey(selection) !== key) throw new Error("The original paired workspace changed before the task could be queued.");
               return draftStore.queueTaskCreation(profile, { revision: 1, operationId, firstInputOperationId,
                 ...(selection.kind === "dialogue" ? { dialogueTargetOperationId: randomUuid() } : {}),
                 ...(linkedWorktree === undefined ? {} : { linkedWorktree }),
                 draft: ownedDraft, targetKey: key, backendId, enqueuedAt: Date.now(),
-                preparation: source.preparation }, source, lastSaved);
+                preparation: source.preparation, ...(pairedNewDraftClear === undefined ? {} : { pairedNewDraftClear }) }, source, lastSaved);
             });
             if (!presentation) return stage();
             presentation.signal.throwIfAborted();
