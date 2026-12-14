@@ -1079,7 +1079,7 @@ import { setupMcpMutation, type SetupMcpOperation } from "./setup-mcp-migration.
 import { setupProviderMutation, setupProviderRuntimeSupported, type SetupProviderDestination, type SetupProviderOperation } from "./setup-provider-migration.js";
 import type { SetupExtensionPackage } from "@joko/contracts";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
-import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputOutcome, type TaskInputSubmission } from "./task-input-admission.js";
+import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputObservation, type TaskInputSubmission } from "./task-input-admission.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
@@ -1255,7 +1255,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   readSetupSettingsOperation?(operationId: string, signal: AbortSignal): Promise<Operation | undefined>;
   retryDesktopSetupOperation?(operation: Operation, signal: AbortSignal): Promise<Operation | undefined>;
   readTaskDeletion?(record: PendingTaskDeletion, signal?: AbortSignal): Promise<TaskDeletionReceipt>;
-  readTaskInput?(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputOutcome>;
+  readTaskInput?(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputObservation>;
   send(sessionId: string, draft: ComposerDraft, admission: Parameters<OperationApi["send"]>[2] & { readonly original?: TaskInputSubmission }): Promise<void>;
   deleteSession(sessionId: string, deleteNative: boolean, originalOperationId?: string): Promise<void>;
   deleteSchedule(scheduleId: string, disposition: ScheduleGeneratedSessionDispositionView, originalOperationId?: string): Promise<ScheduleDeletionResultView>;
@@ -2862,14 +2862,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     throw new GatewayError("The edit result is unknown. Check the original edit before submitting again.", { code: "MESSAGE_EDIT_RESULT_UNKNOWN" });
   }
 
-  async readTaskInput(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputOutcome> {
+  async readTaskInput(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputObservation> {
     if (this.#taskSharing || !this.#profile) throw new GatewayError("Input recovery requires the original paired connection.");
     const scope = this.captureActionScope(signal);
     try {
       const { operation } = await createClient(OperationService, scope.transport).getOperation({ operationId: record.operationId }, { signal: scope.signal, timeoutMs: 15_000 });
       scope.signal.throwIfAborted();
       return taskInputOutcome(operation, this.#profile, record, operation?.mutation && sha256HexSync(toBinary(OperationMutationSchema, operation.mutation)));
-    } catch (error) { if (ConnectError.from(error).code === Code.NotFound) return "unconfirmed"; throw error; }
+    } catch (error) {
+      scope.signal.throwIfAborted();
+      if (ConnectError.from(error).code === Code.NotFound) return "missing";
+      throw error;
+    }
   }
 
   async confirmMessageEdit(sessionId: string, expectedGeneration: bigint, edit: import("./model.js").MessageEditRequest,

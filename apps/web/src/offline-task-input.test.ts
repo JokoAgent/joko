@@ -77,3 +77,29 @@ it("claims delivery in one browser window and restores only an input cancelled b
   await binding.cancelQueued!(next!);
   expect((await first.listOfflineTaskInputs(profile))[0]?.record.mutationDigest).toBe("b".repeat(64));
 });
+
+it("keeps the original Operation when the network drops before the host receives a marked input", async () => {
+  const first = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const restored = vi.fn(), read = vi.fn(async () => "missing" as const);
+  let delivered = false;
+  const send = vi.fn(async (_id: string, _input: ComposerDraft, admission: { readonly original: TaskInputSubmission }) => {
+    await admission.original.beforeDispatch("a".repeat(64));
+    if (!delivered) throw new Error("request dropped before the host saw it");
+  });
+  const binding = bindTaskInputRecovery(profile, first, { surface: async () => "application", send, read, restored, current() {} },
+    { local: first, sessionKey: () => "original-task-binding" });
+  await binding.queue!("task", draft("Send after restart"), 7n, 0);
+  const signal = new AbortController().signal;
+  const original = (await first.listOfflineTaskInputs(profile))[0]!.record;
+  const replay = (local: LocalState) => replayOfflineTaskInputs(local, profile, signal, { current: () => true, send, read, restored });
+  expect(await replay(first)).toBe(true);
+  const cold = await LocalState.open();
+  delivered = true;
+  expect(await replay(cold)).toBe(false);
+  expect(send.mock.calls.map(([, input, admission]) => [input.text, admission.original.operationId])).toEqual([
+    ["Send after restart", original.operationId], ["Send after restart", original.operationId]
+  ]);
+  expect(await cold.listOfflineTaskInputs(profile)).toEqual([]);
+  expect(restored).not.toHaveBeenCalled();
+});

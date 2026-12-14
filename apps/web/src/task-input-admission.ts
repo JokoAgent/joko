@@ -23,6 +23,7 @@ export function offlineTaskInputSessionKey(session: SessionView): string {
 }
 
 export type TaskInputOutcome = "unconfirmed" | "accepted" | "rejected";
+export type TaskInputObservation = TaskInputOutcome | "missing";
 export const inputAdmissionUnknown = "INPUT_ADMISSION_UNKNOWN";
 export const inputAdmissionPending = "TASK_INPUT_RECOVERY_PENDING";
 export function pendingInputError(error: unknown): boolean {
@@ -91,7 +92,7 @@ export interface TaskInputRecoveryApi {
 type TaskInputAccess = {
   surface(id: string): Promise<SessionDraftSurface>;
   current(): void;
-  read(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputOutcome>;
+  read(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputObservation>;
   send(id: string, draft: ComposerDraft, admission: Parameters<OperationApi["send"]>[2] & { readonly original: TaskInputSubmission }): Promise<void>;
   restored(id: string, result: TaskInputRecovery): void;
 };
@@ -150,9 +151,10 @@ export function bindTaskInputRecovery(profile: ConnectionProfile, local: TaskInp
       const saved = await local.readTaskInput(profile, original.sessionId, surface, original.operationId);
       if (saved?.operationId !== original.operationId || saved.generation !== original.generation || saved.mutationDigest !== original.mutationDigest) return "unconfirmed";
       signal?.throwIfAborted(); access.current();
-      const outcome = saved.mutationDigest ? await access.read(saved, signal)
+      const observed = saved.mutationDigest ? await access.read(saved, signal)
         : restorePreparation && !saved.offline && !preparing.has(saved.operationId) ? "rejected" : "unconfirmed";
       signal?.throwIfAborted(); access.current();
+      const outcome = observed === "missing" ? "unconfirmed" : observed;
       if (outcome !== "unconfirmed") {
         const restored = await local.finishTaskInput(profile, surface, saved, outcome === "rejected");
         if (restored) access.restored(saved.sessionId, restored);
@@ -202,27 +204,24 @@ export async function replayOfflineTaskInputs(
         const outcome = await access.read(issued, signal);
         if (signal.aborted || !access.current(record)) continue;
         if (outcome === "unconfirmed") { blocked.add(record.sessionId); retry = true; continue; }
-        await finish(issued, outcome === "rejected");
-      } else {
-        await access.send(record.sessionId, draft, { expectedGeneration: record.generation, original: {
-          operationId: record.operationId, beforeDispatch: async digest => {
-            signal.throwIfAborted();
-            if (!access.current(record) || issued && issued.mutationDigest !== digest) throw new Error("The original queued input changed.");
-            if (!issued) {
-              await local.markTaskInputIssued(profile, surface, record, digest);
-              issued = { ...record, mutationDigest: digest };
-            }
-            signal.throwIfAborted();
-          }
-        } });
-        if (issued) await finish(issued, false);
+        if (outcome !== "missing") { await finish(issued, outcome === "rejected"); continue; }
       }
+      await access.send(record.sessionId, draft, { expectedGeneration: record.generation, original: {
+        operationId: record.operationId, beforeDispatch: async digest => {
+          signal.throwIfAborted();
+          if (!access.current(record)) throw new Error("The original queued input changed.");
+          await local.markTaskInputIssued(profile, surface, issued ?? record, digest);
+          issued ??= { ...record, mutationDigest: digest };
+          signal.throwIfAborted();
+        }
+      } });
+      if (issued) await finish(issued, false);
     } catch (error) {
       blocked.add(record.sessionId);
       if (signal.aborted || !access.current(record)) continue;
       if (issued) {
         const outcome = await access.read(issued, signal).catch(() => "unconfirmed" as const);
-        if (!signal.aborted && outcome !== "unconfirmed") await finish(issued, outcome === "rejected");
+        if (!signal.aborted && (outcome === "accepted" || outcome === "rejected")) await finish(issued, outcome === "rejected");
         else if (!signal.aborted) retry = true;
       } else if (error instanceof ConnectError && [Code.Unavailable, Code.DeadlineExceeded, Code.Canceled].includes(error.code)) retry = true;
       else if (!pendingInputError(error)) await finish(record, true);

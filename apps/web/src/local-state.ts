@@ -1663,7 +1663,8 @@ export class LocalState {
       record.offline && readDraftRetirement(store, profile.serverId, profile.id, record.sessionId)]);
     const saved = storedTaskInput(value, record.sessionId);
     if (saved?.record.operationId !== record.operationId || saved.record.generation !== record.generation
-      || saved.record.mutationDigest !== undefined && (saved.record.mutationDigest !== digest || record.offline)
+      || (record.offline ? saved.record.mutationDigest !== record.mutationDigest || record.mutationDigest !== undefined && record.mutationDigest !== digest
+        : saved.record.mutationDigest !== undefined && saved.record.mutationDigest !== digest)
       || record.offline && (!owner || retired || extensionSettingsProfileKey(owner) !== extensionSettingsProfileKey(profile)
         || saved.record.offline?.sessionKey !== record.offline.sessionKey)) {
       await done;
