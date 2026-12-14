@@ -1,0 +1,218 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+import { create } from "@bufbuild/protobuf";
+import { createClient } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
+import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PermissionMode } from "@joko/contracts";
+import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
+import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
+import { expect, it } from "vitest";
+
+import type { PairedClient } from "./connect-clients.js";
+import { waitFor } from "./fixture.js";
+import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture, type RealPiProviderReply } from "./real-pi-fixture.js";
+
+interface HistoryResult {
+  readonly ok: boolean;
+  readonly errorCode?: string;
+  readonly data?: {
+    readonly partial?: boolean;
+    readonly groups?: readonly { readonly deviceId: string; readonly nextCursor?: string }[];
+    readonly messages?: readonly { readonly id: string; readonly sessionId: string }[];
+    readonly nextCursor?: string;
+  };
+}
+
+const sameTitle = "Deployment checklist";
+const originalRemoteText = "Deployment checklist for the remote workspace only";
+const revokedText = "Violet history belongs to the remote workspace only";
+
+it("continues history from two authorized computers through real Pi and drops an in-flight reply on revocation", { timeout: 120_000 }, async () => {
+  const replies: HistoryResult[] = [];
+  let calls: readonly ((replies: readonly HistoryResult[]) => RealPiProviderReply)[] = [];
+  const local = await RealPiSystemFixture.start({
+    workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content) as HistoryResult);
+      return calls[replies.length]?.(replies) ?? { kind: "text", text: "Finished the history checks." };
+    }
+  });
+  let remote: RealPiSystemFixture | undefined;
+  const routes = new AbortController();
+  const pendingRoutes: Promise<void>[] = [];
+  let bufferedReply: string | undefined;
+  let releaseReply!: () => void;
+  const replyReleased = new Promise<void>(resolve => { releaseReply = resolve; });
+  let delegate: DevicePeerNativeAgentPort | undefined;
+  try {
+    remote = await RealPiSystemFixture.start({ workspaceTrusted: true });
+    const here = authorizeDesktop(local, "Main workstation");
+    const there = authorizeDesktop(remote, "Remote workspace owner");
+    const peer = await local.pair("Remote workstation", DeviceKind.SERVICE);
+    const offline = await local.pair("Offline workstation", DeviceKind.SERVICE);
+    await authorizePeer(here, peer);
+    await authorizePeer(here, offline);
+
+    const localId = await createTask(here, sameTitle);
+    const remoteId = await createTask(there, sameTitle);
+    const privateId = await createTask(there, "Second remote task");
+    seedHistory(remote, remoteId, [originalRemoteText]);
+    seedHistory(remote, privateId, Array.from({ length: 12 }, (_, index) => `${revokedText} ${index} ${"word ".repeat(1_600)}`));
+
+    let holdPeerReply = false;
+    delegate = await openHistoryDelegate(remote, there, async bytes => {
+      if (!holdPeerReply) return;
+      bufferedReply = new TextDecoder().decode(bytes);
+      await replyReleased;
+    });
+    pendingRoutes.push(startRoute(local, here, DeviceKind.DESKTOP, routes.signal));
+    pendingRoutes.push(startRoute(local, peer, DeviceKind.SERVICE, routes.signal, delegate));
+    const settledRoutes = Promise.all(pendingRoutes);
+    void settledRoutes.catch(() => undefined);
+    await waitFor(async () => (
+      local.application.devicePeers?.captureLocalDesktopController()?.connection.id === here.connectionId
+      && (await here.clients.devicePeer.listDevicePeers({})).peers.some(item => item.route?.targetDeviceId === peer.deviceId)
+    ), ready => ready, "one managed controller and the live remote Device route");
+
+    const qualified = (id: string) => `${peer.deviceId}::${id}`;
+    const listPage = (result: HistoryResult | undefined) => result?.data?.groups?.find(group => group.deviceId === peer.deviceId)?.nextCursor;
+    calls = [
+      () => tool("list_history_devices", {}),
+      () => tool("list_sessions", { device: "all", limit: 1 }),
+      results => tool("list_sessions", { device: peer.deviceId, limit: 1, cursor: listPage(results[1]) }),
+      () => tool("search_chat_history", { device: "all", query: "deployment checklist" }),
+      () => tool("get_chat_history", { session_ids: [qualified(remoteId)] }),
+      () => tool("get_chat_history", { session_ids: [qualified(privateId)], order: "asc", limit: 50 }),
+      results => tool("get_chat_history", { session_ids: [qualified(privateId)], order: "asc", limit: 50, cursor: results[5]?.data?.nextCursor }),
+      () => {
+        holdPeerReply = true;
+        return tool("get_chat_history", { session_ids: [qualified(privateId)], limit: 1 });
+      },
+      () => tool("get_chat_history", { session_ids: [qualified(privateId)], limit: 1 })
+    ];
+    const task = await here.clients.session.getSession({ sessionId: localId });
+    const generation = task.session?.nativeBinding?.runtimeGeneration;
+    if (generation === undefined) throw new Error("The real Pi task lacked a binding.");
+    expect((await submit(here.clients.operation, here.connectionId, sendInputMutation(localId, generation, "Check history from my computers."))).state).toBe(OperationState.SUCCEEDED);
+
+    const completed = await waitFor(async () => bufferedReply, bytes => bytes !== undefined, "the buffered remote history reply", 50_000);
+    expect(completed).toContain(revokedText);
+    await setPeerAccess(here, create(OperationMutationSchema, { payload: { case: "setDeviceControlTargetEnabled", value: { enabled: false, targetDeviceId: peer.deviceId } } }));
+    releaseReply();
+    await waitFor(async () => replies.length, count => count === calls.length, "all real Pi history tool receipts", 30_000);
+
+    expect(replies[0]).toMatchObject({ ok: true, data: { devices: expect.arrayContaining([
+      { deviceId: "local", deviceName: "Main workstation", local: true, available: true },
+      { deviceId: peer.deviceId, deviceName: "Remote workstation", local: false, available: true },
+      { deviceId: offline.deviceId, deviceName: "Offline workstation", local: false, available: false, unavailableReason: "REMOTE_DEVICE_OFFLINE" }
+    ]) } });
+    expect(replies[1]).toMatchObject({ ok: true, data: { partial: true, groups: expect.arrayContaining([
+      expect.objectContaining({ deviceId: "local", deviceName: "Main workstation", ok: true, hasMore: false,
+        sessions: [expect.objectContaining({ id: localId, title: sameTitle })] }),
+      expect.objectContaining({ deviceId: peer.deviceId, hasMore: true, nextCursor: expect.any(String), sessions: [expect.objectContaining({ id: qualified(privateId) })] }),
+      expect.objectContaining({ deviceId: offline.deviceId, ok: false, errorCode: "REMOTE_DEVICE_OFFLINE" })
+    ]) } });
+    expect(replies[2]).toMatchObject({ ok: true, data: { partial: false, groups: [
+      { deviceId: peer.deviceId, hasMore: false, sessions: [expect.objectContaining({ id: qualified(remoteId), title: sameTitle })] }
+    ] } });
+    expect(replies[3]).toMatchObject({ ok: true, data: { partial: true, groups: expect.arrayContaining([
+      expect.objectContaining({ deviceId: peer.deviceId, hits: [expect.objectContaining({ sessionId: qualified(remoteId) })] })
+    ]) } });
+    expect(replies[4]).toMatchObject({ ok: true, data: { messages: [expect.objectContaining({ sessionId: qualified(remoteId) })] } });
+    expect(JSON.stringify(replies[4])).toContain(originalRemoteText);
+    expect(replies[5]).toMatchObject({ ok: true, data: { hasMore: true, nextCursor: expect.any(String) } });
+    expect(replies[6]).toMatchObject({ ok: true, data: { hasMore: false } });
+    const pageMessages = [...(replies[5]?.data?.messages ?? []), ...(replies[6]?.data?.messages ?? [])];
+    expect(pageMessages).toHaveLength(12);
+    expect(new Set(pageMessages.map(message => message.id)).size).toBe(12);
+    expect(pageMessages.every(message => message.sessionId === qualified(privateId))).toBe(true);
+    expect(replies[7]).toMatchObject({ ok: false, errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(replies[8]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
+    expect(JSON.stringify(replies.slice(7))).not.toContain(revokedText);
+  } finally {
+    releaseReply();
+    routes.abort();
+    try { await Promise.all(pendingRoutes); }
+    finally {
+      try { await delegate?.retire(); }
+      finally { await Promise.all([local.close(), remote?.close()]); }
+    }
+  }
+});
+
+function tool(name: string, args: Record<string, unknown>): RealPiProviderReply {
+  return { kind: "tool", name: "mcp__joko_session_helper__call_tool", arguments: { name, args }, callId: `history-${randomUUID()}` };
+}
+
+function authorizeDesktop(fixture: RealPiSystemFixture, name: string): PairedClient & { hostKey: string; name: string } {
+  const hostKey = randomBytes(32).toString("base64url");
+  const { connection, authKey } = fixture.application.connections.issueTrustedDesktopConnection({
+    desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(), desktopHostAuthKey: hostKey,
+    defaultDeviceName: name, platform: process.platform, appVersion: "0.1.0"
+  });
+  fixture.application.connections.confirmTrustedDesktopConnection(connection.id, authKey);
+  return { name, authKey, hostKey, connectionId: connection.id, deviceId: connection.deviceId, clients: fixture.clients(authKey) };
+}
+
+async function setPeerAccess(owner: PairedClient, mutation: Parameters<typeof submit>[2]): Promise<void> {
+  expect((await submit(owner.clients.operation, owner.connectionId, mutation)).state).toBe(OperationState.SUCCEEDED);
+}
+
+async function authorizePeer(controller: PairedClient, peer: PairedClient): Promise<void> {
+  await setPeerAccess(controller, create(OperationMutationSchema, { payload: { case: "setDeviceControlTargetEnabled", value: { enabled: true, targetDeviceId: peer.deviceId } } }));
+  await setPeerAccess(peer, create(OperationMutationSchema, { payload: { case: "setDeviceRemoteControlEnabled", value: { enabled: true } } }));
+  await setPeerAccess(peer, create(OperationMutationSchema, { payload: { case: "setDeviceControllerAllowed", value: { controllerDeviceId: controller.deviceId, allowed: true } } }));
+}
+
+async function createTask(owner: PairedClient, displayName: string): Promise<string> {
+  const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+    backendId: "pi", targetId: "workspace-real-pi", displayName, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+    permissionMode: PermissionMode.BYPASS_PERMISSIONS
+  }));
+  expect(receipt.state).toBe(OperationState.SUCCEEDED);
+  return sessionIdFrom(receipt);
+}
+
+function seedHistory(fixture: RealPiSystemFixture, sessionId: string, rows: readonly string[]): void {
+  const store = fixture.application.store;
+  const task = store.getSession(sessionId).descriptor;
+  for (const [index, text] of rows.entries()) {
+    const id = randomUUID();
+    store.appendEvent({ id, backendId: task.backendId, targetId: task.targetId, sessionId, generation: task.binding.generation,
+      emittedAt: task.createdAt + index, traceId: `history-fixture:${id}`,
+      payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] } });
+  }
+}
+
+function startRoute(fixture: RealPiSystemFixture, peer: PairedClient & { hostKey?: string }, kind: DeviceKind.DESKTOP | DeviceKind.SERVICE,
+  signal: AbortSignal, delegate?: DevicePeerNativeAgentPort): Promise<void> {
+  return runNodeDevicePeerAgentRoute({
+    connection: { credentialId: peer.connectionId, deviceId: peer.deviceId, serverId: fixture.application.serverId, origin: fixture.baseUrl, expectedDeviceKind: kind },
+    executor: new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(fixture.rootDirectory, `${peer.deviceId}-recent.json`), nativeAgents: delegate }),
+    signal, readDefaultDeviceName: () => fixture.application.store.getDevice(peer.deviceId).name,
+    readAuthKey: async id => id === peer.connectionId ? peer.authKey : undefined,
+    readRouteAuthorization: async id => id === peer.connectionId ? peer.hostKey : undefined,
+    isAuthorityCurrent: candidate => !signal.aborted && candidate.credentialId === peer.connectionId && candidate.deviceId === peer.deviceId
+  });
+}
+
+async function openHistoryDelegate(fixture: RealPiSystemFixture, desktop: PairedClient & { hostKey: string }, afterRead: (bytes: Uint8Array) => Promise<void>): Promise<DevicePeerNativeAgentPort> {
+  const client = createClient(DesktopHostedAgentService, createConnectTransport({ baseUrl: fixture.baseUrl, httpVersion: "1.1", useBinaryFormat: true }));
+  const headers = { authorization: `Bearer ${desktop.authKey}`, [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${desktop.hostKey}` };
+  const { delegateId, supportsHistoryRead } = await client.openDesktopHostedAgentDelegate({ format: 1, routeInstanceId: randomUUID() }, { headers });
+  expect(supportsHistoryRead).toBe(true);
+  return {
+    supportsHistoryRead,
+    async invoke(method, requestBytes, signal, principal) {
+      const { responseBytes } = await client.invokeDesktopHostedAgentDelegate({
+        format: 1, delegateId, method, requestBytes, controllerDeviceId: principal.controllerDeviceId
+      }, { headers, signal });
+      if (method === HostedAgentPeerMethod.HISTORY_QUERY) await afterRead(responseBytes);
+      return responseBytes;
+    },
+    async retire() { await client.closeDesktopHostedAgentDelegate({ format: 1, delegateId }, { headers }); }
+  };
+}

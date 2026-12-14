@@ -583,6 +583,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'provisions an imported history handoff once'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/session-store.test.ts -t 'exports an identity-fenced native Session'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'continues an isolated external Pi transcript'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/history-peer-product.e2e.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ExternalSessionImportPanel.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileSessionImportSheet.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'keeps both history-import markers'
