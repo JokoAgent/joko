@@ -1386,6 +1386,18 @@ export class LocalState {
     return { row, draft };
   }
 
+  async pendingNewComposerDraftCurrent(profile: ConnectionProfile, row: PendingPairedNewDraft): Promise<boolean> {
+    const key = newSessionDraftKey(profile.serverId + "\u0000" + profile.id);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE]), done = transactionDone(tx);
+    const [saved, owner] = await Promise.all([
+      requestResult<PersistedNewSessionLocalDraft | undefined>(tx.objectStore(DRAFT_STORE).get(key)),
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id))
+    ]);
+    await done;
+    return !!owner && row.profileId === profile.id && extensionSettingsProfileKey(owner) === row.owner
+      && saved?.pairedOutbox?.token === row.token;
+  }
+
   async newComposerCheckpoint(profile: ConnectionProfile, next?: DraftCheckpoint, expected?: PendingPairedNewDraft) {
     const pin = extensionSettingsProfileKey(profile);
     const draftKey = newSessionDraftKey(profile.serverId + "\u0000" + profile.id), key = draftKey + "\u0000paired";

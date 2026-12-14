@@ -103,6 +103,31 @@ it("retains a newer empty-input tombstone when the previous new-form acknowledge
   expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
 });
 
+it("rechecks the saved form after checkpointing and sends only the newer edit from a second window", async () => {
+  const local = await LocalState.open(), other = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  await local.saveNewSessionDraft(scope, form("superseded"), origin);
+  const checkpoint = local.newComposerCheckpoint.bind(local);
+  const spy = vi.spyOn(local, "newComposerCheckpoint").mockImplementation(async (owner, next, expected) => {
+    const prior = await checkpoint(owner, next, expected);
+    if (next?.pending !== undefined) await other.saveNewSessionDraft(scope, form("newer form"), origin);
+    return prior;
+  });
+  const port = {
+    read: async () => receipt(0n, ""),
+    write: vi.fn(async (revision: bigint, body?: PairedComposerDraft) =>
+      receipt(revision + 1n, sha256HexSync(pairedDraftBytes(undefined, body!))))
+  };
+  await replay(local, port);
+  spy.mockRestore();
+  expect(port.write).not.toHaveBeenCalled();
+  expect((await local.pendingNewComposerDraft(profile))?.draft.text).toBe("newer form");
+  await replay(local, port);
+  expect(port.write).toHaveBeenCalledOnce();
+  expect(port.write.mock.calls[0]?.[1]?.spans[0]?.value.value).toBe("newer form");
+  expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
+});
+
 it.each(["newer", "pending", "different", "settled"] as const)(
   "retires the saved form only for an accepted receipt when another window records a %s checkpoint", async change => {
     const local = await LocalState.open(), other = await LocalState.open();

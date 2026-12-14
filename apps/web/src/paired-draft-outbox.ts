@@ -38,7 +38,7 @@ const retryable = (error: unknown) => !(error instanceof LocalOnlyDraft) && ![Co
 /** Reconnect replays only the saved edit. Choosing a conflict or installing a remote draft requires its editor. */
 export async function flushPairedDraftOutbox(
   local: Pick<LocalState, "listPendingPairedDrafts" | "readDraftSnapshot" | "pairedDraftCheckpoint" | "pendingPairedDraftCurrent"
-    | "pendingNewComposerDraft" | "newComposerCheckpoint">,
+    | "pendingNewComposerDraft" | "pendingNewComposerDraftCurrent" | "newComposerCheckpoint">,
   profile: ConnectionProfile, signal: AbortSignal,
   current: (row: PendingPairedDraft) => boolean, open: (row: PendingPairedDraft) => PairedDraftPort | undefined,
   newComposer?: { current(row: PendingPairedNewDraft): boolean; open(): PairedDraftPort | undefined }
@@ -73,14 +73,15 @@ export async function flushPairedDraftOutbox(
       const saved = await local.pendingNewComposerDraft(profile);
       if (!saved) return retry;
       const { row, draft } = saved;
-      const active = () => !signal.aborted && newComposer.current(row);
-      if (!active()) return retry;
+      const active = async () => !signal.aborted && newComposer.current(row) && await local.pendingNewComposerDraftCurrent(profile, row)
+        && !signal.aborted && newComposer.current(row);
+      if (!await active()) return retry;
       // Only the ordinary first message is shared. Creation settings stay in this browser.
       const body = await encodeNewComposerDraft({ text: draft.text, editorDocument: draft.editorDocument, attachments: draft.attachments,
         mentions: draft.mentions, inlineMentionRanges: draft.inlineMentionRanges, browserComments: draft.browserComments,
         builtinSkillIntent: draft.builtinSkillIntent, deliveryMode: "prompt",
         ...(draft.voiceDictation === true ? { voiceDictation: true } : {}) }, signal);
-      const port = active() && newComposer.open();
+      const port = await active() && newComposer.open();
       if (port) await publishPairedDraftEdit(undefined, body, { ...port, checkpoint: next => local.newComposerCheckpoint(profile, next, row) },
         active, sha256HexSync);
     } catch (error) {
