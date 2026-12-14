@@ -33,6 +33,7 @@ export function MobileActionSheet<Action extends string>({
   onClose,
   onAction,
   cancelAccessibilityLabel,
+  scrollTestID,
   maximumContentHeight,
   header
 }: {
@@ -43,6 +44,7 @@ export function MobileActionSheet<Action extends string>({
   readonly onClose: () => void;
   readonly onAction: (action: Action) => void;
   readonly cancelAccessibilityLabel?: string;
+  readonly scrollTestID?: string;
   readonly maximumContentHeight?: number;
   readonly header?: import("react").ReactNode;
 }) {
@@ -131,7 +133,7 @@ export function MobileActionSheet<Action extends string>({
       <Animated.View accessibilityViewIsModal importantForAccessibility="yes" pointerEvents="box-none"
         style={[styles.area, { paddingTop: insets.top, paddingBottom: Math.max(12, insets.bottom), transform: [{ translateY }] }]}>
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <ScrollView style={[styles.content, maximumContentHeight !== undefined && { maxHeight: maximumContentHeight }]} bounces={false}>
+          <ScrollView testID={scrollTestID} style={[styles.content, maximumContentHeight !== undefined && { maxHeight: maximumContentHeight }]} bounces={false}>
             {header}{rows}
           </ScrollView>
         </View>

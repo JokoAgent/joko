@@ -66,7 +66,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "gallery-chrome-after-drag-hidden" | "gallery-chrome-error" | "gallery-chrome-after-drag-error"
   | "gallery-dismissed" | "gallery-system-back" | "resource-links" | "file-opened" | "file" | "restored"
   | "gallery-error" | "restored-error" | "file-error" | "resource-candidate" | "resource-error"
-  | "connection-add" | "connection-error" | "connection-identity-error" | "actions-scrolled" | "share-selection" | "share-selection-error"
+  | "connection-add" | "connection-error" | "connection-identity-error" | "actions-scrolled" | "actions-menu-error" | "share-selection" | "share-selection-error"
   | "native-user-quote-menu" | "native-assistant-quote-menu"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
@@ -1477,40 +1477,39 @@ function assertTaskHeaderBounds(title: AndroidUiNode, controls: readonly Android
 async function inspectTaskActions(screenWidth: number): Promise<void> {
   const required = ["Branches", "Controls", "Copy task link", "Files", "Refresh", "Context"];
   const observed = new Set<string>();
-  let previousViewport: string | undefined;
-  let swipes = 0;
-  await waitFor(async () => {
+  const isMenu = (node: AndroidUiNode) => node.resourceId?.endsWith("task.options.actions") === true
+    && node.enabled && node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1;
+  await waitNode(isMenu, "the native task actions scroll view");
+  await screenshot("actions");
+  for (let swipes = 0; swipes <= 7; swipes++) {
     const items = await nodes();
-    const viewport = items.filter((node) => node.scrollable && node.enabled
-      && node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1)
-      .sort((left, right) => (right.bounds.x2 - right.bounds.x1) * (right.bounds.y2 - right.bounds.y1)
-        - (left.bounds.x2 - left.bounds.x1) * (left.bounds.y2 - left.bounds.y1))[0];
-    if (!viewport) return false;
-    const visible = items.filter((node) => node.contentDescription && node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1
+    const viewport = items.find(isMenu);
+    if (!viewport) throw new Error("The native task actions sheet closed before inspection finished.");
+    const visible = items.filter((node) => node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1
       && node.bounds.x1 >= viewport.bounds.x1 && node.bounds.x2 <= viewport.bounds.x2
       && node.bounds.y1 >= viewport.bounds.y1 && node.bounds.y2 <= viewport.bounds.y2);
     for (const label of required) {
-      const item = visible.find((node) => label === "Context" ? node.contentDescription?.startsWith("Context") : node.contentDescription === label);
+      const item = visible.find((node) => label === "Context"
+        ? node.contentDescription?.startsWith("Context") || node.text?.startsWith("Context")
+        : shows(node, label));
       if (!item) continue;
       expect(item.bounds.x1).toBeGreaterThanOrEqual(0);
       expect(item.bounds.x2).toBeLessThanOrEqual(screenWidth);
       observed.add(label);
     }
-    if (required.every((label) => observed.has(label))) {
-      await screenshot(swipes === 0 ? "actions" : "actions-scrolled");
-      return true;
+    if (observed.size === required.length) {
+      if (swipes > 0) await screenshot("actions-scrolled");
+      return;
     }
-    if (swipes === 0) await screenshot("actions");
-    const signature = JSON.stringify(visible.map((node) => [node.contentDescription, node.bounds]));
-    if (signature === previousViewport || swipes >= 7) throw new Error("The native task menu stopped before all required actions became visible.");
-    previousViewport = signature;
-    const x = Math.round((viewport.bounds.x1 + viewport.bounds.x2) / 2);
-    const inset = Math.max(1, Math.round((viewport.bounds.y2 - viewport.bounds.y1) * 0.15));
-    await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(viewport.bounds.y2 - inset),
-      String(x), String(viewport.bounds.y1 + inset), "300"));
-    swipes += 1;
-    return false;
-  }, (complete) => complete, "the complete visible native task actions", 25_000);
+    if (swipes === 7 || !viewport.scrollable) break;
+    const { x1, x2, y1, y2 } = viewport.bounds;
+    const x = Math.round((x1 + x2) / 2), height = y2 - y1;
+    // Keep consecutive views overlapping even when the native list adds rows.
+    await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(Math.round(y1 + height * 0.72)),
+      String(x), String(Math.round(y1 + height * 0.38)), "500"));
+  }
+  await screenshot("actions-menu-error").catch(() => undefined);
+  throw new Error("The native task action sheet did not expose: " + required.filter(label => !observed.has(label)).join(", "));
 }
 
 async function nodes(deadline?: number): Promise<readonly AndroidUiNode[]> {
