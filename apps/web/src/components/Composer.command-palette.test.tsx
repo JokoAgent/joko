@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import type { JSONContent } from "@tiptap/core";
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import type { DraftCheckpoint } from "@joko/connection-transport";
 import { ComposerDraftStateSchema, pairedDraftBytes, PairedComposerDraftSchema, PersonalDevelopmentDoctorRunSchema, PersonalDevelopmentStateSchema } from "@joko/contracts";
 import { sha256HexSync } from "../web-crypto.js";
 import { act, createRef, forwardRef, useImperativeHandle, useRef } from "react";
@@ -1296,19 +1298,52 @@ it("saves an offline edit for the original paired task on leaving the editor", a
     { generation: baseSession.generation, backendId: baseSession.backendId, targetId: baseSession.targetId });
 });
 
-it("loads an unsent paired draft into the mounted editor without submitting it", async () => {
+it("keeps following successive paired drafts in the mounted task through a short disconnect, a repeated body and a clear", async () => {
   vi.useFakeTimers();
   const view = await mountRewindDraft(draft(""));
-  const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "edited on the phone" } }] });
-  const head = { revision: 1n, digest: sha256HexSync(pairedDraftBytes(baseSession.id, body)), writerDeviceId: "phone" };
-  const read = vi.fn(async (include: boolean) => create(ComposerDraftStateSchema, { ...head, ...(include && { draft: body }) }));
+  let head = create(ComposerDraftStateSchema);
+  const publish = (revision: bigint, text?: string) => {
+    const body = text === undefined ? undefined : create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }] });
+    head = create(ComposerDraftStateSchema, { revision, writerDeviceId: "phone",
+      digest: body ? sha256HexSync(pairedDraftBytes(baseSession.id, body)) : "", draft: body });
+  };
+  publish(1n, "edited on the phone");
+  const read = vi.fn(async (include: boolean) => create(ComposerDraftStateSchema, { ...head, draft: include ? head.draft : undefined }));
+  let acknowledged: DraftCheckpoint | undefined;
+  const checkpoint = vi.fn(async (next?: DraftCheckpoint) => {
+    if (next) acknowledged = next;
+    return acknowledged;
+  });
   const write = vi.fn();
-  const openPairedDraft = vi.fn(async () => ({ read, write, checkpoint: vi.fn(async () => undefined) }));
+  const openPairedDraft = vi.fn(async () => ({ read, write, checkpoint }));
   await view.render({ ...baseSession, composerDraftSync: true }, { ...view.api, openPairedDraft });
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(read).toHaveBeenCalledWith(true);
   expect(view.editor().value).toBe("edited on the phone");
   expect(view.drafts.get(baseSession.id)?.text).toBe("edited on the phone");
+  expect(acknowledged).toEqual({ revision: "1", digest: head.digest });
+
+  publish(2n, "updated while the task stays open");
+  read.mockRejectedValueOnce(new ConnectError("Paired node briefly unavailable", Code.Unavailable));
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(view.editor().value).toBe("edited on the phone");
+  expect(acknowledged?.revision).toBe("1");
+  await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+  expect(view.editor().value).toBe("updated while the task stays open");
+  expect(view.drafts.get(baseSession.id)?.text).toBe("updated while the task stays open");
+  expect(acknowledged).toEqual({ revision: "2", digest: head.digest });
+
+  const installs = view.compareAndSave.mock.calls.length;
+  publish(3n, "updated while the task stays open");
+  await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+  expect(view.compareAndSave).toHaveBeenCalledTimes(installs);
+  expect(acknowledged).toEqual({ revision: "3", digest: head.digest });
+
+  publish(4n);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+  expect(view.editor().value).toBe("");
+  expect(view.drafts.get(baseSession.id)?.text).toBe("");
+  expect(acknowledged).toEqual({ revision: "4", digest: "" });
   expect(write).not.toHaveBeenCalled();
   expect(view.api.send).not.toHaveBeenCalled();
 });

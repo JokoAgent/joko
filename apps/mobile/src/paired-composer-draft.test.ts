@@ -36,6 +36,24 @@ it("checks each task file against the latest edit even after a previous release 
   expect(remove.mock.calls).toEqual([["profile", prior[0]], ["profile", prior[2]]]);
 });
 
+it("keeps successive draft installations ordered for the same returning task editor", async () => {
+  const files = new MobileAttachmentFiles(), owner = { profileId: "profile", sessionId: "task" };
+  const acknowledge = vi.fn(async (_revision: string) => {});
+  let finishFirstSave!: () => void;
+  const saved = new Promise<void>(resolve => { finishFirstSave = resolve; });
+  const first = finishMobileDraftInstall(owner, saved, () => acknowledge("1"), files, [], () => null);
+  const reopened = waitForMobileDraftInstall(owner).then(() => finishMobileDraftInstall(
+    owner, Promise.resolve(), () => acknowledge("2"), files, [], () => null
+  ));
+  try {
+    await waitForMobileDraftInstall({ ...owner, sessionId: "other-task" });
+    expect(acknowledge).not.toHaveBeenCalled();
+  } finally { finishFirstSave(); }
+  await Promise.all([first, reopened]);
+  expect(acknowledge.mock.calls).toEqual([["1"], ["2"]]);
+  await waitForMobileDraftInstall(owner);
+});
+
 it("restores original quote and paste atoms and never resolves a Blob ID from a draft", async () => {
   const files = new MobileAttachmentFiles(), signal = new AbortController().signal;
   const wire = create(PairedComposerDraftSchema, { spans: [
