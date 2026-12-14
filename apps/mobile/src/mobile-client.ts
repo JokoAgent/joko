@@ -11839,7 +11839,15 @@ export class MobileClient {
     authorityKey: string, signal: AbortSignal, serviceGeneration?: bigint
   ): Promise<void> {
     signal.throwIfAborted();
-    await this.network.prepareTarget(credential, target, signal);
+    try {
+      await this.network.prepareTarget(credential, target, signal);
+    } finally {
+      // Colliding refreshes retire the request. If the original pairing has
+      // already adopted its new snapshot, retain the exact project rejection.
+      if (signal.aborted && this.#credential === credential && this.#state.status === "connected") {
+        this.#assertNewTaskCreateAuthority(submission);
+      }
+    }
     signal.throwIfAborted();
     if (submission.worktree) {
       const proof = await this.loadNewTaskWorktree(target.targetId, signal);

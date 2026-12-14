@@ -324,7 +324,7 @@ jobs:
       - name: Verify original mobile viewing and input receipts across cold reconnect
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: |
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view|cold-recovers a passive Automation run view'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view|cold-recovers a passive Automation run view|revalidates the exact Target after preparation'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-session.e2e.test.ts -t 'keeps the original paused online input anchored after a cold mobile connection|creates each original offline mobile task and first input once'
       - name: Reject retained viewing receipts when the original task changes role
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
