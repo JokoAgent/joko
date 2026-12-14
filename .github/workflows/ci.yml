@@ -221,6 +221,7 @@ jobs:
           test -n "$JOKO_CODEX_HOSTED_TEST_BINARY"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-codex-mapping.test.ts src/hosted-agent-codex-native.test.ts src/hosted-agent-codex-source-session.test.ts src/ordinary-native-codex.test.ts 2>&1 | tee "$RUNNER_TEMP/native-codex-commands.log"
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/translator.failures.test.ts 2>&1 | tee -a "$RUNNER_TEMP/native-codex-commands.log"
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/portable-rollout.native.test.ts 2>&1 | tee -a "$RUNNER_TEMP/native-codex-commands.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-provider-proxy.test.ts -t 'preserves bounded upstream error categories|runs the installed native app-server|preserves declared streamed provider failures' 2>&1 | tee -a "$RUNNER_TEMP/native-codex-commands.log"
       - name: Upload the native Codex command failure log
         if: ${{ !cancelled() && steps.native_codex_commands.outcome == 'failure' }}
@@ -582,6 +583,7 @@ jobs:
           pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts src/sources.test.ts src/automation-monitor.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/external-session-import.test.ts src/session-helper-tool-provider.test.ts src/history-peer.test.ts src/local-provider-import.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'provisions an imported history handoff once'
+          pnpm --filter @joko/core exec vitest run --reporter=verbose src/native-history-publish.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/session-store.test.ts -t 'exports an identity-fenced native Session'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/portable-transcript.test.ts -t 'stages Claude subagent and tool results'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/claude-session-fork.e2e.test.ts -t 'loads the isolated Claude transcript'

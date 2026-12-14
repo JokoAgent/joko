@@ -1,11 +1,12 @@
 import { EventEmitter, once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CodexBackendAdapter } from "./adapter.js";
 import { projectCodexNativeHistory } from "./native-history.js";
-import { parseCodexPortableRollout, readCodexPortableRollout } from "./portable-rollout.js";
+import { parseCodexPortableRollout, readCodexPortableRollout, stageCodexPortableRollout } from "./portable-rollout.js";
 import { expect, it } from "vitest";
 import { RpcRemoteFault } from "./errors.js";
 import { useCodexHistoryHome } from "./external-auth.js";
@@ -135,13 +136,20 @@ it.skipIf(!executable).each(["paginated root", "legacy root", "derived lineage"]
     const projection = projectCodexNativeHistory({ ...chosen, turns: originalTurns }, { maximumEvents: 1_000 });
     const messageIdentities = projection.events.flatMap(event => event.payload.type === "message_complete"
       ? [{ role: event.payload.role, entryId: event.nativeEntryId }] : []);
+    const operationIdentity = "portable-codex-native-adoption";
+    const interrupted = await stageCodexPortableRollout({ home: receiverHome, workspace: receiverProject, bytes: packaged.bytes,
+      provider: "receiver-probe", operationIdentity, assertCurrent: () => undefined });
+    const orphan = join(dirname(interrupted.path), `.${randomUUID()}.portable-rollout.tmp`);
+    await link(interrupted.path, orphan);
     const binding = await adapter.importPortableNativeSession({
-      target, bytes: packaged.bytes, generation: 1, nativeSessionId: "portable-codex-native-adoption", messageIdentities,
+      target, bytes: packaged.bytes, generation: 1, nativeSessionId: operationIdentity, messageIdentities,
       activeEntryId: projection.activeEntryId ?? null
     }, AbortSignal.timeout(20_000));
     const chosenId = binding.nativeSessionId;
     if (chosenId === undefined) throw new Error("The Adapter returned no native thread identity.");
     expect(chosenId).not.toBe(chosen.id);
+    expect(chosenId).toBe(interrupted.threadId);
+    await expect(lstat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
     expect(binding.confirmedMessageIdentities).toEqual(messageIdentities);
     expect(await readTurns(receiver, chosenId)).toEqual(originalTurns);
     expect(modelRequests).toHaveLength(modelCount);

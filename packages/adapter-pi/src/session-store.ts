@@ -5,6 +5,7 @@ import { link, lstat, mkdir, open, opendir, realpath, rename, stat, unlink, writ
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { CURRENT_SESSION_VERSION, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ImportPortableNativeSessionResult, NativeSessionBinding, PortableNativeMessageIdentity, RemoteWorkspaceBinding } from "@joko/core";
+import { recoverNativeHistoryPublish } from "@joko/core/native-history-publish";
 import { asPiError, piError, redactedDiagnostic } from "./errors.js";
 import { MAX_SAFE_PI_JSONL_RECORD_BYTES, StrictJsonLineDecoder } from "./jsonl.js";
 import { isRecord } from "./protocol.js";
@@ -430,7 +431,7 @@ export class PiSessionStore {
     try {
       options.assertCurrent?.();
       if (importedEntryIds !== undefined) {
-        published = await publishExclusiveSessionCopy(target, normalized, digest, true);
+        published = await publishExclusiveSessionCopy(target, normalized, digest, { assertCurrent: options.assertCurrent });
       } else {
         const handle = await open(target, "wx", 0o600);
         published = true;
@@ -602,7 +603,7 @@ export class PiSessionStore {
       if (target !== binding.opaqueRef || !samePath(dirname(target), this.sessionsRoot)
         || !samePath(await realpath(this.sessionsRoot), this.sessionsRoot)) throw invalid();
       try {
-        await publishExclusiveSessionCopy(target, bytes, createHash("sha256").update(bytes).digest("hex"), true);
+        await publishExclusiveSessionCopy(target, bytes, createHash("sha256").update(bytes).digest("hex"), {});
         const observed = await lstat(target);
         if (!ownedSessionFile(observed, bytes.length) || observed.size !== bytes.length || observed.nlink !== 1) throw invalid();
         await readOwnedSessionBytes(target, observed, (chunk, offset) => {
@@ -1230,13 +1231,16 @@ function externalCopyId(source: PiExternalSessionSource): string {
   return "pi-import-" + createHash("sha256").update(identity).digest("hex");
 }
 
-async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest: string, sync = false): Promise<boolean> {
+const PI_COPY_STAGING_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
+
+async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest: string,
+  verifiedCopy?: { readonly assertCurrent?: () => void }): Promise<boolean> {
   const temp = join(dirname(target), randomUUID() + ".tmp");
   const handle = await open(temp, "wx", 0o600);
   try {
     try {
       await handle.writeFile(bytes);
-      if (sync) await handle.sync();
+      if (verifiedCopy) await handle.sync();
     } finally { await handle.close(); }
     try {
       // Publish a complete copy once, including across simultaneous accepts.
@@ -1251,15 +1255,16 @@ async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest
       const conflict = () => piError("PI_EXTERNAL_SESSION_COPY_CONFLICT", "The managed copy has different history", "session", {
         recovery: "Open the existing managed Pi session for this project."
       });
+      if (verifiedCopy) await recoverNativeHistoryPublish(target, bytes, PI_COPY_STAGING_NAME, verifiedCopy.assertCurrent);
       const observed = await lstat(target);
-      if (!ownedSessionFile(observed, bytes.length) || observed.size !== bytes.length) throw conflict();
+      if (!ownedSessionFile(observed, bytes.length) || observed.size !== bytes.length || verifiedCopy && observed.nlink !== 1) throw conflict();
       const existing = createHash("sha256");
       await readOwnedSessionBytes(target, observed, chunk => { existing.update(chunk); });
       if (existing.digest("hex") !== digest) throw conflict();
       return false;
     }
   } finally {
-    await unlink(temp);
+    await unlink(temp).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
   }
 }
 

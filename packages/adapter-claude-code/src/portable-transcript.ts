@@ -3,6 +3,7 @@ import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { LocalNativeImportSidecar, PortableNativeSession } from "@joko/core";
+import { recoverNativeHistoryPublish } from "@joko/core/native-history-publish";
 import { claudeCodeError } from "./errors.js";
 import { record } from "./projection.js";
 import { repairClaudeTranscriptText } from "./transcript-tool-ids.js";
@@ -11,6 +12,7 @@ import { claudeProjectDirectoryName, claudeProjectKeyStem, MAXIMUM_PROJECT_KEY_L
 const MAXIMUM_BYTES = 96 * 1024 * 1024;
 const BACKUP_SLOTS = 64;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const PORTABLE_STAGING_NAME = /^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.portable\.tmp$/u;
 
 interface ClaudeTranscriptSource {
   readonly profile: string;
@@ -273,12 +275,13 @@ export async function stageClaudePortableTranscript(input: {
     try { await link(staging, path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      await recoverNativeHistoryPublish(path, bytes, PORTABLE_STAGING_NAME, input.assertCurrent);
       if (!(await readStableTranscript(path)).equals(bytes)) throw invalidTranscript();
       input.assertCurrent();
       return { sessionId, rollback };
     }
     published = await lstat(path);
-    await unlink(staging);
+    await unlink(staging).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
     published = await lstat(path);
     input.assertCurrent();
     return { sessionId, rollback };

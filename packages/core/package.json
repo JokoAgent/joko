@@ -8,6 +8,7 @@
     "./adapter": "./src/adapter.ts",
     "./errors": "./src/errors.ts",
     "./events": "./src/events.ts",
+    "./native-history-publish": "./src/native-history-publish.ts",
     "./native-response-identity": {
       "types": "./dist/native-response-identity.d.ts",
       "import": "./dist/native-response-identity.js"

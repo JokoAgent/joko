@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { PiSessionStore } from "./session-store.js";
@@ -148,7 +148,10 @@ describe("PiSessionStore", () => {
     const external = { workspaceRoot: targetWorkspace, generation: 1, nativeSessionId: "external-original-job", reportImportedEntryIds: true };
     const retained = await store.importPortableSession(exported.bytes, external);
     expect(retained.importedEntryIds).toEqual(["one", "two", "three"]);
+    const orphan = join(dirname(retained.opaqueRef), `${randomUUID()}.tmp`);
+    await link(retained.opaqueRef, orphan);
     await expect(new PiSessionStore(home).importPortableSession(exported.bytes, external)).resolves.toEqual(retained);
+    await expect(lstat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
     const changed = Buffer.from(Buffer.from(exported.bytes).toString("utf8").replace("hello", "changed"));
     await expect(store.importPortableSession(changed, external)).rejects.toMatchObject({ publicError: { code: "PI_EXTERNAL_SESSION_COPY_CONFLICT" } });
     expect(SessionManager.open(retained.opaqueRef).buildSessionContext().messages[0]).toMatchObject({ role: "user", content: "hello" });

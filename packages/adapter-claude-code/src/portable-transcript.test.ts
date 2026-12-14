@@ -68,6 +68,17 @@ describe("Claude portable transcript project ownership", () => {
         }
       } })).rejects.toThrow("Import cancelled after publishing its sidecars");
       expect(await readdir(directory)).toEqual([`${sessionId}.jsonl`]);
+
+      const interruptedInput = { ...input, operationIdentity: "interrupted-import" };
+      const interrupted = await stageClaudePortableTranscript(interruptedInput);
+      const published = join(directory, `${interrupted.sessionId}.jsonl`);
+      const orphan = join(directory, `.${randomUUID()}.portable.tmp`);
+      await link(published, orphan);
+      const recovered = await stageClaudePortableTranscript(interruptedInput);
+      expect(recovered.sessionId).toBe(interrupted.sessionId);
+      await expect(lstat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(directory, recovered.sessionId, "tool-results", "opaque.bin"))).toEqual(toolBytes);
+      expect(await readFile(originalTranscript)).toEqual(transcript);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

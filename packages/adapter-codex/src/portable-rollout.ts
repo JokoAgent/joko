@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { promisify } from "node:util";
 import { zstdDecompress } from "node:zlib";
 import type { PortableNativeSession } from "@joko/core";
+import { recoverNativeHistoryPublish } from "@joko/core/native-history-publish";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
 const CODEX_PORTABLE_ROLLOUT_FORMAT = "codex-native-portable-session-v1";
@@ -15,6 +16,7 @@ const MAXIMUM_ROLLOUTS = 64;
 const MAXIMUM_DIRECTORY_ENTRIES = 200_000;
 const NATIVE_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const NATIVE_ID = new RegExp(`^${NATIVE_UUID}$`, "u");
+const PORTABLE_STAGING_NAME = new RegExp(`^\\.${NATIVE_UUID}\\.portable-rollout\\.tmp$`, "u");
 const ROLLOUT_NAME = new RegExp(
   `^rollout-(\\d{4})-(\\d{2})-(\\d{2})T\\d{2}-\\d{2}-\\d{2}-(${NATIVE_UUID})(?:_(${NATIVE_UUID}))?\\.jsonl(\\.zst)?$`, "u"
 );
@@ -300,13 +302,14 @@ async function publishPortableRollout(home: string, path: string, bytes: Buffer,
     try { await link(temporary, path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      await recoverNativeHistoryPublish(path, bytes, PORTABLE_STAGING_NAME, assertCurrent);
       const existing = await readRolloutBytes(home, path, parseRolloutName(basename(path))!, undefined, bytes.byteLength);
       if (!existing.equals(bytes)) throw new Error("The receiving Codex rollout identity is already in use.");
       return undefined;
     }
     // The link installs the entire checked file atomically. Its temporary name
     // is released before recording the final single-link identity for rollback.
-    await unlink(temporary);
+    await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
     return await lstat(path);
   } finally {
     await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
