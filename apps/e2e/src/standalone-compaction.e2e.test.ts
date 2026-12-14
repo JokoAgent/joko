@@ -56,7 +56,9 @@ it.each(["pi", "claude-code"])("adopts the standalone profile threshold in the a
     if (isPi) {
       const codex = { ...provider, runtimes: [{ ...provider.runtimes[0], backendId: "codex", models: [{ modelId: REAL_PI_MODEL_ID }] }] };
       await writeFile(file, JSON.stringify({ schemaVersion: 1, provider: codex, compaction: { enabled: true, thresholdPct: 80 } }));
-      await expect(readStandaloneProfile(file)).rejects.toThrow("does not support");
+      expect((await readStandaloneProfile(file)).compaction).toEqual({ enabled: true, thresholdPct: 80 });
+      await writeFile(file, JSON.stringify({ schemaVersion: 1, provider: codex, compaction: { enabled: true, thresholdPct: 62.5 } }));
+      await expect(readStandaloneProfile(file)).rejects.toThrow("whole-number");
       await writeFile(file, JSON.stringify({ schemaVersion: 1, provider: codex, compaction: { enabled: false } }));
       expect((await readStandaloneProfile(file)).backendId).toBe("codex");
     }
