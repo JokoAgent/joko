@@ -869,7 +869,7 @@ async function runNativeScenario(): Promise<void> {
   const shows = (item: AndroidUiNode, value: string) => item.text === value || item.contentDescription === value;
   try {
     await waitNode(item => shows(item, recoveryTitle), "the original recovery task after opening the home row");
-    await waitNode(item => shows(item, recoveryPreviousReply), "the latest visible reply before staging the native input");
+    await scrollToNode(item => shows(item, recoveryPreviousReply), "the latest visible reply before staging the native input", "later", "task.timeline");
   } catch (error) {
     await screenshot("recovery-anchor-error").catch(() => undefined);
     throw error;

@@ -322,7 +322,9 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/timeline-markdown.e2e.test.ts -t 'opens the consumed runtime handoff|keeps background task attention|persists a viewed cursor while offline|holds an oversized streaming reply'
       - name: Verify original mobile viewing receipts across cold reconnect
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
-        run: pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view|cold-recovers a passive Automation run view'
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view|cold-recovers a passive Automation run view'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-session.e2e.test.ts -t 'keeps the original paused online input anchored after a cold mobile connection'
       - name: Reject retained viewing receipts when the original task changes role
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts -t 'replays a retained ordinary task view'

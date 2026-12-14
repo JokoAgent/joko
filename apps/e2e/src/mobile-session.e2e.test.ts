@@ -242,6 +242,113 @@ describe("native mobile device through the durable product chain", () => {
     expect(() => manager.listGoals()).toThrow(/closed/iu);
   });
 
+  it("keeps the original paused online input anchored after a cold mobile connection", async () => {
+    interface Driver {
+      getItem(key: string): Promise<string | null>;
+      setItem(key: string, value: string): Promise<void>;
+      removeItem(key: string): Promise<void>;
+      getAllKeys(): Promise<string[]>;
+      multiRemove(keys: readonly string[]): Promise<void>;
+    }
+    interface RetainedInput {
+      readonly operationId: string;
+      readonly state: string;
+      readonly queueReceipt?: { readonly queueItemId: string; readonly runId: string };
+      readonly timelineAnchor?: { readonly precedingEventIds: readonly string[] };
+    }
+    interface Phone {
+      readonly state: { readonly activeProfileId?: string; readonly detail?: Snapshot };
+      start(): Promise<void>;
+      requestPairing(origin: string, name: string): Promise<string>;
+      pair(origin: string, code: string, name: string): Promise<void>;
+      connectSaved(profileId: string): Promise<void>;
+      select(task: string): Promise<void>;
+      send(input: unknown, options: { operationId: string }): Promise<boolean>;
+      refresh(): Promise<void>;
+      taskOutboxItems(): readonly RetainedInput[];
+      dispose(): void;
+    }
+    const [{ mobileNetwork }, { MobileClient }, { createMobileStorage }, { MobileOfflineCache }, { MobileComposerDraftStore },
+      { plainTextMobileComposerDraft }, { projectMobilePendingOutboxRows }, { timelineRows }] = await Promise.all([
+      vi.importActual<{ mobileNetwork: unknown }>("../../mobile/src/network.js"),
+      vi.importActual<{ MobileClient: new (...args: unknown[]) => Phone }>("../../mobile/src/mobile-client.js"),
+      vi.importActual<{ createMobileStorage(plain: Driver, secure: Driver & { isAvailable(): Promise<boolean> }): unknown }>("../../mobile/src/connection-storage.js"),
+      vi.importActual<{ MobileOfflineCache: new (driver: Driver, now: () => number, id: () => string) => unknown }>("../../mobile/src/mobile-offline-cache.js"),
+      vi.importActual<{ MobileComposerDraftStore: new (driver: Driver) => unknown }>("../../mobile/src/composer-draft-store.js"),
+      vi.importActual<{ plainTextMobileComposerDraft(text: string): unknown }>("../../mobile/src/mobile-composer-document.js"),
+      vi.importActual<{ projectMobilePendingOutboxRows(rows: readonly unknown[], records: readonly RetainedInput[], connected: boolean,
+        events: readonly Event[]): readonly { eventId: string; pendingSend?: { outboxId: string; phase: string } }[] }>("../../mobile/src/mobile-pending-send.js"),
+      vi.importActual<{ timelineRows(events: readonly Event[]): readonly unknown[] }>("../../mobile/src/timeline.js")
+    ]);
+    const driver = (): Driver => {
+      const values = new Map<string, string>();
+      return { getItem: async key => values.get(key) ?? null, setItem: async (key, value) => { values.set(key, value); },
+        removeItem: async key => { values.delete(key); }, getAllKeys: async () => [...values.keys()],
+        multiRemove: async keys => { for (const key of keys) values.delete(key); } };
+    };
+    const plain = driver(), secure = { ...driver(), isAvailable: async () => true };
+    const phone = () => new MobileClient(mobileNetwork, createMobileStorage(plain, secure), { scan: async () => [] }, randomUUID,
+      "android", Date.now, undefined, undefined, new MobileComposerDraftStore(plain), undefined, undefined, undefined, undefined,
+      undefined, new MobileOfflineCache(plain, Date.now, randomUUID));
+    fixture = await OrchestratorE2eFixture.start({ createAdapter: profile => new MobileMessageFixtureAdapter(profile), collaborationGoals: true });
+    const active = fixture, owner = await active.pair("Original paused input owner");
+    const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: active.adapter().id, targetId: active.targetId(), displayName: "Paused input recovery" })));
+    const generation = () => BigInt(active.application.store.getSession(sessionId).descriptor.binding.generation);
+    const prior = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(sessionId, generation(), "Complete the earlier turn")));
+    const run = (runId: string) => owner.clients.run.getRun({ runId });
+    await waitFor(() => run(prior), result => result.run?.state === RunState.SUCCEEDED, "the earlier assistant reply");
+    const queue = async () => (await owner.clients.queue.getQueueControl({ sessionId })).queueControl!;
+    expect((await submit(owner.clients.operation, owner.connectionId, pauseQueueMutation(await queue()))).state).toBe(OperationState.SUCCEEDED);
+    const original = phone();
+    let cold: Phone | undefined;
+    try {
+      await original.start();
+      const challenge = await original.requestPairing(active.baseUrl, "Paused input phone");
+      await original.pair(active.baseUrl, active.pairingCode(challenge), "Paused input phone");
+      await original.select(sessionId);
+      expect(original.state.detail?.sessions[0]?.ordinaryInputRecovery).toBe(true);
+      const priorReply = original.state.detail!.timeline.findLast(event => event.payload?.kind.case === "messageCompleted"
+        && event.payload.kind.value.role === MessageRole.ASSISTANT);
+      expect(priorReply).toBeDefined();
+      const operationId = randomUUID(), text = "Keep this original accepted message";
+      expect(await original.send(plainTextMobileComposerDraft(text), { operationId })).toBe(true);
+      const [item] = active.application.store.listQueueItems({ sessionId }).filter(record => record.operationId === operationId);
+      expect(item).toMatchObject({ state: "accepted", body: { text } });
+      const assertOriginal = (client: Phone) => {
+        const [record] = client.taskOutboxItems();
+        expect(record).toMatchObject({ operationId, state: "accepted",
+          queueReceipt: { queueItemId: item!.id, runId: item!.runId }, timelineAnchor: { precedingEventIds: expect.arrayContaining([priorReply!.eventId]) } });
+        const events = client.state.detail!.timeline;
+        const rows = projectMobilePendingOutboxRows(timelineRows(events), [record!], true, events);
+        const previous = rows.findIndex(row => row.eventId === priorReply!.eventId);
+        expect(previous).toBeGreaterThanOrEqual(0);
+        expect(rows.findIndex(row => row.pendingSend?.outboxId === operationId && row.pendingSend.phase === "accepted"))
+          .toBeGreaterThan(previous);
+      };
+      assertOriginal(original);
+      const profileId = original.state.activeProfileId;
+      expect(profileId).toBeTruthy();
+      original.dispose();
+      cold = phone();
+      await cold.start();
+      await cold.connectSaved(profileId!);
+      expect(cold.state.activeProfileId).toBe(profileId);
+      await cold.select(sessionId);
+      assertOriginal(cold);
+      expect(active.adapter().sendCalls.some(input => input.text === text)).toBe(false);
+      expect((await submit(owner.clients.operation, owner.connectionId, resumeQueueMutation(await queue()))).state).toBe(OperationState.SUCCEEDED);
+      await waitFor(() => run(item!.runId), result => result.run?.state === RunState.SUCCEEDED, "the original admitted Run");
+      await cold.refresh();
+      expect(cold.state.detail?.timeline.some(event => event.identity?.operationId === operationId && event.identity.queueItemId === item!.id
+        && event.identity.runId === item!.runId && event.payload?.kind.case === "messageStarted"
+        && event.payload.kind.value.role === MessageRole.USER && event.payload.kind.value.userInputAccepted)).toBe(true);
+      await waitFor(async () => cold!.taskOutboxItems(), records => records.length === 0, "canonical delivery of the original input");
+      expect(active.adapter().sendCalls.filter(input => input.text === text)).toHaveLength(1);
+    } finally { original.dispose(); cold?.dispose(); }
+  }, 45_000);
+
   it("reads canonical mobile music and its independent cover through authenticated HTTP and retires exact preview copy leases", async () => {
     const { mobileNetwork } = await vi.importActual<{ mobileNetwork: unknown }>("../../mobile/src/network.js");
     const { MobileClient } = await vi.importActual<{ MobileClient: new (...args: unknown[]) => AudioMobileHarness }>("../../mobile/src/mobile-client.js");
