@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceChangeSetView, WorkspaceDiffView } from "../model.js";
-import { combineLastTurnDiff, latestTurnPaths, loadReviewSourceDiff, turnSetEvidenceDiff } from "./review-data.js";
+import { combineLastTurnDiff, latestTurnPaths, loadReviewFileDiff, loadReviewSourceDiff, mergeLoadedReviewFileDiff, turnSetEvidenceDiff } from "./review-data.js";
 
 describe("Review derived sources", () => {
   it("filters both exact mutable Git layers with the latest persisted turn paths", () => {
@@ -46,6 +46,109 @@ describe("Review derived sources", () => {
       source: "branch",
       ignoreWhitespace: false
     });
+  });
+
+  it("loads an omitted file under the same repository fence and clears truncation once all omitted files are loaded", async () => {
+    const omittedFile = {
+      path: "src/large.ts",
+      source: "unstaged" as const,
+      status: "modified" as const,
+      binary: false,
+      text: "",
+      hunks: [],
+      patchOmitted: true,
+      omittedLineCount: 420
+    };
+    const siblingFile = {
+      path: "src/small.ts",
+      source: "unstaged" as const,
+      status: "modified" as const,
+      binary: false,
+      text: "+ok",
+      hunks: [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, heading: "", lines: [{ kind: "added" as const, oldLine: 0, newLine: 1, text: "ok" }] }]
+    };
+    const initial: WorkspaceDiffView = {
+      source: "unstaged",
+      repositoryRevision: "fence-1",
+      truncated: true,
+      omittedFileCount: 1,
+      omittedLineCount: 420,
+      totalFileCount: 2,
+      files: [omittedFile, siblingFile]
+    };
+    const loadedPatch = {
+      ...omittedFile,
+      patchOmitted: undefined,
+      omittedLineCount: undefined,
+      text: "+loaded",
+      hunks: [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, heading: "", lines: [{ kind: "added" as const, oldLine: 0, newLine: 1, text: "loaded" }] }]
+    };
+    const getWorkspaceDiff = vi.fn(async () => ({
+      source: "unstaged" as const,
+      repositoryRevision: "fence-1",
+      truncated: false,
+      files: [loadedPatch]
+    }));
+
+    const fetched = await loadReviewFileDiff({ getWorkspaceDiff }, "workspace-review", initial, omittedFile, true);
+    expect(getWorkspaceDiff).toHaveBeenCalledWith("workspace-review", {
+      source: "unstaged",
+      paths: ["src/large.ts"],
+      ignoreWhitespace: true,
+      expectedRepositoryRevision: "fence-1"
+    });
+
+    const merged = mergeLoadedReviewFileDiff(initial, omittedFile, fetched);
+    expect(merged.individuallyTooLarge).toBe(false);
+    expect(merged.diff.truncated).toBe(false);
+    expect(merged.diff.omittedFileCount).toBeUndefined();
+    expect(merged.diff.omittedLineCount).toBeUndefined();
+    expect(merged.diff.files[0]?.hunks).toHaveLength(1);
+    expect(merged.diff.files[0]?.patchOmitted).toBeUndefined();
+  });
+
+  it("rejects stale single-file reloads and marks files that still exceed the single-file safety cap", async () => {
+    const omittedFile = {
+      path: "pnpm-lock.yaml",
+      source: "unstaged" as const,
+      status: "modified" as const,
+      binary: false,
+      text: "",
+      hunks: [],
+      patchOmitted: true,
+      omittedLineCount: 25_000
+    };
+    const initial: WorkspaceDiffView = {
+      source: "unstaged",
+      repositoryRevision: "fence-1",
+      truncated: true,
+      omittedFileCount: 1,
+      omittedLineCount: 25_000,
+      totalFileCount: 1,
+      files: [omittedFile]
+    };
+
+    await expect(loadReviewFileDiff({
+      getWorkspaceDiff: vi.fn(async () => ({
+        source: "unstaged" as const,
+        repositoryRevision: "fence-2",
+        truncated: false,
+        files: []
+      }))
+    }, "workspace-review", initial, omittedFile, false)).rejects.toThrow(/changed/u);
+
+    const stillOmitted = mergeLoadedReviewFileDiff(initial, omittedFile, {
+      source: "unstaged",
+      repositoryRevision: "fence-1",
+      truncated: true,
+      omittedFileCount: 1,
+      omittedLineCount: 25_000,
+      totalFileCount: 1,
+      files: [omittedFile]
+    });
+    expect(stillOmitted.individuallyTooLarge).toBe(true);
+    expect(stillOmitted.diff.truncated).toBe(true);
+    expect(stillOmitted.diff.files[0]?.patchOmitted).toBe(true);
   });
 });
 

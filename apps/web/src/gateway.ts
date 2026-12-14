@@ -18784,6 +18784,9 @@ function mapWorkspaceDiff(diff: WorkspaceDiff): WorkspaceDiffView {
   return {
     files: diff.files.map((file) => mapWorkspaceFileDiff(file)),
     truncated: diff.truncated,
+    ...(diff.omittedFileCount === undefined ? {} : { omittedFileCount: diff.omittedFileCount }),
+    ...(diff.omittedLineCount === undefined ? {} : { omittedLineCount: diff.omittedLineCount }),
+    ...(diff.totalFileCount === undefined ? {} : { totalFileCount: diff.totalFileCount }),
     repositoryRevision: diff.repositoryRevision ?? "",
     source: workspaceReviewSource(diff.source),
     ...(diff.sourceRevision === undefined ? {} : { sourceRevision: diff.sourceRevision }),
@@ -22662,7 +22665,9 @@ function mapWorkspaceFileDiff(file: FileDiff, evidenceId?: string): WorkspaceFil
         text: line.text
       }))
     })),
-    ...(file.fullDiff?.blobId ? { fullDiffBlobId: file.fullDiff.blobId } : {})
+    ...(file.fullDiff?.blobId ? { fullDiffBlobId: file.fullDiff.blobId } : {}),
+    ...(file.patchOmitted === true ? { patchOmitted: true } : {}),
+    ...(file.omittedLineCount === undefined ? {} : { omittedLineCount: file.omittedLineCount })
   };
 }
 

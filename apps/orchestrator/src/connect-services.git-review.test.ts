@@ -424,6 +424,70 @@ describe("Connect Git Review contracts", () => {
     });
   });
 
+  it("reports omitted file and line counts in getWorkspaceDiff and permits on-demand single-file loads up to the single-file limit", async () => {
+    const bigLines = Array.from({ length: 10_000 }, (_, index) => `+line ${index}`).join("\n");
+    const bigFilePatch = [
+      "diff --git a/src/large.ts b/src/large.ts",
+      "--- a/src/large.ts",
+      "+++ b/src/large.ts",
+      "@@ -1,0 +1,10000 @@",
+      bigLines
+    ].join("\n");
+    const smallFilePatch = [
+      "diff --git a/src/small.ts b/src/small.ts",
+      "--- a/src/small.ts",
+      "+++ b/src/small.ts",
+      "@@ -1,1 +1,2 @@",
+      " const ok = true;",
+      "+const more = true;"
+    ].join("\n");
+    const gitReviewDiff = vi.fn(async (_workspaceId: string, input: { readonly paths?: readonly string[] }) => ({
+      index: "",
+      workingTree: input.paths?.includes("src/large.ts")
+        ? bigFilePatch
+        : `${bigFilePatch}\n${smallFilePatch}\n`,
+      comparison: "",
+      repositoryRevision: "fence-large-1",
+      source: "unstaged" as const
+    }));
+    const services = createConnectServices(application({ workspaces: { gitReviewDiff } }));
+
+    // Initial full diff exceeds the 9,000-line multi-file budget and omits src/large.ts cleanly while keeping src/small.ts.
+    const full = await services.workspace.getWorkspaceDiff(create(contract.GetWorkspaceDiffRequestSchema, {
+      workspaceId: "workspace-review",
+      source: contract.GitDiffSource.UNSTAGED
+    }), context() as never);
+    expect(full.diff).toMatchObject({
+      truncated: true,
+      omittedFileCount: 1,
+      omittedLineCount: 10_000,
+      totalFileCount: 2
+    });
+    expect(full.diff?.files?.map((file) => ({
+      path: file.relativePath,
+      hunks: file.hunks?.length ?? 0,
+      patchOmitted: file.patchOmitted,
+      omittedLineCount: file.omittedLineCount
+    }))).toEqual([
+      { path: "src/large.ts", hunks: 0, patchOmitted: true, omittedLineCount: 10_000 },
+      { path: "src/small.ts", hunks: 1, patchOmitted: undefined, omittedLineCount: undefined }
+    ]);
+
+    // On-demand single-file request under the same repository fence honors the 15,000-line single-file limit.
+    const single = await services.workspace.getWorkspaceDiff(create(contract.GetWorkspaceDiffRequestSchema, {
+      workspaceId: "workspace-review",
+      source: contract.GitDiffSource.UNSTAGED,
+      relativePaths: ["src/large.ts"],
+      expectedRepositoryRevision: "fence-large-1"
+    }), context() as never);
+    expect(single.diff?.truncated).toBe(false);
+    expect(single.diff?.omittedFileCount).toBeUndefined();
+    expect(single.diff?.files).toHaveLength(1);
+    const loaded = single.diff?.files?.[0];
+    expect(loaded?.patchOmitted).toBeUndefined();
+    expect(loaded?.hunks?.[0]?.lines).toHaveLength(10_000);
+  });
+
   it("materializes raster bytes as a registered expiring INLINE BlobRef", async () => {
     const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
     const ingestBytes = vi.fn(async (value: Uint8Array, options?: object) => ({

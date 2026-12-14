@@ -4435,14 +4435,21 @@ export function createConnectServices(application: OrchestratorApplication, proj
           const raw = reviewSource === "staged"
             ? layers.index
             : reviewSource === "unstaged" ? layers.workingTree : layers.comparison;
+          const singleFileRequest = request.relativePaths.length === 1;
           const parsed = parseWorkspaceDiff(request.workspaceId, raw, request.source, {
-            alreadyTruncated: layers.truncated === true
+            alreadyTruncated: layers.truncated === true,
+            ...(singleFileRequest
+              ? { maxTotalLines: Math.max(WORKSPACE_DIFF_MAX_TOTAL_LINES, WORKSPACE_DIFF_MAX_SINGLE_FILE_LINES) }
+              : {})
           });
           return {
             diff: create(contract.WorkspaceDiffSchema, {
               workspaceId: request.workspaceId,
               files: parsed.files,
               truncated: parsed.truncated,
+              ...(parsed.omittedFileCount === undefined ? {} : { omittedFileCount: parsed.omittedFileCount }),
+              ...(parsed.omittedLineCount === undefined ? {} : { omittedLineCount: parsed.omittedLineCount }),
+              ...(parsed.totalFileCount === undefined ? {} : { totalFileCount: parsed.totalFileCount }),
               repositoryRevision: layers.repositoryRevision,
               source: request.source,
               ...(layers.pushTarget === undefined ? {} : {
@@ -10354,6 +10361,8 @@ async function buildInverseWorkspaceDiff(changeSet: WorkspaceChangeSetRecord): P
   let remainingBytes = WORKSPACE_SNAPSHOT_DIFF_MAXIMUM_BYTES;
   let remainingLines = WORKSPACE_SNAPSHOT_DIFF_MAXIMUM_LINES;
   let truncated = false;
+  let omittedFileCount = 0;
+  let omittedLineCount = 0;
   const files: contract.FileDiff[] = [];
   for (const change of changeSet.changes) {
     const oldValue = await readSnapshotDiffText(change.after, remainingBytes);
@@ -10364,14 +10373,26 @@ async function buildInverseWorkspaceDiff(changeSet: WorkspaceChangeSetRecord): P
     remainingBytes = Math.max(0, remainingBytes - newValue.bytesRead);
     const binary = oldValue.binary || newValue.binary;
     const lines: contract.DiffLine[] = [];
+    let filePatchOmitted = false;
+    let fileOmittedLines = 0;
     if (!binary && !oldValue.truncated && !newValue.truncated) {
       const removed = diffLines(oldValue.text, contract.DiffLineKind.REMOVED, true);
       const added = diffLines(newValue.text, contract.DiffLineKind.ADDED, false);
       const available = Math.max(0, remainingLines);
       const selected = [...removed, ...added].slice(0, available);
-      if (selected.length < removed.length + added.length) truncated = true;
+      const totalCandidateLines = removed.length + added.length;
+      if (selected.length < totalCandidateLines) {
+        truncated = true;
+        filePatchOmitted = true;
+        fileOmittedLines = totalCandidateLines - selected.length;
+        omittedFileCount += 1;
+        omittedLineCount += fileOmittedLines;
+      }
       lines.push(...selected);
       remainingLines -= selected.length;
+    } else if (!binary && (oldValue.truncated || newValue.truncated)) {
+      filePatchOmitted = true;
+      omittedFileCount += 1;
     }
     files.push(create(contract.FileDiffSchema, {
       relativePath: change.path,
@@ -10391,14 +10412,19 @@ async function buildInverseWorkspaceDiff(changeSet: WorkspaceChangeSetRecord): P
           heading: "Dialogue/run inverse workspace change",
           lines
         })],
-      fullDiff: undefined
+      fullDiff: undefined,
+      ...(filePatchOmitted ? { patchOmitted: true } : {}),
+      ...(fileOmittedLines > 0 ? { omittedLineCount: fileOmittedLines } : {})
     }));
   }
   return create(contract.WorkspaceDiffSchema, {
     workspaceId: changeSet.workspaceId,
     files,
     truncated,
-    completeDiff: undefined
+    completeDiff: undefined,
+    ...(omittedFileCount > 0 ? { omittedFileCount } : {}),
+    ...(omittedLineCount > 0 ? { omittedLineCount } : {}),
+    ...(truncated ? { totalFileCount: changeSet.changes.length } : {})
   });
 }
 
@@ -10579,16 +10605,36 @@ export function parseWorkspaceDiff(
   let truncated = options.alreadyTruncated === true;
   let totalLines = 0;
   let totalBytes = 0;
+  let totalFileCount = 0;
+  let omittedFileCount = 0;
+  let omittedLineCount = 0;
+  let droppedBeyondHardCap = false;
+  let droppedInHunk = false;
   let current: contract.FileDiff | undefined;
   let currentHunk: contract.DiffHunk | undefined;
   let currentFileLines = 0;
   let currentFileBytes = 0;
+  let currentFileOmittedLines = 0;
   let currentFileCapped = false;
+  let currentFileInHunk = false;
   const position = { old: 0, next: 0 };
+
+  const isDiffContentLine = (line: string): boolean =>
+    line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") || line === "\\ No newline at end of file";
 
   const finalizeCurrent = () => {
     if (current === undefined) return;
-    if (!currentFileCapped) {
+    if (current.binary) {
+      current.patchOmitted = undefined;
+      current.omittedLineCount = undefined;
+    } else if (currentFileCapped && currentFileOmittedLines > 0) {
+      current.patchOmitted = true;
+      current.omittedLineCount = currentFileOmittedLines;
+      omittedFileCount += 1;
+      omittedLineCount += currentFileOmittedLines;
+    } else {
+      current.patchOmitted = undefined;
+      current.omittedLineCount = undefined;
       totalLines += currentFileLines;
       totalBytes += currentFileBytes;
     }
@@ -10597,13 +10643,22 @@ export function parseWorkspaceDiff(
     currentHunk = undefined;
     currentFileLines = 0;
     currentFileBytes = 0;
+    currentFileOmittedLines = 0;
     currentFileCapped = false;
+    currentFileInHunk = false;
   };
 
   const capCurrentFile = () => {
-    if (current !== undefined) current.hunks = [];
+    if (current !== undefined) {
+      current.hunks = [];
+      current.patchOmitted = true;
+    }
+    currentFileOmittedLines += currentFileLines + 1;
+    currentFileLines = 0;
+    currentFileBytes = 0;
     currentHunk = undefined;
     currentFileCapped = true;
+    currentFileInHunk = true;
     truncated = true;
   };
 
@@ -10612,10 +10667,15 @@ export function parseWorkspaceDiff(
     const line = lines[index]!;
     if (line.startsWith("diff --git ")) {
       finalizeCurrent();
+      totalFileCount += 1;
       if (files.length >= hardMaxFiles) {
         truncated = true;
-        break;
+        droppedBeyondHardCap = true;
+        droppedInHunk = false;
+        omittedFileCount += 1;
+        continue;
       }
+      droppedBeyondHardCap = false;
       const paths = readGitPatchPaths(lines, index);
       current = create(contract.FileDiffSchema, {
         relativePath: paths?.path ?? "",
@@ -10628,6 +10688,8 @@ export function parseWorkspaceDiff(
       currentHunk = undefined;
       currentFileLines = 0;
       currentFileBytes = 0;
+      currentFileOmittedLines = 0;
+      currentFileInHunk = false;
       currentFileCapped = files.length >= maxFiles || totalLines >= maxTotalLines || totalBytes >= maxTotalBytes;
       if (currentFileCapped) truncated = true;
       continue;
@@ -10636,15 +10698,25 @@ export function parseWorkspaceDiff(
       const path = readGitConflictPatchPath(line);
       if (path !== undefined) {
         finalizeCurrent();
+        totalFileCount += 1;
         if (files.length >= hardMaxFiles) {
           truncated = true;
-          break;
+          droppedBeyondHardCap = true;
+          droppedInHunk = false;
+          omittedFileCount += 1;
+          continue;
         }
+        droppedBeyondHardCap = false;
         files.push(create(contract.FileDiffSchema, {
           relativePath: path, oldRelativePath: path, status: contract.GitFileStatus.CONFLICTED, binary: false, hunks: [], source
         }));
         continue;
       }
+    }
+    if (droppedBeyondHardCap) {
+      if (line.startsWith("@@")) droppedInHunk = true;
+      else if (droppedInHunk && isDiffContentLine(line)) omittedLineCount += 1;
+      continue;
     }
     if (current === undefined) continue;
     if (line.startsWith("new file mode")) current.status = contract.GitFileStatus.ADDED;
@@ -10652,6 +10724,7 @@ export function parseWorkspaceDiff(
     else if (line.startsWith("rename from ")) current.status = contract.GitFileStatus.RENAMED;
     else if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) current.binary = true;
     else if (line.startsWith("@@")) {
+      currentFileInHunk = true;
       if (currentFileCapped) continue;
       const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\s?(.*)$/u.exec(line);
       if (match === null) continue;
@@ -10666,7 +10739,11 @@ export function parseWorkspaceDiff(
         lines: []
       });
       current.hunks.push(currentHunk);
-    } else if (!currentFileCapped && currentHunk !== undefined && (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") || line === "\\ No newline at end of file")) {
+    } else if (currentFileCapped) {
+      if (currentFileInHunk && isDiffContentLine(line)) {
+        currentFileOmittedLines += 1;
+      }
+    } else if (currentHunk !== undefined && isDiffContentLine(line)) {
       const lineBytes = Buffer.byteLength(line, "utf8");
       if (
         lineBytes > maxSingleLineBytes
@@ -10684,7 +10761,14 @@ export function parseWorkspaceDiff(
     }
   }
   finalizeCurrent();
-  return create(contract.WorkspaceDiffSchema, { workspaceId, files, truncated });
+  return create(contract.WorkspaceDiffSchema, {
+    workspaceId,
+    files,
+    truncated,
+    ...(omittedFileCount > 0 ? { omittedFileCount } : {}),
+    ...(omittedLineCount > 0 ? { omittedLineCount } : {}),
+    ...(truncated || totalFileCount > files.length ? { totalFileCount } : {})
+  });
 }
 
 function appendWorkspaceDiffLine(hunk: contract.DiffHunk, line: string, position: { old: number; next: number }): void {

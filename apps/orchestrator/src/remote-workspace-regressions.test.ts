@@ -780,22 +780,47 @@ it("caps oversized single files and multi-file diffs while preserving headers an
   // Oversized single lockfile omits its hunks without starving smaller sibling files.
   const singleCapped = parseWorkspaceDiff("ws-1", raw, undefined, { maxSingleFileLines: 10, maxTotalLines: 100 });
   expect(singleCapped.truncated).toBe(true);
-  expect(singleCapped.files.map(file => ({ path: file.relativePath, hunks: file.hunks.length }))).toEqual([
-    { path: "pnpm-lock.yaml", hunks: 0 },
-    { path: "src/app.ts", hunks: 1 },
-    { path: "src/extra.ts", hunks: 1 }
+  expect(singleCapped.omittedFileCount).toBe(1);
+  expect(singleCapped.omittedLineCount).toBe(40);
+  expect(singleCapped.totalFileCount).toBe(3);
+  expect(singleCapped.files.map(file => ({
+    path: file.relativePath,
+    hunks: file.hunks.length,
+    patchOmitted: file.patchOmitted,
+    omittedLineCount: file.omittedLineCount
+  }))).toEqual([
+    { path: "pnpm-lock.yaml", hunks: 0, patchOmitted: true, omittedLineCount: 40 },
+    { path: "src/app.ts", hunks: 1, patchOmitted: undefined, omittedLineCount: undefined },
+    { path: "src/extra.ts", hunks: 1, patchOmitted: undefined, omittedLineCount: undefined }
   ]);
 
-  // Multi-file maxFiles cap preserves remaining headers with truncated=true.
+  // Multi-file maxFiles cap preserves remaining headers with truncated=true and omission counts.
   const countCapped = parseWorkspaceDiff("ws-1", raw, undefined, { maxFiles: 2 });
   expect(countCapped.truncated).toBe(true);
-  expect(countCapped.files.map(file => ({ path: file.relativePath, hunks: file.hunks.length }))).toEqual([
-    { path: "pnpm-lock.yaml", hunks: 1 },
-    { path: "src/app.ts", hunks: 1 },
-    { path: "src/extra.ts", hunks: 0 }
+  expect(countCapped.omittedFileCount).toBe(1);
+  expect(countCapped.omittedLineCount).toBe(2);
+  expect(countCapped.totalFileCount).toBe(3);
+  expect(countCapped.files.map(file => ({
+    path: file.relativePath,
+    hunks: file.hunks.length,
+    patchOmitted: file.patchOmitted,
+    omittedLineCount: file.omittedLineCount
+  }))).toEqual([
+    { path: "pnpm-lock.yaml", hunks: 1, patchOmitted: undefined, omittedLineCount: undefined },
+    { path: "src/app.ts", hunks: 1, patchOmitted: undefined, omittedLineCount: undefined },
+    { path: "src/extra.ts", hunks: 0, patchOmitted: true, omittedLineCount: 2 }
   ]);
+
+  // Hard file cap drops trailing files from the returned list while keeping exact total/omitted counts.
+  const hardCapped = parseWorkspaceDiff("ws-1", raw, undefined, { maxFiles: 2, hardMaxFiles: 2 });
+  expect(hardCapped.truncated).toBe(true);
+  expect(hardCapped.files.map(file => file.relativePath)).toEqual(["pnpm-lock.yaml", "src/app.ts"]);
+  expect(hardCapped.totalFileCount).toBe(3);
+  expect(hardCapped.omittedFileCount).toBe(1);
+  expect(hardCapped.omittedLineCount).toBe(2);
 
   // alreadyTruncated propagates even when parsed chunk is small.
   const inherited = parseWorkspaceDiff("ws-1", "diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n+x\n", undefined, { alreadyTruncated: true });
   expect(inherited.truncated).toBe(true);
+  expect(inherited.totalFileCount).toBe(1);
 });

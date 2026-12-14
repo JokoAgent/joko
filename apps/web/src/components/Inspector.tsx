@@ -115,7 +115,7 @@ import { sessionBrowserCommentDraftTarget } from "../browser-comment-draft-targe
 import { resolveComposerAttachmentPolicy } from "./composer-behavior.js";
 import { WorkspaceTextEditor, type WorkspaceEditorSelection, type WorkspaceTextEditorHandle } from "./WorkspaceTextEditor.js";
 import { buildReviewDiffTree, buildReviewSplitRows, createReviewInlineDiff, filterReviewFileJumpResults, filterReviewFiles, flattenReviewDiffTree, inlineWordDiff, isPreviewableReviewImageDiff, isReviewMarkdownPath, isSafeReviewRef, moveReviewFileJumpSelection, reviewFileKey, type InlineWordSegment, type ReviewDiffTreeFlatNode, type ReviewDiffTreeNode, type ReviewSplitRow } from "./review-diff.js";
-import { latestTurnChangeSets, loadReviewSourceDiff } from "./review-data.js";
+import { latestTurnChangeSets, loadReviewFileDiff, loadReviewSourceDiff, mergeLoadedReviewFileDiff } from "./review-data.js";
 import { reviewSourceCapabilities, type ReviewSourceDescriptor } from "./review-source.js";
 import { reviewGitWriteBlock } from "./review-write-gate.js";
 import { selectedTurnReviewFile, type InspectorTurnReviewRequest } from "./inspector-review-focus.js";
@@ -2132,6 +2132,9 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   });
   const [diffExpansionOverrides, setDiffExpansionOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [pendingHunkKey, setPendingHunkKey] = useState<string>();
+  const [loadingOmittedFileKey, setLoadingOmittedFileKey] = useState<string>();
+  const [omittedFileErrors, setOmittedFileErrors] = useState<Readonly<Record<string, string>>>({});
+  const [individuallyTooLargeKeys, setIndividuallyTooLargeKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [revertConfirmation, setRevertConfirmation] = useState<{ readonly file: WorkspaceFileDiffView; readonly target: "file" | "hunk"; readonly hunkIndex?: number }>();
   const [imagePreview, setImagePreview] = useState<ReviewImagePreviewState>();
   const imagePreviewSequence = useRef(0);
@@ -2216,6 +2219,9 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   useLayoutEffect(() => {
     setMarkdownPreview(undefined);
     setImagePreview(undefined);
+    setLoadingOmittedFileKey(undefined);
+    setOmittedFileErrors({});
+    setIndividuallyTooLargeKeys(new Set());
   }, [diff?.repositoryRevision, hideWhitespace, sourceDescriptor]);
   useLayoutEffect(() => {
     previewSequence.current += 1;
@@ -2367,6 +2373,41 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       (cause: unknown) => setImagePreview((current) => current === pending ? { ...pending, loading: false, error: messageOf(cause) } : current)
     );
   };
+  const loadOmittedFile = (file: WorkspaceFileDiffView): void => {
+    if (diff === undefined || file.patchOmitted !== true || loadingOmittedFileKey !== undefined) return;
+    if (file.source === "turnSet" || file.source === "unspecified") return;
+    const fileKey = reviewFileKey(file);
+    const requestDiff = diff;
+    const requestSequence = diffSequence.current;
+    const isStillCurrent = (): boolean => isCurrentReview() && diffSequence.current === requestSequence;
+    setLoadingOmittedFileKey(fileKey);
+    setOmittedFileErrors((current) => {
+      if (!(fileKey in current)) return current;
+      const { [fileKey]: _removed, ...rest } = current;
+      return rest;
+    });
+    void loadReviewFileDiff(controllerRef.current, workspace.id, requestDiff, file, hideWhitespace).then((fetched) => {
+      if (!isStillCurrent()) return;
+      let tooLarge = false;
+      setDiff((current) => {
+        if (current === undefined || current.repositoryRevision !== requestDiff.repositoryRevision) return current;
+        const merged = mergeLoadedReviewFileDiff(current, file, fetched);
+        tooLarge = merged.individuallyTooLarge;
+        return merged.diff;
+      });
+      if (tooLarge) {
+        setIndividuallyTooLargeKeys((current) => new Set([...current, fileKey]));
+      }
+      setSelectedFileKey(fileKey);
+      setFileExpanded(fileKey, true);
+    }).catch((cause: unknown) => {
+      if (!isStillCurrent()) return;
+      setOmittedFileErrors((current) => ({ ...current, [fileKey]: messageOf(cause) }));
+      setFileExpanded(fileKey, true);
+    }).finally(() => {
+      if (isStillCurrent()) setLoadingOmittedFileKey((current) => current === fileKey ? undefined : current);
+    });
+  };
   const currentMutationFence = (): Promise<WorkspaceDiffView> => controller.getWorkspaceDiff(workspace.id, { source: "unstaged" });
   const displayedRemote = remote ?? diff?.pushTarget?.remote ?? "";
   const displayedRemoteRef = remoteRef ?? diff?.pushTarget?.remoteRef ?? "";
@@ -2511,6 +2552,10 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
             imagePreview={imagePreview}
             onLoadImage={loadImagePreview}
             acquireArtifactUrl={controller.acquireArtifactUrl}
+            loadingOmittedFileKey={loadingOmittedFileKey}
+            omittedFileErrors={omittedFileErrors}
+            individuallyTooLargeKeys={individuallyTooLargeKeys}
+            onLoadOmittedFile={loadOmittedFile}
           />)}
           {(canCommitDiff || canPushDiff) && sourceCapabilities.canCommit && <section className="review-write-panel" aria-label={t("workspace.reviewWriteActions")}>
             <header><GitCommitHorizontal aria-hidden="true" /><strong>{t("workspace.reviewCommitAndPush")}</strong></header>
@@ -2616,13 +2661,17 @@ export function WorkspaceDiffPreview({ diff, fallback, ...props }: {
   readonly imagePreview?: ReviewImagePreviewState;
   readonly onLoadImage?: (file: WorkspaceFileDiffView) => void;
   readonly acquireArtifactUrl?: AppController["acquireArtifactUrl"];
+  readonly loadingOmittedFileKey?: string;
+  readonly omittedFileErrors?: Readonly<Record<string, string>>;
+  readonly individuallyTooLargeKeys?: ReadonlySet<string>;
+  readonly onLoadOmittedFile?: (file: WorkspaceFileDiffView) => void;
 }): JSX.Element {
   if (diff === undefined) return <ul className="change-list">{fallback.map((entry) => <li key={entry.path}><FileDiff aria-hidden="true" /><div><strong>{entry.name}</strong><span>{entry.path}</span></div><Pill tone={entry.status === "conflicted" ? "danger" : "warning"}>{entry.status}</Pill></li>)}</ul>;
   if (diff.files.length === 0) return <div className="clean-state"><CheckCircle2 aria-hidden="true" /><span>{props.t("workspace.noDiff")}</span></div>;
   return <StructuredWorkspaceDiffPreview diff={diff} {...props} />;
 }
 
-function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWrap = false, wordDiff = true, fileTreeVisible = false, selectedFileKey, onSelectFile, expandedFileKeys, onFileExpandedChange, canStage = false, canUnstage = false, canRevert = false, pendingHunkKey, onDiffAction, markdownPreview, onLoadMarkdown, canImagePreview = false, imagePreview, onLoadImage, acquireArtifactUrl }: {
+function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWrap = false, wordDiff = true, fileTreeVisible = false, selectedFileKey, onSelectFile, expandedFileKeys, onFileExpandedChange, canStage = false, canUnstage = false, canRevert = false, pendingHunkKey, onDiffAction, markdownPreview, onLoadMarkdown, canImagePreview = false, imagePreview, onLoadImage, acquireArtifactUrl, loadingOmittedFileKey, omittedFileErrors, individuallyTooLargeKeys, onLoadOmittedFile }: {
   readonly diff: WorkspaceDiffView;
   readonly t: Translator;
   readonly viewMode?: "unified" | "split";
@@ -2644,6 +2693,10 @@ function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWra
   readonly imagePreview?: ReviewImagePreviewState;
   readonly onLoadImage?: (file: WorkspaceFileDiffView) => void;
   readonly acquireArtifactUrl?: AppController["acquireArtifactUrl"];
+  readonly loadingOmittedFileKey?: string;
+  readonly omittedFileErrors?: Readonly<Record<string, string>>;
+  readonly individuallyTooLargeKeys?: ReadonlySet<string>;
+  readonly onLoadOmittedFile?: (file: WorkspaceFileDiffView) => void;
 }): JSX.Element {
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -2739,8 +2792,32 @@ function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWra
       imagePreview={imagePreview?.key === previewKey ? imagePreview : undefined}
       onLoadImage={onLoadImage}
       acquireArtifactUrl={acquireArtifactUrl}
+      loadingOmitted={loadingOmittedFileKey === key}
+      omittedActionDisabled={loadingOmittedFileKey !== undefined}
+      omittedError={omittedFileErrors?.[key]}
+      individuallyTooLarge={individuallyTooLargeKeys?.has(key) === true}
+      onLoadOmittedFile={onLoadOmittedFile}
     />;
   };
+
+  const droppedFileCount = Math.max(0, (diff.totalFileCount ?? diff.files.length) - diff.files.length);
+  const visibleOmittedFiles = diff.files.filter((file) => file.patchOmitted === true);
+  const omittedFileCount = diff.omittedFileCount ?? (visibleOmittedFiles.length + droppedFileCount);
+  const omittedLineCount = diff.omittedLineCount ?? visibleOmittedFiles.reduce((sum, file) => sum + (file.omittedLineCount ?? 0), 0);
+  const nextLoadableOmittedFile = onLoadOmittedFile === undefined
+    ? undefined
+    : visibleOmittedFiles.find((file) =>
+      file.source !== "turnSet"
+      && file.source !== "unspecified"
+      && individuallyTooLargeKeys?.has(reviewFileKey(file)) !== true
+    );
+  const truncationSummary = omittedFileCount > 0 && omittedLineCount > 0
+    ? t("workspace.diffOmittedSummary", { files: omittedFileCount, lines: omittedLineCount })
+    : omittedFileCount > 0
+      ? t("workspace.diffOmittedFilesOnly", { files: omittedFileCount })
+      : omittedLineCount > 0
+        ? t("workspace.diffOmittedLinesOnly", { lines: omittedLineCount })
+        : t("workspace.diffOmittedGeneric");
 
   return <div className="workspace-review-stack">
     <ReviewFileJump files={diff.files} selectedKey={selectedKey} onSelect={scrollToFile} t={t} />
@@ -2760,7 +2837,17 @@ function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWra
       </div>
       {showFileTree && <nav className="review-file-tree" aria-label={t("workspace.reviewFileTree")}><ReviewFileTree files={diff.files} selectedKey={selectedKey} onSelect={scrollToFile} t={t} /></nav>}
     </div>
-    {diff.truncated && <Pill tone="warning">{t("workspace.diffTruncated")}</Pill>}
+    {diff.truncated && <div className="review-truncation-banner" role="status">
+      <div className="review-truncation-banner__meta">
+        <Pill tone="warning">{t("workspace.diffTruncated")}</Pill>
+        <span>{truncationSummary}</span>
+        {droppedFileCount > 0 && <span>{t("workspace.diffDroppedFilesNote", { count: droppedFileCount })}</span>}
+      </div>
+      {nextLoadableOmittedFile !== undefined && <Button tone="ghost" disabled={loadingOmittedFileKey !== undefined} onClick={() => {
+        scrollToFile(reviewFileKey(nextLoadableOmittedFile));
+        onLoadOmittedFile?.(nextLoadableOmittedFile);
+      }}>{loadingOmittedFileKey !== undefined ? t("workspace.reviewLoadingDiff") : t("workspace.diffContinueViewing")}</Button>}
+    </div>}
   </div>;
 }
 
@@ -2920,7 +3007,7 @@ function ReviewFileJump({ files, selectedKey, onSelect, t }: {
   </div>;
 }
 
-function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, onExpandedChange, canStage, canUnstage, canRevert, pendingHunkKey, onDiffAction, markdownPreview: activeMarkdown, onLoadMarkdown, canImagePreview, imagePreview: activeImage, onLoadImage, acquireArtifactUrl }: {
+function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, onExpandedChange, canStage, canUnstage, canRevert, pendingHunkKey, onDiffAction, markdownPreview: activeMarkdown, onLoadMarkdown, canImagePreview, imagePreview: activeImage, onLoadImage, acquireArtifactUrl, loadingOmitted = false, omittedActionDisabled = false, omittedError, individuallyTooLarge = false, onLoadOmittedFile }: {
   readonly file: WorkspaceFileDiffView;
   readonly t: Translator;
   readonly viewMode: "unified" | "split";
@@ -2939,6 +3026,11 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
   readonly imagePreview?: ReviewImagePreviewState;
   readonly onLoadImage?: (file: WorkspaceFileDiffView) => void;
   readonly acquireArtifactUrl?: AppController["acquireArtifactUrl"];
+  readonly loadingOmitted?: boolean;
+  readonly omittedActionDisabled?: boolean;
+  readonly omittedError?: string;
+  readonly individuallyTooLarge?: boolean;
+  readonly onLoadOmittedFile?: (file: WorkspaceFileDiffView) => void;
 }): JSX.Element {
   const additions = file.hunks.reduce((total, hunk) => total + hunk.lines.filter((line) => line.kind === "added").length, 0);
   const deletions = file.hunks.reduce((total, hunk) => total + hunk.lines.filter((line) => line.kind === "removed").length, 0);
@@ -2957,8 +3049,13 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
   const showMarkdownPreview = isReviewMarkdownPath(file.path) && file.status !== "deleted" && !file.binary && onLoadMarkdown !== undefined;
   const historicalMarkdown = file.source === "turnSet";
   const markdownUnavailable = historicalMarkdown ? t("workspace.reviewHistoricalMarkdownUnavailable") : undefined;
+  const canLoadOmitted = file.patchOmitted === true
+    && !individuallyTooLarge
+    && onLoadOmittedFile !== undefined
+    && file.source !== "turnSet"
+    && file.source !== "unspecified";
   return <details className="workspace-review-file" open={expanded}>
-    <summary aria-expanded={expanded} onClick={(event) => { event.preventDefault(); onExpandedChange(!expanded); }}><FileDiff aria-hidden="true" /><strong>{file.oldPath === undefined || file.oldPath === file.path ? file.path : `${file.oldPath} → ${file.path}`}</strong><span className="review-diff-stats"><i>+{additions}</i><b>−{deletions}</b></span>{file.source !== "unspecified" && <Pill tone={file.source === "staged" ? "success" : file.source === "branch" || file.source === "commit" ? "accent" : "warning"}>{sourceLabel}</Pill>}<Pill tone={file.status === "conflicted" ? "danger" : "warning"}>{file.status ?? "changed"}</Pill></summary>
+    <summary aria-expanded={expanded} onClick={(event) => { event.preventDefault(); onExpandedChange(!expanded); }}><FileDiff aria-hidden="true" /><strong>{file.oldPath === undefined || file.oldPath === file.path ? file.path : `${file.oldPath} → ${file.path}`}</strong><span className="review-diff-stats"><i>+{additions}</i><b>−{deletions}</b></span>{file.patchOmitted === true && <Pill tone="warning">{file.omittedLineCount !== undefined && file.omittedLineCount > 0 ? t("workspace.diffOmittedLinesShort", { count: file.omittedLineCount }) : t("workspace.diffFileOmitted")}</Pill>}{file.source !== "unspecified" && <Pill tone={file.source === "staged" ? "success" : file.source === "branch" || file.source === "commit" ? "accent" : "warning"}>{sourceLabel}</Pill>}<Pill tone={file.status === "conflicted" ? "danger" : "warning"}>{file.status ?? "changed"}</Pill></summary>
     {(stageable || unstageable || revertable || showMarkdownPreview || (canImagePreview && isPreviewableReviewImageDiff(file) && onLoadImage !== undefined)) && <div className="review-file-preview-actions">
       {stageable && <Button tone="ghost" disabled={pendingHunkKey !== undefined} onClick={() => onDiffAction?.(file, "file", undefined, "stage")}><Plus aria-hidden="true" />{t("workspace.reviewStageFile")}</Button>}
       {unstageable && <Button tone="ghost" disabled={pendingHunkKey !== undefined} onClick={() => onDiffAction?.(file, "file", undefined, "unstage")}><Minus aria-hidden="true" />{t("workspace.reviewUnstageFile")}</Button>}
@@ -2973,7 +3070,23 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
     {activeImage?.loading === true && <Spinner label={t("workspace.loadingPreview")} />}
     {activeImage?.error !== undefined && <p className="inline-error" role="alert">{activeImage.error}</p>}
     {activeImage?.value !== undefined && acquireArtifactUrl !== undefined && <ReviewImageDiffPreview key={activeImage.requestId} value={activeImage.value} acquireArtifactUrl={acquireArtifactUrl} t={t} />}
-    {expanded && (file.binary ? activeImage?.value === undefined && <p className="muted review-binary-notice">{t("workspace.binary")}</p> : file.hunks.length === 0 ? <p className="muted review-binary-notice">{t("timeline.noTextDiff")}</p> : <ReviewFileHunks file={file} t={t} viewMode={viewMode} wordWrap={wordWrap} wordDiff={wordDiff} stageable={stageable} unstageable={unstageable} revertable={revertable} pending={pendingHunkKey !== undefined} onDiffAction={onDiffAction} />)}
+    {expanded && (file.binary
+      ? activeImage?.value === undefined && <p className="muted review-binary-notice">{t("workspace.binary")}</p>
+      : file.patchOmitted === true && file.hunks.length === 0
+        ? <div className="review-omitted-notice" role="status">
+          <p className="muted">{individuallyTooLarge
+            ? file.omittedLineCount !== undefined && file.omittedLineCount > 0
+              ? t("workspace.diffFileTooLargeWithLines", { count: file.omittedLineCount })
+              : t("workspace.diffFileTooLarge")
+            : file.omittedLineCount !== undefined && file.omittedLineCount > 0
+              ? t("workspace.diffFileOmittedBodyWithLines", { count: file.omittedLineCount })
+              : t("workspace.diffFileOmittedBody")}</p>
+          {canLoadOmitted && <Button tone="ghost" disabled={omittedActionDisabled} onClick={() => onLoadOmittedFile(file)}>{loadingOmitted ? t("workspace.reviewLoadingDiff") : t("workspace.diffLoadFile")}</Button>}
+          {omittedError !== undefined && <p className="inline-error" role="alert">{omittedError}</p>}
+        </div>
+        : file.hunks.length === 0
+          ? <p className="muted review-binary-notice">{t("timeline.noTextDiff")}</p>
+          : <ReviewFileHunks file={file} t={t} viewMode={viewMode} wordWrap={wordWrap} wordDiff={wordDiff} stageable={stageable} unstageable={unstageable} revertable={revertable} pending={pendingHunkKey !== undefined} onDiffAction={onDiffAction} />)}
   </details>;
 }
 

@@ -149,6 +149,76 @@ describe("Workspace Review file list", () => {
     await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(onSelectFile).toHaveBeenLastCalledWith(reviewFileKey(items[1]!));
   });
+
+  it("displays omitted file and line counts and lets the user load omitted diffs on demand", async () => {
+    const omitted: WorkspaceFileDiffView = {
+      ...file("src/omitted.ts"),
+      patchOmitted: true,
+      omittedLineCount: 350
+    };
+    const normal: WorkspaceFileDiffView = {
+      ...file("src/normal.ts"),
+      hunks: [{
+        oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, heading: "",
+        lines: [{ kind: "added", oldLine: 0, newLine: 1, text: "const ok = true;" }]
+      }]
+    };
+    const onLoadOmittedFile = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const diff: WorkspaceDiffView = {
+      source: "unstaged",
+      repositoryRevision: "revision-cap-1",
+      truncated: true,
+      omittedFileCount: 3,
+      omittedLineCount: 1200,
+      totalFileCount: 4,
+      files: [omitted, normal]
+    };
+    const translator = (key: string, values?: Record<string, string | number>) =>
+      values === undefined ? key : `${key}:${JSON.stringify(values)}`;
+
+    await act(async () => root.render(<WorkspaceDiffPreview
+      diff={diff}
+      fallback={[]}
+      t={translator}
+      expandedFileKeys={new Set([reviewFileKey(omitted)])}
+      onFileExpandedChange={() => undefined}
+      onLoadOmittedFile={onLoadOmittedFile}
+    />));
+
+    const banner = container.querySelector(".review-truncation-banner");
+    expect(banner?.textContent).toContain('workspace.diffOmittedSummary:{"files":3,"lines":1200}');
+    expect(banner?.textContent).toContain('workspace.diffDroppedFilesNote:{"count":2}');
+    expect(container.querySelector(".review-omitted-notice")?.textContent).toContain('workspace.diffFileOmittedBodyWithLines:{"count":350}');
+    expect(container.textContent).not.toContain("timeline.noTextDiff");
+
+    const fileLoadButton = container.querySelector<HTMLButtonElement>(".review-omitted-notice button")!;
+    expect(fileLoadButton.textContent).toContain("workspace.diffLoadFile");
+    await act(async () => fileLoadButton.click());
+    expect(onLoadOmittedFile).toHaveBeenCalledWith(omitted);
+
+    const bannerContinueButton = container.querySelector<HTMLButtonElement>(".review-truncation-banner button")!;
+    expect(bannerContinueButton.textContent).toContain("workspace.diffContinueViewing");
+    await act(async () => bannerContinueButton.click());
+    expect(onLoadOmittedFile).toHaveBeenCalledTimes(2);
+
+    // When a file still exceeds the single-file safety limit, hide the load button and show the limit notice.
+    await act(async () => root.render(<WorkspaceDiffPreview
+      diff={diff}
+      fallback={[]}
+      t={translator}
+      expandedFileKeys={new Set([reviewFileKey(omitted)])}
+      onFileExpandedChange={() => undefined}
+      individuallyTooLargeKeys={new Set([reviewFileKey(omitted)])}
+      onLoadOmittedFile={onLoadOmittedFile}
+    />));
+    expect(container.querySelector(".review-omitted-notice")?.textContent).toContain('workspace.diffFileTooLargeWithLines:{"count":350}');
+    expect(container.querySelector(".review-omitted-notice button")).toBeNull();
+    expect(container.querySelector(".review-truncation-banner button")).toBeNull();
+  });
 });
 
 async function renderPreview(

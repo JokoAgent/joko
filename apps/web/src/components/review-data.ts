@@ -87,13 +87,102 @@ export function combineLastTurnDiff(
   const files = [...unstaged.files, ...staged.files].filter((file) =>
     paths.has(file.path) || (file.oldPath !== undefined && paths.has(file.oldPath))
   );
+  const truncated = unstaged.truncated || staged.truncated;
+  const droppedFiles = Math.max(0, (unstaged.totalFileCount ?? unstaged.files.length) - unstaged.files.length)
+    + Math.max(0, (staged.totalFileCount ?? staged.files.length) - staged.files.length);
+  const omittedFilesInSelection = files.filter((file) => file.patchOmitted === true);
+  const omittedFileCount = omittedFilesInSelection.length + droppedFiles;
+  const omittedLineCount = omittedFilesInSelection.reduce((sum, file) => sum + (file.omittedLineCount ?? 0), 0);
+  const totalFileCount = files.length + droppedFiles;
   return {
     files,
-    truncated: unstaged.truncated || staged.truncated,
+    truncated,
+    ...(omittedFileCount > 0 ? { omittedFileCount } : {}),
+    ...(omittedLineCount > 0 ? { omittedLineCount } : {}),
+    ...(truncated || droppedFiles > 0 ? { totalFileCount } : {}),
     repositoryRevision: unstaged.repositoryRevision,
     source: "lastTurn",
     ...(unstaged.pushTarget === undefined ? {} : { pushTarget: unstaged.pushTarget }),
     ...(unstaged.headRevision === undefined ? {} : { headRevision: unstaged.headRevision })
+  };
+}
+
+export async function loadReviewFileDiff(
+  api: Pick<OperationApi, "getWorkspaceDiff">,
+  workspaceId: string,
+  diff: WorkspaceDiffView,
+  file: WorkspaceFileDiffView,
+  ignoreWhitespace: boolean
+): Promise<WorkspaceDiffView> {
+  if (file.source === "turnSet" || file.source === "unspecified") {
+    throw new Error("Persisted Review evidence cannot be reloaded as a live Git diff.");
+  }
+  const fetched = await api.getWorkspaceDiff(workspaceId, {
+    source: file.source,
+    ...(diff.sourceRevision === undefined || diff.sourceRevision === "" ? {} : { sourceRevision: diff.sourceRevision }),
+    paths: [file.path],
+    ignoreWhitespace,
+    ...(diff.repositoryRevision === "" ? {} : { expectedRepositoryRevision: diff.repositoryRevision }),
+    ...(diff.mergeBaseRevision === undefined || diff.mergeBaseRevision === "" ? {} : { expectedMergeBaseRevision: diff.mergeBaseRevision })
+  });
+  if (diff.repositoryRevision !== "" && fetched.repositoryRevision !== diff.repositoryRevision) {
+    throw new Error("Review changed while this file diff was being loaded. Refresh and retry.");
+  }
+  if (diff.mergeBaseRevision !== undefined && fetched.mergeBaseRevision !== diff.mergeBaseRevision) {
+    throw new Error("Review merge base changed while this file diff was being loaded. Refresh and retry.");
+  }
+  return fetched;
+}
+
+export function mergeLoadedReviewFileDiff(
+  current: WorkspaceDiffView,
+  target: WorkspaceFileDiffView,
+  fetched: WorkspaceDiffView
+): { readonly diff: WorkspaceDiffView; readonly individuallyTooLarge: boolean } {
+  const loaded = fetched.files.find((candidate) =>
+    candidate.path === target.path
+    && (candidate.source === target.source || candidate.source === "unspecified")
+  );
+  if (loaded === undefined) {
+    throw new Error("The requested file diff is no longer available in this Review snapshot.");
+  }
+  const normalized: WorkspaceFileDiffView = loaded.source === "unspecified"
+    ? { ...loaded, source: target.source }
+    : loaded;
+  if (normalized.patchOmitted === true) {
+    const nextFiles = current.files.map((item) =>
+      item.path === target.path && item.source === target.source
+        ? { ...item, patchOmitted: true, ...(normalized.omittedLineCount === undefined ? {} : { omittedLineCount: normalized.omittedLineCount }) }
+        : item
+    );
+    return {
+      diff: { ...current, files: nextFiles },
+      individuallyTooLarge: true
+    };
+  }
+  const nextFiles = current.files.map((item) =>
+    item.path === target.path && item.source === target.source ? normalized : item
+  );
+  const droppedFiles = Math.max(0, (current.totalFileCount ?? current.files.length) - current.files.length);
+  const remainingOmittedFiles = nextFiles.filter((item) => item.patchOmitted === true);
+  const nextOmittedFileCount = remainingOmittedFiles.length + droppedFiles;
+  const targetOmittedLines = target.omittedLineCount ?? 0;
+  const nextOmittedLineCount = droppedFiles === 0
+    ? remainingOmittedFiles.reduce((sum, item) => sum + (item.omittedLineCount ?? 0), 0)
+    : Math.max(0, (current.omittedLineCount ?? targetOmittedLines) - targetOmittedLines);
+  const hadUntrackedTruncation = current.truncated && current.omittedFileCount === undefined && current.omittedLineCount === undefined;
+  const nextTruncated = droppedFiles > 0 || remainingOmittedFiles.length > 0 || hadUntrackedTruncation;
+  const { omittedFileCount: _prevFiles, omittedLineCount: _prevLines, totalFileCount: _prevTotal, ...rest } = current;
+  return {
+    diff: {
+      ...rest,
+      files: nextFiles,
+      truncated: nextTruncated,
+      ...(nextOmittedFileCount > 0 ? { omittedFileCount: nextOmittedFileCount } : {}),
+      ...(nextOmittedLineCount > 0 ? { omittedLineCount: nextOmittedLineCount } : {}),
+      ...(nextTruncated || current.totalFileCount !== undefined ? { totalFileCount: current.totalFileCount ?? nextFiles.length } : {})
+    },
+    individuallyTooLarge: false
   };
 }
 

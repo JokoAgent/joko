@@ -2198,6 +2198,7 @@ export class WorkspaceService {
         index: input.source === "staged" ? layers.index : "",
         workingTree: input.source === "unstaged" ? layers.workingTree : "",
         comparison: "",
+        ...(layers.truncated === true ? { truncated: true } : {}),
         repositoryRevision: layers.repositoryRevision,
         ...(layers.headRevision === undefined ? {} : { headRevision: layers.headRevision }),
         source: input.source

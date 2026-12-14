@@ -236,6 +236,10 @@ message FileDiff {
   repeated DiffHunk hunks = 5;
   BlobRef full_diff = 6;
   GitDiffSource source = 7;
+  // True when this file's hunks were omitted due to diff size or file count caps.
+  optional bool patch_omitted = 8;
+  // Count of diff lines omitted for this file when patch_omitted is true.
+  optional uint32 omitted_line_count = 9;
 }
 
 message WorkspaceDiff {
@@ -263,6 +267,12 @@ message WorkspaceDiff {
   // Current branch's configured upstream, or its configured first-push target.
   // Omitted when no supported configured remote destination can be resolved.
   WorkspaceGitPushTarget push_target = 14;
+  // Number of files whose patch hunks were omitted or dropped past the file cap.
+  optional uint32 omitted_file_count = 15;
+  // Total number of diff lines omitted across all capped/dropped files.
+  optional uint32 omitted_line_count = 16;
+  // Total number of files observed in the diff (including files beyond the hard cap).
+  optional uint32 total_file_count = 17;
 }
 
 message WorkspaceGitPushTarget {

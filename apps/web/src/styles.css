@@ -2759,6 +2759,10 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .review-image-preview img { width: 100%; max-height: 300px; display: block; border-radius: var(--radius-sm); object-fit: contain; }
 .review-image-preview p { margin: 8px 0; text-align: center; }
 .review-binary-notice { margin: 0; border-top: 1px solid var(--line); padding: 10px; }
+.review-omitted-notice { display: grid; gap: 6px; justify-items: start; border-top: 1px solid var(--line); padding: 10px; }
+.review-omitted-notice p { margin: 0; font-size: var(--text-10); }
+.review-truncation-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-left: 2px solid var(--amber); border-radius: var(--radius-sm); padding: 7px 9px; background: var(--surface-sunken); font-size: var(--text-10); color: var(--text-muted); }
+.review-truncation-banner__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .review-hunks { min-width: 0; display: grid; border-top: 1px solid var(--line); }
 .review-hunks--virtual { max-height: 70vh; display: block; overflow: auto; }
 .review-hunks--virtual .review-diff-table { overflow: visible; }

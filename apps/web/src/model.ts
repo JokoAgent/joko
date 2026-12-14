@@ -2806,6 +2806,8 @@ export interface WorkspaceFileDiffView {
   readonly text: string;
   readonly hunks: readonly WorkspaceDiffHunkView[];
   readonly fullDiffBlobId?: string;
+  readonly patchOmitted?: boolean;
+  readonly omittedLineCount?: number;
 }
 
 export interface WorkspaceDiffHunkView {
@@ -2825,6 +2827,9 @@ export interface WorkspaceDiffHunkView {
 export interface WorkspaceDiffView {
   readonly files: readonly WorkspaceFileDiffView[];
   readonly truncated: boolean;
+  readonly omittedFileCount?: number;
+  readonly omittedLineCount?: number;
+  readonly totalFileCount?: number;
   readonly completeDiffBlobId?: string;
   readonly repositoryRevision: string;
   readonly source: WorkspaceReviewSourceView;
