@@ -435,4 +435,50 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       store.close();
     }
   });
+
+  it("repairs an unused legacy source ID without replacing a managed native import or changing the transcript", async () => {
+    const root = await makeTempDir();
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const { descriptor: target } = store.upsertTarget({ id: "legacy-project", backendId: "claude-code", workspaceRoot: root,
+      displayName: "Import workspace", managed: false, trusted: true });
+    const now = Date.now();
+    const setup = (id: string, opaqueRef: string) => {
+      const sourceSessionId = id + "-source";
+      const binding = { generation: 3, opaqueRef, nativeSessionId: sourceSessionId };
+      store.createSession({ id, backendId: target.backendId, targetId: target.id, title: "Imported discussion",
+        binding: { ...binding, generation: 1 }, permissionMode: "ask", pinned: false, archived: false, planMode: false, fastMode: false,
+        createdAt: now, updatedAt: now });
+      store.appendEvent({ id: `${id}-message`, sessionId: id, backendId: target.backendId, targetId: target.id, generation: 1,
+        traceId: "test:legacy-import", payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Retain the original past input." }] },
+        metadata: { namespace: "joko.external_import", fields: { source: "claude", sourceSessionId, mode: "native", messageIndex: 0 } } });
+      store.updateSession(id, { binding }, store.getSession(id).revision, now);
+      store.setSetting("service", "external-session-import-records", `claude:${sourceSessionId}`, {
+        key: `claude:${sourceSessionId}`, sessionId: id, source: "claude", sourceSessionId, originalCwd: root,
+        mode: "native", status: "ready", issue: null, harness: "claude", harnessLabel: "Claude Code", importedAt: now
+      });
+      return binding;
+    };
+    setup("legacy-task", "legacy-task-source");
+    const managed = setup("managed-task", "claude-managed-reference");
+    store.setSetting("service", "external-session-import-jobs", "legacy-job", { keys: ["claude:legacy-task-source"],
+      view: { requestId: "legacy-job", status: "done", startedAt: now, finishedAt: now, items: [{ key: "claude:legacy-task-source",
+        sessionId: "legacy-task", source: "claude", title: "Imported discussion", status: "ready", mode: "native", step: null,
+        harness: "claude", issue: null, messagesWritten: 1 }] } });
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: root });
+    try {
+      const original = store.listEvents({ sessionId: "legacy-task" });
+      manager.recoverInterruptedImports();
+      const binding = { opaqueRef: "import:legacy-task", generation: 4 };
+      expect(store.getSession("legacy-task").descriptor).toMatchObject({ binding, updatedAt: now });
+      expect(store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, "legacy-task")?.value).toMatchObject({ injection: {
+        binding, text: expect.stringContaining("Retain the original past input.")
+      } });
+      expect(manager.getJob("legacy-job")?.items[0]).toMatchObject({ status: "ready", mode: "handoff", issue: "native-unloadable" });
+      const history = store.listEvents({ sessionId: "legacy-task" });
+      expect(history.slice(0, -1)).toEqual(original);
+      expect(history.at(-1)).toMatchObject({ generation: 4, payload: { type: "session_changed" } });
+      expect(store.getSession("managed-task").descriptor.binding).toEqual(managed);
+    } finally { manager.close(); store.close(); }
+  });
 });
