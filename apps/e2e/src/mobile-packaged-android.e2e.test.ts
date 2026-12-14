@@ -54,7 +54,8 @@ const evidenceSteps = {
   "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "persisted-input-after-earlier-answer-before-and-after-reopen", "no-dispatch-while-paused"] },
   "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
   "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
-  "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] }
+  "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
+  "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -71,7 +72,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
-  | "original-runtime-handoff" | WallpaperFrame;
+  | "original-runtime-handoff" | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -958,6 +959,68 @@ async function runNativeScenario(): Promise<void> {
   await interaction("tap", () => tapNode(hide));
   await waitFor(nodes, items => items.some(item => shows(item, "View handoff")) && !items.some(preview), "the collapsed original handoff");
   await completeStep();
+
+  if (connectionTransport === "https") {
+    await beginStep("restore-offline-task-creation");
+    const port = reversedPort!, targetId = current.targetId(profile.id);
+    const title = "Retained native offline task", text = "Keep the original offline sextant message";
+    const task = async () => (await manager.clients.session.listSessions({ targetId })).sessions.filter(item => item.displayName === title);
+    const offline = (item: AndroidUiNode) => shows(item, "This Joko node is offline");
+    const openEditor = async () => {
+      const action = await waitNode(item => item.clickable && item.enabled && (shows(item, "New task") || shows(item, "New")), "the native new-task action");
+      await interaction("tap", () => tapNode(action));
+    };
+    const assertQueued = async () => {
+      await waitFor(nodes, items => items.some(item => shows(item, "Queued new tasks"))
+        && items.some(item => shows(item, title)) && items.some(item => shows(item, "Waiting for the original node")), "the original queued task in the native editor");
+      expect(await task()).toEqual([]);
+    };
+    await tap("Back to Tasks", true);
+    try {
+      await adb("reverse", "--remove", port);
+      current.dropPublicConnections();
+      await waitNode(offline, "the offline view of the original node", 40_000);
+      await openEditor();
+      await tap(projectLabel, true);
+      await fill("Task name", title, true);
+      await fill("First message", text, true);
+      await tap("Queue new task", true);
+      await assertQueued();
+      await screenshot("offline-creation-queued");
+      await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
+      expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
+      await launch();
+      await tap("Saved nodes");
+      await tap("Connect", true);
+      await waitNode(offline, "the cached home for the same saved pairing", 40_000);
+      await openEditor();
+      await assertQueued();
+      await screenshot("offline-creation-reopened");
+    } finally { await adb("reverse", port, port); }
+    await tap("Back to Tasks", true);
+    const retry = (await nodes()).find(item => item.clickable && item.enabled && shows(item, "Retry"));
+    if (retry) await interaction("tap", () => tapNode(retry));
+    const [created] = await waitFor(task, tasks => tasks.length === 1, "the original queued mobile creation", 40_000);
+    const store = current.application.store;
+    const queued = await waitFor(async () => store.listQueueItems({ sessionId: created!.sessionId }), items => items.length === 1,
+      "the first input on the original project");
+    const operationId = queued[0]!.operationId;
+    expect(queued[0]!.body.text).toBe(text);
+    expect(operationId).toMatch(/-first-input$/u);
+    const creation = store.getOperation(operationId.slice(0, -"-first-input".length));
+    expect(creation).toMatchObject({ status: "completed", connectionId: mobileConnections[0]!.id });
+    expect(store.getOperation(operationId)).toMatchObject({ status: "completed", connectionId: mobileConnections[0]!.id });
+    await waitFor(() => manager.clients.run.getRun({ runId: queued[0]!.runId }), result => result.run?.state === RunState.SUCCEEDED,
+      "the original first-input Run after native reopen");
+    await openFixtureTask(title);
+    await scrollToNode(item => shows(item, text), "the original first message in the newly created task", "earlier", "task.timeline");
+    expect(await task()).toHaveLength(1);
+    expect(store.listConnections().filter(connection => connection.deviceId === mobileDevices[0]!.id).map(connection => connection.id))
+      .toEqual([mobileConnections[0]!.id]);
+    expect(current.adapter(profile.id).sendCalls.filter(input => input.text === text)).toHaveLength(1);
+    await screenshot("offline-creation-original-input");
+    await completeStep();
+  }
 }
 
 async function nativeHandoffPreviewIsVisible(expected: string): Promise<boolean> {
