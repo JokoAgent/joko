@@ -6,6 +6,7 @@ import {
   BackendService,
   BrowserService,
   CollaborationService,
+  ComposerDraftService,
   ConnectionService,
   ContactService,
   DevicePeerService,
@@ -49,6 +50,7 @@ import { rpcTimeoutMs } from "./test-deadlines.js";
 export interface E2eClients {
   readonly connection: Client<typeof ConnectionService>;
   readonly collaboration: Client<typeof CollaborationService>;
+  readonly composerDraft: Client<typeof ComposerDraftService>;
   readonly contact: Client<typeof ContactService>;
   readonly devicePeer: Client<typeof DevicePeerService>;
   readonly event: Client<typeof EventService>;
@@ -115,6 +117,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
   return {
     connection: createClient(ConnectionService, transport),
     collaboration: createClient(CollaborationService, transport),
+    composerDraft: createClient(ComposerDraftService, transport),
     contact: createClient(ContactService, transport),
     devicePeer: createClient(DevicePeerService, transport),
     event: createClient(EventService, transport),

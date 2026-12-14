@@ -632,14 +632,14 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'keeps both history-import markers'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts -t 'keeps both history-import markers'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home|checks the source monitor'
-      - name: Import recent local history from an empty Home in Chromium
+      - name: Verify the mounted history import and paired task draft
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -s "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/external-history-mounted-browser.e2e.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/external-history-mounted-browser.e2e.test.ts src/paired-draft-mounted-browser.e2e.test.ts
       - name: Check model catalog pagination and withdrawal reviews
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
