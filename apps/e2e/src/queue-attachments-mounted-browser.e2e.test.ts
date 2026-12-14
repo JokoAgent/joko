@@ -23,7 +23,7 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
     const manager = await fixture.pair("Original queue inspector"), store = fixture.application.store;
     const mutate = (mutation: Parameters<typeof submit>[2]) => submit(manager.clients.operation, manager.connectionId, mutation);
     const text = "The original failed queue body";
-    const failed = async (label: string, unknown: boolean) => {
+    const failed = async (label: string, dispatch: "undispatched" | "unknown" | "accepted") => {
       const sessionId = sessionIdFrom(await mutate(createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), displayName: label })));
       const control = (await manager.clients.queue.getQueueControl({ sessionId })).queueControl!;
       await mutate(pauseQueueMutation(control));
@@ -32,8 +32,12 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
       store.transaction(transaction => {
         const row = transaction.getQueueItem(input.queueItemId);
         const error = { code: "PREPARATION_DECLINED", phase: "dispatch", message: "Preparation failed", retryable: false,
-          stateMayHaveChanged: unknown, recovery: "Review the original input before retrying." };
+          stateMayHaveChanged: dispatch === "unknown", recovery: "Review the original input before retrying." };
         const traceId = `failure:${row.operationId}`;
+        if (dispatch === "accepted") {
+          transaction.updateQueueState({ queueItemId: row.id, state: "dispatching", traceId });
+          transaction.updateQueueState({ queueItemId: row.id, state: "backend_accepted", traceId });
+        }
         transaction.updateQueueState({ queueItemId: row.id, state: "failed", error, traceId });
         transaction.updateRunState({ runId: row.runId, state: "failed", error, traceId,
           activeAttemptId: row.attemptId, operationId: row.operationId });
@@ -42,24 +46,31 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
       const wire = (await manager.clients.queue.listQueueItems({ sessionId })).queueItems.find(item => item.queueItemId === input.queueItemId)!;
       return { sessionId, input, wire };
     };
-    const original = await failed("Confirmed undispatched task", false), unknown = await failed("Unconfirmed dispatch task", true);
-    const editable = await failed("Original failed input to edit", false);
+    const original = await failed("Confirmed undispatched task", "undispatched");
+    const unknown = await failed("Unconfirmed dispatch task", "unknown");
+    const received = await failed("Backend already accepted this input", "accepted");
+    const editable = await failed("Original failed input to edit", "undispatched");
     expect(original.wire.recoverableFailedInput).toBe(true);
     expect(original.wire.retryBeforeDispatch).toBe(false);
-    expect(unknown.wire.recoverableFailedInput).toBe(false);
-    const discard = cancelQueuedInputMutation(unknown.wire);
-    if (discard.payload.case !== "cancelQueueItem") throw new Error("Missing failed input withdrawal.");
-    discard.payload.value.discardFailedInput = true;
-    const refused = await mutate(discard);
     const rejection = { state: OperationState.FAILED,
       error: { code: "invalid_state_transition", queueImpact: StateImpact.UNCHANGED,
         nativeSessionImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED } };
-    expect(refused).toMatchObject(rejection);
-    expect((await manager.clients.operation.getOperation({ operationId: refused.operationId })).operation).toMatchObject(rejection);
-    const lock = setQueueItemEditLockMutation(unknown.wire, randomUUID(), true);
-    if (lock.payload.case !== "setQueueItemEditLock") throw new Error("Missing failed input edit lock.");
-    lock.payload.value.recoverFailedInput = true;
-    expect(await mutate(lock)).toMatchObject(rejection);
+    expect(store.getQueueItem(received.input.queueItemId).backendAcceptedAt).toBeDefined();
+    for (const { input, sessionId, wire } of [unknown, received]) {
+      expect(wire.recoverableFailedInput).toBe(false);
+      const before = store.getQueueItem(input.queueItemId);
+      const discard = cancelQueuedInputMutation(wire);
+      if (discard.payload.case !== "cancelQueueItem") throw new Error("Missing failed input withdrawal.");
+      discard.payload.value.discardFailedInput = true;
+      const refused = await mutate(discard);
+      expect(refused).toMatchObject(rejection);
+      expect((await manager.clients.operation.getOperation({ operationId: refused.operationId })).operation).toMatchObject(rejection);
+      const lock = setQueueItemEditLockMutation(wire, randomUUID(), true);
+      if (lock.payload.case !== "setQueueItemEditLock") throw new Error("Missing failed input edit lock.");
+      lock.payload.value.recoverFailedInput = true;
+      expect(await mutate(lock)).toMatchObject(rejection);
+      expect(store.listQueueItems({ sessionId })).toEqual([before]);
+    }
 
     browser = await chromium.launch({ executablePath: browserPath!, headless: true });
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
@@ -69,6 +80,10 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
     const cancel = (id: string) => row(id).getByRole("button", { name: "Cancel queued input", exact: true });
     await row(unknown.input.queueItemId).waitFor();
     expect(await cancel(unknown.input.queueItemId).count()).toBe(0);
+    await page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, received.sessionId);
+    await row(received.input.queueItemId).waitFor();
+    expect(await cancel(received.input.queueItemId).count()).toBe(0);
+    expect(await row(received.input.queueItemId).getByRole("button", { name: "Edit queued input", exact: true }).count()).toBe(0);
     await page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, original.sessionId);
     await cancel(original.input.queueItemId).click();
     await expect.poll(() => store.getQueueItem(original.input.queueItemId).state).toBe("cancelled");

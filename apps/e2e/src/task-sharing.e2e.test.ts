@@ -7,7 +7,7 @@ import type { AdapterContext, PromptInput } from "@joko/core";
 import { createPublicServer } from "@joko/orchestrator";
 import { expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
-import { abortRunMutation, createSessionMutation, editQueuedInputMutation, pauseQueueMutation, pinMutation, queueItemFrom, sendInputMutation,
+import { abortRunMutation, cancelQueuedInputMutation, createSessionMutation, editQueuedInputMutation, pauseQueueMutation, pinMutation, queueItemFrom, sendInputMutation,
   sessionIdFrom, setQueueItemEditLockMutation, submit } from "./operations.js";
 
 type SharingClient = Client<typeof contract.TaskSharingService>;
@@ -143,6 +143,18 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect(item.sharedTaskAuthor?.memberId).toBe(joined.member?.memberId);
     expect(queueItemFrom(await guestSubmit(visitorApi, joined.joinId, mutation, requestId, retryTrace)).queueItemId).toBe(item.queueItemId);
     const lockToken = randomUUID();
+    const discard = cancelQueuedInputMutation(item), recoveryLock = setQueueItemEditLockMutation(item, lockToken, true);
+    const recoveryEdit = editQueuedInputMutation(item, "Failed input replacement", contract.QueueDeliveryMode.PROMPT, lockToken);
+    if (discard.payload.case !== "cancelQueueItem" || recoveryLock.payload.case !== "setQueueItemEditLock"
+      || recoveryEdit.payload.case !== "editQueueItem") throw new Error("Missing guest recovery mutations.");
+    discard.payload.value.discardFailedInput = true;
+    recoveryLock.payload.value.recoverFailedInput = true;
+    recoveryEdit.payload.value.recoverFailedInput = true;
+    const ownedBefore = host.application.store.getQueueItem(item.queueItemId);
+    for (const recovery of [discard, recoveryLock, recoveryEdit]) {
+      await expect(guestSubmit(visitorApi, joined.joinId, recovery)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect(host.application.store.getQueueItem(item.queueItemId)).toEqual(ownedBefore);
+    }
     item = queueItemFrom(await guestSubmit(visitorApi, joined.joinId, setQueueItemEditLockMutation(item, lockToken, true)));
     const edit = editQueuedInputMutation(item, "Edited guest draft", contract.QueueDeliveryMode.PROMPT, lockToken);
     const privateEdit = editQueuedInputMutation(item, "Edited guest draft", contract.QueueDeliveryMode.PROMPT, lockToken);
