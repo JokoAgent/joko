@@ -1048,6 +1048,7 @@ message AbortRetryMutation {
 
 message CancelQueueItemMutation {
   string queue_item_id = 1;
+  bool discard_failed_input = 2;
 }
 
 // Editing is valid only before backend dispatch. The service must reject a

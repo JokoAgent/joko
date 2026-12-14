@@ -4405,6 +4405,22 @@ export class SessionHost {
       && this.#store.findSetting("session", item.sessionId, `extension_card_queue:${item.id}`) === undefined;
   }
 
+  canRecoverFailedQueueInput(item: QueueItemRecord): boolean {
+    if (item.state !== "failed" || item.disposition !== "prompt" || item.backendAcceptedAt !== undefined
+      || item.error?.stateMayHaveChanged !== false || !this.isOwnerRunInput(item)
+      || (item.dispatchedAt !== undefined || item.backendInstanceGeneration !== undefined) && !this.canRetryFailedQueueInput(item)) return false;
+    const stored = this.#store.findSession(item.sessionId);
+    const run = this.#store.findRun(item.runId)?.descriptor;
+    if (!stored || run?.sessionId !== item.sessionId || run.state !== "failed" || run.source !== "user" || run.parentRunId !== undefined
+      || this.#store.findRunByParentId(run.id) !== undefined || !this.isOrdinarySession(stored) || this.isReviewReadOnlySession(item.sessionId)
+      || this.#store.findObjective(item.sessionId) !== undefined || this.#providerGroupApplies(item) || item.body.backgroundCommandContinuation
+      || this.#store.findSetting("session", item.sessionId, `mcp_app_queue:${item.id}`) !== undefined
+      || this.#store.findSetting("session", item.sessionId, `extension_card_queue:${item.id}`) !== undefined) return false;
+    const session = stored.descriptor, target = this.#store.findTarget(session.targetId)?.descriptor;
+    return target?.trusted === true && sameRemoteWorkspaceBinding(session.remoteWorkspace, target.remoteWorkspace)
+      && this.#store.findLatestRunForSessionGeneration(session.id, session.binding.generation)?.descriptor.id === run.id;
+  }
+
   manualRetryPrompt(run: RunDescriptor, source: QueueItemRecord): PromptInput {
     const stored = this.#store.getSession(run.sessionId);
     if (run.source !== "user" || source.disposition !== "prompt" || source.body.messagingOrigin !== undefined

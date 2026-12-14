@@ -355,6 +355,7 @@ export interface EventMappingContext {
   readonly partnerPackageOpening?: import("@joko/core").PartnerPackageOpeningMessage & { readonly starterAvailable: boolean };
   readonly queueItem?: QueueItemRecord;
   readonly retryQueueInputBeforeDispatch?: boolean;
+  readonly recoverFailedQueueInput?: boolean;
   readonly queueControl?: QueueControlRecord;
   readonly interaction?: InteractionRecord;
   readonly artifact?: ArtifactRecord;
@@ -1159,6 +1160,7 @@ export function toProtoQueueItem(
     readonly generation: number;
     readonly sharedTaskAuthor?: import("@joko/store").SharedTaskAuthor;
     readonly retryBeforeDispatch?: boolean;
+    readonly recoverableFailedInput?: boolean;
   },
   ordinal = BigInt(item.position)
 ): ProtoQueueItem {
@@ -1204,6 +1206,7 @@ export function toProtoQueueItem(
     editLocked: item.editLocked || item.body.backgroundCommandContinuation === true,
     retryBeforeDispatch: routing.retryBeforeDispatch ?? false,
     dispatchOutcome,
+    recoverableFailedInput: routing.recoverableFailedInput ?? false,
     sharedTaskAuthor: routing.sharedTaskAuthor === undefined ? undefined : toProtoSharedTaskAuthor(routing.sharedTaskAuthor)
   });
 }
@@ -3412,6 +3415,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
           targetId: event.targetId,
           source: context.run.descriptor.source,
           retryBeforeDispatch: context.retryQueueInputBeforeDispatch ?? false,
+          recoverableFailedInput: context.recoverFailedQueueInput ?? false,
           ...(context.run.descriptor.parentRunId === undefined
             ? {}
             : { parentRunId: context.run.descriptor.parentRunId }),

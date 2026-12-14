@@ -2155,6 +2155,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         hideTargetFromCatalog: target => dependencies.partnerGroupRuntime?.isGroupTarget(target.descriptor.id) === true
           || !readPersonalTargets && isPersonalDevelopmentTarget(target),
         canRetryFailedQueueInput: item => dependencies.sessionHost.canRetryFailedQueueInput?.(item) === true,
+        canRecoverFailedQueueInput: item => dependencies.sessionHost.canRecoverFailedQueueInput?.(item) === true,
         resolveSessionContextDefaults: dependencies.resolveSessionContextDefaults,
         resolveSideChatSourceAllowed: sessionId => dependencies.sessionHost.sideChatSourceAllowed(sessionId),
         resolveHistoryForkSourceAllowed: session => dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
@@ -3941,7 +3942,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       };
       const values = dependencies.store.listQueueItems(query)
         .map((item, index) => mapQueueItem(dependencies.store, item, BigInt(window.offset + index), dependencies.taskShares,
-          dependencies.sessionHost.canRetryFailedQueueInput?.(item) === true));
+          dependencies.sessionHost.canRetryFailedQueueInput?.(item) === true, dependencies.sessionHost.canRecoverFailedQueueInput?.(item) === true));
       const result = storePage(values, dependencies.store.countQueueItems(query), window);
       return { queueItems: result.values, page: result.page };
     },
@@ -9265,7 +9266,9 @@ function eventContext(
     ...(run === undefined ? {} : { run, attempts: store.listAttempts(run.descriptor.id) }),
     ...(queueItem === undefined ? {} : { queueItem,
       retryQueueInputBeforeDispatch: item.payload.type === "queue_update"
-        && dependencies.sessionHost.canRetryFailedQueueInput?.(queueItem) === true }),
+        && dependencies.sessionHost.canRetryFailedQueueInput?.(queueItem) === true,
+      recoverFailedQueueInput: item.payload.type === "queue_update"
+        && dependencies.sessionHost.canRecoverFailedQueueInput?.(queueItem) === true }),
     ...(queueControl === undefined ? {} : { queueControl }),
     ...(interaction === undefined ? {} : { interaction }),
     ...(artifact === undefined ? {} : { artifact }),
@@ -9440,7 +9443,7 @@ export function mapRun(store: OperationalStore, record: StoredRun): contract.Run
 }
 
 export function mapQueueItem(store: OperationalStore, item: QueueItemRecord, ordinal: bigint, taskShares?: TaskShareStore,
-  retryBeforeDispatch = false): contract.QueueItem {
+  retryBeforeDispatch = false, recoverableFailedInput = false): contract.QueueItem {
   const session = store.getSession(item.sessionId);
   const run = store.getRun(item.runId);
   return toProtoQueueItem(item, {
@@ -9448,6 +9451,7 @@ export function mapQueueItem(store: OperationalStore, item: QueueItemRecord, ord
     targetId: session.descriptor.targetId,
     source: run.descriptor.source,
     retryBeforeDispatch,
+    recoverableFailedInput,
     sharedTaskAuthor: taskShares?.getAuthorForOperation(item.operationId),
     ...(run.descriptor.parentRunId === undefined ? {} : { parentRunId: run.descriptor.parentRunId }),
     generation: session.descriptor.binding.generation
@@ -21250,7 +21254,7 @@ async function dispatchMutation(
         );
       }
       const previous = dependencies.store.findQueueItemByRunId(run.descriptor.sessionId, run.descriptor.id);
-      if (previous === undefined) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "The original durable queue input is unavailable.");
+      if (previous === undefined || previous.state === "cancelled") return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "The original durable queue input is unavailable.");
       if (queuePrecondition !== undefined && (queuePrecondition.entity?.id !== previous.id
         || queuePrecondition.expectedRevision === undefined || queuePrecondition.expectedGeneration < 1n)) {
         throw invalidArgument("retry_run requires the original queued input's revision and generation");
@@ -21291,7 +21295,7 @@ async function dispatchMutation(
           const store = dependencies.store;
           const current = assertRetryable(store);
           const source = store.findQueueItemByRunId(current.sessionId, current.id);
-          if (source?.id !== previous.id) throw new StoreError("The original durable queue input is unavailable.");
+          if (source?.id !== previous.id || source.state === "cancelled") throw new StoreError("The original durable queue input is unavailable.");
           if (queuePrecondition !== undefined) {
             validatePreconditions(store, mutation);
             if (!host.canRetryFailedQueueInput(source)) {
@@ -21407,6 +21411,17 @@ async function dispatchMutation(
     case "cancelQueueItem": {
       const current = dependencies.store.getQueueItem(payload.value.queueItemId);
       requireEntityVersionPrecondition(mutation, contract.EntityKind.QUEUE_ITEM, current.id, "cancel_queue_item");
+      if (payload.value.discardFailedInput) {
+        const condition = mutation.preconditions.find(item => item.entity?.kind === contract.EntityKind.QUEUE_ITEM && item.entity.id === current.id);
+        if (!condition || condition.expectedGeneration < 1n) throw invalidArgument("Cancelling a failed input requires the original queue generation.");
+        const execution = await host.mutate({ operationId, connection, kind: payload.case, body: mutation, commit: store => {
+          const original = store.getQueueItem(current.id);
+          if (!host.canRecoverFailedQueueInput(original)) throw new StoreError("The original failed queue input cannot be discarded.");
+          store.discardFailedQueueInput({ queueItemId: original.id, connectionId: connection.id, traceId: `operation:${operationId}:failed-input` });
+          return { accepted: true, resultCase: "queueItem", entityId: original.id } satisfies OperationOutcome;
+        } });
+        return presented(execution);
+      }
       if (current.state !== "accepted") {
         return unsupportedOperation(
           dependencies,

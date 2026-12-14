@@ -2233,6 +2233,7 @@ export interface QueueItemView {
   readonly state: "accepted" | "dispatching" | "acceptedByBackend" | "dispatchUnknown" | "completed" | "cancelled" | "failed";
   readonly retryRunId?: string;
   readonly failedDispatch?: { readonly runId: string; readonly operationId: string; readonly outcome: "notDispatched" | "backendAccepted" };
+  readonly recoverableFailedInput?: boolean;
   readonly quotaRetryAt?: number;
   readonly editLocked: boolean;
   readonly ordinal: number;

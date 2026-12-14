@@ -114,6 +114,7 @@ export function createTaskSharingRuntime(
             return { accepted: true, resultCase: "queueControl", entityId: sessionId };
           }, () => host.requestQueueDrain(sessionId));
         case "cancelQueueItem": {
+          if (payload.value.discardFailedInput) throw new ConnectError("Only the task owner can withdraw a failed input.", Code.PermissionDenied);
           const queueItemId = payload.value.queueItemId;
           requireRevision(mutation, contract.EntityKind.QUEUE_ITEM, queueItemId);
           return transactional(transaction => {

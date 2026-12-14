@@ -12231,6 +12231,29 @@ export class OperationalStore {
     });
   }
 
+  discardFailedQueueInput(input: { readonly queueItemId: string; readonly connectionId: string; readonly traceId: string }): QueueItemRecord {
+    return this.write(() => {
+      const current = this.getQueueItem(input.queueItemId);
+      const run = this.getRun(current.runId).descriptor;
+      if (current.state !== "failed" || current.backendAcceptedAt !== undefined || current.error?.stateMayHaveChanged !== false) {
+        throw new InvalidStateTransitionError("failed queue input", current.state, "cancelled");
+      }
+      if (run.sessionId !== current.sessionId || run.state !== "failed" || run.source !== "user" || run.parentRunId !== undefined) {
+        throw new StoreError("The original failed Run is unavailable.");
+      }
+      this.getConnection(input.connectionId);
+      const at = this.now();
+      this.assertQueueInteractionAuthority(current.sessionId, undefined, undefined, at);
+      this.assertQueueItemEditAuthority(current.id, undefined, undefined, at);
+      // Withdraw the queue row while retaining the original failure and terminal Run.
+      this.database.prepare("UPDATE queue_items SET state = 'cancelled', revision = ?, updated_at = ? WHERE id = ?")
+        .run(asSqlInteger(this.requireActiveRevision()), at, current.id);
+      const updated = this.getQueueItem(current.id);
+      this.appendQueueEvent(updated, this.getSession(updated.sessionId), input.traceId);
+      return updated;
+    });
+  }
+
   claimNextQueueItem(options: {
     readonly sessionId: string;
     /** Candidate authority owned by the exact Adapter instance selected for dispatch. */

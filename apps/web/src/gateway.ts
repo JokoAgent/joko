@@ -5462,8 +5462,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async cancelQueueItem(queueItemId: string): Promise<void> {
     const existing = this.#rawSnapshot?.queueItems.find((item) => item.queueItemId === queueItemId);
     if (existing === undefined) throw new GatewayError("This queued input is no longer available.");
+    const discardFailedInput = existing.state === QueueItemState.FAILED && existing.recoverableFailedInput;
+    if (discardFailedInput && this.#taskSharing !== undefined) throw new GatewayError("Withdrawing this failed input requires the task owner.");
     await this.submit(
-      { case: "cancelQueueItem", value: { queueItemId } },
+      { case: "cancelQueueItem", value: { queueItemId, ...(discardFailedInput ? { discardFailedInput } : {}) } },
       false,
       [queueItemPrecondition(existing)]
     );
@@ -18293,6 +18295,7 @@ function mapQueueItem(item: QueueItem): QueueItemView {
     ...(failedDispatch && item.state === QueueItemState.FAILED && item.runId && item.sourceId ? {
       failedDispatch: { runId: item.runId, operationId: item.sourceId, outcome: failedDispatch }
     } : {}),
+    ...(item.state === QueueItemState.FAILED && item.recoverableFailedInput ? { recoverableFailedInput: true } : {}),
     editLocked: item.editLocked,
     ordinal: numberValue(item.ordinal),
     createdAt: timestampMs(item.acceptedAt)

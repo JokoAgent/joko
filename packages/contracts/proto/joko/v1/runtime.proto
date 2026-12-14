@@ -748,6 +748,8 @@ message QueueItem {
   bool retry_before_dispatch = 19;
   // Evidence about the original failed input, independent of whether Retry is available.
   QueueInputDispatchOutcome dispatch_outcome = 20;
+  // The host can recover this current owner-authored input without native side effects.
+  bool recoverable_failed_input = 21;
 }
 
 // Durable dispatch control for the serialized queue owned by one product

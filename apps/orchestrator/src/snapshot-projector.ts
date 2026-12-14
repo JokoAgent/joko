@@ -116,6 +116,7 @@ export interface SnapshotProjectorOptions {
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
   readonly canRetryFailedQueueInput?: (item: QueueItemRecord) => boolean;
+  readonly canRecoverFailedQueueInput?: (item: QueueItemRecord) => boolean;
   /** Server identity placed in every snapshot. A factory can refresh server_time per request. */
   readonly server: ServerInfo | (() => ServerInfo);
   readonly now?: () => number;
@@ -745,6 +746,7 @@ export class SnapshotProjector {
         source: run.descriptor.source,
         sharedTaskAuthor: new TaskShareStore(this.store).getAuthorForOperation(item.operationId),
         retryBeforeDispatch: this.options.canRetryFailedQueueInput?.(item) ?? false,
+        recoverableFailedInput: this.options.canRecoverFailedQueueInput?.(item) ?? false,
         ...(run.descriptor.parentRunId === undefined ? {} : { parentRunId: run.descriptor.parentRunId }),
         generation: session.descriptor.binding.generation
       });
@@ -786,6 +788,8 @@ export class SnapshotProjector {
         queueItem,
         retryQueueInputBeforeDispatch: event.payload.type === "queue_update" && queueItem !== undefined
           && this.options.canRetryFailedQueueInput?.(queueItem) === true,
+        recoverFailedQueueInput: event.payload.type === "queue_update" && queueItem !== undefined
+          && this.options.canRecoverFailedQueueInput?.(queueItem) === true,
         queueControl: event.payload.type === "queue_control" ? this.store.getQueueControl(event.sessionId) : undefined,
         interaction: eventInteraction(event, interactionById),
         artifact: event.payload.type === "artifact" ? artifactById.get(event.payload.artifact.id) : undefined,

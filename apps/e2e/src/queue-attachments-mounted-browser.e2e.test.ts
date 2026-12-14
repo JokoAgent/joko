@@ -1,20 +1,73 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { create } from "@bufbuild/protobuf";
-import { BlobDisposition, EntityKind, InputPartSchema, OperationMutationSchema, RunState } from "@joko/contracts";
+import { BlobDisposition, EntityKind, InputPartSchema, OperationMutationSchema, OperationState, RunState } from "@joko/contracts";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser } from "playwright-core";
 import { expect, it } from "vitest";
 
-import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
 import {
-  createSessionMutation, pauseQueueMutation, queueItemFrom, resumeQueueMutation, sendInputMutation,
+  cancelQueuedInputMutation, createSessionMutation, pauseQueueMutation, queueItemFrom, resumeQueueMutation, sendInputMutation,
   sessionIdFrom, setQueueItemEditLockMutation, submit
 } from "./operations.js";
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = browserPath && webDirectory ? it : it.skip;
+
+mountedIt("withdraws only the original failed input that can be proven undispatched", { timeout: 100_000 }, async () => {
+  const fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], webDirectory });
+  let browser: Browser | undefined;
+  try {
+    const manager = await fixture.pair("Original queue inspector"), store = fixture.application.store;
+    const mutate = (mutation: Parameters<typeof submit>[2]) => submit(manager.clients.operation, manager.connectionId, mutation);
+    const text = "The original failed queue body";
+    const failed = async (label: string, unknown: boolean) => {
+      const sessionId = sessionIdFrom(await mutate(createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), displayName: label })));
+      const control = (await manager.clients.queue.getQueueControl({ sessionId })).queueControl!;
+      await mutate(pauseQueueMutation(control));
+      const generation = BigInt(store.getSession(sessionId).descriptor.binding.generation);
+      const input = queueItemFrom(await mutate(sendInputMutation(sessionId, generation, text)));
+      store.transaction(transaction => {
+        const row = transaction.getQueueItem(input.queueItemId);
+        const error = { code: "PREPARATION_DECLINED", phase: "dispatch" as const, message: "Preparation failed", retryable: false, stateMayHaveChanged: unknown };
+        const traceId = `failure:${row.operationId}`;
+        transaction.updateQueueState({ queueItemId: row.id, state: "failed", error, traceId });
+        transaction.updateRunState({ runId: row.runId, state: "failed", error, traceId,
+          activeAttemptId: row.attemptId, operationId: row.operationId });
+        transaction.finishAttempt(row.attemptId!, error);
+      });
+      const wire = (await manager.clients.queue.listQueueItems({ sessionId })).queueItems.find(item => item.queueItemId === input.queueItemId)!;
+      return { sessionId, input, wire };
+    };
+    const original = await failed("Confirmed undispatched task", false), unknown = await failed("Unconfirmed dispatch task", true);
+    expect(original.wire.recoverableFailedInput).toBe(true);
+    expect(original.wire.retryBeforeDispatch).toBe(false);
+    expect(unknown.wire.recoverableFailedInput).toBe(false);
+    const discard = cancelQueuedInputMutation(unknown.wire);
+    if (discard.payload.case !== "cancelQueueItem") throw new Error("Missing failed input withdrawal.");
+    discard.payload.value.discardFailedInput = true;
+    expect((await mutate(discard)).state).toBe(OperationState.FAILED);
+
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(unknown.sessionId)}`);
+    await pairMountedNode(page, fixture, "Queue recovery browser");
+    const row = (id: string) => page.locator(`[data-queue-item-id="${id}"]`);
+    const cancel = (id: string) => row(id).getByRole("button", { name: "Cancel queued input", exact: true });
+    await row(unknown.input.queueItemId).waitFor();
+    expect(await cancel(unknown.input.queueItemId).count()).toBe(0);
+    await page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, original.sessionId);
+    await cancel(original.input.queueItemId).click();
+    await expect.poll(() => store.getQueueItem(original.input.queueItemId).state).toBe("cancelled");
+    await row(original.input.queueItemId).waitFor({ state: "detached" });
+    expect(store.getRun(original.input.runId).descriptor).toMatchObject({ state: "failed", error: { code: "PREPARATION_DECLINED" } });
+    expect(store.getQueueItem(original.input.queueItemId)).toMatchObject({ operationId: original.input.sourceId, body: { text } });
+    expect(store.getQueueItem(original.input.queueItemId).backendAcceptedAt).toBeUndefined();
+    expect(store.getQueueItem(unknown.input.queueItemId)).toMatchObject({ state: "failed", error: { stateMayHaveChanged: true } });
+  } finally { await browser?.close(); await fixture.close(); }
+});
 
 mountedIt("adds, replaces, and clears queued attachments in place before dispatch", { timeout: 120_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "input.file", supported: true }] };
