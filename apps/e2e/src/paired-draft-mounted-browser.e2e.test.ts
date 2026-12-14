@@ -1,5 +1,7 @@
+import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { Code } from "@connectrpc/connect";
 import { DeviceKind } from "@joko/contracts";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
@@ -10,9 +12,10 @@ import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mounted = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim() ? it : it.skip;
 
-mounted("keeps a mounted editor synchronized through consecutive paired edits, a clear and a local reply draft", { timeout: 120_000 }, async () => {
+mounted("keeps consecutive paired revisions, clears and structured route references in the original mounted editor", { timeout: 120_000 }, async () => {
   const fixture = await OrchestratorE2eFixture.start({ webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!) });
   try {
+    await mkdir(resolve(fixture.workspaceDirectory, "docs"));
     const manager = await fixture.pair("Draft fixture manager", DeviceKind.WEB);
     const targetId = fixture.targetId(), { backendId } = fixture.application.store.getTarget(targetId).descriptor;
     const title = "Original paired editor";
@@ -58,6 +61,28 @@ mounted("keeps a mounted editor synchronized through consecutive paired edits, a
       await editor.fill(text);
       await expect.poll(async () => (await mobileClients.composerDraft.getComposerDraft({ ...scope, includeDraft: true })).state, { timeout: 15_000 })
         .toMatchObject({ revision: 4n, draft: { spans: [{ value: { case: "text", value: text } }] } });
+
+      const routes = await mobileEditor.writeRoutes(4n, "docs");
+      await expect(mobileClients.composerDraft.getComposerDraft({ ...scope, includeDraft: true })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const references = routes.draft.spans.flatMap(span => span.value.case === "routeReference" ? [span.value.value] : []);
+      for (const reference of references) {
+        const chip = editor.locator(`.composer-route-reference-chip[data-kind="${reference.kind}"]`);
+        expect(await chip.getAttribute("data-display")).toBe(reference.display || reference.relativePath);
+        expect(await chip.getAttribute("data-reference")).toBe(reference.relativePath || reference.targetId);
+      }
+      await editor.evaluate(element => {
+        element.focus();
+        const selection = element.ownerDocument.getSelection()!;
+        selection.selectAllChildren(element);
+        selection.collapseToEnd();
+      });
+      await page.keyboard.insertText(" verified from Web");
+      const readRouteEdit = async () => {
+        const { state } = await mobileClients.composerDraft.getComposerDraft({ ...scope, includeDraft: true, supportsRouteReferences: true });
+        return { revision: state?.revision, spans: state?.draft?.spans };
+      };
+      await expect.poll(readRouteEdit, { timeout: 15_000 }).toEqual({ revision: routes.revision + 1n,
+        spans: [...routes.draft.spans.slice(0, -1), expect.objectContaining({ value: { case: "text", value: " Draft notes verified from Web" } })] });
       expect(fixture.application.store.listRuns({ sessionId })).toEqual([]);
     } finally { await browser.close(); }
   } finally { await fixture.close(); }

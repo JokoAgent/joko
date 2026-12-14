@@ -646,8 +646,20 @@ final class JokoConnectionUITests: XCTestCase {
             XCTAssertTrue(title.exists, "Both revisions must appear on the original task.")
             screenshot("13-paired-draft-\(phase)")
         }
+        let routes = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/routes", method: "POST"))
+        XCTAssertEqual(routes["verified"], "true")
+        for label in ["Task link Original draft task", "Project link Original draft project", "Workspace path docs"] {
+            let chip = app.webViews.buttons[label].firstMatch
+            XCTAssertTrue(chip.waitForExistence(timeout: 20), "The paired composer must render \(label).")
+        }
+        if !app.keyboards.firstMatch.exists {
+            composer.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9)).tap()
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        composer.typeText("Verified native draft")
+        screenshot("13-paired-draft-routes")
         let clear = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear", method: "POST"))
-        XCTAssertEqual(clear["verified"], "true")
+        XCTAssertEqual(clear["verified"], "true", "The real node must read back all three references after the iOS edit.")
         wait(composer, "value == nil OR value IN {'', 'Task message', 'Message Joko…', 'Type a message or hold to talk'}", timeout: 20)
         screenshot("13-paired-draft-cleared")
         tap(composer, atCenter: true)

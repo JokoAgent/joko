@@ -12,7 +12,7 @@ import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type A
 import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
-import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
+import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
@@ -26,7 +26,7 @@ const evidenceSteps = {
   "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled", "adb-window-and-activity-focus"] },
   "task-actions-menu": { action: "menu", assertions: ["complete-task-actions", "actions-within-viewport"] },
   "send-native-input": { action: "text-entry", assertions: ["one-completed-run", "exact-fixture-dispatch", "one-active-mobile-connection", "persisted-timeline", "owner-generation-consistent"] },
-  "receive-consecutive-paired-drafts": { action: "draft-sync", assertions: ["first-revision-visible", "second-revision-visible-on-original-task", "no-extra-run"] },
+  "receive-consecutive-paired-drafts": { action: "draft-sync", assertions: ["first-revision-visible", "second-revision-visible-on-original-task", "route-references-survive-native-edit", "no-extra-run"] },
   "tap-conversation-share-row": { action: "gesture", assertions: ["select-from-message-menu", "body-tap-deselects", "body-tap-reselects", "cancel-restores-task"] },
   "quote-selected-message-text": { action: "gesture", assertions: ["system-selection-menu-action", "exact-user-and-assistant-text-in-draft", "no-dispatch-from-quoting"] },
   "open-image-gallery": { action: "resource-navigation", assertions: ["gallery-visible", "image-decoded", "gallery-retained-across-observations"] },
@@ -414,6 +414,12 @@ async function runNativeScenario(): Promise<void> {
   await waitForDraftText(firstNativePairedDraft);
   pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, secondNativePairedDraft);
   await waitForDraftText(secondNativePairedDraft);
+  const routes = await pairedDraft.writeRoutes(pairedDraftRevision, "images");
+  for (const label of [`Task link ${pairedTaskLinkLabel}`, `Project link ${pairedProjectLinkLabel}`, "Workspace path images"]) {
+    await waitNode(node => node.enabled && (node.contentDescription === label || node.text === label), label);
+  }
+  await fill("Task message", nativePairedRouteEdit);
+  pairedDraftRevision = await pairedDraft.waitForMobileRouteEdit(routes.draft, routes.revision);
   await pairedDraft.write(pairedDraftRevision);
   await waitForDraftText("");
   await waitNode(node => node.text === taskName, "original task title after receiving both paired revisions");

@@ -486,7 +486,7 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
-const pairedDraftPhases = ["first", "second", "clear", "reply"];
+const pairedDraftPhases = ["first", "second", "routes", "clear", "reply"];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {

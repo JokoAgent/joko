@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { equals } from "@bufbuild/protobuf";
-import { capabilityNames, decodeModelSpeed, DeviceKind, ModelSelectionSchema, RunState } from "@joko/contracts";
+import { capabilityNames, decodeModelSpeed, DeviceKind, ModelSelectionSchema, RunState, type PairedComposerDraft } from "@joko/contracts";
 import type { AdapterContext, PromptInput } from "@joko/core";
 
 import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
@@ -83,11 +83,12 @@ async function observePdfTask(): Promise<void> {
 
     const pairedDraft = nativeMobileDraftFixture(fixture, manager, sessionId);
     let draftRevision: bigint | undefined;
+    let routeDraft: PairedComposerDraft | undefined;
     observePairedDraft = message => {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
         || !("kind" in message) || message.kind !== "paired-draft-read" || !("phase" in message)) return;
       const { phase } = message;
-      if (phase !== "first" && phase !== "second" && phase !== "clear" && phase !== "reply") return;
+      if (phase !== "first" && phase !== "second" && phase !== "routes" && phase !== "clear" && phase !== "reply") return;
       const reply = (verified: boolean, text = ""): void => {
         if (process.connected) process.send?.({ kind: "paired-draft-receipt", phase, verified, text });
       };
@@ -97,6 +98,16 @@ async function observePdfTask(): Promise<void> {
         if (phase === "reply") {
           await pairedDraft.waitForMobileText("Quartz", draftRevision);
           return "Quartz";
+        }
+        if (phase === "routes") {
+          const routes = await pairedDraft.writeRoutes(draftRevision, "docs");
+          routeDraft = routes.draft;
+          draftRevision = routes.revision;
+          return;
+        }
+        if (phase === "clear") {
+          if (!routeDraft) throw new Error("The structured draft was not published.");
+          draftRevision = await pairedDraft.waitForMobileRouteEdit(routeDraft, draftRevision);
         }
         const text = phase === "first" ? firstNativePairedDraft : phase === "second" ? secondNativePairedDraft : undefined;
         draftRevision = await pairedDraft.write(draftRevision, text);
