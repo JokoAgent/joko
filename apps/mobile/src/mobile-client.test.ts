@@ -2661,9 +2661,9 @@ describe("mobile external history navigation", () => {
 
     const imported = create(SessionSchema, { ...snapshot.sessions[0]!, sessionId, displayName: job.items[0]!.title });
     const owner = create(SnapshotSchema, { ...snapshot, sessions: [...snapshot.sessions, imported] });
-    const detail = create(SnapshotSchema, { ...snapshot, sessions: [imported], scope: {
-      kind: { case: "session", value: { sessionId } }
-    }, timeline: [create(EventSchema, { eventId: "original-codex-reply", sessionId })] });
+    const detail = create(SnapshotSchema, { ...snapshot, sessions: [imported], scope: create(SnapshotScopeSchema, {
+      kind: { case: "session", value: create(SessionSnapshotScopeSchema, { sessionId }) }
+    }), timeline: [create(EventSchema, { eventId: "original-codex-reply", identity: create(EventIdentitySchema, { sessionId }) })] });
     vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: owner });
     let release!: () => void;
     vi.mocked(network.readSession).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(detail); }));
