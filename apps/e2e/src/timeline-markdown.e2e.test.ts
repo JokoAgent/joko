@@ -102,6 +102,11 @@ describe("mounted Timeline Markdown documents", () => {
       });
       await page.goto(`${active.baseUrl}/#/tasks/${encodeURIComponent(id)}`);
       await pairMountedNode(page, active, label);
+      const taskRow = page.locator(`.sidebar .session-row__main[data-session-id="${id}"]`).first();
+      const timeline = page.locator(`.timeline[data-timeline-session-id="${id}"]`);
+      await taskRow.waitFor();
+      if (!await timeline.isVisible()) await taskRow.click();
+      await timeline.waitFor();
       const originalPair = store.listConnections().find(connection => connection.state === "active" && connection.name === label)!;
       const seen = "The original completion becomes visible offline";
       await send(seen);
@@ -109,7 +114,7 @@ describe("mounted Timeline Markdown documents", () => {
       const cursor = original!.attentionCursor!;
       const indicator = page.locator(`.sidebar .session-row:has([data-session-id="${id}"]) [data-sidebar-right-status="done"]`).first();
       await indicator.waitFor();
-      await page.getByRole("main", { name: title, exact: true }).locator(".timeline").getByText(seen, { exact: true }).waitFor();
+      await timeline.getByText(`Reply from ${profile.id}: ${seen}`, { exact: true }).waitFor();
       release = active.suspendPublicClientConnection(originalPair.id);
       await context.setOffline(true);
       await page.locator(".offline-banner").waitFor({ timeout: 20_000 });
