@@ -23,11 +23,15 @@ mountedIt("keeps a touch model choice under the same point during the fade and a
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
     await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`);
     await pairMountedNode(page, fixture, "Touch model editor");
-    const drawerClose = page.locator(".sidebar.is-open").getByRole("button", { name: "Close navigation", exact: true });
-    if (await drawerClose.isVisible()) await drawerClose.tap();
     await page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`).waitFor();
     const details = page.locator(".inspector-dock-layout");
     await details.waitFor({ state: "attached" });
+    const navigationScrim = page.locator("button.panel-scrim--navigation");
+    if (await navigationScrim.isVisible()) {
+      const scrimBounds = (await navigationScrim.boundingBox())!;
+      await navigationScrim.tap({ position: { x: scrimBounds.width - 8, y: scrimBounds.height / 2 } });
+      await navigationScrim.waitFor({ state: "hidden" });
+    }
     const closeDetails = details.getByRole("button", { name: "Close details", exact: true });
     if (await closeDetails.isVisible()) {
       await closeDetails.tap();
