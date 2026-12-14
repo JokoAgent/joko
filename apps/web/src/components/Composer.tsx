@@ -1118,6 +1118,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     if (ownerDocument === undefined || ownerWindow === null || ownerWindow === undefined || surface === undefined) return;
     const guard = operationGuardRef.current;
     const owner = guard.capture(session.id);
+    const profile = controller.state.activeProfile;
+    // Opening a saved draft must not replace its pending paired edit with a local-only save.
+    if (owner.draftRevision === 0 && !failedComposerDraftSave(profile?.serverId, profile?.id, session.id, voiceDictionaryOwnerKey, ownerDocument)) return;
     const draft = {
       text,
       ...(voiceDictation && text.trim() !== "" ? { voiceDictation: true } : {}),
@@ -1140,12 +1143,12 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       && sameObjectiveInvocationDraft(persistedRewind.draft, draft)) return;
     persistedRewindDraftRef.current = undefined;
     const pending: PendingComposerDraftSave = {
-      ...(owner.draftRevision > 0 && session.composerDraftSync && !guest && partnerDraftEligible && !effectiveBashMode
+      ...(session.composerDraftSync && !guest && partnerDraftEligible && !effectiveBashMode
         && !rewindDraftContinuation && !submissionKind && !voiceActive
         ? { paired: { backendId: session.backendId, targetId: session.targetId, generation: session.generation } } : {}),
       ownerKey: voiceDictionaryOwnerKey,
-      serverId: controller.state.activeProfile?.serverId,
-      profileId: controller.state.activeProfile?.id,
+      serverId: profile?.serverId,
+      profileId: profile?.id,
       surface,
       ownerDocument,
       sessionId: session.id,

@@ -126,8 +126,11 @@ mounted("publishes the retained draft on the original task after leaving the off
     await expect.poll(() => retainedPairedDraft(page, sessionId)).toMatchObject({ pending: { id: sessionId, backendId, targetId, generation } });
     await openTask();
     await expect.poll(() => editor.textContent(), { timeout: 10_000 }).toBe(text);
+    const retained = await retainedPairedDraft(page, sessionId);
+    expect(retained).toMatchObject({ checkpoint: revision.toString(), pending: { id: sessionId, backendId, targetId, generation } });
     await leaveTask();
     await editor.waitFor({ state: "detached" });
+    expect(await retainedPairedDraft(page, sessionId)).toEqual(retained);
     await context.close(); context = undefined;
     expect(await read()).toMatchObject({ revision, draft: { spans: [{ value: { case: "text", value: baseline } }] } });
 
