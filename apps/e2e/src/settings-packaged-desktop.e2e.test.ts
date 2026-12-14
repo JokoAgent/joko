@@ -15,6 +15,7 @@ import { _electron, type ElectronApplication, type Locator, type Page } from "pl
 import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
+import { withExternalHistoryProductFixture } from "./external-history-product-fixture.js";
 import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID } from "./real-pi-fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
@@ -58,6 +59,15 @@ afterEach(async ({ task }) => {
     }
   }
 }, 90_000);
+
+packagedIt("imports original histories from the packaged Home and the current project's Settings entry", { timeout: 150_000 }, async () => {
+  await withExternalHistoryProductFixture(undefined, async (source, verifyImports) => {
+    const { application } = await launchSettingsDesktop();
+    const page = await application.firstWindow();
+    await pairSettingsDesktop(page, source);
+    await verifyImports(page);
+  });
+});
 
 windowsPackagedIt("opens an invitation from another node in the packaged guest task and sends its first attributed input", { timeout: 150_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "packaged-guest-home" });
@@ -903,7 +913,7 @@ async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: 
   return { application: desktop, profilePath, startupReceipt: `${startupEnvironment.JOKO_DESKTOP_SMOKE_RESULT}.startup.json` };
 }
 
-async function pairSettingsDesktop(main: Page, activeFixture: OrchestratorE2eFixture): Promise<void> {
+async function pairSettingsDesktop(main: Page, activeFixture: Pick<OrchestratorE2eFixture, "anonymous" | "baseUrl" | "pairingCode">): Promise<void> {
   const challenge = await activeFixture.anonymous.connection.beginPairing({ deviceDisplayName: "Settings Desktop" });
   if (challenge.challenge === undefined) throw new Error("Settings Desktop pairing returned no challenge.");
   await main.locator(".connection-screen").waitFor({ state: "visible", timeout: 30_000 });
