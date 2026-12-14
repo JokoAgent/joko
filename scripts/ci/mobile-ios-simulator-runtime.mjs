@@ -658,10 +658,11 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
     ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots, runtimeHandoffScreenshot] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots];
-  const progressNames = new Set([...names, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
+  const homeSearchScreenshot = "11-home-search-above-keyboard";
+  const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
     "11-pdf-address-and-key-confirmed", "11-pdf-identity-check-tapped", "11-pdf-identity-confirmed", "11-pdf-pairing-available",
-    "11-pdf-pairing-request-tapped", "11-pdf-pairing-code-issued", "11-pdf-pairing-submitted", "11-pdf-paired-task-visible", "11-home-search-above-keyboard",
+    "11-pdf-pairing-request-tapped", "11-pdf-pairing-code-issued", "11-pdf-pairing-submitted", "11-pdf-paired-task-visible",
     "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
     "11-pdf-find-opened", "11-pdf-find-submitted",
     "11-pdf-task-read-retried", "11-pdf-header-role-retry-tapped", "11-pdf-partner-read-retry-tapped",
@@ -778,6 +779,9 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     }
     stage = "Apple UI-test evidence export";
     save("gui-summary.json", summary);
+    if (verifyWorkspacePdf && summary.devicesAndConfigurations?.some(({ device }) => Number.parseInt(device?.osVersion, 10) >= 26)) {
+      names.push(homeSearchScreenshot);
+    }
     await command("xcrun", ["xcresulttool", "export", "attachments", "--path", xcresult, "--output-path", screenshots], { timeout: 60_000 });
     const files = readdirSync(screenshots, { recursive: true });
     const attachments = files.filter(name => name.endsWith(".json")).flatMap((name) => {

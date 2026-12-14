@@ -512,7 +512,7 @@ final class JokoConnectionUITests: XCTestCase {
         }
         if #available(iOS 26.0, *) {
             let search = app.textFields["home.search.input"].firstMatch
-            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            XCTAssertTrue(search.waitForExistence(timeout: 10), "The paired Home must expose the bottom task search.")
             XCTAssertGreaterThan(search.frame.midY, task.frame.midY, "Home search must sit below the task list.")
             tap(search)
             let keyboard = app.keyboards.firstMatch
@@ -522,10 +522,15 @@ final class JokoConnectionUITests: XCTestCase {
             search.typeText("no match for this fixture")
             wait(task, "exists == false")
             replace(search, with: "workspace PDF")
-            XCTAssertTrue(task.waitForExistence(timeout: 15), "Search must expose the exact task while the keyboard is present.")
-            XCTAssertTrue(keyboard.exists)
-            XCTAssertTrue(task.isHittable)
-            reportCheckpoint("11-home-search-above-keyboard")
+            let resultReady = NSPredicate { _, _ in
+                guard keyboard.exists, task.exists, task.isEnabled, task.isHittable else { return false }
+                return !task.frame.isEmpty && task.frame.maxY <= keyboard.frame.minY + 2
+                    && search.frame.maxY <= keyboard.frame.minY + 2
+            }
+            let result = XCTNSPredicateExpectation(predicate: resultReady, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 15), .completed,
+                           "Search must expose the selectable original task and keep the search field above the open native keyboard.")
+            screenshot("11-home-search-above-keyboard")
         }
         tap(task)
         reportCheckpoint("11-pdf-original-task-tapped")
