@@ -45,7 +45,19 @@ mountedIt("keeps a touch model choice under the same point during the fade and a
     const row = panel.getByRole("option", { name: /Test Multimodal/u });
     const configuration = page.getByRole("group", { name: "Configure model", exact: true });
     await trigger.tap();
-    await panel.getByRole("button", { name: "Try another layout", exact: true }).tap();
+    try {
+      await panel.getByRole("button", { name: "Try another layout", exact: true }).tap();
+    } catch (error) {
+      const bounds = await page.evaluate(() => {
+        const dialog = document.querySelector<HTMLElement>(".model-picker--morph");
+        const footer = dialog?.querySelector("footer");
+        const viewport = visualViewport;
+        return { dialog: dialog?.getBoundingClientRect().toJSON(), footer: footer?.getBoundingClientRect().toJSON(),
+          viewport: viewport && [viewport.offsetLeft, viewport.offsetTop, viewport.width, viewport.height],
+          contentScroll: dialog?.firstElementChild?.scrollTop, state: dialog?.dataset.state };
+      });
+      throw new Error(`The layout button could not receive its touch: ${JSON.stringify(bounds)}`, { cause: error });
+    }
     await row.waitFor();
     await page.keyboard.press("Escape");
     await panel.waitFor({ state: "detached" });

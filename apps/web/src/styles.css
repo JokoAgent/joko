@@ -5284,7 +5284,7 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
   color: var(--text);
   animation: morph-popover-in 160ms ease-out;
 }
-.model-picker--morph { min-width: 0; display: block; animation: none; }
+.model-picker--morph { min-width: 0; min-height: 0; display: block; animation: none; }
 .model-picker--morph > .morph-popover__content { min-height: 0; height: 100%; display: grid; grid-template-rows: 44px minmax(0, 1fr) 34px; }
 
 .model-picker__header {

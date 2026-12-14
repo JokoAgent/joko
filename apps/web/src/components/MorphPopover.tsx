@@ -8,10 +8,18 @@ const FOCUSABLE = "[data-morph-autofocus]:not([disabled]), input:not([disabled])
 const MORPH_DURATION_MS = 160;
 const SIDE_GAP = 6;
 const VIEWPORT_PADDING = 8;
+const FADE_PANEL_PREFERRED_HEIGHT = 260;
 
 interface MorphAppearance {
   readonly backgroundColor: string;
   readonly borderColor: string;
+}
+
+interface DockedSize {
+  readonly width: number;
+  readonly height: number;
+  readonly side: "top" | "bottom";
+  readonly viewport: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
 }
 
 export const MORPH_CONTENT_RESIZE_EVENT = "joko:morph-content-resize";
@@ -104,29 +112,37 @@ export function MorphPopover({
     setOwnerDocument((current) => current === nextDocument ? current : nextDocument);
   }, []);
 
-  const measure = useCallback((panel: HTMLDivElement, triggerRect: DOMRect, ownerWindow: Window): { readonly width: number; readonly height: number } => {
+  const measure = useCallback((panel: HTMLDivElement, triggerRect: DOMRect, ownerWindow: Window): DockedSize => {
     const previousTransition = panel.style.transition;
     const previousWidth = panel.style.width;
     const previousHeight = panel.style.height;
     panel.style.transition = "none";
     panel.style.width = "max-content";
     panel.style.height = "auto";
-    const viewportWidth = Math.max(0, ownerWindow.innerWidth - VIEWPORT_PADDING * 2);
+    const visual = motion === "fade" ? ownerWindow.visualViewport : undefined;
+    const left = visual?.offsetLeft ?? 0, top = visual?.offsetTop ?? 0;
+    const viewport = { left, top, right: left + (visual?.width ?? ownerWindow.innerWidth),
+      bottom: top + (visual?.height ?? ownerWindow.innerHeight) };
+    const viewportWidth = Math.max(0, viewport.right - viewport.left - VIEWPORT_PADDING * 2);
     const width = Math.min(
       Math.max(panelWidth, triggerRect.width),
       viewportWidth
     );
     panel.style.width = `${width}px`;
-    const availableHeight = side === "top"
-      ? triggerRect.top - SIDE_GAP - VIEWPORT_PADDING
-      : ownerWindow.innerHeight - triggerRect.bottom - SIDE_GAP - VIEWPORT_PADDING;
-    const naturalHeight = Math.max(panel.offsetHeight, contentRef.current?.scrollHeight ?? 0, triggerRect.height);
-    const height = Math.max(0, Math.min(naturalHeight, Math.max(0, availableHeight), 520));
+    const maximumHeight = Math.max(0, viewport.bottom - viewport.top - VIEWPORT_PADDING * 2);
+    const roomAbove = Math.min(maximumHeight, triggerRect.top - viewport.top - SIDE_GAP - VIEWPORT_PADDING);
+    const roomBelow = Math.min(maximumHeight, viewport.bottom - triggerRect.bottom - SIDE_GAP - VIEWPORT_PADDING);
+    const naturalHeight = Math.max(panel.offsetHeight, contentRef.current?.scrollHeight ?? 0, triggerRect.height,
+      motion === "fade" ? FADE_PANEL_PREFERRED_HEIGHT : 0);
+    const availableHeight = side === "top" ? roomAbove : roomBelow;
+    const oppositeHeight = side === "top" ? roomBelow : roomAbove;
+    const flip = motion === "fade" && availableHeight < FADE_PANEL_PREFERRED_HEIGHT && oppositeHeight > availableHeight;
+    const height = Math.max(0, Math.min(naturalHeight, flip ? oppositeHeight : availableHeight, 520));
     panel.style.transition = previousTransition;
     panel.style.width = previousWidth;
     panel.style.height = previousHeight;
-    return { width, height };
-  }, [panelWidth, side]);
+    return { width, height, side: flip ? side === "top" ? "bottom" : "top" : side, viewport };
+  }, [motion, panelWidth, side]);
 
   const applyTriggerGeometry = useCallback((panel: HTMLDivElement, rect: DOMRect, ownerWindow: Window, root?: HTMLDivElement): void => {
     panel.style.left = align === "start" ? `${rect.left}px` : "auto";
@@ -145,11 +161,12 @@ export function MorphPopover({
     }
   }, [align, side]);
 
-  const applyDockedGeometry = useCallback((panel: HTMLDivElement, rect: DOMRect, size: { readonly width: number; readonly height: number }, ownerWindow: Window): void => {
+  const applyDockedGeometry = useCallback((panel: HTMLDivElement, rect: DOMRect, size: DockedSize, ownerWindow: Window): void => {
     const desiredLeft = align === "end" ? rect.right - size.width : rect.left;
-    const maximumLeft = Math.max(VIEWPORT_PADDING, ownerWindow.innerWidth - VIEWPORT_PADDING - size.width);
-    const left = Math.min(Math.max(desiredLeft, VIEWPORT_PADDING), maximumLeft);
-    if (align === "end") {
+    const minimumLeft = size.viewport.left + VIEWPORT_PADDING;
+    const maximumLeft = Math.max(minimumLeft, size.viewport.right - VIEWPORT_PADDING - size.width);
+    const left = Math.min(Math.max(desiredLeft, minimumLeft), maximumLeft);
+    if (align === "end" && motion === "morph") {
       panel.style.left = "auto";
       panel.style.right = `${Math.max(VIEWPORT_PADDING, ownerWindow.innerWidth - left - size.width)}px`;
     } else {
@@ -158,16 +175,22 @@ export function MorphPopover({
     }
     panel.style.width = `${size.width}px`;
     panel.style.height = `${size.height}px`;
-    if (side === "top") panel.style.bottom = `${ownerWindow.innerHeight - rect.top + SIDE_GAP}px`;
+    if (motion === "fade") {
+      const desiredTop = size.side === "top" ? rect.top - SIDE_GAP - size.height : rect.bottom + SIDE_GAP;
+      const minimumTop = size.viewport.top + VIEWPORT_PADDING;
+      const maximumTop = Math.max(minimumTop, size.viewport.bottom - VIEWPORT_PADDING - size.height);
+      panel.style.top = `${Math.min(Math.max(desiredTop, minimumTop), maximumTop)}px`;
+      panel.style.bottom = "auto";
+    } else if (side === "top") panel.style.bottom = `${ownerWindow.innerHeight - rect.top + SIDE_GAP}px`;
     else panel.style.top = `${rect.bottom + SIDE_GAP}px`;
     panel.style.borderRadius = "";
     panel.style.boxShadow = "";
     panel.style.backgroundColor = panelAppearanceRef.current.backgroundColor;
     panel.style.borderColor = panelAppearanceRef.current.borderColor;
     panel.style.opacity = "1";
-  }, [align, side]);
+  }, [align, motion, side]);
 
-  const syncPanelToContent = useCallback((): void => {
+  const syncPanelToContent = useCallback((viewportChanged = false): void => {
     const panel = panelRef.current;
     const rect = triggerRectRef.current;
     if (panel === null || rect === undefined) return;
@@ -176,7 +199,7 @@ export function MorphPopover({
     const size = measure(panel, rect, ownerWindow);
     const currentWidth = panel.offsetWidth;
     const currentHeight = panel.offsetHeight;
-    if (Math.abs(size.width - currentWidth) <= 1 && Math.abs(size.height - currentHeight) <= 1) return;
+    if (!viewportChanged && Math.abs(size.width - currentWidth) <= 1 && Math.abs(size.height - currentHeight) <= 1) return;
     applyDockedGeometry(panel, rect, size, ownerWindow);
   }, [applyDockedGeometry, measure]);
 
@@ -296,14 +319,20 @@ export function MorphPopover({
       });
     };
     const observer = new ResizeObserverConstructor(requestSync);
+    const viewport = motion === "fade" ? ownerWindow.visualViewport : undefined;
+    const syncViewport = () => { if (settledRef.current) syncPanelToContent(true); };
     observer.observe(content);
     content.addEventListener(MORPH_CONTENT_RESIZE_EVENT, requestSync);
+    viewport?.addEventListener("resize", syncViewport);
+    viewport?.addEventListener("scroll", syncViewport);
     return () => {
       if (frame !== undefined) ownerWindow.cancelAnimationFrame(frame);
       observer.disconnect();
       content.removeEventListener(MORPH_CONTENT_RESIZE_EVENT, requestSync);
+      viewport?.removeEventListener("resize", syncViewport);
+      viewport?.removeEventListener("scroll", syncViewport);
     };
-  }, [mounted, open, ownerDocument, syncPanelToContent]);
+  }, [mounted, open, motion, ownerDocument, syncPanelToContent]);
 
   useEffect(() => {
     if (!mounted || !open) return;
