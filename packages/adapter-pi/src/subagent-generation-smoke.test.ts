@@ -58,6 +58,84 @@ describe("real managed Pi subagent smoke", () => {
     }
   });
 
+  it("reports common observed thinking for homogeneous batches and omits effort/model for mixed batches with real Pi children", { timeout: 90_000 }, async () => {
+    const runBatchCase = async (batchTasks: readonly Record<string, unknown>[]) => {
+      const requests: Record<string, unknown>[] = [];
+      const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-batch-thinking-"));
+      const target: TargetDescriptor = {
+        id: "real-pi-batch-thinking", backendId: "pi", displayName: "Real Pi batch thinking",
+        workspaceRoot: await mkdtemp(join(tmpdir(), "joko-pi-batch-workspace-")), managed: true, trusted: false
+      };
+      const server = await startSubagentProvider(requests, "fixture", 10, "/v1", "plain-child", {
+        background: false,
+        tasks: batchTasks,
+        timeoutSeconds: 30
+      });
+      const adapter = createPiAdapter({
+        agentHome, sessionRoot: agentHome,
+        providers: [{
+          id: "subagent-smoke", baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+          api: "openai-completions", keyless: true,
+          models: [
+            { id: "subagent-smoke-model", name: "Reasoning parent", reasoning: true, contextWindow: 16_384, maxTokens: 1_024 },
+            { id: "plain-child", name: "Plain child", reasoning: false, contextWindow: 16_384, maxTokens: 1_024 }
+          ]
+        }]
+      });
+      const sink = new SubagentEventSink();
+      const context = subagentContext(target, sink);
+      try {
+        const binding = await adapter.createSession({
+          target, providerId: "subagent-smoke", modelId: "subagent-smoke-model", effort: "high", fastMode: false, permissionMode: "ask"
+        }, context);
+        await adapter.send({
+          text: "Run the two foreground scout tasks in one batch.", images: [], files: [], mentions: [], disposition: "prompt"
+        }, { ...context, binding });
+        await sink.waitFor(event => event.type === "done", "batch parent completion");
+        const completedRuns = new Map<string, Extract<EventPayload, { type: "subagent_run" }>["run"]>();
+        for (const item of batchTasks) {
+          const childId = `joko-subagent-smoke-call:${String(item["id"])}`;
+          const completed = await sink.waitFor(
+            (event): event is Extract<EventPayload, { type: "subagent_run" }> =>
+              event.type === "subagent_run" && event.run.id === childId && event.run.state === "completed",
+            `child completion ${childId}`
+          );
+          completedRuns.set(childId, completed.run);
+        }
+        const batchEvent = sink.events.findLast(
+          (event): event is Extract<EventPayload, { type: "background_task" }> =>
+            event.type === "background_task" && event.taskId === "joko-subagent-smoke-call" && event.state === "completed"
+        );
+        return { completedRuns, batchEvent };
+      } finally {
+        await adapter.dispose().catch(() => undefined);
+        await closeServer(server);
+      }
+    };
+
+    const mixed = await runBatchCase([
+      { id: "plain", agent: "scout", task: "First plain child.", provider: "subagent-smoke", model: "plain-child" },
+      { id: "reasoning", agent: "scout", task: "Second reasoning child.", provider: "subagent-smoke", model: "subagent-smoke-model", thinking: "high" }
+    ]);
+    expect(mixed.completedRuns.get("joko-subagent-smoke-call:plain")?.route).toEqual({
+      providerId: "subagent-smoke", modelId: "plain-child", thinkingLevel: "off"
+    });
+    expect(mixed.completedRuns.get("joko-subagent-smoke-call:reasoning")?.route).toEqual({
+      providerId: "subagent-smoke", modelId: "subagent-smoke-model", thinkingLevel: "high"
+    });
+    expect(mixed.batchEvent).toBeDefined();
+    expect(mixed.batchEvent?.detail).toContain("all tasks completed");
+    expect(mixed.batchEvent?.detail).not.toContain("effort ");
+    expect(mixed.batchEvent?.detail).not.toContain("model ");
+
+    const homogeneous = await runBatchCase([
+      { id: "first", agent: "scout", task: "First plain child.", provider: "subagent-smoke", model: "plain-child" },
+      { id: "second", agent: "scout", task: "Second plain child.", provider: "subagent-smoke", model: "plain-child" }
+    ]);
+    expect(homogeneous.batchEvent?.detail).toContain("model subagent-smoke/plain-child");
+    expect(homogeneous.batchEvent?.detail).toContain("effort off");
+  });
+
   it("runs a durable background child against a local fake provider with stable sessions and no ambient resources or credential disclosure", { timeout: 75_000 }, async () => {
     const credentialCanary = "joko-subagent-secret-canary-value";
     const requests: Record<string, unknown>[] = [];
@@ -381,7 +459,8 @@ async function startSubagentProvider(
   credentialCanary: string,
   childDelayMs = 100,
   basePath = "/v1",
-  foregroundModel?: string
+  foregroundModel?: string,
+  foregroundCall?: Record<string, unknown>
 ): Promise<Server> {
   let parentRequestCount = 0;
   const server = createServer((request, response) => {
@@ -397,7 +476,7 @@ async function startSubagentProvider(
       if (requestToolNames(body).includes("subagent")) {
         parentRequestCount += 1;
         if (parentRequestCount === 1) {
-          writeToolCall(response, {
+          writeToolCall(response, foregroundCall ?? {
             agent: "scout",
             task: "Return one short conclusion without invoking tools.",
             ...(foregroundModel === undefined ? { background: true } : { background: false, provider: "subagent-smoke", model: foregroundModel }),

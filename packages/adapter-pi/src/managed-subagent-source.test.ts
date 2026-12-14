@@ -314,6 +314,65 @@ describe("managed Pi subagent extension", () => {
     }
   });
 
+  it("computes common observed thinking and model for delegated batches instead of copying the last child", () => {
+    const helpers = batchActivityHelpers();
+    const makeJob = (id: string, provider: string, model: string, observedThinking: string | undefined, startedAt: number, endedAt: number, toolUses: number) => ({
+      id,
+      parentTaskId: "batch-call-1",
+      agent: "scout",
+      task: `Task ${id}`,
+      route: { provider, model, effort: "high" },
+      observedThinking,
+      profile: { toolClass: "read", readOnly: true },
+      background: false,
+      timeoutMs: 30_000,
+      toolUses,
+      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: 0.01 },
+      startedAt,
+      endedAt,
+      durationMs: endedAt - startedAt,
+      turnCount: 1
+    });
+
+    const single = makeJob("batch-call-1:step-1", "alpha", "reasoning", "low", 100, 150, 2);
+    expect(helpers.batchActivityOf([single], "completed", "all tasks completed")).toMatchObject({
+      taskId: "batch-call-1:step-1",
+      parentTaskId: "batch-call-1",
+      model: "alpha/reasoning",
+      effort: "low"
+    });
+
+    const lowJob = makeJob("batch-call-1:step-1", "alpha", "reasoning", "low", 100, 150, 2);
+    const highJob = makeJob("batch-call-1:step-2", "alpha", "reasoning", "high", 120, 210, 3);
+    const mixedThinking = helpers.batchActivityOf([lowJob, highJob], "completed", "all tasks completed");
+    expect(mixedThinking).toMatchObject({
+      taskId: "batch-call-1",
+      parentTaskId: undefined,
+      model: "alpha/reasoning",
+      effort: undefined,
+      toolUses: 5,
+      startedAt: 100,
+      endedAt: 210,
+      durationMs: 110,
+      usage: { input: 20, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 30, cost: 0.02 }
+    });
+
+    const unconfirmedJob = makeJob("batch-call-1:step-2", "alpha", "reasoning", undefined, 120, 210, 1);
+    expect(helpers.batchActivityOf([lowJob, unconfirmedJob], "completed", "all tasks completed")?.effort).toBeUndefined();
+
+    const sameThinkingOtherModel = makeJob("batch-call-1:step-2", "alpha", "plain", "low", 120, 200, 1);
+    expect(helpers.batchActivityOf([lowJob, sameThinkingOtherModel], "completed", "all tasks completed")).toMatchObject({
+      model: undefined,
+      effort: "low"
+    });
+
+    const sameThinkingSameModel = makeJob("batch-call-1:step-2", "alpha", "reasoning", "low", 120, 200, 1);
+    expect(helpers.batchActivityOf([lowJob, sameThinkingSameModel], "completed", "all tasks completed")).toMatchObject({
+      model: "alpha/reasoning",
+      effort: "low"
+    });
+  });
+
   it("forks the published Pi projection after successive compactions and a branch change", () => {
     const sessionManager = SessionManager.inMemory();
     sessionManager.appendMessage({ role: "user", content: "Old raw instructions", timestamp: 1 });
@@ -628,6 +687,25 @@ function invocationHelpers(hostedExecution?: { trust: "owner" | "guest"; provide
     "return { normalizeTasks, routeFromContext, childThinkingArgs, timeoutMs };"
   ].join("\n\n");
   return Function(body)() as InvocationHelpers;
+}
+
+function batchActivityHelpers(): {
+  commonObservedThinking(jobsList: readonly Record<string, unknown>[]): string | undefined;
+  commonRouteModel(jobsList: readonly Record<string, unknown>[]): string | undefined;
+  batchActivityOf(jobsList: readonly Record<string, unknown>[], status: string, summary: string): Record<string, unknown> | undefined;
+} {
+  const start = MANAGED_SUBAGENT_SOURCE.indexOf("function activityOf(job, status, summary)");
+  const end = MANAGED_SUBAGENT_SOURCE.indexOf("\n\nfunction detailedActivityOf", start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const body = [
+    'const MARKER = "__jokoSubagentActivity";',
+    'const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);',
+    'function clampText(value, maximum) { const text = String(value || "").trim(); return text.length <= maximum ? text : text.slice(0, maximum - 1) + "…"; }',
+    MANAGED_SUBAGENT_SOURCE.slice(start, end),
+    "return { commonObservedThinking, commonRouteModel, batchActivityOf };"
+  ].join("\n\n");
+  return Function(body)() as ReturnType<typeof batchActivityHelpers>;
 }
 
 function foregroundApprovalHelpers(): {

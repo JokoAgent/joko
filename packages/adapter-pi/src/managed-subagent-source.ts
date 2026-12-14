@@ -2002,6 +2002,78 @@ function activityOf(job, status, summary) {
   };
 }
 
+function commonObservedThinking(jobsList) {
+  if (!Array.isArray(jobsList) || jobsList.length === 0) return undefined;
+  const level = jobsList[0] && THINKING_LEVELS.has(jobsList[0].observedThinking)
+    ? jobsList[0].observedThinking
+    : undefined;
+  return level && jobsList.every(function (job) { return job && job.observedThinking === level; })
+    ? level
+    : undefined;
+}
+
+function commonRouteModel(jobsList) {
+  if (!Array.isArray(jobsList) || jobsList.length === 0) return undefined;
+  const first = jobsList[0] && jobsList[0].route && jobsList[0].route.provider && jobsList[0].route.model
+    ? jobsList[0].route.provider + "/" + jobsList[0].route.model
+    : undefined;
+  return first && jobsList.every(function (job) {
+    return job && job.route && (job.route.provider + "/" + job.route.model) === first;
+  }) ? first : undefined;
+}
+
+function batchActivityOf(jobsList, status, summary) {
+  if (!Array.isArray(jobsList) || jobsList.length === 0) return undefined;
+  if (jobsList.length === 1) return activityOf(jobsList[0], status, summary);
+  const last = jobsList[jobsList.length - 1];
+  const base = activityOf(last, status, summary);
+  const startedCandidates = jobsList
+    .map(function (job) { return job.startedAt; })
+    .filter(function (value) { return typeof value === "number" && Number.isFinite(value); });
+  const endedCandidates = jobsList
+    .map(function (job) { return job.endedAt; })
+    .filter(function (value) { return typeof value === "number" && Number.isFinite(value); });
+  const startedAt = startedCandidates.length > 0 ? Math.min.apply(null, startedCandidates) : base.startedAt;
+  const isTerminal = status === "completed" || status === "failed" || status === "aborted";
+  const rawEndedAt = endedCandidates.length > 0 ? Math.max.apply(null, endedCandidates) : base.endedAt;
+  const endedAt = isTerminal
+    ? Math.max(typeof startedAt === "number" ? startedAt : 0, typeof rawEndedAt === "number" ? rawEndedAt : Date.now())
+    : rawEndedAt;
+  const totalToolUses = jobsList.reduce(function (sum, job) {
+    return sum + (typeof job.toolUses === "number" && Number.isFinite(job.toolUses) ? job.toolUses : 0);
+  }, 0);
+  const mergedUsage = jobsList.reduce(function (acc, job) {
+    if (!job.usage) return acc;
+    return {
+      input: acc.input + (job.usage.input || 0),
+      output: acc.output + (job.usage.output || 0),
+      cacheRead: acc.cacheRead + (job.usage.cacheRead || 0),
+      cacheWrite: acc.cacheWrite + (job.usage.cacheWrite || 0),
+      totalTokens: acc.totalTokens + (job.usage.totalTokens || 0),
+      cost: acc.cost + (job.usage.cost || 0)
+    };
+  }, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 });
+  const hasUsage = mergedUsage.input > 0 || mergedUsage.output > 0 || mergedUsage.cacheRead > 0
+    || mergedUsage.cacheWrite > 0 || mergedUsage.totalTokens > 0 || mergedUsage.cost > 0;
+  const durationMs = typeof startedAt === "number" && typeof endedAt === "number" && endedAt >= startedAt
+    ? endedAt - startedAt
+    : base.durationMs;
+  return Object.assign({}, base, {
+    taskId: last.parentTaskId || base.taskId,
+    parentTaskId: undefined,
+    agentName: jobsList.map(function (job) { return job.agent; }).join(", ").slice(0, 128),
+    task: jobsList.length + " delegated tasks",
+    model: commonRouteModel(jobsList),
+    effort: commonObservedThinking(jobsList),
+    readOnly: jobsList.every(function (job) { return job.profile && job.profile.readOnly !== false; }),
+    toolUses: totalToolUses,
+    usage: hasUsage ? mergedUsage : undefined,
+    startedAt: startedAt,
+    endedAt: endedAt,
+    durationMs: durationMs
+  });
+}
+
 function detailedActivityOf(job) {
   return Object.assign({}, activityOf(job, job.status, job.summary), {
     result: job.result,
@@ -3012,7 +3084,7 @@ export default function jokoManagedSubagent(pi) {
         }
         return {
           content: [{ type: "text", text: (warning ? warning + "\n\n" : "") + "Started " + launched.length + " durable background subagent task(s). Worker tasks remain write-enabled through the managed approval bridge; other profiles remain read-only. They continue after the parent runtime closes; use subagent_status to list, inspect, wait, cancel, steer, follow_up, or resume them." }],
-          details: Object.assign(activityOf(launched[0], "queued", launched.length + " durable background task(s) queued"), { workerLimitWarning: warning })
+          details: Object.assign(batchActivityOf(launched, "queued", launched.length + " durable background task(s) queued"), { workerLimitWarning: warning })
         };
       }
 
@@ -3026,7 +3098,7 @@ export default function jokoManagedSubagent(pi) {
       const failed = results.filter(function (result) { return result.isError; }).length;
       return {
         content: [{ type: "text", text: (warning ? warning + "\n\n" : "") + fitOutput(sections).join("\n\n") }],
-        details: Object.assign(activityOf(batchJobs[batchJobs.length - 1], failed > 0 ? "failed" : "completed", failed > 0 ? failed + " task(s) failed" : "all tasks completed"), { workerLimitWarning: warning }),
+        details: Object.assign(batchActivityOf(batchJobs, failed > 0 ? "failed" : "completed", failed > 0 ? failed + " task(s) failed" : "all tasks completed"), { workerLimitWarning: warning }),
         isError: failed > 0
       };
     }
