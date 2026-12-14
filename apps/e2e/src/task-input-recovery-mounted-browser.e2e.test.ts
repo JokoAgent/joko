@@ -1,14 +1,19 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { OperationState } from "@joko/contracts";
-import { OrchestratorE2eFixture, pairMountedNode } from "./fixture.js";
+import { OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE, webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
 const mountedIt = browserPath && webDirectory ? it : it.skip;
+const execute = promisify(execFile);
 mountedIt("cold-confirms an admitted input after the original browser lost its response and preserves the subsequent draft", { timeout: 90_000 }, async () => {
   const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
   const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "sending-browser"), {
@@ -130,7 +135,7 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
   } finally { release?.(); await context?.close(); await fixture.close(); }
 });
 
-mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s tasks and submits their first messages after reconnecting outside the editor", { timeout: 120_000 }, async kind => {
+mountedIt.each(["project", "dialogue", "linked worktree"] as const)("creates independent queued %s tasks and submits their first messages after reconnecting outside the editor", { timeout: 120_000 }, async kind => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "input.file", supported: true }] };
   const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [profile] });
   const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "offline-creation-browser"), {
@@ -139,14 +144,30 @@ mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s 
   let context: BrowserContext | undefined, release: (() => void) | undefined;
   try {
     const manager = await fixture.pair("Offline creation inspector"), browserName = "Offline task creator";
-    const targetId = fixture.targetId(), route = kind === "project" ? `#/tasks/new?target=${encodeURIComponent(targetId)}`
-      : `#/tasks/new?dialogue=${encodeURIComponent(PI_LIKE_PROFILE.id)}`;
+    const targetId = fixture.targetId(), route = kind === "dialogue" ? `#/tasks/new?dialogue=${encodeURIComponent(profile.id)}`
+      : `#/tasks/new?target=${encodeURIComponent(targetId)}`;
+    const linkedBranch = "feature/retained-original", linkedPath = join(fixture.rootDirectory, "existing-worktree");
+    if (kind === "linked worktree") {
+      const project = fixture.application.store.getTarget(targetId).descriptor;
+      await fixture.application.sessionHost.registerTarget({ ...project, managed: false }, { workspaceId: "workspace-main" });
+      const git = (...args: string[]) => execute("git", args, { cwd: fixture.workspaceDirectory, windowsHide: true });
+      await git("init", "-b", "main");
+      await writeFile(join(fixture.workspaceDirectory, "tracked.txt"), "original tracked file\n");
+      await git("add", "tracked.txt");
+      await git("-c", "user.name=Worktree owner", "-c", "user.email=owner@example.test", "commit", "-m", "original checkout");
+      await git("worktree", "add", "-b", linkedBranch, linkedPath);
+    }
     context = await openBrowser();
     const page = await context.newPage();
     await page.goto(`${fixture.baseUrl}/${route}`);
     await pairMountedNode(page, fixture, browserName);
     const pane = page.locator(".new-task-page"), editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
     await editor.waitFor();
+    if (kind === "linked worktree") {
+      await pane.locator(".new-task-worktree-capsule__trigger").click();
+      await page.getByRole("listbox", { name: "Existing worktrees", exact: true }).getByRole("button", { name: /feature\/retained-original/u }).click();
+      await pane.locator('[data-worktree-mode="existing"]').waitFor();
+    }
     const paired = fixture.application.store.listConnections().filter(connection => connection.state === "active" && connection.name === browserName);
     expect(paired).toHaveLength(1);
     await context.setOffline(true);
@@ -172,20 +193,26 @@ mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s 
     const retained = await retainedCreations(page);
     expect(retained.map(item => item.text)).toEqual(messages);
     expect(retained[0]?.file).toBe("offline-note.txt");
+    if (kind === "linked worktree") expect(retained.map(item => item.linked)).toEqual(messages.map(() => linkedBranch));
     expect(new Set(retained.flatMap(item => [item.createId, item.firstInputId])).size).toBe(6);
     expect(retained.every(item => !fixture.application.store.findOperation(item.createId)
       && (!item.dialogueTargetId || !fixture.application.store.findOperation(item.dialogueTargetId)))).toBe(true);
     await context.close(); context = undefined;
 
     release(); release = undefined;
+    const host = fixture.application.sessionHost, mutate = host.mutate.bind(host);
+    let withheld = 0;
+    const observer = vi.spyOn(host, "mutate").mockImplementation(async mutation => {
+      const result = await mutate(mutation);
+      if (mutation.kind === "createSession" && mutation.operationId === retained[0]!.createId && withheld++ === 0) {
+        throw new ConnectError("The original creation response was interrupted.", Code.Unavailable);
+      }
+      return result;
+    });
     context = await openBrowser();
     const reopened = await context.newPage();
     await reopened.goto(`${fixture.baseUrl}/#/settings`);
-    const saved = reopened.getByRole("button", { name: "Saved nodes", exact: true });
-    const connect = reopened.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-    await saved.or(connect).or(reopened.locator(".sidebar")).first().waitFor();
-    if (await saved.isVisible()) await saved.click();
-    if (await connect.isVisible()) await connect.click();
+    await reconnectSavedMountedNode(reopened, fixture.baseUrl);
     for (const row of retained.slice(0, 2)) {
       const readOperation = async () => (await manager.clients.operation.getOperation({ operationId: row.createId }).catch(() => undefined))?.operation;
       await expect.poll(async () => (await readOperation())?.state, { timeout: 25_000 }).toBe(OperationState.SUCCEEDED);
@@ -198,6 +225,11 @@ mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s 
         expect(fixture.application.store.getTarget(taskTarget).descriptor).toMatchObject({ managed: true, trusted: false });
         expect(fixture.application.store.getOperation(row.dialogueTargetId!)).toMatchObject({ kind: "createTarget", connectionId: paired[0]!.id,
           status: "completed", response: { resultCase: "target", entityId: taskTarget } });
+      } else if (kind === "linked worktree") {
+        expect(taskTarget).not.toBe(targetId);
+        const checkout = fixture.application.store.getTarget(taskTarget).descriptor;
+        expect(await realpath(checkout.workspaceRoot)).toBe(await realpath(linkedPath));
+        expect((await execute("git", ["branch", "--show-current"], { cwd: checkout.workspaceRoot })).stdout.trim()).toBe(linkedBranch);
       } else expect(taskTarget).toBe(targetId);
       await expect.poll(() => fixture.application.store.listQueueItems({ sessionId: id }).map(item => [item.operationId, item.body.text]), { timeout: 25_000 })
         .toEqual([[row.firstInputId, row.text]]);
@@ -208,6 +240,8 @@ mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s 
           content.case === "file" ? [content.value.sha256Hex] : [])).toEqual([createHash("sha256").update("original offline note").digest("hex")]);
       }
     }
+    expect(withheld).toBe(1);
+    expect(observer.mock.calls.filter(([mutation]) => mutation.kind === "createSession" && mutation.operationId === retained[0]!.createId)).toHaveLength(1);
     expect(new URL(reopened.url()).hash).toContain("/settings");
     expect(fixture.application.store.findOperation(retained[2]!.createId)).toBeUndefined();
     await reopened.evaluate(value => { location.hash = value; }, route);
@@ -218,18 +252,19 @@ mountedIt.each(["project", "dialogue"] as const)("creates independent queued %s 
 });
 
 function retainedCreations(page: Page) {
-  return page.evaluate(() => new Promise<readonly { createId: string; firstInputId: string; text: string; file?: string; dialogueTargetId?: string }[]>((resolve, reject) => {
+  type RetainedCreation = { createId: string; firstInputId: string; text: string; file?: string; dialogueTargetId?: string; linked?: string };
+  return page.evaluate(() => new Promise<readonly RetainedCreation[]>((resolve, reject) => {
     const opening = indexedDB.open("joko-ui");
     opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => {
       const db = opening.result, tx = db.transaction("drafts"), cursor = tx.objectStore("drafts").openCursor();
-      const rows: { createId: string; firstInputId: string; text: string; file?: string; dialogueTargetId?: string; enqueued: number }[] = [];
+      const rows: (RetainedCreation & { enqueued: number })[] = [];
       cursor.onsuccess = () => {
         const row = cursor.result;
         if (!row) return;
         if (String(row.key).startsWith("task-creation-outbox-v1:")) rows.push({ createId: row.value.record.operationId,
           firstInputId: row.value.record.firstInputOperationId, enqueued: row.value.record.enqueuedAt, text: row.value.form.text,
-          file: row.value.form.attachments[0]?.name, dialogueTargetId: row.value.record.dialogueTargetOperationId });
+          file: row.value.form.attachments[0]?.name, dialogueTargetId: row.value.record.dialogueTargetOperationId, linked: row.value.record.linkedWorktree?.branch });
         row.continue();
       };
       tx.oncomplete = () => { db.close(); resolve(rows.sort((a, b) => a.enqueued - b.enqueued)); };
