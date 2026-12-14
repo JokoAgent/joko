@@ -5493,22 +5493,22 @@ describe("mobile Partner private authority", () => {
     };
     const catalog = { directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0,
       updatedAt: 2_000 }, partners: [partner] };
-    network.listPartnerCatalog = vi.fn(async () => catalog);
+    const listCatalog = network.listPartnerCatalog = vi.fn(async () => catalog);
     network.listPartnerSessions = vi.fn(async () => create(ListPartnerSessionsResponseSchema, {
       sessions: [{ partnerId: "partner-a", sessionId: "session", role: PartnerSessionRole.CANONICAL,
         profileVersion: 3n, displayName: "A task", available: true, readOnly: false, deleted: false,
         archived: false, createdAt: { seconds: 1n } }]
     }));
-    network.markPartnerRead = vi.fn(async () => ({ ...partner.activity, unreadReplyCount: 0,
+    const markLegacy = network.markPartnerRead = vi.fn(async () => ({ ...partner.activity, unreadReplyCount: 0,
       readThroughCursor: 4n }));
     const completedReply = clone(EventSchema, messageEvent);
     completedReply.cursor!.sequence = 4n;
     network.readSession = vi.fn(async () => create(SnapshotSchema, { ...snapshot, timeline: [completedReply] }));
-    return { network, partner, catalog, completedReply };
+    return { network, partner, catalog, completedReply, listCatalog, markLegacy };
   }
 
   it("opens a roster Partner only after exact profile and canonical Session revalidation", async () => {
-    const { network, partner, catalog, completedReply } = canonicalPartnerReadNetwork();
+    const { network, partner, catalog, completedReply, listCatalog, markLegacy } = canonicalPartnerReadNetwork();
     const app = client(network, memoryStorage(credential).storage);
     await app.start();
 
@@ -5532,9 +5532,9 @@ describe("mobile Partner private authority", () => {
     await expect(conversation.acknowledge(partner, reply, new AbortController().signal, () => true))
       .resolves.toMatchObject({ readThroughCursor: 4n });
     expect(network.markPartnerRead).toHaveBeenCalledWith(credential, "partner-a", 4n, expect.any(AbortSignal));
-    vi.mocked(network.markPartnerRead).mockClear();
+    markLegacy.mockClear();
     let finish!: (value: typeof catalog) => void;
-    vi.mocked(network.listPartnerCatalog).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    listCatalog.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const late = conversation.acknowledge(partner, reply, new AbortController().signal, () => true);
     app.setForeground(false);
     finish(catalog);
