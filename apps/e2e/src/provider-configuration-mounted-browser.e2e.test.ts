@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
 import { CODEX_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-codex";
 import { PI_MANAGED_PROVIDER_SUPPORT, piProviderModel } from "@joko/adapter-pi";
+import { ProviderApiCompatibility } from "@joko/contracts";
 import type { BackendDescriptor } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -158,13 +159,44 @@ describe("mounted Provider configuration", () => {
     await expect.poll(async () => Promise.all(targets.map(async target => (await readBudget(target)).customized)), { timeout: 10_000 }).toEqual([false, false]);
     await drawer.getByRole("button", { name: "Close", exact: true }).click();
     await expect.poll(() => budget.textContent(), { timeout: 10_000 }).toBe("128K");
-    // The fixture omits the optional handoff badge and the separate image-settings service.
-    const fixtureServices = [
-      ["404 (Not Found)", "/joko.v1.InputHandoffService/ListInputHandoffTasks"],
-      ["501 (Not Implemented)", "/joko.v1.BackendService/GetModelImageInputOverride"]
-    ] as const;
-    expect(errors.filter(error => !fixtureServices.some(([status, method]) =>
-      error.startsWith(`console:Failed to load resource: the server responded with a status of ${status}:`) && error.endsWith(method)))).toEqual([]);
+    expectCleanModelDrawer(errors);
+  });
+
+  mountedIt("keeps automatic and explicit catalog interfaces after reopening the mounted model drawer", { timeout: 90_000 }, async () => {
+    const providerId = "openrouter-fixture", modelId = "deepseek/deepseek-v4-pro", label = "Owned router", base = "https://openrouter.ai/api/v1";
+    const { page, inspector, providers, errors } = await openPresets("codex", label, catalog => catalog.upsertConfiguration({
+      providerId, displayName: label, kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+      runtimes: [{ backendId: "codex", credentialBindings: {}, credentialOrigin: "",
+        provider: { id: providerId, catalogPresetId: "openrouter", api: "openai-completions", baseUrl: base, keyless: true,
+          models: [{ id: modelId, name: "Routed model", input: ["text"] }] } }]
+    }), { withWorkingContext: true });
+    const read = async () => (await inspector.clients.settings.getSettings({})).settings?.providers.find(item => item.providerId === providerId)?.runtimes[0]?.models[0];
+    const open = async () => {
+      await page.locator(".provider-master-row", { hasText: label }).click();
+      await page.getByRole("button", { name: "Advanced settings for Routed model" }).click();
+    };
+    const api = page.getByRole("combobox", { name: "Codex · Model API override" });
+    const choose = async (option: string) => {
+      await api.click();
+      await page.getByRole("option", { name: option, exact: true }).click();
+    };
+
+    await open();
+    await choose("Automatic interface");
+    await expect.poll(read, { timeout: 10_000 }).toMatchObject({ catalogInterfaceId: "auto", apiCompatibility: ProviderApiCompatibility.OPENAI_RESPONSES });
+    expect(providers.resolveInferenceRoute("codex", providerId, modelId)).toMatchObject({ api: "openai-responses", baseUrl: base });
+
+    await choose("OpenAI Chat Completions · /api/v1");
+    await expect.poll(read, { timeout: 10_000 }).toMatchObject({ catalogInterfaceId: "openrouter-openai-completions" });
+    expect(providers.resolveInferenceRoute("codex", providerId, modelId)).toMatchObject({ api: "openai-completions", baseUrl: base });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, fixture!.baseUrl);
+    await open();
+    await expect.poll(() => api.textContent(), { timeout: 10_000 }).toContain("OpenAI Chat Completions · /api/v1");
+    await choose("Inherit provider API");
+    await expect.poll(async () => (await read())?.catalogInterfaceId, { timeout: 10_000 }).toBeUndefined();
+    expect(providers.resolveInferenceRoute("codex", providerId, modelId)).toMatchObject({ api: "openai-completions", baseUrl: base });
+    expectCleanModelDrawer(errors);
   });
 
   mountedIt("saves the Hugging Face Hy4 Pi default to its native snapshot without overriding an existing off selection", { timeout: 90_000 }, async () => {
@@ -735,6 +767,16 @@ function browserErrors(page: Page): string[] {
   page.on("pageerror", (error) => errors.push(`pageerror:${error.message}`));
   page.on("console", (message) => { if (message.type() === "error") errors.push(`console:${message.text()}:${location(message.location().url)}`); });
   return errors;
+}
+
+function expectCleanModelDrawer(errors: readonly string[]): void {
+  // The fixture omits the optional handoff badge and the separate image-settings service.
+  const fixtureServices = [
+    ["404 (Not Found)", "/joko.v1.InputHandoffService/ListInputHandoffTasks"],
+    ["501 (Not Implemented)", "/joko.v1.BackendService/GetModelImageInputOverride"]
+  ] as const;
+  expect(errors.filter(error => !fixtureServices.some(([status, method]) =>
+    error.startsWith(`console:Failed to load resource: the server responded with a status of ${status}:`) && error.endsWith(method)))).toEqual([]);
 }
 
 async function overflow(page: Page): Promise<number> {

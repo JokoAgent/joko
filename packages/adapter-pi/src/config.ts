@@ -58,6 +58,8 @@ export interface PiManagedModel {
   readonly declaredInputModalities?: readonly string[];
   readonly discoveredMetadata?: PiModelDiscoveryMetadata;
   readonly metadataOverrides?: readonly PiModelMetadataField[];
+  /** Host-owned catalog selection. The native process receives the resolved protocol and endpoint. */
+  readonly catalogInterfaceId?: string;
   readonly api?: PiSupportedApi;
   readonly baseUrl?: string;
   readonly reasoning?: boolean;
@@ -783,6 +785,7 @@ function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManag
     declaredInputModalities: _declaredInputModalities,
     discoveredMetadata: _discoveredMetadata,
     metadataOverrides: _metadataOverrides,
+    catalogInterfaceId: _catalogInterfaceId,
     contextWindowMax: _contextWindowMax,
     contextWindowSource: _contextWindowSource,
     maxOutputTokensSource: _maxOutputTokensSource,

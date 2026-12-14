@@ -75,6 +75,20 @@ export function retainDeferredToolsOnSameRoute(previous: ProviderRuntimeConfigur
   return { ...next, supportsDeferredTools: false };
 }
 
+export function retainCatalogInterfacesForProviderRoute(previous: ProviderRuntimeConfigurationView, next: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView {
+  if (previous.endpoint === next.endpoint && previous.requestPath === next.requestPath && previous.catalogPresetId === next.catalogPresetId) return next;
+  if (!next.models.some(model => model.catalogInterfaceId)) return next;
+  const origin = providerEndpointOrigin(next.endpoint);
+  const catalog = next.catalogPresetId ?? publicProviderCatalogId(next.endpoint);
+  const canKeep = next.requestPath === undefined && catalog !== undefined && origin !== undefined && origin === providerEndpointOrigin(previous.endpoint);
+  return { ...next, models: next.models.map(model => {
+    if (!model.catalogInterfaceId) return model;
+    const matches = canKeep && publicProviderInterfaces(catalog, next.endpoint, model.modelId).some(profile =>
+      model.catalogInterfaceId === "auto" || profile.id === model.catalogInterfaceId);
+    return matches ? model : { ...model, catalogInterfaceId: "", endpoint: undefined, compatibility: undefined };
+  }) };
+}
+
 export function emptyProviderModel(backend: BackendView): ProviderModelConfigurationView {
   return { modelId: "", name: "", reasoning: false, inputModalities: ["text"], contextWindowTokens: supportsProviderField(backend, "modelLimits") ? 128_000 : 0, maximumOutputTokens: supportsProviderField(backend, "modelLimits") ? 8_192 : 0,
     inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, cacheReadCostMicrosPerMillion: 0, cacheWriteCostMicrosPerMillion: 0,
@@ -83,10 +97,13 @@ export function emptyProviderModel(backend: BackendView): ProviderModelConfigura
 
 export function updateProviderModelMetadata(model: ProviderModelConfigurationView, patch: Partial<ProviderModelConfigurationView>): ProviderModelConfigurationView {
   const changedIdentity = patch.modelId !== undefined && patch.modelId !== model.modelId;
+  const changedRoute = Object.hasOwn(patch, "compatibility") && patch.compatibility !== model.compatibility
+    || Object.hasOwn(patch, "endpoint") && patch.endpoint !== model.endpoint;
   const obsoleteDefault = changedIdentity || patch.reasoning === false
     || model.defaultEffort !== undefined && patch.thinkingLevels !== undefined && !patch.thinkingLevels.some(level => level.effortId === model.defaultEffort);
   return { ...model, ...patch,
     ...(obsoleteDefault ? { defaultEffort: undefined } : {}),
+    ...(model.catalogInterfaceId && (changedIdentity || changedRoute) ? { catalogInterfaceId: "" } : {}),
     ...(model.inheritedFields === undefined ? {} : { inheritedFields: changedIdentity ? []
       : model.inheritedFields.filter(field => !Object.hasOwn(patch, field)) }),
     ...(changedIdentity ? { contextWindowMaxTokens: undefined } : {}) };
@@ -255,5 +272,5 @@ export function transferProviderRuntime(source: ProviderRuntimeConfigurationView
     if (models === undefined) throw new Error("Select an endpoint that supports the transferred model routes.");
     next = { ...next, models };
   }
-  return retainDeferredToolsOnSameRoute(target, next);
+  return retainDeferredToolsOnSameRoute(target, retainCatalogInterfacesForProviderRoute(target, next));
 }

@@ -434,6 +434,68 @@ describe("CredentialManager", () => {
 });
 
 describe("ProviderCatalogManager", () => {
+  it("keeps automatic and explicit catalog interfaces on their original Backend and account", async () => {
+    const { credentials, store, root } = await fixture();
+    const origin = "https://openrouter.ai", base = origin + "/api", providerId = "saved-openrouter", modelId = "deepseek/deepseek-v4-pro";
+    const open = () => {
+      const owner = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      owner.initialize();
+      return owner;
+    };
+    let catalog = open();
+    const routes = [
+      { backendId: "pi", kind: "pi", endpoint: base, api: "anthropic-messages", protocols: ["anthropic-messages", "openai-completions", "openai-responses"] },
+      { backendId: "codex-instance", kind: "codex", endpoint: base + "/v1", api: "openai-completions", protocols: ["openai-completions", "openai-responses"] }
+    ] as const;
+    const configured = await Promise.all(routes.map(async ({ backendId, kind, endpoint, api, protocols }): Promise<ManagedProviderRuntimeInput> => {
+      store.upsertBackend({ id: backendId, adapterKind: kind, instanceGeneration: 1, displayName: backendId, version: "fixture",
+        health: "healthy", installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [],
+        providerRuntimeSupport: { protocols, fields: ["model_endpoint"] } });
+      const reference = "router-" + backendId;
+      const ticket = credentials.createUploadTicket({ kind: "api_key" });
+      credentials.upload(ticket.credentialUploadTicketId, backendId + "-key");
+      await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, credentialReferenceId: reference,
+        displayName: reference, kind: "api_key" });
+      return { backendId, credentialOrigin: origin, credentialBindings: { ROUTER_KEY: reference },
+        provider: { id: providerId, baseUrl: endpoint, api, apiKeyEnv: "ROUTER_KEY", catalogPresetId: "openrouter",
+          models: [{ id: modelId, name: "My model", contextWindow: 64_000, defaultVisible: false, catalogInterfaceId: "auto" }] } };
+    }));
+    const [pi, codex] = configured as [ManagedProviderRuntimeInput, ManagedProviderRuntimeInput];
+    const withModel = (runtime: ManagedProviderRuntimeInput, patch: Partial<PiManagedModel>): ManagedProviderRuntimeInput =>
+      ({ ...runtime, provider: { ...runtime.provider, models: [{ ...runtime.provider.models[0]!, ...patch }] } });
+    const save = (runtimes: readonly ManagedProviderRuntimeInput[], displayName = "Owned router") => catalog.upsertConfiguration({
+      providerId, displayName, kind: "custom_endpoint", enabled: true, expectedVersion: catalog.listConfigurations()[0]?.version ?? 0n, runtimes
+    });
+    const read = (backendId: string) => catalog.resolveInferenceRoute(backendId, providerId, modelId);
+    await save(configured);
+    expect(read(pi.backendId)).toMatchObject({ api: "openai-completions", baseUrl: base + "/v1", authorization: "Bearer pi-key" });
+    expect(read(codex.backendId)).toMatchObject({ api: "openai-responses", baseUrl: base + "/v1", authorization: "Bearer codex-instance-key" });
+    const native = await catalog.createPiGenerationSnapshot({ snapshotsRoot: join(root, "pi-route") });
+    const piModel = JSON.parse(await readFile(join(native.agentHome, "models.json"), "utf8")).providers[providerId].models[0];
+    expect(piModel).toMatchObject({ id: modelId, api: "openai-completions", baseUrl: base + "/v1" });
+    expect(piModel).not.toHaveProperty("catalogInterfaceId");
+
+    await save([pi, withModel(codex, { catalogInterfaceId: "openrouter-openai-completions" })]);
+    catalog = open();
+    const codexEntry = catalog.get(codex.backendId, providerId);
+    expect(codexEntry.provider.models[0]).toMatchObject({ catalogInterfaceId: "openrouter-openai-completions", contextWindow: 64_000, defaultVisible: false });
+    expect(read(codex.backendId)).toMatchObject({ api: "openai-completions", authorization: "Bearer codex-instance-key" });
+    const { catalogInterfaceId: _unknownToOldEditor, ...legacyModel } = codexEntry.provider.models[0]!;
+    await save([pi, { ...codex, provider: { ...codex.provider, models: [legacyModel] } }], "Renamed router");
+    expect(catalog.get(codex.backendId, providerId).provider.models[0]?.catalogInterfaceId).toBe("openrouter-openai-completions");
+    const before = read(codex.backendId);
+    for (const invalid of [withModel(codex, { catalogInterfaceId: "opencode-go-openai-completions" }),
+      withModel(codex, { catalogInterfaceId: "openrouter-anthropic-messages" }), { ...codex, requestPath: "/custom" }]) {
+      await expect(save([pi, invalid])).rejects.toThrow(/interface/u);
+      expect(read(codex.backendId)).toEqual(before);
+    }
+    await save([pi, withModel(codex, { catalogInterfaceId: "", api: "openai-responses" })]);
+    catalog = open();
+    expect(catalog.get(codex.backendId, providerId).provider.models[0]?.catalogInterfaceId).toBeUndefined();
+    expect(read(codex.backendId)).toMatchObject({ api: "openai-responses", authorization: "Bearer codex-instance-key" });
+    expect(read(pi.backendId)).toMatchObject({ api: "openai-completions", authorization: "Bearer pi-key" });
+  });
+
   it("persists deferred tools only for the declared Claude Messages route", async () => {
     const { credentials, store } = await fixture();
     const open = () => {

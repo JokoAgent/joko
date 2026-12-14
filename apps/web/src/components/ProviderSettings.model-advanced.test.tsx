@@ -398,6 +398,47 @@ describe("ProviderSettings model advanced journey", () => {
     expect(document.querySelector(".model-advanced-drawer")).toBeNull();
   });
 
+  it("keeps automatic and explicit catalog selections distinct on the original model route", async () => {
+    const saveProvider = vi.fn(async () => undefined);
+    const mounted = await mount({ saveProvider });
+    const snapshot = mounted.api.state.snapshot;
+    const base = "https://openrouter.ai/api";
+    const configured = configuration();
+    const first = configured.runtimes[0]!;
+    const original = { ...first, endpoint: base + "/v1", compatibility: "openaiCompletions" as const, catalogPresetId: "openrouter" };
+    const project = async (selection?: string) => {
+      mounted.api.state.snapshot = { ...snapshot,
+        backends: snapshot.backends.map(backend => backend.id !== "a" ? backend : { ...backend,
+          providerRuntimeSupport: { protocols: ["openaiCompletions", "anthropic"], fields: ["modelEndpoint"] } }),
+        settings: { ...snapshot.settings, providers: [{ ...configured, runtimes: [
+          { ...original, models: [{ ...first.models[0]!, catalogInterfaceId: selection }] }, configured.runtimes[1]!
+        ] }] }
+      };
+      await act(async () => mounted.root.render(mounted.element()));
+    };
+    await project();
+    await open();
+    const select = required(document.querySelector<HTMLButtonElement>('[aria-label="Runtime a · Model API override"]'));
+    await selectProtocol(select, "Automatic interface");
+    expect(saveProvider).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 2n, runtimes: [
+      expect.objectContaining({ ...original, models: [expect.objectContaining({ modelId: "model-primary", catalogInterfaceId: "auto" })] }),
+      configured.runtimes[1]
+    ] }), expect.any(AbortSignal));
+
+    await project("auto");
+    expect(select.textContent).toContain("Automatic interface");
+    await selectProtocol(select, "Anthropic Messages · /api");
+    expect(saveProvider).toHaveBeenLastCalledWith(expect.objectContaining({ runtimes: [
+      expect.objectContaining({ models: [expect.objectContaining({ modelId: "model-primary", catalogInterfaceId: "openrouter-anthropic-messages",
+        compatibility: "anthropic", endpoint: base })] }), configured.runtimes[1]
+    ] }), expect.any(AbortSignal));
+    await selectProtocol(select, "Inherit provider API");
+    expect(saveProvider).toHaveBeenLastCalledWith(expect.objectContaining({ runtimes: [
+      expect.objectContaining({ models: [expect.objectContaining({ catalogInterfaceId: "", compatibility: undefined, endpoint: undefined })] }),
+      configured.runtimes[1]
+    ] }), expect.any(AbortSignal));
+  });
+
   it.each(["read", "write"] as const)("retires a late %s when the connection occurrence changes", async kind => {
     let finish!: (value: ModelWorkingContextView) => void;
     let signal: AbortSignal | undefined;

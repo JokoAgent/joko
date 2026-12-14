@@ -3,7 +3,7 @@ import { CirclePlus, Trash2 } from "lucide-react";
 import { capabilityNames, isGeminiChatEndpoint } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
-import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
+import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainCatalogInterfacesForProviderRoute, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
 import { applyFreshProviderPresetDefaults, discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
 import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
@@ -79,7 +79,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
   const eligibleImageBackend = draft.runtimes.find(item => item.backendId === imageBackend && geminiImageRouteEligible(item))?.backendId;
   const updateRuntime: Dispatch<SetStateAction<ProviderRuntimeConfigurationView>> = (update) => setDraft((current) => ({ ...current,
     runtimes: current.runtimes.map(value => value.backendId === activeId
-      ? retainDeferredToolsOnSameRoute(value, typeof update === "function" ? update(value) : update) : value) }));
+      ? retainDeferredToolsOnSameRoute(value, retainCatalogInterfacesForProviderRoute(value, typeof update === "function" ? update(value) : update)) : value) }));
   const setSecret = (value: string): void => setSecrets((current) => ({ ...current, [activeId]: value }));
   const credentialsValid = (value: ProviderRuntimeConfigurationView): boolean => providerCredentialBindingsValid({ ...value,
     environmentName: value.environmentName.trim() || providerCredentialEnvironment(draft.id || "provider") }, !!secrets[value.backendId]?.trim());

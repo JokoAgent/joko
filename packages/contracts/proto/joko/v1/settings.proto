@@ -224,6 +224,9 @@ message ProviderModelConfiguration {
   optional string endpoint = 21;
   // Optional declared default used when there is no explicit task effort.
   optional string default_effort = 22;
+  // The chosen public interface for this model on this Backend. "auto" uses
+  // its catalog preference, and an empty value restores manual route settings.
+  optional string catalog_interface_id = 23;
 }
 
 enum ProviderModelInheritedField {

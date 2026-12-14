@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Check, CircleHelp, Minus, SlidersHorizontal } from "lucide-react";
-import { contextBudgetOptions, formatWorkingContextPresetTokens, publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
+import { contextBudgetOptions, formatWorkingContextPresetTokens, preferredPublicProviderInterface, publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ModelImageInputChoiceView, ModelPriceOverrideView, ModelView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView, ProviderCompatibilityView, ProviderConfigurationView } from "../model.js";
 import { isConversationModel } from "../model-capabilities.js";
@@ -112,23 +112,29 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
               const storedModel = storedRuntime?.models.find(item => item.modelId === route?.modelId);
               const protocolEditable = route !== undefined && route.available && runtime === undefined && storedModel !== undefined && backend !== undefined
                 && (supportsProviderField(backend, "modelCompatibility") || supportsProviderField(backend, "modelEndpoint"));
-              const interfaces = protocolEditable ? providerModelInterfaceOptions(backend, storedRuntime!.endpoint, storedModel.modelId) : [];
+              const interfaces = protocolEditable && storedRuntime!.requestPath === undefined
+                ? providerModelInterfaceOptions(backend, storedRuntime!.endpoint, storedModel.modelId, storedRuntime!.catalogPresetId) : [];
               const modelInterface = interfaces.find(item => item.compatibility === (storedModel?.compatibility ?? storedRuntime?.compatibility)
                 && (item.endpoint ?? storedRuntime?.endpoint) === (storedModel?.endpoint ?? storedRuntime?.endpoint));
               const catalogControl = interfaces.length > 0 && (modelInterface !== undefined || storedModel?.endpoint === undefined && storedModel?.compatibility === undefined);
+              const automatic = catalogControl ? preferredPublicProviderInterface(interfaces.map(item => item.profile), storedRuntime!.endpoint,
+                backendId, storedModel!.modelId) ?? interfaces.find(item => item.endpoint === undefined && item.compatibility === storedRuntime!.compatibility)?.profile : undefined;
+              const legacyInterface = storedModel?.compatibility !== undefined || storedModel?.endpoint !== undefined ? modelInterface?.profile.id : undefined;
               const protocol = route?.metadata?.outboundProtocol;
               return <div className="model-advanced-engine" key={backendId}>
                 <div><strong>{name}</strong>{route !== undefined && route === recommended && <small>{t("settings.modelAdvanced.recommendedBackend")}</small>}{route === undefined ? <p>{t("settings.modelAdvanced.notConfigured")}</p> : <>
                   <p>{protocolEditable ? <SelectControl aria-label={`${name} · ${t("settings.apiOverride")}`}
-                    value={catalogControl ? modelInterface?.profile.id ?? "" : storedModel.compatibility ?? ""} disabled={pending || !connected} onChange={event => {
-                      const choice = interfaces.find(item => item.profile.id === event.target.value);
-                      const change = catalogControl ? { compatibility: choice?.compatibility, endpoint: choice?.endpoint }
-                        : { compatibility: (event.target.value as ProviderCompatibilityView) || undefined };
+                    value={catalogControl ? storedModel.catalogInterfaceId ?? legacyInterface ?? "" : storedModel.compatibility ?? ""} disabled={pending || !connected} onChange={event => {
+                      const selection = event.target.value;
+                      const choice = interfaces.find(item => item.profile.id === (selection === "auto" ? automatic?.id : selection));
+                      const change = catalogControl ? { catalogInterfaceId: selection, compatibility: choice?.compatibility, endpoint: choice?.endpoint }
+                        : { catalogInterfaceId: "", compatibility: (selection as ProviderCompatibilityView) || undefined };
                       void act(signal => controller.saveProvider({ ...configuration!, runtimes: configuration!.runtimes.map(item => item.backendId !== backendId ? item
                         : retainDeferredToolsOnSameRoute(item, { ...item,
                           models: item.models.map(model => model.modelId !== route.modelId ? model : { ...model, ...change }) })) }, signal));
                     }}>
                     <option value="">{t("settings.inheritProvider")}</option>
+                    {automatic !== undefined && <option value="auto">{t("settings.modelAdvanced.automaticInterface")}</option>}
                     {catalogControl ? interfaces.map(item => <option key={item.profile.id} value={item.profile.id}>{providerCompatibilityLabel(item.compatibility)} · {new URL(item.profile.baseUrl).pathname}</option>)
                       : backend.providerRuntimeSupport?.protocols.map(value => <option key={value} value={value}>{providerCompatibilityLabel(value)}</option>)}
                   </SelectControl> : protocol === undefined ? t("settings.modelAdvanced.undeclared") : protocolLabel(protocol)}</p>

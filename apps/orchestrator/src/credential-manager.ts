@@ -16,8 +16,8 @@ import {
   type PiManagedProvider,
   type PiManagedSettings
 } from "@joko/adapter-pi";
-import { isGeminiChatEndpoint, publicProviderCatalogId } from "@joko/contracts";
-import { isSameOriginModelEndpoint } from "@joko/core";
+import { isGeminiChatEndpoint, preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces } from "@joko/contracts";
+import { isSameOriginModelEndpoint, type BackendDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 
 import { CredentialVault, type EncryptedCredential } from "./credential-vault.js";
@@ -1739,11 +1739,25 @@ export class ProviderCatalogManager {
         const previous = existing.find(([, entry]) => entry.backendId === runtime.backendId)?.[1];
         const sameEndpoint = previous?.provider.baseUrl === runtime.provider.baseUrl && previous?.provider.api === runtime.provider.api;
         const sameSource = sameEndpoint && previous?.modelsEndpoint === runtime.modelsEndpoint;
+        const sameRoute = sameEndpoint && previous?.requestPath === runtime.requestPath;
         const catalogPresetId = runtime.provider.catalogPresetId
-          ?? (sameEndpoint && previous?.requestPath === runtime.requestPath ? previous?.provider.catalogPresetId : undefined);
-        const provider = { ...runtime.provider,
-          ...(catalogPresetId === undefined ? {} : { catalogPresetId }), models: runtime.provider.models.map(model =>
-          saveDiscoveredModelConfiguration(sameSource ? previous?.provider.models.find(candidate => candidate.id === model.id) : undefined, model)) };
+          ?? (sameRoute ? previous?.provider.catalogPresetId : undefined);
+        const previousModels = new Map(previous?.provider.models.map(model => [model.id, model] as const));
+        const backend = runtime.provider.models.some(model => model.catalogInterfaceId || sameRoute && previousModels.get(model.id)?.catalogInterfaceId)
+          ? this.#store.getBackend(runtime.backendId).descriptor : undefined;
+        const nativeKind = backend === undefined ? runtime.backendId : this.#catalogBackendKind(runtime.backendId);
+        const backendKind = isClaudeProviderBackend(nativeKind) ? "claude-code" : nativeKind;
+        const declaredProvider = { ...runtime.provider, ...(catalogPresetId === undefined ? {} : { catalogPresetId }) };
+        const declaredRuntime = { ...runtime, provider: declaredProvider };
+        const provider = { ...declaredProvider, models: declaredProvider.models.map(model => {
+          const prior = previousModels.get(model.id);
+          const saved = saveDiscoveredModelConfiguration(sameSource ? prior : undefined, model);
+          const base = declaredProvider.baseUrl ?? "";
+          const legacySelection = sameRoute && catalogPresetId === previous?.provider.catalogPresetId
+            && comparableCatalogEndpoint(saved.baseUrl ?? base) === comparableCatalogEndpoint(prior?.baseUrl ?? base)
+            && (saved.api ?? declaredProvider.api) === (prior?.api ?? declaredProvider.api) ? prior?.catalogInterfaceId : undefined;
+          return resolveSavedCatalogInterface(declaredRuntime, saved, model.catalogInterfaceId ?? legacySelection, backend, backendKind);
+        }) };
         return { ...runtime, provider, supportsDeferredTools: this.#savedDeferredTools({ ...runtime, provider }, previous),
           upstreamListing: sameSource ? previous?.upstreamListing : undefined,
           glmRealtimeSource: sameSource && previous?.provider.catalogPresetId === catalogPresetId ? previous?.glmRealtimeSource : undefined };
@@ -3507,6 +3521,29 @@ function isClaudeProviderBackend(kind: string): boolean {
   return kind === "claude-code" || kind === "claude-agent-sdk-stdio";
 }
 
+function resolveSavedCatalogInterface(runtime: ManagedProviderRuntimeInput, saved: PiManagedModel, selection: string | undefined,
+  backend: BackendDescriptor | undefined, backendKind: string): PiManagedModel {
+  const { catalogInterfaceId: _priorSelection, ...model } = saved;
+  if (!selection) return model;
+  const { baseUrl, api, catalogPresetId } = runtime.provider;
+  const support = backend?.providerRuntimeSupport;
+  const catalog = catalogPresetId ?? (baseUrl === undefined ? undefined : publicProviderCatalogId(baseUrl));
+  if (!baseUrl || !catalog || !support || runtime.requestPath !== undefined) throw new Error("This Provider route cannot select a catalog interface.");
+  const endpoint = comparableCatalogEndpoint(baseUrl);
+  const candidates = publicProviderInterfaces(catalog, baseUrl, model.id).filter(profile =>
+    support.protocols.some(protocol => protocol === profile.api)
+    && isSameOriginModelEndpoint(baseUrl, profile.baseUrl)
+    && (endpoint === comparableCatalogEndpoint(profile.baseUrl) || support.fields.includes("model_endpoint")));
+  const profile = selection === "auto" ? preferredPublicProviderInterface(candidates, baseUrl, backendKind, model.id)
+    ?? candidates.find(item => item.api === api && comparableCatalogEndpoint(item.baseUrl) === endpoint)
+    : candidates.find(item => item.id === selection);
+  if (!profile) throw new Error("The requested model interface is unavailable on this Provider route.");
+  return { ...model, catalogInterfaceId: selection, api: profile.api === api ? undefined : support.protocols.find(protocol => protocol === profile.api),
+    baseUrl: comparableCatalogEndpoint(profile.baseUrl) === endpoint ? undefined : profile.baseUrl };
+}
+
+const comparableCatalogEndpoint = (url: string): string => url.replace(/\/+$/u, "");
+
 // Claude's tool search setting also applies to models selected by subtasks.
 function usesSingleMessagesRoute(provider: PiManagedProvider): boolean {
   return provider.api === "anthropic-messages" && provider.baseUrl !== undefined && provider.models.every(model => {
@@ -3546,6 +3583,10 @@ function validateProviderEntry(entry: ManagedProviderEntry): void {
   }
   if (entry.provider.baseUrl !== undefined) validateEndpoint(entry.provider.baseUrl);
   for (const model of entry.provider.models ?? []) {
+    if (model.catalogInterfaceId !== undefined && (typeof model.catalogInterfaceId !== "string"
+      || model.catalogInterfaceId !== "" && !/^[a-z0-9][a-z0-9._-]{0,127}$/u.test(model.catalogInterfaceId))) {
+      throw new Error("Provider model catalog interface is invalid.");
+    }
     if (model.baseUrl !== undefined && !isSameOriginModelEndpoint(entry.provider.baseUrl, model.baseUrl)) throw new Error("Provider model endpoint must use the configured origin.");
     if (model.defaultEffort !== undefined && !supportedPiThinkingLevels(model.reasoning, model.thinkingLevelMap).includes(model.defaultEffort)) {
       throw new Error("Provider model default effort is unavailable for its reasoning configuration.");
