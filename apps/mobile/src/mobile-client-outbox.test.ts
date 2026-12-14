@@ -820,12 +820,20 @@ describe("durable ordinary mobile task inputs", () => {
       await reconnected.client.start();
       await reconnected.client.reconcile();
       expect(reconnected.client.taskOutboxItems()).toMatchObject([{ operationId, state: "accepted" }]);
+      if (initial === "observed predecessor") {
+        f.detail.queueItems[0]!.state = QueueItemState.ACCEPTED;
+        await reconnected.client.refresh();
+        expect(reconnected.client.state.detail?.queueItems[0]?.state).toBe(QueueItemState.ACCEPTED);
+      }
       reconnected.client.dispose();
       f.online(false);
       const cold = f.makeClient();
       await cold.client.start();
       const records = cold.client.taskOutboxItems(), visible = cold.client.state.detail!.timeline;
       expect(records[0]?.timelineAnchor).toEqual(anchor);
+      if (initial === "observed predecessor") {
+        expect(records[0]?.queueReceipt?.queueItemId).toBe(cold.client.state.detail?.queueItems[0]?.queueItemId);
+      }
       expect(projectMobilePendingOutboxRows(timelineRows(visible), records, false, visible).map(row => row.id)).toEqual(
         initial === "observed predecessor" ? ["message-prior", localRow, "message-later"]
           : initial === "known empty task" ? [localRow, "message-later"] : ["message-prior", "message-later", localRow]);

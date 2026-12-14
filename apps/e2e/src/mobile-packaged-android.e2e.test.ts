@@ -867,11 +867,23 @@ async function runNativeScenario(): Promise<void> {
   const acceptedRows = () => recoveryStore.listQueueItems({ sessionId: recoveryTask }).filter(item => item.body.text === recoveryInput);
   const admitted = (await waitFor(async () => acceptedRows(), rows => rows.length === 1 && rows[0]?.state === "accepted", "one host admission while the queue is paused"))[0]!;
   expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(mobileConnections[0]!.id);
-  const acceptedPosition = () => waitFor(nodes, items => {
-    const original = items.find(item => shows(item, recoveryPreviousReply)), input = items.find(item => shows(item, recoveryInput));
-    const accepted = items.some(item => shows(item, "Accepted by Joko"));
-    return !!original && !!input && original.bounds.y1 < input.bounds.y1 && accepted;
-  }, "the original accepted native input below its earlier reply", 25_000);
+  const timelineInput = (item: AndroidUiNode) => item.resourceId?.endsWith("message.userBody") === true && shows(item, recoveryInput);
+  const acceptedPosition = async (): Promise<void> => {
+    const items = await waitFor(nodes, visible => visible.some(timelineInput)
+      && visible.some(item => shows(item, "Accepted by Joko"))
+      && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
+    "the original accepted input in the native timeline", 25_000);
+    const input = items.find(timelineInput)!;
+    const original = items.find(item => shows(item, recoveryPreviousReply));
+    if (original) {
+      expect(original.bounds.y1).toBeLessThan(input.bounds.y1);
+    } else {
+      // The visible queue can shorten the timeline. Reveal the original reply
+      // by scrolling strictly toward older messages from the admitted input.
+      await scrollToNode(item => shows(item, recoveryPreviousReply), "the reply before the accepted input", "earlier", "task.timeline");
+      await scrollToNode(timelineInput, "the admitted input after its reply", "later", "task.timeline");
+    }
+  };
   await acceptedPosition();
   await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
   expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
@@ -890,7 +902,7 @@ async function runNativeScenario(): Promise<void> {
   expect((await submit(manager.clients.operation, manager.connectionId, resumeQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
   await waitFor(() => manager.clients.run.getRun({ runId: admitted.runId }), result => result.run?.state === RunState.SUCCEEDED, "the same Run after resuming the recovery queue");
   await waitFor(nodes, items => {
-    const inputs = items.filter(item => shows(item, recoveryInput)), reply = items.find(item => shows(item, recoveryReply));
+    const inputs = items.filter(timelineInput), reply = items.find(item => shows(item, recoveryReply));
     return inputs.length === 1 && !!reply && inputs[0]!.bounds.y1 < reply.bounds.y1 && !items.some(item => shows(item, "Accepted by Joko"));
   }, "one canonical native input followed by its own reply", 25_000);
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId])).toEqual([[admitted.id, admitted.operationId, admitted.runId]]);

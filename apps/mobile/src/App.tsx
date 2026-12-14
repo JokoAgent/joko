@@ -8671,7 +8671,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       }
       setImageViewportPulse((value) => value + 1);
     }}>
-    <FlatList key={timelineListKey} ref={timelineListRef} data={displayRows}
+    <FlatList key={timelineListKey} ref={timelineListRef} data={displayRows} testID="task.timeline"
       extraData={{ selection: conversationShare.selectedIds, visibleTimelineRows, imageViewportPulse, searchFocus }} keyExtractor={(row) => !isWorkGroup(row) && row.kind === "user" && row.operationId ? `local-send:${row.operationId}` : row.id} style={styles.fill} contentContainerStyle={styles.list}
       maintainVisibleContentPosition={earlierPagingAvailable ? { minIndexForVisible: 1 } : undefined}
       viewabilityConfig={timelineViewability} onViewableItemsChanged={onTimelineRowsVisible}

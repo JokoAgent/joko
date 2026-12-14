@@ -12727,7 +12727,9 @@ export class MobileClient {
     const hasHistory = detail?.timeline.some(event => mobileTaskOutboxHistoryMatches(record, event)) === true
       || live.some(event => mobileTaskOutboxHistoryMatches(record, event));
     const item = uniqueValue(detail?.queueItems ?? [], queue => mobileTaskOutboxQueueMatches(record, queue));
-    if (item?.state === QueueItemState.ACCEPTED) return false;
+    // The Queue still owns delivery. An observed timeline anchor also keeps the
+    // admitted input visible in context until the native message takes its place.
+    if (item?.state === QueueItemState.ACCEPTED && record.timelineAnchor === undefined && !hasHistory) return false;
     if (!hasHistory && detail?.scope?.kind.case === "session" && detail.scope.kind.value.sessionId === record.sessionId
       && !activeTaskOutboxQueueItem(item)
       && (item?.state === QueueItemState.COMPLETED || taskOutboxAgedOutOfTimeline(record, detail))) return false;
