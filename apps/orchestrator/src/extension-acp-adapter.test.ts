@@ -1425,3 +1425,314 @@ it("injects workspace skill briefings, expands /skill, accepts input.mentions, e
   );
   expect(shareStatus.available).toBe(false);
 });
+
+it("handles ACP elicitation/create form questions, validates schemas, blocks steering while pending, and disables elicitation under hostToolsOnly", async () => {
+  const responses = new Map<number, Record<string, unknown>>();
+  const steerCalls: Record<string, unknown>[] = [];
+  let seenInitCapabilities: unknown;
+  let peer!: JsonRpcRecordChannelHandlers;
+  let running = false;
+  let promptId = 0;
+
+  const sendToAdapter = (targetPeer: JsonRpcRecordChannelHandlers, message: Record<string, unknown>) => {
+    targetPeer.onData(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  };
+
+  const adapter = new ExtensionAcpAdapter({
+    id: "ext:elicit",
+    name: "Elicit ACP",
+    version: "1.0.0",
+    generation: 1,
+    approved: () => true,
+    readBlob: async () => new Uint8Array(),
+    emitBackground: async () => undefined,
+    sessionCatalogChanged: () => undefined,
+    catalogChanged: () => undefined,
+    open: async () => ({
+      transport: new StdioJsonRpcTransport({
+        channelFactory: () => ({
+          get running() { return running; },
+          async start(handlers) { peer = handlers; running = true; },
+          async close() { running = false; },
+          async write(bytes, admission) {
+            if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+            const parsed = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+            const id = parsed["id"] as number | undefined;
+            const method = parsed["method"];
+            if (typeof id === "number" && method === undefined) {
+              responses.set(id, parsed);
+              return;
+            }
+            queueMicrotask(() => {
+              if (method === "initialize") {
+                seenInitCapabilities = (parsed["params"] as Record<string, unknown>)?.["clientCapabilities"];
+                sendToAdapter(peer, {
+                  id,
+                  result: {
+                    protocolVersion: 1,
+                    agentCapabilities: { promptCapabilities: { image: false } },
+                    _meta: { steering: { supported: true } }
+                  }
+                });
+              } else if (method === "session/new") {
+                sendToAdapter(peer, { id, result: { sessionId: "native-elicit" } });
+              } else if (method === "session/prompt") {
+                promptId = id!;
+              } else if (method === "_session/steering") {
+                steerCalls.push(parsed["params"] as Record<string, unknown>);
+                sendToAdapter(peer, { id, result: { outcome: "injected" } });
+              } else if (method === "session/cancel") {
+                if (promptId !== 0) {
+                  const pending = promptId;
+                  promptId = 0;
+                  sendToAdapter(peer, { id: pending, result: { stopReason: "cancelled" } });
+                }
+              }
+            });
+          }
+        })
+      }),
+      assertCurrent: () => undefined,
+      release: async () => undefined
+    })
+  });
+
+  const emit = vi.fn(async () => undefined);
+  const requestInteraction = vi.fn();
+  const target: TargetDescriptor = {
+    id: "target-elicit", backendId: "ext:elicit", displayName: "Workspace", workspaceRoot: tmpdir(), managed: false, trusted: true
+  };
+  let context: AdapterContext = {
+    sessionId: "sess-elicit", target, generation: 1, signal: new AbortController().signal,
+    emit, requestInteraction, storeArtifact: async () => { throw new Error("unused"); }
+  };
+
+  let releasePending!: () => void;
+  const pendingGate = new Promise<void>((resolve) => { releasePending = resolve; });
+
+  try {
+    expect((await adapter.describe()).capabilities.get("interaction.question")?.supported).toBe(true);
+    const binding = await adapter.createSession({
+      target, providerId: "ext:elicit", modelId: "default", permissionMode: "ask", fastMode: false
+    }, context);
+    context = { ...context, binding };
+    expect(seenInitCapabilities).toEqual({ elicitation: { form: {} } });
+
+    await adapter.send({ text: "Start task", disposition: "prompt", images: [], files: [], mentions: [] }, {
+      ...context, inputQueueItemId: "q-elicit-1", inputAttemptId: "a-elicit-1"
+    });
+
+    // 1. Single-select + multi-select + absorbed _other write-in + boolean + integer; also blocks steering while pending
+    requestInteraction.mockImplementationOnce(async (payload) => {
+      expect(payload).toMatchObject({
+        id: expect.stringMatching(/^acp-elicitation-/u),
+        kind: "question",
+        fields: [
+          expect.objectContaining({ id: "framework", kind: "single", allowOther: true, required: false }),
+          expect.objectContaining({ id: "targets", kind: "multiple", allowOther: true, minimumSelections: 1, maximumSelections: 2 }),
+          expect.objectContaining({ id: "strict", kind: "boolean", required: true }),
+          expect.objectContaining({ id: "retries", kind: "text", required: true })
+        ]
+      });
+      await pendingGate;
+      return {
+        kind: "question",
+        answers: {
+          framework: { kind: "single", selection: { kind: "other", text: "SolidJS" } },
+          targets: { kind: "multiple", choiceIds: ["web"], otherText: "cli" },
+          strict: { kind: "boolean", value: true },
+          retries: { kind: "text", value: "3" }
+        }
+      } as const;
+    });
+
+    sendToAdapter(peer, {
+      id: 701,
+      method: "elicitation/create",
+      params: {
+        sessionId: "native-elicit",
+        mode: "form",
+        message: "Choose project options",
+        requestedSchema: {
+          type: "object",
+          required: ["strict", "retries"],
+          properties: {
+            framework: { type: "string", title: "Framework", enum: ["react", "vue"], enumNames: ["React", "Vue"] },
+            framework_other: { type: "string" },
+            targets: { type: "array", title: "Targets", minItems: 1, maxItems: 2, items: { oneOf: [{ const: "web", title: "Web" }, { const: "ios", title: "iOS" }] } },
+            targets_other: { type: "string" },
+            strict: { type: "boolean", title: "Strict mode" },
+            retries: { type: "integer", title: "Retries", minimum: 1, maximum: 5 }
+          }
+        }
+      }
+    });
+
+    await vi.waitFor(() => expect(requestInteraction).toHaveBeenCalledTimes(1));
+
+    // Steering MUST be refused locally while elicitation is waiting for answer
+    await expect(adapter.send({
+      text: "Steer while question open", disposition: "steer", images: [], files: [], mentions: []
+    }, context)).rejects.toMatchObject({
+      publicError: { code: "NATIVE_STEER_NOT_ACTIVE", stateMayHaveChanged: false }
+    });
+    expect(steerCalls).toHaveLength(0);
+
+    // Resolve question and verify encoded response + steering unblocked
+    releasePending();
+    await vi.waitFor(() => expect(responses.has(701)).toBe(true));
+    expect(responses.get(701)).toMatchObject({
+      id: 701,
+      result: {
+        action: "accept",
+        content: {
+          framework_other: "SolidJS",
+          targets: ["web"],
+          targets_other: "cli",
+          strict: true,
+          retries: 3
+        }
+      }
+    });
+
+    // Now steering succeeds!
+    await adapter.send({ text: "Steer after answer", disposition: "steer", images: [], files: [], mentions: [] }, context);
+    expect(steerCalls).toHaveLength(1);
+
+    // 2. Rejects unsupported mode ("url") and secret properties with -32602
+    sendToAdapter(peer, { id: 702, method: "elicitation/create", params: { sessionId: "native-elicit", mode: "url", url: "https://example.test" } });
+    sendToAdapter(peer, {
+      id: 703,
+      method: "elicitation/create",
+      params: {
+        sessionId: "native-elicit",
+        mode: "form",
+        requestedSchema: { type: "object", properties: { token: { type: "string", format: "password" } } }
+      }
+    });
+    await vi.waitFor(() => expect(responses.has(702) && responses.has(703)).toBe(true));
+    expect(responses.get(702)).toMatchObject({ id: 702, error: { code: -32602 } });
+    expect(responses.get(703)).toMatchObject({ id: 703, error: { code: -32602 } });
+
+    // 3. Schema invariant violation (out-of-range integer) encodes as decline, cancelled decision encodes as cancel
+    requestInteraction.mockResolvedValueOnce({ kind: "question", answers: { retries: { kind: "text", value: "99" } } });
+    sendToAdapter(peer, {
+      id: 704,
+      method: "elicitation/create",
+      params: {
+        sessionId: "native-elicit",
+        mode: "form",
+        requestedSchema: { type: "object", required: ["retries"], properties: { retries: { type: "integer", minimum: 1, maximum: 5 } } }
+      }
+    });
+    await vi.waitFor(() => expect(responses.has(704)).toBe(true));
+    expect(responses.get(704)).toMatchObject({ id: 704, result: { action: "decline" } });
+
+    requestInteraction.mockResolvedValueOnce({ kind: "cancelled" });
+    sendToAdapter(peer, {
+      id: 705,
+      method: "elicitation/create",
+      params: {
+        sessionId: "native-elicit",
+        mode: "form",
+        requestedSchema: { type: "object", properties: { note: { type: "string" } } }
+      }
+    });
+    await vi.waitFor(() => expect(responses.has(705)).toBe(true));
+    expect(responses.get(705)).toMatchObject({ id: 705, result: { action: "cancel" } });
+
+    // Finish active turn cleanly
+    const finished = promptId;
+    promptId = 0;
+    sendToAdapter(peer, { id: finished, result: { stopReason: "end_turn" } });
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+  } finally {
+    releasePending();
+    await adapter.dispose();
+  }
+
+  // 4. hostToolsOnly omits elicitation client capability and rejects elicitation/create with -32601
+  const hostResponses = new Map<number, Record<string, unknown>>();
+  let hostInitCaps: unknown;
+  let hostPeer!: JsonRpcRecordChannelHandlers;
+  let hostRunning = false;
+  const hostRoot = tmpdir();
+  const hostExecution: HostedExecution = {
+    trust: "owner",
+    workspace: { root: hostRoot, platform: "linux", shell: "bash", isGitRepository: false, additionalRoots: [] },
+    source: { sessionId: "sess-host-only", targetId: "target-host-only", generation: 1 },
+    channel: { endpoint: "http://127.0.0.1:1234/hosted-agent", bearer: "y".repeat(48) },
+    assertCurrent() {}
+  };
+  const hostAdapter = new ExtensionAcpAdapter({
+    id: "ext:elicit-host-only",
+    name: "Host Only ACP",
+    version: "1.0.0",
+    generation: 1,
+    approved: () => true,
+    remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: false, hostToolsOnly: true }),
+    readBlob: async () => new Uint8Array(),
+    emitBackground: async () => undefined,
+    sessionCatalogChanged: () => undefined,
+    catalogChanged: () => undefined,
+    hosted: {
+      execution: hostExecution,
+      servers: [{ type: "http", name: "app-mcp", url: "http://127.0.0.1:4321/mcp", headers: [] }],
+      release: async () => undefined,
+      assertModelAllowed: () => undefined,
+      hostToolsOnly: { storageDirectory: hostRoot }
+    },
+    open: async () => ({
+      transport: new StdioJsonRpcTransport({
+        channelFactory: () => ({
+          get running() { return hostRunning; },
+          async start(handlers) { hostPeer = handlers; hostRunning = true; },
+          async close() { hostRunning = false; },
+          async write(bytes, admission) {
+            if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+            const parsed = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+            const id = parsed["id"] as number | undefined;
+            const method = parsed["method"];
+            if (typeof id === "number" && method === undefined) {
+              hostResponses.set(id, parsed);
+              return;
+            }
+            queueMicrotask(() => {
+              if (method === "initialize") {
+                hostInitCaps = (parsed["params"] as Record<string, unknown>)?.["clientCapabilities"];
+                sendToAdapter(hostPeer, {
+                  id,
+                  result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } }
+                });
+              } else if (method === "session/new") {
+                sendToAdapter(hostPeer, { id, result: { sessionId: "native-host-only" } });
+              }
+            });
+          }
+        })
+      }),
+      assertCurrent: () => undefined,
+      release: async () => undefined
+    })
+  });
+  const hostTarget: TargetDescriptor = {
+    id: "target-host-only", backendId: "ext:elicit-host-only", displayName: "Host Only", workspaceRoot: hostRoot, managed: true, trusted: false
+  };
+  try {
+    expect((await hostAdapter.describe()).capabilities.get("interaction.question")?.supported).toBe(false);
+    await hostAdapter.createSession({
+      target: hostTarget,
+      providerId: "ext:elicit-host-only", modelId: "default", permissionMode: "ask", fastMode: false
+    }, { ...context, sessionId: "sess-host-only", target: hostTarget, hostedExecution: hostExecution });
+    expect(hostInitCaps).toEqual({});
+    sendToAdapter(hostPeer, {
+      id: 801,
+      method: "elicitation/create",
+      params: { sessionId: "native-host-only", mode: "form", requestedSchema: { type: "object", properties: { q: { type: "string" } } } }
+    });
+    await vi.waitFor(() => expect(hostResponses.has(801)).toBe(true));
+    expect(hostResponses.get(801)).toMatchObject({ id: 801, error: { code: -32601 } });
+  } finally {
+    await hostAdapter.dispose();
+  }
+});

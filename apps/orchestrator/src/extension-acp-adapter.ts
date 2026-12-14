@@ -4,6 +4,11 @@ import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngine
 import type { EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import type { AcpHttpServer } from "./extension-acp-workspace.js";
 import {
+  ACP_ELICITATION_CREATE_METHOD,
+  encodeAcpElicitationResponse,
+  parseAcpElicitationForm
+} from "./acp-elicitation.js";
+import {
   expandAcpSkillInvocation,
   formatAcpMentionsContext,
   formatAcpSkillBriefing,
@@ -27,6 +32,7 @@ export type AcpBackgroundEvent = AcpToolEvent | Extract<EventPayload, { type: "t
 const ACP_PROTOCOL_VERSION = 1;
 const ACP_STEERING_METHOD = "_session/steering";
 const JSONRPC_METHOD_NOT_FOUND = -32601;
+const JSONRPC_INVALID_PARAMS = -32602;
 export const ACP_ENGINE_KIND = "plugin-acp";
 const DEFAULT_MODEL = "default";
 const MAXIMUM_REPLY_CHARS = 1_000_000;
@@ -218,6 +224,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const options = key === "permission.modes" ? state.modes : undefined;
         const supported = ready && (
           ["turn.stream", "turn.abort", "turn.graceful_stop", "input.text", "input.mention", "model.list", "permission.modes", "permission.change", "interaction.permission"].includes(key)
+          || (key === "interaction.question" && this.options.hosted?.hostToolsOnly === undefined)
           || ((key === "session.resume" || key === "session.detach") && state.resume)
           || (key === "turn.steer" && state.steering)
           || (key === "input.image" && state.images)
@@ -623,7 +630,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         }
       });
       const initialize = record(await transport.request("initialize", {
-        protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "joko", title: "Joko", version: "1" }
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: this.options.hosted?.hostToolsOnly === undefined ? { elicitation: { form: {} } } : {},
+        clientInfo: { name: "joko", title: "Joko", version: "1" }
       }, { signal: context.signal, beforeDispatch: owner.assertCurrent }));
       if (initialize?.["protocolVersion"] !== ACP_PROTOCOL_VERSION) throw acpError("ACP_PROTOCOL_UNAVAILABLE", "The task engine did not negotiate ACP version 1.");
       const capabilities = record(initialize["agentCapabilities"]);
@@ -1224,8 +1233,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   private async onRequest(session: AcpLiveSession | undefined, transport: RpcTransport, request: ServerRequest): Promise<void> {
+    if (request.method === ACP_ELICITATION_CREATE_METHOD) {
+      await this.onElicitationRequest(session, transport, request);
+      return;
+    }
     if (request.method !== "session/request_permission") {
-      await transport.respondError(request.id, -32601, "Unsupported client method.");
+      await transport.respondError(request.id, JSONRPC_METHOD_NOT_FOUND, "Unsupported client method.");
       return;
     }
     const params = record(request.params);
@@ -1283,6 +1296,60 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       authority?.assertCurrent(revision);
       await transport.respond(request.id, { outcome: { outcome: "selected", optionId: selected } });
     } catch { await transport.respond(request.id, cancelled).catch(() => undefined); }
+  }
+
+  private async onElicitationRequest(
+    session: AcpLiveSession | undefined,
+    transport: RpcTransport,
+    request: ServerRequest
+  ): Promise<void> {
+    if (this.options.hosted?.hostToolsOnly !== undefined) {
+      await transport.respondError(request.id, JSONRPC_METHOD_NOT_FOUND, "Unsupported client method.");
+      return;
+    }
+    const params = record(request.params);
+    const turn = session?.turn;
+    const cancelled = { action: "cancel" } as const;
+    if (
+      session === undefined
+      || turn === undefined
+      || params === undefined
+      || (params["sessionId"] !== undefined && params["sessionId"] !== session.binding.nativeSessionId)
+    ) {
+      await transport.respond(request.id, cancelled);
+      return;
+    }
+    const current = () => !this.disposed && session.turn === turn && turn.dispatched && !turn.responseReceived
+      && !turn.cancelled && !turn.controller.signal.aborted && !turn.context.signal.aborted
+      && session.owner.transport === transport && transport.running && this.exactSession(turn.context) === session;
+    if (!current()) {
+      await transport.respond(request.id, cancelled);
+      return;
+    }
+    const form = parseAcpElicitationForm(params);
+    if (form === null) {
+      await transport.respondError(request.id, JSONRPC_INVALID_PARAMS, "Unsupported ACP elicitation form.");
+      return;
+    }
+    session.waitingForInteractionAnswer += 1;
+    try {
+      const decision = await turn.context.requestInteraction({
+        id: `acp-elicitation-${randomUUID()}`,
+        kind: "question",
+        title: form.title,
+        prompt: form.prompt,
+        fields: form.fields
+      }, { signal: turn.controller.signal });
+      if (!current()) {
+        await transport.respond(request.id, cancelled);
+        return;
+      }
+      await transport.respond(request.id, encodeAcpElicitationResponse(form, decision) as unknown as RpcValue);
+    } catch {
+      await transport.respond(request.id, cancelled).catch(() => undefined);
+    } finally {
+      session.waitingForInteractionAnswer = Math.max(0, session.waitingForInteractionAnswer - 1);
+    }
   }
 
   private clearTurn(session: AcpLiveSession, turn: AcpTurn): boolean {
