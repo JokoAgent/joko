@@ -6980,10 +6980,11 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   listScheduleDeliveryTargets(targetId: string, boundSessionId: string, scheduleId: string,
     signal?: AbortSignal): Promise<import("@joko/contracts").ListScheduleDeliveryTargetsResponse>;
   getSchedulerRuntime(signal?: AbortSignal): Promise<SchedulerRuntimeView>;
-  cancelQueueItem(queueItemId: string): Promise<void>;
-  setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean): Promise<void>;
+  cancelQueueItem(queueItemId: string, discardFailedInput?: true): Promise<void>;
+  setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean, recoverFailedInput?: true): Promise<void>;
   setQueueInteractionLock(sessionId: string, lockToken: string, locked: boolean): Promise<void>;
-  editQueueItem(queueItemId: string, edit: QueueItemTextEditView, mode: DeliveryMode, lockToken: string, attachments?: QueueItemAttachmentEditView): Promise<void>;
+  editQueueItem(queueItemId: string, edit: QueueItemTextEditView, mode: DeliveryMode, lockToken: string, attachments?: QueueItemAttachmentEditView,
+    recoverFailedInput?: true): Promise<void>;
   reorderQueueItem(queueItemId: string, placement: "first" | "last" | "before" | "after", anchorQueueItemId?: string, interactionLockToken?: string): Promise<void>;
   captureNativeSteerRunId(sessionId: string): string | null | undefined;
   steerQueueItemNow(queueItemId: string, lockToken: string, expectedSteerRunId?: string | null): Promise<void>;

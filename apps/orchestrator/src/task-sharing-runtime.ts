@@ -123,6 +123,7 @@ export function createTaskSharingRuntime(
           }, () => host.requestQueueDrain(sessionId));
         }
         case "setQueueItemEditLock": {
+          if (payload.value.recoverFailedInput) throw new ConnectError("Only the task owner can recover a failed input.", Code.PermissionDenied);
           const { queueItemId, lockToken, locked } = payload.value;
           if (locked) requireRevision(mutation, contract.EntityKind.QUEUE_ITEM, queueItemId);
           return transactional(transaction => {
@@ -137,6 +138,7 @@ export function createTaskSharingRuntime(
           });
         }
         case "editQueueItem": {
+          if (payload.value.recoverFailedInput) throw new ConnectError("Only the task owner can recover a failed input.", Code.PermissionDenied);
           const { queueItemId, lockToken, input, deliveryMode, textSplices } = payload.value;
           requireRevision(mutation, contract.EntityKind.QUEUE_ITEM, queueItemId);
           return transactional(transaction => {

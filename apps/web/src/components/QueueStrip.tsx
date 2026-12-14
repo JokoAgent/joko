@@ -20,6 +20,7 @@ interface QueueEditLock {
   readonly token: string;
   readonly lease: QueueLockLease;
   readonly abort: AbortController;
+  readonly recoverFailedInput: boolean;
 }
 
 interface QueueAttachmentDraft extends QueueItemAttachmentEditView {
@@ -37,6 +38,11 @@ export function isHiddenSystemQueueItem(item: QueueItemView): boolean {
     && item.replyQuote === undefined
     && item.todoQuote === undefined
     && item.retryRunId === undefined;
+}
+
+function editableQueueInput(item: QueueItemView, access: AppController["state"]["sessionAccess"]): boolean {
+  return item.source === "user" && (item.state === "accepted" && canEditSharedQueueItem(access, item)
+    || item.state === "failed" && item.recoverableFailedInput === true && access?.role !== "guest");
 }
 
 export function QueueStrip({ sessionId, items, control, supportedDispositions, steerSupported, attachmentPolicy, directoryWorkspace, controller, runAction, t, expanded, onExpandedChange, actionsRef }: { readonly sessionId: string; readonly items: readonly QueueItemView[]; readonly control?: QueueControlView; readonly supportedDispositions: readonly DeliveryMode[]; readonly steerSupported: boolean; readonly attachmentPolicy?: ComposerAttachmentPolicy; readonly directoryWorkspace?: WorkspaceView; readonly controller: AppController; readonly runAction: RunAction; readonly t: Translator; readonly expanded: boolean; readonly onExpandedChange: (expanded: boolean) => void; readonly actionsRef?: Ref<QueueStripActions> }): JSX.Element | null {
@@ -148,9 +154,11 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
     const token = randomUuid();
     const owner = ownerRef.current;
     const previous = editLockRef.current;
-    const lease = new QueueLockLease((locked) => controller.setQueueItemEditLock(item.id, token, locked));
+    const recoverFailedInput = item.state === "failed";
+    const lease = new QueueLockLease((locked) => recoverFailedInput && locked
+      ? controller.setQueueItemEditLock(item.id, token, true, true) : controller.setQueueItemEditLock(item.id, token, locked));
     leasesRef.current.add(lease);
-    const lock = { queueItemId: item.id, token, lease, abort: new AbortController() };
+    const lock = { queueItemId: item.id, token, lease, abort: new AbortController(), recoverFailedInput };
     editLockRef.current = lock;
     setEditingId(undefined);
     setEditingAttachments(undefined);
@@ -171,8 +179,9 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
       if (!owner.active || ownerRef.current !== owner || editLockRef.current !== lock) { void releaseLease(lease).catch(() => undefined); return; }
       const current = latest.current;
       const queued = current.ordered.find(candidate => candidate.id === item.id);
-      if (queued === undefined || queued.sessionId !== sessionId || queued.source !== "user" || queued.state !== "accepted"
-        || !current.supportedDispositions.includes(queued.mode) || !canEditSharedQueueItem(current.sessionAccess, queued)) {
+      if (queued === undefined || queued.sessionId !== sessionId || !editableQueueInput(queued, current.sessionAccess)
+        || (queued.state === "failed") !== recoverFailedInput
+        || !current.supportedDispositions.includes(queued.mode)) {
         void releaseEditLock(lock).catch(() => undefined);
         return;
       }
@@ -329,7 +338,7 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
     const lock = editLockRef.current;
     if (lock === undefined || editingId !== lock.queueItemId) return;
     const item = ordered.find((candidate) => candidate.id === lock.queueItemId);
-    if (item === undefined || item.source !== "user" || item.state !== "accepted") {
+    if (item === undefined || !editableQueueInput(item, latest.current.sessionAccess) || (item.state === "failed") !== lock.recoverFailedInput) {
       closeEditor();
       return;
     }
@@ -434,7 +443,7 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
       <div id={queueItemsId} className={cx("queue-strip__items", expanded && "is-expanded")}>{queueWindow.items.map((item) => {
         const index = ordered.findIndex((candidate) => candidate.id === item.id);
         const mutable = item.state === "accepted" && canEditSharedQueueItem(controller.state.sessionAccess, item);
-        const userEditable = mutable && item.source === "user";
+        const userEditable = editableQueueInput(item, sessionAccess);
         const failed = item.state === "failed";
         const canDiscard = failed && item.recoverableFailedInput === true && !guest;
         const retryRunId = guest || !failed ? undefined : item.retryRunId;
@@ -567,8 +576,10 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
                   const attempt = trackItemAction(item.id, `retry-queue:${item.id}`, () => controller.retry(retryRunId, item));
                   void attempt?.catch(() => undefined);
                 }}>{t("common.retry")}</Button></div>}
-              {canDiscard && <div className="queue-strip__actions"><IconButton label={t("queue.cancel")} disabled={blocked} disabledReason={lockReason} onClick={() => {
-                const attempt = trackItemAction(item.id, `cancel-queue:${item.id}`, () => controller.cancelQueueItem(item.id));
+              {canDiscard && editingId !== item.id && <div className="queue-strip__actions">
+                <IconButton data-queue-edit label={t("queue.edit")} disabled={blocked || itemDeliveryUnavailable} disabledReason={lockReason ?? (itemDeliveryUnavailable ? t("queue.deliveryUnavailable") : undefined)} onClick={() => beginEdit(item)}><Pencil aria-hidden="true" /></IconButton>
+                <IconButton label={t("queue.cancel")} disabled={blocked} disabledReason={lockReason} onClick={() => {
+                const attempt = trackItemAction(item.id, `cancel-queue:${item.id}`, () => controller.cancelQueueItem(item.id, true));
                 void attempt?.catch(() => undefined);
               }}><X aria-hidden="true" /></IconButton></div>}
               {mutable && editingId !== item.id && <div className="queue-strip__actions">{userEditable && <IconButton data-queue-edit label={t("queue.edit")} disabled={blocked || itemDeliveryUnavailable} disabledReason={lockReason ?? (itemDeliveryUnavailable ? t("queue.deliveryUnavailable") : undefined)} onClick={() => beginEdit(item)}><Pencil aria-hidden="true" /></IconButton>}{userEditable && steerSupported && <IconButton label={t("queue.steerNow")} disabled={blocked} disabledReason={lockReason} onClick={() => steerItem(item)}><Zap aria-hidden="true" /></IconButton>}<IconButton label={t("queue.cancel")} disabled={blocked} disabledReason={lockReason} onClick={() => { const promise = trackItemAction(item.id, `cancel-queue:${item.id}`, () => controller.cancelQueueItem(item.id)); void promise?.catch(() => undefined); }}><X aria-hidden="true" /></IconButton></div>}
@@ -577,11 +588,12 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
               event.preventDefault();
               if (editUnavailable || !hasContent) return;
               const lock = editLockRef.current;
-              if (lock?.queueItemId !== item.id) return;
-              if (!attachmentsChanged && equalQueueItemTextEdit(editingDraft, queueItemEditProjection(item))) { closeEditor(); return; }
+              if (lock?.queueItemId !== item.id || lock.recoverFailedInput !== canDiscard) return;
+              if (!canDiscard && !attachmentsChanged && equalQueueItemTextEdit(editingDraft, queueItemEditProjection(item))) { closeEditor(); return; }
               rememberEditorFocus();
               const promise = trackItemAction(item.id, `edit-queue:${item.id}`, async () => {
-                if (attachmentsChanged) await controller.editQueueItem(item.id, editingDraft, item.mode, lock.token, attachments);
+                if (lock.recoverFailedInput) await controller.editQueueItem(item.id, editingDraft, item.mode, lock.token, attachmentsChanged ? attachments : undefined, true);
+                else if (attachmentsChanged) await controller.editQueueItem(item.id, editingDraft, item.mode, lock.token, attachments);
                 else await controller.editQueueItem(item.id, editingDraft, item.mode, lock.token);
                 if (editLockRef.current === lock) {
                   setEditingId(undefined);
@@ -671,7 +683,7 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
                 event.stopPropagation();
                 event.currentTarget.form?.requestSubmit();
               }
-            }} />{editLockLost && <p role="alert">{t("queue.editLockLost")}</p>}{editLockLost && <Button disabled={pending || interactionLocked} onClick={reacquireEditLock}>{t("queue.reacquireEditLock")}</Button>}<Button disabled={pending} onClick={closeEditor}>{t("common.cancel")}</Button><Button type="submit" tone="primary" disabled={editUnavailable || !hasContent}>{t("common.save")}</Button></form>}
+            }} />{editLockLost && <p role="alert">{t("queue.editLockLost")}</p>}{editLockLost && <Button disabled={pending || interactionLocked} onClick={reacquireEditLock}>{t("queue.reacquireEditLock")}</Button>}<Button disabled={pending} onClick={closeEditor}>{t("common.cancel")}</Button><Button type="submit" tone="primary" disabled={editUnavailable || !hasContent}>{t(canDiscard ? "queue.retryEditedInput" : "common.save")}</Button></form>}
           </article>
         );
       })}</div>

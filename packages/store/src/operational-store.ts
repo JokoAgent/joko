@@ -11765,13 +11765,17 @@ export class OperationalStore {
     readonly connectionId: string;
     readonly lockToken: string;
     readonly locked: boolean;
+    readonly recoverFailedInput?: boolean;
     readonly ttlMs?: number;
     readonly traceId?: string;
     readonly at?: number;
   }): QueueItemRecord {
     return this.write(() => {
       const current = this.getQueueItem(input.queueItemId);
-      if (input.locked && current.state !== "accepted") {
+      const editable = current.state === "accepted" && !input.recoverFailedInput
+        || input.recoverFailedInput === true && current.state === "failed" && current.backendAcceptedAt === undefined
+          && current.error?.stateMayHaveChanged === false;
+      if (input.locked && !editable) {
         throw new InvalidStateTransitionError("queue item edit lock", current.state, "accepted");
       }
       this.getConnection(input.connectionId);
@@ -11783,12 +11787,12 @@ export class OperationalStore {
         const result = this.database.prepare(`
           UPDATE queue_items
           SET edit_lock_token = ?, edit_lock_connection_id = ?, edit_lock_task_share_owner = NULL, edit_lock_expires_at = ?
-          WHERE id = ? AND state = 'accepted'
+          WHERE id = ? AND state = ?
             AND (
               edit_lock_expires_at IS NULL OR edit_lock_expires_at <= ?
               OR (edit_lock_token = ? AND edit_lock_connection_id = ?)
             )
-        `).run(token, input.connectionId, expiresAt, current.id, at, token, input.connectionId);
+        `).run(token, input.connectionId, expiresAt, current.id, current.state, at, token, input.connectionId);
         if (result.changes !== 1) throw new StoreError("This queued input is already being edited.");
       } else {
         const result = this.database.prepare(`
@@ -12231,7 +12235,7 @@ export class OperationalStore {
     });
   }
 
-  discardFailedQueueInput(input: { readonly queueItemId: string; readonly connectionId: string; readonly traceId: string }): QueueItemRecord {
+  discardFailedQueueInput(input: { readonly queueItemId: string; readonly connectionId: string; readonly traceId: string; readonly lockToken?: string }): QueueItemRecord {
     return this.write(() => {
       const current = this.getQueueItem(input.queueItemId);
       const run = this.getRun(current.runId).descriptor;
@@ -12244,7 +12248,7 @@ export class OperationalStore {
       this.getConnection(input.connectionId);
       const at = this.now();
       this.assertQueueInteractionAuthority(current.sessionId, undefined, undefined, at);
-      this.assertQueueItemEditAuthority(current.id, undefined, undefined, at);
+      this.assertQueueItemEditAuthority(current.id, input.lockToken === undefined ? undefined : input.connectionId, input.lockToken, at);
       // Withdraw the queue row while retaining the original failure and terminal Run.
       this.database.prepare("UPDATE queue_items SET state = 'cancelled', revision = ?, updated_at = ? WHERE id = ?")
         .run(asSqlInteger(this.requireActiveRevision()), at, current.id);

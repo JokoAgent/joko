@@ -21329,6 +21329,8 @@ async function dispatchMutation(
           current.id,
           "set_queue_item_edit_lock"
         );
+        if (payload.value.recoverFailedInput && !mutation.preconditions.some(item => item.entity?.kind === contract.EntityKind.QUEUE_ITEM
+          && item.entity.id === current.id && item.expectedGeneration > 0n)) throw invalidArgument("Failed input editing requires the original queue generation.");
       }
       const run = dependencies.store.getRun(current.runId).descriptor;
       if (run.source !== "user" || run.parentRunId !== undefined) {
@@ -21347,11 +21349,15 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         commit: (store) => {
+          if (payload.value.locked && payload.value.recoverFailedInput && !host.canRecoverFailedQueueInput(store.getQueueItem(current.id))) {
+            throw new StoreError("The original failed queue input is no longer available for editing.");
+          }
           store.setQueueItemEditLock({
             queueItemId: current.id,
             connectionId: connection.id,
             lockToken: payload.value.lockToken,
             locked: payload.value.locked,
+            recoverFailedInput: payload.value.recoverFailedInput,
             ttlMs: QUEUE_LOCK_TTL_MS,
             traceId: `operation:${operationId}:queue-edit-lock`
           });
@@ -21494,6 +21500,16 @@ async function dispatchMutation(
             end: splice.end,
             replacementText: splice.replacementText
           })), attachmentEditGeneration, true);
+          if (payload.value.recoverFailedInput) {
+            if (!attachmentEditGeneration || !host.canRecoverFailedQueueInput(durableCurrent) || canonical.disposition !== "prompt") {
+              throw new StoreError("The original failed queue input is no longer available for a replacement.");
+            }
+            const traceId = `operation:${operationId}:failed-input-replacement`;
+            store.discardFailedQueueInput({ queueItemId: durableCurrent.id, connectionId: connection.id, traceId, lockToken: payload.value.lockToken });
+            const replacement = host.commitQueuedInput(store, { operationId, connection, sessionId: durableCurrent.sessionId,
+              prompt: canonical, parentRunId: durableRun.id, overrides: durableCurrent.executionOverrides });
+            return { accepted: true, resultCase: "queueItem", entityId: replacement.queueItemId } satisfies OperationOutcome;
+          }
           const selectedRun = mutation.preconditions.find(condition => condition.entity?.kind === contract.EntityKind.RUN)?.entity?.id;
           const prompt = requestedDisposition === "steer"
             ? host.pinLocalCodexSteer(durableCurrent.sessionId, canonical, selectedRun, true)
@@ -21522,6 +21538,7 @@ async function dispatchMutation(
           return { accepted: true, resultCase: "queueItem", entityId: durableCurrent.id } satisfies OperationOutcome;
         }
       });
+      if (payload.value.recoverFailedInput && !execution.replayed && execution.value.accepted) host.requestQueueDrain(current.sessionId);
       return presented(execution);
     }
     case "reorderQueueItem": {

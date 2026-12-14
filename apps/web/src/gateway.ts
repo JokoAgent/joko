@@ -5459,11 +5459,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     };
   }
 
-  async cancelQueueItem(queueItemId: string): Promise<void> {
+  async cancelQueueItem(queueItemId: string, discardFailedInput?: true): Promise<void> {
     const existing = this.#rawSnapshot?.queueItems.find((item) => item.queueItemId === queueItemId);
     if (existing === undefined) throw new GatewayError("This queued input is no longer available.");
-    const discardFailedInput = existing.state === QueueItemState.FAILED && existing.recoverableFailedInput;
-    if (discardFailedInput && this.#taskSharing !== undefined) throw new GatewayError("Withdrawing this failed input requires the task owner.");
+    if (discardFailedInput && (this.#taskSharing !== undefined || existing.state !== QueueItemState.FAILED || !existing.recoverableFailedInput)) {
+      throw new GatewayError("The original failed queued input is unavailable to withdraw.");
+    }
     await this.submit(
       { case: "cancelQueueItem", value: { queueItemId, ...(discardFailedInput ? { discardFailedInput } : {}) } },
       false,
@@ -5471,11 +5472,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     );
   }
 
-  async setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean): Promise<void> {
+  async setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean, recoverFailedInput?: true): Promise<void> {
     const existing = this.#rawSnapshot?.queueItems.find((item) => item.queueItemId === queueItemId);
     if (locked && existing === undefined) throw new GatewayError("This queued input is no longer available.");
+    if (locked && (recoverFailedInput ? this.#taskSharing !== undefined || existing?.state !== QueueItemState.FAILED || !existing.recoverableFailedInput
+      : existing?.state === QueueItemState.FAILED)) throw new GatewayError("The original queued input changed before editing.");
     await this.submit(
-      { case: "setQueueItemEditLock", value: { queueItemId, lockToken, locked } },
+      { case: "setQueueItemEditLock", value: { queueItemId, lockToken, locked, ...(recoverFailedInput ? { recoverFailedInput } : {}) } },
       false,
       locked && existing !== undefined ? [queueItemPrecondition(existing)] : []
     );
@@ -5491,24 +5494,28 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     );
   }
 
-  async editQueueItem(queueItemId: string, edit: QueueItemTextEditView, mode: ComposerDraft["deliveryMode"], lockToken: string, attachments?: QueueItemAttachmentEditView): Promise<void> {
+  async editQueueItem(queueItemId: string, edit: QueueItemTextEditView, mode: ComposerDraft["deliveryMode"], lockToken: string,
+    attachments?: QueueItemAttachmentEditView, recoverFailedInput?: true): Promise<void> {
     const existing = this.#rawSnapshot?.queueItems.find((item) => item.queueItemId === queueItemId);
     if (existing === undefined) throw new GatewayError("This queued input is no longer available.");
     const originalInput = requiredQueueInput(existing);
     const original = mapQueueItem(existing);
+    if (recoverFailedInput ? this.#taskSharing !== undefined || original.state !== "failed" || !original.recoverableFailedInput : original.state === "failed") {
+      throw new GatewayError("The original queued input changed while it was being edited.");
+    }
     const editorSource = queueItemEditProjection(original);
     if (this.#taskSharing !== undefined && (edit.addedDirectories?.length ?? 0) > 0) {
       throw new GatewayError("Changing workspace references in a queued input requires its task owner.");
     }
     const sameEdit = equalQueueItemTextEdit(edit, editorSource);
-    if (sameEdit && mode === original.mode && attachments === undefined) return;
+    if (sameEdit && mode === original.mode && attachments === undefined && !recoverFailedInput) return;
     let input = sameEdit
       ? originalInput
       : editedQueueInput(originalInput, edit);
     let signal: AbortSignal | undefined;
     if (attachments !== undefined) {
       if (this.#taskSharing !== undefined) throw new GatewayError("Changing queued attachments requires the task owner.");
-      if (original.state !== "accepted" || original.revision !== attachments.revision || original.generation !== attachments.generation) {
+      if (original.state !== "accepted" && !recoverFailedInput || original.revision !== attachments.revision || original.generation !== attachments.generation) {
         throw new GatewayError("This queued input changed while it was being edited.");
       }
       const scope = this.captureActionScope(attachments.signal);
@@ -5539,6 +5546,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         input,
         deliveryMode: deliveryMode(mode),
         lockToken,
+        ...(recoverFailedInput ? { recoverFailedInput } : {}),
         textSplices: sameEdit ? [] : edit.textSplices.map((splice) => create(QueueTextEditSpliceSchema, splice))
       }
     }, true, [queueItemPrecondition(existing)], signal);

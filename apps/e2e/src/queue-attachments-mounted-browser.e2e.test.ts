@@ -16,7 +16,7 @@ const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = browserPath && webDirectory ? it : it.skip;
 
-mountedIt("withdraws only the original failed input that can be proven undispatched", { timeout: 100_000 }, async () => {
+mountedIt("withdraws and replaces only the original failed input that can be proven undispatched", { timeout: 100_000 }, async () => {
   const fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], webDirectory });
   let browser: Browser | undefined;
   try {
@@ -42,6 +42,7 @@ mountedIt("withdraws only the original failed input that can be proven undispatc
       return { sessionId, input, wire };
     };
     const original = await failed("Confirmed undispatched task", false), unknown = await failed("Unconfirmed dispatch task", true);
+    const editable = await failed("Original failed input to edit", false);
     expect(original.wire.recoverableFailedInput).toBe(true);
     expect(original.wire.retryBeforeDispatch).toBe(false);
     expect(unknown.wire.recoverableFailedInput).toBe(false);
@@ -65,7 +66,23 @@ mountedIt("withdraws only the original failed input that can be proven undispatc
     expect(store.getRun(original.input.runId).descriptor).toMatchObject({ state: "failed", error: { code: "PREPARATION_DECLINED" } });
     expect(store.getQueueItem(original.input.queueItemId)).toMatchObject({ operationId: original.input.sourceId, body: { text } });
     expect(store.getQueueItem(original.input.queueItemId).backendAcceptedAt).toBeUndefined();
+    expect(store.listQueueItems({ sessionId: original.sessionId })).toHaveLength(1);
     expect(store.getQueueItem(unknown.input.queueItemId)).toMatchObject({ state: "failed", error: { stateMayHaveChanged: true } });
+
+    await page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, editable.sessionId);
+    await row(editable.input.queueItemId).getByRole("button", { name: "Edit queued input", exact: true }).click();
+    const replacement = "Only this edited replacement is queued";
+    const editor = row(editable.input.queueItemId).getByRole("textbox", { name: "Queued input text", exact: true });
+    await expect.poll(() => editor.inputValue()).toBe(text);
+    await editor.fill(replacement);
+    await row(editable.input.queueItemId).getByRole("button", { name: "Queue replacement input", exact: true }).click();
+    const accepted = () => store.listQueueItems({ sessionId: editable.sessionId, states: ["accepted"] });
+    await expect.poll(() => accepted().map(item => item.body.text)).toEqual([replacement]);
+    const edited = accepted()[0]!;
+    expect(store.getRun(edited.runId).descriptor).toMatchObject({ state: "queued", parentRunId: editable.input.runId });
+    expect(store.getRun(editable.input.runId).descriptor).toMatchObject({ state: "failed", error: { code: "PREPARATION_DECLINED" } });
+    expect(store.getQueueItem(editable.input.queueItemId)).toMatchObject({ state: "cancelled", body: { text }, operationId: editable.input.sourceId });
+    expect(store.listQueueItems({ sessionId: editable.sessionId })).toHaveLength(2);
   } finally { await browser?.close(); await fixture.close(); }
 });
 

@@ -1062,6 +1062,7 @@ message EditQueueItemMutation {
   // Ordered UTF-16 splices based on the durable text and then each preceding
   // splice. The service replays them to derive surviving range authority.
   repeated QueueTextEditSplice text_splices = 5;
+  bool recover_failed_input = 6;
 }
 
 message QueueTextEditSplice {
@@ -1109,6 +1110,7 @@ message SetQueueItemEditLockMutation {
   string queue_item_id = 1;
   string lock_token = 2;
   bool locked = 3;
+  bool recover_failed_input = 4;
 }
 
 // Short-lived queue-wide authority used for pointer reordering. While held,

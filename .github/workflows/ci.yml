@@ -300,7 +300,7 @@ jobs:
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox-mounted-browser.e2e.test.ts -t 'cold-confirms the original deletion'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-input-recovery-mounted-browser.e2e.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/queue-attachments-mounted-browser.e2e.test.ts -t 'withdraws only the original failed input'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/queue-attachments-mounted-browser.e2e.test.ts -t 'the original failed input that can be proven undispatched'
       - name: Verify foreground task attention and long replies in mounted Chromium
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
