@@ -60,10 +60,20 @@ message ComposerDraftSessionMention {
   uint32 end = 4;
 }
 
+message ComposerDraftArtifactMention {
+  string artifact_id = 1;
+  string source_session_id = 2;
+  string label = 3;
+  // UTF-16 offsets in the trimmed plain draft, using @ followed by the label.
+  uint32 start = 4;
+  uint32 end = 5;
+}
+
 message PairedComposerDraft {
   repeated ComposerDraftSpan spans = 1;
   repeated ComposerDraftFile files = 2;
   repeated ComposerDraftSessionMention session_mentions = 3;
+  repeated ComposerDraftArtifactMention artifact_mentions = 4;
 }
 
 message ComposerDraftFileChange {
@@ -79,6 +89,7 @@ message ComposerDraftPatch {
   repeated ComposerDraftFileChange files = 2;
   string expected_digest = 3;
   repeated ComposerDraftSessionMention session_mentions = 4;
+  repeated ComposerDraftArtifactMention artifact_mentions = 5;
 }
 
 message ComposerDraftState {
@@ -88,6 +99,7 @@ message ComposerDraftState {
   PairedComposerDraft draft = 4;
   repeated string file_digests = 5;
   optional bool supports_session_mentions = 6;
+  optional bool supports_artifact_mentions = 7;
 }
 
 // The ordinary creation form of this paired node's owner. Exclusive with
@@ -102,6 +114,7 @@ message GetComposerDraftRequest {
   bool include_draft = 3;
   bool include_file_digests = 4;
   NewComposerScope new_composer = 5;
+  bool supports_artifact_mentions = 6;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -115,6 +128,7 @@ message WriteComposerDraftRequest {
     ComposerDraftPatch patch = 6;
   }
   NewComposerScope new_composer = 7;
+  bool supports_artifact_mentions = 8;
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 

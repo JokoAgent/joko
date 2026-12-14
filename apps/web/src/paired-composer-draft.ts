@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import type { JSONContent } from "@tiptap/core";
 import {
   appendPairedDraftText,
+  ComposerDraftArtifactMentionSchema,
   ComposerDraftFileSchema,
   ComposerDraftImageAnnotationSchema,
   ComposerDraftSessionMentionSchema,
@@ -14,6 +15,7 @@ import {
   pairedDraftAnnotationMaxStrokes,
   pairedDraftFileBytes,
   pairedDraftFileCount,
+  pairedDraftInlineMentions,
   pairedDraftPlainText,
   pairedDraftSessionMentionToken,
   taskMessageReferenceHref,
@@ -40,7 +42,7 @@ function strokePointCount(strokes: readonly ImageAnnotationStroke[]): number {
 
 export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal, options?: EncodeWebDraftOptions) {
   if (source.replyQuote || source.todoQuote || source.builtinSkillIntent || source.extraDirectoryIds !== undefined
-    || source.browserComments?.length || source.mentions.some(mention => mention.kind !== "session")
+    || source.browserComments?.length || source.mentions.some(mention => mention.kind !== "session" && mention.kind !== "artifact")
     || source.attachments.length > pairedDraftFileCount) throw new LocalOnlyDraft();
   const body = create(PairedComposerDraftSchema);
   const blocks = (source.editorDocument ?? plainTextToComposerDocument(source.text)).content ?? [];
@@ -81,7 +83,7 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal,
       } else throw new LocalOnlyDraft();
     }
   }
-  if (source.mentions.length || source.inlineMentionRanges?.length) encodeSessionMentions(source, body);
+  if (source.mentions.length || source.inlineMentionRanges?.length) encodeInlineMentions(source, body);
   let totalBytes = 0;
   for (const item of source.attachments) {
     signal.throwIfAborted();
@@ -152,7 +154,7 @@ export async function encodeNewComposerDraft(source: ComposerDraft, signal: Abor
   return body;
 }
 
-function encodeSessionMentions(source: ComposerDraft, body: PairedComposerDraft): void {
+function encodeInlineMentions(source: ComposerDraft, body: PairedComposerDraft): void {
   const raw = pairedDraftPlainText(body);
   const text = raw.trim();
   const ranges = normalizeComposerInlineMentionRanges(source.inlineMentionRanges, text, source.mentions);
@@ -162,11 +164,16 @@ function encodeSessionMentions(source: ComposerDraft, body: PairedComposerDraft)
   let wire = raw.slice(0, leading), cursor = 0;
   for (const { mentionId, from, to } of ranges) {
     const mention = mentions.get(mentionId);
-    if (mention?.kind !== "session" || mention.token !== serializeComposerMentionPath(mention.label)) throw new LocalOnlyDraft();
+    if (!mention || (mention.kind !== "session" && mention.kind !== "artifact")
+      || mention.token !== serializeComposerMentionPath(mention.label)) throw new LocalOnlyDraft();
     wire += text.slice(cursor, from);
     const start = wire.length - leading;
     wire += pairedDraftSessionMentionToken(mention.label);
-    body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.reference, label: mention.label, start, end: wire.length - leading }));
+    const position = { label: mention.label, start, end: wire.length - leading };
+    if (mention.kind === "artifact") {
+      body.artifactMentions.push(create(ComposerDraftArtifactMentionSchema, { artifactId: mention.reference,
+        sourceSessionId: mention.sourceSessionId, ...position }));
+    } else body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.reference, ...position }));
     cursor = to;
   }
   wire += text.slice(cursor) + raw.slice(leading + text.length);
@@ -174,20 +181,23 @@ function encodeSessionMentions(source: ComposerDraft, body: PairedComposerDraft)
   appendPairedDraftText(body, wire);
 }
 
-function restoreSessionMentions(body: PairedComposerDraft) {
+function restoreInlineMentions(body: PairedComposerDraft) {
   const raw = pairedDraftPlainText(body), text = raw.trim();
   const leading = raw.length - raw.trimStart().length;
   let display = "", cursor = 0;
   const mentions: ComposerDraft["mentions"][number][] = [];
   const inlineMentionRanges: NonNullable<ComposerDraft["inlineMentionRanges"]>[number][] = [];
-  for (const mention of body.sessionMentions) {
+  for (const item of pairedDraftInlineMentions(body)) {
+    const mention = item.value;
     if (mention.start < cursor || mention.end > text.length || text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.label)) {
       throw new LocalOnlyDraft();
     }
     display += text.slice(cursor, mention.start);
     const from = display.length, id = randomUuid(), token = serializeComposerMentionPath(mention.label);
     display += token;
-    mentions.push({ id, kind: "session", reference: mention.sessionId, label: mention.label, token });
+    const common = { id, label: mention.label, token };
+    if (item.kind === "artifact") mentions.push({ ...common, kind: "artifact", reference: item.value.artifactId, sourceSessionId: item.value.sourceSessionId });
+    else mentions.push({ ...common, kind: "session", reference: item.value.sessionId });
     inlineMentionRanges.push({ mentionId: id, from, to: display.length });
     cursor = mention.end;
   }
@@ -196,7 +206,7 @@ function restoreSessionMentions(body: PairedComposerDraft) {
 }
 
 function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () => string): JSONContent {
-  if (body?.sessionMentions.length) return restoreSessionMentions(body).editorDocument;
+  if (body && (body.sessionMentions.length || body.artifactMentions.length)) return restoreInlineMentions(body).editorDocument;
   const blocks: JSONContent[] = [], inline: JSONContent[] = [];
   for (const { value } of body?.spans ?? []) {
     if (value.case === "text") {
@@ -233,7 +243,7 @@ function decodeDraftDocument(body: PairedComposerDraft | undefined, quoteId: () 
 }
 
 export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMode: DeliveryMode, policy: ComposerAttachmentPolicy): ComposerDraft {
-  const restored = body?.sessionMentions.length ? restoreSessionMentions(body) : undefined;
+  const restored = body && (body.sessionMentions.length || body.artifactMentions.length) ? restoreInlineMentions(body) : undefined;
   const editorDocument = restored?.editorDocument ?? decodeDraftDocument(body, randomUuid);
   const files = body?.files ?? [];
   if (policy.maximumItems !== undefined && files.length > policy.maximumItems) throw new LocalOnlyDraft();

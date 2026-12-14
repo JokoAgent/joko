@@ -41,10 +41,11 @@ function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; 
     return state;
   }
   return {
-    read: async includeDraft => checked((await client.getComposerDraft({ ...scope, includeDraft, includeFileDigests: !includeDraft }, { signal })).state),
-    writePatch: async (expectedRevision, patch) => checked((await client.writeComposerDraft({ ...scope, expectedRevision,
+    read: async includeDraft => checked((await client.getComposerDraft({ ...scope, includeDraft, includeFileDigests: !includeDraft,
+      supportsArtifactMentions: true }, { signal })).state),
+    writePatch: async (expectedRevision, patch) => checked((await client.writeComposerDraft({ ...scope, expectedRevision, supportsArtifactMentions: true,
       change: { case: "patch", value: patch } }, { signal })).state),
-    write: async (expectedRevision, draft) => checked((await client.writeComposerDraft({ ...scope, expectedRevision,
+    write: async (expectedRevision, draft) => checked((await client.writeComposerDraft({ ...scope, expectedRevision, supportsArtifactMentions: true,
       change: draft ? { case: "save", value: draft } : { case: "clear", value: true } }, { signal })).state)
   };
 }
@@ -69,9 +70,15 @@ export function pairedDraftPatch(draft: PairedComposerDraft, expectedDigest: str
   if (!previous.length || !draft.files.length) return undefined;
   const indices = draft.files.map(file => previous.indexOf(composerDraftFileDigest(file, digest)));
   if (indices.every(index => index < 0)) return undefined;
-  return create(ComposerDraftPatchSchema, { spans: draft.spans, sessionMentions: draft.sessionMentions, expectedDigest, files: draft.files.map((file, i) => ({
-    source: indices[i]! < 0 ? { case: "upload" as const, value: file } : { case: "previousIndex" as const, value: indices[i]! }
-  })) });
+  return create(ComposerDraftPatchSchema, {
+    spans: draft.spans,
+    sessionMentions: draft.sessionMentions,
+    artifactMentions: draft.artifactMentions,
+    expectedDigest,
+    files: draft.files.map((file, i) => ({
+      source: indices[i]! < 0 ? { case: "upload" as const, value: file } : { case: "previousIndex" as const, value: indices[i]! }
+    }))
+  });
 }
 
 export function draftLabels(locale: string) {
@@ -315,6 +322,7 @@ export function followPairedDraft(options: {
       }
       if (direction === "push") {
         if (local.draft?.sessionMentions.length && !head.supportsSessionMentions) throw new LocalOnlyDraft("This node cannot keep task references in paired drafts.");
+        if (local.draft?.artifactMentions.length && !head.supportsArtifactMentions) throw new LocalOnlyDraft("This node cannot keep artifact references in paired drafts.");
         await binding.checkpoint({ ...receipt, pending: local.digest });
         if (!current()) return;
         const patch = binding.writePatch && local.draft && pairedDraftPatch(local.draft, local.digest, head.fileDigests, options.digest);

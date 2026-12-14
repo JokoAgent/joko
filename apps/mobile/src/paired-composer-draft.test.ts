@@ -87,6 +87,30 @@ it("keeps distinct task identities for repeated labels with UTF-16 offsets and l
   await expect(decodeMobileDraft(wire, "profile", files, undefined, () => `mention-${++id}`, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });
 
+it("restores mixed paired references and sends original artifact IDs and source tasks", async () => {
+  const files = new MobileAttachmentFiles(), signal = new AbortController().signal;
+  const label = "Review notes", tag = `@${label}`, text = `  🔎 ${tag}\n${tag} with ${tag}  `;
+  const first = text.indexOf(tag), last = text.lastIndexOf(tag), middle = text.indexOf(tag, first + 1);
+  const at = (offset: number) => ({ label, start: offset - 2, end: offset + tag.length - 2 });
+  const wire = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }],
+    artifactMentions: [{ artifactId: "artifact-a", sourceSessionId: "source-a", ...at(first) },
+      { artifactId: "artifact-b", sourceSessionId: "source-b", ...at(last) }],
+    sessionMentions: [{ sessionId: "task-lookup", ...at(middle) }] });
+  let id = 0;
+  const { draft } = await decodeMobileDraft(wire, "profile", files, undefined, () => `mention-${++id}`, signal);
+  expect(draft.text).toBe(text);
+  expect(await encodeMobileDraft(draft, "profile", files, signal)).toEqual(wire);
+  const input = mobileComposerInput(draft);
+  expect(input.parts.slice(1).map(part => part.content)).toMatchObject([
+    { case: "artifactMention", value: { artifactId: "artifact-a", sourceSessionId: "source-a" } },
+    { case: "sessionMention", value: { sessionId: "task-lookup" } },
+    { case: "artifactMention", value: { artifactId: "artifact-b", sourceSessionId: "source-b" } }
+  ]);
+  expect(input.mentionRanges.map(({ start, end }) => text.slice(start, end))).toEqual([tag, tag, tag]);
+  wire.artifactMentions[1]!.start = wire.sessionMentions[0]!.start;
+  expect(() => pairedDraftBytes("destination", wire)).toThrow(LocalOnlyDraft);
+});
+
 it("round-trips file snippet quotes with line ranges and annotated image attachments on mobile and cleans up on error", async () => {
   const stored = new Map<string, Uint8Array>();
   const driver: MobileAttachmentFileDriver = {

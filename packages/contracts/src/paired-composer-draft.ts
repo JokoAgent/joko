@@ -48,16 +48,23 @@ export class LocalOnlyDraft extends Error {}
 
 export function pairedDraftSessionMentionToken(label: string): string {
   if (!label || label.length > 256 || label.trim() !== label || /[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(label)) {
-    throw new LocalOnlyDraft("This task reference cannot be transferred in full.");
+    throw new LocalOnlyDraft("This reference cannot be transferred in full.");
   }
   return `@${label}`;
 }
 
 export function pairedDraftPlainText(body: PairedComposerDraft): string {
   return body.spans.map(({ value }) => {
-    if (value.case !== "text") throw new LocalOnlyDraft("This task reference is not in ordinary text.");
+    if (value.case !== "text") throw new LocalOnlyDraft("This reference is not in ordinary text.");
     return value.value;
   }).join("");
+}
+
+export function pairedDraftInlineMentions(body: PairedComposerDraft) {
+  return [
+    ...body.sessionMentions.map(value => ({ kind: "session" as const, value })),
+    ...body.artifactMentions.map(value => ({ kind: "artifact" as const, value }))
+  ].sort((left, right) => left.value.start - right.value.start);
 }
 
 export function composerDraftFileDigest(file: ComposerDraftFile, digest: (bytes: Uint8Array) => string): string {
@@ -98,15 +105,21 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
     } else throw invalid();
   }
   if (chars > 256 * 1024) throw invalid();
-  if (body.sessionMentions.length) {
-    if (body.sessionMentions.length > 32) throw invalid();
+  if (body.sessionMentions.length || body.artifactMentions.length) {
+    if (body.sessionMentions.length + body.artifactMentions.length > 32) throw invalid();
+    for (const list of [body.sessionMentions, body.artifactMentions]) {
+      if (list.some((item, index) => index > 0 && item.start < list[index - 1]!.end)) throw invalid();
+    }
     const text = pairedDraftPlainText(body).trim();
     let end = 0;
-    for (const mention of body.sessionMentions) {
-      if (!isValidDraftSessionId(mention.sessionId) || !Number.isSafeInteger(mention.start) || !Number.isSafeInteger(mention.end)
-        || mention.start < end || mention.end <= mention.start || mention.end > text.length
-        || text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.label)) throw invalid();
-      end = mention.end;
+    for (const mention of pairedDraftInlineMentions(body)) {
+      if (mention.kind === "session" ? !isValidDraftSessionId(mention.value.sessionId)
+        : !isValidDraftSessionId(mention.value.sourceSessionId) || !isValidDraftSessionId(mention.value.artifactId)) throw invalid();
+      const { value } = mention;
+      if (!Number.isSafeInteger(value.start) || !Number.isSafeInteger(value.end)
+        || value.start < end || value.end <= value.start || value.end > text.length
+        || text.slice(value.start, value.end) !== pairedDraftSessionMentionToken(value.label)) throw invalid();
+      end = value.end;
     }
   }
   for (const file of body.files) {

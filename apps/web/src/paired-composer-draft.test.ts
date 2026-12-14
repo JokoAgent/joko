@@ -61,6 +61,27 @@ it("keeps typed task identities for repeated labels across multiline new and exi
   await expect(encodeNewComposerDraft({ ...source, inlineMentionRanges: source.inlineMentionRanges.slice(1) }, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });
 
+it("keeps original artifact owners when the draft mixes equal artifact and task labels", async () => {
+  const label = "Review notes", wireToken = `@${label}`, token = `@"${label}"`;
+  const text = `🔎 ${wireToken}\n${wireToken} with ${wireToken}`;
+  const first = text.indexOf(wireToken), last = text.lastIndexOf(wireToken), middle = text.indexOf(wireToken, first + 1);
+  const at = (start: number) => ({ label, start, end: start + wireToken.length });
+  const wire = create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "text", value: text } }],
+    sessionMentions: [{ sessionId: "task-lookup", ...at(middle) }],
+    artifactMentions: [{ artifactId: "artifact-a", sourceSessionId: "source-a", ...at(first) },
+      { artifactId: "artifact-b", sourceSessionId: "source-b", ...at(last) }]
+  });
+  const decoded = decodeWebDraft(wire, "prompt", { images: false, files: false });
+  expect(decoded.text).toBe(text.replaceAll(wireToken, token));
+  expect(decoded.mentions).toMatchObject([{ kind: "artifact", reference: "artifact-a", sourceSessionId: "source-a" },
+    { kind: "session", reference: "task-lookup" }, { kind: "artifact", reference: "artifact-b", sourceSessionId: "source-b" }]);
+  expect(decoded.inlineMentionRanges?.map(({ from, to }) => decoded.text.slice(from, to))).toEqual([token, token, token]);
+  const signal = new AbortController().signal;
+  expect(await encodeWebDraft(decoded, signal)).toEqual(wire);
+  expect(await encodeNewComposerDraft(decoded, signal)).toEqual(wire);
+});
+
 it("preserves file snippet quotes and annotated image attachments across encode/decode and invalidates stale render cache on edit", async () => {
   const strokes = [{ points: [{ x: 0.1, y: 0.25 }, { x: 0.75, y: 0.8 }] }] as const;
   const wire = create(PairedComposerDraftSchema, {

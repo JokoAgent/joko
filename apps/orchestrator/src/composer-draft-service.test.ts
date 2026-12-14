@@ -163,6 +163,64 @@ it("keeps task mentions in saved and patched drafts and rechecks the original ta
   } finally { store.close(); }
 });
 
+it.each(["task", "new composer"] as const)("keeps only visible, original artifact mentions in a paired %s draft", async editor => {
+  const store = new OperationalStore(":memory:");
+  try {
+    store.upsertBackend({ id: "pi", displayName: "Pi", version: "fixture", health: "healthy", adapterKind: "fixture",
+      instanceGeneration: 0, installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
+      models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "work", backendId: "pi", displayName: "Work", workspaceRoot: "/work", managed: false, trusted: true });
+    for (const id of ["original", "other", "destination"]) {
+      store.createSession({ id, backendId: "pi", targetId: "work", title: id, binding: { opaqueRef: `${id}-native`, generation: 1 },
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    }
+    store.putArtifact({ id: "artifact", sessionId: "original", storageKey: "fixture-output", sha256: "a".repeat(64),
+      byteLength: 42, mimeType: "text/plain", fileName: "Findings.txt" });
+    const connections = new ConnectionManager(store);
+    const pair = (kind: "mobile" | "web") => {
+      const device = { kind, defaultName: kind }, issue = connections.issuePairing(kind, device);
+      const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: kind });
+      return { headers: { authorization: `Bearer ${paired.authKey}` } };
+    };
+    const web = pair("web"), mobile = pair("mobile");
+    let originalVisible = true;
+    const client = createClient(ComposerDraftService, createRouterTransport(router =>
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1",
+        sessionHost: { canSyncComposerDraft: session => session.descriptor.id !== "original" || originalVisible } }))));
+    const scope = editor === "task" ? { sessionId: "destination", generation: 1n } : { newComposer: { serverId: "node-1" } };
+    const supported = { ...scope, supportsArtifactMentions: true };
+    const body = create(PairedComposerDraftSchema, {
+      spans: [{ value: { case: "text", value: "@Findings" } }],
+      artifactMentions: [{ sourceSessionId: "original", artifactId: "artifact", label: "Findings", start: 0, end: 9 }],
+      files: [{ name: "note.txt", mediaType: "text/plain", data: Uint8Array.of(42) }]
+    });
+    const mismatched = create(PairedComposerDraftSchema, { ...body, artifactMentions: [{ ...body.artifactMentions[0]!, sourceSessionId: "other" }] });
+    await expect(client.writeComposerDraft({ ...supported, expectedRevision: 0n, change: { case: "save", value: mismatched } }, web))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await client.writeComposerDraft({ ...supported, expectedRevision: 0n, change: { case: "save", value: body } }, web);
+    await expect(client.getComposerDraft({ ...scope, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "clear", value: true } }, mobile))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const { state } = await client.getComposerDraft({ ...supported, includeDraft: true, includeFileDigests: true }, mobile);
+    expect(state).toMatchObject({ draft: body, revision: 1n, supportsArtifactMentions: true });
+    const edited = create(PairedComposerDraftSchema, { artifactMentions: body.artifactMentions, files: body.files,
+      spans: [{ value: { case: "text", value: "@Findings, continue" } }] });
+    const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const patch = pairedDraftPatch(edited, digest(pairedDraftBytes(scope.sessionId, edited)), state!.fileDigests, digest)!;
+    expect(patch.artifactMentions).toEqual(body.artifactMentions);
+    expect(patch.files[0]?.source).toEqual({ case: "previousIndex", value: 0 });
+    originalVisible = false;
+    await expect(client.getComposerDraft({ ...supported, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    originalVisible = true;
+    const request = { ...supported, expectedRevision: 1n, change: { case: "patch" as const, value: patch } };
+    await client.writeComposerDraft(request, mobile);
+    expect((await client.getComposerDraft({ ...supported, includeDraft: true }, web)).state?.draft).toEqual(edited);
+    store.deleteArtifact("artifact");
+    await expect(client.getComposerDraft({ ...supported, includeDraft: true }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.writeComposerDraft({ ...request, expectedRevision: 2n }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  } finally { store.close(); }
+});
+
 it("validates cross-session selections, file quotes, annotated images, and streams authorized draft presence", async () => {
   let now = 1_000_000;
   const store = new OperationalStore(":memory:", { now: () => now });

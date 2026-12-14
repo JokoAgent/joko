@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import {
   appendPairedDraftText,
   checkPairedDraftRoundTrip,
+  ComposerDraftArtifactMentionSchema,
   ComposerDraftFileSchema,
   ComposerDraftImageAnnotationSchema,
   ComposerDraftSessionMentionSchema,
@@ -14,12 +15,13 @@ import {
   pairedDraftAnnotationMaxStrokes,
   pairedDraftFileBytes,
   pairedDraftFileCount,
+  pairedDraftInlineMentions,
   pairedDraftSessionMentionToken,
   taskMessageReferenceHref,
   type PairedComposerDraft
 } from "@joko/contracts";
 import { emptyMobileComposerDraft, mobileComposerAtomToken, normalizeMobileComposerDraft, type MobileComposerAtom,
-  type MobileComposerDraft, type MobileComposerSessionMention } from "./mobile-composer-document";
+  type MobileComposerDraft, type MobileComposerMention } from "./mobile-composer-document";
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
 import { normalizeMobileComposerAttachment, type MobileAttachmentPolicy, type MobileComposerAttachment } from "./mobile-attachments";
 import { canAnnotateMobileImage, normalizeMobileAnnotationStrokes } from "./mobile-image-annotation";
@@ -64,11 +66,15 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
   const body = create(PairedComposerDraftSchema);
   const leading = source.text.length - source.text.trimStart().length;
   for (const mention of source.mentions) {
-    if (source.atoms.length || mention.kind !== "session" || source.text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.displayText)) {
+    if (source.atoms.length || (mention.kind !== "session" && mention.kind !== "artifact")
+      || source.text.slice(mention.start, mention.end) !== pairedDraftSessionMentionToken(mention.displayText)) {
       throw new LocalOnlyDraft();
     }
-    body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.sessionId, label: mention.displayText,
-      start: mention.start - leading, end: mention.end - leading }));
+    const position = { label: mention.displayText, start: mention.start - leading, end: mention.end - leading };
+    if (mention.kind === "artifact") {
+      body.artifactMentions.push(create(ComposerDraftArtifactMentionSchema, { artifactId: mention.artifactId,
+        sourceSessionId: mention.sourceSessionId, ...position }));
+    } else body.sessionMentions.push(create(ComposerDraftSessionMentionSchema, { sessionId: mention.sessionId, ...position }));
   }
   let cursor = 0;
   for (const a of source.atoms) {
@@ -171,8 +177,13 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
     atoms.push({ ...atom, end: text.length });
   }
   const leading = text.length - text.trimStart().length;
-  const mentions: MobileComposerSessionMention[] = (body?.sessionMentions ?? []).map(mention => ({ kind: "session", mentionId: newId(),
-    sessionId: mention.sessionId, displayText: mention.label, start: mention.start + leading, end: mention.end + leading }));
+  const mentions: MobileComposerMention[] = (body ? pairedDraftInlineMentions(body) : []).map(mention => {
+    const { label, start, end } = mention.value;
+    const position = { mentionId: newId(), displayText: label, start: start + leading, end: end + leading };
+    return mention.kind === "artifact"
+      ? { kind: "artifact", artifactId: mention.value.artifactId, sourceSessionId: mention.value.sourceSessionId, ...position }
+      : { kind: "session", sessionId: mention.value.sessionId, ...position };
+  });
   const discard = async () => {
     await Promise.all([
       ...attachments.map(a => files.remove(profileId, a).catch(() => undefined)),
