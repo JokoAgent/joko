@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { create } from "@bufbuild/protobuf";
-import { BlobDisposition, EntityKind, InputPartSchema, OperationMutationSchema, OperationState, RunState } from "@joko/contracts";
+import { BlobDisposition, EntityKind, InputPartSchema, OperationMutationSchema, OperationState, RunState, StateImpact } from "@joko/contracts";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser } from "playwright-core";
 import { expect, it } from "vitest";
@@ -52,7 +52,8 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
     discard.payload.value.discardFailedInput = true;
     const refused = await mutate(discard);
     const rejection = { state: OperationState.FAILED,
-      error: { code: "invalid_state_transition", stateMayHaveChanged: false } };
+      error: { code: "invalid_state_transition", queueImpact: StateImpact.UNCHANGED,
+        nativeSessionImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED } };
     expect(refused).toMatchObject(rejection);
     expect((await manager.clients.operation.getOperation({ operationId: refused.operationId })).operation).toMatchObject(rejection);
     const lock = setQueueItemEditLockMutation(unknown.wire, randomUUID(), true);
