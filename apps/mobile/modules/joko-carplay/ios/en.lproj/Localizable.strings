@@ -1,4 +1,5 @@
 "ready" = "Ready";
+"requiresNewerIOS" = "Update iOS to use Joko on CarPlay.";
 "listening" = "Listening";
 "muted" = "Muted";
 "processing" = "Thinking…";

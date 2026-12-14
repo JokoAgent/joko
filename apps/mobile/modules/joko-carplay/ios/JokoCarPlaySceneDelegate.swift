@@ -2,6 +2,13 @@
 import CarPlay
 import UIKit
 
+private func label(_ key: String) -> String {
+  let bundle = Bundle(for: JokoCarPlaySceneDelegate.self)
+  let resources = bundle.url(forResource: "JokoCarPlay", withExtension: "bundle")
+    .flatMap(Bundle.init(url:)) ?? bundle
+  return resources.localizedString(forKey: key, value: key, table: nil)
+}
+
 @available(iOS 26.4, *)
 @MainActor
 final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
@@ -56,13 +63,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   private var lastSelectedSignature = ""
   private var ready = false
   private var state = "unavailable"
-
-  private func label(_ key: String) -> String {
-    let bundle = Bundle(for: CarPlayVoiceController.self)
-    let resources = bundle.url(forResource: "JokoCarPlay", withExtension: "bundle")
-      .flatMap(Bundle.init(url:)) ?? bundle
-    return resources.localizedString(forKey: key, value: key, table: nil)
-  }
 
   private func carScale() -> CGFloat {
     let scale = interface?.carTraitCollection.displayScale ?? 2.0
@@ -828,11 +828,17 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 }
 
-@available(iOS 26.4, *)
 @objc(JokoCarPlaySceneDelegate)
 public final class JokoCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
   public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                       didConnect interfaceController: CPInterfaceController) {
+    guard #available(iOS 26.4, *) else {
+      let item = CPListItem(text: label("requiresNewerIOS"), detailText: nil)
+      item.isEnabled = false
+      let template = CPListTemplate(title: "Joko", sections: [CPListSection(items: [item])])
+      interfaceController.setRootTemplate(template, animated: false, completion: nil)
+      return
+    }
     JokoCarPlayBootstrap.ensureStarted()
     CarPlayVoiceController.shared.connect(
       interfaceController,
@@ -842,22 +848,27 @@ public final class JokoCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
   }
 
   public func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
-    CarPlayVoiceController.shared.setContentStyle(contentStyle)
+    if #available(iOS 26.4, *) {
+      CarPlayVoiceController.shared.setContentStyle(contentStyle)
+    }
   }
 
   public func sceneDidBecomeActive(_ scene: UIScene) {
-    CarPlayVoiceController.shared.setSceneActive(true)
+    if #available(iOS 26.4, *) {
+      CarPlayVoiceController.shared.setSceneActive(true)
+    }
   }
 
   public func sceneWillResignActive(_ scene: UIScene) {
-    CarPlayVoiceController.shared.setSceneActive(false)
+    if #available(iOS 26.4, *) {
+      CarPlayVoiceController.shared.setSceneActive(false)
+    }
   }
-}
 
-@available(iOS 26.4, *)
-extension JokoCarPlaySceneDelegate {
   public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                       didDisconnect interfaceController: CPInterfaceController) {
-    CarPlayVoiceController.shared.disconnect()
+    if #available(iOS 26.4, *) {
+      CarPlayVoiceController.shared.disconnect()
+    }
   }
 }
