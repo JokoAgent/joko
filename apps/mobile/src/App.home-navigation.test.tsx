@@ -1024,10 +1024,11 @@ it("queues the offline first message through the new-task form and opens a fresh
   const input = plainTextMobileComposerDraft("Queued from the editor");
   newTaskDrafts.save(identity, { targetId: "project", name: "Original task", input });
   await newTaskDrafts.flush(identity);
+  const backend = create(BackendDescriptorSchema, { backendId: "backend", capabilities: {
+    capabilities: [{ name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED }]
+  } });
   state = { ...state, status: "offline", owner: create(SnapshotSchema, { ...state.owner!,
-    backends: [{ backendId: "backend", capabilities: { capabilities: [
-      create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })
-    ] } }], targets: state.owner!.targets.map(target => ({ ...target, state: TargetState.ACTIVE })) }) };
+    backends: [backend], targets: state.owner!.targets.map(target => ({ ...target, state: TargetState.ACTIVE })) }) };
   canQueueOfflineNewTask.mockImplementation(target => target === "project");
   onTestFinished(() => { canQueueOfflineNewTask.mockImplementation(() => false); });
   createNewTask.mockImplementationOnce(async () => {

@@ -1,12 +1,14 @@
+import type { MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
-import { EventService, type StreamEventsRequest, type StreamEventsResponse } from "@joko/contracts";
+import { EventService, type StreamEventsRequestSchema, type StreamEventsResponse } from "@joko/contracts";
 
 const EVENT_STREAM_SILENCE_MS = 45_000;
+type StreamRequest = MessageInitShape<typeof StreamEventsRequestSchema>;
 
 /** Time only the wait for a remote frame. Processing a yielded Event is owned by
  * the caller and can legitimately pause reads while it refreshes a snapshot. */
-export async function* streamLiveEvents(transport: Transport, scope: StreamEventsRequest["scope"],
-  afterCursor: StreamEventsRequest["afterCursor"], signal?: AbortSignal): AsyncGenerator<StreamEventsResponse> {
+export async function* streamLiveEvents(transport: Transport, scope: StreamRequest["scope"],
+  afterCursor: StreamRequest["afterCursor"], signal?: AbortSignal): AsyncGenerator<StreamEventsResponse> {
   signal?.throwIfAborted();
   const liveness = new AbortController();
   const attempt = signal ? AbortSignal.any([signal, liveness.signal]) : liveness.signal;
