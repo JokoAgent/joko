@@ -10,6 +10,7 @@ import {
   DeviceKind,
   EntityKind,
   EventCursorSchema,
+  GetSnapshotRequestSchema,
   InteractionState,
   NativeNavigationTargetSchema,
   OperationMutationSchema,
@@ -1190,6 +1191,20 @@ describe("session host, durable events, and reconnect semantics", () => {
       await machineSummary.click();
       expect((await machineA.locator("em").textContent())?.trim()).toBe("Current");
       expect(await machine.getByRole("checkbox", { name: /All machines/u }).getAttribute("aria-checked")).toBe("true");
+      await machineSummary.click();
+      let ownerSnapshots = 0;
+      page.on("request", request => {
+        const url = new URL(request.url()), bytes = request.postDataBuffer();
+        if (url.origin === remote.baseUrl && url.pathname.endsWith("/joko.v1.EventService/GetSnapshot") && bytes
+          && fromBinary(GetSnapshotRequestSchema, bytes).scope?.kind.case === "owner") ownerSnapshots++;
+      });
+      await results.getByText(remoteText, { exact: true }).click();
+      const task = page.locator(`.timeline[data-timeline-session-id="${remoteTask}"]`);
+      await task.getByText(`Reply from ${remote.adapter().id}: ${remoteText}`, { exact: true }).waitFor();
+      await machineSummary.click();
+      const machineB = machine.locator(".machine-switcher__profile-main").filter({ hasText: remote.baseUrl });
+      await expect.poll(async () => (await machineB.locator("em").textContent())?.trim()).toBe("Current");
+      expect(ownerSnapshots).toBe(1);
     } finally {
       await remote.close({ removeRoot: true });
     }

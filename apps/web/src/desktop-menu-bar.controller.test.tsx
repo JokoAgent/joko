@@ -19,7 +19,7 @@ const session: SessionView = { id: "same-task", backendId: "backend", targetId: 
 let root: Root | undefined;
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; document.body.replaceChildren();
   Reflect.deleteProperty(window, "jokoDesktop"); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-async function mount() {
+async function mount(connectedTaskGeneration = session.generation) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   localStorage.clear(); window.history.replaceState(null, "", "#/settings");
@@ -45,8 +45,10 @@ async function mount() {
   const snapshots = { ...emptySnapshot(), generation: 3n, sessions: [session], providers: [provider, engine] }, activeConnections: string[] = [];
   vi.mocked(createOrchestratorGateway).mockImplementation((profile, _key, callbacks) => {
     const owner = profile!, active = callbacks.onExtensionUiEffect !== undefined;
-    return { connect: async () => { if (active) activeConnections.push(owner.id); callbacks.onSnapshot?.(snapshots);
-      callbacks.onState?.("connected"); callbacks.onLiveSnapshot?.(snapshots); },
+    const connected = active && owner.id === second.id && connectedTaskGeneration !== session.generation
+      ? { ...snapshots, sessions: [{ ...session, generation: connectedTaskGeneration }] } : snapshots;
+    return { connect: async () => { if (active) activeConnections.push(owner.id); callbacks.onSnapshot?.(connected);
+      callbacks.onState?.("connected"); callbacks.onLiveSnapshot?.(connected); },
       disconnect: () => callbacks.onLiveSnapshot?.(undefined), refresh: async () => callbacks.onSnapshot?.(snapshots),
       taskSharingApi: () => undefined, inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined,
       partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined, listPartners: async () => ({ partners: [] }),
@@ -87,13 +89,28 @@ it("a menu action completes its own connection handoff but keeps the exact Sessi
   const remote = desktopMenuBarSources(view.app().state).find(source => source.profile.id === second.id)!;
   const route: DesktopMenuBarRoute = { source: remote, sessionId: session.id, generation: session.generation };
   expect(desktopMenuBarRouteCurrent(route, view.app().state)).toBe(true);
+  const before = vi.mocked(createOrchestratorGateway).mock.calls.length;
   await act(async () => view.app().openMachineSession(second.id, session.id, { expectedGeneration: session.generation,
     isCurrent: () => desktopMenuBarRouteCurrent(route, view.app().state) }));
   expect(view.app().state.activeProfile?.id).toBe(second.id);
   await vi.waitFor(() => expect(view.app().state.route).toMatchObject({ kind: "session", profileId: second.id, sessionId: session.id }));
   expect(view.activeConnections).toEqual([first.id, second.id]);
+  const targetGateways = vi.mocked(createOrchestratorGateway).mock.calls.slice(before).filter(([profile]) => profile?.id === second.id);
+  expect(targetGateways).toHaveLength(1);
+  expect(targetGateways[0]?.[2].onExtensionUiEffect).toEqual(expect.any(Function));
   await expect(view.app().openMachineSession(second.id, session.id, { expectedGeneration: 99n })).rejects.toThrow("no longer exists");
   expect(view.activeConnections).toEqual([first.id, second.id]);
+});
+
+it("keeps an unqualified remote task open bound to the generation observed on its live stream", async () => {
+  const view = await mount(session.generation + 1n);
+  await vi.waitFor(() => expect(view.app().state.remoteMachineSnapshots?.[second.id]?.snapshot.sessions[0]?.generation).toBe(session.generation));
+  await act(async () => {
+    await expect(view.app().openMachineSession(second.id, session.id)).rejects.toThrow("The task disappeared");
+  });
+  expect(view.activeConnections).toEqual([first.id, second.id]);
+  expect(view.app().state.snapshot.sessions[0]?.generation).toBe(session.generation + 1n);
+  expect(view.app().state.route.kind).toBe("settings");
 });
 
 it("native refresh updates the exact remote account snapshot without selecting it and retires a delayed original-node refresh", async () => {

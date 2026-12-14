@@ -2479,7 +2479,7 @@ export function useAppController(): AppController {
     ]);
   }, []);
 
-  const loadMachineSnapshot = useCallback(async (profile: ConnectionProfile): Promise<AppSnapshot> => {
+  const loadMachineSnapshot = useCallback(async (profile: ConnectionProfile, preferLive = false): Promise<AppSnapshot> => {
     const authority = machineCacheAuthorityRef.current.get(profile.id);
     const current = (): boolean => currentMachineCacheOwner(profile, authority);
     const assertCurrent = (): void => {
@@ -2487,7 +2487,14 @@ export function useAppController(): AppController {
       if (!current()) throw new MachineSnapshotRetiredError("The saved machine changed while reading its task directory.");
     };
     assertCurrent();
-    if (profile.id === activeProfileRef.current?.id && connectionStateRef.current === "connected") return snapshotRef.current;
+    const profileKey = remoteMachineProfileKey(profile);
+    const active = activeProfileRef.current;
+    if (active && remoteMachineProfileKey(active) === profileKey && connectionStateRef.current === "connected") return snapshotRef.current;
+    if (preferLive) {
+      const live = remoteMachineGatewaysRef.current.get(profile.id);
+      if (live?.connected && live.profileKey === profileKey && live.gateway !== undefined && live.liveEpoch !== undefined
+        && live.snapshot !== undefined && machinePresenceByProfileRef.current[profile.id] === "online") return live.snapshot;
+    }
     const local = requireLocal(localRef.current);
     await local.loadEndpointTransport(profile);
     assertCurrent();
@@ -2813,19 +2820,22 @@ export function useAppController(): AppController {
       if (messageTarget?.serverId !== undefined && profile.serverId !== messageTarget.serverId) {
         throw new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "nav.linkedTaskSourceUnavailable"));
       }
-      const matches = (session: SessionView): boolean => session.id === sessionId
-        && (messageTarget?.expectedGeneration === undefined || session.generation === messageTarget.expectedGeneration);
-      const snapshot = await loadMachineSnapshot(profile);
+      const profileKey = remoteMachineProfileKey(profile);
+      const snapshot = await loadMachineSnapshot(profile, true);
       if (!isCurrentOwner()) return;
-      if (!snapshot.sessions.some(matches)) throw new Error("This cached task no longer exists on the selected machine.");
-      if (activeProfileRef.current?.id !== profile.id || connectionStateRef.current !== "connected") {
+      const original = snapshot.sessions.find(session => session.id === sessionId
+        && (messageTarget?.expectedGeneration === undefined || session.generation === messageTarget.expectedGeneration));
+      if (!original) throw new Error("This cached task no longer exists on the selected machine.");
+      const matches = (session: SessionView): boolean => session.id === original.id && session.generation === original.generation;
+      const active = activeProfileRef.current;
+      if (!active || remoteMachineProfileKey(active) !== profileKey || connectionStateRef.current !== "connected") {
         // The selected live stream retires during our own authorized connection change.
         // After that boundary, the frozen saved profile and Session generation own continuation.
         sourceHandoffStarted = true;
         if (!await connectProfile(profile, undefined, isCurrentOwner)) return;
       }
       if (!isCurrentOwner()) return;
-      if (!profilesRef.current.some(candidate => remoteMachineProfileKey(candidate) === remoteMachineProfileKey(profile))) return;
+      if (!profilesRef.current.some(candidate => remoteMachineProfileKey(candidate) === profileKey)) return;
       if (!snapshotRef.current.sessions.some(matches)) throw new Error("The task disappeared while the selected machine was connecting.");
       if (messageTarget?.partnerId !== undefined) {
         const owner = gatewayRef.current;
@@ -2847,7 +2857,7 @@ export function useAppController(): AppController {
         ...(messageTarget?.messageEventId === undefined ? {} : { messageEventId: messageTarget.messageEventId })
       };
       handoff.open(destination, () => isCurrentOwner() && activeProfileRef.current !== undefined
-        && remoteMachineProfileKey(activeProfileRef.current) === remoteMachineProfileKey(profile)
+        && remoteMachineProfileKey(activeProfileRef.current) === profileKey
         && connectionStateRef.current === "connected" && snapshotRef.current.sessions.some(matches));
     } finally {
       handoff.release();
