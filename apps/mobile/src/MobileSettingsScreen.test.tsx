@@ -5,7 +5,8 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CapabilitySupport, MemorySettingsSchema, SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema,
+  CapabilitySupport, ExternalSessionImportItemSchema, ExternalSessionImportJobSchema, MemorySettingsSchema, SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema,
+  ScanExternalSessionsResponseSchema,
   ConnectionSchema,
   ConnectionState,
   DeviceAuthorizationState,
@@ -371,6 +372,7 @@ function mount(options: {
   updates?: MobileUpdateControllerState;
   push?: MobilePushControllerState;
   client?: MobileSettingsClient;
+  onOpenSession?: (sessionId: string) => void;
 } = {}) {
   const container = document.createElement("div");
   const client = options.client ?? mobileClient();
@@ -426,6 +428,7 @@ function mount(options: {
     onBack,
     onConnections,
     onDevices,
+    onOpenSession: options.onOpenSession,
     appVersion: "0.1.0-test"
   });
   root = createRoot(container);
@@ -1409,5 +1412,88 @@ describe("MobileSettingsScreen", () => {
     expect(resetBtn.disabled).toBe(false);
     await act(async () => resetBtn.click());
     expect(wallpaper.snapshot.appearance).toEqual({ visibility: null, blur: 0 });
+  });
+
+  it("keeps the external import sheet open across same-owner refresh when a batch completes and closes on owner change", async () => {
+    const runningJob = create(ExternalSessionImportJobSchema, {
+      requestId: "req-refresh-keep",
+      status: "running",
+      items: [
+        create(ExternalSessionImportItemSchema, { key: "pi:a", source: "pi", title: "Pi task", status: "running", step: "messages" }),
+        create(ExternalSessionImportItemSchema, { key: "codex:b", source: "codex", title: "Codex task", status: "ready", mode: "handoff", harness: "pi", harnessLabel: "Pi", sessionId: "sess-codex" })
+      ]
+    });
+    const doneJob = create(ExternalSessionImportJobSchema, {
+      requestId: "req-refresh-keep",
+      status: "done",
+      items: [
+        create(ExternalSessionImportItemSchema, { key: "pi:a", source: "pi", title: "Pi task", status: "ready", mode: "native", harness: "pi", harnessLabel: "Pi", sessionId: "sess-pi" }),
+        create(ExternalSessionImportItemSchema, { key: "codex:b", source: "codex", title: "Codex task", status: "ready", mode: "handoff", harness: "pi", harnessLabel: "Pi", sessionId: "sess-codex" })
+      ]
+    });
+    let resolveWatch!: (job: typeof doneJob) => void;
+    const watchDone = new Promise<typeof doneJob>((resolve) => { resolveWatch = resolve; });
+    const scanResponse = create(ScanExternalSessionsResponseSchema, { candidates: [] });
+    const makeApi = (ownerKey: string) => ({
+      ownerKey,
+      deviceName: "Field Mac",
+      client: {
+        scan: vi.fn(async () => scanResponse),
+        start: vi.fn(async () => runningJob),
+        getJob: vi.fn(async () => runningJob),
+        cancel: vi.fn(async () => ({ cancelled: false, job: runningJob })),
+        relocate: vi.fn(async () => ({ sessionId: "sess-pi", targetId: "t", workingDir: "/tmp" })),
+        async *watch() {
+          yield runningJob;
+          yield await watchDone;
+        }
+      }
+    });
+    let currentOwnerKey = "stable-owner-key-1";
+    const refresh = vi.fn(async () => undefined);
+    const onOpenSession = vi.fn();
+    const client = mobileClient({
+      refresh,
+      externalSessionImportApi: () => makeApi(currentOwnerKey)
+    });
+    const mounted = mount({ client, onOpenSession });
+
+    await act(async () => {
+      button(mounted.container, "Import from other AI tools").click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mounted.container.textContent).toContain("Importing 2 tasks");
+
+    // Batch completes -> triggers onRefresh(), which transiently moves state.status to "connecting" then back to "connected"
+    await act(async () => {
+      resolveWatch(doneJob);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(mounted.container.textContent).toContain("Imported 2 tasks");
+
+    // Simulate client.refresh() transient "connecting" -> "connected" cycle on the SAME paired computer
+    mounted.rerender({ state: mobileState({ status: "connecting" }) });
+    expect(mounted.container.textContent).toContain("Imported 2 tasks");
+    mounted.rerender({ state: mobileState({ status: "connected" }) });
+    expect(mounted.container.textContent).toContain("Imported 2 tasks");
+
+    // Result row remains clickable after refresh and opens the imported session
+    const resultButton = mounted.container.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-codex:b"]');
+    expect(resultButton).not.toBeNull();
+    await act(async () => { resultButton!.click(); });
+    expect(onOpenSession).toHaveBeenCalledWith("sess-codex");
+
+    // Reopen sheet, then verify switching paired computer / ownerKey closes it immediately
+    await act(async () => {
+      button(mounted.container, "Import from other AI tools").click();
+      await Promise.resolve();
+    });
+    expect(mounted.container.querySelector('[data-testid="mobile-session-import-sheet"]')).not.toBeNull();
+    currentOwnerKey = "different-owner-key-2";
+    mounted.rerender({ state: mobileState({ status: "connected" }) });
+    expect(mounted.container.querySelector('[data-testid="mobile-session-import-sheet"]')).toBeNull();
   });
 });

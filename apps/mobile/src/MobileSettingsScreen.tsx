@@ -195,12 +195,29 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   useEffect(() => {
     if (memoryOwner && memoryApi?.ownerKey !== memoryOwner) setMemoryOwner(undefined);
   }, [memoryApi?.ownerKey, memoryOwner]);
-  const [importOwner, setImportOwner] = useState<string>();
-  const importApi = foreground && current && state.taskSource?.kind !== "joined" && state.status === "connected"
+  const [importOwner, setImportOwner] = useState<{ readonly ownerKey: string; readonly deviceOwnerKey: string }>();
+  const lastImportApi = useRef<NonNullable<ReturnType<NonNullable<MobileSettingsClient["externalSessionImportApi"]>>>>(undefined);
+  const liveImportApi = foreground && current && state.taskSource?.kind !== "joined" && state.status === "connected"
     ? client.externalSessionImportApi?.() : undefined;
+  if (liveImportApi) lastImportApi.current = liveImportApi;
+  const importSameOwner = importOwner !== undefined
+    && foreground
+    && current !== undefined
+    && current.ownerKey === importOwner.deviceOwnerKey
+    && state.taskSource?.kind !== "joined"
+    && (state.status === "connected" || state.status === "connecting");
+  const activeImportApi = importOwner && importSameOwner
+    ? (liveImportApi && liveImportApi.ownerKey === importOwner.ownerKey
+      ? liveImportApi
+      : lastImportApi.current?.ownerKey === importOwner.ownerKey ? lastImportApi.current : undefined)
+    : undefined;
+  const liveImportOwnerKey = liveImportApi?.ownerKey;
   useEffect(() => {
-    if (importOwner && importApi?.ownerKey !== importOwner) setImportOwner(undefined);
-  }, [importApi?.ownerKey, importOwner]);
+    if (!importOwner) return;
+    if (!importSameOwner || (liveImportOwnerKey !== undefined && liveImportOwnerKey !== importOwner.ownerKey)) {
+      setImportOwner(undefined);
+    }
+  }, [importOwner, importSameOwner, liveImportOwnerKey]);
   const usageLabels = usageCopy(locale.effectiveLocale);
   const saveGeneration = useRef(0);
   const unknownReceiptSeen = useRef(false);
@@ -373,8 +390,8 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     return <MobileSavedMemoryScreen key={memoryOwner} api={memoryApi} colors={colors} locale={locale.effectiveLocale}
       pending={state.pending.some(item => item.kind === "memory-settings")} onBack={() => setMemoryOwner(undefined)} />;
   }
-  if (importApi && importOwner === importApi.ownerKey) {
-    return <MobileSessionImportSheet key={importOwner} api={importApi} colors={colors} locale={locale.effectiveLocale}
+  if (activeImportApi && importOwner) {
+    return <MobileSessionImportSheet key={importOwner.ownerKey} api={activeImportApi} colors={colors} locale={locale.effectiveLocale}
       online={online} onBack={() => setImportOwner(undefined)}
       onOpenSession={props.onOpenSession}
       onRefresh={() => client.refresh?.()} />;
@@ -538,9 +555,9 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     {memoryApi && <NavigationRow label={locale.effectiveLocale === "zh-CN" ? "记忆设置" : "Memory settings"}
       description={locale.effectiveLocale === "zh-CN" ? "管理此节点上的个人与项目记忆" : "Manage personal and project memories on this node"}
       colors={colors} onPress={() => setMemoryOwner(memoryApi.ownerKey)} />}
-    {importApi && <NavigationRow label={locale.effectiveLocale === "zh-CN" ? "导入其他 AI 工具历史" : "Import from other AI tools"}
+    {liveImportApi && current && <NavigationRow label={locale.effectiveLocale === "zh-CN" ? "导入其他 AI 工具历史" : "Import from other AI tools"}
       description={locale.effectiveLocale === "zh-CN" ? "跨项目扫描并批量导入 21 款编码工具的任务" : "Scan across projects and batch import tasks from 21 coding tools"}
-      colors={colors} onPress={() => setImportOwner(importApi.ownerKey)} />}
+      colors={colors} onPress={() => setImportOwner({ ownerKey: liveImportApi.ownerKey, deviceOwnerKey: current.ownerKey })} />}
 
     {props.onTaskSharing && <>
       <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.sharing.title")}</Text>

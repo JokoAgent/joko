@@ -16214,12 +16214,13 @@ export class MobileClient {
     if (!credential || !owner || owner.signal.aborted || !this.#current(this.#epoch)
       || this.#state.status !== "connected" || !this.#foreground || this.#joinedTask || !this.#state.owner
       || !this.network.externalSessionImport) return undefined;
+    const epoch = this.#epoch;
     const ownerKey = JSON.stringify([credential.profileId, credential.connectionId, credential.serverId, credential.origin,
-      credential.endpointPublicKey, this.#epoch, this.#state.owner.generation.toString()]);
+      credential.endpointPublicKey, this.#state.owner.generation.toString()]);
     const raw = this.network.externalSessionImport(credential, owner.signal);
     const assertCurrent = () => {
       owner.signal.throwIfAborted();
-      if (this.#credential !== credential || !this.#current(this.#epoch) || this.#joinedTask || this.#state.status !== "connected") {
+      if (this.#credential !== credential || !this.#current(epoch) || this.#joinedTask || this.#state.status !== "connected") {
         throw new Error("The paired computer connection changed.");
       }
     };
