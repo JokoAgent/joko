@@ -562,6 +562,21 @@ it("publishes one content-free conversation hint only after changed durable fiel
 });
 
 describe("device-local recent projects", () => {
+  it("prunes retired projects in the owning recent list without dropping another project's entry", async () => {
+    const database = memoryPreferenceDatabase(), first = memoryLocalState(database.database), second = memoryLocalState(database.database);
+    const scope = "server-a\u0000profile-a", otherScope = "server-a\u0000profile-b";
+    const retired = { targetId: "retired", workspaceId: "old", name: "Retired", serverPath: "/srv/old", lastUsedAt: 1 };
+    const current = { targetId: "current", workspaceId: "still-here", name: "Current", serverPath: "/srv/current", lastUsedAt: 1 };
+    await first.recordRecentProject(scope, retired);
+    await first.recordRecentProject(otherScope, retired);
+    await second.recordRecentProject(scope, current);
+    await expect(second.readRecentProjects(scope, entry => entry.targetId === retired.targetId)).resolves.toMatchObject([
+      { targetId: current.targetId, workspaceId: current.workspaceId, serverPath: current.serverPath }
+    ]);
+    expect((await first.readRecentProjects(scope)).map(entry => entry.targetId)).toEqual([current.targetId]);
+    expect((await first.readRecentProjects(otherScope)).map(entry => entry.targetId)).toEqual([retired.targetId]);
+  });
+
   it("partitions exact connection owners and keeps failed removal from inventing a successful state", async () => {
     const database = memoryPreferenceDatabase();
     const firstWindow = memoryLocalState(database.database);

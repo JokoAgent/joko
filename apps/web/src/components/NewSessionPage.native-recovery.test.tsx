@@ -11,6 +11,7 @@ import { extensionSettingsProfileKey } from "../extension-settings-operation.js"
 import type { AppController } from "../controller.js";
 import type { JSONContent } from "@tiptap/core";
 import { composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
+import { serializeComposerMentionPath } from "../composer-mention-path.js";
 import { remapComposerInlineMentionReplacement } from "../composer-mention-ranges.js";
 import type { VoiceMediaSessionUpdate } from "../voice-input-media.js";
 import {
@@ -102,6 +103,40 @@ afterEach(async () => {
 });
 
 describe("new-task native draft recovery", () => {
+  it.each(["archived", "removed"] as const)("keeps the draft and switches to Dialogue when its project is %s", async disposition => {
+    vi.useFakeTimers();
+    const path = serializeComposerMentionPath("docs", true);
+    const document: JSONContent = { type: "doc", content: [{ type: "paragraph", content: [
+      { type: "text", text: "Read @file and " },
+      { type: "composerRouteReference", attrs: { kind: "path", reference: "docs", display: "docs/", serialized: path, directoryWorkspaceId: "workspace-1" } }
+    ] }, { type: "composerQuote", attrs: { kind: "message", id: "quote", sessionId: "retained-task", messageId: "answer", role: "assistant", text: "Keep the original quotation" } }] };
+    const text = composerDocumentPlainText(document);
+    const draft: NewSessionLocalDraft = { ...freshWorktreeDraft(false), text, editorDocument: document,
+      mentions: [{ kind: "workspace", id: "file", workspaceId: "workspace-1", token: "@file", label: "file", reference: "file" }],
+      inlineMentionRanges: [{ mentionId: "file", from: 5, to: 10 }], extraDirectoryIds: ["original-extra"] };
+    const api = controller({ discover: async () => [], draft });
+    const submit = vi.fn(async () => undefined), view = await renderPage(api, submit);
+    const original = api.state.snapshot;
+    const changed = { ...original, revision: 2n, targets: disposition === "archived"
+      ? original.targets.map(target => target.id === "target-1" ? { ...target, archived: true } : target)
+      : original.targets.filter(target => target.id !== "target-1") };
+    const originalDocument = latestEditorProps!.document!;
+    await view.rerender({ ...api, state: { ...api.state, connectionState: "offline", snapshot: changed } });
+    expect(latestEditorProps?.document).toEqual(originalDocument);
+    const unavailable = { ...original, backends: original.backends.map(backend => ({ ...backend, health: "unavailable" as const })) };
+    await view.rerender({ ...api, state: { ...api.state, snapshot: unavailable } });
+    expect(latestEditorProps?.document).toEqual(originalDocument);
+    await view.rerender({ ...api, state: { ...api.state, snapshot: changed } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(latestEditorProps?.document?.content?.[0]?.content?.[1]).toEqual({ type: "text", text: path });
+    expect(composerDocumentQuotes(latestEditorProps?.document)).toMatchObject([{ sessionId: "retained-task", messageId: "answer" }]);
+    expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({ text, mentions: [], inlineMentionRanges: [],
+      selection: { kind: "dialogue", backendId: "backend-1" }, nativeStart: { kind: "fresh" } }), undefined);
+    await act(async () => sendButton(view.container).click());
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selection: { kind: "dialogue", backendId: "backend-1" } }),
+      expect.objectContaining({ text, mentions: [], inlineMentionRanges: [] }), expect.anything());
+  });
+
   it("pins the offline ordinary form to its original target when leaving before the debounce", async () => {
     vi.useFakeTimers();
     const profile = connectionProfile("paired", "node");

@@ -1993,8 +1993,16 @@ export class LocalState {
     return true;
   }
 
-  async readRecentProjects(scope: string): Promise<readonly RecentProject[]> {
-    return normalizeRecentProjects(await this.get<unknown>(DRAFT_STORE, recentProjectsKey(scope)));
+  async readRecentProjects(scope: string, retired?: (entry: RecentProject) => boolean): Promise<readonly RecentProject[]> {
+    const key = recentProjectsKey(scope);
+    if (!retired) return normalizeRecentProjects(await this.get<unknown>(DRAFT_STORE, key));
+    const transaction = this.#database.transaction(DRAFT_STORE, "readwrite"), store = transaction.objectStore(DRAFT_STORE);
+    const previous = normalizeRecentProjects(await requestResult<unknown>(store.get(key)));
+    const current = previous.filter(entry => !retired(entry));
+    if (current.length !== previous.length) store.put(current, key);
+    await transactionDone(transaction);
+    if (current.length !== previous.length) publishRecentProjectsChange(scope);
+    return current;
   }
 
   /** Read-modify-write under one transaction so separate windows cannot lose a recent selection. */

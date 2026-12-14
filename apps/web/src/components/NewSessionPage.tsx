@@ -47,6 +47,7 @@ import {
   composerDirectoryReferencesAllowed,
   composerDocumentIsEmpty,
   composerDocumentPlainText,
+  composerDocumentWithoutLostProjectReferences,
   emptyComposerDocument,
   normalizeComposerDocument,
   plainTextToComposerDocument
@@ -92,7 +93,7 @@ import { ProjectConfigurationDialog, type ProjectConfigurationDecision } from ".
 import { randomUuid, sha256HexSync } from "../web-crypto.js";
 import { resourceKindsForBackend } from "../resource-capabilities.js";
 import { composerDocumentIsPlainTextInvocation } from "../skill-learning-command.js";
-import { resolveRecentProject, subscribeRecentProjectsChange, type RecentProject } from "../recent-projects.js";
+import { resolveRecentProject, retiredNewTaskProject, subscribeRecentProjectsChange, type RecentProject } from "../recent-projects.js";
 import { homeSuggestionPromptKey, type HomeSuggestionId } from "../home-suggestions.js";
 import { HomeEmptyImportCard } from "./HomeEmptyImportCard.js";
 import {
@@ -561,6 +562,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const loadRecentProjectsRef = useRef(loadRecentProjects);
   loadRecentProjectsRef.current = loadRecentProjects;
   useEffect(() => subscribeRecentProjectsChange(profileScope, () => loadRecentProjectsRef.current()), [profileScope]);
+  useEffect(() => {
+    if (recentProjects?.owner === profileScope && recentProjects.entries.some(entry => retiredNewTaskProject(snapshot, entry.targetId))) {
+      loadRecentProjectsRef.current();
+    }
+  }, [profileScope, controller.state.connectionState, snapshot.targets]);
   const removeRecentProject = (entry: RecentProject): void => {
     const current = controllerRef.current;
     if (current.state.connectionState !== "connected" || current.state.route.kind !== "newSession"
@@ -1439,6 +1445,28 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setNativeReference("");
     setNativeSelectionWarning(undefined);
   }, [selectionKey, snapshot.backends, snapshot.settings.backendSettings, snapshot.targets]);
+
+  useLayoutEffect(() => {
+    if (selection?.kind !== "target" || !hydrated || hydratedProfileScope !== profileScope || submittingRef.current
+      || voice.active || contactsDraft || recommendationNonce || preparationRef.current?.adoptOperationId !== undefined
+      || controller.state.connectionState !== "connected" || !retiredNewTaskProject(snapshot, selection.targetId)) return;
+    const workspaceBackend = snapshot.targets.find(target => target.id === selection.targetId)?.backendId;
+    const preferredBackend = workspaceBackend ?? readAppDefaultModelPreference(controller.state.activeProfile?.serverId).current?.backendId;
+    const fallback = eligibleDialogueBackends.find(backend => backend.id === preferredBackend) ?? eligibleDialogueBackends[0];
+    if (!fallback) return;
+    const document = composerDocumentWithoutLostProjectReferences(editorDocumentRef.current, selection.targetId);
+    const retainedMentions = mentionsRef.current.filter(mention => mention.kind !== "workspace" && mention.kind !== "resource");
+    const retainedIds = new Set(retainedMentions.map(mention => mention.id));
+    replaceMentions(retainedMentions, inlineMentionRangesRef.current.filter(range => retainedIds.has(range.mentionId)));
+    editorDocumentRef.current = document;
+    setEditorDocument(document);
+    setExtraDirectoryIds([]);
+    setStartKind("fresh");
+    setNativeReference("");
+    setNativeSelectionWarning(undefined);
+    setSelection({ kind: "dialogue", backendId: fallback.id });
+  }, [selection, hydrated, hydratedProfileScope, profileScope, submitting, voice.active, contactsDraft, recommendationNonce,
+    preparation?.adoptOperationId, controller.state.connectionState, controller.state.activeProfile?.serverId, snapshot]);
 
   useEffect(() => {
     if (backend === undefined || selection === undefined) return;
@@ -3094,7 +3122,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? fullAccessConfirmation
     : undefined;
   const visibleRecentProjects = controller.state.connectionState === "connected" && recentProjects?.owner === profileScope
-    ? recentProjects.entries : [];
+    ? recentProjects.entries.filter(entry => !retiredNewTaskProject(snapshot, entry.targetId)) : [];
   const recentOptions = visibleRecentProjects.map((entry) => {
     const target = resolveRecentProject(entry, snapshot);
     return { entry, available: target !== undefined && target.error === undefined

@@ -355,6 +355,19 @@ export function composerDirectoryReferencesAllowed(document: JSONContent, suppor
   return allowed;
 }
 
+/** Preserve the written words and positions when a draft loses its project. */
+export function composerDocumentWithoutLostProjectReferences(document: JSONContent, targetId: string): JSONContent {
+  if (document.type === COMPOSER_ROUTE_REFERENCE_NODE_TYPE) {
+    const attrs = routeReferenceAttrs(document.attrs);
+    if (attrs && (attrs.kind === "path" || attrs.kind === "project" && attrs.reference === targetId)) {
+      return { type: "text", text: attrs.serialized };
+    }
+  }
+  return document.content === undefined ? document : {
+    ...document, content: document.content.map(child => composerDocumentWithoutLostProjectReferences(child, targetId))
+  };
+}
+
 export function composerDocumentIsEmpty(document: unknown): boolean {
   const normalized = normalizeComposerDocument(document);
   let empty = true;

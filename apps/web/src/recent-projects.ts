@@ -66,6 +66,11 @@ export function resolveRecentProject(entry: RecentProject, snapshot: AppSnapshot
   return target;
 }
 
+export function retiredNewTaskProject(snapshot: AppSnapshot, targetId: string): boolean {
+  const target = snapshot.targets.find(candidate => candidate.id === targetId);
+  return target ? target.archived : snapshot.revision > 0n;
+}
+
 export function recentProjectKey(entry: RecentProject): string {
   return `${entry.remoteHostTargetId ?? ""}\u0000${entry.remoteHostId ?? ""}\u0000${normalizePath(entry.remoteWorkspaceRoot ?? entry.serverPath)}`;
 }

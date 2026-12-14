@@ -91,7 +91,7 @@ import {
 import { isLoopbackHostname, normalizeOrchestratorOrigin } from "./connection-origin.js";
 import { persistentWebSecretEncryptionAvailable, randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
 import { normalizeNavigationWidth, type NavigationLayout } from "./navigation-layout.js";
-import type { RecentProject } from "./recent-projects.js";
+import { retiredNewTaskProject, type RecentProject } from "./recent-projects.js";
 import { parseWorkspaceFilesHash, workspaceFilesHash } from "./workspace-files-navigation.js";
 import { requestWorkspaceDocumentLeave, workspaceRouteLeaveRequest } from "./workspace-document-lifecycle.js";
 import { requestExtensionNavigationLeave } from "./extension-view-lifecycle.js";
@@ -4399,7 +4399,12 @@ export function useAppController(): AppController {
         const selectedScope = draftScope();
         return enqueue(selectedScope, () => requireLocal(draftStore).clearNewSessionDraft(selectedScope));
       },
-      readRecentProjects: (): Promise<readonly RecentProject[]> => requireLocal(draftStore).readRecentProjects(scope()),
+      readRecentProjects: (): Promise<readonly RecentProject[]> => requireLocal(draftStore).readRecentProjects(scope(), entry => {
+        const active = activeProfileRef.current;
+        return !!active && !!profile && connectionStateRef.current === "connected"
+          && extensionSettingsProfileKey(active) === extensionSettingsProfileKey(profile)
+          && retiredNewTaskProject(snapshotRef.current, entry.targetId);
+      }),
       recordRecentProject: (entry: RecentProject): Promise<readonly RecentProject[]> => requireLocal(draftStore).recordRecentProject(scope(), entry),
       removeRecentProject: (entry: RecentProject): Promise<readonly RecentProject[]> => requireLocal(draftStore).removeRecentProject(scope(), entry),
       readPendingExtensionUse: (): Promise<PendingExtensionUseView | undefined> => requireLocal(draftStore).readPendingExtensionUse(scope()),
