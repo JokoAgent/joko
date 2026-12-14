@@ -126,12 +126,16 @@ describe("session host, durable events, and reconnect semantics", () => {
     const goal = (await manager.clients.collaboration.createCollaborationGoal({ operationId: randomUUID(), leadSessionId: sessionId,
       expectedSessionGeneration: generation, title: "Original review", objective: "Review the original task result." })).tree;
     expect(goal).toBeDefined();
-    expect(await read()).toMatchObject({ ordinaryViewedAttention: false, nativeBinding: { runtimeGeneration: generation } });
+    const transitioned = await read();
+    expect(transitioned).toMatchObject({ ordinaryViewedAttention: false, nativeBinding: { runtimeGeneration: generation },
+      attention: { unread: true, attentionCursor: cursorIdentity(newer) } });
+    const alreadyRead = cursorIdentity(transitioned.attention!.readThroughCursor!);
     const blocked = await submit(phone.clients.operation, phone.connectionId, retained, retainedId);
     const denied = { operationId: retainedId, connectionId: phone.connectionId, state: OperationState.FAILED, mutation: retained };
     expect(blocked).toMatchObject(denied);
+    expect(blocked.error?.message).toContain("The original task is no longer eligible for passive attention replay.");
     expect((await phone.clients.operation.getOperation({ operationId: retainedId })).operation).toMatchObject(denied);
-    expect((await read()).attention).toMatchObject({ unread: true, attentionCursor: cursorIdentity(newer), readThroughCursor: cursorIdentity(expected) });
+    expect((await read()).attention).toMatchObject({ unread: true, attentionCursor: cursorIdentity(newer), readThroughCursor: alreadyRead });
     expect(fixture.application.store.listRuns({ sessionId })).toHaveLength(2);
   });
 
