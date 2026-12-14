@@ -97,7 +97,8 @@ describe("session host, durable events, and reconnect semantics", () => {
     const before = (await paired.clients.event.getSnapshot({ scope })).snapshot?.resumeCursor;
     expect(before).toBeDefined();
     const first = new AbortController();
-    const connection = paired.clients.event.streamEvents({ scope, afterCursor: before, idleHeartbeat: true }, { signal: first.signal })[Symbol.asyncIterator]();
+    const connection = paired.clients.event.streamEvents({ scope, afterCursor: before, idleHeartbeat: true },
+      { signal: first.signal, timeoutMs: 25_000 })[Symbol.asyncIterator]();
     try {
       const ready = await connection.next(), pulse = await connection.next();
       expect([ready, pulse]).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ done: false,
