@@ -2091,7 +2091,7 @@ describe("Managed Provider native proxy", () => {
       instanceGeneration: 1, installationState: "installed", authenticationState: "not_required",
       capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
       models: [], tools: [], diagnostics: [],
-      providerRuntimeSupport: { protocols: ["openai-responses", "openai-completions"], fields: ["endpoint", "keyless"] }
+      providerRuntimeSupport: { protocols: ["openai-responses", "openai-completions"], fields: ["keyless"] }
     });
     store.upsertTarget({ id: "t-proxy", backendId: "codex", displayName: "Proxy workspace", workspaceRoot: directory, managed: false, trusted: true });
     for (const id of ["sess-pinned", "sess-fresh"]) {
@@ -2114,7 +2114,7 @@ describe("Managed Provider native proxy", () => {
     try {
       const port = proxy.createRuntime({
         backendId: "codex", generation: 1,
-        support: { protocols: ["openai-responses", "openai-completions"], fields: ["endpoint", "keyless"] },
+        support: { protocols: ["openai-responses", "openai-completions"], fields: ["keyless"] },
         assertCurrent: () => undefined
       });
       const pinnedOwner = { backendId: "codex", backendInstanceGeneration: 1, targetId: "t-proxy", sessionId: "sess-pinned", sessionGeneration: 1, providerId, modelId };

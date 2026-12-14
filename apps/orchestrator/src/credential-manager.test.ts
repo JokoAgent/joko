@@ -1554,7 +1554,7 @@ describe("ProviderCatalogManager", () => {
       instanceGeneration: 1, installationState: "installed", authenticationState: "not_required",
       capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
       models: [], tools: [], diagnostics: [],
-      providerRuntimeSupport: { protocols: ["openai-responses", "openai-completions"], fields: ["endpoint", "api_key", "keyless"] }
+      providerRuntimeSupport: { protocols: ["openai-responses", "openai-completions"], fields: ["keyless"] }
     });
     store.upsertTarget({ id: "t-pin", backendId: "codex", displayName: "Pin workspace", workspaceRoot: "/tmp/pin", managed: false, trusted: true });
     const mkSession = (id: string) => store.createSession({
