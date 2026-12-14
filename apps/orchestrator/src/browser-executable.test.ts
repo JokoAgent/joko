@@ -1,6 +1,6 @@
 import { posix, resolve, win32 } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { browserCandidates, discoverBrowserExecutable } from "./browser-executable.js";
 
@@ -29,9 +29,10 @@ describe("Browser executable discovery", () => {
       PROGRAMFILES: "C:\\Program Files",
       PATH: ["C:\\Tools", "C:\\More Tools"].join(win32.delimiter)
     };
-    const expected = resolve(win32.join(environment.LOCALAPPDATA, "Microsoft", "Edge", "Application", "msedge.exe"));
+    const expected = win32.join(environment.LOCALAPPDATA, "Microsoft", "Edge", "Application", "msedge.exe");
     expect(discoverBrowserExecutable(environment, {
       platform: "win32",
+      readSystemQuery: () => undefined,
       isExecutableFile: (path) => path === expected
     })).toBe(expected);
     expect(browserCandidates(environment, "win32")).toContain(win32.join("C:\\Tools", "chrome.exe"));
@@ -42,9 +43,10 @@ describe("Browser executable discovery", () => {
       ProgramFiles: "C:\\Program Files",
       "ProgramFiles(x86)": "C:\\Program Files (x86)"
     };
-    const expected = resolve(win32.join(environment.ProgramFiles, "Google", "Chrome", "Application", "chrome.exe"));
+    const expected = win32.join(environment.ProgramFiles, "Google", "Chrome", "Application", "chrome.exe");
     expect(discoverBrowserExecutable(environment, {
       platform: "win32",
+      readSystemQuery: () => undefined,
       isExecutableFile: (path) => path === expected
     })).toBe(expected);
   });
@@ -58,6 +60,59 @@ describe("Browser executable discovery", () => {
       "/opt/google/chrome/chrome",
       "/opt/microsoft/msedge/msedge"
     ]));
+  });
+
+  it.each(["registered browser", "command wrapper"] as const)("uses supported Windows UserChoice executables for a %s", variant => {
+    const programFiles = "C:\\Program Files";
+    const preferred = "C:\\User Browsers\\Vivaldi\\Application\\vivaldi.exe";
+    const fallback = win32.join(programFiles, "Google", "Chrome", "Application", "chrome.exe");
+    const shell = "C:\\Windows\\System32\\cmd.exe";
+    const query = vi.fn((_program: string, args: readonly string[]) => args.includes("/ve")
+      ? `    (Default)    REG_EXPAND_SZ    ${variant === "registered browser" ? '"%BrowserRoot%\\Vivaldi\\Application\\vivaldi.exe" --single-argument "%1"' : `${shell} /c "${preferred}"`}`
+      : "    ProgId    REG_SZ    Vivaldi.TestBrowser");
+    const isExecutable = vi.fn((path: string) => [preferred, fallback, shell].includes(path));
+    expect(discoverBrowserExecutable({ ProgramFiles: programFiles, BROWSERROOT: "C:\\User Browsers" }, {
+      platform: "win32", readSystemQuery: query, isExecutableFile: isExecutable
+    })).toBe(variant === "registered browser" ? preferred : fallback);
+    expect(query).toHaveBeenCalledWith("C:\\Windows\\System32\\reg.exe", ["query", expect.stringMatching(/https\\UserChoice$/u), "/v", "ProgId"]);
+    expect(isExecutable).not.toHaveBeenCalledWith(shell);
+  });
+
+  it("resolves the Chromium LaunchServices handler from a relocated macOS application", () => {
+    const preferred = "/Users/owner/Tools/Focused Arc.app/Contents/MacOS/Arc";
+    const available = [preferred, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+    const query = vi.fn((program: string) => program.endsWith("/plutil") ? JSON.stringify([
+      { LSHandlerURLScheme: "https", LSHandlerRoleAll: "com.apple.Safari" },
+      { LSHandlerURLScheme: "https", LSHandlerRoleViewer: "company.thebrowser.Browser" }
+    ]) : "/Users/owner/Tools/Focused Arc.app\n");
+    expect(discoverBrowserExecutable({ HOME: "/Users/owner" }, {
+      platform: "darwin", readSystemQuery: query, isExecutableFile: path => available.includes(path)
+    })).toBe(preferred);
+    expect(query).toHaveBeenCalledWith("/usr/bin/mdfind", ["kMDItemCFBundleIdentifier == 'company.thebrowser.browser'c"]);
+  });
+
+  it("selects the invited Linux desktop browser and ignores actions in its desktop entry", () => {
+    const preferred = "/opt/Browser Bundle/vivaldi-stable", alternate = "/opt/action/vivaldi-stable";
+    const readEntry = vi.fn((path: string) => path === "/home/owner/.local/share/applications/vivaldi-stable.desktop"
+      ? `[Desktop Entry]\nExec="${preferred}" %U\n[Desktop Action Private]\nExec=${alternate} %U\n` : undefined);
+    const isExecutable = vi.fn((path: string) => [preferred, alternate, "/usr/bin/google-chrome"].includes(path));
+    expect(discoverBrowserExecutable({ HOME: "/home/owner" }, {
+      platform: "linux", readSystemQuery: program => program.endsWith("/xdg-settings") ? undefined : "vivaldi-stable.desktop",
+      readDesktopEntry: readEntry, isExecutableFile: isExecutable
+    })).toBe(preferred);
+    expect(isExecutable).toHaveBeenCalledExactlyOnceWith(preferred);
+  });
+
+  it("uses the newest executable full Chromium build in the existing Linux Playwright cache", () => {
+    const root = "/home/owner/.cache/ms-playwright", executable = (build: number) => `${root}/chromium-${build}/chrome-linux64/chrome`;
+    const list = vi.fn((path: string) => path === root ? ["chromium-90", "chromium-999", "chromium_headless_shell-1000", "chromium-100"] : []);
+    const isExecutable = vi.fn((path: string) => [executable(90), executable(100)].includes(path));
+    expect(discoverBrowserExecutable({ HOME: "/home/owner", PLAYWRIGHT_BROWSERS_PATH: "0" }, {
+      platform: "linux", readSystemQuery: () => "firefox.desktop", listCacheEntries: list, isExecutableFile: isExecutable
+    })).toBe(executable(100));
+    expect(list).toHaveBeenCalledExactlyOnceWith(root);
+    expect(isExecutable).toHaveBeenCalledWith(executable(999));
+    expect(isExecutable).not.toHaveBeenCalledWith(executable(90));
   });
 
   it("honors the explicit disabled switch even when a browser exists", () => {

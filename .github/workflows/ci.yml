@@ -970,11 +970,11 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.test.ts -t 'dismisses old interactions before probing|reports a stale startup interaction'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'keeps the original Backend waiter when an outer transaction rolls back'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'open interaction.*restart|startup recovery when an open interaction'
-      - name: Verify task scope and ownership for Computer, Document, LSP and ADB
+      - name: Verify browser discovery and task ownership for Computer, Document, LSP and ADB
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/computer-tool-bridge.test.ts src/document-tool-provider.test.ts src/lsp-tool-bridge.test.ts src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-executable.test.ts src/browser-settings.test.ts src/computer-tool-bridge.test.ts src/document-tool-provider.test.ts src/lsp-tool-bridge.test.ts src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/__tests__/session
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts
           pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts src/adb-adapter.test.ts src/provider.test.ts
