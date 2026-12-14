@@ -112,7 +112,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     return lane;
   }
   async ensureLane(input: Parameters<PartnerGroupRuntime["ensureLane"]>[0]): Promise<PartnerGroupSession> {
-    const { group, partner, plan, readOnlyProject } = input;
+    const { group, partner, plan, readOnlyProject, sharedGuestMemory } = input;
     const assertProfile = () => {
       input.signal.throwIfAborted(); input.assertCurrent();
       const current = this.profiles.getPartner(partner.id);
@@ -127,7 +127,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     }
     const effectivePermissionMode = readOnlyProject !== undefined ? "ask" : partner.capabilities.permissionMode;
     const effectivePlanMode = readOnlyProject !== undefined ? false : partner.capabilities.planMode;
-    const effectiveSystemPrompt = readOnlyProject !== undefined ? readOnlyProject.systemPrompt : partner.identitySource;
+    const effectiveSystemPrompt = readOnlyProject?.systemPrompt ?? [partner.identitySource, sharedGuestMemory].filter(Boolean).join("\n\n");
     const effectiveSavedModelGroupId = readOnlyProject !== undefined ? undefined : primary.taskModelGroupId;
     let lane = this.groups.claimLane({ groupId: group.id, partnerId: partner.id, planId: plan?.id ?? null, profileVersion: partner.profileVersion, operationId: `group-lane:${randomUUID()}` });
     lane = this.#observeCreation(lane);

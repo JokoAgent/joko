@@ -294,8 +294,7 @@ export class PartnerNetworkStore {
             ...(idleReplyLimitEnabled === undefined ? {} : { idleReplyLimitEnabled }) };
           for (const job of this.executions(room.id)) {
             if (job.actorId !== target.id) continue;
-            if (!partnerNetworkCanRequestReply(room, target, job.requesterId) || guestMemoryRevoked
-              && (job.accessMode === "chat" || job.accessMode === "read-only-project")) this.#end(job, "cancelled");
+            if (!partnerNetworkCanRequestReply(room, target, job.requesterId) || guestMemoryRevoked && job.accessMode !== "owner") this.#end(job, "cancelled");
           }
           break;
         }

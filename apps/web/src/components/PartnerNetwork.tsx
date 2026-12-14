@@ -780,7 +780,7 @@ function NetworkGuestRequestSettings({ room, actor, busy, labels, save, resume }
       <input type="checkbox" checked={trusted.includes(member.id)} disabled={busy} onChange={event => setPolicy({ trustedMemberIds:
         event.currentTarget.checked ? [...trusted, member.id] : trusted.filter(id => id !== member.id) })} />{wire.partnerNetworkActorName(member, room)}
     </label>)}
-    {room.supportsGuestMemory && (actor.guestAccess === "chat" || actor.guestAccess === "read-only-project") && <label className="partner-group-check">
+    {room.supportsGuestMemory && actor.guestAccess !== "none" && <label className="partner-group-check">
       <input type="checkbox" checked={allowGuestMemory} disabled={busy} onChange={event => setPolicy({ allowGuestMemory: event.currentTarget.checked })} />{labels.guestMemory}
     </label>}
     {room.supportsIdleGuestReplyLimit && <>

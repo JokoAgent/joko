@@ -511,7 +511,7 @@ function MobileGuestRequestSettings({ room, actor, busy, colors, labels, save, r
         <Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(member, room)}</Text>
       </Pressable>;
     })}
-    {room.supportsGuestMemory && (actor.guestAccess === "chat" || actor.guestAccess === "read-only-project") && <Pressable
+    {room.supportsGuestMemory && actor.guestAccess !== "none" && <Pressable
       accessibilityRole="switch" accessibilityState={{ checked: allowGuestMemory, disabled: busy }} disabled={busy}
       style={[styles.button, { borderColor: allowGuestMemory ? colors.accent : colors.border }]}
       onPress={() => setPolicy({ allowGuestMemory: !allowGuestMemory })}><Text style={{ color: colors.ink }}>{labels.guestMemory}</Text></Pressable>}

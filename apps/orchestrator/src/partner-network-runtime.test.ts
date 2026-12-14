@@ -20,7 +20,7 @@ import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { PartnerManager } from "./partner-manager.js";
 import { SessionHost } from "./session-host.js";
-import { MakerMemoryController } from "./maker-memory.js";
+import { MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { createPublicServer } from "./server.js";
 import type { OrchestratorApplication } from "./application.js";
@@ -233,6 +233,67 @@ describe("Built-in conversation authority and execution", () => {
     await finished(f);
     expect(f.host.storage.messages(f.room.id).some(message => message.text.includes("Late answer using the withdrawn memory"))).toBe(false);
   }, 15_000);
+
+  it("keeps private memory tools out of native guest turns and retires the lane containing a withdrawn summary", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!, targetId = f.partner.homeTargetId;
+    const memory = new MakerMemoryController({ store: f.store, partnerProfiles: f.profiles });
+    cleanups.push(async () => { memory.dispose(); });
+    const provider = new MakerMemoryBridgeProvider(memory, undefined, undefined, sessionId => f.network.permitsPrivateMemory(sessionId));
+    const project = f.store.putMakerMemoryEntry({ targetId, kind: "project", slug: "handover", title: "Release schedule",
+      description: "Share the Tuesday handover", body: "Do not share the full note." });
+    f.store.putMakerMemoryEntry({ targetId, kind: "user", slug: "identity", title: "Private identity", description: "Keep the private identity", body: "Private data." });
+    await f.manage("set-access", actor.id, "tools");
+    const configure = (allowGuestMemory: boolean) => f.owner.managePartnerNetwork({ roomId: f.room.id,
+      operationId: crypto.randomUUID(), expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "set-guest-requests", actorId: actor.id,
+      guestRequests: { trustedOnly: false, trustedMemberIds: [], allowGuestMemory } });
+    let release!: () => void;
+    f.adapter.groupReply = async context => {
+      await new Promise<void>(resolve => { release = resolve; context.signal.addEventListener("abort", release, { once: true }); });
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "A reply from the original native guest turn." }] });
+      await context.emit({ type: "done", outcome: "completed" });
+    };
+    const contextAt = async (count: number) => {
+      await vi.waitFor(async () => { await f.network.tick(); expect(f.adapter.groupContexts).toHaveLength(count); }, { timeout: 5_000 });
+      return f.adapter.groupContexts[count - 1]!;
+    };
+
+    await f.foreignSend("Default native tools access.");
+    const ordinary = await contextAt(1);
+    expect(ordinary.appendSystemPrompt).not.toContain("Share the Tuesday handover");
+    expect(provider.includeForSession(ordinary.sessionId, targetId)).toBe(false);
+    expect(provider.toolsForSession(ordinary.sessionId, targetId)).toEqual([]);
+    await expect(provider.callTool("memory_read", { entry_id: project.id }, undefined,
+      { sessionId: ordinary.sessionId, targetId, generation: ordinary.generation })).rejects.toThrow("Private memory tools are unavailable");
+    release(); await finished(f);
+
+    await configure(true);
+    const source = await f.foreignSend("Native tools access with the shared summary.");
+    const shared = await contextAt(2);
+    expect(shared.sessionId).not.toBe(ordinary.sessionId);
+    expect(shared.appendSystemPrompt).toContain("Share the Tuesday handover");
+    expect(shared.appendSystemPrompt).not.toContain("Do not share the full note.");
+    expect(shared.appendSystemPrompt).not.toContain("Keep the private identity");
+    expect(provider.toolsForSession(shared.sessionId, targetId)).toEqual([]);
+    try {
+      await configure(false);
+      expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.status).toBe("cancelled");
+    } finally { release(); }
+    await finished(f);
+
+    await f.foreignSend("Native tools after the summary grant was withdrawn.");
+    const next = await contextAt(3);
+    expect(next.sessionId).toBe(ordinary.sessionId);
+    expect(next.appendSystemPrompt).not.toContain("Share the Tuesday handover");
+    expect(provider.toolsForSession(shared.sessionId, targetId)).toEqual([]);
+    release(); await finished(f);
+    expect(f.host.storage.messages(f.room.id).filter(message => message.authorId === actor.id)).toHaveLength(2);
+
+    await f.owner.sendPartnerNetwork({ operationId: "owner-private-memory-unchanged", roomId: f.room.id, text: "Owner follow-up.", mentions: [actor.id] });
+    const owner = await contextAt(4);
+    try { expect(provider.toolsForSession(owner.sessionId, targetId).some(tool => tool.name === "memory_read")).toBe(true); }
+    finally { release(); }
+    await finished(f);
+  }, 30_000);
 
   it("keeps the trusted guest list owner-only, admits the selected requester and retires a reply when trust is removed", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;

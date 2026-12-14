@@ -1439,10 +1439,13 @@ export async function createOrchestratorApplication(
     partnerProfiles: partnerStore,
     onSettingsChanged: () => refreshPiGenerationImpl()
   });
+  const canUsePrivateMemory = (sessionId: string): boolean => partnerStore.getSessionLink(sessionId)?.role !== "group"
+    || partnerNetwork?.permitsPrivateMemory(sessionId) !== false;
   const includePiBridgeProvider = (context: AdapterContext, providerId: string): boolean => {
     const kind = (store.getTarget(context.target.id).metadata as { kind?: unknown } | null)?.kind;
     if (kind === "partner_group_ro") return false;
     if (providerId !== MAKER_MEMORY_PROVIDER_ID || context.target.remoteWorkspace !== undefined) return true;
+    if (!canUsePrivateMemory(context.sessionId)) return false;
     if (!context.hostedExecution && context.runtimePolicy !== "review_read_only"
       && collaborationPartners.workerHome(context.sessionId, context.target.id, context.target.backendId) !== undefined) return true;
     if (makerMemory.enabledForBackend(context.target.backendId)) return true;
@@ -1455,10 +1458,10 @@ export async function createOrchestratorApplication(
       return auxiliaryTextForMemory;
     },
     redact: value => credentials.redactText(value)
-  }, (sessionId, targetId) => collaborationPartners.workerHome(sessionId, targetId)));
+  }, (sessionId, targetId) => collaborationPartners.workerHome(sessionId, targetId), canUsePrivateMemory));
   const runtimeMemoryPrompt = (context: AdapterContext) => {
     const { sessionId, target } = context;
-    if ((store.getTarget(target.id).metadata as { kind?: unknown } | null)?.kind === "partner_group_ro") return undefined;
+    if (!canUsePrivateMemory(sessionId) || (store.getTarget(target.id).metadata as { kind?: unknown } | null)?.kind === "partner_group_ro") return undefined;
     const home = collaborationPartners.workerHome(sessionId, target.id, target.backendId);
     if (home === undefined) return context.ordinaryMemoryPrompt ?? makerMemory.runtimePrompt(target.id);
     if (!makerMemory.targetMemoryEnabled(target.id) || [target, store.getTarget(home).descriptor].some(owner => {
@@ -1647,7 +1650,7 @@ export async function createOrchestratorApplication(
     resolveModelAutoCompactionThreshold: (context, selection) => modelWorkingContext?.configuredAutoCompactionThreshold({
       backendId: context.target.backendId, ...selection
     }),
-    isCompactionMemoryEnabled: (context) => makerMemory.enabledForBackend(context.target.backendId),
+    isCompactionMemoryEnabled: (context) => canUsePrivateMemory(context.sessionId) && makerMemory.enabledForBackend(context.target.backendId),
     onCompactionDigest: (input) => { makerMemory.writeCompactionDigest(input); },
     mcpBridge: bridgeGeneration.baseSnapshot,
     resolveMcpBridge: bridgeGeneration.resolve,
@@ -2441,7 +2444,7 @@ export async function createOrchestratorApplication(
       && configuredProviderRouteEnabled(backendId, providerId) && modelRoutingEnabled(store, backendId, providerId, modelId),
     temporaryRoot: join(config.dataDirectory, "hosted-source-transfers"), commandConcurrencyGate,
     mcpRouter, includeToolPolicy: (context, policyId) => toolPolicies.enabledForSession(context.sessionId, context.target.id, policyId),
-    resolveMemoryPrompt: context => makerMemory.runtimePrompt(context.target.id),
+    resolveMemoryPrompt: context => canUsePrivateMemory(context.sessionId) ? makerMemory.runtimePrompt(context.target.id) : undefined,
     readBlob: async blob => (await artifacts.readBlob(blob)).data,
     resolveFile: blob => artifacts.resolveBlobPath(blob),
     resolveArtifactMention: createArtifactMentionResolver({ store, artifacts, resolveTarget: session => ({ ...sessionWorktrees.effectiveTarget(session), backendId: session.descriptor.backendId }),

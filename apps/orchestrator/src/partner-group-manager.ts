@@ -38,6 +38,7 @@ export interface PartnerGroupRuntime {
   recover(lanes: readonly PartnerGroupLane[]): Promise<void>;
   ensureLane(input: { readonly group: PartnerGroupRecord; readonly partner: PartnerProfileRecord; readonly plan?: PartnerGroupPlan;
     readonly readOnlyProject?: { readonly projectDir: string; readonly systemPrompt: string };
+    readonly sharedGuestMemory?: string;
     readonly signal: AbortSignal; readonly assertCurrent: () => void }): Promise<PartnerGroupSession>;
   execute(input: { readonly lane: PartnerGroupSession; readonly clientId: string; readonly prompt: string;
     readonly attachments: readonly PartnerGroupAttachment[]; readonly signal: AbortSignal; readonly onAccepted: () => void }): Promise<PartnerGroupTurnResult>;

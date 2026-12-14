@@ -1,7 +1,7 @@
 import { create, toJson, fromJsonString, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { JokoError, redactSecrets, type BackendAdapter, type BlobRef, type MessageBlock, type NativeToolAuthorization, type NativeTextInferenceInput, type PartnerGroupAttachment } from "@joko/core";
+import { JokoError, redactSecrets, type BackendAdapter, type BlobRef, type MessageBlock, type NativeToolAuthorization, type NativeTextInferenceInput, type PartnerGroupAttachment, type PartnerGroupLane } from "@joko/core";
 import { extractPdfText } from "@joko/tool-document";
 import { networkHash, type OperationalStore, type PartnerStore, type PartnerProfileRecord, type PartnerGroupStore } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -189,11 +189,17 @@ export class PartnerNetworkRuntime {
     const input = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease, action, text, failureCode });
     return work.joinId ? this.options.home.settle(work.joinId, input) : Promise.resolve(this.options.host.settle(input, work.snapshot.room!.selfId));
   }
-  #laneWork(sessionId: string): Work | undefined {
-    const lane = this.options.laneStore.lanes().find(item => item.sessionId === sessionId && item.phase !== "archived"); if (!lane) return undefined;
+  #laneWork(sessionId: string, lane: PartnerGroupLane | undefined = this.options.laneStore.lanes().find(item => item.sessionId === sessionId)): Work | undefined {
+    if (!lane || lane.phase === "archived") return undefined;
     const work = this.#sessions.get(sessionId) ?? this.#laneWorks.get(lane.groupId);
     if (!work || lane.partnerId !== work.partner.id || lane.planId !== work.lanePlanId || work.sessionId !== undefined && work.sessionId !== sessionId) return undefined;
     this.#assert(work); if (work.sessionId === undefined) work.sessionId = sessionId; this.#sessions.set(sessionId, work); return work;
+  }
+  permitsPrivateMemory(sessionId: string): boolean {
+    const lane = this.options.laneStore.lanes().find(item => item.sessionId === sessionId);
+    if (!lane) return true;
+    try { return this.#laneWork(sessionId, lane)?.job.accessMode === "owner"; }
+    catch { return false; }
   }
   nativeToolAuthorization(sessionId: string): NativeToolAuthorization | undefined {
     const lane = this.options.laneStore.lanes().find(item => item.sessionId === sessionId && item.phase !== "archived"); if (!lane) return undefined;
@@ -267,10 +273,14 @@ export class PartnerNetworkRuntime {
           const networkPlan = this.#plan(work), prepared = networkPlan && networkPlan.kind !== "talk" && this.options.planWorkspaces
             ? await this.options.planWorkspaces.prepare(work.snapshot.room!, networkPlan, work.partner, () => this.#assert(work)) : undefined;
           if (networkPlan && networkPlan.kind !== "talk" && !prepared) throw new Error("workdir-unavailable");
-          const group = prepared?.group ?? this.options.laneStore.createExecutionGroup({ requestId: `network-lane:${work.laneKey}`, partnerId: work.partner.id });
+          const guest = work.job.accessMode === "tools";
+          const sharedGuestMemory = guest && !prepared ? await this.#guestMemory(work, signal) : undefined;
+          const laneKey = guest ? networkHash([work.laneKey, "guest-memory", sharedGuestMemory]) : work.laneKey;
+          const group = prepared?.group ?? this.options.laneStore.createExecutionGroup({ requestId: `network-lane:${laneKey}`, partnerId: work.partner.id });
           work.lanePlanId = prepared?.plan.id ?? null;
           this.#laneWorks.set(group.id, work);
-          const lane = await this.options.lanes.ensureLane({ group, partner: work.partner, ...(prepared ? { plan: prepared.plan } : {}), signal, assertCurrent: () => this.#assert(work) });
+          const lane = await this.options.lanes.ensureLane({ group, partner: work.partner, ...(prepared ? { plan: prepared.plan } : {}),
+            sharedGuestMemory, signal, assertCurrent: () => this.#assert(work) });
           work.sessionId = lane.sessionId; this.#sessions.set(lane.sessionId, work); this.#assert(work);
           const delivery = { unavailable: [] as { name: string; status: string }[] };
           const inputs = await this.#attachments(work, signal, delivery); this.#assert(work);

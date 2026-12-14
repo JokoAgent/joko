@@ -876,7 +876,8 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
   readonly #readReceipts = new Map<string, { fingerprint: string; requestIdentity: string }>();
 
   constructor(memory: MakerMemoryController, reviewOptions?: MemoryReviewOptions,
-    readonly workerHome?: (sessionId: string, targetId: string) => string | undefined) {
+    readonly workerHome?: (sessionId: string, targetId: string) => string | undefined,
+    readonly sessionMemoryAllowed: (sessionId: string) => boolean = () => true) {
     this.#memory = memory;
     this.#reviewOptions = reviewOptions;
   }
@@ -884,11 +885,13 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
   get generation(): number { return this.#memory.generation; }
   includeForTarget(targetId: string): boolean { return this.#memory.enabledForTarget(targetId); }
   includeForSession(sessionId: string, targetId: string): boolean {
+    if (!this.sessionMemoryAllowed(sessionId)) return false;
     const home = this.workerHome?.(sessionId, targetId);
     return home === undefined ? this.includeForTarget(targetId)
       : this.#memory.targetMemoryEnabled(targetId) && this.includeForTarget(home);
   }
   toolsForSession(sessionId: string, targetId: string): readonly McpToolDescriptor[] {
+    if (!this.sessionMemoryAllowed(sessionId)) return [];
     return this.workerHome?.(sessionId, targetId) === undefined ? this.tools : WORKER_MEMORY_TOOLS;
   }
 
@@ -942,6 +945,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
     context: BridgeToolCallContext
   ): Promise<McpCallResult> {
     signal?.throwIfAborted();
+    if (!this.sessionMemoryAllowed(context.sessionId)) throw new Error("Private memory tools are unavailable in this conversation.");
     const home = context.workerMemoryHome;
     if (home && (!context.localProductScope || !context.inputQueueItem || !context.assertCurrent || !this.#memory.targetMemoryEnabled(context.targetId)
       || input["project"] !== undefined || input["scope"] !== undefined && input["scope"] !== "project"
