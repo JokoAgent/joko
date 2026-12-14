@@ -2164,7 +2164,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
         resolvePartnerSnoozeAllowed: session => dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
-        resolveOrdinaryViewedAttention: session => dependencies.sessionHost.canReplayViewedTaskAttention?.(session) === true,
+        resolveOrdinaryViewedAttention: session => dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
           dependencies.sessionHost.getSessionRuntimeControl(sessionId).effective
@@ -9242,7 +9242,7 @@ function eventContext(
         inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
         partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
-        ordinaryViewedAttention: sharedTask ? undefined : dependencies.sessionHost.canReplayViewedTaskAttention?.(session) === true,
+        ordinaryViewedAttention: sharedTask ? undefined : dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
         runtimeAttached: sessionActiveRun !== undefined,
@@ -9425,7 +9425,7 @@ export function mapSession(
     inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
     partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
     composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
-    ordinaryViewedAttention: dependencies.sessionHost.canReplayViewedTaskAttention?.(session) === true,
+    ordinaryViewedAttention: dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
     runtimeAttached: sessionActiveRun !== undefined,

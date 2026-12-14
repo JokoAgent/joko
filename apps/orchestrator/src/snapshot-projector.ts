@@ -114,7 +114,7 @@ export interface SnapshotProjectorOptions {
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolvePartnerSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
-  readonly resolveOrdinaryViewedAttention?: (session: StoredSession) => boolean;
+  readonly resolveOrdinaryViewedAttention?: (session: StoredSession) => boolean | undefined;
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
   readonly canRetryFailedQueueInput?: (item: QueueItemRecord) => boolean;
   readonly canRecoverFailedQueueInput?: (item: QueueItemRecord) => boolean;
