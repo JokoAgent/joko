@@ -120,6 +120,7 @@ import type {
   UsageReferenceRequest
 } from "@joko/store";
 import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
+import { EXTERNAL_IMPORT_NATIVE_PREFIX, type ExternalNativeImportRequest, type StagedExternalNativeImport } from "./external-import-native-source.js";
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
@@ -2064,6 +2065,52 @@ export class SessionHost {
       store.appendNativeCatalogRolloutHistory(current, catalogOperationId, messages);
     });
     return true;
+  }
+
+  async stageExternalNativeHistory(input: ExternalNativeImportRequest): Promise<StagedExternalNativeImport | undefined> {
+    const target = input.target.descriptor;
+    if (!target.trusted || target.remoteWorkspace !== undefined) return undefined;
+    const adapter = this.requireAdapter(target.backendId);
+    if (adapter.importPortableNativeSession === undefined || adapter.supportsPortableNativeSession?.(target) !== true) return undefined;
+    const releaseAdmission = this.beginBackendAdmissionEffect(target.backendId);
+    const assertCurrent = () => {
+      input.signal.throwIfAborted();
+      this.#assertOpen();
+      this.assertCurrentAdapterGeneration(target.backendId, adapter, input.backendGeneration);
+      if (this.#store.getTarget(target.id).revision !== input.target.revision) throw new StoreError("The destination workspace changed during native import.");
+    };
+    let disposable: NativeSessionBinding | undefined;
+    const release = async (adopted: boolean) => {
+      try {
+        if (!adopted && disposable && !this.#store.findLiveSessionByNativeBinding(target.backendId, disposable.opaqueRef)) {
+          const context = this.makeContext(input.sessionId, target, 1, disposable);
+          if (adapter.deleteUnboundPortableNativeSession) await adapter.deleteUnboundPortableNativeSession(disposable, context);
+          else await adapter.deleteSession(disposable, context);
+        }
+      } catch (error) { this.recordFailure("external_native_import_cleanup", error); }
+      finally { releaseAdmission(); }
+    };
+    try {
+      assertCurrent();
+      const { importedEntryIds, confirmedMessageIdentities: _unused, ...binding } = await adapter.importPortableNativeSession({
+        target, bytes: input.bytes, generation: 1, nativeSessionId: stableId("external-native", input.sessionId),
+        ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }), reportImportedEntryIds: true
+      }, input.signal);
+      if (!binding.opaqueRef || !binding.nativeSessionId || binding.nativeSessionId === input.originalNativeId
+        || binding.opaqueRef === input.originalNativeId || this.#store.findLiveSessionByNativeBinding(target.backendId, binding.opaqueRef)) {
+        throw new StoreError("The Backend did not confirm an independent native copy.");
+      }
+      disposable = binding;
+      assertCurrent();
+      if (binding.generation !== 1 || importedEntryIds === undefined || importedEntryIds.length < 1 || importedEntryIds.length > 50_000
+        || importedEntryIds.some(id => !id.trim() || id.length > 4096 || id.includes("\0"))) {
+        throw new StoreError("The Backend did not confirm the retained native history prefix.");
+      }
+      return { binding, entryIds: importedEntryIds, assertCurrent, release };
+    } catch (error) {
+      await release(false);
+      throw error;
+    }
   }
 
   async scanNativeSessionCatalog(backendId: string, force = false): Promise<NativeSessionCatalogResult> {
@@ -22152,6 +22199,9 @@ export class SessionHost {
     };
     const bindingFingerprint = nativeBindingFingerprint(session.binding.opaqueRef);
     const protectedFingerprints = protectedNativeInputFingerprints(store, session.id, bindingFingerprint);
+    const externalPrefix = store.findSetting<{ readonly bindingFingerprint: string; readonly entryIds: readonly string[] }>(
+      "session", session.id, EXTERNAL_IMPORT_NATIVE_PREFIX)?.value;
+    const importedEntryIds = externalPrefix?.bindingFingerprint === bindingFingerprint ? new Set(externalPrefix.entryIds) : undefined;
     if (nativeIdentityAdapter.nativeUserEntryIdForOperation !== undefined) {
       for (const item of listAllQueueItems(store, { sessionId: session.id })) {
         const entryId = nativeIdentityAdapter.nativeUserEntryIdForOperation(item.operationId);
@@ -22239,7 +22289,8 @@ export class SessionHost {
     const claudeEntries = new Map<string, EventPayload>();
     let latestPiHistoryCursor = 0n;
     for (const incomingProjection of projections) {
-      if (inheritedSideChatEntries?.has(nativeHistoryEventContext(incomingProjection.payload)?.identity?.entryId ?? "")) continue;
+      const incomingEntryId = nativeHistoryEventContext(incomingProjection.payload)?.identity?.entryId ?? "";
+      if (inheritedSideChatEntries?.has(incomingEntryId) || importedEntryIds?.has(incomingEntryId)) continue;
       const projection = incomingProjection.payload.type !== "message_complete" ? incomingProjection : (() => {
         const { inputHandoffContinuation: _untrustedInputHandoffContinuation, backgroundCommandContinuation: _untrustedBackgroundCommand, ...payload } = incomingProjection.payload;
         return { ...incomingProjection, payload };

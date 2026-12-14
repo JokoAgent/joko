@@ -110,3 +110,4 @@ export {
   type ClaudeMcpTool,
   type ClaudeMcpCallResult
 } from "./mcp-bridge.js";
+export { portableClaudeTranscript } from "./portable-transcript.js";

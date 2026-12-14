@@ -10,6 +10,7 @@ import {
   ContactService,
   DevicePeerService,
   EventService,
+  ExternalSessionImportService,
   HistoryMaintenanceService,
   HostedAgentService,
   ExtensionService,
@@ -51,6 +52,7 @@ export interface E2eClients {
   readonly contact: Client<typeof ContactService>;
   readonly devicePeer: Client<typeof DevicePeerService>;
   readonly event: Client<typeof EventService>;
+  readonly externalSessionImport: Client<typeof ExternalSessionImportService>;
   readonly extension: Client<typeof ExtensionService>;
   readonly operation: Client<typeof OperationService>;
   readonly objective: Client<typeof ObjectiveService>;
@@ -116,6 +118,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     contact: createClient(ContactService, transport),
     devicePeer: createClient(DevicePeerService, transport),
     event: createClient(EventService, transport),
+    externalSessionImport: createClient(ExternalSessionImportService, transport),
     extension: createClient(ExtensionService, transport),
     operation: createClient(OperationService, transport),
     objective: createClient(ObjectiveService, transport),

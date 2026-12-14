@@ -144,6 +144,14 @@ describe("PiSessionStore", () => {
     expect(SessionManager.open(reset.opaqueRef).getBranch()).toMatchObject([{ type: "custom", parentId: null }]);
     await expect(store.importPortableSession(exported.bytes, { workspaceRoot: targetWorkspace, generation: 8, activeEntryId: "absent" }))
       .rejects.toMatchObject({ publicError: { code: "PI_SESSION_PORTABLE_POSITION_INVALID" } });
+
+    const external = { workspaceRoot: targetWorkspace, generation: 1, nativeSessionId: "external-original-job", reportImportedEntryIds: true };
+    const retained = await store.importPortableSession(exported.bytes, external);
+    expect(retained.importedEntryIds).toEqual(["one", "two", "three"]);
+    await expect(new PiSessionStore(home).importPortableSession(exported.bytes, external)).resolves.toEqual(retained);
+    const changed = Buffer.from(Buffer.from(exported.bytes).toString("utf8").replace("hello", "changed"));
+    await expect(store.importPortableSession(changed, external)).rejects.toMatchObject({ publicError: { code: "PI_EXTERNAL_SESSION_COPY_CONFLICT" } });
+    expect(SessionManager.open(retained.opaqueRef).buildSessionContext().messages[0]).toMatchObject({ role: "user", content: "hello" });
   });
 
   it("reads the exact stored transcript and distinguishes absence from invalid and unsafe persistence", async () => {

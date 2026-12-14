@@ -206,6 +206,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: f.size,
         estimatedMessages: Math.max(msgCount, 1),
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
+        nativeTranscript: { profileRoot: root, path: f.file, size: f.size, modifiedAt: f.mtimeMs },
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
         ...(ranByJoko ? { ranByJoko: true } : {}),
       });

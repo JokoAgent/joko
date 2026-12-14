@@ -60,6 +60,8 @@ export interface PiPortableSessionImportOptions {
   readonly maximumBytes?: number;
   readonly messageIdentities?: readonly PortableNativeMessageIdentity[];
   readonly activeEntryId?: string | null;
+  readonly reportImportedEntryIds?: boolean;
+  readonly assertCurrent?: () => void;
 }
 
 export interface PiDetachedForkMaterialization {
@@ -399,8 +401,9 @@ export class PiSessionStore {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(desiredId)) {
       throw piError("PI_SESSION_IMPORT_ID_INVALID", "Portable native Session ID is invalid", "session");
     }
+    const importedEntryIds = options.reportImportedEntryIds ? new Set<string>() : undefined;
     const { bytes: normalized, confirmed } = rewritePortableSessionBytes(source, canonicalWorkspace, desiredId, limit,
-      options.messageIdentities, options.activeEntryId);
+      options.messageIdentities, options.activeEntryId, importedEntryIds);
     await this.initialize();
     const sharedRoot = join(this.sessionsRoot, "shared");
     await mkdir(sharedRoot, { recursive: true });
@@ -421,16 +424,28 @@ export class PiSessionStore {
       if (binding.nativeSessionId !== desiredId) throw externalSessionChanged();
       return binding;
     }
-    const target = join(canonicalSharedRoot, `${digest.slice(0, 24)}-${randomUUID()}.jsonl`);
+    const target = join(canonicalSharedRoot, importedEntryIds === undefined
+      ? `${digest.slice(0, 24)}-${randomUUID()}.jsonl` : `external-import-${desiredId}.jsonl`);
+    let published = false;
     try {
-      await writeFile(target, normalized, { flag: "wx", mode: 0o600 });
+      options.assertCurrent?.();
+      if (importedEntryIds !== undefined) {
+        published = await publishExclusiveSessionCopy(target, normalized, digest, true);
+      } else {
+        const handle = await open(target, "wx", 0o600);
+        published = true;
+        try { await handle.writeFile(normalized); }
+        finally { await handle.close(); }
+      }
       const binding = await this.binding(target, options.generation);
       if (binding.nativeSessionId !== desiredId) {
         throw piError("PI_SESSION_IMPORT_ID_MISMATCH", "Portable native Session identity could not be materialized", "session");
       }
-      return { ...binding, ...(confirmed.length === 0 ? {} : { confirmedMessageIdentities: confirmed }) };
+      options.assertCurrent?.();
+      return { ...binding, ...(confirmed.length === 0 ? {} : { confirmedMessageIdentities: confirmed }),
+        ...(importedEntryIds === undefined ? {} : { importedEntryIds: [...importedEntryIds] }) };
     } catch (error) {
-      await unlink(target).catch(() => undefined);
+      if (published) await unlink(target).catch(() => undefined);
       throw asPiError(error, {
         code: "PI_SESSION_IMPORT_WRITE_FAILED",
         phase: "session",
@@ -1007,7 +1022,8 @@ function rewritePortableSessionBytes(
   nativeSessionId: string,
   maximumBytes: number,
   messageIdentities: readonly PortableNativeMessageIdentity[] = [],
-  activeEntryId?: string | null
+  activeEntryId?: string | null,
+  importedEntryIds?: Set<string>
 ): { readonly bytes: Buffer; readonly confirmed: readonly PortableNativeMessageIdentity[] } {
   inspectPortableSessionBytes(source, maximumBytes);
   const requested = new Map(messageIdentities.map(identity => [identity.entryId, identity]));
@@ -1042,6 +1058,7 @@ function rewritePortableSessionBytes(
         throw piError("PI_SESSION_PORTABLE_HEADER_DUPLICATED", "Portable native Session contains a duplicate header", "session");
       }
       if (recordIndex > 1 && typeof value.id === "string") {
+        importedEntryIds?.add(value.id);
         positionIds?.add(value.id);
         lastEntryId = value.id;
         if (value.id === activeEntryId) selectedEntryCount += 1;
@@ -1213,7 +1230,7 @@ function externalCopyId(source: PiExternalSessionSource): string {
   return "pi-import-" + createHash("sha256").update(identity).digest("hex");
 }
 
-async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest: string, sync = false): Promise<void> {
+async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest: string, sync = false): Promise<boolean> {
   const temp = join(dirname(target), randomUUID() + ".tmp");
   const handle = await open(temp, "wx", 0o600);
   try {
@@ -1224,6 +1241,7 @@ async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest
     try {
       // Publish a complete copy once, including across simultaneous accepts.
       await link(temp, target);
+      return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
         throw piError("PI_EXTERNAL_SESSION_PUBLISH_FAILED", "The managed Pi history could not be published", "session", {
@@ -1238,6 +1256,7 @@ async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest
       const existing = createHash("sha256");
       await readOwnedSessionBytes(target, observed, chunk => { existing.update(chunk); });
       if (existing.digest("hex") !== digest) throw conflict();
+      return false;
     }
   } finally {
     await unlink(temp);

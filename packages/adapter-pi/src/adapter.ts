@@ -3118,9 +3118,10 @@ export class PiBackendAdapter implements
       generation: input.generation,
       ...(input.nativeSessionId === undefined ? {} : { nativeSessionId: input.nativeSessionId }),
       ...(input.messageIdentities === undefined ? {} : { messageIdentities: input.messageIdentities }),
-      ...(input.activeEntryId === undefined ? {} : { activeEntryId: input.activeEntryId })
+      ...(input.activeEntryId === undefined ? {} : { activeEntryId: input.activeEntryId }),
+      reportImportedEntryIds: input.reportImportedEntryIds,
+      assertCurrent: () => signal.throwIfAborted()
     });
-    signal.throwIfAborted();
     return binding;
   }
 

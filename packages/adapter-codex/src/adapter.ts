@@ -2813,6 +2813,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       resumed = false;
       assertCurrent();
       return { ...bindingForThread(staged.threadId, input.generation, scope.profileKey),
+        ...(input.reportImportedEntryIds ? { importedEntryIds: [...new Set(projection.events.map(event => event.nativeEntryId))] } : {}),
         ...(input.messageIdentities === undefined ? {} : { confirmedMessageIdentities: input.messageIdentities }) };
     } catch (error) {
       try {

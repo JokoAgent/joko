@@ -411,11 +411,14 @@ export interface ImportPortableNativeSessionInput {
   readonly messageIdentities?: readonly PortableNativeMessageIdentity[];
   /** The exported native position. Null means the task start. */
   readonly activeEntryId?: string | null;
+  /** Return the materialized prefix identities for a task with its own retained transcript. */
+  readonly reportImportedEntryIds?: boolean;
 }
 
 export interface ImportPortableNativeSessionResult extends NativeSessionBinding {
   /** Requested identities observed with the same role in the materialized native history. */
   readonly confirmedMessageIdentities?: readonly PortableNativeMessageIdentity[];
+  readonly importedEntryIds?: readonly string[];
 }
 
 /**

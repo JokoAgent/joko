@@ -60,6 +60,9 @@ import type { ArtifactStore } from "./artifact-store.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { sniffMediaMime } from "./extension-cards/media-sniff.js";
 import type { WorkspaceService } from "./workspace-service.js";
+import { captureExternalNativeSource, EXTERNAL_IMPORT_NATIVE_PREFIX, type ExternalNativeImportRequest,
+  type StagedExternalNativeImport } from "./external-import-native-source.js";
+import { nativeBindingFingerprint } from "./native-state-observation.js";
 
 const IMPORT_RECORDS_OWNER = "external-session-import-records";
 const IMPORT_JOBS_OWNER = "external-session-import-jobs";
@@ -114,6 +117,7 @@ export interface ExternalSessionImportManagerOptions {
   readonly adapters?: readonly SourceAdapter[];
   readonly now?: () => number;
   readonly isBackendEnabled?: (backendId: string) => boolean;
+  readonly stageNativeHistory?: (request: ExternalNativeImportRequest) => Promise<StagedExternalNativeImport | undefined>;
   readonly images?: {
     readonly artifacts: Pick<ArtifactStore, "maximumBlobBytes" | "ingestBytes">;
     readonly readWorkspaceFile: WorkspaceService["readToolWorkspaceFile"];
@@ -252,6 +256,7 @@ export class ExternalSessionImportManager {
   readonly #now: () => number;
   readonly #isBackendEnabled: (backendId: string) => boolean;
   readonly #images?: ExternalSessionImportManagerOptions["images"];
+  readonly #stageNativeHistory?: ExternalSessionImportManagerOptions["stageNativeHistory"];
   readonly #jobs = new Map<string, ActiveJob>();
   readonly #reservedKeys = new Set<string>();
   readonly #listeners = new Map<string, Set<(view: ImportJobView) => void>>();
@@ -270,6 +275,7 @@ export class ExternalSessionImportManager {
     this.#now = options.now ?? Date.now;
     this.#isBackendEnabled = options.isBackendEnabled ?? (() => true);
     this.#images = options.images;
+    this.#stageNativeHistory = options.stageNativeHistory;
   }
 
   close(): void {
@@ -812,7 +818,7 @@ export class ExternalSessionImportManager {
       const meta = t.metadata as Record<string, unknown> | undefined;
       const active = (meta?.["state"] === undefined || meta?.["state"] === "active") && meta?.["deletedAt"] === undefined;
       return active && t.descriptor.backendId === backendId && t.descriptor.remoteWorkspace === undefined
-        && t.descriptor.trusted && normalizeWorkingDirForStorage(t.descriptor.workspaceRoot) === workspaceRoot;
+        && normalizeWorkingDirForStorage(t.descriptor.workspaceRoot) === workspaceRoot;
     });
     if (existing) return existing;
     const now = this.#now();
@@ -931,11 +937,15 @@ export class ExternalSessionImportManager {
       ? `${baseSessionId}-${now.toString(36)}`
       : baseSessionId;
     const stagedImages: StagedImportImage[] = [];
-    let committedImages = false;
+    let stagedNative: StagedExternalNativeImport | undefined;
+    let adopted = false;
 
     try {
       const normalizedCwd = normalizeWorkingDirForStorage(source.cwd);
       const dialogue = candidate.dialogue || source.dialogue === true || normalizedCwd === null;
+      const nativeSource = route.nativeMatch && this.#stageNativeHistory
+        ? await captureExternalNativeSource(source, signal).catch(() => undefined) : undefined;
+      signal.throwIfAborted();
       const currentSourceRoot = () => !dialogue && normalizedCwd && directoryExists(normalizedCwd)
         ? normalizeWorkingDirForStorage(realpathSync(normalizedCwd)) ?? normalizedCwd : undefined;
       // Only a project already trusted through the ordinary Target flow may supply file-backed images.
@@ -995,12 +1005,29 @@ export class ExternalSessionImportManager {
       }
       const target = this.#ensureLocalTarget(route.backend.descriptor.id, targetWorkspaceRoot, dialogue || missingDir);
 
-      const mode: "native" | "handoff" = route.nativeMatch && !missingDir && Boolean(source.sourceSessionId)
-        ? "native"
-        : "handoff";
-      const binding: NativeSessionBinding = mode === "native"
-        ? { opaqueRef: source.sourceSessionId, nativeSessionId: source.sourceSessionId, generation: 1 }
-        : { opaqueRef: `import:${sessionId}`, generation: 1 };
+      const firstModel = route.backend.descriptor.models.find(m => m.defaultVisible !== false) ?? route.backend.descriptor.models[0];
+      const selectedNative = route.nativeMatch && !missingDir;
+      if (selectedNative && nativeSource && this.#stageNativeHistory) {
+        item.step = "copy";
+        this.#emit(job.view);
+        try {
+          stagedNative = await this.#stageNativeHistory({ sessionId, originalNativeId: source.sourceSessionId,
+            backendGeneration: route.backend.descriptor.instanceGeneration, target, bytes: await nativeSource.read(), signal,
+            ...(firstModel ? { modelSelection: { providerId: firstModel.providerId, modelId: firstModel.modelId } } : {}) });
+          await nativeSource.assertCurrent();
+          if (!this.#isBackendEnabled(route.backend.descriptor.id)) throw new Error("The destination Backend was disabled.");
+          stagedNative?.assertCurrent();
+        } catch (error) {
+          await stagedNative?.release(false);
+          stagedNative = undefined;
+          signal.throwIfAborted();
+          if (error instanceof Error && /ENOSPC/u.test(error.message)) throw error;
+        }
+        item.step = "verify";
+        this.#emit(job.view);
+      }
+      const mode = stagedNative === undefined ? "handoff" : "native";
+      const binding: NativeSessionBinding = stagedNative?.binding ?? { opaqueRef: `import:${sessionId}`, generation: 1 };
 
       const title = repairImportedSessionTitle(candidate.title, messages, adapter.label);
       const handoffText = buildSessionHandoffContext(messages, {
@@ -1009,18 +1036,18 @@ export class ExternalSessionImportManager {
         cwd: normalizedCwd
       });
 
-      const firstModel = route.backend.descriptor.models.find(m => m.defaultVisible !== false) ?? route.backend.descriptor.models[0];
       const createdAt = source.createdAt > 0 ? source.createdAt : now;
       const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
 
       let committed: StoredImportRecord | undefined;
-      committedImages = this.#store.transaction((store) => {
+      adopted = this.#store.transaction((store) => {
         signal.throwIfAborted();
         const raced = this.#liveImportedMap().get(item.key);
         if (raced) {
           committed = raced;
           return false;
         }
+        stagedNative?.assertCurrent();
         for (const image of stagedImages) {
           if (image.assertProjectCurrent && sourceRoot !== imageRoot) throw new Error("The imported image project changed.");
           image.assertProjectCurrent?.();
@@ -1068,6 +1095,11 @@ export class ExternalSessionImportManager {
           });
         }
         appendBoundary(true);
+        if (stagedNative) {
+          store.setSetting("session", sessionId, EXTERNAL_IMPORT_NATIVE_PREFIX, {
+            bindingFingerprint: nativeBindingFingerprint(binding.opaqueRef), entryIds: stagedNative.entryIds
+          }, now);
+        }
         if (mode === "handoff" && handoffText.trim().length > 0) {
           store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, {
             format: 1,
@@ -1090,7 +1122,7 @@ export class ExternalSessionImportManager {
           harness: route.harness,
           harnessLabel: route.harnessLabel,
           status: missingDir ? "action" : "ready",
-          issue: missingDir ? "missing-dir" : null,
+          issue: missingDir ? "missing-dir" : selectedNative && !stagedNative ? "native-unloadable" : null,
           importedAt: now
         };
         store.setSetting("service", IMPORT_RECORDS_OWNER, item.key, record, now);
@@ -1114,7 +1146,8 @@ export class ExternalSessionImportManager {
       item.sessionId = null;
       item.issue = cancelled ? null : /ENOSPC/u.test(message) ? "disk-full" : "read-failed";
     } finally {
-      if (!committedImages && stagedImages.length > 0) this.#store.releaseArtifactStaging(stagedImages.map(image => image.blob.id));
+      await stagedNative?.release(adopted);
+      if (!adopted && stagedImages.length > 0) this.#store.releaseArtifactStaging(stagedImages.map(image => image.blob.id));
       this.#persistJob({ keys: job.keys, view: job.view });
       this.#emit(job.view);
     }

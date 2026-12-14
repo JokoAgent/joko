@@ -352,6 +352,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
       sizeBytes: f.size + (await sidecarSize(f.file)),
       estimatedMessages: Math.max(head.messageCount, Math.ceil(f.size / 2048)),
       locator: JSON.stringify({ file: f.file } satisfies ClaudeLocator),
+      nativeTranscript: { profileRoot: root, path: f.file, size: f.size, modifiedAt: f.mtimeMs },
       ...(head.joko ? { ranByJoko: true } : {}),
     });
   }

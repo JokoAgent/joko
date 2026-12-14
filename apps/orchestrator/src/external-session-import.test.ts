@@ -224,8 +224,8 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
         "external_history_import_boundary", "message_complete", "message_complete", "external_history_import_boundary"
       ]);
       expect(history.map(event => event.emittedAt)).toEqual([999, 1_000, 1_500, 1_501]);
-      expect(history[0]?.payload).toMatchObject({ sourceLabel: "Claude Code", finished: false, nativeSession: true });
-      expect(history.at(-1)?.payload).toMatchObject({ sourceLabel: "Claude Code", finished: true, nativeSession: true });
+      expect(history[0]?.payload).toMatchObject({ sourceLabel: "Claude Code", finished: false, nativeSession: false });
+      expect(history.at(-1)?.payload).toMatchObject({ sourceLabel: "Claude Code", finished: true, nativeSession: false });
       for (const boundary of [history[0]!, history.at(-1)!]) {
         const decoded = fromBinary(EventSchema, toBinary(EventSchema, toProtoEvent(boundary)));
         expect(fromProtoEvent(decoded).payload).toEqual(boundary.payload);
@@ -285,7 +285,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     }
   });
 
-  it("scans, imports native and handoff sessions, relocates missing directories, and prevents duplicates", async () => {
+  it("scans, falls back on unverified native imports, relocates missing directories, and prevents duplicates", async () => {
     const root = await makeTempDir();
     const projectDir = join(root, "repo-a");
     const relocatedDir = join(root, "repo-relocated");
@@ -333,8 +333,9 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       expect(finalJob?.status).toBe("done");
 
       const claudeItem = finalJob!.items.find(i => i.key === "claude:cl-1")!;
-      expect(claudeItem).toMatchObject({ status: "ready", mode: "native", harness: "claude", messagesWritten: 2 });
-      expect(claudeItem.sessionId).toBeTruthy();
+      expect(claudeItem).toMatchObject({ status: "ready", mode: "handoff", issue: "native-unloadable", harness: "claude", messagesWritten: 2 });
+      expect(store.getSession(claudeItem.sessionId!).descriptor.binding).toEqual({ opaqueRef: `import:${claudeItem.sessionId}`, generation: 1 });
+      expect(store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, claudeItem.sessionId!)?.value).toBeDefined();
 
       const cursorItem = finalJob!.items.find(i => i.key === "cursor:cur-missing")!;
       expect(cursorItem).toMatchObject({ status: "action", mode: "handoff", issue: "missing-dir", messagesWritten: 4 });

@@ -279,21 +279,21 @@ function resolveRolloutFile(
   recorded: string,
   threadId: string,
   byThread: Map<string, Array<{ file: string; mtimeMs: number; size: number }>>,
-): { file: string; size: number } | null {
+): { file: string; size: number; mtimeMs: number } | null {
   const candidates = byThread.get(threadId.toLowerCase()) ?? [];
   for (const p of [recorded, recorded ? `${recorded}.zst` : '']) {
     if (!p) continue;
     const hit = candidates.find((c) => path.resolve(c.file) === path.resolve(p));
-    if (hit && hit.size > 0) return { file: hit.file, size: hit.size };
+    if (hit && hit.size > 0) return hit;
     try {
       const st = fs.statSync(p);
-      if (st.isFile() && st.size > 0) return { file: p, size: st.size };
+      if (st.isFile() && st.size > 0) return { file: p, size: st.size, mtimeMs: st.mtimeMs };
     } catch {
       // Fall back to discovered rollouts.
     }
   }
   const best = candidates.filter((c) => c.size > 0).sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
-  return best ? { file: best.file, size: best.size } : null;
+  return best ?? null;
 }
 
 async function readThreadRows(dbPath: string): Promise<Array<Record<string, unknown>>> {
@@ -435,7 +435,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
     const dbPath = findLatestStateDb(home);
     const rows = dbPath ? await readThreadRows(dbPath) : [];
 
-    const add = (thread: NormalizedCodexThread, file: { file: string; size: number }, ranByJoko = false) => {
+    const add = (thread: NormalizedCodexThread, file: { file: string; size: number; mtimeMs: number }, ranByJoko = false) => {
       const id = thread.threadId.toLowerCase();
       const existing = sessions.get(id);
       if (existing && existing.updatedAt >= thread.updatedAt) return;
@@ -458,6 +458,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: file.size,
         estimatedMessages: Math.max(1, Math.ceil(file.size / 2048)),
         locator: JSON.stringify(locator),
+        nativeTranscript: { profileRoot: home, path: file.file, size: file.size, modifiedAt: file.mtimeMs },
         dialogue: thread.workspaceKind === 'dialogue' || !thread.cwd,
         ...(ranByJoko ? { ranByJoko: true } : {}),
       });

@@ -1773,6 +1773,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }
       assertSessionInfo(confirmed, staged.sessionId, target.workspaceRoot);
       return { ...bindingFor(staged.sessionId, input.generation),
+        ...(input.reportImportedEntryIds ? { importedEntryIds: [...new Set(projection.events.map(event => event.nativeEntryId))] } : {}),
         ...(input.messageIdentities === undefined ? {} : { confirmedMessageIdentities: input.messageIdentities
           .filter(message => messages.has(`${message.role}\0${message.entryId}`)) }) };
     } catch (error) {

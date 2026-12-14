@@ -1348,10 +1348,13 @@ export async function createOrchestratorApplication(
     new PersonalDevelopmentReportTools(() => personalDevelopmentCoordinator)
   );
   let messageSearchForHelperTools: MessageSearchEmbeddingCoordinator | undefined;
+  let workspaceServiceForExternalImport: WorkspaceService | undefined;
   const externalSessionImport = new ExternalSessionImportManager({
     store,
     dataDirectory: config.dataDirectory,
-    images: { artifacts, readWorkspaceFile: (...args) => workspaces.readToolWorkspaceFile(...args) },
+    images: { artifacts, readWorkspaceFile: (...args) => workspaceServiceForExternalImport?.readToolWorkspaceFile(...args)
+      ?? Promise.reject(new Error("External import workspace reads are unavailable.")) },
+    stageNativeHistory: request => sessionHostForHelperTools?.stageExternalNativeHistory(request) ?? Promise.resolve(undefined),
     ...(dependencies.agentImportSources ? { homeDir: dependencies.agentImportSources.home, env: dependencies.agentImportSources.environment } : {}),
     jokoPaths: {
       dataDirectories: [config.dataDirectory],
@@ -2177,6 +2180,7 @@ export async function createOrchestratorApplication(
     changeJournal: new OperationalWorkspaceChangeJournal(store),
     remoteDelegate: remoteWorkspaceFiles
   });
+  workspaceServiceForExternalImport = workspaces;
   sessionWorktrees = startupSessionWorktrees = new SessionWorktreeCoordinator({
     store,
     workspaces,

@@ -124,6 +124,12 @@ export interface SourceSession {
   sizeBytes: number;
   estimatedMessages?: number;
   locator: string;
+  nativeTranscript?: {
+    readonly profileRoot: string;
+    readonly path: string;
+    readonly size: number;
+    readonly modifiedAt: number;
+  };
   dialogue?: boolean;
   unsupportedVersion?: string;
   ranByJoko?: boolean;

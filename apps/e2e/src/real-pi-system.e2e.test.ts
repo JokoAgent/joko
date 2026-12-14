@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
@@ -1220,6 +1221,71 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     } finally {
       if (movedEmpty) await rename(emptyRetainedPath, emptyPath);
     }
+  });
+
+  it("continues an isolated external Pi transcript and hands off a readable transcript the native loader rejects", { timeout: 120_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-real-pi-import-"));
+    fixture = await RealPiSystemFixture.start({ rootDirectory: root, workspaceTrusted: true,
+      agentImportSources: { home: root, environment: {} } });
+    const upstream = join(root, ".pi", "agent", "sessions");
+    await mkdir(upstream, { recursive: true });
+    const timestamp = new Date().toISOString();
+    const matrix = [
+      { id: "original-native", text: "The original native transcript discusses basalt.", mode: "native", invalidRow: "" },
+      { id: "original-fallback", text: "The original fallback transcript discusses quartz.", mode: "handoff", invalidRow: "invalid JSON\n" }
+    ] as const;
+    const upstreamBytes = new Map<string, string>();
+    for (const example of matrix) {
+      const bytes = [JSON.stringify({ type: "session", version: 3, id: example.id, timestamp, cwd: fixture.workspaceDirectory }),
+        JSON.stringify({ type: "message", id: "original-user", parentId: null, timestamp,
+          message: { role: "user", content: example.text, timestamp: Date.parse(timestamp) } })].join("\n") + "\n" + example.invalidRow;
+      upstreamBytes.set(example.id, bytes);
+      await writeFile(join(upstream, `${example.id}.jsonl`), bytes);
+    }
+    const { clients, connectionId } = await fixture.pair("External history owner");
+    const keys = matrix.map(example => `pi:${example.id}`);
+    const scan = await clients.externalSessionImport.scanExternalSessions({ source: "pi", includeHidden: true, force: true });
+    expect(scan.candidates.map(item => item.key).sort()).toEqual([...keys].sort());
+    const started = (await clients.externalSessionImport.startExternalSessionImport({ keys })).job!;
+    const { job } = await waitForRealSystem(() => clients.externalSessionImport.getExternalSessionImportJob({ requestId: started.requestId }),
+      result => result.job?.status === "done", "the original external import batch", 25_000);
+    const store = fixture.application.store;
+    const bindings = () => store.listSessions({ includeArchived: true }).map(row => row.descriptor.binding);
+    expect(bindings()).toHaveLength(2);
+    expect(fixture.providerRequests).toHaveLength(0);
+    for (const example of matrix) {
+      const item = job!.items.find(row => row.key === `pi:${example.id}`)!;
+      expect(item).toMatchObject({ status: "ready", mode: example.mode, messagesWritten: 1 });
+      const sessionId = item.sessionId;
+      if (!sessionId) throw new Error("The imported Pi history returned no task ID.");
+      const binding = store.getSession(sessionId).descriptor.binding;
+      if (example.mode === "native") {
+        expect(binding.nativeSessionId).toBeTruthy();
+        expect(binding.nativeSessionId).not.toBe(example.id);
+        expect(binding.opaqueRef).not.toBe(join(upstream, `${example.id}.jsonl`));
+        expect(await readFile(binding.opaqueRef, "utf8")).toContain(example.text);
+      } else {
+        expect(item.issue).toBe("native-unloadable");
+        expect(binding.opaqueRef).toBe(`import:${sessionId}`);
+      }
+      const runId = queueRunIdFrom(await submit(clients.operation, connectionId,
+        sendInputMutation(sessionId, BigInt(binding.generation), `Continue the ${example.mode} history.`)));
+      await waitForRealSystem(() => clients.run.getRun({ runId }), reply => reply.run?.state === RunState.SUCCEEDED,
+        `the first real Pi turn from ${example.mode} history`, 30_000);
+      const body = JSON.stringify(fixture.providerRequests.at(-1)?.body);
+      expect(body).toContain(example.text);
+      expect(body.includes("Session handoff · internal context")).toBe(example.mode === "handoff");
+      const timeline = await clients.session.listSessionTimeline({ sessionId });
+      const markers = timeline.events.flatMap(event => event.payload?.kind.case === "externalHistoryImportBoundary"
+        ? [event.payload.kind.value] : []);
+      expect(markers).toMatchObject([{ finished: false }, { finished: true, nativeSession: example.mode === "native" }]);
+      const originalRows = timeline.events.filter(event => event.payload?.kind.case === "messageStarted"
+        && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === example.text));
+      expect(originalRows).toHaveLength(1);
+      expect(await readFile(join(upstream, `${example.id}.jsonl`), "utf8")).toBe(upstreamBytes.get(example.id));
+    }
+    expect(fixture.providerRequests).toHaveLength(2);
+    expect(bindings()).toHaveLength(2);
   });
 
   it("asks before replacing the same Pi transcript in a separately encrypted package", { timeout: 90_000 }, async () => {
