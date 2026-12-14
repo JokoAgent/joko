@@ -464,4 +464,71 @@ describe("MobileSessionImportSheet", () => {
     expect(client.cancel).toHaveBeenCalledWith("req-big");
     expect(host.textContent).toContain("Cancelled");
   });
+
+  it("keeps polling and finishes when watch fails or stalls after a running update", async () => {
+    vi.useFakeTimers();
+    try {
+      const pi = makeCandidate({ key: "pi:p1", source: "pi", sourceLabel: "Pi", title: "Pi task" });
+      const codex = makeCandidate({ key: "codex:c1", source: "codex", sourceLabel: "Codex", title: "Codex task", cwd: "/work/beta", groupKey: "/work/beta", groupName: "beta" });
+      const runningJob = create(ExternalSessionImportJobSchema, {
+        requestId: "req-stalled",
+        status: "running",
+        startedAtMs: 1n,
+        items: [
+          create(ExternalSessionImportItemSchema, { key: "pi:p1", source: "pi", title: "Pi task", status: "running" }),
+          create(ExternalSessionImportItemSchema, { key: "codex:c1", source: "codex", title: "Codex task", status: "ready", sessionId: "sess-c1", mode: "handoff", harnessLabel: "Pi" })
+        ]
+      });
+      const doneJob = create(ExternalSessionImportJobSchema, {
+        requestId: "req-stalled",
+        status: "done",
+        startedAtMs: 1n,
+        finishedAtMs: 3n,
+        items: [
+          create(ExternalSessionImportItemSchema, { key: "pi:p1", source: "pi", title: "Pi task", status: "ready", sessionId: "sess-p1", mode: "handoff", harnessLabel: "Pi" }),
+          create(ExternalSessionImportItemSchema, { key: "codex:c1", source: "codex", title: "Codex task", status: "ready", sessionId: "sess-c1", mode: "handoff", harnessLabel: "Pi" })
+        ]
+      });
+
+      let finished = false;
+      let watchCalls = 0;
+      let stalledAborted = false;
+      const client = makeClient({
+        scan: vi.fn(async () => create(ScanExternalSessionsResponseSchema, { candidates: [pi, codex] })),
+        start: vi.fn(async () => runningJob),
+        getJob: vi.fn(async (id?: string) => (id ? (finished ? doneJob : runningJob) : undefined)),
+        watch: vi.fn(async function* (_id, signal) {
+          watchCalls += 1;
+          if (watchCalls === 1) throw new Error("transient stream reset");
+          yield runningJob;
+          await new Promise<void>(resolve => {
+            signal?.addEventListener("abort", () => { stalledAborted = true; resolve(); }, { once: true });
+          });
+        })
+      });
+
+      const { host, onRefresh } = await renderSheet({ client });
+      await act(async () => {
+        (host.querySelector('[data-testid="mobile-session-import-row-pi:p1"]') as HTMLButtonElement).click();
+        (host.querySelector('[data-testid="mobile-session-import-row-codex:c1"]') as HTMLButtonElement).click();
+      });
+      await act(async () => {
+        (host.querySelector('[data-testid="mobile-session-import-start"]') as HTMLButtonElement).click();
+      });
+      await flush();
+      expect(host.textContent).toContain("Importing 2 tasks");
+      // First watch threw -> immediate getJob returned runningJob -> backoff retries watch #2 which stalls after yielding runningJob.
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(watchCalls).toBe(2);
+      expect(host.textContent).toContain("Importing 2 tasks");
+      // Server completes while watch #2 is stalled -> idle safety poll observes completion and aborts the stalled stream.
+      finished = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+      expect(host.textContent).toContain("Imported 2 tasks");
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(stalledAborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

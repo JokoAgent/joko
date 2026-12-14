@@ -237,29 +237,78 @@ export function ExternalSessionImportPanel({
 
   useEffect(() => {
     if (!job || job.status !== "running") return;
+    const requestId = job.requestId;
     const abort = new AbortController();
     const client = getClient(abort.signal);
     if (!client) return;
-    void (async () => {
+    let settled = false;
+    let lastUpdateAt = Date.now();
+    let polling = false;
+    let delayMs = 400;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+
+    const finishIfTerminal = (next: ExternalSessionImportJob): boolean => {
+      if (!alive.current || abort.signal.aborted || settled) return true;
+      lastUpdateAt = Date.now();
+      setJob(next);
+      if (next.status !== "running") {
+        settled = true;
+        abort.abort();
+        void onRefreshSessions?.();
+        return true;
+      }
+      return false;
+    };
+
+    const wait = (ms: number) => new Promise<void>((resolve) => {
+      if (abort.signal.aborted) { resolve(); return; }
+      const done = () => { timers.delete(timer); clearTimeout(timer); abort.signal.removeEventListener("abort", done); resolve(); };
+      const timer = setTimeout(done, ms);
+      timers.add(timer);
+      abort.signal.addEventListener("abort", done, { once: true });
+    });
+
+    const probe = async (): Promise<boolean> => {
+      if (polling || settled || !alive.current || abort.signal.aborted) return settled;
+      polling = true;
       try {
-        for await (const update of client.watch(job.requestId, abort.signal)) {
-          if (!alive.current || abort.signal.aborted) return;
-          setJob(update);
-          if (update.status !== "running") {
-            void onRefreshSessions?.();
-            return;
+        const latest = await client.getJob(requestId, abort.signal).catch(() => undefined);
+        if (!latest || !alive.current || abort.signal.aborted || settled) return settled;
+        return finishIfTerminal(latest);
+      } finally {
+        polling = false;
+      }
+    };
+
+    const safetyPoll = setInterval(() => {
+      if (settled || !alive.current || abort.signal.aborted) return;
+      if (Date.now() - lastUpdateAt >= 1_500) void probe();
+    }, 1_500);
+
+    void (async () => {
+      while (alive.current && !abort.signal.aborted && !settled) {
+        try {
+          for await (const update of client.watch(requestId, abort.signal)) {
+            delayMs = 400;
+            if (finishIfTerminal(update)) return;
           }
+        } catch {
+          // Fall through to getJob recovery and bounded retry while the import is still running.
         }
-      } catch {
-        if (!alive.current || abort.signal.aborted) return;
-        const latest = await client.getJob(job.requestId, abort.signal).catch(() => undefined);
-        if (alive.current && latest) {
-          setJob(latest);
-          if (latest.status !== "running") void onRefreshSessions?.();
-        }
+        if (!alive.current || abort.signal.aborted || settled) return;
+        if (await probe()) return;
+        await wait(delayMs);
+        delayMs = Math.min(delayMs * 2, 1_500);
       }
     })();
-    return () => abort.abort();
+
+    return () => {
+      settled = true;
+      clearInterval(safetyPoll);
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      abort.abort();
+    };
   }, [job?.requestId, job?.status, getClient, onRefreshSessions]);
 
   const visibleCandidates = useMemo(() => {
