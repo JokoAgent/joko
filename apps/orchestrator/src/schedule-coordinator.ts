@@ -165,6 +165,7 @@ export class ScheduleCoordinator {
   readonly resultDelivery: ScheduleResultDelivery | undefined;
   retryPendingScheduleDeletion?: (operationId: string) => void;
   readonly #activeOccurrences = new Map<string, Map<AbortController, string>>();
+  readonly #inFlightPreRunDegraded = new Map<string, true | Set<string>>();
   readonly #deletionFences = new Map<string, string>();
   readonly #deletionCreationReceipts = new Map<string, {
     readonly operationId: string;
@@ -253,6 +254,9 @@ export class ScheduleCoordinator {
             kind: "pr_follow_ended", mergedAt, pullRequestUrl: rule.url,
             runId: scheduledRunId(JSON.stringify(["pr-follow-ended", schedule.id, schedule.createdAt, rule.url, mergedAt, String(schedule.revision)]))
           });
+        },
+        onDegraded: (urls) => {
+          this.rearmDeferredPullRequestSchedules(urls);
         },
         dispatch: (schedule, wakeup, isCurrent) => this.dispatchPullRequestWakeup(schedule, wakeup, isCurrent)
       });
@@ -522,6 +526,54 @@ export class ScheduleCoordinator {
   canFollowPullRequestInTask(sessionId: string): boolean {
     const session = this.#store.findSession(sessionId);
     return this.pullRequestFollowAvailable() && session !== undefined && this.#host.canFollowPullRequestInTask(session);
+  }
+
+  /**
+   * Immediately pulls back PR-associated recurring schedules whose next check was
+   * deferred by a pre-run NEXT_CHECK_AT hint when their PR listener degrades.
+   * Also marks in-flight pre-run hooks so a stale backoff hint cannot re-defer them.
+   */
+  rearmDeferredPullRequestSchedules(urls?: readonly string[]): number {
+    if (this.#timer === undefined || this.#recovery.isSuperseded()) return 0;
+    const now = this.#now();
+    const owner = this.#store.getSchedulerRuntimeOwner();
+    if (owner?.ownerId !== this.#runtime.instanceId() || owner.leaseExpiresAt <= now) return 0;
+    const filter = urls && urls.length > 0 ? new Set(urls.map((url) => url.toLowerCase())) : null;
+    for (const [runId, degraded] of this.#inFlightPreRunDegraded.entries()) {
+      if (filter === null) {
+        this.#inFlightPreRunDegraded.set(runId, true);
+      } else if (degraded !== true) {
+        for (const url of filter) degraded.add(url);
+      }
+    }
+    let rearmed = 0;
+    for (const schedule of this.#store.listSchedules({ enabledOnly: true })) {
+      if ((schedule.kind !== "interval" && schedule.kind !== "cron") || schedule.nextRunAt === undefined) continue;
+      if (this.isScheduleDeletionFenced(schedule.id)) continue;
+      const extension = occurrenceExtension(schedule);
+      const prUrl = extension?.followPullRequest?.url.toLowerCase();
+      if (prUrl === undefined || (filter !== null && !filter.has(prUrl))) continue;
+      const normalNextAt = nextScheduleOccurrenceOrUndefined(schedule, now);
+      if (normalNextAt === undefined) continue;
+      const intervalMs = schedule.kind === "interval" ? Number(schedule.expression) : 0;
+      const backlogPhaseAllowanceMs = Number.isFinite(intervalMs) && intervalMs > 0 ? Math.floor(intervalMs / 2) : 0;
+      if (schedule.nextRunAt <= normalNextAt + Math.max(60_000, backlogPhaseAllowanceMs)) continue;
+      try {
+        const current = this.#store.findSchedule(schedule.id);
+        if (!current?.enabled || current.revision !== schedule.revision || current.nextRunAt === undefined) continue;
+        if (current.nextRunAt <= normalNextAt + Math.max(60_000, backlogPhaseAllowanceMs)) continue;
+        this.#store.upsertSchedule(copyScheduleForCoordinator(current, {
+          enabled: true,
+          nextRunAt: normalNextAt,
+          expectedRevision: current.revision,
+          now
+        }));
+        rearmed += 1;
+      } catch {
+        // An intervening user edit, pause, or deletion owns the newer revision.
+      }
+    }
+    return rearmed;
   }
 
   async tick(): Promise<void> {
@@ -1077,7 +1129,28 @@ export class ScheduleCoordinator {
       if (options.canDispatch?.() === false) throw new Error("Schedule trigger authority changed.");
     };
     if (options.canDispatch?.() === false) return { runId, status: "aborted" };
-    const preRun = await this.evaluatePreRunHook(schedule, runId, scheduledAt, extension.preRunHook, signal, assertTriggerCurrent);
+    this.#inFlightPreRunDegraded.set(runId, new Set());
+    let preRun: { readonly result: SchedulePreRunHookResult; readonly detail: Readonly<Record<string, unknown>> } | undefined;
+    let prDegradedDuringHook = false;
+    try {
+      const pullRequestListenerHealthy = extension.followPullRequest !== undefined
+        && this.#pullRequests?.isUrlHealthy(extension.followPullRequest.url) === true;
+      preRun = await this.evaluatePreRunHook(
+        schedule,
+        runId,
+        scheduledAt,
+        extension.preRunHook,
+        signal,
+        assertTriggerCurrent,
+        pullRequestListenerHealthy
+      );
+      const prUrl = extension.followPullRequest?.url.toLowerCase();
+      const degraded = this.#inFlightPreRunDegraded.get(runId);
+      prDegradedDuringHook = prUrl !== undefined
+        && (degraded === true || (degraded !== undefined && degraded.has(prUrl)));
+    } finally {
+      this.#inFlightPreRunDegraded.delete(runId);
+    }
     if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
     if (!signal.aborted) assertOccurrenceCurrent?.();
     if ((options.pullRequestUrl !== undefined || options.pluginBatch !== undefined) && (signal.aborted || options.canDispatch?.() === false)) {
@@ -1106,11 +1179,12 @@ export class ScheduleCoordinator {
           : preRun.result.decision === "skip" ? "skipped" : "failed";
         const finishedAt = Math.max(scheduledAt, this.#now());
         let nextAfterGate = nextRunAt;
-        // Only the ordinary timer owns this cadence. A PR watcher or plugin
-        // may also have an independent event to deliver.
+        // Timed automatic occurrences (including PR-associated timed checks when
+        // the PR listener has not degraded in flight) may honor NEXT_CHECK_AT.
+        // Event-driven wakeups set preserveNextRun: true and never alter cadence.
         if (status === "skipped" && options.source === "automatic" && !options.preserveNextRun
           && (current.kind === "interval" || current.kind === "cron")
-          && extension.followPullRequest === undefined && extension.pluginEvents === undefined) {
+          && extension.pluginEvents === undefined && !prDegradedDuringHook) {
           const hint = preRun.result.nextCheckAt;
           const { expireAt } = extension;
           if (hint !== undefined && hint > finishedAt && (expireAt === undefined || hint < expireAt)) nextAfterGate = hint;
@@ -1308,7 +1382,8 @@ export class ScheduleCoordinator {
     scheduledAt: number,
     hook: ReturnType<typeof scheduleExtensionSnapshot>["preRunHook"],
     signal: AbortSignal,
-    assertAccountCurrent?: () => void
+    assertAccountCurrent?: () => void,
+    pullRequestListenerHealthy = false
   ): Promise<{ readonly result: SchedulePreRunHookResult; readonly detail: Readonly<Record<string, unknown>> } | undefined> {
     if (hook === undefined) return undefined;
     const capturedTarget = this.#store.getTarget(schedule.targetId);
@@ -1347,6 +1422,7 @@ export class ScheduleCoordinator {
         cwd: target.workspaceRoot,
         signal,
         assertCurrent,
+        ...(pullRequestListenerHealthy ? { pullRequestListenerHealthy: true } : {}),
         stdinPayload: {
           event: "schedule-pre-run",
           scheduleId: schedule.id,

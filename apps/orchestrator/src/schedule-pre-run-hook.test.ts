@@ -152,6 +152,14 @@ describe("executeSchedulePreRunHook", () => {
     expect(result.stdout).toContain("schedule-pre-run:schedule-1");
   });
 
+  it("exposes PR listener health env flags only when explicitly healthy", async () => {
+    const command = nodeEval("console.log(`${process.env.JOKO_PR_WEBHOOK_HEALTHY ?? ''}:${process.env.CINDY_PR_WEBHOOK_HEALTHY ?? ''}`);process.exit(2)");
+    const healthy = await executeSchedulePreRunHook({ command, stdinPayload: payload, pullRequestListenerHealthy: true });
+    expect(healthy.stdout.trim()).toBe("1:1");
+    const unhealthy = await executeSchedulePreRunHook({ command, stdinPayload: payload });
+    expect(unhealthy.stdout.trim()).toBe(":");
+  });
+
   it("captures and byte-bounds stdout and stderr independently", async () => {
     const result = await executeSchedulePreRunHook({
       command: nodeEval("process.stdout.write('x'.repeat(9000));process.stderr.write('y'.repeat(9000))"),

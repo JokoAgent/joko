@@ -34,6 +34,8 @@ export interface SchedulePreRunHookInput {
   /** Revalidate the original project and occurrence immediately before spawning. */
   readonly assertCurrent?: () => void;
   readonly stdinPayload: SchedulePreRunHookPayload;
+  /** Signals to PR pre-run hooks that the PR watcher/listener is healthy and backoff is safe. */
+  readonly pullRequestListenerHealthy?: boolean;
   readonly now?: () => number;
 }
 
@@ -93,7 +95,13 @@ export async function executeSchedulePreRunHook(
   const stdin = JSON.stringify(input.stdinPayload);
   const resolved = resolveScheduleHookCommand(command);
   const cwd = input.cwd?.trim() || homedir();
-  const env = { ...safeComputerEnvironment(process.env), ...resolved.environment };
+  const env: NodeJS.ProcessEnv = {
+    ...safeComputerEnvironment(process.env),
+    ...resolved.environment,
+    ...(input.pullRequestListenerHealthy === true
+      ? { JOKO_PR_WEBHOOK_HEALTHY: "1", CINDY_PR_WEBHOOK_HEALTHY: "1" }
+      : {})
+  };
 
   return new Promise<SchedulePreRunHookResult>((resolve) => {
     const stdout = new BoundedText(OUTPUT_CAP_BYTES);

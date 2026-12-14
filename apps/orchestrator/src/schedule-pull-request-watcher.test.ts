@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuthenticatedCodeHostProvider, PublicCodeHostProvider, type CodeHostProvider, type CodeHostProviderResult } from "@joko/code-host";
+import { AuthenticatedCodeHostProvider, CodeHostProviderRetryableError, CodeHostProviderUnavailableError, PublicCodeHostProvider, type CodeHostProvider, type CodeHostProviderResult } from "@joko/code-host";
 import type { SchedulePullRequestRule } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { SchedulePullRequestAuthorization, SchedulePullRequestWatcher } from "./schedule-pull-request-watcher.js";
@@ -431,5 +431,109 @@ describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
     f.advance(65_000);
     await f.pollOnce();
     expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("tracks PR watcher health and signals onDegraded immediately on provider outage or stop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "joko-pr-health-"));
+    const store = new OperationalStore(join(dir, "store.db"));
+    cleanups.push(() => {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    store.upsertBackend({
+      id: "b1", adapterKind: "fixture", displayName: "B1", version: "1", instanceGeneration: 0,
+      health: "healthy", installationState: "installed", authenticationState: "not_required",
+      capabilities: new Map(), models: [], tools: [], diagnostics: []
+    });
+    store.upsertTarget({
+      id: "t1", backendId: "b1", displayName: "T1", workspaceRoot: dir, managed: false, trusted: true
+    });
+    store.createSession({
+      id: "s1", targetId: "t1", backendId: "b1",
+      binding: { opaqueRef: "ref", nativeSessionId: "nat", generation: 1 },
+      title: "PR task", fastMode: false, permissionMode: "ask", planMode: false,
+      archived: false, pinned: false, createdAt: 1, updatedAt: 1
+    });
+    const prUrl = "https://github.com/acme/repo/pull/77";
+    store.upsertSchedule({
+      id: "sched-health",
+      name: "Watch PR health",
+      kind: "interval",
+      anchorAt: 1,
+      expression: "300000",
+      nextRunAt: 2_000_000,
+      now: 1,
+      timezone: "UTC",
+      enabled: true,
+      sessionMode: "bound",
+      sessionId: "s1",
+      targetId: "t1",
+      backendId: "b1",
+      prompt: { text: "Check PR", images: [], files: [], mentions: [], disposition: "prompt" },
+      overlapPolicy: "skip",
+      misfirePolicy: "skip",
+      executionSnapshot: {
+        scheduler: {
+          format: 1,
+          silentWhenIdle: false,
+          notify: { desktop: false },
+          executionMode: "agent",
+          followPullRequest: { url: prUrl, change: "any" }
+        }
+      }
+    });
+
+    let clock = 1_000_000;
+    let mode: "ok" | "retryable" | "unavailable" = "ok";
+    const degradedCalls: Array<readonly string[]> = [];
+    const authority = new SchedulePullRequestAuthorization(store, { canFollowPullRequestInTask: () => true }, () => clock);
+    const watcher = new SchedulePullRequestWatcher({
+      store,
+      authority,
+      providers: [{
+        capability: "code-host.pull-request",
+        minimumTimeToLiveMs: 60_000,
+        supports: () => true,
+        getPullRequest: async () => {
+          if (mode === "retryable") throw new CodeHostProviderRetryableError(60_000);
+          if (mode === "unavailable") throw new CodeHostProviderUnavailableError("Offline");
+          return prResult({});
+        }
+      }],
+      now: () => clock,
+      ownsScheduler: () => true,
+      onDegraded: (urls) => degradedCalls.push(urls),
+      dispatch: vi.fn().mockResolvedValue(true)
+    });
+
+    expect(watcher.isUrlHealthy(prUrl)).toBe(false);
+    await watcher.tick();
+    expect(watcher.isUrlHealthy(prUrl)).toBe(true);
+    expect(degradedCalls).toEqual([]);
+
+    mode = "retryable";
+    clock += 65_000;
+    await watcher.tick();
+    expect(watcher.isUrlHealthy(prUrl)).toBe(false);
+    expect(degradedCalls).toEqual([[prUrl]]);
+
+    mode = "ok";
+    clock += 65_000;
+    await watcher.tick();
+    expect(watcher.isUrlHealthy(prUrl)).toBe(true);
+
+    mode = "unavailable";
+    clock += 65_000;
+    await watcher.tick();
+    expect(watcher.isUrlHealthy(prUrl)).toBe(false);
+    expect(degradedCalls).toEqual([[prUrl], [prUrl]]);
+
+    mode = "ok";
+    clock += 65_000;
+    await watcher.tick();
+    expect(watcher.isUrlHealthy(prUrl)).toBe(true);
+    watcher.stop();
+    expect(watcher.isUrlHealthy(prUrl)).toBe(false);
+    expect(degradedCalls).toEqual([[prUrl], [prUrl], [prUrl]]);
   });
 });

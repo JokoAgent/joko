@@ -115,6 +115,7 @@ interface WatcherOptions {
   readonly now: () => number;
   readonly ownsScheduler: () => boolean;
   readonly endMergedFollow?: (schedule: ScheduleRecord, rule: SchedulePullRequestRule, mergedAt: number) => void;
+  readonly onDegraded?: (urls: readonly string[]) => void;
   readonly dispatch: (schedule: ScheduleRecord, wakeup: SchedulePullRequestWakeup, isCurrent: () => boolean) => Promise<boolean | ScheduleCapacityDeferral>;
 }
 
@@ -123,17 +124,29 @@ export class SchedulePullRequestWatcher {
     readonly identity: string; readonly at: number; readonly baseline: boolean;
     readonly ownerRevision: string; readonly mergedAt?: number;
   }>();
+  private readonly healthyUrls = new Map<string, string>();
   private running = false;
   private nextSweepAt = 0;
   private lifecycle = new AbortController();
 
   constructor(private readonly options: WatcherOptions) {}
 
+  isUrlHealthy(url: string): boolean {
+    const normalized = url.toLowerCase();
+    for (const healthyUrl of this.healthyUrls.values()) {
+      if (healthyUrl === normalized) return true;
+    }
+    return false;
+  }
+
   stop(): void {
+    const degraded = [...new Set(this.healthyUrls.values())];
     this.lifecycle.abort();
     this.lifecycle = new AbortController();
     this.nextPoll.clear();
+    this.healthyUrls.clear();
     this.nextSweepAt = 0;
+    if (degraded.length > 0) this.options.onDegraded?.(degraded);
   }
 
   async tick(timed?: ReadonlyMap<string, TimedPullRequestCheck>): Promise<void> {
@@ -153,6 +166,7 @@ export class SchedulePullRequestWatcher {
     const enabled = this.options.store.listSchedules({ enabledOnly: true });
     const ids = new Set(enabled.map(schedule => schedule.id));
     for (const id of this.nextPoll.keys()) if (!ids.has(id)) this.nextPoll.delete(id);
+    for (const id of this.healthyUrls.keys()) if (!ids.has(id)) this.healthyUrls.delete(id);
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(4, enabled.length) }, async () => {
       while (cursor < enabled.length && !signal.aborted && this.options.ownsScheduler()) {
@@ -168,6 +182,7 @@ export class SchedulePullRequestWatcher {
     let watched = authority.current(scheduleId);
     if (watched === undefined) {
       this.nextPoll.delete(scheduleId);
+      this.healthyUrls.delete(scheduleId);
       return;
     }
     let ownerRevision = watched.ownerRevision;
@@ -192,6 +207,7 @@ export class SchedulePullRequestWatcher {
       const read = await this.readProvider(watched, signal);
       if (!isCurrent()) return;
       if (read.result !== undefined) {
+        this.healthyUrls.set(scheduleId, watched.rule.url.toLowerCase());
         const github = watched.reference.host === "github.com";
         const current = observe(read.result, github);
         const previous: Observation | undefined = state?.baseline;
@@ -221,6 +237,10 @@ export class SchedulePullRequestWatcher {
             ...(pending === undefined ? {} : { pending }) };
           store.setSetting("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, state);
         }
+      } else {
+        const previousUrl = this.healthyUrls.get(scheduleId);
+        this.healthyUrls.delete(scheduleId);
+        this.options.onDegraded?.([previousUrl ?? watched.rule.url]);
       }
       const mergedAt = read.result?.state === "merged" ? read.result.activity?.mergedAt : undefined;
       this.nextPoll.set(scheduleId, { identity: watched.identity, ownerRevision: watched.ownerRevision,
