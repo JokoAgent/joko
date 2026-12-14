@@ -125,12 +125,18 @@ describe("mounted Timeline Markdown documents", () => {
     expect((await state()).end).toBeGreaterThan(100);
     await append(lines(39, 26));
     await page.setViewportSize({ width: 980, height: 690 });
+    await timeline.getByText("Details paragraph 64.", { exact: true }).waitFor({ state: "attached" });
     await expect.poll(anchor).toBeCloseTo(16, 0);
 
     const atStart = (await state()).top;
-    const bounds = await timeline.boundingBox();
-    if (!bounds) throw new Error("The original timeline has no visible bounds.");
-    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const pointer = await body.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const x = bounds.left + Math.min(20, bounds.width / 2), y = bounds.top + bounds.height / 2;
+      const receivesWheel = node.ownerDocument.elementFromPoint(x, y)?.closest(".timeline") === node.closest(".timeline");
+      return { x, y, receivesWheel };
+    });
+    expect(pointer.receivesWheel).toBe(true);
+    await page.mouse.move(pointer.x, pointer.y);
     await page.mouse.wheel(0, 245);
     await expect.poll(async () => (await state()).top).toBeGreaterThan(atStart + 180);
     await frames(page);

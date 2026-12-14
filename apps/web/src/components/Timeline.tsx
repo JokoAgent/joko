@@ -1422,6 +1422,16 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
     programmaticScrollUntilRef.current = 0;
   };
 
+  const releaseReplyStartForReading = (): void => {
+    // Let the next native scroll choose the anchor, even while the reply is being remeasured.
+    programmaticScrollUntilRef.current = 0;
+    restoreAnchorRef.current = undefined;
+    viewportAnchorRef.current = undefined;
+    if (viewportFrameRef.current !== undefined) cancelAnimationFrame(viewportFrameRef.current);
+    viewportFrameRef.current = undefined;
+    setTimelineFollowing(false);
+  };
+
   const handleTimelineWheelIntent = (deltaY: number, deltaX = 0, target: EventTarget | null = null): void => {
     const node = scrollRef.current;
     if (node === null || !navigationDocumentActiveRef.current || deltaY === 0) return;
@@ -1431,7 +1441,10 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
     retireWorkGroupAnchorForScroll();
     if (restoreAnchorRef.current?.earlierPage !== undefined) programmaticScrollUntilRef.current = 0;
     if (deltaY < 0) {
-      if (followingRef.current && shouldUnpinTimelineOnWheel({ deltaX, deltaY, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight })) setTimelineFollowing(false);
+      if (followingRef.current && shouldUnpinTimelineOnWheel({ deltaX, deltaY, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight })) {
+        if (topPinnedRef.current !== undefined) releaseReplyStartForReading();
+        else setTimelineFollowing(false);
+      }
       if (historyError === undefined && shouldLoadEarlierTimeline({ scrollTop: node.scrollTop, hasEarlier, loading: historyLoading })) requestEarlier();
       return;
     }
@@ -1440,7 +1453,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
       deltaY,
       distanceFromEnd: node.scrollHeight - node.scrollTop - node.clientHeight
     })) resumeFollowingForDownIntent();
-    else if (topPinnedRef.current !== undefined && Math.abs(deltaY) >= Math.abs(deltaX)) setTimelineFollowing(false);
+    else if (topPinnedRef.current !== undefined && Math.abs(deltaY) >= Math.abs(deltaX)) releaseReplyStartForReading();
   };
 
   useAppInputTimelineOwner(scrollRef, ownerKey, (deltaY) => {
@@ -1525,7 +1538,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
               if (event.key === "End") {
                 event.preventDefault();
                 pinToLatest(timelineJumpBehavior(reducedMotion), true);
-              } else setTimelineFollowing(false);
+              } else releaseReplyStartForReading();
             }
             if (workGroupAnchorRef.current !== undefined && TIMELINE_FORWARD_SCROLL_KEYS.has(event.key)) {
               const nestedCanScroll = event.key === " " && event.shiftKey ? hasNestedTimelineScrollerThatCanMoveUp : hasNestedTimelineScrollerThatCanMoveDown;
@@ -1572,7 +1585,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, ow
             if (hasNestedTimelineScrollerThatCanMoveDown(event.currentTarget, event.target)) return;
             retireWorkGroupAnchorForScroll();
             if (shouldRepinTimelineOnDownIntent({ distanceFromEnd: event.currentTarget.scrollHeight - event.currentTarget.scrollTop - event.currentTarget.clientHeight })) resumeFollowingForDownIntent();
-            else if (topPinnedRef.current !== undefined) setTimelineFollowing(false);
+            else if (topPinnedRef.current !== undefined) releaseReplyStartForReading();
           }
         }}
         onTouchEnd={() => { touchYRef.current = undefined; }}
