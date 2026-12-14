@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, RunState } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
-import type { AdapterContext, PromptInput, SessionTree } from "@joko/core";
+import type { AdapterContext, PromptInput, SessionTree, SessionTreeNode } from "@joko/core";
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -62,7 +62,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
-  | "cross-project-import-progress" | "cross-project-import-result" | "recovered-accepted-input" | "recovered-canonical-input";
+  | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "recovered-accepted-input" | "recovered-canonical-input";
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -131,11 +131,19 @@ class AndroidResourceAdapter extends NativeMobileModelAdapter {
     this.sendCalls.push(input);
     const userId = "resource-user-" + this.sendCalls.length;
     const plainAnswerId = "resource-plain-answer-" + this.sendCalls.length;
+    const recovering = input.text === recoverySeed || input.text === recoveryInput;
+    const previousTree = recovering ? this.#trees.get(context.sessionId) : undefined;
+    const parentEntryId = previousTree?.leafId;
     await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }],
-      nativeHistory: { identity: { entryId: userId } } });
-    if (input.text === recoverySeed || input.text === recoveryInput) {
+      nativeHistory: { identity: { entryId: userId, ...(parentEntryId === undefined ? {} : { parentEntryId }) } } });
+    if (recovering) {
+      const reply = input.text === recoverySeed ? recoveryPreviousReply : recoveryReply;
+      const entry: SessionTreeNode = { entryId: userId, parentId: parentEntryId, kind: "message", role: "user", label: input.text, timestamp: Date.now(),
+        children: [{ entryId: plainAnswerId, parentId: userId, kind: "message", role: "assistant", label: reply, timestamp: Date.now(), children: [] }] };
+      const roots = previousTree && parentEntryId ? appendAndroidNativeEntry(previousTree.roots, parentEntryId, entry) : [entry];
+      this.#trees.set(context.sessionId, { roots, leafId: plainAnswerId });
       await context.emit({ type: "message_complete", role: "assistant",
-        blocks: [{ kind: "text", text: input.text === recoverySeed ? recoveryPreviousReply : recoveryReply }],
+        blocks: [{ kind: "text", text: reply }],
         nativeHistory: { identity: { entryId: plainAnswerId, parentEntryId: userId } } });
       await context.emit({ type: "done", outcome: "completed" });
       return;
@@ -155,6 +163,11 @@ class AndroidResourceAdapter extends NativeMobileModelAdapter {
   override async getTree(context: AdapterContext): Promise<SessionTree> {
     return this.#trees.get(context.sessionId) ?? super.getTree(context);
   }
+}
+
+function appendAndroidNativeEntry(nodes: readonly SessionTreeNode[], parentId: string, entry: SessionTreeNode): readonly SessionTreeNode[] {
+  return nodes.map(node => ({ ...node, children: node.entryId === parentId
+    ? [...node.children, entry] : appendAndroidNativeEntry(node.children, parentId, entry) }));
 }
 
 let fixture: OrchestratorE2eFixture | undefined;
@@ -832,11 +845,22 @@ async function runNativeScenario(): Promise<void> {
   const priorRun = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
     sendInputMutation(recoveryTask, recoveryGeneration, recoverySeed)));
   await waitFor(() => manager.clients.run.getRun({ runId: priorRun }), result => result.run?.state === RunState.SUCCEEDED, "previous turn in the recovery task");
+  const priorDetail = (await manager.clients.event.getSnapshot({ scope: { kind: { case: "session",
+    value: { sessionId: recoveryTask, recentTimelineItems: 120 } } } })).snapshot;
+  expect(priorDetail?.timeline.some(event => event.payload?.kind.case === "messageCompleted"
+    && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === recoveryPreviousReply))).toBe(true);
   const recoveryQueue = async () => (await manager.clients.queue.getQueueControl({ sessionId: recoveryTask })).queueControl!;
   expect((await submit(manager.clients.operation, manager.connectionId, pauseQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
   await tap("Back to Tasks", true);
   await openFixtureTask(recoveryTitle);
-  await waitNode(item => item.text === recoveryPreviousReply, "the latest visible reply before staging the native input");
+  const shows = (item: AndroidUiNode, value: string) => item.text === value || item.contentDescription === value;
+  try {
+    await waitNode(item => shows(item, recoveryTitle), "the original recovery task after opening the home row");
+    await waitNode(item => shows(item, recoveryPreviousReply), "the latest visible reply before staging the native input");
+  } catch (error) {
+    await screenshot("recovery-anchor-error").catch(() => undefined);
+    throw error;
+  }
   await fill("Task message", recoveryInput);
   await tap("Send");
   const recoveryStore = current.application.store;
@@ -844,8 +868,8 @@ async function runNativeScenario(): Promise<void> {
   const admitted = (await waitFor(async () => acceptedRows(), rows => rows.length === 1 && rows[0]?.state === "accepted", "one host admission while the queue is paused"))[0]!;
   expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(mobileConnections[0]!.id);
   const acceptedPosition = () => waitFor(nodes, items => {
-    const original = items.find(item => item.text === recoveryPreviousReply), input = items.find(item => item.text === recoveryInput);
-    const accepted = items.some(item => item.text === "Accepted by Joko");
+    const original = items.find(item => shows(item, recoveryPreviousReply)), input = items.find(item => shows(item, recoveryInput));
+    const accepted = items.some(item => shows(item, "Accepted by Joko"));
     return !!original && !!input && original.bounds.y1 < input.bounds.y1 && accepted;
   }, "the original accepted native input below its earlier reply", 25_000);
   await acceptedPosition();
@@ -866,8 +890,8 @@ async function runNativeScenario(): Promise<void> {
   expect((await submit(manager.clients.operation, manager.connectionId, resumeQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
   await waitFor(() => manager.clients.run.getRun({ runId: admitted.runId }), result => result.run?.state === RunState.SUCCEEDED, "the same Run after resuming the recovery queue");
   await waitFor(nodes, items => {
-    const inputs = items.filter(item => item.text === recoveryInput), reply = items.find(item => item.text === recoveryReply);
-    return inputs.length === 1 && !!reply && inputs[0]!.bounds.y1 < reply.bounds.y1 && !items.some(item => item.text === "Accepted by Joko");
+    const inputs = items.filter(item => shows(item, recoveryInput)), reply = items.find(item => shows(item, recoveryReply));
+    return inputs.length === 1 && !!reply && inputs[0]!.bounds.y1 < reply.bounds.y1 && !items.some(item => shows(item, "Accepted by Joko"));
   }, "one canonical native input followed by its own reply", 25_000);
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId])).toEqual([[admitted.id, admitted.operationId, admitted.runId]]);
   expect(current.adapter(profile.id).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
