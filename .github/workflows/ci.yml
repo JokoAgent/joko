@@ -1128,7 +1128,7 @@ jobs:
           src/remote-claude-runtime.test.ts src/remote-codex-read-runtime.test.ts src/remote-codex-mcp-bridge.test.ts src/remote-codex-installation.test.ts
           src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts
           src/input-handoff/askpass/__tests__/host.test.ts src/input-handoff/askpass/__tests__/nativeProbe.test.ts src/input-handoff/askpass/__tests__/processChain.test.ts
-          src/remote-workspace-service.test.ts src/workspace-service.git-review.test.ts src/workspace-search.test.ts src/workspace-change-set.test.ts src/workspace-change-stream.test.ts src/scheduler.test.ts
+          src/remote-workspace-service.test.ts src/workspace-service.test.ts src/workspace-service.git-review.test.ts src/workspace-search.test.ts src/workspace-change-set.test.ts src/workspace-change-stream.test.ts src/scheduler.test.ts
           src/remote-skill-input-system.test.ts src/remote-terminal-runtime.test.ts src/skill-market-manager.test.ts src/skill-market-sync-manager.test.ts src/skill-publication-manager.test.ts
           src/session-lifecycle.test.ts src/connect-services.task-activity.test.ts src/session-task-activity.test.ts src/session-worktree-coordinator.test.ts
           src/voice-conversation/dashscope-voices.test.ts src/voice-conversation/manager.test.ts
@@ -1740,6 +1740,13 @@ jobs:
         env:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
+
+      - name: Verify literal POSIX workspace paths in mounted Files and Changes
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && (runner.os == 'macOS' || steps.chromium_sandbox.outcome == 'success') }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/workspace-service.test.ts -t 'uses POSIX backslashes literally'
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/workspace-git-review-mounted-browser.e2e.test.ts -t 'opens and reviews a POSIX literal-backslash path'
 
       - name: Run the affected production Web chains (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
