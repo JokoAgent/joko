@@ -295,6 +295,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.task-deletion.test.ts src/local-state.drafts.test.ts src/controller.draft-surface.test.tsx src/offline-task-input.test.ts src/offline-task-creation.test.ts src/new-session-flow.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/dev/VisualHarness.session.test.tsx src/dev/VisualHarness.smoke.test.tsx -t 'opens the mounted new-task surface|keeps delayed task creation alive'
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build

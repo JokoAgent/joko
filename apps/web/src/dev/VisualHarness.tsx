@@ -2436,6 +2436,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
       },
       getSessionRuntimeControl: undefined,
       inputRecovery: undefined,
+      queuedTaskCreations: undefined,
       setupMigration: undefined,
       hasPendingDeviceNameUpdate: () => false
     } satisfies Partial<AppController>;
