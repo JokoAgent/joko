@@ -13,7 +13,7 @@ export type StandaloneCompaction = z.infer<typeof standaloneCompaction>;
 export function standaloneCompactionThreshold(input: StandaloneCompaction, backendId: string): number | undefined {
   if (!input.enabled) return undefined;
   const percent = input.thresholdPct;
-  if (backendId === "claude-code") return Math.round(percent);
+  if (backendId === "claude-code" || backendId === "codex") return Math.round(percent);
   if (backendId !== "pi") throw new Error("The selected Backend does not support a standalone profile compaction threshold.");
   if (!Number.isInteger(percent)) throw new Error("The Pi model working-context policy requires a whole percentage.");
   return percent;

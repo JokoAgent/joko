@@ -8,7 +8,7 @@ import { parseArgs, promisify } from "node:util";
 import { create, fromJson, toBinary, toJson, type JsonValue } from "@bufbuild/protobuf";
 import { EntityVersionSchema, ModelInputModality, ProviderConfigurationSchema, ProviderKind, type ProviderConfiguration } from "@joko/contracts";
 import { isManagedChatModel, PI_MANAGED_PROVIDER_SUPPORT, PUBLISHED_PI_LOCAL_CLI, PUBLISHED_PI_PACKAGE_NAME, PUBLISHED_PI_PACKAGE_ROOT, supportedPiThinkingLevels, validatePiManagedProvider } from "@joko/adapter-pi";
-import { CODEX_APP_SERVER_VERSION, CODEX_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-codex";
+import { CODEX_APP_SERVER_VERSION, CODEX_MANAGED_PROVIDER_SUPPORT, codexManagedThinkingLevels } from "@joko/adapter-codex";
 import { CLAUDE_AGENT_SDK_CLI_VERSION, CLAUDE_AGENT_SDK_PACKAGE, CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels, locateClaudeNativeRuntime } from "@joko/adapter-claude-code";
 import { redactSecrets } from "@joko/core";
 import { fileURLToPath } from "node:url";
@@ -201,6 +201,13 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
     if (!provider.api || !support.protocols.includes(provider.api)) throw new Error();
     assertProviderRuntimeFields(entry.runtimes[0]!, support);
     if (backendId === "pi") validatePiManagedProvider(provider);
+    if (backendId === "codex") {
+      for (const candidate of provider.models) {
+        if (candidate.maxTokens !== undefined) throw new Error();
+        const levels = codexManagedThinkingLevels(supportedPiThinkingLevels(candidate.reasoning, candidate.thinkingLevelMap), candidate.thinkingLevelMap ?? {});
+        if (candidate.defaultEffort !== undefined && !levels.includes(candidate.defaultEffort)) throw new Error();
+      }
+    }
     if (backendId === "claude-code") {
       for (const candidate of provider.models) {
         const levels = claudeManagedThinkingLevels(supportedPiThinkingLevels(candidate.reasoning, candidate.thinkingLevelMap), candidate.thinkingLevelMap ?? {});
@@ -332,9 +339,9 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     + '\nA Pi deployment can set piProjectSkillRoots, for example [".agents/skills","experiments/skills"]. Custom roots are relative to the Git checkout. Only SKILL.md packages inside the registered working directory can be approved. The .pi/skills and .agents/skills selectors use that working directory.'
     + '\nA deployment can declare permissionMode (ask, auto, bypassPermissions, and acceptEdits on Claude Code). Full-access bypassPermissions requires --trust-workspace and containerSandbox=true (or explicit unsafeAllowUnsandboxedBypass=true / JOKO_STANDALONE_ALLOW_UNSANDBOXED_BYPASS=1 in a controlled environment).'
     + '\nA Codex or Claude Code deployment can set planMode to true to start its native Session in Plan mode with the ASK permission policy.'
-    + '\nPi and Claude deployment profiles can declare "compaction": { "enabled": true, "thresholdPct": 80 }. Use a percentage from 50 to 95. Pi requires whole percentages. A disabled override leaves the native threshold in effect.'
+    + '\nPi, Codex and Claude Code deployment profiles can declare "compaction": { "enabled": true, "thresholdPct": 80 }. Use a percentage from 50 to 95. Pi requires whole percentages. A disabled override leaves the native threshold in effect.'
     + "\nUse --mcp-config <services.json> to bind explicit Streamable HTTP services to this task. Each entry declares id, transport http, url and optional bearerTokenEnvVar or headerEnvVars. Use dedicated credential variables. Keep system paths, the shell and runtime home variables available to the Backend."
-    + "\nFor a standalone package manifest, supply --provider <id> [--provider-name <name>] --base-url <url> --api <protocol> --model <id>. Use --api-key-env-var <name> or declare a credential-free Pi Provider with --keyless. Custom Pi models also require --context-limit N --max-output-tokens N. On package input, --effort declares a reasoning model with that default. On an existing Provider, choose a level supported by its selected model.";
+    + "\nFor a standalone package manifest, supply --provider <id> [--provider-name <name>] --base-url <url> --api <protocol> --model <id>. Use --api-key-env-var <name> or declare a credential-free Pi Provider with --keyless. Custom Pi models also require --context-limit N --max-output-tokens N; Codex accepts --context-limit N and --effort (minimal|low|medium|high|xhigh) but does not support --max-output-tokens. On package input, --effort declares a reasoning model with that default. On an existing Provider, choose a level supported by its selected model.";
   if (validate && args[0] === "generate") {
     const option = { type: "string" } as const;
     const { values } = parseArgs({ args: args.slice(1), options: { manifest: option, backend: option, model: option, "default-model": option,

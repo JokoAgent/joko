@@ -286,8 +286,37 @@ export interface CodexRemoteRuntimePort {
 
 export const CODEX_MANAGED_PROVIDER_SUPPORT: ProviderRuntimeSupport = Object.freeze<ProviderRuntimeSupport>({
   protocols: ["openai-responses", "openai-completions"],
-  fields: ["request_path", "models_endpoint", "headers", "keyless", "model_costs", "model_input_modalities", "model_fast_mode", "model_endpoint"]
+  fields: [
+    "request_path",
+    "models_endpoint",
+    "headers",
+    "keyless",
+    "model_limits",
+    "model_costs",
+    "model_input_modalities",
+    "model_thinking_levels",
+    "model_fast_mode",
+    "model_endpoint"
+  ]
 });
+
+const CODEX_NATIVE_EFFORT_LEVELS = new Set(["minimal", "low", "medium", "high", "xhigh"]);
+
+export function codexManagedThinkingLevels(
+  levels: readonly string[],
+  mapping: Readonly<Record<string, string | null>> = {}
+): string[] {
+  for (const mapped of Object.values(mapping)) {
+    if (mapped !== null && !CODEX_NATIVE_EFFORT_LEVELS.has(mapped)) {
+      throw new Error(`Unsupported Codex native reasoning effort: ${mapped}`);
+    }
+  }
+  return levels.filter((level) => {
+    const mapped = mapping[level];
+    if (mapped === null) return false;
+    return CODEX_NATIVE_EFFORT_LEVELS.has(mapped ?? level);
+  });
+}
 
 export interface CodexAccountSnapshot {
   readonly authenticated: boolean;
@@ -4271,7 +4300,19 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   }
 
   #withManagedModels(models: readonly ProviderModel[]): readonly ProviderModel[] {
-    const managed = this.#managedProviders?.listModels() ?? [];
+    const managed = (this.#managedProviders?.listModels() ?? []).map((model) => {
+      const mapping = (() => {
+        try {
+          return this.#managedProviders?.getThinkingLevelMap?.(model.providerId, model.modelId) ?? {};
+        } catch {
+          return {};
+        }
+      })();
+      return {
+        ...model,
+        thinkingLevels: codexManagedThinkingLevels(model.thinkingLevels, mapping)
+      };
+    });
     if (managed.some((model) => model.providerId === this.#providerId)) throw managedRouteUnavailable();
     return [...models.filter((model) => model.providerId === this.#providerId), ...managed];
   }
@@ -4362,7 +4403,22 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     smartRoute: ManagedProviderSmartRoutingBinding | undefined
   ): Promise<JsonObject | undefined> {
     if (remote || smartRoute !== undefined || this.#customCatalogHome === undefined || modelId === undefined) return undefined;
-    const model = managedRoute?.model;
+    const rawModel = managedRoute?.model;
+    const model = rawModel === undefined
+      ? undefined
+      : {
+          ...rawModel,
+          thinkingLevels: codexManagedThinkingLevels(
+            rawModel.thinkingLevels,
+            (() => {
+              try {
+                return this.#managedProviders?.getThinkingLevelMap?.(rawModel.providerId, rawModel.modelId) ?? {};
+              } catch {
+                return {};
+              }
+            })()
+          )
+        };
     const workingContext = resolveWorkingContext(context, providerId, modelId);
     const effectiveWindow = workingContext ?? model?.contextWindow;
     const declareFastMode = model?.supportsFastMode === true;

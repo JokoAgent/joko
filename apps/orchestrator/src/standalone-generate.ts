@@ -45,6 +45,9 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
   if (options.keyless ? harness.backend !== "pi" || options["api-key-env-var"] !== undefined : !options["api-key-env-var"]) {
     throw new Error("Declare an inference key with --api-key-env-var or select --keyless for a credential-free Pi Provider.");
   }
+  if (harness.backend === "codex" && options["max-output-tokens"] !== undefined) {
+    throw new Error("--max-output-tokens is not supported by the codex Backend.");
+  }
   if (harness.backend === "pi" && (!options["context-limit"] || !options["max-output-tokens"])) {
     throw new Error("A custom Pi model requires --context-limit and --max-output-tokens.");
   }
@@ -56,7 +59,14 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
   const provider = { providerId: options.provider, displayName: options["provider-name"] || options.provider, runtimes: [{
     backendId: harness.backend, endpoint: options["base-url"], ...(options.keyless ? { keyless: true } : { apiKeyEnvironment: options["api-key-env-var"]! }),
     apiCompatibility: "PROVIDER_API_COMPATIBILITY_" + options.api.replaceAll("-", "_").toUpperCase(),
-    models: [{ modelId: options.model, ...(options.effort === undefined ? {} : { reasoning: true, defaultEffort: options.effort }),
+    models: [{ modelId: options.model,
+      ...(options.effort === undefined ? {} : {
+        reasoning: true,
+        defaultEffort: options.effort,
+        ...(harness.backend === "codex" && options.effort === "xhigh"
+          ? { thinkingLevels: [{ effortId: "xhigh", nativeLevel: "xhigh" }] }
+          : {})
+      }),
       ...(options["context-limit"] ? { contextWindowTokens: options["context-limit"] } : {}),
       ...(options["max-output-tokens"] ? { maximumOutputTokens: options["max-output-tokens"] } : {}) }]
   }] };

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { create, toJson } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { publicNativeTurnError } from "@joko/adapter-codex";
-import { BackendMemoryKind, CapabilitySupport, EntityVersionSchema, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema, PermissionMode,
+import { BackendMemoryKind, BackendService, CapabilitySupport, EntityVersionSchema, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema, PermissionMode,
   ProviderConfigurationSchema, ProviderKind, QueueDispatchState, QueueService, RunSchema, RunService, RunState, RunUsageSummarySchema, SessionService, SettingsService, SettingsSnapshotSchema, TargetService, WorkspaceService as WorkspaceRpcService, type Event } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { buildStandaloneFailureSettlement, executeStandaloneTask, exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
@@ -27,6 +27,7 @@ import { resolvePiSkillRoots } from "./project-skill-roots.js";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { readStandaloneMcpServers, standaloneMcpBindings, standaloneMcpChildEnvironment, standaloneMcpProfileEvidence } from "./standalone-mcp-config.js";
 import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures } from "./standalone-deployment.js";
+import { applyStandaloneCompaction, standaloneCompactionThreshold } from "./standalone-compaction.js";
 import { assertSafeStandalonePermissionExecution, standaloneSecuritySummary, standaloneSupportedPermissionModes } from "./standalone-permission.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneProjectContext } from "./standalone-input.js";
 import { WorkspaceService } from "./workspace-service.js";
@@ -135,18 +136,91 @@ it("generates and validates standalone effort against each managed native Backen
     harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: [], adapterSupported: true })) } };
   const generate = (backend: string, effort: string) => generateFromPackage(manifest, { backend, effort, provider: "custom", model: "custom-model",
     "base-url": "https://example.invalid", api: backend === "claude-code" ? "anthropic-messages" : "openai-completions",
-    "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384", "max-output-tokens": "1024" });
+    "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384",
+    ...(backend === "codex" ? {} : { "max-output-tokens": "1024" }) });
   const read = async (document: unknown) => { await writeFile(path, JSON.stringify(document)); return readStandaloneProfile(path); };
   try {
     expect((await read(generate("pi", "low"))).profile.runtimes[0]?.models[0]).toMatchObject({ reasoning: true, defaultEffort: "low" });
     await expect(read(generate("pi", "ultra"))).rejects.toThrow("pi runtime");
-    await expect(read(generate("codex", "low"))).rejects.toThrow("codex runtime");
+    expect((await read(generate("codex", "low"))).profile.runtimes[0]?.models[0]).toMatchObject({ reasoning: true, defaultEffort: "low", contextWindowTokens: 16384n });
+    expect((await read(generate("codex", "xhigh"))).profile.runtimes[0]?.models[0]).toMatchObject({ reasoning: true, defaultEffort: "xhigh" });
+    await expect(read(generate("codex", "ultra"))).rejects.toThrow("codex runtime");
+    expect(() => generateFromPackage(manifest, { backend: "codex", provider: "custom", model: "custom-model",
+      "base-url": "https://example.invalid", api: "openai-responses", "api-key-env-var": "STANDALONE_FIXTURE_KEY",
+      "context-limit": "16384", "max-output-tokens": "1024" })).toThrow("--max-output-tokens is not supported by the codex Backend");
     expect((await read(generate("claude-code", "high"))).profile.runtimes[0]?.models[0]?.defaultEffort).toBe("high");
     const mapped = generate("claude-code", "minimal");
     await expect(read(mapped)).rejects.toThrow("claude-code runtime");
     Object.assign(mapped.provider.runtimes[0]!.models[0]!, { thinkingLevels: [{ effortId: "minimal", nativeLevel: "low" }] });
     expect((await read(mapped)).profile.runtimes[0]?.models[0]?.defaultEffort).toBe("minimal");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("applies standalone native compaction threshold overrides for Codex profiles", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-codex-compaction-"));
+  const path = join(root, "profile.json");
+  try {
+    expect(standaloneCompactionThreshold({ enabled: true, thresholdPct: 75.4 }, "codex")).toBe(75);
+    expect(standaloneCompactionThreshold({ enabled: false, thresholdPct: 75 }, "codex")).toBeUndefined();
+    const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: {},
+      harnesses: [{ backend: "codex", transport: standaloneTransports.codex, features: [], adapterSupported: true }] } };
+    const generated = generateFromPackage(manifest, {
+      backend: "codex",
+      effort: "medium",
+      provider: "custom",
+      model: "custom-codex",
+      "base-url": "https://example.invalid",
+      api: "openai-responses",
+      "api-key-env-var": "STANDALONE_FIXTURE_KEY",
+      "context-limit": "200000"
+    });
+    await writeFile(path, JSON.stringify({ ...generated, compaction: { enabled: true, thresholdPct: 80 } }));
+    const parsed = await readStandaloneProfile(path);
+    expect(parsed.compaction).toEqual({ enabled: true, thresholdPct: 80 });
+    expect(parsed.profile.runtimes[0]?.models[0]).toMatchObject({
+      modelId: "custom-codex",
+      contextWindowTokens: 200000n,
+      defaultEffort: "medium"
+    });
+
+    let writtenThreshold: number | undefined;
+    const transport = createRouterTransport((router) => {
+      router.service(BackendService, {
+        getModelWorkingContext: () => ({
+          context: {
+            canConfigure: true,
+            revision: { value: 1n },
+            sourceRevision: "src-1",
+            defaultAutoCompactionThresholdPercent: 90
+          }
+        }),
+        setModelWorkingContext: (request) => {
+          writtenThreshold = request.autoCompactionThresholdChange.case === "autoCompactionThresholdPercent"
+            ? request.autoCompactionThresholdChange.value
+            : undefined;
+          return {
+            context: {
+              canConfigure: true,
+              revision: { value: 2n },
+              sourceRevision: "src-1",
+              defaultAutoCompactionThresholdPercent: 90,
+              autoCompactionThresholdPercent: writtenThreshold
+            }
+          };
+        }
+      });
+    });
+    const receipt = await applyStandaloneCompaction(
+      { enabled: true, thresholdPct: 80 },
+      { backendId: "codex", providerId: "custom", modelId: "custom-codex" },
+      { transport, options: {} } as unknown as Parameters<typeof applyStandaloneCompaction>[2],
+      new AbortController().signal
+    );
+    expect(writtenThreshold).toBe(80);
+    expect(receipt).toEqual({ status: "configured", requestedPercent: 80, thresholdPercent: 80 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("keeps historical deployment digests stable and limits opted-in project Skills to the declared Pi harness", async () => {
@@ -157,7 +231,8 @@ it("keeps historical deployment digests stable and limits opted-in project Skill
   const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: catalogFeatures,
     harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: historicalFeatures(backend), adapterSupported: true })) } };
   const generate = (backend: string, selected: string) => generateFromPackage(manifest, { backend, features: selected, provider: "custom", model: "custom-model",
-    "base-url": "https://example.invalid", api: "openai-completions", "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384", "max-output-tokens": "1024" });
+    "base-url": "https://example.invalid", api: "openai-completions", "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384",
+    ...(backend === "codex" ? {} : { "max-output-tokens": "1024" }) });
   const read = async (document: unknown) => { await writeFile(path, JSON.stringify(document)); return readStandaloneProfile(path); };
   try {
     const legacy = generate("pi", "");
