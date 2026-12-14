@@ -12,6 +12,7 @@ import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type A
 import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
@@ -25,6 +26,7 @@ const evidenceSteps = {
   "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled", "adb-window-and-activity-focus"] },
   "task-actions-menu": { action: "menu", assertions: ["complete-task-actions", "actions-within-viewport"] },
   "send-native-input": { action: "text-entry", assertions: ["one-completed-run", "exact-fixture-dispatch", "one-active-mobile-connection", "persisted-timeline", "owner-generation-consistent"] },
+  "receive-consecutive-paired-drafts": { action: "draft-sync", assertions: ["first-revision-visible", "second-revision-visible-on-original-task", "no-extra-run"] },
   "tap-conversation-share-row": { action: "gesture", assertions: ["select-from-message-menu", "body-tap-deselects", "body-tap-reselects", "cancel-restores-task"] },
   "quote-selected-message-text": { action: "gesture", assertions: ["system-selection-menu-action", "exact-user-and-assistant-text-in-draft", "no-dispatch-from-quoting"] },
   "open-image-gallery": { action: "resource-navigation", assertions: ["gallery-visible", "image-decoded", "gallery-retained-across-observations"] },
@@ -37,6 +39,7 @@ const evidenceSteps = {
   "open-canonical-file": { action: "resource-navigation", assertions: ["canonical-file-contents", "canonical-line-focus"] },
   "copy-file-source": { action: "clipboard", assertions: ["copy-source-completed"] },
   "force-stop-and-reconnect": { action: "lifecycle", assertions: ["application-process-stopped", "application-restarted", "restored-task-title", "persisted-task-input"] },
+  "restore-and-return-paired-draft": { action: "draft-sync", assertions: ["revision-committed-while-stopped", "original-editor-reopened", "remote-clear-visible", "native-edit-committed", "no-extra-run"] },
   "restore-canonical-file": { action: "lifecycle", assertions: ["restored-file-contents", "restored-line-focus", "no-duplicate-dispatch", "one-persisted-run", "one-mobile-connection", "no-application-crash", "run-succeeded"] },
   "system-back-from-files": { action: "navigation", assertions: ["opened-task-files-root", "system-back-restores-same-task"] },
   "browse-workspace-html": { action: "resource-navigation", assertions: ["canonical-html-link", "child-document-fragment", "back-and-forward", "document-reload"] },
@@ -398,6 +401,24 @@ async function runNativeScenario(): Promise<void> {
 
   await screenshot("timeline");
   await completeStep();
+
+  const pairedDraft = nativeMobileDraftFixture(current, manager, sessionId);
+  const emptyDraftLabels = new Set(["", "Task message", "Message Joko…", "Type a message or hold to talk"]);
+  const waitForDraftText = (text: string) => waitNode(node => node.enabled && (node.contentDescription === "Task message"
+    || node.className === "android.widget.EditText" && !node.contentDescription)
+    && (text ? node.text === text : emptyDraftLabels.has(node.text ?? "")), text || "empty original task composer");
+  await beginStep("receive-consecutive-paired-drafts");
+  await waitForDraftText("");
+  let pairedDraftRevision = await pairedDraft.waitForEmpty();
+  pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, firstNativePairedDraft);
+  await waitForDraftText(firstNativePairedDraft);
+  pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, secondNativePairedDraft);
+  await waitForDraftText(secondNativePairedDraft);
+  await pairedDraft.write(pairedDraftRevision);
+  await waitForDraftText("");
+  await waitNode(node => node.text === taskName, "original task title after receiving both paired revisions");
+  await completeStep();
+
   await beginStep("tap-conversation-share-row");
   try {
     await tap("More actions for You", true);
@@ -524,6 +545,10 @@ async function runNativeScenario(): Promise<void> {
   if (evidence!.httpConnect !== undefined) evidence!.httpConnect.beforeRestart = current.httpConnectRequests;
   await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
   expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
+  // The quotation flow also updates the draft, so start from its final head.
+  pairedDraftRevision = await pairedDraft.waitForEmpty();
+  const offlineDraft = "Draft updated while Android was stopped";
+  pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, offlineDraft);
   await launch();
   await tap("Saved nodes");
   await tap("Connect", true);
@@ -533,6 +558,18 @@ async function runNativeScenario(): Promise<void> {
     "restored task Files action", 45_000);
   await scrollToNode((node) => node.text?.includes(prompt) === true, "persisted native task input", "earlier");
   await completeStep();
+
+  await beginStep("restore-and-return-paired-draft");
+  await waitForDraftText(offlineDraft);
+  pairedDraftRevision = await pairedDraft.write(pairedDraftRevision);
+  await waitForDraftText("");
+  const nativeDraft = "Draft returned from native Android";
+  await fill("Task message", nativeDraft);
+  pairedDraftRevision = await pairedDraft.waitForMobileText(nativeDraft, pairedDraftRevision);
+  await pairedDraft.write(pairedDraftRevision);
+  await waitForDraftText("");
+  await completeStep();
+
   await beginStep("restore-canonical-file");
   await tap("README.md:2:4", true, true);
   // Allow the complete message, directory and preview handoff before checking the native focus marker.

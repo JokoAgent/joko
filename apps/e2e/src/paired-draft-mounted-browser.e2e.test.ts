@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 
-import { create } from "@bufbuild/protobuf";
-import { DeviceKind, PairedComposerDraftSchema } from "@joko/contracts";
+import { DeviceKind } from "@joko/contracts";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 
 import { OrchestratorE2eFixture, pairMountedNode } from "./fixture.js";
+import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mounted = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim() ? it : it.skip;
@@ -25,7 +25,9 @@ mounted("keeps a mounted editor synchronized through consecutive paired edits, a
       deviceDisplayName, deviceNameSource: { defaultDisplayName: deviceDisplayName }, platform: "ios",
       challengeId: challenge!.challengeId, humanCode: fixture.pairingCode(challenge!.challengeId) });
     expect(result?.authKey).toBeTruthy();
-    const peer = fixture.clients(result!.authKey).composerDraft;
+    const mobileClients = fixture.clients(result!.authKey);
+    const mobileEditor = nativeMobileDraftFixture(fixture, { clients: mobileClients }, sessionId);
+    const auditDraft = nativeMobileDraftFixture(fixture, manager, sessionId);
     const scope = { sessionId, generation };
 
     const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
@@ -41,20 +43,20 @@ mounted("keeps a mounted editor synchronized through consecutive paired edits, a
       await editor.waitFor();
       const waitForText = (text: string) => expect.poll(() => editor.textContent(), { timeout: 15_000 }).toBe(text);
 
-      for (const [expectedRevision, text] of [[0n, "First edit from the paired phone"], [1n, "Second edit while the task stays open"]] as const) {
-        const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }] });
-        const { state: acknowledgement } = await peer.writeComposerDraft({ ...scope, expectedRevision, change: { case: "save", value: draft } });
-        expect(acknowledgement?.revision).toBe(expectedRevision + 1n);
+      let revision = await mobileEditor.waitForEmpty();
+      expect(revision).toBe(0n);
+      for (const text of [firstNativePairedDraft, secondNativePairedDraft]) {
+        revision = await mobileEditor.write(revision, text);
+        expect(await auditDraft.waitForMobileText(text, revision - 1n)).toBe(revision);
         await waitForText(text);
       }
 
-      const { state: acknowledgement } = await peer.writeComposerDraft({ ...scope, expectedRevision: 2n, change: { case: "clear", value: true } });
-      expect(acknowledgement).toMatchObject({ revision: 3n, digest: "" });
+      expect(await mobileEditor.write(revision)).toBe(3n);
       await waitForText("");
 
       const text = "Reply drafted in Chromium";
       await editor.fill(text);
-      await expect.poll(async () => (await peer.getComposerDraft({ ...scope, includeDraft: true })).state, { timeout: 15_000 })
+      await expect.poll(async () => (await mobileClients.composerDraft.getComposerDraft({ ...scope, includeDraft: true })).state, { timeout: 15_000 })
         .toMatchObject({ revision: 4n, draft: { spans: [{ value: { case: "text", value: text } }] } });
       expect(fixture.application.store.listRuns({ sessionId })).toEqual([]);
     } finally { await browser.close(); }

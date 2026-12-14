@@ -632,8 +632,30 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Quartz'")
         XCTAssertEqual(composer.value as? String, "Quartz")
         screenshot("13-pdf-word-pasted")
+        try checkPairedDraftRevisions(composer, title: title)
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
+    }
+
+    private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {
+        for (phase, text) in [("first", "First paired revision"), ("second", "Second paired revision")] {
+            let receipt = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/\(phase)", method: "POST"))
+            XCTAssertEqual(receipt["verified"], "true")
+            XCTAssertEqual(receipt["text"], text)
+            wait(composer, "value == '\(text)'", timeout: 20)
+            XCTAssertTrue(title.exists, "Both revisions must appear on the original task.")
+            screenshot("13-paired-draft-\(phase)")
+        }
+        let clear = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear", method: "POST"))
+        XCTAssertEqual(clear["verified"], "true")
+        wait(composer, "value == nil OR value IN {'', 'Task message', 'Message Joko…', 'Type a message or hold to talk'}", timeout: 20)
+        screenshot("13-paired-draft-cleared")
+        tap(composer, atCenter: true)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        composer.typeText("Quartz")
+        wait(composer, "value == 'Quartz'")
+        let reply = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/reply"))
+        XCTAssertEqual(reply["verified"], "true", "The real node must read back the iOS draft from this task without a Run.")
     }
 
     private func tapModelControl(_ element: XCUIElement, _ name: String,

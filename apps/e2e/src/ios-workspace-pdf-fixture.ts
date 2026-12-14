@@ -8,6 +8,7 @@ import { capabilityNames, decodeModelSpeed, DeviceKind, ModelSelectionSchema, Ru
 import type { AdapterContext, PromptInput } from "@joko/core";
 
 import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -42,6 +43,7 @@ async function observePdfTask(): Promise<void> {
   let removePairingListener: (() => void) | undefined;
   let observeModelPicker: ((message: unknown) => void) | undefined;
   let observeExternalImport: ((message: unknown) => void) | undefined;
+  let observePairedDraft: ((message: unknown) => void) | undefined;
   const openForSimulator = (message: unknown): void => {
     if (openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "openSimulatorPairingWindow") return;
@@ -78,6 +80,29 @@ async function observePdfTask(): Promise<void> {
       return runs.length === 1
         && (await manager.clients.run.getRun({ runId: runs[0]!.descriptor.id })).run?.state === RunState.SUCCEEDED;
     }, (succeeded) => succeeded, "the original PDF task's completed message");
+
+    const pairedDraft = nativeMobileDraftFixture(fixture, manager, sessionId);
+    let draftRevision: bigint | undefined;
+    observePairedDraft = message => {
+      if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
+        || !("kind" in message) || message.kind !== "paired-draft-read" || !("phase" in message)) return;
+      const { phase } = message;
+      if (phase !== "first" && phase !== "second" && phase !== "clear" && phase !== "reply") return;
+      const reply = (verified: boolean, text = ""): void => {
+        if (process.connected) process.send?.({ kind: "paired-draft-receipt", phase, verified, text });
+      };
+      void (async () => {
+        if (phase === "first") draftRevision = await pairedDraft.waitForMobileText("Quartz");
+        if (draftRevision === undefined) throw new Error("The original native draft was not committed.");
+        if (phase === "reply") {
+          await pairedDraft.waitForMobileText("Quartz", draftRevision);
+          return "Quartz";
+        }
+        const text = phase === "first" ? firstNativePairedDraft : phase === "second" ? secondNativePairedDraft : undefined;
+        draftRevision = await pairedDraft.write(draftRevision, text);
+        return text;
+      })().then(text => reply(true, text), () => reply(false));
+    };
 
     const headerAccess = await manager.clients.collaboration.listCollaborationGoals({ sessionId, includeArchived: true });
     if (headerAccess.access.length !== 0) throw new Error("The original PDF task must have ordinary task header access.");
@@ -149,6 +174,7 @@ async function observePdfTask(): Promise<void> {
     process.on("message", openForSimulator);
     process.on("message", observeModelPicker);
     process.on("message", observeExternalImport);
+    process.on("message", observePairedDraft);
     process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex") });
     await disconnected;
   } finally {
@@ -156,6 +182,7 @@ async function observePdfTask(): Promise<void> {
     process.off("message", openForSimulator);
     if (observeModelPicker) process.off("message", observeModelPicker);
     if (observeExternalImport) process.off("message", observeExternalImport);
+    if (observePairedDraft) process.off("message", observePairedDraft);
     removePairingListener?.();
     externalImport.release();
     fixture.dropPublicConnections();
