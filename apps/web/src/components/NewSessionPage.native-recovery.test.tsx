@@ -131,7 +131,7 @@ describe("new-task native draft recovery", () => {
     expect(latestEditorProps?.document?.content?.[0]?.content?.[1]).toEqual({ type: "text", text: path });
     expect(composerDocumentQuotes(latestEditorProps?.document)).toMatchObject([{ sessionId: "retained-task", messageId: "answer" }]);
     expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({ text, mentions: [], inlineMentionRanges: [],
-      selection: { kind: "dialogue", backendId: "backend-1" }, nativeStart: { kind: "fresh" } }), undefined);
+      selection: { kind: "dialogue", backendId: "backend-1" }, nativeStart: { kind: "fresh" } }));
     await act(async () => sendButton(view.container).click());
     expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selection: { kind: "dialogue", backendId: "backend-1" } }),
       expect.objectContaining({ text, mentions: [], inlineMentionRanges: [] }), expect.anything());
