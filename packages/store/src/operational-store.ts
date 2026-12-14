@@ -9330,7 +9330,7 @@ export class OperationalStore {
           || row.type === "tool_start" || row.type === "tool_update" || row.type === "tool_result"
           || row.type === "interaction_opened" || row.type === "interaction_resolved" || row.type === "interaction_dismissed"
           || row.type === "runtime_handoff" || row.type === "error"
-          || options.includeRebuildBoundaries && row.type === "context_rebuild"
+          || options.includeRebuildBoundaries && (row.type === "context_rebuild" || row.type === "external_history_import_boundary")
           || row.type === "run_state" && row.state === "failed" && row.error?.code === "CONTENT_POLICY") {
           history.push(event);
         }
@@ -13081,6 +13081,32 @@ export class OperationalStore {
       ORDER BY COALESCE(json_extract(event.metadata_json, '$.nativeHydration'), 0), identity.event_cursor DESC
     `).all(sessionId, nativeBindingFingerprint(nativeReference)) as Row[];
     return new Map(rows.map(row => [String(row["entry_id"]), String(row["parent_entry_id"])]));
+  }
+
+  /** Retain the materialized external import prefix across handoff rebinding or relocation. */
+  retainExternalImportHistory(sessionId: string, at = this.now()): void {
+    this.write(() => {
+      this.getSession(sessionId);
+      if (this.findSetting("session", sessionId, RETAINED_CONTEXT_EVENTS_KEY) !== undefined) return;
+      const bounded = this.database.prepare(`
+        SELECT imported.global_cursor AS event_cursor
+        FROM events AS opening
+        JOIN events AS closing ON closing.session_id = opening.session_id AND closing.id = 'imp-' || opening.session_id || '-end'
+        JOIN events AS imported ON imported.session_id = opening.session_id
+          AND imported.global_cursor BETWEEN opening.global_cursor AND closing.global_cursor
+        WHERE opening.session_id = ? AND opening.id = 'imp-' || ? || '-start'
+          AND (imported.namespace = 'joko.external_import' OR imported.id IN (opening.id, closing.id))
+        ORDER BY imported.global_cursor ASC
+      `).all(sessionId, sessionId) as Row[];
+      const rows = bounded.length > 0 ? bounded : this.database.prepare(`
+        SELECT global_cursor AS event_cursor
+        FROM events
+        WHERE session_id = ? AND namespace = 'joko.external_import'
+        ORDER BY global_cursor ASC
+      `).all(sessionId) as Row[];
+      if (rows.length === 0) return;
+      this.saveRetainedSessionContextCursors(sessionId, rows.map(row => toBigInt(row["event_cursor"])), at);
+    });
   }
 
   private saveRetainedSessionContextCursors(sessionId: string, cursors: readonly bigint[], at: number): void {

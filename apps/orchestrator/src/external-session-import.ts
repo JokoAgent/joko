@@ -520,6 +520,7 @@ export class ExternalSessionImportManager {
         title: session.title, cwd: record.originalCwd });
       const binding = { opaqueRef: `import:${session.id}`, generation: session.binding.generation + 1 };
       this.#store.transaction((store) => {
+        store.retainExternalImportHistory(session.id, now);
         store.updateSession(session.id, { binding }, current.revision, session.updatedAt);
         store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, session.id, {
           format: 1, generation: binding.generation, parked: [], injection: { generation: binding.generation, binding, text: context }
@@ -1179,6 +1180,8 @@ export class ExternalSessionImportManager {
           store.setSetting("session", sessionId, EXTERNAL_IMPORT_NATIVE_PREFIX, {
             bindingFingerprint: nativeBindingFingerprint(binding.opaqueRef), entryIds: stagedNative.entryIds
           }, now);
+        } else {
+          store.retainExternalImportHistory(sessionId, now);
         }
         if (mode === "handoff" && handoffText.trim().length > 0) {
           store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, {

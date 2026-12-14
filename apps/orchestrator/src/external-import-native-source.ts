@@ -41,7 +41,7 @@ export async function captureExternalNativeSource(source: SourceSession, signal:
   if (!samePath(profile, resolve(transcript.profileRoot)) || !samePath(path, resolve(transcript.path)) || !isWithin(path, profile)
     || !observed.isFile() || observed.nlink !== 1n || Number(observed.size) !== transcript.size
     || transcript.size < 1 || transcript.size > MAXIMUM_NATIVE_HISTORY_BYTES || !Number.isFinite(transcript.modifiedAt)
-    || Math.trunc(Number(observed.mtimeNs) / 1e6) !== Math.trunc(transcript.modifiedAt)) {
+    || Math.trunc(observedMtimeMs(observed.mtimeNs)) !== Math.trunc(transcript.modifiedAt)) {
     throw new Error("The discovered native transcript changed or is unavailable.");
   }
   const file = captureFile(path, observed, signal);
@@ -73,6 +73,13 @@ export async function captureExternalNativeSource(source: SourceSession, signal:
 }
 
 function samePath(left: string, right: string): boolean { return isWithin(left, right) && isWithin(right, left); }
+
+/** Convert BigInt nanoseconds to the same millisecond scale as fs.Stats.mtimeMs without truncating high-order bits. */
+function observedMtimeMs(mtimeNs: bigint): number {
+  const seconds = mtimeNs / 1_000_000_000n;
+  const nanoseconds = mtimeNs % 1_000_000_000n;
+  return Number(seconds) * 1e3 + Number(nanoseconds) / 1e6;
+}
 
 function sameFileState(observed: BigIntStats, current: BigIntStats): boolean {
   return current.dev === observed.dev && current.ino === observed.ino && current.size === observed.size

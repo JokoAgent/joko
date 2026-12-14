@@ -17463,6 +17463,7 @@ export class SessionHost {
       const stored = importedHandoff && injection
         ? this.#store.transaction((store) => {
             assertImportCurrent();
+            store.retainExternalImportHistory(sessionId);
             const rebound = store.updateSession(sessionId, { binding: replacement }, expected.revision);
             this.#runtimeHandoffs.save(sessionId, { ...importedHandoff, generation: Math.max(importedHandoff.generation, generation),
               injection: { ...injection, binding: replacement, generation } });

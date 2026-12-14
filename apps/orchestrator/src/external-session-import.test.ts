@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -668,7 +668,80 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       const history = store.listEvents({ sessionId: "legacy-task" });
       expect(history.slice(0, -1)).toEqual(original);
       expect(history.at(-1)).toMatchObject({ generation: 4, payload: { type: "session_changed" } });
+      expect(store.listEvents({ sessionId: "legacy-task", activeNativeTimeline: true }).some(event => event.id === "legacy-task-message")).toBe(true);
       expect(store.getSession("managed-task").descriptor.binding).toEqual(managed);
+    } finally { manager.close(); store.close(); }
+  });
+
+  it("captures native transcripts at 2026 nanosecond timestamps without float truncation and rejects 1ms drift", async () => {
+    const root = await realpath(await makeTempDir()), id = "pi-high-precision-mtime";
+    const path = join(root, `${id}.jsonl`);
+    const bytes = JSON.stringify({ type: "session", version: 3, id, cwd: root }) + "\n";
+    await writeFile(path, bytes);
+    // 1796889373098ms -> 1796889373098000000n rounds down to 1796889373097 under Number(mtimeNs) / 1e6.
+    const exactMs = 1796889373098;
+    await utimes(path, exactMs / 1000, exactMs / 1000);
+    const stat = await lstat(path);
+    const base = {
+      source: "pi" as const,
+      sourceSessionId: id,
+      title: "High precision timestamp",
+      cwd: root,
+      createdAt: exactMs,
+      updatedAt: exactMs,
+      archived: false,
+      sizeBytes: stat.size,
+      locator: JSON.stringify({ file: path }),
+      nativeTranscript: { profileRoot: root, path, size: stat.size, modifiedAt: stat.mtimeMs }
+    };
+    const captured = await captureExternalNativeSource(base, new AbortController().signal);
+    expect(captured).toBeDefined();
+    expect(Buffer.from((await captured!.read()).bytes).toString("utf8")).toBe(bytes);
+    await expect(captureExternalNativeSource({
+      ...base,
+      nativeTranscript: { ...base.nativeTranscript, modifiedAt: stat.mtimeMs + 1 }
+    }, new AbortController().signal)).rejects.toThrow(/changed or is unavailable/u);
+  });
+
+  it("retains handoff-imported history across generation bumps, relocation, and fresh native rebinding", async () => {
+    const root = await realpath(await makeTempDir());
+    const project = join(root, "project"), missing = join(root, "missing"), relocated = join(root, "relocated");
+    await Promise.all([mkdir(project), mkdir(relocated)]);
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const manager = new ExternalSessionImportManager({
+      store,
+      dataDirectory: join(root, "data"),
+      homeDir: root,
+      adapters: syntheticAdapters(project, missing),
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] }
+    });
+    try {
+      const { requestId } = await manager.start(["claude:cl-1", "cursor:cur-missing"]);
+      const job = await manager.waitForJob(requestId);
+      expect(job?.status).toBe("done");
+      const claudeId = job?.items.find(item => item.key === "claude:cl-1")?.sessionId;
+      const cursorId = job?.items.find(item => item.key === "cursor:cur-missing")?.sessionId;
+      expect(claudeId).toBeTruthy();
+      expect(cursorId).toBeTruthy();
+
+      const original = store.listEvents({ sessionId: claudeId! });
+      expect(original).toHaveLength(4);
+      const originalIds = original.map(event => event.id);
+      const visibleOriginalIds = (sessionId: string) =>
+        store.listEvents({ sessionId, activeNativeTimeline: true }).filter(event => originalIds.includes(event.id)).map(event => event.id);
+
+      // Simulate cold attachment advancing gen 1 -> 2 and rebinding to a fresh native binding at gen 3.
+      const attached = store.updateSession(claudeId!, { binding: { opaqueRef: `import:${claudeId!}`, generation: 2 } }, store.getSession(claudeId!).revision);
+      expect(visibleOriginalIds(claudeId!)).toEqual(originalIds);
+      store.updateSession(claudeId!, { binding: { opaqueRef: "fresh-native-binding", nativeSessionId: "fresh-native-binding", generation: 3 } }, attached.revision);
+      expect(visibleOriginalIds(claudeId!)).toEqual(originalIds);
+
+      // Relocating a missing-directory handoff import bumps generation and must keep its imported messages visible.
+      const cursorOriginals = store.listEvents({ sessionId: cursorId! }).map(event => event.id);
+      await manager.relocateImportedSession(cursorId!, relocated);
+      expect(store.listEvents({ sessionId: cursorId!, activeNativeTimeline: true }).map(event => event.id))
+        .toEqual(expect.arrayContaining(cursorOriginals));
     } finally { manager.close(); store.close(); }
   });
 });
