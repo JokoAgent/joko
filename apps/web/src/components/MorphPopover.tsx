@@ -26,6 +26,7 @@ export function MorphPopover({
   panelWidth = 360,
   side = "top",
   align = "start",
+  motion = "morph",
   className,
   panelClassName,
   initialFocus,
@@ -41,6 +42,7 @@ export function MorphPopover({
   readonly panelWidth?: number;
   readonly side?: "top" | "bottom";
   readonly align?: "start" | "end";
+  readonly motion?: "morph" | "fade";
   readonly className?: string;
   readonly panelClassName?: string;
   readonly initialFocus?: () => HTMLElement | null;
@@ -189,6 +191,7 @@ export function MorphPopover({
     clearOpenFrames();
     clearTimers();
     const reducedMotion = prefersReducedMotion(ownerWindow);
+    const transition = motion === "fade" ? `opacity ${MORPH_DURATION_MS}ms ease-out` : morphTransition();
 
     if (open) {
       pointerInteractionRef.current = false;
@@ -205,13 +208,14 @@ export function MorphPopover({
         borderColor: panelStyle.borderColor
       };
       panel.style.transition = "none";
-      applyTriggerGeometry(panel, rect, ownerWindow, root);
-      panel.style.opacity = "0";
       panel.dataset.state = "closed";
       setContentOverflow(contentRef.current, "hidden");
+      if (motion === "morph") applyTriggerGeometry(panel, rect, ownerWindow, root);
       const size = measure(panel, rect, ownerWindow);
+      if (motion === "fade") applyDockedGeometry(panel, rect, size, ownerWindow);
+      panel.style.opacity = "0";
       void panel.offsetHeight;
-      panel.style.transition = reducedMotion ? "none" : morphTransition();
+      panel.style.transition = reducedMotion ? "none" : transition;
       const finishOpen = (): void => {
         panel.dataset.state = "open";
         applyDockedGeometry(panel, rect, size, ownerWindow);
@@ -247,8 +251,8 @@ export function MorphPopover({
     panel.dataset.state = "closed";
     panel.style.pointerEvents = "none";
     setContentOverflow(contentRef.current, "hidden");
-    panel.style.transition = reducedClose ? "none" : morphTransition();
-    if (rect !== undefined) {
+    panel.style.transition = reducedClose ? "none" : transition;
+    if (motion === "morph" && rect !== undefined) {
       triggerRectRef.current = rect;
       applyTriggerGeometry(panel, rect, ownerWindow, root);
     }
@@ -274,7 +278,7 @@ export function MorphPopover({
         && additionalOwnedElementRefRef.current?.current?.contains(active) !== true;
       if (!focusClaimedElsewhere) root.querySelector<HTMLElement>("button, [tabindex]")?.focus({ preventScroll: true });
     }, reducedClose ? 0 : MORPH_DURATION_MS + 20);
-  }, [applyDockedGeometry, applyTriggerGeometry, clearOpenFrames, clearTimers, measure, mounted, open, ownerDocument, syncPanelToContent]);
+  }, [applyDockedGeometry, applyTriggerGeometry, clearOpenFrames, clearTimers, measure, motion, mounted, open, ownerDocument, syncPanelToContent]);
 
   useEffect(() => {
     const panel = panelRef.current;
@@ -362,6 +366,7 @@ export function MorphPopover({
       className={cx("morph-popover__panel", panelClassName)}
       data-state="closed"
       data-morph-side={side}
+      data-morph-motion={motion}
       role="dialog"
       aria-label={label}
       tabIndex={-1}

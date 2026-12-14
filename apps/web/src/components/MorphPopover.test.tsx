@@ -56,6 +56,29 @@ afterEach(async () => {
 });
 
 describe("MorphPopover", () => {
+  it.each([false, true])("keeps fade targets at their final geometry throughout opening and dismissal (reduced motion=%s)", async reduced => {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(360);
+    vi.stubGlobal("matchMedia", vi.fn(() => mediaQuery(reduced)));
+    const clipping = await renderHarness({ motion: "fade" });
+    const trigger = required(clipping.querySelector<HTMLButtonElement>("button"));
+    const root = required(clipping.querySelector<HTMLElement>(".morph-popover"));
+    vi.spyOn(root, "getBoundingClientRect").mockReturnValue(triggerRect());
+    await act(async () => { trigger.focus(); trigger.click(); });
+    const panel = required(document.body.querySelector<HTMLElement>(".morph-popover__panel"));
+    const geometry = () => [panel.style.left, panel.style.bottom, panel.style.width, panel.style.height];
+    const docked = geometry();
+    expect(docked).toEqual(["20px", "274px", "300px", "240px"]);
+    expect(panel.style.transition).toBe(reduced ? "none" : `opacity ${MORPH_POPOVER_DURATION_MS}ms ease-out`);
+    await act(async () => { flushFrames(); vi.advanceTimersByTime(MORPH_POPOVER_DURATION_MS); });
+    expect(geometry()).toEqual(docked);
+    expect(document.activeElement).toBe(panel.querySelector("[data-morph-autofocus]"));
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(geometry()).toEqual(docked);
+    expect(panel.style.pointerEvents).toBe("none");
+    await act(async () => { vi.advanceTimersByTime(MORPH_POPOVER_DURATION_MS + 20); });
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("morphs from measured trigger geometry, reverses on close, and restores keyboard focus", async () => {
     const clipping = await renderHarness();
     const trigger = required(clipping.querySelector<HTMLButtonElement>("button"));
@@ -223,14 +246,14 @@ describe("MorphPopover", () => {
   });
 });
 
-async function renderHarness(options: { readonly align?: "start" | "end"; readonly ownerDocument?: Document } = {}): Promise<HTMLDivElement> {
+async function renderHarness(options: { readonly align?: "start" | "end"; readonly motion?: "morph" | "fade"; readonly ownerDocument?: Document } = {}): Promise<HTMLDivElement> {
   const ownerDocument = options.ownerDocument ?? document;
   const clipping = ownerDocument.createElement("div");
   clipping.style.overflow = "hidden";
   ownerDocument.body.append(clipping);
   const root = createRoot(clipping);
   roots.push(root);
-  await act(async () => root.render(<Harness align={options.align} />));
+  await act(async () => root.render(<Harness align={options.align} motion={options.motion} />));
   return clipping;
 }
 
@@ -262,7 +285,7 @@ function installOwnerWindowRuntime(ownerWindow: Window, width: number, height: n
   });
 }
 
-function Harness({ align = "start" }: { readonly align?: "start" | "end" }): React.ReactNode {
+function Harness({ align = "start", motion }: { readonly align?: "start" | "end"; readonly motion?: "morph" | "fade" }): React.ReactNode {
   const [open, setOpen] = useState(false);
   return <MorphPopover
     open={open}
@@ -270,6 +293,7 @@ function Harness({ align = "start" }: { readonly align?: "start" | "end" }): Rea
     label="Actions"
     panelWidth={300}
     align={align}
+    motion={motion}
     trigger={<button type="button" onClick={() => setOpen((current) => !current)}>Actions</button>}
   >
     <button type="button" data-morph-autofocus>First action</button>

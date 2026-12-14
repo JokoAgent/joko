@@ -793,6 +793,7 @@ export function ModelPicker({
     ? <Tip text={disabledReason} focusable>{trigger}</Tip>
     : trigger;
   if (useMorphPopover) return <MorphPopover
+    motion="fade"
     open={open}
     onOpenChange={(next) => { if (!next) close(false); }}
     label={t("modelPicker.title")}
