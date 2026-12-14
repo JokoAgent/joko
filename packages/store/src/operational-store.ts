@@ -6848,8 +6848,14 @@ export class OperationalStore {
       assertMessagingRevision("Messaging conversation", current.id, current.revision, input.expectedRevision);
       const connection = this.getMessagingConnection(current.connectionId);
       assertMessagingGeneration(connection, input.expectedChannelGeneration);
-      const ordinaryTelegramGroup = connection.channel === "telegram" && current.conversationKind === "group" && current.partnerId === undefined;
-      if (current.status !== "active" || current.conversationKind !== "direct" && !ordinaryTelegramGroup
+      const ordinaryGroup = (
+        connection.channel === "telegram"
+        || connection.channel === "dingtalk"
+        || connection.channel === "wecom"
+        || connection.channel === "feishu"
+        || connection.channel === "lark"
+      ) && current.conversationKind === "group" && current.partnerId === undefined;
+      if (current.status !== "active" || current.conversationKind !== "direct" && !ordinaryGroup
         || current.channelGeneration !== connection.generation
         || current.sessionId !== input.expectedSessionId || current.sessionId === input.sessionId) {
         throw new StoreError("Messaging conversation cannot switch a stale task binding.");
@@ -6900,6 +6906,77 @@ export class OperationalStore {
         current.id,
         asSqlInteger(current.revision),
         input.expectedSessionId
+      );
+      if (result.changes !== 1) {
+        throw new RevisionConflictError(
+          "Messaging conversation",
+          current.id,
+          current.revision,
+          this.getMessagingConversation(current.id).revision
+        );
+      }
+      return this.getMessagingConversation(current.id);
+    });
+  }
+
+  /** Attaches or switches a direct Messaging conversation to a validated local Session across projects/routes. */
+  rebindMessagingConversationLocalSession(input: {
+    readonly conversationId: string;
+    readonly expectedRevision: bigint;
+    readonly expectedChannelGeneration: number;
+    readonly expectedSessionId: string | undefined;
+    readonly sessionId: string;
+    readonly expectedSessionGeneration: number;
+    readonly routeScopeKey?: string | null;
+    readonly updatedAt?: number;
+  }): MessagingConversationRecord {
+    return this.write(() => {
+      const current = this.getMessagingConversation(input.conversationId);
+      assertMessagingRevision("Messaging conversation", current.id, current.revision, input.expectedRevision);
+      const connection = this.getMessagingConnection(current.connectionId);
+      assertMessagingGeneration(connection, input.expectedChannelGeneration);
+      if (
+        current.status === "retired"
+        || current.conversationKind !== "direct"
+        || current.channelGeneration !== connection.generation
+        || current.sessionId !== input.expectedSessionId
+      ) {
+        throw new StoreError("Messaging conversation cannot attach to a local task with a stale binding.");
+      }
+      const session = this.getSession(input.sessionId);
+      if (
+        session.descriptor.archived
+        || session.descriptor.deletedAt !== undefined
+        || session.descriptor.binding.generation !== input.expectedSessionGeneration
+      ) {
+        throw new StoreError("Messaging local target Session is stale or inactive.");
+      }
+      const at = Math.max(current.createdAt, messagingTimestamp(
+        input.updatedAt ?? this.now(),
+        "conversation local session bind time"
+      ));
+      const result = this.database.prepare(`
+        UPDATE messaging_conversations
+        SET status = 'active', session_id = ?, session_generation = ?, route_scope_key = ?,
+            target_id = ?, backend_id = ?, provider_id = ?, model_id = ?, effort = ?,
+            fast_mode = ?, permission_mode = ?, plan_mode = ?, updated_at = ?, revision = ?
+        WHERE id = ? AND revision = ? AND status != 'retired'
+      `).run(
+        session.descriptor.id,
+        session.descriptor.binding.generation,
+        input.routeScopeKey ?? null,
+        session.descriptor.targetId,
+        session.descriptor.backendId,
+        session.descriptor.providerId ?? null,
+        session.descriptor.modelId ?? null,
+        session.descriptor.effort ?? null,
+        speedInt(session.descriptor.fastMode),
+        session.descriptor.permissionMode,
+        session.descriptor.planMode ? 1 : 0,
+        at,
+        asSqlInteger(this.requireActiveRevision()),
+        current.id,
+        asSqlInteger(current.revision)
       );
       if (result.changes !== 1) {
         throw new RevisionConflictError(
@@ -7771,7 +7848,16 @@ export class OperationalStore {
         && (input.dedupeKey === `lifecycle:disabled:generation:${connection.generation}`
           || input.dedupeKey === `lifecycle:credential-cleared:generation:${connection.generation}`);
       const observedDelivery = input.allowObservedConversation === true && conversation.status === "observed" && (
-        input.kind === "notice" && (connection.channel === "telegram" || connection.channel === "discord" || connection.channel === "imessage" || observedDisconnect)
+        input.kind === "notice" && (
+          connection.channel === "telegram"
+          || connection.channel === "discord"
+          || connection.channel === "imessage"
+          || connection.channel === "dingtalk"
+          || connection.channel === "wecom"
+          || connection.channel === "feishu"
+          || connection.channel === "lark"
+          || observedDisconnect
+        )
         || input.kind === "interaction" && connection.channel === "imessage" && conversation.conversationKind === "direct"
       );
       if (
@@ -8184,7 +8270,15 @@ export class OperationalStore {
       assertMessagingGeneration(connection, input.expectedChannelGeneration);
       const conversation = this.getMessagingConversation(input.conversationId);
       const observedCommand = input.allowObservedConversation === true && conversation.status === "observed"
-        && (connection.channel === "telegram" || connection.channel === "discord" || connection.channel === "imessage");
+        && (
+          connection.channel === "telegram"
+          || connection.channel === "discord"
+          || connection.channel === "imessage"
+          || connection.channel === "dingtalk"
+          || connection.channel === "wecom"
+          || connection.channel === "feishu"
+          || connection.channel === "lark"
+        );
       if (
         conversation.connectionId !== connection.id ||
         conversation.channelGeneration !== connection.generation ||

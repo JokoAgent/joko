@@ -94,6 +94,7 @@ import {
 } from "@joko/store";
 import type { PersistedEvent } from '@joko/store';
 import type { ConnectionRecord } from '@joko/store';
+import { isCollaborationWorkerSession } from './paired-worker-binding.js';
 import type { PartnerMessagingRuntime, PartnerMessagingBinding, PartnerMessageDeliveryOrigin } from './partner-messaging.js';
 import { PARTNER_TASK_RETURNS, type PartnerTaskReturn } from './partner-task-reply.js';
 import type { ArtifactStore, DispatchInputArtifacts } from "./artifact-store.js";
@@ -495,10 +496,25 @@ interface TelegramHistorySelection {
 }
 
 type MessagingTaskCommand = "stop" | "new";
+type SharedImCommandChannel = "dingtalk" | "wecom" | "feishu" | "lark";
+type SharedImCommandKind = "help" | "stop" | "new" | "settings" | "permission" | "session" | "project" | "ctr" | "exctr" | "unknown";
+interface SharedImCommand {
+  readonly kind: SharedImCommandKind;
+  readonly invocation: string;
+  readonly args: readonly string[];
+}
+interface SharedImTakeoverRecord {
+  readonly format: 1;
+  readonly previousSessionId: string | null;
+  readonly attachedSessionId: string;
+  readonly attachedAt: number;
+}
+const SHARED_IM_TAKEOVER_SCOPE = "messaging";
+const SHARED_IM_TAKEOVER_PREFIX = "takeover:";
 
 interface MessagingTaskCommandResult {
   readonly notice: string;
-  readonly failure?: "stop_unavailable" | "stop_effect_unknown" | "new_unavailable" | "new_effect_unknown";
+  readonly failure?: "stop_unavailable" | "stop_effect_unknown" | "new_unavailable" | "new_effect_unknown" | "invalid_command" | "command_effect_unknown";
 }
 
 interface MessagingOutboundFile {
@@ -2458,13 +2474,19 @@ export class MessagingManager {
       : [];
     const interactionReplyMessageIds = new Set(recordedReplies);
     const taskCommands = new Map<string, MessagingTaskCommand>();
+    const sharedCommands = new Map<string, SharedImCommand>();
     for (const event of events) {
       if (event.kind !== "message") continue;
       const command = messagingTaskCommand(event);
       if (command !== undefined) {
         taskCommands.set(messagingMessageKey(event.address, event.messageId), command);
-      } else if (this.#findTextInteractionDelivery(activeConnection, event) !== undefined) {
-        interactionReplyMessageIds.add(event.messageId);
+      } else {
+        const sharedCommand = parseSharedImCommand(activeConnection.channel, event);
+        if (sharedCommand !== undefined) {
+          sharedCommands.set(messagingMessageKey(event.address, event.messageId), sharedCommand);
+        } else if (this.#findTextInteractionDelivery(activeConnection, event) !== undefined) {
+          interactionReplyMessageIds.add(event.messageId);
+        }
       }
     }
     for (const event of replyCandidates) {
@@ -2475,7 +2497,8 @@ export class MessagingManager {
     for (const observation of batch.groupObservations) {
       signal.throwIfAborted();
       if (interactionReplyMessageIds.has(observation.messageId)
-        || taskCommands.has(messagingMessageKey(observation.address, observation.messageId))) continue;
+        || taskCommands.has(messagingMessageKey(observation.address, observation.messageId))
+        || sharedCommands.has(messagingMessageKey(observation.address, observation.messageId))) continue;
       if (activeConnection.channel === "slack"
         && !admittedAddresses.has(messagingAddressKey(observation.address))
         && this.#store.findMessagingConversationByAddress({
@@ -2497,6 +2520,11 @@ export class MessagingManager {
         const command = taskCommands.get(messagingMessageKey(event.address, event.messageId));
         if (command !== undefined) {
           await this.#processTaskCommand(activeConnection, event, command, signal);
+          continue;
+        }
+        const sharedCommand = sharedCommands.get(messagingMessageKey(event.address, event.messageId));
+        if (sharedCommand !== undefined) {
+          await this.#processSharedImCommand(activeConnection, event, sharedCommand, signal, acknowledge);
           continue;
         }
         const contextToken = activeConnection.channel === "wechat"
@@ -2897,6 +2925,688 @@ export class MessagingManager {
     });
     this.#scheduleDeliveryDrain(connection.id);
     return true;
+  }
+
+  #readSharedImTakeover(conversationId: string): SharedImTakeoverRecord | undefined {
+    const raw = this.#store.findSetting<unknown>("service", SHARED_IM_TAKEOVER_SCOPE, `${SHARED_IM_TAKEOVER_PREFIX}${conversationId}`)?.value;
+    if (!isRecord(raw) || raw["format"] !== 1 || typeof raw["attachedSessionId"] !== "string"
+      || (raw["previousSessionId"] !== null && typeof raw["previousSessionId"] !== "string")
+      || typeof raw["attachedAt"] !== "number") {
+      return undefined;
+    }
+    return {
+      format: 1,
+      previousSessionId: raw["previousSessionId"] as string | null,
+      attachedSessionId: raw["attachedSessionId"],
+      attachedAt: raw["attachedAt"]
+    };
+  }
+
+  async #processSharedImCommand(
+    connection: MessagingConnectionRecord,
+    event: MessagingInboundMessage,
+    command: SharedImCommand,
+    signal: AbortSignal,
+    acknowledge?: () => Promise<void>
+  ): Promise<void> {
+    if (connection.channel !== "dingtalk" && connection.channel !== "wecom"
+      && connection.channel !== "feishu" && connection.channel !== "lark") {
+      return;
+    }
+    if (event.ambient || event.speaker.isBot || !event.speaker.isOwner
+      || (connection.ownerProviderUserId !== undefined && event.speaker.providerUserId !== connection.ownerProviderUserId)) {
+      await acknowledge?.();
+      return;
+    }
+    const assertOwner = () => {
+      signal.throwIfAborted();
+      const live = this.#requireWorkerConnection(connection.id, connection.generation);
+      if (live.credentialGeneration !== connection.credentialGeneration
+        || (live.ownerProviderUserId !== undefined && live.ownerProviderUserId !== event.speaker.providerUserId)) {
+        throw invalid("The original message owner changed.");
+      }
+    };
+    const channel: SharedImCommandChannel = connection.channel;
+    const localAccess = isLocalTaskAccessCommand(command.kind);
+    const mergedFromDmThread = localAccess && (channel === "feishu" || channel === "lark")
+      && event.address.conversationKind === "direct" && event.address.providerThreadId !== null;
+    const effectiveAddress: MessagingAddress = mergedFromDmThread
+      ? { ...event.address, providerThreadId: null }
+      : event.address;
+    const now = this.#now();
+    const claimToken = this.#idFactory();
+    const { conversation, claimed } = this.#store.transaction((store) => {
+      assertOwner();
+      const targetConversation = this.#ensureConversation(connection, effectiveAddress, event.occurredAt);
+      const payload = { format: 1, kind: command.kind, invocation: command.invocation, args: [...command.args] };
+      const interaction = store.createMessagingInteraction({
+        connectionId: connection.id,
+        expectedChannelGeneration: connection.generation,
+        conversationId: targetConversation.id,
+        allowObservedConversation: true,
+        providerRequestId: event.providerRequestIds[0]!,
+        providerInteractionId: `shared-cmd:${targetConversation.id}:${event.messageId}`,
+        providerMessageId: event.messageId,
+        actionHash: operationBodyHash(payload),
+        payload,
+        expiresAt: now + 30 * 60_000,
+        createdAt: now
+      });
+      const claimedInteraction = interaction.status === "pending"
+        ? store.claimMessagingInteraction({
+            interactionId: interaction.id,
+            expectedRevision: interaction.revision,
+            claimToken,
+            claimedAt: now
+          })
+        : undefined;
+      return { conversation: targetConversation, claimed: claimedInteraction };
+    });
+    if (claimed === undefined) {
+      await acknowledge?.();
+      return;
+    }
+    await acknowledge?.();
+    const settle = (store: OperationalStore, result: MessagingTaskCommandResult) => {
+      assertOwner();
+      const settledAt = this.#now();
+      const noticePayload = {
+        format: 1,
+        address: effectiveAddress,
+        text: result.notice,
+        ...(mergedFromDmThread ? {} : { replyToMessageId: event.messageId }),
+        ...(channel === "wecom" ? { callbackMessageId: event.messageId } : {})
+      };
+      store.enqueueMessagingDelivery({
+        connectionId: connection.id,
+        expectedChannelGeneration: connection.generation,
+        conversationId: conversation.id,
+        allowObservedConversation: true,
+        dedupeKey: `command:${claimed.id}:notice`,
+        kind: "notice",
+        partIndex: 0,
+        partCount: 1,
+        payloadHash: operationBodyHash(noticePayload),
+        payload: noticePayload,
+        availableAt: settledAt,
+        createdAt: settledAt
+      });
+      store.settleMessagingInteraction({
+        interactionId: claimed.id,
+        expectedRevision: claimed.revision,
+        claimToken,
+        settledAt,
+        status: result.failure === undefined ? "completed"
+          : result.failure === "invalid_command" || result.failure === "stop_unavailable" || result.failure === "new_unavailable"
+            ? "failed"
+            : "unknown",
+        ...(result.failure === undefined ? {} : { outcomeCode: result.failure })
+      });
+    };
+    let result: MessagingTaskCommandResult | undefined;
+    try {
+      result = await this.#runSharedImCommand(connection, channel, conversation, event, command, claimed.id, signal, assertOwner, settle);
+    } catch (error) {
+      if (error instanceof MessagingManagerError && error.code === "invalid") {
+        result = { notice: error.message, failure: command.kind === "new" ? "new_unavailable" : "invalid_command" };
+      } else if (error instanceof JokoError && !error.publicError.stateMayHaveChanged) {
+        result = { notice: error.publicError.message, failure: command.kind === "new" ? "new_unavailable" : "invalid_command" };
+      } else {
+        result = { notice: "The command result could not be confirmed. Check the task before retrying.", failure: "command_effect_unknown" };
+      }
+    }
+    if (result !== undefined && this.#store.getMessagingInteraction(claimed.id).status === "claimed") {
+      this.#store.transaction((store) => settle(store, result!));
+    }
+    this.#scheduleDeliveryDrain(connection.id);
+  }
+
+  async #runSharedImCommand(
+    connection: MessagingConnectionRecord,
+    channel: SharedImCommandChannel,
+    conversation: MessagingConversationRecord,
+    event: MessagingInboundMessage,
+    command: SharedImCommand,
+    interactionId: string,
+    signal: AbortSignal,
+    assertOwner: () => void,
+    settle: (store: OperationalStore, result: MessagingTaskCommandResult) => void
+  ): Promise<MessagingTaskCommandResult | undefined> {
+    if (command.kind === "unknown") {
+      return { notice: `Unknown command ${command.invocation}. Send /help to see available commands.`, failure: "invalid_command" };
+    }
+    if (!isSharedImCommandSupported(channel, command.kind)) {
+      return {
+        notice: `The ${command.invocation} command is not available on ${channelDisplayName(channel)}. Send /help to see available commands.`,
+        failure: "invalid_command"
+      };
+    }
+    const localAccess = isLocalTaskAccessCommand(command.kind);
+    if (localAccess && event.address.conversationKind !== "direct") {
+      return {
+        notice: "Local task commands (/session, /project, /ctr, /exctr) are only available in your direct chat.",
+        failure: "invalid_command"
+      };
+    }
+    const partnerBinding = this.#partnerRuntime?.binding(connection.id);
+    const isPartnerBound = conversation.partnerId !== undefined || partnerBinding?.partnerId !== undefined;
+    const takeover = this.#readSharedImTakeover(conversation.id);
+    const attachedLocal = takeover !== undefined && conversation.sessionId === takeover.attachedSessionId;
+
+    if (command.kind === "help") {
+      if (channel === "dingtalk") {
+        return { notice: "Commands: /new, /stop, /settings, /help." };
+      }
+      if (channel === "wecom") {
+        return { notice: "Commands: /new, /stop, /settings, /permission, /help." };
+      }
+      return { notice: "Commands: /new, /stop, /settings, /permission, /session, /project, /ctr, /exctr, /help." };
+    }
+    if (command.kind === "stop") {
+      return await this.#stopOwnedMessagingTurn(conversation, interactionId, signal, assertOwner);
+    }
+    if (command.kind === "settings") {
+      const route = this.#store.resolveMessagingRoute(connection.id);
+      const session = conversation.sessionId ? this.#store.findSession(conversation.sessionId)?.descriptor : undefined;
+      const targetId = session?.targetId ?? route.targetId;
+      const target = this.#store.findTarget(targetId)?.descriptor;
+      const workspaceLabel = target?.displayName ?? targetId;
+      const modelLabel = session?.modelId ?? route.modelId ?? "Backend default";
+      const effortLabel = session?.effort ?? route.effort ?? "default";
+      const permissionLabel = session?.permissionMode ?? route.permissionMode;
+      const pending = session
+        ? this.#store.listQueueItems({
+            sessionId: session.id,
+            states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"],
+            limit: 1_000
+          }).length
+        : 0;
+      const attachmentNote = attachedLocal && session
+        ? ` Attached local task: ${session.title || session.id} (${session.id}).`
+        : isPartnerBound
+          ? " Mode: Partner channel."
+          : "";
+      return {
+        notice: `${channelDisplayName(channel)} settings · Workspace: ${workspaceLabel} · Model: ${modelLabel} · Effort: ${effortLabel} · Permission: ${permissionLabel} · Pending: ${pending}.${attachmentNote}`
+      };
+    }
+    if (command.kind === "permission") {
+      if (isPartnerBound && !attachedLocal) {
+        return { notice: "Partner channel writes and external actions require confirmation. Manage Partner settings in Joko." };
+      }
+      const active = conversation.status === "active" && conversation.sessionId !== undefined
+        ? conversation
+        : await this.#activateConversation(conversation, event);
+      const normalized = command.args.length > 0 ? `/permission ${command.args.join(" ")}` : "/permission";
+      const notice = await this.#changeSharedImPermission(active, normalized, assertOwner);
+      return { notice };
+    }
+    if (command.kind === "new") {
+      return await this.#startNewSharedImSession(connection, channel, conversation, event, interactionId, signal, assertOwner, settle, attachedLocal);
+    }
+    if (command.kind === "session") {
+      const requestedId = command.args[0]?.trim();
+      if (requestedId) {
+        return this.#attachLocalTask(connection, conversation, requestedId, assertOwner, settle);
+      }
+      return { notice: this.#formatRecentLocalSessions(conversation, attachedLocal) };
+    }
+    if (command.kind === "ctr") {
+      const requestedId = command.args[0]?.trim();
+      if (requestedId) {
+        return this.#attachLocalTask(connection, conversation, requestedId, assertOwner, settle);
+      }
+      const current = attachedLocal && conversation.sessionId
+        ? `Currently attached to ${conversation.sessionId}. Send /exctr to detach.\n`
+        : "";
+      return { notice: `${current}${this.#formatRecentLocalSessions(conversation, attachedLocal)}` };
+    }
+    if (command.kind === "exctr") {
+      return await this.#detachLocalTask(connection, channel, conversation, event, interactionId, assertOwner, settle);
+    }
+    if (command.kind === "project") {
+      if (isPartnerBound && !attachedLocal) {
+        return { notice: "Manage Partner channel settings in Joko." };
+      }
+      if (attachedLocal) {
+        return { notice: "Detach from the current local task with /exctr before switching projects.", failure: "invalid_command" };
+      }
+      return await this.#switchLocalProject(connection, channel, conversation, event, command.args.join(" ").trim(), interactionId, signal, assertOwner, settle);
+    }
+    return { notice: `Unknown command ${command.invocation}. Send /help to see available commands.`, failure: "invalid_command" };
+  }
+
+  #formatRecentLocalSessions(conversation: MessagingConversationRecord, attachedLocal: boolean): string {
+    const sessions = this.#store
+      .listSessions({ includeArchived: false, includeDeleted: false, excludeHidden: true })
+      .filter((record) => !isCollaborationWorkerSession(this.#store, record.descriptor.id))
+      .sort((left, right) => right.descriptor.updatedAt - left.descriptor.updatedAt)
+      .slice(0, 10);
+    if (sessions.length === 0) {
+      return "No active local tasks found. Start a task in Joko or send a message here.";
+    }
+    const lines = sessions.map((record) => {
+      const marker = attachedLocal && conversation.sessionId === record.descriptor.id ? " [attached]" : "";
+      const title = record.descriptor.title?.trim() || "Untitled task";
+      return `- ${record.descriptor.id}: ${title}${marker}`;
+    });
+    return `Recent local tasks:\n${lines.join("\n")}\nSend /ctr <sessionId> to attach, or /exctr to detach.`;
+  }
+
+  #attachLocalTask(
+    connection: MessagingConnectionRecord,
+    conversation: MessagingConversationRecord,
+    targetSessionId: string,
+    assertOwner: () => void,
+    settle: (store: OperationalStore, result: MessagingTaskCommandResult) => void
+  ): MessagingTaskCommandResult | undefined {
+    const targetSession = this.#store.findSession(targetSessionId);
+    if (
+      targetSession === undefined
+      || targetSession.descriptor.archived
+      || targetSession.descriptor.deletedAt !== undefined
+      || isCollaborationWorkerSession(this.#store, targetSession.descriptor.id)
+    ) {
+      throw invalid("The requested local task is unavailable or archived.");
+    }
+    const route = this.#store.resolveMessagingRoute(connection.id);
+    const existingTakeover = this.#readSharedImTakeover(conversation.id);
+    const previousSessionId = existingTakeover !== undefined && conversation.sessionId === existingTakeover.attachedSessionId
+      ? existingTakeover.previousSessionId
+      : (conversation.sessionId ?? null);
+    this.#store.transaction((store) => {
+      assertOwner();
+      const liveConversation = store.getMessagingConversation(conversation.id);
+      if (liveConversation.revision !== conversation.revision || liveConversation.status === "retired"
+        || liveConversation.channelGeneration !== connection.generation) {
+        throw invalid("The original direct chat changed. Send /ctr again.");
+      }
+      const liveSession = store.getSession(targetSession.descriptor.id);
+      if (liveSession.descriptor.archived || liveSession.descriptor.deletedAt !== undefined
+        || isCollaborationWorkerSession(store, liveSession.descriptor.id)) {
+        throw invalid("The requested local task is no longer available.");
+      }
+      const now = this.#now();
+      if (liveConversation.sessionId !== liveSession.descriptor.id) {
+        store.rebindMessagingConversationLocalSession({
+          conversationId: liveConversation.id,
+          expectedRevision: liveConversation.revision,
+          expectedChannelGeneration: connection.generation,
+          expectedSessionId: liveConversation.sessionId,
+          sessionId: liveSession.descriptor.id,
+          expectedSessionGeneration: liveSession.descriptor.binding.generation,
+          routeScopeKey: route.scopeKey,
+          updatedAt: now
+        });
+      }
+      const takeoverRecord: SharedImTakeoverRecord = {
+        format: 1,
+        previousSessionId,
+        attachedSessionId: liveSession.descriptor.id,
+        attachedAt: now
+      };
+      store.setSetting("service", SHARED_IM_TAKEOVER_SCOPE, `${SHARED_IM_TAKEOVER_PREFIX}${liveConversation.id}`, takeoverRecord);
+      settle(store, {
+        notice: `Attached to local task: ${liveSession.descriptor.title || liveSession.descriptor.id} (${liveSession.descriptor.id}). Send /exctr to detach.`
+      });
+    });
+    return undefined;
+  }
+
+  async #detachLocalTask(
+    connection: MessagingConnectionRecord,
+    channel: SharedImCommandChannel,
+    conversation: MessagingConversationRecord,
+    event: MessagingInboundMessage,
+    interactionId: string,
+    assertOwner: () => void,
+    settle: (store: OperationalStore, result: MessagingTaskCommandResult) => void
+  ): Promise<MessagingTaskCommandResult | undefined> {
+    const takeover = this.#readSharedImTakeover(conversation.id);
+    if (takeover === undefined || conversation.sessionId !== takeover.attachedSessionId) {
+      return { notice: "This chat is not currently attached to a local task." };
+    }
+    const route = this.#store.resolveMessagingRoute(connection.id);
+    const previous = takeover.previousSessionId ? this.#store.findSession(takeover.previousSessionId) : undefined;
+    if (previous !== undefined && !previous.descriptor.archived && previous.descriptor.deletedAt === undefined) {
+      this.#store.transaction((store) => {
+        assertOwner();
+        const liveConversation = store.getMessagingConversation(conversation.id);
+        if (liveConversation.revision !== conversation.revision || liveConversation.status === "retired"
+          || liveConversation.sessionId !== takeover.attachedSessionId) {
+          throw invalid("The attached direct chat changed. Send /exctr again.");
+        }
+        const livePrevious = store.getSession(previous.descriptor.id);
+        if (livePrevious.descriptor.archived || livePrevious.descriptor.deletedAt !== undefined) {
+          throw invalid("The previous chat session is no longer available.");
+        }
+        store.rebindMessagingConversationLocalSession({
+          conversationId: liveConversation.id,
+          expectedRevision: liveConversation.revision,
+          expectedChannelGeneration: connection.generation,
+          expectedSessionId: takeover.attachedSessionId,
+          sessionId: livePrevious.descriptor.id,
+          expectedSessionGeneration: livePrevious.descriptor.binding.generation,
+          routeScopeKey: route.scopeKey,
+          updatedAt: this.#now()
+        });
+        store.deleteSetting("service", SHARED_IM_TAKEOVER_SCOPE, `${SHARED_IM_TAKEOVER_PREFIX}${liveConversation.id}`);
+        settle(store, { notice: "Detached from the local task. Returned to your direct chat." });
+      });
+      return undefined;
+    }
+    await this.#sessionHost.createServiceSession({
+      operationId: `messaging-exctr-session-${interactionId}`,
+      serviceKind: "messaging",
+      targetId: route.targetId,
+      title: `${channelDisplayName(channel)} · ${safeExternalText(event.speaker.displayName, 128)}`,
+      providerId: route.providerId,
+      modelId: route.modelId,
+      effort: route.effort,
+      fastMode: route.fastMode,
+      permissionMode: route.permissionMode,
+      planMode: route.planMode,
+      assertServiceScope: () => {
+        assertOwner();
+        const liveConversation = this.#store.getMessagingConversation(conversation.id);
+        if (liveConversation.revision !== conversation.revision || liveConversation.sessionId !== takeover.attachedSessionId) {
+          throw invalid("The attached direct chat changed. Send /exctr again.");
+        }
+      },
+      onMessagingAdmitted: (store, session) => {
+        assertOwner();
+        const liveConversation = store.getMessagingConversation(conversation.id);
+        store.rebindMessagingConversationLocalSession({
+          conversationId: liveConversation.id,
+          expectedRevision: liveConversation.revision,
+          expectedChannelGeneration: connection.generation,
+          expectedSessionId: takeover.attachedSessionId,
+          sessionId: session.descriptor.id,
+          expectedSessionGeneration: session.descriptor.binding.generation,
+          routeScopeKey: route.scopeKey,
+          updatedAt: this.#now()
+        });
+        store.deleteSetting("service", SHARED_IM_TAKEOVER_SCOPE, `${SHARED_IM_TAKEOVER_PREFIX}${liveConversation.id}`);
+        settle(store, { notice: "Detached from the local task. Returned to a fresh direct chat." });
+      }
+    });
+    return undefined;
+  }
+
+  async #switchLocalProject(
+    connection: MessagingConnectionRecord,
+    channel: SharedImCommandChannel,
+    conversation: MessagingConversationRecord,
+    event: MessagingInboundMessage,
+    requestedTarget: string,
+    interactionId: string,
+    signal: AbortSignal,
+    assertOwner: () => void,
+    settle: (store: OperationalStore, result: MessagingTaskCommandResult) => void
+  ): Promise<MessagingTaskCommandResult | undefined> {
+    const route = this.#store.resolveMessagingRoute(connection.id);
+    const localTargets = this.#store
+      .listTargets(route.backendId)
+      .filter((record) => record.descriptor.remoteWorkspace === undefined);
+    const currentSession = conversation.sessionId ? this.#store.findSession(conversation.sessionId)?.descriptor : undefined;
+    const currentTargetId = currentSession?.targetId ?? route.targetId;
+    if (!requestedTarget) {
+      const lines = localTargets.map((record) => {
+        const currentMark = record.descriptor.id === currentTargetId ? " [current]" : "";
+        return `- ${record.descriptor.id}: ${record.descriptor.displayName}${currentMark}`;
+      });
+      return {
+        notice: lines.length === 0
+          ? "No local projects available for this Backend."
+          : `Available projects:\n${lines.join("\n")}\nSend /project <targetId> to switch projects.`
+      };
+    }
+    const exact = localTargets.find((record) => record.descriptor.id === requestedTarget);
+    const byName = exact === undefined
+      ? localTargets.filter((record) => record.descriptor.displayName.toLowerCase() === requestedTarget.toLowerCase())
+      : [];
+    const chosen = exact ?? (byName.length === 1 ? byName[0] : undefined);
+    if (chosen === undefined) {
+      throw invalid(`Project "${requestedTarget}" was not found. Send /project to list available projects.`);
+    }
+    const previousId = conversation.sessionId;
+    const assertLane = () => {
+      assertOwner();
+      const liveConversation = this.#store.getMessagingConversation(conversation.id);
+      if (liveConversation.revision !== conversation.revision || liveConversation.status === "retired"
+        || liveConversation.sessionId !== previousId) {
+        throw invalid("The original direct chat changed. Send /project again.");
+      }
+    };
+    const assertIdle = () => {
+      assertLane();
+      this.#assertMessagingTaskIdle(previousId);
+    };
+    const stopped = await this.#quiesceMessagingTask(conversation, interactionId, signal, assertLane, true);
+    if (stopped !== undefined) return stopped;
+    await this.#sessionHost.createServiceSession({
+      operationId: `messaging-project-session-${interactionId}`,
+      serviceKind: "messaging",
+      targetId: chosen.descriptor.id,
+      title: `${channelDisplayName(channel)} · ${safeExternalText(chosen.descriptor.displayName, 128)}`,
+      providerId: route.providerId,
+      modelId: route.modelId,
+      effort: route.effort,
+      fastMode: route.fastMode,
+      permissionMode: route.permissionMode,
+      planMode: route.planMode,
+      assertServiceScope: assertIdle,
+      onMessagingAdmitted: (store, session) => {
+        assertIdle();
+        const now = this.#now();
+        store.rebindMessagingConversationLocalSession({
+          conversationId: conversation.id,
+          expectedRevision: conversation.revision,
+          expectedChannelGeneration: connection.generation,
+          expectedSessionId: previousId,
+          sessionId: session.descriptor.id,
+          expectedSessionGeneration: session.descriptor.binding.generation,
+          routeScopeKey: route.scopeKey,
+          updatedAt: now
+        });
+        if (previousId !== undefined && store.sessionCreationServiceKind(previousId) === "messaging") {
+          const previous = store.getSession(previousId);
+          store.updateSession(previousId, { archived: true }, previous.revision, now);
+        }
+        settle(store, {
+          notice: `Switched project to ${chosen.descriptor.displayName} (${chosen.descriptor.id}). A new conversation is ready.`
+        });
+      }
+    });
+    return undefined;
+  }
+
+  async #startNewSharedImSession(
+    connection: MessagingConnectionRecord,
+    channel: SharedImCommandChannel,
+    conversation: MessagingConversationRecord,
+    event: MessagingInboundMessage,
+    interactionId: string,
+    signal: AbortSignal,
+    assertOwner: () => void,
+    settle: (store: OperationalStore, result: MessagingTaskCommandResult) => void,
+    attachedLocal: boolean
+  ): Promise<MessagingTaskCommandResult | undefined> {
+    const partnerRuntime = this.#partnerRuntime;
+    const partner = partnerRuntime?.binding(connection.id);
+    if (!attachedLocal && partnerRuntime !== undefined && partner?.partnerId !== undefined) {
+      if (conversation.conversationKind === "direct" && conversation.providerThreadId === null) {
+        return { notice: "This chat shares the Partner's long-running task. To restart its context, use Joko." };
+      }
+      await partnerRuntime.restartFromMessage(connection, conversation, event, interactionId);
+      return { notice: "The original Partner context is restarting. History remains available." };
+    }
+    const previousId = conversation.sessionId;
+    const route = this.#store.resolveMessagingRoute(connection.id);
+    const assertLane = () => {
+      assertOwner();
+      const liveConversation = this.#store.getMessagingConversation(conversation.id);
+      const currentRoute = this.#store.resolveMessagingRoute(connection.id);
+      if (liveConversation.revision !== conversation.revision || liveConversation.status === "retired"
+        || liveConversation.sessionId !== previousId
+        || currentRoute.scopeKey !== route.scopeKey || currentRoute.revision !== route.revision) {
+        throw invalid("The original conversation or its route changed. Send /new again.");
+      }
+    };
+    const assertIdle = () => {
+      assertLane();
+      if (!attachedLocal) this.#assertMessagingTaskIdle(previousId);
+    };
+    if (!attachedLocal && previousId !== undefined && this.#store.sessionCreationServiceKind(previousId) !== "messaging") {
+      throw invalid("The original task is outside this message conversation.");
+    }
+    if (!attachedLocal) {
+      const stopped = await this.#quiesceMessagingTask(conversation, interactionId, signal, assertLane, true);
+      if (stopped !== undefined) return stopped;
+    }
+    const group = conversation.conversationKind === "group";
+    const permissionMode = group && (channel === "feishu" || channel === "lark")
+      ? decodeFeishuConnection(connection).groupPermissionMode
+      : route.permissionMode;
+    await this.#sessionHost.createServiceSession({
+      operationId: `messaging-new-session-${interactionId}`,
+      serviceKind: "messaging",
+      targetId: route.targetId,
+      title: group
+        ? `${channelDisplayName(channel)} group · ${conversation.providerConversationId}`.slice(0, 200)
+        : `${channelDisplayName(channel)} · ${safeExternalText(event.speaker.displayName, 128)}`,
+      providerId: route.providerId,
+      modelId: route.modelId,
+      effort: route.effort,
+      fastMode: route.fastMode,
+      permissionMode,
+      planMode: route.planMode,
+      assertServiceScope: assertIdle,
+      ...(group ? { appendSystemPrompt: GROUP_CONTEXT_SYSTEM_PROMPT } : {}),
+      onMessagingAdmitted: (store, session) => {
+        assertIdle();
+        const now = this.#now();
+        const binding = {
+          conversationId: conversation.id,
+          expectedRevision: conversation.revision,
+          expectedChannelGeneration: connection.generation,
+          sessionId: session.descriptor.id,
+          expectedSessionGeneration: session.descriptor.binding.generation,
+          routeScopeKey: route.scopeKey,
+          expectedPermissionMode: permissionMode,
+          updatedAt: now
+        };
+        if (attachedLocal) {
+          store.rebindMessagingConversationLocalSession({
+            conversationId: conversation.id,
+            expectedRevision: conversation.revision,
+            expectedChannelGeneration: connection.generation,
+            expectedSessionId: previousId,
+            sessionId: session.descriptor.id,
+            expectedSessionGeneration: session.descriptor.binding.generation,
+            routeScopeKey: route.scopeKey,
+            updatedAt: now
+          });
+          store.deleteSetting("service", SHARED_IM_TAKEOVER_SCOPE, `${SHARED_IM_TAKEOVER_PREFIX}${conversation.id}`);
+        } else {
+          if (previousId === undefined) {
+            store.bindMessagingConversation(binding);
+          } else {
+            store.rebindMessagingConversationSession({ ...binding, expectedSessionId: previousId });
+          }
+          if (previousId !== undefined) {
+            const previous = store.getSession(previousId);
+            const archived = store.updateSession(previousId, { archived: true }, previous.revision, now).descriptor;
+            store.appendEvent({
+              backendId: archived.backendId,
+              targetId: archived.targetId,
+              sessionId: archived.id,
+              generation: archived.binding.generation,
+              emittedAt: now,
+              traceId: `messaging-new-session:${interactionId}`,
+              payload: { type: "session_changed" }
+            });
+          }
+        }
+        settle(store, {
+          notice: attachedLocal
+            ? "Detached from the local task. A new conversation is ready."
+            : previousId === undefined
+              ? "A new conversation is ready."
+              : "A new conversation is ready. Previous task history was archived."
+        });
+      }
+    });
+    return undefined;
+  }
+
+  async #changeSharedImPermission(
+    conversation: MessagingConversationRecord,
+    command: string,
+    assertCaller: () => void
+  ): Promise<string> {
+    if (conversation.sessionId === undefined) throw invalid("Conversation has no task.");
+    const session = this.#store.getSession(conversation.sessionId);
+    const available = this.#store.getBackend(session.descriptor.backendId).descriptor.capabilities
+      .get("permission.modes")?.options ?? [];
+    const choice = /^\/permission\s+(\S+)(?:\s+(confirm|确认))?$/iu.exec(command);
+    const picker = `Current permission: ${session.descriptor.permissionMode}. Available: ${available.join(", ") || "none"}. Use /permission <mode>; bypassPermissions requires /permission bypassPermissions confirm.`;
+    if (choice === null || choice[1] === undefined) return picker;
+    const requested = choice[1].toLowerCase();
+    const mode = (["ask", "acceptEdits", "auto", "bypassPermissions"] as const).find((option) => option.toLowerCase() === requested);
+    if (mode === undefined || !available.includes(mode)) return picker;
+    if (mode === "bypassPermissions" && choice[2] === undefined) return picker;
+    if (session.descriptor.permissionMode === mode) return `Permission is already ${mode}.`;
+    const sameRuntime = (left: typeof session, right: typeof session) => left.descriptor.id === right.descriptor.id
+      && left.descriptor.targetId === right.descriptor.targetId && left.descriptor.backendId === right.descriptor.backendId
+      && operationBodyHash(left.descriptor.binding) === operationBodyHash(right.descriptor.binding);
+    const assertLane = () => {
+      assertCaller();
+      const current = this.#store.getMessagingConversation(conversation.id);
+      if (current.sessionId !== session.descriptor.id || current.status !== "active"
+        || current.channelGeneration !== conversation.channelGeneration) {
+        throw invalid("The original conversation changed.");
+      }
+    };
+    let applied: typeof session | undefined;
+    let backendGeneration: number | undefined;
+    assertLane();
+    try {
+      await this.#sessionHost.applySessionSettings(session.descriptor.id, { permissionMode: mode }, {
+        assertSettingsAuthority: (current) => {
+          assertLane();
+          if (current.descriptor.targetId !== session.descriptor.targetId || current.descriptor.backendId !== session.descriptor.backendId
+            || current.descriptor.permissionMode !== session.descriptor.permissionMode || current.descriptor.archived
+            || current.descriptor.deletedAt !== undefined || current.descriptor.binding.opaqueRef !== session.descriptor.binding.opaqueRef
+            || (session.descriptor.binding.nativeSessionId !== undefined && current.descriptor.binding.nativeSessionId !== session.descriptor.binding.nativeSessionId)) {
+            throw invalid("The original task changed before applying permissions.");
+          }
+          applied = current;
+          backendGeneration = this.#store.getBackend(current.descriptor.backendId).descriptor.instanceGeneration;
+        }
+      });
+      assertLane();
+      if (!applied || !sameRuntime(applied, this.#store.getSession(session.descriptor.id))
+        || this.#store.getBackend(applied.descriptor.backendId).descriptor.instanceGeneration !== backendGeneration) {
+        throw invalid("The original runtime changed.");
+      }
+      this.#store.updateSession(session.descriptor.id, { permissionMode: mode }, applied.revision, this.#now());
+    } catch (error) {
+      const current = this.#store.findSession(session.descriptor.id);
+      if (applied && current && sameRuntime(applied, current) && !current.descriptor.archived && current.descriptor.deletedAt === undefined
+        && this.#store.getBackend(applied.descriptor.backendId).descriptor.instanceGeneration === backendGeneration) {
+        await this.#sessionHost.applySessionSettings(current.descriptor.id, { permissionMode: current.descriptor.permissionMode }, {
+          reconcileNativePolicy: true,
+          assertSettingsAuthority: (original) => {
+            if (!sameRuntime(original, current) || original.revision !== current.revision) {
+              throw invalid("Permission recovery lost its original task.");
+            }
+          }
+        }).catch((reason) => this.#recordFailure("MESSAGING_PERMISSION_RECONCILIATION_FAILED", conversation.connectionId, reason));
+      }
+      throw error;
+    }
+    return `Permission changed to ${mode}.`;
   }
 
   async #runSlackCommand(
@@ -6896,6 +7606,57 @@ function messagingTaskCommand(event: MessagingInboundMessage): MessagingTaskComm
   if (isMessagingStopCommand(event.text)) return "stop";
   if (event.text.trim().toLowerCase() !== "/new") return;
   if (conversationKind === "direct" || channel === "telegram" && conversationKind === "group") return "new";
+}
+
+const SHARED_IM_LOCAL_TASK_ACCESS_COMMANDS: ReadonlySet<SharedImCommandKind> = new Set(["session", "project", "ctr", "exctr"]);
+
+function isLocalTaskAccessCommand(kind: SharedImCommandKind): boolean {
+  return SHARED_IM_LOCAL_TASK_ACCESS_COMMANDS.has(kind);
+}
+
+function isSharedImCommandSupported(channel: SharedImCommandChannel, kind: SharedImCommandKind): boolean {
+  if (kind === "help" || kind === "stop" || kind === "new" || kind === "settings") return true;
+  if (kind === "permission") return channel === "wecom" || channel === "feishu" || channel === "lark";
+  if (isLocalTaskAccessCommand(kind)) return channel === "feishu" || channel === "lark";
+  return false;
+}
+
+export function parseSharedImCommand(
+  channel: MessagingConnectionRecord["channel"],
+  event: MessagingInboundMessage
+): SharedImCommand | undefined {
+  if (channel !== "dingtalk" && channel !== "wecom" && channel !== "feishu" && channel !== "lark") return undefined;
+  if (event.attachments.length > 0 || event.unsupported.length > 0) return undefined;
+  const trimmed = event.text.trim().normalize("NFC");
+  if (!trimmed) return undefined;
+  if (isMessagingStopCommand(trimmed)) {
+    return { kind: "stop", invocation: "/stop", args: [] };
+  }
+  const match = /^\/([a-z][a-z0-9_-]*)(?:@[\w-]+)?(?:\s+([\s\S]*))?$/iu.exec(trimmed);
+  if (match === null || match[1] === undefined) return undefined;
+  const rawName = match[1].toLowerCase();
+  const rest = match[2]?.trim() ?? "";
+  const args = rest ? rest.split(/\s+/u) : [];
+  const invocation = `/${rawName}`;
+  switch (rawName) {
+    case "help": return { kind: "help", invocation, args };
+    case "stop": return { kind: "stop", invocation, args };
+    case "new": return { kind: "new", invocation, args };
+    case "settings":
+    case "status":
+      return { kind: "settings", invocation: "/settings", args };
+    case "permission": return { kind: "permission", invocation, args };
+    case "session": return { kind: "session", invocation, args };
+    case "project":
+    case "workspace":
+      return { kind: "project", invocation: "/project", args };
+    case "ctr": return { kind: "ctr", invocation, args };
+    case "exctr":
+    case "exitctr":
+      return { kind: "exctr", invocation: "/exctr", args };
+    default:
+      return { kind: "unknown", invocation, args };
+  }
 }
 
 function messagingMessageKey(address: MessagingAddress, messageId: string): string {

@@ -4133,6 +4133,391 @@ describe("MessagingManager", () => {
     ]);
   });
 
+  it("dispatches shared DingTalk commands by channel capability, drops non-owner commands, and keeps attachment messages as normal input", async () => {
+    const owner = { providerUserId: "ding-owner", displayName: "DingTalk owner", username: null, isBot: false, isOwner: true };
+    const guest = { providerUserId: "ding-guest", displayName: "Guest", username: null, isBot: false, isOwner: false };
+    const dmAddress: MessagingAddress = {
+      channel: "dingtalk",
+      connectionId: "placeholder",
+      providerConversationId: "ding-owner",
+      providerThreadId: null,
+      conversationKind: "direct"
+    };
+    const batch: DingTalkNormalizationResult = {
+      events: [
+        {
+          kind: "message", providerRequestIds: ["dt:cmd:help"], messageId: "dt-help", address: dmAddress,
+          speaker: owner, occurredAt: Date.now(), text: "/help", ambient: false, protectedContent: false,
+          attachments: [], unsupported: [], replyContext: null
+        },
+        {
+          kind: "message", providerRequestIds: ["dt:cmd:settings"], messageId: "dt-settings", address: dmAddress,
+          speaker: owner, occurredAt: Date.now() + 1, text: "/settings", ambient: false, protectedContent: false,
+          attachments: [], unsupported: [], replyContext: null
+        },
+        {
+          kind: "message", providerRequestIds: ["dt:cmd:perm"], messageId: "dt-perm", address: dmAddress,
+          speaker: owner, occurredAt: Date.now() + 2, text: "/permission auto", ambient: false, protectedContent: false,
+          attachments: [], unsupported: [], replyContext: null
+        },
+        {
+          kind: "message", providerRequestIds: ["dt:cmd:ctr"], messageId: "dt-ctr", address: dmAddress,
+          speaker: owner, occurredAt: Date.now() + 3, text: "/ctr local-1", ambient: false, protectedContent: false,
+          attachments: [], unsupported: [], replyContext: null
+        },
+        {
+          kind: "message", providerRequestIds: ["dt:cmd:guest-stop"], messageId: "dt-guest-stop", address: dmAddress,
+          speaker: guest, occurredAt: Date.now() + 4, text: "/stop", ambient: false, protectedContent: false,
+          attachments: [], unsupported: [], replyContext: null
+        },
+        {
+          kind: "message", providerRequestIds: ["dt:msg:new-with-file"], messageId: "dt-new-file", address: dmAddress,
+          speaker: owner, occurredAt: Date.now() + 5, text: "/new", ambient: false, protectedContent: false,
+          attachments: [{
+            providerFileId: "dt-file-1", providerUniqueFileId: "dt-file-1", kind: "file",
+            fileName: "notes.txt", mimeType: "text/plain", byteLength: 16
+          }],
+          unsupported: [], replyContext: null
+        }
+      ],
+      interactionReplyCandidates: [],
+      groupObservations: [],
+      ignored: [],
+      ownerClaimProviderUserId: "ding-owner"
+    };
+    const transport = new FakeDingTalkTransport(batch);
+    const adapter = new AttachmentFakeAdapter(true);
+    adapter.blocks = [{ kind: "text", text: "Attachment turn handled." }];
+    const fixture = await createFixture(undefined, () => adapter, undefined, () => transport);
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createDingTalkConnection({ configuration: dingTalkConfiguration() });
+    await replaceCredential(fixture, created, "dingtalk-commands", true);
+
+    await vi.waitFor(() => {
+      expect(transport.sentText.map((entry) => entry.text)).toEqual(expect.arrayContaining([
+        "Commands: /new, /stop, /settings, /help.",
+        expect.stringContaining("DingTalk settings"),
+        expect.stringContaining("The /permission command is not available on DingTalk"),
+        expect.stringContaining("The /ctr command is not available on DingTalk"),
+        "Attachment turn handled."
+      ]));
+    }, { timeout: 5_000 });
+    expect(fixture.store.listMessagingInboundRequests()).toHaveLength(1);
+    expect(fixture.store.listMessagingInboundRequests()[0]?.providerMessageId).toBe("dt-new-file");
+  });
+
+  it("supports shared WeCom commands including text /permission with explicit bypass confirmation", async () => {
+    const owner = { providerUserId: "wecom-owner", displayName: "WeCom owner", username: null, isBot: false, isOwner: true };
+    const dmAddress: MessagingAddress = {
+      channel: "wecom",
+      connectionId: "placeholder",
+      providerConversationId: "wecom-owner",
+      providerThreadId: null,
+      conversationKind: "direct"
+    };
+    const makeMsg = (id: string, text: string, offset: number) => ({
+      kind: "message" as const,
+      providerRequestIds: [`wecom:${id}`],
+      messageId: id,
+      address: dmAddress,
+      speaker: owner,
+      occurredAt: Date.now() + offset,
+      text,
+      ambient: false,
+      protectedContent: false,
+      attachments: [],
+      unsupported: [],
+      replyContext: null
+    });
+    const batch: WeComNormalizationResult = {
+      events: [
+        makeMsg("wc-help", "/help", 0),
+        makeMsg("wc-perm-list", "/permission", 1),
+        makeMsg("wc-perm-auto", "/permission auto", 2),
+        makeMsg("wc-perm-bypass-unconfirmed", "/permission bypassPermissions", 3),
+        makeMsg("wc-perm-bypass-confirmed", "/permission bypassPermissions confirm", 4),
+        makeMsg("wc-ctr", "/ctr local-1", 5)
+      ],
+      interactionReplyCandidates: [],
+      groupObservations: [],
+      ignored: [],
+      ownerClaimProviderUserId: "wecom-owner"
+    };
+    const transport = new FakeWeComTransport(batch);
+    const adapter = new FakeBackendAdapter({
+      ...PI_LIKE_PROFILE,
+      capabilities: [
+        ...PI_LIKE_PROFILE.capabilities.map((capability) =>
+          capability.key === "permission.modes"
+            ? { ...capability, options: ["ask", "auto", "bypassPermissions"] }
+            : capability
+        ),
+        { key: "permission.change", supported: true }
+      ]
+    });
+    const fixture = await createFixture(undefined, () => adapter, undefined, undefined, undefined, () => transport);
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createWeComConnection({ configuration: weComConfiguration() });
+    await replaceCredential(fixture, created, "wecom-commands", true);
+
+    await vi.waitFor(() => {
+      expect(transport.sentText.map((entry) => entry.text)).toEqual(expect.arrayContaining([
+        "Commands: /new, /stop, /settings, /permission, /help.",
+        expect.stringContaining("Current permission: ask."),
+        "Permission changed to auto.",
+        expect.stringContaining("Current permission: auto."),
+        "Permission changed to bypassPermissions.",
+        expect.stringContaining("The /ctr command is not available on WeCom")
+      ]));
+    }, { timeout: 5_000 });
+    const conversations = fixture.store.listMessagingConversations();
+    expect(conversations).toHaveLength(1);
+    expect(fixture.store.getSession(conversations[0]!.sessionId!).descriptor.permissionMode).toBe("bypassPermissions");
+  });
+
+  it("merges Feishu DM-thread /session, /project, /ctr, and /exctr takeover commands onto the main DM, blocks groups, and preserves attached tasks on /new", async () => {
+    const owner = { providerUserId: "ou_owner", displayName: "Feishu owner", username: null, isBot: false, isOwner: true };
+    const mainDmAddress: MessagingAddress = {
+      channel: "feishu",
+      connectionId: "placeholder",
+      providerConversationId: "ou_owner",
+      providerThreadId: null,
+      conversationKind: "direct"
+    };
+    const dmThreadAddress: MessagingAddress = {
+      ...mainDmAddress,
+      providerThreadId: "omt_dm_thread_1"
+    };
+    const groupAddress: MessagingAddress = {
+      channel: "feishu",
+      connectionId: "placeholder",
+      providerConversationId: "oc_group",
+      providerThreadId: "omt_group_topic",
+      conversationKind: "group"
+    };
+    const makeFeishuMsg = (id: string, address: MessagingAddress, text: string, offset: number) => ({
+      kind: "message" as const,
+      providerRequestIds: [`feishu:${id}`],
+      messageId: id,
+      address,
+      speaker: owner,
+      occurredAt: Date.now() + offset,
+      text,
+      ambient: false,
+      protectedContent: false,
+      attachments: [],
+      unsupported: [],
+      replyContext: null
+    });
+
+    class SequentialFeishuTransport extends FakeFeishuTransport {
+      readonly #batches: FeishuNormalizationResult[] = [];
+      #waiter: ((batch: FeishuNormalizationResult) => void) | undefined;
+      #currentBatch: FeishuNormalizationResult = {
+        events: [],
+        interactionReplyCandidates: [],
+        groupObservations: [],
+        ignored: [],
+        ownerClaimProviderUserId: null
+      };
+      #seq = 0;
+
+      constructor() {
+        super({
+          events: [],
+          interactionReplyCandidates: [],
+          groupObservations: [],
+          ignored: [],
+          ownerClaimProviderUserId: null
+        });
+      }
+
+      enqueue(next: FeishuNormalizationResult): void {
+        if (this.#waiter) {
+          const resolve = this.#waiter;
+          this.#waiter = undefined;
+          resolve(next);
+          return;
+        }
+        this.#batches.push(next);
+      }
+
+      override async poll(input: { readonly cursor: string | null; readonly signal?: AbortSignal }): Promise<FeishuPollResult> {
+        const next = this.#batches.shift() ?? await new Promise<FeishuNormalizationResult>((resolve, reject) => {
+          this.#waiter = resolve;
+          const abort = () => {
+            this.#waiter = undefined;
+            reject(new MessagingTransportError("cancelled", "test poll cancelled", { retryable: false, effect: "none" }));
+          };
+          if (input.signal?.aborted) abort();
+          else input.signal?.addEventListener("abort", abort, { once: true });
+        });
+        this.#seq += 1;
+        this.#currentBatch = next;
+        return { updates: [], nextCursor: `feishu-seq-${this.#seq}` };
+      }
+
+      override normalize(_updates: readonly FeishuCallbackUpdate[]): FeishuNormalizationResult {
+        const bindAddress = (address: MessagingAddress): MessagingAddress => ({
+          ...address,
+          connectionId: this.connectionId
+        });
+        return {
+          ...this.#currentBatch,
+          events: this.#currentBatch.events.map((event) => ({ ...event, address: bindAddress(event.address) })),
+          interactionReplyCandidates: this.#currentBatch.interactionReplyCandidates.map((event) => ({
+            ...event,
+            address: bindAddress(event.address)
+          })),
+          groupObservations: this.#currentBatch.groupObservations.map((observation) => ({
+            ...observation,
+            address: bindAddress(observation.address)
+          }))
+        };
+      }
+    }
+
+    const transport = new SequentialFeishuTransport();
+    const adapter = new FakeBackendAdapter({
+      ...PI_LIKE_PROFILE,
+      capabilities: [
+        ...PI_LIKE_PROFILE.capabilities.map((capability) =>
+          capability.key === "permission.modes"
+            ? { ...capability, options: ["ask", "auto", "bypassPermissions"] }
+            : capability
+        ),
+        { key: "permission.change", supported: true }
+      ]
+    });
+    const fixture = await createFixture(undefined, () => adapter, undefined, undefined, () => transport);
+    const betaRoot = join(fixture.root, "beta-project");
+    await mkdir(betaRoot, { recursive: true });
+    const primaryTarget = fixture.store.getTarget("target-one").descriptor;
+    await fixture.host.registerTarget({
+      id: "target-two",
+      backendId: primaryTarget.backendId,
+      displayName: "Beta Project",
+      workspaceRoot: betaRoot,
+      managed: true,
+      trusted: true
+    });
+    const localCreated = await fixture.host.createServiceSession({
+      operationId: "desktop-local-session-op",
+      serviceKind: "messaging",
+      targetId: "target-two",
+      title: "Desktop Feature Work",
+      fastMode: false,
+      permissionMode: "auto",
+      planMode: false
+    });
+    const localSessionId = localCreated.value.sessionId;
+    const workerCreated = await fixture.host.createServiceSession({
+      operationId: "collab-worker-session-op",
+      serviceKind: "messaging",
+      targetId: "target-one",
+      title: "Hidden Worker Session",
+      fastMode: false,
+      permissionMode: "ask",
+      planMode: false
+    });
+    fixture.store.setSetting("service", workerCreated.value.sessionId, "paired-worker-execution-v1", "worker-binding-1");
+    fixture.store.setSetting("service", "paired-worker-executions-v1", "worker-binding-1", {
+      sessionId: workerCreated.value.sessionId,
+      state: "active"
+    });
+
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createFeishuConnection({
+      channel: "feishu",
+      configuration: feishuConfiguration({ groupActivation: { oc_group: "always" } })
+    });
+
+    // Step 1: Initial DM message activates the owner's main DM session.
+    transport.enqueue({
+      events: [makeFeishuMsg("fs-hello", mainDmAddress, "Hello from main DM", 0)],
+      interactionReplyCandidates: [], groupObservations: [], ignored: [],
+      ownerClaimProviderUserId: "ou_owner"
+    });
+    await replaceCredential(fixture, created, "feishu-takeover", true);
+
+    await vi.waitFor(() => {
+      const dm = fixture.store.listMessagingConversations().find((c) => c.conversationKind === "direct" && c.providerThreadId === "");
+      expect(dm?.status).toBe("active");
+      expect(dm?.sessionId).toBeDefined();
+      expect(fixture.store.listRuns({ sessionId: dm!.sessionId!, activeOnly: true })).toHaveLength(0);
+    }, { timeout: 5_000 });
+    const originalDmSessionId = fixture.store.listMessagingConversations()
+      .find((c) => c.conversationKind === "direct" && c.providerThreadId === "")!.sessionId!;
+
+    // Step 2: DM-thread /session, /ctr <localSessionId>, blocked /project while attached, and blocked group /ctr.
+    transport.enqueue({
+      events: [
+        makeFeishuMsg("fs-list", dmThreadAddress, "/session", 10),
+        makeFeishuMsg("fs-ctr", dmThreadAddress, `/ctr ${localSessionId}`, 11),
+        makeFeishuMsg("fs-proj-blocked", dmThreadAddress, "/project target-two", 12),
+        makeFeishuMsg("fs-group-ctr", groupAddress, `/ctr ${localSessionId}`, 13)
+      ],
+      interactionReplyCandidates: [], groupObservations: [], ignored: [],
+      ownerClaimProviderUserId: null
+    });
+
+    await vi.waitFor(() => {
+      const texts = transport.sentText.map((entry) => entry.text);
+      expect(texts).toEqual(expect.arrayContaining([
+        expect.stringContaining(localSessionId),
+        expect.stringContaining(`Attached to local task: Desktop Feature Work (${localSessionId})`),
+        "Detach from the current local task with /exctr before switching projects.",
+        "Local task commands (/session, /project, /ctr, /exctr) are only available in your direct chat."
+      ]));
+    }, { timeout: 5_000 });
+    const sessionListing = transport.sentText.find((entry) => entry.text.includes("Recent local tasks:"))!.text;
+    expect(sessionListing).not.toContain(workerCreated.value.sessionId);
+    const ctrNotice = transport.sentText.find((entry) => entry.text.includes("Attached to local task:"))!;
+    expect(ctrNotice.address.providerThreadId).toBeNull();
+    const attachedDm = fixture.store.listMessagingConversations().find((c) => c.conversationKind === "direct" && c.providerThreadId === "")!;
+    expect(attachedDm.sessionId).toBe(localSessionId);
+
+    // Step 3: DM-thread /exctr restores originalDmSessionId, then /project target-two switches main DM to target-two.
+    transport.enqueue({
+      events: [
+        makeFeishuMsg("fs-exctr", dmThreadAddress, "/exctr", 20),
+        makeFeishuMsg("fs-proj", dmThreadAddress, "/project target-two", 21)
+      ],
+      interactionReplyCandidates: [], groupObservations: [], ignored: [],
+      ownerClaimProviderUserId: null
+    });
+
+    await vi.waitFor(() => {
+      const texts = transport.sentText.map((entry) => entry.text);
+      expect(texts).toEqual(expect.arrayContaining([
+        "Detached from the local task. Returned to your direct chat.",
+        "Switched project to Beta Project (target-two). A new conversation is ready."
+      ]));
+    }, { timeout: 5_000 });
+    const switchedDm = fixture.store.listMessagingConversations().find((c) => c.conversationKind === "direct" && c.providerThreadId === "")!;
+    expect(fixture.store.getSession(switchedDm.sessionId!).descriptor.targetId).toBe("target-two");
+    expect(fixture.store.getSession(originalDmSessionId).descriptor.archived).toBe(true);
+
+    // Step 4: Re-attach to localSessionId, then /new detaches cleanly WITHOUT archiving localSessionId!
+    transport.enqueue({
+      events: [
+        makeFeishuMsg("fs-reattach", mainDmAddress, `/ctr ${localSessionId}`, 30),
+        makeFeishuMsg("fs-new-attached", mainDmAddress, "/new", 31)
+      ],
+      interactionReplyCandidates: [], groupObservations: [], ignored: [],
+      ownerClaimProviderUserId: null
+    });
+
+    await vi.waitFor(() => {
+      expect(transport.sentText.map((entry) => entry.text)).toContain(
+        "Detached from the local task. A new conversation is ready."
+      );
+    }, { timeout: 5_000 });
+    expect(fixture.store.getSession(localSessionId).descriptor.archived).toBe(false);
+    const freshDm = fixture.store.listMessagingConversations().find((c) => c.conversationKind === "direct" && c.providerThreadId === "")!;
+    expect(freshDm.sessionId).not.toBe(localSessionId);
+  });
+
   it("preserves a WeCom owner for the same Bot ID and retires it when the Bot ID changes", async () => {
     const fixture = await createFixture();
     const created = fixture.manager.createWeComConnection({ configuration: weComConfiguration() });
