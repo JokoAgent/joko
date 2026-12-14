@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { Code } from "@connectrpc/connect";
+import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { operationBodyHash } from "@joko/store";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
@@ -195,12 +195,14 @@ it("keeps the original Lead, Worker project and native model in three independen
     }
     await expect(peer.clients.collaboration.getPairedWorkerOperation(originalReceipt)).rejects.toMatchObject({ code: Code.NotFound });
     const sessionId = pending.sessionId;
-    await waitFor(async () => (await execution.owner.clients.session.listSessions({ targetId })).sessions.map(row => row.sessionId),
-      sessionIds => sessionIds.includes(sessionId), "E's native Worker Session", 30_000);
-    const workerOnE = (await execution.owner.clients.session.getSession({ sessionId })).session!;
-    expect(workerOnE.backendId).toBe(source.backendId); expect(workerOnE.targetId).toBe(targetId);
+    const workerOnE = await waitFor(async () => {
+      try { return (await execution.owner.clients.session.getSession({ sessionId })).session; }
+      catch (error) { if (ConnectError.from(error).code !== Code.NotFound) throw error; }
+    }, Boolean, "E's native Worker Session", 30_000);
+    expect(workerOnE).toMatchObject({ sessionId, backendId: source.backendId, targetId, collaborationWorker: true });
+    expect((await execution.owner.clients.session.listSessions({ targetId })).sessions.some(row => row.sessionId === sessionId)).toBe(false);
     expect(lead.application.store.findSession(sessionId)).toBeUndefined();
-    expect((await modelNode.owner.clients.session.listSessions({})).sessions.some(row => row.sessionId === sessionId)).toBe(false);
+    await expect(modelNode.owner.clients.session.getSession({ sessionId })).rejects.toMatchObject({ code: Code.NotFound });
     const approvals = new Set<string>();
     const report = await waitFor(async () => {
       const interactions = await execution.owner.clients.interaction.listInteractions({ sessionId, state: contract.InteractionState.PENDING });
