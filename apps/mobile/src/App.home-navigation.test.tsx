@@ -1019,7 +1019,7 @@ it("offers a status check but no generic discard for an unconfirmed task creatio
   expect(createNewTask).not.toHaveBeenCalled();
 });
 
-it("queues the offline first message through the new-task form and opens a fresh form after the durable handoff", async () => {
+it("queues the offline first message from the paired Home and opens a fresh form after the durable handoff", async () => {
   const identity = { profileId: "profile" };
   const input = plainTextMobileComposerDraft("Queued from the editor");
   newTaskDrafts.save(identity, { targetId: "project", name: "Original task", input });
@@ -1029,21 +1029,30 @@ it("queues the offline first message through the new-task form and opens a fresh
   } });
   state = { ...state, status: "offline", owner: create(SnapshotSchema, { ...state.owner!,
     backends: [backend], targets: state.owner!.targets.map(target => ({ ...target, state: TargetState.ACTIVE })) }) };
+  await render({ state, host: "home", runNavigation: undefined });
+  expect(button("New").disabled).toBe(true);
+
   canQueueOfflineNewTask.mockImplementation(target => target === "project");
   onTestFinished(() => { canQueueOfflineNewTask.mockImplementation(() => false); });
+  await render({ state });
+  expect(button("New").disabled).toBe(false);
+  await press("New");
+  expect(onNew).toHaveBeenCalledOnce();
+
   createNewTask.mockImplementationOnce(async () => {
     await newTaskDrafts.clear(identity);
     return { queued: true, created: false, sent: false, definitive: true };
   });
+  const onCreated = vi.fn();
   await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack,
-    onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false })));
+    onCreated, onImportedExistingTask() {}, showIncomingShareEmpty: false })));
   const action = message("newTask.queueOffline");
   expect(button(action).disabled).toBe(false);
   await press(action);
   expect(createNewTask.mock.calls[0]?.slice(0, 3)).toEqual(["project", "Original task", input]);
   expect(newTaskDrafts.readSync(identity)).toBeNull();
   expect(button(action).disabled).toBe(true);
-  expect(onNew).not.toHaveBeenCalled();
+  expect(onCreated).not.toHaveBeenCalled();
 });
 
 it("browses and imports a Pi snapshot independently of the first-message form", async () => {

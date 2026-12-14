@@ -1474,6 +1474,13 @@ function mobileHomeSourceKey(state: MobileClient["state"]): string {
   return profile ? mobilePartnerRosterSourceKey(profile) : JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId]);
 }
 
+function canOpenMobileNewTask(state: MobileClient["state"]): boolean {
+  const { status, activeProfileId, owner, newTaskOutbox } = state;
+  return status === "connected" || (status === "offline" && activeProfileId !== undefined
+    && (owner?.targets.some(target => client.canQueueOfflineNewTask?.(target.targetId) === true) === true
+      || newTaskOutbox?.some(item => item.profileId === activeProfileId) === true));
+}
+
 function currentHomeSearchMatch(state: MobileClient["state"], intent: Extract<MobileHomeNavigationIntent, { kind: "session" }>): MobileHomeSearchMatch | undefined {
   const match = intent.searchMatch;
   return state.status === "connected" && state.homeSearchStatus === "ready" && match?.eventId && match.sessionId === intent.sessionId
@@ -1759,7 +1766,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
 
   const navigate = (intent: MobileHomeNavigationIntent): void => {
     if (!foreground || !mountedRef.current || AppState.currentState !== "active"
-      || mobileHomeSourceKey(client.state) !== homeScopeKey) return;
+      || mobileHomeSourceKey(client.state) !== homeScopeKey
+      || (intent.kind === "new-task" && !canOpenMobileNewTask(client.state))) return;
     if (runNavigation) { runNavigation(intent); return; }
     if (intent.kind === "session") {
       setLocalError("");
@@ -1990,7 +1998,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         <Text style={[styles.homeTitleText, { color: colors.ink }]} numberOfLines={1}>{state.node?.displayName || "Joko"}</Text>
         <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "common.tasks")}</Text>
       </View>
-      {!newTaskInSystemBar && <Action label={mobileMessage(locale, "common.new")} onPress={() => navigate({ kind: "new-task" })} colors={colors} compact disabled={state.status !== "connected"} />}
+      {!newTaskInSystemBar && <Action label={mobileMessage(locale, "common.new")} onPress={() => navigate({ kind: "new-task" })} colors={colors} compact disabled={!canOpenMobileNewTask(state)} />}
     </View>
     <MobileSharedTaskEntries client={client} colors={colors} locale={locale} foreground={foreground} onOpen={onSelect} />
     {foreground && state.status === "connected" && <MobileInputHandoffHomeEntry colors={colors} state={state} locale={locale} onOpen={sessionId => navigate({ kind: "session", sessionId })} />}
@@ -8145,7 +8153,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       await mobileNewTaskDrafts.flush();
     },
     execute: async (intent, sourceCurrent) => {
-      if (!sourceCurrent()) return;
+      if (!sourceCurrent() || (intent.kind === "new-task" && !canOpenMobileNewTask(client.state))) return;
       setLocalError("");
       if (client.state.taskSource?.kind === "joined" && ["new-task", "incoming-share", "home", "page"].includes(intent.kind)) {
         await client.select();
@@ -9261,7 +9269,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     {newTaskInSystemBar && !conversationShare.active && !drawerMounted && <View testID="task.system-bar.new"
       style={{ position: "absolute", right: 12 - safeArea.right, bottom: 12, zIndex: 20 }}>
       <MobileTaskHeaderButtons colors={colors} buttons={[{ id: "new", label: mobileMessage(locale, "common.new"), symbol: "square.and.pencil",
-        disabled: navigationBusy || state.status !== "connected" || attachmentBusy || voice.busy,
+        disabled: navigationBusy || !canOpenMobileNewTask(state) || attachmentBusy || voice.busy,
         onPress: () => { if (AppState.currentState === "active") requestTaskHomeNavigation({ kind: "new-task" }, false); } }]} />
     </View>}
     {conversationShare.snapshot && <MobileConversationShareRenderer key={conversationShare.snapshot.leaseId}
