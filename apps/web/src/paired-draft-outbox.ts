@@ -2,7 +2,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { LocalOnlyDraft, pairedDraftBytes } from "@joko/contracts";
 import { consumeNewComposerDraft, publishPairedDraftEdit, type DraftCheckpoint, type NewComposerClearReceipt, type PairedDraftPort } from "@joko/connection-transport";
 import type { LocalState } from "./local-state.js";
-import type { AppSnapshot, ConnectionProfile, SessionView, TargetView } from "./model.js";
+import type { AppSnapshot, ConnectionProfile, NewSessionLocalDraft, SessionView, TargetView } from "./model.js";
 import { dialogueBackends, newSessionTargets } from "./components/new-session-options.js";
 import { encodeNewComposerDraft, encodeWebDraft } from "./paired-composer-draft.js";
 import { sha256HexSync } from "./web-crypto.js";
