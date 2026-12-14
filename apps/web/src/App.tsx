@@ -100,9 +100,11 @@ import {
   type SessionAttentionBadgeKey
 } from "./session-attention-badge.js";
 import {
+  projectSidebarReadAttention,
   retrySessionAttentionAcknowledgement,
   SessionAttentionAcknowledgementRetryTracker,
   sessionAttentionAcknowledgementKey,
+  sidebarAttentionReadKey,
   sidebarOwnerLayoutFor,
   viewerAttentionCursorWhenHistoryReady
 } from "./sidebar-layout.js";
@@ -1386,13 +1388,38 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   } | undefined>(undefined);
   const attentionAckRetryTrackerRef = useRef(new SessionAttentionAcknowledgementRetryTracker());
   const [attentionAckRetryRevision, setAttentionAckRetryRevision] = useState(0);
+  const [sidebarReadAttention, setSidebarReadAttention] = useState<{
+    readonly owner: string; readonly cursors: ReadonlyMap<string, TimelineHistoryCursorView>;
+  }>();
   const documentForeground = useDocumentForeground();
+  const attentionProfile = state.activeProfile;
+  const sidebarReadOwner = attentionProfile === undefined ? undefined : JSON.stringify([
+    attentionProfile.serverId, attentionProfile.id, attentionProfile.origin, attentionProfile.deviceId, state.snapshot.generation.toString()
+  ]);
   const attentionThroughCursor = activeSession !== undefined
     && state.connectionState === "connected"
     && activeChatExposed
     && activeBackend?.capabilities.get("session.attention")?.supported === true
     ? viewerAttentionCursorWhenHistoryReady(activeSession, state.snapshot.generation, timelineHistory, documentForeground)
     : undefined;
+  const viewedAttentionKey = activeSession && attentionThroughCursor ? sidebarAttentionReadKey(activeSession) : undefined;
+  useLayoutEffect(() => {
+    if (!sidebarReadOwner || !viewedAttentionKey || !attentionThroughCursor || document.visibilityState !== "visible" || !document.hasFocus()
+      || (filesChatScope !== undefined && visibleFilesChatRef.current !== filesChatScope)) return;
+    setSidebarReadAttention(current => {
+      const previous = current?.owner === sidebarReadOwner ? current.cursors : undefined;
+      const cursor = previous?.get(viewedAttentionKey);
+      if (cursor?.generation === attentionThroughCursor.generation && cursor.sequence >= attentionThroughCursor.sequence) return current;
+      const cursors = new Map(previous);
+      cursors.delete(viewedAttentionKey);
+      cursors.set(viewedAttentionKey, attentionThroughCursor);
+      if (cursors.size > 512) cursors.delete(cursors.keys().next().value!);
+      return { owner: sidebarReadOwner, cursors };
+    });
+  }, [sidebarReadOwner, viewedAttentionKey, attentionThroughCursor, filesChatScope]);
+  const sidebarReadSnapshot = useMemo(() => sidebarReadAttention && sidebarReadAttention.owner === sidebarReadOwner
+    ? { ...sidebarSnapshot, sessions: projectSidebarReadAttention(sidebarSnapshot.sessions, sidebarReadAttention.cursors) }
+    : sidebarSnapshot, [sidebarReadAttention, sidebarReadOwner, sidebarSnapshot]);
   const activeAttentionAckKey = state.activeProfile === undefined
     || activeSession === undefined
     || attentionThroughCursor === undefined
@@ -1430,6 +1457,12 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       const delayMs = attentionAckRetryTrackerRef.current.failed(key, error);
       if (delayMs === undefined) {
         if (retrySessionAttentionAcknowledgement(error)) acknowledgedAttentionRef.current.delete(key);
+        else if (viewedAttentionKey) setSidebarReadAttention(current => {
+          if (!current || current.owner !== sidebarReadOwner || current.cursors.get(viewedAttentionKey) !== attentionThroughCursor) return current;
+          const cursors = new Map(current.cursors);
+          cursors.delete(viewedAttentionKey);
+          return { owner: current.owner, cursors };
+        });
         return;
       }
       acknowledgedAttentionRef.current.delete(key);
@@ -1445,7 +1478,9 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     activeSession,
     attentionAckRetryRevision,
     attentionThroughCursor,
-    filesChatScope
+    filesChatScope,
+    sidebarReadOwner,
+    viewedAttentionKey
   ]);
   useEffect(() => () => {
     const retry = attentionAckRetryTimerRef.current;
@@ -3140,9 +3175,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         renderTaskPalette={renderTaskPalette}
         appShortcutOverrides={shortcutOverrides}
         groupNavigation={<><TaskSharingNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerNetworkNavigation controller={controller} onClose={closeNavigation} /></>}
-        snapshot={sidebarSnapshot}
+        snapshot={sidebarReadSnapshot}
         pairedDraftSessionIds={state.pairedDraftSessionIds}
         activeSessionId={creatingNewSession ? undefined : activeSession?.id}
+        viewedAttentionSessionId={viewedAttentionKey ? activeSession?.id : undefined}
         route={state.route}
         locale={state.effectiveLocale}
         messageSearchSort={state.preferences.messageSearchSort}

@@ -18,6 +18,7 @@ import {
   normalizeSidebarDisplayPreferences,
   normalizeSidebarSessionInfoFields,
   promoteNewPinnedSidebarIds,
+  projectSidebarReadAttention,
   reconcileSidebarDoneAttentionVisibility,
   retrySessionAttentionAcknowledgement,
   SessionAttentionAcknowledgementRetryTracker,
@@ -25,6 +26,7 @@ import {
   sessionAttentionAcknowledgementRetryDelayMs,
   sidebarContentFilterCount,
   sidebarGroupIndicatorState,
+  sidebarAttentionReadKey,
   sidebarSessionIndicatorState,
   sidebarSessionNaturalPriority,
   sidebarOwnerLayoutFor,
@@ -412,6 +414,20 @@ describe("sidebar task sorting", () => {
     expect(retry.begin("session\u0000cursor-51")).toBe(false);
     retry.activate(undefined);
     expect(retry.release("session\u0000cursor-51")).toBe(false);
+  });
+
+  it("keeps viewed completion clear across delayed snapshots and leaves newer or rebound attention visible", () => {
+    const task = { ...session("task", "idle", 10), attention: attention("done", true, 50n) };
+    const cursors = new Map([[sidebarAttentionReadKey(task), task.attention.attentionCursor]]);
+    const earlier = { ...task, attention: attention("done", true, 49n) };
+    const newer = { ...task, attention: attention("done", true, 51n) };
+    const error = { ...task, attention: attention("error", true, 49n) };
+    const rebound = { ...task, generation: task.generation + 1n };
+    const newEpoch = { ...task, attention: { ...task.attention,
+      attentionCursor: { ...task.attention.attentionCursor, generation: 99n } } };
+    expect(projectSidebarReadAttention([earlier, task, newer, error, rebound, newEpoch], cursors).map(item => item.attention?.unread))
+      .toEqual([false, false, true, true, true, true]);
+    expect(task.attention.unread).toBe(true);
   });
 
   it("waits for a fresh projection after a Connect RPC cursor conflict while retrying availability failures", () => {

@@ -342,6 +342,7 @@ export interface SidebarProps {
   readonly snapshot: AppSnapshot;
   readonly pairedDraftSessionIds?: ReadonlySet<string>;
   readonly activeSessionId?: string;
+  readonly viewedAttentionSessionId?: string;
   readonly route: AppRoute;
   readonly locale: string;
   readonly messageSearchSort: ConversationSearchSort;
@@ -784,7 +785,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   } satisfies Pick<SidebarPriorityContext, "visibleDoneAttentionKeys" | "awaitingSessionIds">;
   advanceSidebarViewedPriority(priorityStateRef.current, activeSession, Date.now(), priorityCaptureContext);
   const priorityContext: SidebarPriorityContext = {
-    viewedSessionId: activeSession?.id,
+    viewedSessionId: props.viewedAttentionSessionId,
     visibleDoneAttentionKeys: attentionVisibility.visibleAttentionKeys,
     awaitingSessionIds,
     activeCollaborationLeadSessionIds,

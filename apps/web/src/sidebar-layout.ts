@@ -707,6 +707,21 @@ export function sessionAttentionAcknowledgementKey(
   ]);
 }
 
+export function sidebarAttentionReadKey(session: Pick<SessionView, "id" | "backendId" | "targetId" | "generation">): string {
+  return JSON.stringify([session.id, session.backendId, session.targetId, session.generation.toString()]);
+}
+
+export function projectSidebarReadAttention(sessions: readonly SessionView[], cursors: ReadonlyMap<string, TimelineHistoryCursorView>): readonly SessionView[] {
+  if (!cursors.size) return sessions;
+  return sessions.map(session => {
+    const attention = session.attention;
+    if (!attention?.unread || attention.kind === "error") return session;
+    const seen = cursors.get(sidebarAttentionReadKey(session)), current = attention.attentionCursor;
+    return seen?.generation === current.generation && seen.sequence >= current.sequence
+      ? { ...session, attention: { ...attention, unread: false } } : session;
+  });
+}
+
 export function visibleSidebarAttention(
   session: SessionView,
   context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys"> = {}

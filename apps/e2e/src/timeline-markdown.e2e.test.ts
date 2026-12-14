@@ -6,7 +6,7 @@ import { isPrivateLanHost } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { TerminalProvider } from "@joko/tool-terminal";
 import { chromium, type Browser, type Locator, type Page } from "playwright-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -26,6 +26,55 @@ describe("mounted Timeline Markdown documents", () => {
       await fixture?.close({ removeRoot: true });
       fixture = undefined;
     }
+  });
+
+  mountedIt("keeps background task attention visible and preserves the viewed cursor when leaving before its receipt", { timeout: 90_000 }, async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.attention", supported: true }] };
+    const active = fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, profiles: [profile] });
+    const manager = await active.pair("Task attention observer"), store = active.application.store;
+    const createTask = async (displayName: string) => sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ backendId: profile.id, targetId: active.targetId(), displayName })));
+    const original = await createTask("Original attention task"), other = await createTask("Other attention task");
+    const read = async () => (await manager.clients.session.getSession({ sessionId: original })).session?.attention;
+    const send = (text: string) => submit(manager.clients.operation, manager.connectionId,
+      sendInputMutation(original, BigInt(store.getSession(original).descriptor.binding.generation), text));
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.addInitScript(() => {
+      let foreground = false;
+      document.hasFocus = () => foreground;
+      window.addEventListener("joko-test-foreground", () => { foreground = true; window.dispatchEvent(new Event("focus")); });
+    });
+    await page.goto(`${active.baseUrl}/#/tasks/${encodeURIComponent(original)}`);
+    await pairMountedNode(page, active, "Attention browser");
+    const indicator = page.locator(`.sidebar .session-row:has([data-session-id="${original}"]) [data-sidebar-right-status="done"]`).first();
+    const host = active.application.sessionHost, mutate = host.mutate.bind(host);
+    let release!: () => void, claims = 0;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(host, "mutate").mockImplementation(async mutation => {
+      if (mutation.kind === "acknowledgeSessionAttention") { claims++; await hold; }
+      return mutate(mutation);
+    });
+    try {
+      await send("Complete while this task is in the background");
+      const first = await waitFor(read, value => value?.unread === true, "the first unread attention cursor");
+      await indicator.waitFor();
+      expect(claims).toBe(0);
+      await page.evaluate(() => window.dispatchEvent(new Event("joko-test-foreground")));
+      await expect.poll(() => claims).toBe(1);
+      await indicator.waitFor({ state: "hidden" });
+      await page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, other);
+      await page.getByRole("main", { name: "Other attention task", exact: true }).waitFor();
+      expect(await indicator.isVisible()).toBe(false);
+      expect(await read()).toMatchObject({ unread: true, attentionCursor: first?.attentionCursor });
+      release();
+      await waitFor(read, value => value?.unread === false, "the acknowledged original completion");
+      await send("Finish a newer turn after leaving the original task");
+      await waitFor(read, value => value?.unread === true && value.attentionCursor!.sequence > first!.attentionCursor!.sequence,
+        "the distinct newer unread cursor");
+      await indicator.waitFor();
+      expect(claims).toBe(1);
+    } finally { release(); }
   });
 
   mountedIt("holds an oversized streaming reply at its start and honors manual reading and jump to latest", { timeout: 100_000 }, async () => {
