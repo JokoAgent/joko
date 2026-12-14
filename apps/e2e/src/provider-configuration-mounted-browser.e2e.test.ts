@@ -189,6 +189,18 @@ describe("mounted Provider configuration", () => {
     await choose("OpenAI Chat Completions · /api/v1");
     await expect.poll(read, { timeout: 10_000 }).toMatchObject({ catalogInterfaceId: "openrouter-openai-completions" });
     expect(providers.resolveInferenceRoute("codex", providerId, modelId)).toMatchObject({ api: "openai-completions", baseUrl: base });
+
+    const store = fixture!.application.store, backend = store.getBackend("codex").descriptor;
+    store.upsertBackend({ ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!, protocols: ["openai-responses"] } });
+    expect(await read()).toMatchObject({ catalogInterfaceId: "openrouter-openai-completions", catalogInterfaceUnavailable: true });
+    expect(providers.resolveInferenceRoute("codex", providerId, modelId)).toBeUndefined();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, fixture!.baseUrl);
+    await page.locator(".provider-master-row", { hasText: label }).click();
+    await page.getByText("The catalog interface for Routed model on Codex is unavailable.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: `Edit ${label}`, exact: true }).waitFor();
+    store.upsertBackend(backend);
+
     await page.reload({ waitUntil: "domcontentloaded" });
     await reconnectSavedMountedNode(page, fixture!.baseUrl);
     await open();

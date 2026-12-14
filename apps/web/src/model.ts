@@ -4188,6 +4188,7 @@ export interface ProviderModelConfigurationView {
   readonly name: string;
   readonly endpoint?: string;
   readonly catalogInterfaceId?: string;
+  readonly catalogInterfaceUnavailable?: boolean;
   readonly mode?: string;
   readonly compatibility?: ProviderCompatibilityView;
   readonly reasoning: boolean;

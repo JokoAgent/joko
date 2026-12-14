@@ -12018,11 +12018,11 @@ function mapProviderRuntimeConfiguration(item: NativeProviderDescriptor): contra
       environmentName: value.env,
       credentialReferenceId: bindings[value.env] ?? ""
     })),
-    models: provider.models.map(mapProviderModelConfiguration)
+    models: provider.models.map(model => mapProviderModelConfiguration(model, item.unavailableCatalogModels?.has(model.id)))
   });
 }
 
-function mapProviderModelConfiguration(item: PiManagedModel): contract.ProviderModelConfiguration {
+function mapProviderModelConfiguration(item: PiManagedModel, catalogInterfaceUnavailable?: boolean): contract.ProviderModelConfiguration {
   const sampling = asRecord(item.samplingParams);
   const compat = asRecord(item.compat);
   return create(contract.ProviderModelConfigurationSchema, {
@@ -12032,6 +12032,7 @@ function mapProviderModelConfiguration(item: PiManagedModel): contract.ProviderM
     apiCompatibility: item.api === undefined ? undefined : protoProviderApi(item.api),
     endpoint: item.baseUrl,
     catalogInterfaceId: item.catalogInterfaceId,
+    catalogInterfaceUnavailable: catalogInterfaceUnavailable || undefined,
     defaultEffort: item.discoveredMetadata === undefined || item.metadataOverrides?.includes("defaultEffort") ? item.defaultEffort : undefined,
     reasoning: item.reasoning ?? false,
     supportsFastMode: item.supportsFastMode === true,

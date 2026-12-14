@@ -22706,6 +22706,7 @@ function mapProviderModelConfiguration(model: ProviderModelConfiguration): Provi
     name: model.displayName,
     ...(model.endpoint === undefined ? {} : { endpoint: model.endpoint }),
     ...(model.catalogInterfaceId === undefined ? {} : { catalogInterfaceId: model.catalogInterfaceId }),
+    ...(model.catalogInterfaceUnavailable === true ? { catalogInterfaceUnavailable: true } : {}),
     ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }),
     ...(model.mode === undefined ? {} : { mode: model.mode }),
     ...(model.apiCompatibility === undefined ? {} : { compatibility: providerCompatibility(model.apiCompatibility) }),

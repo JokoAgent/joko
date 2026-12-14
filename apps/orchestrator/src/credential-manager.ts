@@ -1131,6 +1131,7 @@ export interface ProviderDescriptor extends Omit<ManagedProviderEntry, "credenti
   readonly authenticationState: ProviderAuthenticationState;
   readonly credentialExpiresAt?: number;
   readonly supportsModelRefresh?: boolean;
+  readonly unavailableCatalogModels?: ReadonlySet<string>;
   readonly capabilities?: ReadonlySet<string>;
   readonly accountBalanceRevision?: string;
   readonly loginMethods?: readonly ProviderLoginMethod[];
@@ -1753,10 +1754,21 @@ export class ProviderCatalogManager {
           const prior = previousModels.get(model.id);
           const saved = saveDiscoveredModelConfiguration(sameSource ? prior : undefined, model);
           const base = declaredProvider.baseUrl ?? "";
+          const priorEffective = sameRoute && previous && prior?.catalogInterfaceId
+            ? resolveCatalogInterface(previous, prior, prior.catalogInterfaceId, backend, backendKind) : undefined;
           const legacySelection = sameRoute && catalogPresetId === previous?.provider.catalogPresetId
-            && comparableCatalogEndpoint(saved.baseUrl ?? base) === comparableCatalogEndpoint(prior?.baseUrl ?? base)
-            && (saved.api ?? declaredProvider.api) === (prior?.api ?? declaredProvider.api) ? prior?.catalogInterfaceId : undefined;
-          return resolveSavedCatalogInterface(declaredRuntime, saved, model.catalogInterfaceId ?? legacySelection, backend, backendKind);
+            && [prior, priorEffective].some(candidate => candidate !== undefined
+              && comparableCatalogEndpoint(saved.baseUrl ?? base) === comparableCatalogEndpoint(candidate.baseUrl ?? base)
+              && (saved.api ?? declaredProvider.api) === (candidate.api ?? declaredProvider.api)) ? prior?.catalogInterfaceId : undefined;
+          const selection = model.catalogInterfaceId ?? legacySelection;
+          if (!selection) {
+            const { catalogInterfaceId: _cleared, ...manual } = saved;
+            return manual;
+          }
+          const effective = resolveCatalogInterface(declaredRuntime, saved, selection, backend, backendKind);
+          if (effective) return effective;
+          if (selection === legacySelection) return { ...saved, catalogInterfaceId: selection };
+          throw new Error("The requested model interface is unavailable on this Provider route.");
         }) };
         return { ...runtime, provider, supportsDeferredTools: this.#savedDeferredTools({ ...runtime, provider }, previous),
           upstreamListing: sameSource ? previous?.upstreamListing : undefined,
@@ -1879,7 +1891,7 @@ export class ProviderCatalogManager {
     const configured = entry.provider.models.find((candidate) => candidate.id === normalizedModelId);
     if (configured === undefined) return false;
     const model = this.#publicModelDefaults(entry, configured);
-    if (!inferenceModelMatchesPurpose(model, options.purpose)) return false;
+    if (!model || !inferenceModelMatchesPurpose(model, options.purpose)) return false;
     const api = model.api ?? entry.provider.api;
     if (api !== "anthropic-messages" && api !== "openai-responses" && api !== "openai-completions") return false;
     if (options.requireImages === true && !(this.#modelImageInputOverride?.(backendId, normalizedProviderId, normalizedModelId) ?? model.input?.includes("image"))) return false;
@@ -1906,6 +1918,8 @@ export class ProviderCatalogManager {
     const normalizedModelId = nonBlank(modelId, "Inference model ID");
     if (!this.hasInferenceModel(backendId, normalizedProviderId, normalizedModelId, options)) return undefined;
     const entry = this.#entries.get(managedProviderKey(backendId, normalizedProviderId))!;
+    const saved = entry.provider.models.find(model => model.id === normalizedModelId)!;
+    const projected = saved.catalogInterfaceId ? this.#publicModelDefaults(entry, saved) : undefined;
     const references = new Set<string>();
     if (entry.provider.apiKeyEnv !== undefined) {
       const reference = entry.credentialBindings[entry.provider.apiKeyEnv];
@@ -1929,7 +1943,8 @@ export class ProviderCatalogManager {
     return {
       generationId: createHash("sha256").update(JSON.stringify([
         backendId, entry.version.toString(), normalizedProviderId, normalizedModelId, generations,
-        ...(imageInput === undefined ? [] : [imageInput])
+        ...(imageInput === undefined ? [] : [imageInput]),
+        ...(projected === undefined ? [] : [saved.catalogInterfaceId, projected.api ?? entry.provider.api, projected.baseUrl ?? entry.provider.baseUrl])
       ])).digest("hex")
     };
   }
@@ -1954,7 +1969,7 @@ export class ProviderCatalogManager {
     const configured = entry.provider.models.find((candidate) => candidate.id === normalizedModelId);
     if (configured === undefined) return undefined;
     const model = this.#publicModelDefaults(entry, configured);
-    if (!inferenceModelMatchesPurpose(model, options.purpose)
+    if (!model || !inferenceModelMatchesPurpose(model, options.purpose)
       || options.purpose === "audio_realtime" && !this.hasInferenceModel(backendId, providerId, modelId, options)) return undefined;
     const api = model.api ?? entry.provider.api;
     if (api !== "anthropic-messages" && api !== "openai-responses" && api !== "openai-completions") return undefined;
@@ -2777,6 +2792,15 @@ export class ProviderCatalogManager {
         modelId: modelId?.trim() ?? ""
       };
     }
+    const requestedModel = modelId?.trim() ?? "";
+    const configuredModel = requestedModel.length > 0
+      ? entry.provider.models.find(model => model.id === requestedModel)
+      : entry.provider.models.find(model => this.#modelEnabled(entry.backendId, entry.provider.id, model.id) !== false)
+        ?? entry.provider.models[0];
+    const selectedModel = configuredModel && this.#publicModelDefaults(entry, configuredModel);
+    if (configuredModel && !selectedModel) return {
+      ok: false, code: "invalid_request", httpStatus: 0, latencyMs: 0, detail: "The selected catalog interface is unavailable on this Backend.", modelId: configuredModel.id
+    };
     const headers: Record<string, string> = {};
     for (const [headerName, source] of Object.entries(entry.provider.headers ?? {})) {
       const reference = entry.credentialBindings[source.env];
@@ -2829,11 +2853,6 @@ export class ProviderCatalogManager {
         };
       }
     }
-    const requestedModel = modelId?.trim() ?? "";
-    const selectedModel = requestedModel.length > 0
-      ? entry.provider.models.find(model => model.id === requestedModel)
-      : entry.provider.models.find(model => this.#modelEnabled(entry.backendId, entry.provider.id, model.id) !== false)
-        ?? entry.provider.models[0];
     const probeBaseUrl = selectedModel?.baseUrl ?? entry.provider.baseUrl;
     const probeApi = selectedModel?.api ?? entry.provider.api;
     const result = await testProviderEndpointConnection({
@@ -2877,7 +2896,7 @@ export class ProviderCatalogManager {
         const models = entry.provider.models.filter((model) => this.#modelEnabled(entry.backendId, entry.provider.id, model.id)
           && input.modelEnabled?.(entry.provider.id, model.id) !== false).flatMap((model): PiManagedModel[] => {
             const projected = this.#publicModelDefaults(entry, model, "pi");
-            if (!isManagedChatModel(projected)) return [];
+            if (!projected || !isManagedChatModel(projected)) return [];
             if (model !== responsesModel) return [projected];
             return [{ ...projected, api: "openai-responses" }];
           });
@@ -2963,10 +2982,15 @@ export class ProviderCatalogManager {
     return undefined;
   }
 
-  #publicModelDefaults(entry: ManagedProviderEntry, model: PiManagedModel, kind?: string): PiManagedModel {
-    if (model.discoveredMetadata === undefined) return model;
-    return publicDiscoveryDefaults(model, model.baseUrl ?? entry.provider.baseUrl, kind ?? this.#catalogBackendKind(entry.backendId),
-      model.api ?? entry.provider.api);
+  #publicModelDefaults(entry: ManagedProviderEntry, model: PiManagedModel, kind?: string): PiManagedModel | undefined {
+    const selection = model.catalogInterfaceId;
+    if (!selection && model.discoveredMetadata === undefined) return model;
+    const backend = selection ? this.#store.listBackends().find(({ descriptor }) => descriptor.id === entry.backendId)?.descriptor : undefined;
+    const backendKind = kind ?? backend?.adapterKind ?? this.#catalogBackendKind(entry.backendId);
+    const effective = selection ? resolveCatalogInterface(entry, model, selection, backend,
+      isClaudeProviderBackend(backendKind) ? "claude-code" : backendKind) : model;
+    if (!effective || effective.discoveredMetadata === undefined) return effective;
+    return publicDiscoveryDefaults(effective, effective.baseUrl ?? entry.provider.baseUrl, backendKind, effective.api ?? entry.provider.api);
   }
 
   #descriptor(entry: ManagedProviderEntry, native = entry.backendId === this.#nativeBackendId ? this.#nativeEntries.get(entry.provider.id) : undefined): ProviderDescriptor {
@@ -2990,10 +3014,18 @@ export class ProviderCatalogManager {
     else authenticationState = "authenticated";
     const { upstreamListing: _listing, glmRealtimeSource: _voice, supportsDeferredTools, ...descriptor } = entry;
     const kind = this.#catalogBackendKind(entry.backendId);
+    const unavailableCatalogModels = new Set<string>();
+    const models = entry.provider.models.map(model => {
+      const effective = this.#publicModelDefaults(entry, model, kind);
+      if (effective) return effective;
+      unavailableCatalogModels.add(model.id);
+      return model;
+    });
     return {
       ...descriptor,
       ...(supportsDeferredTools === true && isClaudeProviderBackend(kind) && usesSingleMessagesRoute(entry.provider) ? { supportsDeferredTools } : {}),
-      provider: { ...entry.provider, requestPath: entry.requestPath, models: entry.provider.models.map(model => this.#publicModelDefaults(entry, model, kind)) },
+      provider: { ...entry.provider, requestPath: entry.requestPath, models },
+      ...(unavailableCatalogModels.size ? { unavailableCatalogModels } : {}),
       ...(native === undefined ? {
         supportsLogout: Object.keys(entry.credentialBindings).length > 0
       } : {
@@ -3521,23 +3553,27 @@ function isClaudeProviderBackend(kind: string): boolean {
   return kind === "claude-code" || kind === "claude-agent-sdk-stdio";
 }
 
-function resolveSavedCatalogInterface(runtime: ManagedProviderRuntimeInput, saved: PiManagedModel, selection: string | undefined,
-  backend: BackendDescriptor | undefined, backendKind: string): PiManagedModel {
-  const { catalogInterfaceId: _priorSelection, ...model } = saved;
-  if (!selection) return model;
+function resolveCatalogInterface(runtime: ManagedProviderRuntimeInput, model: PiManagedModel, selection: string,
+  backend: BackendDescriptor | undefined, backendKind: string): PiManagedModel | undefined {
   const { baseUrl, api, catalogPresetId } = runtime.provider;
   const support = backend?.providerRuntimeSupport;
   const catalog = catalogPresetId ?? (baseUrl === undefined ? undefined : publicProviderCatalogId(baseUrl));
-  if (!baseUrl || !catalog || !support || runtime.requestPath !== undefined) throw new Error("This Provider route cannot select a catalog interface.");
+  if (!baseUrl || !catalog || runtime.requestPath !== undefined) return undefined;
   const endpoint = comparableCatalogEndpoint(baseUrl);
-  const candidates = publicProviderInterfaces(catalog, baseUrl, model.id).filter(profile =>
-    support.protocols.some(protocol => protocol === profile.api)
-    && isSameOriginModelEndpoint(baseUrl, profile.baseUrl)
+  const sameOrigin = publicProviderInterfaces(catalog, baseUrl, model.id).filter(profile => isSameOriginModelEndpoint(baseUrl, profile.baseUrl));
+  if (backend === undefined) {
+    // Pi assembles its startup snapshot before a new instance can publish its runtime support.
+    const savedEndpoint = comparableCatalogEndpoint(model.baseUrl ?? baseUrl);
+    return sameOrigin.some(profile => (selection === "auto" || profile.id === selection) && profile.api === (model.api ?? api)
+      && comparableCatalogEndpoint(profile.baseUrl) === savedEndpoint) ? model : undefined;
+  }
+  if (!support) return undefined;
+  const candidates = sameOrigin.filter(profile => support.protocols.some(protocol => protocol === profile.api)
     && (endpoint === comparableCatalogEndpoint(profile.baseUrl) || support.fields.includes("model_endpoint")));
   const profile = selection === "auto" ? preferredPublicProviderInterface(candidates, baseUrl, backendKind, model.id)
     ?? candidates.find(item => item.api === api && comparableCatalogEndpoint(item.baseUrl) === endpoint)
     : candidates.find(item => item.id === selection);
-  if (!profile) throw new Error("The requested model interface is unavailable on this Provider route.");
+  if (!profile) return undefined;
   return { ...model, catalogInterfaceId: selection, api: profile.api === api ? undefined : support.protocols.find(protocol => protocol === profile.api),
     baseUrl: comparableCatalogEndpoint(profile.baseUrl) === endpoint ? undefined : profile.baseUrl };
 }

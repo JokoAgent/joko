@@ -4415,6 +4415,8 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     ? undefined
     : providerApiKeyAlternative(snapshot, availableProviders, loginTarget);
   const selectedProvider = selectedProviderEntry?.provider;
+  const unavailableInterfaces = selectedProvider?.runtimes.flatMap(runtime =>
+    runtime.models.filter(model => model.catalogInterfaceUnavailable).map(model => ({ runtime, model }))) ?? [];
   const hasTaskModelGroups = snapshot.settings.taskModelGroupsAvailable === true && controller.providerGroups?.taskModels !== undefined;
   const effectiveSelectedItem = selectedItem === "credentials"
       || selectedItem === "usage"
@@ -4717,6 +4719,12 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
             />)}
           </header>
           {!selectedProviderEnabled && <div className="provider-detail__banner"><span>{t("settings.providerDisabledBody")}</span><Button onClick={() => runAction(`enable-provider:${selectedProviderEntry!.id}`, () => setSelectedProviderEnabled(true))}>{t("settings.providerEnableAction")}</Button></div>}
+          {unavailableInterfaces.length > 0 && <div className="provider-detail__banner" role="status">
+            <ul>{unavailableInterfaces.map(({ runtime, model }) => <li key={`${runtime.backendId}:${model.modelId}`}>
+              {t("settings.modelAdvanced.interfaceUnavailable", { model: model.name, backend: snapshot.backends.find(backend => backend.id === runtime.backendId)?.name ?? runtime.backendId })}
+            </li>)}</ul>
+            {providerConfigurationEditable(selectedProvider) && <Button onClick={() => setEditor(selectedProvider)}>{t("settings.editProvider", { name: selectedProvider.name })}</Button>}
+          </div>}
           {connectionTestFeedback?.providerKey === selectedProviderEntry!.id && <div className={cx("provider-detail__banner", !connectionTestFeedback.ok && "provider-detail__banner--error")} role={connectionTestFeedback.ok ? "status" : "alert"}><span>{connectionTestFeedback.ok ? t("settings.connectionTestPassed", { ms: connectionTestFeedback.latencyMs }) : t("settings.connectionTestFailed", { code: connectionTestFeedback.code, detail: connectionTestFeedback.detail || connectionTestFeedback.code })}</span></div>}
           {selectedProviderEnabled && providerRuntime?.error !== undefined && <div className="provider-detail__banner provider-detail__banner--error" role="alert"><span>{providerRuntime.error}</span>{providerRuntime.supportsModelRefresh === true && <Button disabled={refreshingProviderKey !== undefined} onClick={() => void refreshModels(selectedProviderEntry!)}>{t("common.retry")}</Button>}</div>}
           {selectedProviderEnabled && <div className="provider-detail__scroll">

@@ -227,6 +227,8 @@ message ProviderModelConfiguration {
   // The chosen public interface for this model on this Backend. "auto" uses
   // its catalog preference, and an empty value restores manual route settings.
   optional string catalog_interface_id = 23;
+  // Read only. The saved interface currently has no usable route on this Backend.
+  optional bool catalog_interface_unavailable = 24;
 }
 
 enum ProviderModelInheritedField {

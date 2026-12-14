@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { GEMINI_CHAT_ENDPOINT } from "@joko/contracts";
-import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
+import { subscriptionFingerprint, subscriptionPrincipal, type ProviderRuntimeProtocol } from "@joko/core";
 import { OperationalStore } from "@joko/store";
 import { piProviderModel, provisionManagedCatalog, type PiManagedModel } from "@joko/adapter-pi";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -467,6 +467,10 @@ describe("ProviderCatalogManager", () => {
       providerId, displayName, kind: "custom_endpoint", enabled: true, expectedVersion: catalog.listConfigurations()[0]?.version ?? 0n, runtimes
     });
     const read = (backendId: string) => catalog.resolveInferenceRoute(backendId, providerId, modelId);
+    const advertise = (backendId: string, protocols: readonly ProviderRuntimeProtocol[]) => {
+      const current = store.getBackend(backendId).descriptor;
+      store.upsertBackend({ ...current, providerRuntimeSupport: { ...current.providerRuntimeSupport!, protocols } });
+    };
     await save(configured);
     expect(read(pi.backendId)).toMatchObject({ api: "openai-completions", baseUrl: base + "/v1", authorization: "Bearer pi-key" });
     expect(read(codex.backendId)).toMatchObject({ api: "openai-responses", baseUrl: base + "/v1", authorization: "Bearer codex-instance-key" });
@@ -475,14 +479,45 @@ describe("ProviderCatalogManager", () => {
     expect(piModel).toMatchObject({ id: modelId, api: "openai-completions", baseUrl: base + "/v1" });
     expect(piModel).not.toHaveProperty("catalogInterfaceId");
 
+    advertise(pi.backendId, ["anthropic-messages"]);
+    const rebuiltPi = await catalog.createPiGenerationSnapshot({ snapshotsRoot: join(root, "pi-route") });
+    expect(rebuiltPi.catalogGeneration).toBe(native.catalogGeneration);
+    expect(rebuiltPi.agentHome).not.toBe(native.agentHome);
+    expect(JSON.parse(await readFile(join(rebuiltPi.agentHome, "models.json"), "utf8")).providers[providerId]).toMatchObject({
+      api: "anthropic-messages", baseUrl: base, models: [{ id: modelId }]
+    });
+    expect(read(pi.backendId)).toMatchObject({ api: "anthropic-messages", baseUrl: base });
+    advertise(pi.backendId, routes[0].protocols);
+
+    const initialRevision = catalog.listConfigurations()[0]?.version;
+    const oldRoute = read(codex.backendId)!;
+    advertise(codex.backendId, ["openai-completions"]);
+    expect(read(codex.backendId)).toMatchObject({ api: "openai-completions", authorization: "Bearer codex-instance-key" });
+    expect(read(codex.backendId)?.generationId).not.toBe(oldRoute.generationId);
+    expect(catalog.listConfigurations()[0]?.version).toBe(initialRevision);
+    const { catalogInterfaceId: automatic, ...oldEditorAutoModel } = catalog.get(codex.backendId, providerId).provider.models[0]!;
+    expect(automatic).toBe("auto");
+    await save([pi, { ...codex, provider: { ...codex.provider, models: [oldEditorAutoModel] } }], "Renamed automatic router");
+    expect(catalog.get(codex.backendId, providerId).provider.models[0]?.catalogInterfaceId).toBe("auto");
+    advertise(codex.backendId, routes[1].protocols);
+    expect(read(codex.backendId)).toMatchObject({ api: "openai-responses", authorization: "Bearer codex-instance-key" });
+
     await save([pi, withModel(codex, { catalogInterfaceId: "openrouter-openai-completions" })]);
     catalog = open();
     const codexEntry = catalog.get(codex.backendId, providerId);
     expect(codexEntry.provider.models[0]).toMatchObject({ catalogInterfaceId: "openrouter-openai-completions", contextWindow: 64_000, defaultVisible: false });
     expect(read(codex.backendId)).toMatchObject({ api: "openai-completions", authorization: "Bearer codex-instance-key" });
     const { catalogInterfaceId: _unknownToOldEditor, ...legacyModel } = codexEntry.provider.models[0]!;
+    advertise(codex.backendId, ["openai-responses"]);
+    expect(read(codex.backendId)).toBeUndefined();
+    expect(catalog.get(codex.backendId, providerId).unavailableCatalogModels).toEqual(new Set([modelId]));
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    expect(await catalog.testProviderConnection(codex.backendId, providerId, modelId, fetch)).toMatchObject({ ok: false, code: "invalid_request" });
+    expect(fetch).not.toHaveBeenCalled();
     await save([pi, { ...codex, provider: { ...codex.provider, models: [legacyModel] } }], "Renamed router");
     expect(catalog.get(codex.backendId, providerId).provider.models[0]?.catalogInterfaceId).toBe("openrouter-openai-completions");
+    expect(read(codex.backendId)).toBeUndefined();
+    advertise(codex.backendId, routes[1].protocols);
     const before = read(codex.backendId);
     for (const invalid of [withModel(codex, { catalogInterfaceId: "opencode-go-openai-completions" }),
       withModel(codex, { catalogInterfaceId: "openrouter-anthropic-messages" }), { ...codex, requestPath: "/custom" }]) {
