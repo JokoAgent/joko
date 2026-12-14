@@ -50,7 +50,7 @@ const evidenceSteps = {
   "inspect-new-task-model-favorites": { action: "model-picker", assertions: ["original-project-selected", "matching-provider-only", "two-effort-and-speed-labels", "no-new-session"] },
   "confirm-cross-project-import": { action: "external-import", assertions: ["source-filters", "two-projects-selected", "no-adoption-before-confirmation", "running-batch-visible"] },
   "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] },
-  "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "accepted-input-restored-after-earlier-answer", "no-dispatch-while-paused"] },
+  "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "persisted-input-after-earlier-answer-before-and-after-reopen", "no-dispatch-while-paused"] },
   "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
   "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] }
 } as const;
@@ -68,7 +68,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
-  | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "recovered-accepted-input" | "recovered-canonical-input"
+  | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -881,12 +881,16 @@ async function runNativeScenario(): Promise<void> {
   const admitted = (await waitFor(async () => acceptedRows(), rows => rows.length === 1 && rows[0]?.state === "accepted", "one host admission while the queue is paused"))[0]!;
   expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(mobileConnections[0]!.id);
   const timelineInput = (item: AndroidUiNode) => item.resourceId?.endsWith("message.userBody") === true && shows(item, recoveryInput);
-  const acceptedPosition = async (): Promise<void> => {
-    const items = await waitFor(nodes, visible => visible.some(timelineInput)
-      && visible.some(item => item.resourceId?.endsWith("task.pending-send.accepted-receipt") === true && shows(item, "Accepted by Joko"))
+  const persistedReceipt = (item: AndroidUiNode) => item.resourceId?.endsWith("task.pending-send.accepted-receipt") === true && shows(item, "Accepted by Joko");
+  const acceptedPosition = async (frame: "persisted-accepted-input" | "recovered-accepted-input"): Promise<void> => {
+    // The host Queue can reduce the timeline viewport. Read the actual tail inside that viewport before judging the row.
+    await scrollToNode(persistedReceipt, "the persistent receipt below the previous turn", "later", "task.timeline");
+    const items = await waitFor(nodes, visible => visible.some(timelineInput) && visible.some(persistedReceipt)
       && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
     "the original accepted input in the native timeline", 25_000);
     const input = items.find(timelineInput)!;
+    expect(input.bounds.y1).toBeLessThan(items.find(persistedReceipt)!.bounds.y2);
+    await screenshot(frame);
     const original = items.find(item => shows(item, recoveryPreviousReply));
     if (original) {
       expect(original.bounds.y1).toBeLessThan(input.bounds.y1);
@@ -897,15 +901,14 @@ async function runNativeScenario(): Promise<void> {
       await scrollToNode(timelineInput, "the admitted input after its reply", "later", "task.timeline");
     }
   };
-  await acceptedPosition();
+  await acceptedPosition("persisted-accepted-input");
   await interaction("force-stop", () => adb("shell", "am", "force-stop", packageName));
   expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
   await launch();
   await tap("Saved nodes");
   await tap("Connect", true);
   await openFixtureTask(recoveryTitle);
-  await acceptedPosition();
-  await screenshot("recovered-accepted-input");
+  await acceptedPosition("recovered-accepted-input");
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId, item.state]))
     .toEqual([[admitted.id, admitted.operationId, admitted.runId, "accepted"]]);
   expect(current.adapter(profile.id).sendCalls.some(input => input.text === recoveryInput)).toBe(false);
@@ -914,6 +917,7 @@ async function runNativeScenario(): Promise<void> {
   await beginStep("settle-restored-input");
   expect((await submit(manager.clients.operation, manager.connectionId, resumeQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
   await waitFor(() => manager.clients.run.getRun({ runId: admitted.runId }), result => result.run?.state === RunState.SUCCEEDED, "the same Run after resuming the recovery queue");
+  await scrollToNode(item => shows(item, recoveryReply), "the single reply after the original acceptance", "later", "task.timeline");
   await waitFor(nodes, items => {
     const inputs = items.filter(timelineInput), reply = items.find(item => shows(item, recoveryReply));
     return inputs.length === 1 && !!reply && inputs[0]!.bounds.y1 < reply.bounds.y1 && !items.some(item => shows(item, "Accepted by Joko"));
@@ -982,7 +986,7 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
     await waitNode(node => node.enabled && node.contentDescription === "Remove", "the original photo is retained");
     await tap("Back to Joko", true);
     await openFixtureTask(title);
-    await waitNode(node => node.text === "CEDAR" || node.contentDescription === "CEDAR", "the original rendered code sample");
+    await scrollToNode(node => node.text === "CEDAR" || node.contentDescription === "CEDAR", "the original rendered code sample", "later", "task.timeline");
     expect((await nodes()).some(node => node.text === "Showing source. Open again to retry rendering.")).toBe(false);
     const name: WallpaperFrame = `wallpaper-${theme}-${image}`;
     const observation = await waitFor(async () => {
