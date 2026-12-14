@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { projectHomeDirectorySuffix } from "@joko/contracts";
 import type { RemoteFileTransportPort } from "@joko/remote-ssh";
 
 const MAX_PATH_LENGTH = 16_384;
@@ -7,9 +8,10 @@ const MAX_SCANNED_ENTRIES = 4_096;
 const MAX_DIRECTORIES = 200;
 const MAX_PATH_COMPONENTS = 256;
 
-export type RemoteHostDirectoryInspection =
-  | { readonly exists: true; readonly path: string }
-  | { readonly exists: false; readonly path: string };
+export interface RemoteHostDirectoryInspection {
+  readonly kind: "directory" | "file" | "missing";
+  readonly path: string;
+}
 
 /** Distinguishes a missing path from an inaccessible/broken one without trusting SFTP error text. */
 export async function inspectRemoteHostDirectory(
@@ -20,10 +22,11 @@ export async function inspectRemoteHostDirectory(
 ): Promise<RemoteHostDirectoryInspection> {
   if (requestedPath === "") throw new ConnectError("A remote project directory is required.", Code.InvalidArgument);
   validateRemoteHostDirectoryPath(requestedPath);
-  const components = requestedPath.split("/").filter(Boolean);
+  const suffix = projectHomeDirectorySuffix(requestedPath);
+  const components = (suffix ?? requestedPath).split("/").filter(Boolean);
   if (components.length > MAX_PATH_COMPONENTS) throw new ConnectError("The SSH Host path is too deep.", Code.InvalidArgument);
   signal.throwIfAborted(); assertCurrent();
-  let parent = await files.realpath("/", signal);
+  let parent = await files.realpath(suffix === undefined ? "/" : ".", signal);
   signal.throwIfAborted(); assertCurrent();
   if (!validRemotePath(parent) || (await files.stat(parent, signal)).kind !== "directory") {
     throw new ConnectError("The SSH Host root is unavailable.", Code.FailedPrecondition);
@@ -36,20 +39,24 @@ export async function inspectRemoteHostDirectory(
     if (entry === undefined) {
       const canonical = posix.join(parent, ...components.slice(index));
       validateRemoteHostDirectoryPath(canonical);
-      return { exists: false, path: canonical };
+      return { kind: "missing", path: canonical };
     }
-    if (entry.kind !== "directory" && entry.kind !== "symbolic_link") {
+    const last = index === components.length - 1;
+    if (entry.kind !== "directory" && entry.kind !== "symbolic_link" && !(last && entry.kind === "file")) {
       throw new ConnectError("The SSH Host path contains a non-directory entry.", Code.FailedPrecondition);
     }
     const resolved = await files.realpath(posix.join(parent, name), signal);
     signal.throwIfAborted(); assertCurrent();
-    if (!validRemotePath(resolved) || (await files.stat(resolved, signal)).kind !== "directory") {
+    const kind = validRemotePath(resolved) ? (await files.stat(resolved, signal)).kind : undefined;
+    signal.throwIfAborted(); assertCurrent();
+    if (last && kind === "file") return { kind: "file", path: resolved };
+    if (kind !== "directory") {
       throw new ConnectError("The SSH Host path is not an available directory.", Code.FailedPrecondition);
     }
     parent = resolved;
   }
   signal.throwIfAborted(); assertCurrent();
-  return { exists: true, path: parent };
+  return { kind: "directory", path: parent };
 }
 
 export interface RemoteHostDirectoryListing {
@@ -67,7 +74,16 @@ export async function listRemoteHostDirectories(
 ): Promise<RemoteHostDirectoryListing> {
   validateRemoteHostDirectoryPath(requestedPath);
   signal.throwIfAborted(); assertCurrent();
-  const canonicalPath = await files.realpath(requestedPath === "" ? "." : requestedPath, signal);
+  const suffix = projectHomeDirectorySuffix(requestedPath);
+  let directory = requestedPath;
+  if (suffix !== undefined) {
+    const home = await files.realpath(".", signal);
+    signal.throwIfAborted(); assertCurrent();
+    if (!validRemotePath(home)) throw new ConnectError("The SSH Host home is unavailable.", Code.FailedPrecondition);
+    directory = suffix === "" ? home : posix.join(home, suffix);
+    if (!validRemotePath(directory)) throw new ConnectError("The expanded SSH Host path is invalid.", Code.InvalidArgument);
+  }
+  const canonicalPath = await files.realpath(directory === "" ? "." : directory, signal);
   signal.throwIfAborted(); assertCurrent();
   if (!validRemotePath(canonicalPath) || (await files.stat(canonicalPath, signal)).kind !== "directory") {
     throw new ConnectError("The SSH Host path is not an available directory.", Code.FailedPrecondition);
@@ -100,8 +116,10 @@ export async function listRemoteHostDirectories(
 }
 
 export function validateRemoteHostDirectoryPath(requestedPath: string): void {
-  if (requestedPath !== "" && !validRemotePath(requestedPath)) {
-    throw new ConnectError("An absolute SSH Host directory path is required.", Code.InvalidArgument);
+  const suffix = projectHomeDirectorySuffix(requestedPath);
+  if (requestedPath !== "" && !validRemotePath(requestedPath)
+    && (requestedPath.length > MAX_PATH_LENGTH || suffix === undefined || !validRemotePath(`/${suffix}`))) {
+    throw new ConnectError("An absolute SSH Host path or home directory path is required.", Code.InvalidArgument);
   }
 }
 

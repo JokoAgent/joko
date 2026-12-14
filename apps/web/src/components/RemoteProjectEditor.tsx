@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
+import { projectHomeDirectorySuffix } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type {
   AppSnapshot,
@@ -364,15 +365,13 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
       if (result === undefined || !isCurrent(abort, owner, sourceKey) || draftVersionRef.current !== draftVersion
         || !currentSource(selected) || !inspectionMatchesSource(result.inspection, result.source)) return;
       const { source, inspection } = result;
-      const canonicalExisting = findExisting(inspection.path);
-      if (canonicalExisting !== undefined) { chooseExisting(canonicalExisting); return; }
-      if (source.kind === "devicePeer" && !("peer" in inspection)) return;
-      if (source.kind === "ssh" && !("hostId" in inspection)) return;
-      if ("peer" in inspection && inspection.kind === "file") {
+      if (inspection.kind === "file") {
         setInspectionError(t("remoteProject.pathIsFile", { path: inspection.path }));
         return;
       }
-      const missingDirectory = "hostId" in inspection ? !inspection.exists : inspection.kind === "missing";
+      const canonicalExisting = findExisting(inspection.path);
+      if (canonicalExisting !== undefined) { chooseExisting(canonicalExisting); return; }
+      const missingDirectory = inspection.kind === "missing";
       const draft: RemoteProjectDraft = source.kind === "ssh"
         ? {
             backendId, name: projectName(inspection.path),
@@ -470,7 +469,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
             <p>{t(sourceIsDevice ? "remoteProject.browseDeviceBody" : "remoteProject.browseBody")}</p>
             <label className="field"><span>{t("settings.remoteHosts.workspaceRoot")}</span>
               <div className="project-editor__path"><input id="remote-project-path" required value={path} disabled={busy}
-                placeholder={sourceIsDevice ? t("remoteProject.devicePathPlaceholder") : "/home/user/project"} onKeyDown={handlePathKey}
+                placeholder={sourceIsDevice ? t("remoteProject.devicePathPlaceholder") : "~/project"} onKeyDown={handlePathKey}
                 onChange={(event) => { clearInspection(); setSelectedExistingKey(undefined); setPath(event.target.value); }} />
                 <Button disabled={busy} onClick={() => browsePath(path.trim())}>{t("remoteProject.refresh")}</Button></div>
             </label>
@@ -541,6 +540,8 @@ function inspectionMatchesSource(
 }
 
 function validPathForSource(option: RemoteOption, path: string): boolean {
+  const windows = option.kind === "devicePeer" && (option.peer.platform === "win32" || option.peer.platform === "windows");
+  if (projectHomeDirectorySuffix(path, windows) !== undefined) return true;
   return option.kind === "ssh" ? path.startsWith("/") : absoluteDevicePath(path);
 }
 

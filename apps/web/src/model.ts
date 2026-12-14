@@ -577,6 +577,7 @@ export interface RemoteHostDirectoryInspectionView {
   readonly targetRevision: bigint;
   readonly hostRevision: bigint;
   readonly exists: boolean;
+  readonly kind: "directory" | "file" | "missing";
   readonly path: string;
 }
 

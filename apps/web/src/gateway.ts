@@ -2,7 +2,7 @@ import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bu
 import { materializeImageAttachment } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
+import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
@@ -12456,7 +12456,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     path: string,
     signal?: AbortSignal
   ): Promise<DevicePeerDirectoryListingView> {
-    if (!validDevicePeerRoute(peer) || (path !== "" && !absoluteDevicePeerPath(path))) {
+    if (!validDevicePeerRoute(peer) || (path !== "" && !absoluteDevicePeerPath(path) && projectHomeDirectorySuffix(path, true) === undefined)) {
       throw new GatewayError("A current Device peer route and host-native absolute directory are required.");
     }
     const scope = this.captureActionScope(signal);
@@ -12483,7 +12483,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     path: string,
     signal?: AbortSignal
   ): Promise<DevicePeerDirectoryInspectionView> {
-    if (!validDevicePeerRoute(peer) || !absoluteDevicePeerPath(path)) {
+    if (!validDevicePeerRoute(peer) || (!absoluteDevicePeerPath(path) && projectHomeDirectorySuffix(path, true) === undefined)) {
       throw new GatewayError("A current Device peer route and host-native absolute project directory are required.");
     }
     const scope = this.captureActionScope(signal);
@@ -12704,7 +12704,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     path: string, signal?: AbortSignal
   ): Promise<RemoteHostDirectoryListingView> {
     if (targetId.trim() === "" || hostId.trim() === "" || expectedTargetRevision < 1n || expectedHostRevision < 1n
-      || (path !== "" && !path.startsWith("/"))) {
+      || (path !== "" && !path.startsWith("/") && projectHomeDirectorySuffix(path) === undefined)) {
       throw new GatewayError("A current Target, SSH Host, and absolute directory are required.");
     }
     const scope = this.captureActionScope(signal);
@@ -12733,7 +12733,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     path: string, signal?: AbortSignal
   ): Promise<RemoteHostDirectoryInspectionView> {
     if (targetId.trim() === "" || hostId.trim() === "" || expectedTargetRevision < 1n || expectedHostRevision < 1n
-      || !path.startsWith("/")) {
+      || (!path.startsWith("/") && projectHomeDirectorySuffix(path) === undefined)) {
       throw new GatewayError("A current Target, SSH Host, and absolute project directory are required.");
     }
     const scope = this.captureActionScope(signal);
@@ -12747,8 +12747,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       || response.hostRevision?.value !== expectedHostRevision || !response.path.startsWith("/")) {
       throw new GatewayError("Orchestrator inspected another SSH Host, path, or revision.");
     }
+    const kinds = {
+      [RemoteHostDirectoryKind.UNSPECIFIED]: response.exists ? "directory" : "missing",
+      [RemoteHostDirectoryKind.DIRECTORY]: "directory",
+      [RemoteHostDirectoryKind.FILE]: "file",
+      [RemoteHostDirectoryKind.MISSING]: "missing"
+    } as const;
+    const kind = kinds[response.kind];
+    if (kind === undefined || response.exists !== (kind === "directory")) {
+      throw new GatewayError("Orchestrator returned an inconsistent SSH Host directory kind.");
+    }
     return { targetId, hostId, targetRevision: expectedTargetRevision, hostRevision: expectedHostRevision,
-      exists: response.exists, path: response.path };
+      exists: response.exists, kind, path: response.path };
   }
 
   async probeRemoteBackendRuntime(

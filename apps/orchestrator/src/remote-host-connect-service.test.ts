@@ -101,8 +101,8 @@ describe("RemoteHostService", () => {
     let releaseList: ((entries: readonly { name: string; kind: "directory" }[]) => void) | undefined;
     let delayList = false;
     const files = {
-      realpath: vi.fn(async (path: string) => path),
-      stat: vi.fn(async () => ({ kind: "directory" as const, size: 0, modifiedAt: 0, mode: 0o755 })),
+      realpath: vi.fn(async (path: string) => path === "." ? "/srv" : path),
+      stat: vi.fn(async (path: string) => ({ kind: path === "/srv/file" ? "file" as const : "directory" as const, size: 0, modifiedAt: 0, mode: 0o755 })),
       list: vi.fn(async (path: string) => {
         if (delayList && path === "/srv") return await new Promise<readonly { name: string; kind: "directory" }[]>((resolve) => { releaseList = resolve; });
         return path === "/" ? [{ name: "srv", kind: "directory" as const }]
@@ -129,13 +129,15 @@ describe("RemoteHostService", () => {
       expectedTargetRevision: toProtoRevision(fixture.registry.targetRevision("target-a")),
       expectedHostRevision: toProtoRevision(revision)
     });
-    await expect(service.inspectRemoteHostDirectory(request("/srv/existing"), context())).resolves.toMatchObject({
-      targetId: "target-a", hostId: "build-box", exists: true, path: "/srv/existing"
+    await expect(service.inspectRemoteHostDirectory(request("~/existing"), context())).resolves.toMatchObject({
+      targetId: "target-a", hostId: "build-box", exists: true, path: "/srv/existing", kind: contract.RemoteHostDirectoryKind.DIRECTORY
     });
     await expect(service.inspectRemoteHostDirectory(request("/srv/new"), context())).resolves.toMatchObject({
-      exists: false, path: "/srv/new"
+      exists: false, path: "/srv/new", kind: contract.RemoteHostDirectoryKind.MISSING
     });
-    await expect(service.inspectRemoteHostDirectory(request("/srv/file"), context())).rejects.toSatisfy(connectCode(Code.FailedPrecondition));
+    await expect(service.inspectRemoteHostDirectory(request("~/file"), context())).resolves.toMatchObject({
+      exists: false, path: "/srv/file", kind: contract.RemoteHostDirectoryKind.FILE
+    });
     await expect(service.inspectRemoteHostDirectory(request("/srv/new", host.revision), context())).rejects.toSatisfy(connectCode(Code.Aborted));
     delayList = true;
     const delayed = service.inspectRemoteHostDirectory(request("/srv/new"), context());

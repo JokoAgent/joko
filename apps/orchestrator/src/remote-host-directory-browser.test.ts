@@ -29,11 +29,13 @@ it("starts at the SSH home, lists only directories, resolves directory links, an
   });
   expect(files.realpath).toHaveBeenCalledWith(".", signal);
   expect(assertCurrent).toHaveBeenCalled();
+  await expect(listRemoteHostDirectories(files, "~", signal, assertCurrent)).resolves.toMatchObject({ path: "/home/maker" });
+  await expect(listRemoteHostDirectories(files, "~/shared", signal, assertCurrent)).resolves.toMatchObject({ path: "/srv/shared", parentPath: "/srv" });
   await expect(listRemoteHostDirectories(files, "/", signal, assertCurrent)).resolves.toMatchObject({ path: "/", parentPath: "/" });
 });
 
 it("rejects malformed paths before transport effects and caps directory output", async () => {
-  for (const path of ["relative", "/bad/../path", "/bad\u0000path"]) {
+  for (const path of ["relative", "/bad/../path", "/bad\u0000path", "~someone/project", "~//absolute", "~\\windows", "~/bad/../path"]) {
     expect(() => validateRemoteHostDirectoryPath(path)).toThrow(ConnectError);
   }
   const files = {
@@ -72,18 +74,22 @@ it("classifies only an absent SSH entry as missing and keeps existing directorie
     "/home/maker": [{ name: "link", kind: "symbolic_link" }, { name: "file", kind: "file" }]
   } as Record<string, readonly { name: string; kind: "directory" | "symbolic_link" | "file" }[]>)[path] ?? []);
   const files = {
-    realpath: vi.fn(async (path: string) => path === "/home/maker/link" ? "/srv/shared" : path),
-    stat: vi.fn(async () => stat),
+    realpath: vi.fn(async (path: string) => path === "." ? "/home/maker" : path === "/home/maker/link" ? "/srv/shared" : path),
+    stat: vi.fn(async (path: string) => path === "/home/maker/file" ? { ...stat, kind: "file" } : stat),
     list
   } as unknown as RemoteFileTransportPort;
+  await expect(inspectRemoteHostDirectory(files, "~", signal, () => undefined))
+    .resolves.toEqual({ kind: "directory", path: "/home/maker" });
   await expect(inspectRemoteHostDirectory(files, "/home/maker/link", signal, () => undefined))
-    .resolves.toEqual({ exists: true, path: "/srv/shared" });
+    .resolves.toEqual({ kind: "directory", path: "/srv/shared" });
   await expect(inspectRemoteHostDirectory(files, "/home/maker/new/sub", signal, () => undefined))
-    .resolves.toEqual({ exists: false, path: "/home/maker/new/sub" });
-  await expect(inspectRemoteHostDirectory(files, "/home/maker/link/new/sub", signal, () => undefined))
-    .resolves.toEqual({ exists: false, path: "/srv/shared/new/sub" });
+    .resolves.toEqual({ kind: "missing", path: "/home/maker/new/sub" });
+  await expect(inspectRemoteHostDirectory(files, "~/link/new/sub", signal, () => undefined))
+    .resolves.toEqual({ kind: "missing", path: "/srv/shared/new/sub" });
   expect(files.realpath).not.toHaveBeenCalledWith("/srv/shared/new", signal);
-  await expect(inspectRemoteHostDirectory(files, "/home/maker/file", signal, () => undefined))
+  await expect(inspectRemoteHostDirectory(files, "~/file", signal, () => undefined))
+    .resolves.toEqual({ kind: "file", path: "/home/maker/file" });
+  await expect(inspectRemoteHostDirectory(files, "~/file/sub", signal, () => undefined))
     .rejects.toMatchObject({ code: Code.FailedPrecondition });
   list.mockRejectedValueOnce(new Error("Permission denied"));
   await expect(inspectRemoteHostDirectory(files, "/home/maker/new", signal, () => undefined))

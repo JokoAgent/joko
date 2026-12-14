@@ -65,7 +65,7 @@ import {
   SPREADSHEET_PREVIEW_MAX_FILE_BYTES,
   SPREADSHEET_PREVIEW_MAX_ROWS
 } from "@joko/tool-document";
-import { listProjectDirectories } from "./project-directory-browser.js";
+import { expandServiceProjectHome, listProjectDirectories } from "./project-directory-browser.js";
 import type { ExtensionProjectPolicies, ExtensionProject } from "./extension-project-policy.js";
 import { inspectRemoteHostDirectory, validateRemoteHostDirectoryPath } from "./remote-host-directory-browser.js";
 import { create as createProtoMessage, equals, fromBinary, fromJsonString, toBinary, toJsonString, type MessageInitShape } from "@bufbuild/protobuf";
@@ -19126,7 +19126,7 @@ async function dispatchMutation(
         }
       } else {
         if (workspace.serverPath.trim() === "") return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "A server workspace path is required.");
-        requestedRoot = resolve(workspace.serverPath);
+        requestedRoot = resolve(expandServiceProjectHome(workspace.serverPath));
       }
       if (!workspace.createIfMissing) await requireExistingDirectory(requestedRoot, "workspace.server_path");
       let descriptor: import("@joko/core").TargetDescriptor | undefined;
@@ -19362,13 +19362,14 @@ async function dispatchMutation(
             const signal = new AbortController().signal;
             const inspection = await inspectRemoteHostDirectory(authority.lease.files, input.workspacePath, signal, assertCurrent);
             const canonical = inspection.path;
-            if (!inspection.exists) {
+            if (inspection.kind === "file") throw new ConnectError("The SSH project path is a file.", Code.FailedPrecondition);
+            if (inspection.kind === "missing") {
               if (!input.createIfMissing) throw new ConnectError("The SSH project directory does not exist.", Code.NotFound);
               assertCurrent();
               await authority.lease.files.mkdir(canonical, { recursive: true, mode: 0o700, signal });
               assertCurrent();
               const created = await inspectRemoteHostDirectory(authority.lease.files, canonical, signal, assertCurrent);
-              if (!created.exists || created.path !== canonical) {
+              if (created.kind !== "directory" || created.path !== canonical) {
                 throw new ConnectError("The SSH project directory could not be verified after creation.", Code.FailedPrecondition);
               }
             }

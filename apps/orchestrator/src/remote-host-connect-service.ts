@@ -289,7 +289,9 @@ export function createRemoteHostConnectService(
       authenticate(context);
       return create(contract.InspectRemoteHostDirectoryResponseSchema, {
         targetId, hostId, targetRevision: toProtoRevision(expectedTargetRevision),
-        hostRevision: toProtoRevision(expectedHostRevision), exists: inspection.exists, path: inspection.path
+        hostRevision: toProtoRevision(expectedHostRevision), exists: inspection.kind === "directory", path: inspection.path,
+        kind: { directory: contract.RemoteHostDirectoryKind.DIRECTORY, file: contract.RemoteHostDirectoryKind.FILE,
+          missing: contract.RemoteHostDirectoryKind.MISSING }[inspection.kind]
       });
     }),
 

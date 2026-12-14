@@ -128,6 +128,10 @@ it("runs a durable two-Device project through public Connect and the shared Node
     const home = await controller.clients.devicePeer.listDevicePeerDirectories({ peer: firstRoute, path: "" });
     expect(home.path).toBe(await realpath(homedir()));
     expect(home.parentPath).toBe(dirname(home.path));
+    await expect(controller.clients.devicePeer.listDevicePeerDirectories({ peer: firstRoute, path: "~" }))
+      .resolves.toMatchObject({ peer: firstRoute, path: home.path, parentPath: home.parentPath });
+    await expect(controller.clients.devicePeer.inspectDevicePeerDirectory({ peer: firstRoute, path: process.platform === "win32" ? "~\\" : "~/" }))
+      .resolves.toMatchObject({ peer: firstRoute, path: home.path, kind: DevicePeerDirectoryKind.DIRECTORY });
     const children = await controller.clients.devicePeer.listDevicePeerDirectories({
       peer: firstRoute,
       path: existingProject
@@ -217,6 +221,8 @@ it("runs a durable two-Device project through public Connect and the shared Node
 
     const marker = "shared Node peer files reached the selected Device";
     await writeFile(join(createdProject, "peer-marker.txt"), `${marker}\n`, "utf8");
+    await expect(controller.clients.devicePeer.inspectDevicePeerDirectory({ peer: firstRoute, path: join(createdProject, "peer-marker.txt") }))
+      .resolves.toMatchObject({ kind: DevicePeerDirectoryKind.FILE, path: await realpath(join(createdProject, "peer-marker.txt")) });
     const piTarget = createdTargets.get("pi")!;
     const listed = await controller.clients.workspace.listWorkspaceEntries({ workspaceId: piTarget.workspaceId });
     expect(listed.entries).toEqual(expect.arrayContaining([

@@ -1,10 +1,10 @@
 import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { Code } from "@connectrpc/connect";
 import { afterEach, expect, it } from "vitest";
 
-import { listProjectDirectories } from "./project-directory-browser.js";
+import { expandServiceProjectHome, listProjectDirectories } from "./project-directory-browser.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -13,6 +13,17 @@ afterEach(async () => {
     if (!resolve(root).startsWith(allowed)) throw new Error("Refusing cleanup outside the test temp directory.");
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("expands the service account's home shorthand using its native separators", async () => {
+  const signal = new AbortController().signal;
+  const home = await realpath(homedir());
+  await expect(listProjectDirectories("~", signal)).resolves.toMatchObject({ path: home, parentPath: dirname(home) });
+  await expect(listProjectDirectories("~/", signal)).resolves.toMatchObject({ path: home });
+  expect(expandServiceProjectHome("~/projects/example")).toBe(join(homedir(), "projects", "example"));
+  const backslash = listProjectDirectories("~\\", signal);
+  if (process.platform === "win32") await expect(backslash).resolves.toMatchObject({ path: home });
+  else await expect(backslash).rejects.toMatchObject({ code: Code.InvalidArgument });
 });
 
 it("returns bounded service-native directory paths, parent and empty states without files", async () => {

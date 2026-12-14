@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import { Download, Fingerprint, Link2, Package, Pencil, Plug, PlugZap, RefreshCw, Server, Trash2 } from "lucide-react";
+import { projectHomeDirectorySuffix } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
 import type {
@@ -622,7 +623,10 @@ function RemoteWorkspaceBinding({ api, target, sourceTargetName, hosts, capabili
     <div className="remote-workspace-binding__fields">
       <label className="field"><span>{t("settings.remoteHosts.host")}</span><SelectControl disabled={busy} value={hostId} onChange={(event) => updateDraft({ ...draft, hostId: event.target.value, dirty: true, submitted: undefined })}><option value="">{t("settings.remoteHosts.selectHost")}</option>{hostId !== "" && !selectedReady && <option value={hostId} disabled>{hostId} · {t("settings.remoteHosts.hostUnavailable")}</option>}{bindable.map((host) => <option key={host.id} value={host.id}>{host.id}</option>)}</SelectControl></label>
       <label className="field"><span>{t("settings.remoteHosts.workspaceRoot")}</span><input disabled={busy} value={workspaceRoot} onChange={(event) => updateDraft({ ...draft, workspaceRoot: event.target.value, dirty: true, submitted: undefined })} placeholder="/home/user/project" /></label>
-      <Button disabled={!ready || busy || conflict || !transportsReady || !selectedReady} onClick={() => browsePath(workspaceRoot.trim().startsWith("/") ? workspaceRoot.trim() : "")}>{t("settings.remoteHosts.browse")}</Button>
+      <Button disabled={!ready || busy || conflict || !transportsReady || !selectedReady} onClick={() => {
+        const path = workspaceRoot.trim();
+        browsePath(path.startsWith("/") || projectHomeDirectorySuffix(path) !== undefined ? path : "");
+      }}>{t("settings.remoteHosts.browse")}</Button>
       <Button tone="primary" disabled={!ready || busy || conflict || !transportsReady || !selectedReady || workspaceRoot.trim() === ""} onClick={() => submit({ kind: "remote", hostId, workspaceRoot: workspaceRoot.trim() })}><Link2 aria-hidden="true" />{t("settings.remoteHosts.bind")}</Button>
     </div>
     {visibleBrowser !== undefined && <div className="remote-workspace-binding__browser">

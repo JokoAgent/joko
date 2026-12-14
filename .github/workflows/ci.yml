@@ -864,6 +864,14 @@ jobs:
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-host-registry.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-host-registry.log"
+      - name: Verify the project directory aliases and file receipts through the service and Web
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-directory-browser.test.ts src/remote-host-directory-browser.test.ts src/remote-host-connect-service.test.ts src/device-peer-connect-service.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.remote-host.test.ts src/components/NewSessionPage.project-picker.test.tsx src/components/RemoteHostsSettings.test.tsx
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/auth-operation.e2e.test.ts -t 'browses only the authenticated service-node directory'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/device-peer-product.e2e.test.ts -t 'runs a durable two-Device project'
       - name: Verify the mounted Files view through an owned OpenSSH and SFTP session
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 7
@@ -875,7 +883,7 @@ jobs:
             sudo apt-get "${apt_sources[@]}" update --error-on=any
             sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes openssh-server
           fi
-          export JOKO_E2E_SSH_DIRECTORY="$(mktemp -d "$RUNNER_TEMP/joko-openssh-workspace.XXXXXX")"
+          export JOKO_E2E_SSH_DIRECTORY="$(mktemp -d "$HOME/.joko-openssh-workspace.XXXXXX")"
           export JOKO_E2E_SSH_PORT="$(node -e 'const server = require("node:net").createServer().listen(0, "127.0.0.1", () => { process.stdout.write(String(server.address().port)); server.close(); });')"
           root="$JOKO_E2E_SSH_DIRECTORY"
           cleanup() {

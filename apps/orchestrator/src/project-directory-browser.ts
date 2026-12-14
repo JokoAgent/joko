@@ -1,7 +1,8 @@
 import { opendir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { projectHomeDirectorySuffix } from "@joko/contracts";
 
 const MAX_PATH_LENGTH = 4096;
 const MAX_SCANNED_ENTRIES = 4096;
@@ -14,13 +15,19 @@ export interface ProjectDirectoryListing {
   readonly truncated: boolean;
 }
 
+export function expandServiceProjectHome(path: string): string {
+  const suffix = projectHomeDirectorySuffix(path, process.platform === "win32");
+  return suffix === undefined ? path : resolve(homedir(), suffix);
+}
+
 export async function listProjectDirectories(requestedPath: string, signal: AbortSignal): Promise<ProjectDirectoryListing> {
+  const path = requestedPath === "" ? homedir() : expandServiceProjectHome(requestedPath);
   if (requestedPath.length > MAX_PATH_LENGTH || /[\u0000-\u001f\u007f]/u.test(requestedPath)
-    || (requestedPath !== "" && (requestedPath.trim() !== requestedPath || !isAbsolute(requestedPath)))) {
+    || requestedPath.trim() !== requestedPath || !isAbsolute(path)) {
     throw new ConnectError("An absolute service-node directory path is required.", Code.InvalidArgument);
   }
   signal.throwIfAborted();
-  const canonicalPath = await directoryPath(requestedPath === "" ? homedir() : requestedPath);
+  const canonicalPath = await directoryPath(path);
   signal.throwIfAborted();
   const directories: Array<{ readonly name: string; readonly path: string }> = [];
   let scanned = 0;

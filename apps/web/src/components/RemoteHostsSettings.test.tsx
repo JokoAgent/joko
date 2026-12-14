@@ -134,21 +134,22 @@ it("keeps a source Host undeletable while another project is bound to it", async
   expect(fixture.controller.deleteRemoteHost).not.toHaveBeenCalled();
 });
 
-it("browses the selected SSH Host home and child, then only prefills the binding draft", async () => {
+it("browses the selected SSH Host's typed home path and child, then only prefills the binding draft", async () => {
   const fixture = await mountSettings();
   const ready = { ...host(), revision: 4n, trust: { algorithm: "ssh-ed25519", sha256Fingerprint: "SHA256:test", pinnedAt: 1 }, status: { state: "ready" as const, changedAt: 2 } };
   const list = vi.mocked(fixture.controller.listRemoteHostDirectories);
   list.mockImplementation(async (targetId, hostId, targetRevision, hostRevision, path) => ({
     targetId, hostId, targetRevision, hostRevision,
-    path: path === "" ? "/home/joko" : path,
+    path: path === "~" ? "/home/joko" : path,
     parentPath: path === "/home/joko/project" ? "/home/joko" : "/home",
-    directories: path === "" ? [{ name: "project", path: "/home/joko/project" }] : [],
+    directories: path === "~" ? [{ name: "project", path: "/home/joko/project" }] : [],
     truncated: false
   }));
   await fixture.publish([ready]);
+  await change(input("Remote workspace path"), "~");
   await act(async () => button("Browse SSH Host").click());
-  expect(list).toHaveBeenCalledWith("target-one", "build-box", 1n, 4n, "", expect.any(AbortSignal));
-  expect(input("Remote workspace path").value).toBe("");
+  expect(list).toHaveBeenCalledWith("target-one", "build-box", 1n, 4n, "~", expect.any(AbortSignal));
+  expect(input("Remote workspace path").value).toBe("~");
   await act(async () => button("project").click());
   expect(document.body.textContent).toContain("/home/joko/project");
   await act(async () => button("Use this directory").click());

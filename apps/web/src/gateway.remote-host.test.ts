@@ -20,6 +20,7 @@ import {
   RemoteBackendRuntimeInstallPhase,
   RemoteBackendRuntimeState,
   RemoteHostCapabilityKind,
+  RemoteHostDirectoryKind,
   RemoteHostFailureCode,
   RemoteHostSource,
   RemoteHostStatus,
@@ -59,6 +60,8 @@ describe("Remote Host gateway", () => {
     });
     expect(requests[0]).toEqual({ targetId: "target-one", hostId: "build-box",
       expectedTargetRevision: { value: 7n }, expectedHostRevision: { value: 4n }, path: "" });
+    await expect(gateway.listRemoteHostDirectories("target-one", "build-box", 7n, 4n, "~")).resolves.toMatchObject({ path: "/home/joko" });
+    expect(requests[1].path).toBe("~");
     wrongRevision = true;
     await expect(gateway.listRemoteHostDirectories("target-one", "build-box", 7n, 4n, "")).rejects.toThrow("another SSH Host or revision");
     gateway.disconnect();
@@ -74,7 +77,8 @@ describe("Remote Host gateway", () => {
           return create(InspectRemoteHostDirectoryResponseSchema, {
             targetId: "source-target", hostId: "build-box",
             targetRevision: { value: 9n }, hostRevision: { value: 4n },
-            exists: false, path: "/srv/new-project"
+            exists: false,
+            ...(input.path === "~/file" ? { kind: RemoteHostDirectoryKind.FILE, path: "/srv/file" } : { path: "/srv/new-project" })
           });
         }
         if (method === "submitOperation") {
@@ -93,11 +97,13 @@ describe("Remote Host gateway", () => {
     await gateway.connect();
 
     await expect(gateway.inspectRemoteHostDirectory(
-      "source-target", "build-box", 9n, 4n, "/srv/new-project"
+      "source-target", "build-box", 9n, 4n, "~/new-project"
     )).resolves.toEqual({
       targetId: "source-target", hostId: "build-box", targetRevision: 9n, hostRevision: 4n,
-      exists: false, path: "/srv/new-project"
+      exists: false, kind: "missing", path: "/srv/new-project"
     });
+    await expect(gateway.inspectRemoteHostDirectory("source-target", "build-box", 9n, 4n, "~/file"))
+      .resolves.toMatchObject({ exists: false, kind: "file", path: "/srv/file" });
     await expect(gateway.createRemoteTarget({
       name: "  New remote project  ", backendId: "pi", hostTargetId: "source-target",
       hostId: "build-box", expectedHostTargetRevision: 9n, expectedHostRevision: 4n,
@@ -107,7 +113,7 @@ describe("Remote Host gateway", () => {
     expect(requests.find(({ method }) => method === "inspectRemoteHostDirectory")?.input).toEqual({
       targetId: "source-target", hostId: "build-box",
       expectedTargetRevision: { value: 9n }, expectedHostRevision: { value: 4n },
-      path: "/srv/new-project"
+      path: "~/new-project"
     });
     const submitted = requests.find(({ method }) => method === "submitOperation")?.input.mutation;
     expect(submitted?.payload).toMatchObject({

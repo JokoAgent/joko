@@ -374,14 +374,23 @@ message InspectRemoteHostDirectoryRequest {
   string path = 5;
 }
 
+enum RemoteHostDirectoryKind {
+  REMOTE_HOST_DIRECTORY_KIND_UNSPECIFIED = 0;
+  REMOTE_HOST_DIRECTORY_KIND_DIRECTORY = 1;
+  REMOTE_HOST_DIRECTORY_KIND_FILE = 2;
+  REMOTE_HOST_DIRECTORY_KIND_MISSING = 3;
+}
+
 message InspectRemoteHostDirectoryResponse {
   string target_id = 1;
   string host_id = 2;
   Revision target_revision = 3;
   Revision host_revision = 4;
+  // Legacy directory existence flag. Use kind to distinguish a regular file from absence.
   bool exists = 5;
-  // Canonical when existing, the validated requested path when absent.
+  // Canonical when existing, the validated expanded path when absent.
   string path = 6;
+  RemoteHostDirectoryKind kind = 7;
 }
 
 message WatchRemoteHostsRequest {

@@ -1,12 +1,12 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 
 import { create, fromBinary, fromJsonString } from "@bufbuild/protobuf";
 import { AppServerHost, createCodexAdapter } from "@joko/adapter-codex";
 import { FakeCodexAppServer } from "@joko/adapter-codex/testing";
 import { Code } from "@connectrpc/connect";
-import { EntityKind, OperationMutationSchema, OperationState, RunState, WorkspaceEntryListingPolicy,
+import { EntityKind, OperationMutationSchema, OperationState, RemoteHostDirectoryKind, RunState, WorkspaceEntryListingPolicy,
   WriteWorkspaceTextFileRequestSchema, WriteWorkspaceTextFileResponseSchema, type WriteWorkspaceTextFileRequest } from "@joko/contracts";
 import { RemoteHostRegistry } from "@joko/orchestrator";
 import { sshHostKeyFingerprint, Ssh2ResolvedAgentAuthConnector } from "@joko/remote-ssh";
@@ -281,12 +281,34 @@ async function verifyWorkspaceSvg(ssh?: { workspaceDirectory: string; privateKey
         user: userInfo().username, source: "manual", credentialReferenceId: identity });
       const connected = await registry.connect(targetId, host.id, host.revision);
       expect(connected).toMatchObject({ ok: true, host: { trust: { algorithm: "ssh-ed25519", fingerprint: ssh.hostFingerprint } } });
-      const operation = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      const directoryScope = { targetId, hostId: host.id,
+        expectedTargetRevision: { value: fixture.application.store.getTarget(targetId).revision },
+        expectedHostRevision: { value: connected.host.revision } };
+      const listing = await manager.clients.remoteHost.listRemoteHostDirectories({ ...directoryScope, path: "" });
+      await expect(manager.clients.remoteHost.inspectRemoteHostDirectory({ ...directoryScope, path: "~" }))
+        .resolves.toMatchObject({ path: listing.path, exists: true, kind: RemoteHostDirectoryKind.DIRECTORY });
+      const canonicalWorkspace = await realpath(workspaceDirectory);
+      const homeRelative = relative(listing.path, canonicalWorkspace);
+      expect(homeRelative.length).toBeGreaterThan(0);
+      expect(homeRelative === ".." || homeRelative.startsWith("../") || isAbsolute(homeRelative)).toBe(false);
+      const workspaceAlias = `~/${homeRelative}`;
+      await expect(manager.clients.remoteHost.listRemoteHostDirectories({ ...directoryScope, path: workspaceAlias }))
+        .resolves.toMatchObject({ path: canonicalWorkspace });
+      await expect(manager.clients.remoteHost.inspectRemoteHostDirectory({ ...directoryScope, path: `${workspaceAlias}/${name}` }))
+        .resolves.toMatchObject({ path: join(canonicalWorkspace, name), exists: false, kind: RemoteHostDirectoryKind.FILE });
+      await expect(manager.clients.remoteHost.inspectRemoteHostDirectory({ ...directoryScope, path: `${workspaceAlias}/missing` }))
+        .resolves.toMatchObject({ path: join(canonicalWorkspace, "missing"), exists: false, kind: RemoteHostDirectoryKind.MISSING });
+      const createProject = (workspacePath: string, createIfMissing: boolean) => submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
         preconditions: [{ entity: { kind: EntityKind.TARGET, id: targetId },
-          expectedRevision: { value: fixture.application.store.getTarget(targetId).revision } }],
+          expectedRevision: directoryScope.expectedTargetRevision }],
         payload: { case: "createRemoteTarget", value: { backendId: profile.id, displayName: "OpenSSH SVG files", hostTargetId: targetId,
-          hostId: host.id, expectedHostRevision: { value: connected.host.revision }, workspacePath: workspaceDirectory } }
+          hostId: host.id, expectedHostRevision: { value: connected.host.revision }, workspacePath, createIfMissing } }
       }));
+      const fileOperation = await createProject(`${workspaceAlias}/${name}`, true);
+      expect(fileOperation.state).toBe(OperationState.FAILED);
+      expect(fileOperation.error?.message).toContain("The SSH project path is a file.");
+      expect(await readFile(join(canonicalWorkspace, name))).toEqual(original);
+      const operation = await createProject(workspaceAlias, false);
       expect(operation.state, operation.error?.message).toBe(OperationState.SUCCEEDED);
       if (operation.result?.payload.case !== "target") throw new Error("OpenSSH project creation returned no Target.");
       const target = operation.result.payload.value;

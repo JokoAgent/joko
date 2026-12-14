@@ -81,7 +81,7 @@ it("creates a project in the same draft, retains failed input for retry, and dis
   expect(selectionValue(view.host)).not.toBe("target:late");
 });
 
-it("uses a ready Host from another project, reuses its existing project, and explicitly confirms a missing directory", async () => {
+it("reuses an existing SSH project and distinguishes a typed home-relative file from a missing directory", async () => {
   const view = await mount();
   const host = { targetId: "first", id: "build-box", hostname: "build.example", port: 22, user: "maker",
     source: "manual" as const, authentication: "systemAgent" as const,
@@ -102,8 +102,12 @@ it("uses a ready Host from another project, reuses its existing project, and exp
   expect(selectionValue(view.host)).toBe("target:second");
   expect(document.querySelector(".modal-layer .modal")).toBeNull();
 
+  view.inspectRemoteHostDirectory.mockResolvedValueOnce({ targetId: "first", hostId: "build-box",
+    targetRevision: 1n, hostRevision: 3n, exists: false, kind: "file", path: "/srv/file" });
   view.inspectRemoteHostDirectory.mockResolvedValue({ targetId: "first", hostId: "build-box",
-    targetRevision: 1n, hostRevision: 3n, exists: false, path: "/srv/new" });
+    targetRevision: 1n, hostRevision: 3n, exists: false, kind: "missing", path: "/srv/new" });
+  view.listRemoteHostDirectories.mockResolvedValue({ targetId: "first", hostId: "build-box", targetRevision: 1n,
+    hostRevision: 3n, path: "/srv", parentPath: "/", directories: [], truncated: false });
   view.createRemoteTarget.mockResolvedValue("remote-created");
   await view.render(request(2));
   await act(async () => option("newTask.addRemoteProject").click());
@@ -111,9 +115,16 @@ it("uses a ready Host from another project, reuses its existing project, and exp
   await act(async () => required([...document.querySelectorAll<HTMLButtonElement>(".modal-layer button")]
     .find((button) => button.textContent === "remoteProject.browse")).click());
   await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#remote-project-path")).not.toBeNull());
-  await change(required(document.querySelector<HTMLInputElement>("#remote-project-path")), "/srv/new");
+  await change(required(document.querySelector<HTMLInputElement>("#remote-project-path")), "~/file");
   await act(async () => { required(document.querySelector<HTMLFormElement>("[role='dialog'] form")).requestSubmit(); await Promise.resolve(); });
-  expect(view.inspectRemoteHostDirectory).toHaveBeenCalledWith("first", "build-box", 1n, 3n, "/srv/new", expect.any(AbortSignal));
+  expect(view.inspectRemoteHostDirectory).toHaveBeenLastCalledWith("first", "build-box", 1n, 3n, "~/file", expect.any(AbortSignal));
+  expect(document.querySelector(".modal-layer [role='alert']")?.textContent).toContain("remoteProject.pathIsFile");
+  expect(document.querySelector("[data-remote-project-missing-cancel]")).toBeNull();
+  expect(view.createRemoteTarget).not.toHaveBeenCalled();
+
+  await change(required(document.querySelector<HTMLInputElement>("#remote-project-path")), "~/new");
+  await act(async () => { required(document.querySelector<HTMLFormElement>("[role='dialog'] form")).requestSubmit(); await Promise.resolve(); });
+  expect(view.inspectRemoteHostDirectory).toHaveBeenLastCalledWith("first", "build-box", 1n, 3n, "~/new", expect.any(AbortSignal));
   expect(document.querySelector(".modal-layer .modal")?.textContent).toContain("remoteProject.missingBody");
   expect(view.createRemoteTarget).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(document.querySelector("[data-remote-project-missing-cancel]"));
@@ -193,13 +204,13 @@ it("refreshes the same authorized Device route while the original remote project
   const original = {
     route: { targetDeviceId: "studio-device", relationId: "relation-one", targetDeviceRevision: 7n,
       relationRevision: 9n, routeGeneration: 11n },
-    name: "Studio PC", kind: "desktop", platform: "win32", capabilities: ["files", "process"]
+    name: "Studio PC", kind: "desktop", platform: "windows", capabilities: ["files", "process"]
   } as const;
   let available = { ...original, route: { ...original.route, routeGeneration: 11n as bigint } };
   view.listDevicePeers.mockImplementation(async () => [available]);
   view.listDevicePeerDirectories.mockImplementation(async (peer, requestedPath) => {
     if (peer.routeGeneration !== available.route.routeGeneration) throw new Error("The original route has retired.");
-    const path = requestedPath || "C:\\home";
+    const path = requestedPath === "~\\keep" ? "C:\\home\\keep" : requestedPath || "C:\\home";
     return { peer, path, parentPath: "C:\\", directories: [{ name: "Child " + peer.routeGeneration, path: path + "\\child" }], truncated: false };
   });
   const dialog = () => required(document.querySelector<HTMLElement>(".modal-layer .modal"));
@@ -223,15 +234,19 @@ it("refreshes the same authorized Device route while the original remote project
   expect(required(dialog().querySelector<HTMLSelectElement>("select")).value).toBe(target);
 
   available = { ...available, route: { ...available.route, routeGeneration: 13n } };
+  const homeAlias = "~\\keep";
+  await change(pathField(), homeAlias);
   await act(async () => {
     pathField().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
   await vi.waitFor(() => expect(dialog().textContent).toContain("Child 13"));
-  expect(view.listDevicePeerDirectories).toHaveBeenLastCalledWith(available.route, draftPath, expect.any(AbortSignal));
-  view.inspectDevicePeerDirectory.mockResolvedValue({ peer: available.route, path: draftPath, kind: "missing" });
+  expect(view.listDevicePeerDirectories).toHaveBeenLastCalledWith(available.route, homeAlias, expect.any(AbortSignal));
+  const canonicalPath = "C:\\home\\keep";
+  expect(pathField().value).toBe(canonicalPath);
+  view.inspectDevicePeerDirectory.mockResolvedValue({ peer: available.route, path: canonicalPath, kind: "missing" });
   await act(async () => required(dialog().querySelector<HTMLFormElement>("form")).requestSubmit());
   await vi.waitFor(() => expect(dialog().textContent).toContain("remoteProject.missingDeviceBody"));
-  expect(view.inspectDevicePeerDirectory).toHaveBeenCalledExactlyOnceWith(available.route, draftPath, expect.any(AbortSignal));
+  expect(view.inspectDevicePeerDirectory).toHaveBeenCalledExactlyOnceWith(available.route, canonicalPath, expect.any(AbortSignal));
   expect(view.createDevicePeerTarget).not.toHaveBeenCalled();
   await act(async () => required(dialog().querySelector<HTMLButtonElement>("[data-remote-project-missing-cancel]")).click());
 
@@ -381,7 +396,7 @@ it("discards remote directory inspection after the service owner changes", async
   await act(async () => { required(document.querySelector<HTMLFormElement>("[role='dialog'] form")).requestSubmit(); });
   await view.changeProfile("foreign");
   await act(async () => { resolveInspection({ targetId: "first", hostId: "build-box", targetRevision: 1n,
-    hostRevision: 3n, exists: true, path: "/srv/late" }); await Promise.resolve(); });
+    hostRevision: 3n, exists: true, kind: "directory", path: "/srv/late" }); await Promise.resolve(); });
   expect(view.createRemoteTarget).not.toHaveBeenCalled();
   expect(document.querySelector(".modal-layer .modal")).toBeNull();
 });

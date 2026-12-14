@@ -2756,7 +2756,7 @@ export const GetTargetResponseSchema: GenMessage<GetTargetResponse> = /*@__PURE_
  */
 export type ListProjectDirectoriesRequest = Message<"joko.v1.ListProjectDirectoriesRequest"> & {
   /**
-   * Empty starts at the service account's home; otherwise an absolute service-node path.
+   * Empty and ~ start at the service account's home. Also accepts ~/… or an absolute path.
    *
    * @generated from field: string path = 1;
    */

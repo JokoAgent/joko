@@ -38,6 +38,7 @@ import {
   DevicePeerDirectoryCreatedResultSchema,
   DevicePeerDirectoryInspectionResultSchema,
   DevicePeerDirectoryKind,
+  projectHomeDirectorySuffix,
   DevicePeerEffectKind,
   DevicePeerFailureCode,
   DevicePeerFailureSchema,
@@ -2106,12 +2107,14 @@ function validateCommandInput(command: DevicePeerCommand): void {
       boundedInteger(command.action.value.maximumEntries, 1, MAXIMUM_RECENT_DIRECTORIES, "maximumEntries");
       return;
     case "listDirectories":
-      if (command.action.value.path !== "") localPath(command.action.value.path);
+      if (command.action.value.path !== "") projectDirectoryPath(command.action.value.path);
       if (command.action.value.maximumEntries !== 0) {
         boundedInteger(command.action.value.maximumEntries, 1, MAXIMUM_BROWSE_RESULTS, "maximumEntries");
       }
       return;
     case "inspectDirectory":
+      projectDirectoryPath(command.action.value.path);
+      return;
     case "statFile":
     case "listFiles":
       localPath(command.action.value.path);
@@ -2915,12 +2918,12 @@ async function listProjectDirectories(
   readonly directories: readonly { readonly name: string; readonly path: string }[];
   readonly truncated: boolean;
 }> {
-  if (requestedPath !== "") localPath(requestedPath);
+  const path = requestedPath === "" ? homedir() : projectDirectoryPath(requestedPath);
   const maximum = requestedMaximum === 0
     ? MAXIMUM_BROWSE_RESULTS
     : boundedInteger(requestedMaximum, 1, MAXIMUM_BROWSE_RESULTS, "maximumEntries");
   signal.throwIfAborted();
-  const canonical = await canonicalDirectory(requestedPath === "" ? homedir() : requestedPath);
+  const canonical = await canonicalDirectory(path);
   const directories: Array<{ readonly name: string; readonly path: string }> = [];
   let scanned = 0;
   let truncated = false;
@@ -2956,7 +2959,7 @@ async function inspectProjectDirectory(path: string, signal: AbortSignal): Promi
   readonly path: string;
   readonly kind: DevicePeerDirectoryKind;
 }> {
-  const accepted = localPath(path);
+  const accepted = projectDirectoryPath(path);
   signal.throwIfAborted();
   try {
     const canonical = resolve(await realpath(accepted));
@@ -2970,6 +2973,12 @@ async function inspectProjectDirectory(path: string, signal: AbortSignal): Promi
     if (isMissing(error)) return { path: accepted, kind: DevicePeerDirectoryKind.MISSING };
     throw error;
   }
+}
+
+function projectDirectoryPath(path: string): string {
+  if (path.trim() !== path || Buffer.byteLength(path) > MAXIMUM_PATH_BYTES) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+  const suffix = projectHomeDirectorySuffix(path, process.platform === "win32");
+  return localPath(suffix === undefined ? path : resolve(homedir(), suffix));
 }
 
 function processRequest(
