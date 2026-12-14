@@ -362,7 +362,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx src/components/SessionPane.objective-handoff.test.tsx -t 'original Worker|originating Lead|local app ownership'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'remote Worker'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'remote Worker|archived collaboration Worker'
   orchestrator-regressions:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
@@ -428,11 +428,13 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/config.test.ts -t 'uses adaptive M4 effort'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-code-host-context.test.ts src/extension-cards/sanitizer.test.ts src/collaboration-tool-provider.test.ts src/pi-provider-auth-supervisor.test.ts src/connect-services.audit.test.ts -t 'declared review slots|valid review declarations|identifies the addressed Worker|returns a durable starting flow|re-samples content-free runtime activity'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-clipboard.test.ts test/remote-desktop-host.test.ts src/away-guard.test.ts src/away-guard-service.test.ts src/credential-decrypt-cache.test.ts test/keep-awake-controller.test.ts test/keep-awake-settings-coordinator.test.ts test/remote-desktop-privacy-screen.test.ts
-      - name: Verify Mobile draft retirement and joined attachment reads
+      - name: Verify Mobile draft recovery, retirement and joined attachment reads
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retires only the original Home drafts|opens and shares images from a joined task|while the diagram owns gestures|separates inline Workspace PDF admission|previews an exact Workspace PDF Blob' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/composer-draft-store.test.ts src/new-task-draft-store.test.ts 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client-outbox.test.ts src/App.home-navigation.test.tsx -t 'replays a saved paired draft|replays the closed new-task draft|releases new-task draft replay' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/interaction-draft-store.test.ts src/MobileInteractionSheet.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDirectoryScreen.test.tsx src/App.runtime-resource-command.test.tsx -t 'follows the group tail|hands an accepted ordinary send|holds the measured long reply|preserves older reading until|follows the measured ordinary tail|releases an unmeasured reply anchor'
