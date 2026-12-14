@@ -1240,12 +1240,20 @@ export async function createOrchestratorApplication(
     targetReferences: (targetId, sessionId) => {
       if (sessionId !== undefined && collaborationPartners.hasWorkerPartner(sessionId)) {
         const home = collaborationPartners.admitWorkerHome(sessionId, targetId);
-        return home === undefined ? { workerReferenceScope: "project" } : {
-          ...partnerConnections?.targetReferences(home),
-          workerReferenceScope: JSON.stringify([home, partnerConnectionPreferences.read(home).revision?.toString()])
-        };
+        if (home === undefined) return { workerReferenceScope: "project" };
+        return partnerConnections?.resolveRuntimeReferences({
+          targetId,
+          sessionId,
+          projectContext: true,
+          homeTargetId: home
+        }) ?? { workerReferenceScope: "project" };
       }
-      return partnerConnections?.targetReferences(sessionId === undefined ? targetId : privateHomeTarget(sessionId, targetId) ?? targetId);
+      const resolvedTargetId = sessionId === undefined ? targetId : privateHomeTarget(sessionId, targetId) ?? targetId;
+      return partnerConnections?.resolveRuntimeReferences({
+        targetId: resolvedTargetId,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        projectContext: false
+      });
     },
     isGroupSession: sessionId => partnerStore.getSessionLink(sessionId)?.role === "group",
     capturePartnerLearningSave: source => partnerLearning?.captureSave(source),

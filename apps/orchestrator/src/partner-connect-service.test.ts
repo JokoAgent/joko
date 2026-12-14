@@ -778,6 +778,176 @@ describe("PartnerService", () => {
     const other = await f.manager.createPartner(partnerInput(f.partnerStore, "Other connections")); expect(preferences.read(other.homeTargetId).mcp.mode).toBe("inherit");
     expect(manager.runtimeIdentity(f.operationalStore.getSession(partner.canonicalSessionId!).descriptor)).toMatch(/^[0-9a-f]{64}$/u);
   });
+
+  it("isolates MCP, toolset, and skill catalog faults while separating Partner-exclusive fail-closed from project-context degradation", async () => {
+    const f = await createFixture(0, true);
+    const partner = await f.manager.createPartner(partnerInput(f.partnerStore, "Isolated connections"));
+    const task = f.operationalStore.getSession(partner.canonicalSessionId!).descriptor;
+    const resources = new PiResourceManager({ store: f.operationalStore, managedRoot: resourcesRoot(f) });
+    await resources.initialize();
+    const sharedSkillDir = join(f.directory, "shared-skill-iso");
+    await mkdir(sharedSkillDir, { recursive: true });
+    await writeFile(join(sharedSkillDir, "SKILL.md"), renderSkillFile({
+      slug: "shared-iso",
+      name: "Shared Isolated Skill",
+      description: "Isolated skill",
+      body: "Instructions.",
+      updatedAt: "2026-10-12"
+    }));
+    const installedSkill = await resources.discover({
+      id: "shared-iso",
+      backendId: task.backendId,
+      scope: "managed",
+      kind: "skill",
+      name: "Shared Isolated Skill",
+      source: { kind: "local", path: sharedSkillDir }
+    });
+    await resources.approve(installedSkill.id, installedSkill.discoveredRevision, "conn-test");
+    await resources.install(installedSkill.id);
+    await resources.setEnabled(installedSkill.id, true);
+    const personal = new PartnerSkillsManager(f.manager, f.partnerStore, f.operationalStore, resources, new SkillMutationCoordinator());
+    const preferences = new PartnerConnectionPreferences(f.operationalStore);
+    const router = await connectionRouter(f);
+    const manager = new PartnerConnectionsManager(
+      f.manager,
+      f.partnerStore,
+      f.operationalStore,
+      preferences,
+      router,
+      undefined,
+      resources,
+      (id, signal) => personal.referenceMetadata(id, signal)
+    );
+    const tools = new PartnerCapabilityTools(manager, () => true);
+    const caller = { sessionId: task.id, targetId: task.targetId, generation: task.binding.generation };
+    const signal = new AbortController().signal;
+
+    // 1. Both MCP and toolset catalog failures still allow reading and searching healthy skills.
+    const listSpy = vi.spyOn(router, "list").mockImplementation(() => { throw new Error("MCP registry unavailable"); });
+    const toolsetSpy = vi.spyOn(router, "toolsetCatalog").mockImplementation(() => { throw new Error("Toolset catalog unavailable"); });
+    try {
+      const degraded = await manager.readForClient(partner.id, signal);
+      expect(degraded.entries.map((entry) => entry.kind)).toEqual([contract.PartnerConnectionKind.SKILL]);
+      expect(degraded.entries[0]?.id).toBe(installedSkill.id);
+
+      const foundSkills = await tools.callTool("find_partner_capabilities", { kind: "skill" }, signal, caller);
+      expect(foundSkills.isError).toBe(false);
+      expect(foundSkills.structuredContent).toMatchObject({ capabilities: [{ id: installedSkill.id, available: true }] });
+
+      const foundMcp = await tools.callTool("find_partner_capabilities", { kind: "mcp" }, signal, caller);
+      expect(foundMcp.isError).toBe(true);
+
+      // Modifying a degraded branch fails closed, while modifying healthy skills with unchanged MCP/toolsets succeeds.
+      expect(() => manager.update(create(contract.UpdatePartnerConnectionsRequestSchema, {
+        partnerId: partner.id,
+        expectedPartnerRevision: revision(partner.revision),
+        expectedCatalogRevision: degraded.catalogRevision,
+        mcp: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: [] },
+        toolsets: degraded.toolsets,
+        skills: degraded.skills
+      }))).toThrow("Cannot modify mcp connections");
+
+      const updatedSkills = manager.update(create(contract.UpdatePartnerConnectionsRequestSchema, {
+        partnerId: partner.id,
+        expectedPartnerRevision: revision(partner.revision),
+        expectedCatalogRevision: degraded.catalogRevision,
+        mcp: degraded.mcp,
+        toolsets: degraded.toolsets,
+        skills: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: [installedSkill.id] }
+      }));
+      expect(updatedSkills.skills?.ids).toEqual([installedSkill.id]);
+
+      // All three branches failing rejects with Unavailable instead of returning an empty healthy catalog.
+      const skillListSpy = vi.spyOn(resources, "list").mockImplementation(() => { throw new Error("Skill store unavailable"); });
+      try {
+        expect(() => manager.read(partner.id)).toThrow("Partner connection catalogs are unavailable");
+      } finally {
+        skillListSpy.mockRestore();
+      }
+    } finally {
+      listSpy.mockRestore();
+      toolsetSpy.mockRestore();
+    }
+
+    // 2. Single-branch fault isolation: skill store failure still returns healthy MCP + toolsets.
+    const skillOnlySpy = vi.spyOn(resources, "list").mockImplementation(() => { throw new Error("Skill store down"); });
+    try {
+      const partial = await manager.readForClient(partner.id, signal);
+      expect(partial.entries.map((entry) => entry.id)).toEqual(["connected", "optional"]);
+    } finally {
+      skillOnlySpy.mockRestore();
+    }
+
+    // 3. Recovery changes catalogRevision so a degraded snapshot cannot overwrite recovered state.
+    const mcpDownSpy = vi.spyOn(router, "list").mockImplementation(() => { throw new Error("Transient MCP fault"); });
+    const degradedSnap = manager.read(partner.id);
+    mcpDownSpy.mockRestore();
+    const recoveredSnap = manager.read(partner.id);
+    expect(recoveredSnap.catalogRevision).not.toBe(degradedSnap.catalogRevision);
+    expect(() => manager.update(create(contract.UpdatePartnerConnectionsRequestSchema, {
+      partnerId: partner.id,
+      expectedPartnerRevision: revision(partner.revision),
+      expectedRevision: degradedSnap.revision,
+      expectedCatalogRevision: degradedSnap.catalogRevision,
+      mcp: degradedSnap.mcp,
+      toolsets: degradedSnap.toolsets,
+      skills: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: [] }
+    }))).toThrow("catalog changed");
+
+    // 4. Runtime boundary: Partner-exclusive fails closed on MCP/toolset/preference faults; project context degrades cleanly.
+    const latest = manager.read(partner.id);
+    manager.update(create(contract.UpdatePartnerConnectionsRequestSchema, {
+      partnerId: partner.id,
+      expectedPartnerRevision: revision(partner.revision),
+      expectedRevision: latest.revision,
+      expectedCatalogRevision: latest.catalogRevision,
+      mcp: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: ["connected"] },
+      toolsets: { mode: contract.PartnerConnectionMode.ALLOWLIST, ids: ["optional"] },
+      skills: latest.skills
+    }));
+
+    const mcpFault = vi.spyOn(router, "list").mockImplementation(() => { throw new Error("MCP broken"); });
+    try {
+      expect(() => manager.resolveRuntimeReferences({ targetId: partner.homeTargetId, projectContext: false }))
+        .toThrow("Partner MCP capability catalog is unavailable");
+      const projectRefs = manager.resolveRuntimeReferences({
+        targetId: "project-target",
+        homeTargetId: partner.homeTargetId,
+        projectContext: true
+      });
+      expect(projectRefs?.mcpIds).toBeUndefined();
+      expect(projectRefs?.toolsetIds).toEqual(new Set(["optional"]));
+      expect(projectRefs?.workerReferenceScope).toContain("mcp:degraded");
+    } finally {
+      mcpFault.mockRestore();
+    }
+
+    const toolsetFault = vi.spyOn(router, "toolsetCatalog").mockImplementation(() => { throw new Error("Toolset broken"); });
+    try {
+      expect(() => manager.resolveRuntimeReferences({ targetId: partner.homeTargetId, projectContext: false }))
+        .toThrow("Partner toolset capability catalog is unavailable");
+      const projectRefs = manager.resolveRuntimeReferences({
+        targetId: "project-target",
+        homeTargetId: partner.homeTargetId,
+        projectContext: true
+      });
+      expect(projectRefs?.mcpIds).toEqual(new Set(["connected"]));
+      expect(projectRefs?.toolsetIds).toBeUndefined();
+      expect(projectRefs?.workerReferenceScope).toContain("toolsets:degraded");
+    } finally {
+      toolsetFault.mockRestore();
+    }
+
+    // Corrupted preferences fail closed in Partner-exclusive context, but degrade to ordinary project scope in project context.
+    f.operationalStore.setSetting("target", partner.homeTargetId, "partner-connections.preferences", { format: 1, broken: true });
+    expect(() => manager.resolveRuntimeReferences({ targetId: partner.homeTargetId, projectContext: false }))
+      .toThrow("invalid");
+    expect(manager.resolveRuntimeReferences({
+      targetId: "project-target",
+      homeTargetId: partner.homeTargetId,
+      projectContext: true
+    })).toEqual({ workerReferenceScope: "project:degraded" });
+  });
   it("persists current connection preferences across SQLite reopen and removes only the selected home", async () => {
     const f = await createFixture(); const preferences = new PartnerConnectionPreferences(f.operationalStore);
     const first = await f.manager.createPartner(partnerInput(f.partnerStore, "First connections"));

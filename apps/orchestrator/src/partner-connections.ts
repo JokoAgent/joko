@@ -9,6 +9,7 @@ import type { McpRouter } from "./mcp-router.js";
 import { fromProtoRevision, toProtoRevision } from "./proto-mapper.js";
 import type { PiResourceManager } from "./resource-manager.js";
 
+export type PartnerConnectionCatalogBranch = "mcp" | "toolsets" | "skills";
 export interface ConnectionSelection { readonly mode: "inherit" | "allowlist"; readonly ids: readonly string[] }
 export interface ConnectionPreferences { readonly mcp: ConnectionSelection; readonly toolsets: ConnectionSelection; readonly skills: ConnectionSelection; readonly revision?: bigint }
 const key = "partner-connections.preferences";
@@ -72,36 +73,117 @@ export class PartnerConnectionsManager {
     if (writable && readOnly) throw new ConnectError("Partner connections are read-only.", Code.FailedPrecondition);
     return create(contract.PartnerConnectionsOwnerSchema, { partnerId, homeTargetId: target.id, canonicalSessionId: session.id, revision: toProtoRevision(profile.revision), readOnly });
   }
-  catalog(sessionId?: string, targetId?: string) {
-    const mcp = this.router.list().map(server => ({ kind: contract.PartnerConnectionKind.MCP, id: server.id,
-      name: redactSecrets(server.displayName).slice(0, 256), available: server.enabled && server.state === "connected",
-      inherited: server.enabled && server.state === "connected", identity: `${server.version}:${server.runtimeGeneration}` }));
-    const toolsets = this.router.toolsetCatalog().map(item => ({ kind: contract.PartnerConnectionKind.TOOLSET, id: item.id,
-      name: redactSecrets(item.name).slice(0, 256), available: item.available,
-      inherited: item.available && (sessionId && targetId && this.inheritedToolsetEnabled
-        ? this.inheritedToolsetEnabled(sessionId, targetId, item.id)
-        : this.router.toolPolicyDeclarations().find(policy => policy.id === item.id)?.productDefaultEnabled === true), identity: item.revision }));
-    const target = targetId ? this.store.getTarget(targetId).descriptor : undefined;
-    const backendId = sessionId ? this.store.getSession(sessionId).descriptor.backendId : target?.backendId;
-    const profile = targetId ? this.profiles.listPartners().find(item => item.homeTargetId === targetId && item.lifecycle !== "deleted") : undefined;
-    const own = new Set(profile ? this.resources?.listPartnerSkills(profile.id, targetId!).map(item => item.resource.id) : []);
-    const capability = backendId ? this.store.getBackend(backendId).descriptor.capabilities.get("runtime.resources") : undefined;
-    const supported = capability?.supported === true && capability.options?.includes("skill") === true;
-    const skills = target && this.resources ? this.resources.list({ kind: "skill" })
-      .filter(item => item.backendId === backendId || own.has(item.id))
-      .filter(item => item.state !== "removed" && (item.targetId === undefined || item.targetId === target.id))
-      .map(item => ({ kind: contract.PartnerConnectionKind.SKILL, id: item.id, name: redactSecrets(item.name).slice(0, 256),
-        available: !!supported && target.trusted && target.remoteWorkspace?.kind !== "ssh" && item.enabled && ["approved", "installed", "loaded"].includes(item.state)
-          && !item.symbolicLinkDetected && !item.specialFileDetected, inherited: false, personal: own.has(item.id),
-        identity: JSON.stringify([item.discoveredRevision, item.enabled, item.approvedAt, item.approvedByConnectionId,
-          ["approved", "installed", "loaded"].includes(item.state) ? "ready" : item.state]) })) : [];
+  catalog(sessionId?: string, targetId?: string): {
+    readonly entries: readonly {
+      readonly kind: contract.PartnerConnectionKind;
+      readonly id: string;
+      readonly name: string;
+      readonly available: boolean;
+      readonly inherited: boolean;
+      readonly personal?: boolean;
+      readonly identity: string;
+    }[];
+    readonly revision: string;
+    readonly degradedBranches: ReadonlySet<PartnerConnectionCatalogBranch>;
+  } {
+    const degradedBranches = new Set<PartnerConnectionCatalogBranch>();
+    let attemptedBranches = 2;
+    const isHardAbort = (error: unknown): boolean =>
+      error instanceof ConnectError && [Code.Unauthenticated, Code.PermissionDenied, Code.Canceled, Code.Aborted].includes(error.code);
+
+    let mcp: Array<{
+      readonly kind: contract.PartnerConnectionKind;
+      readonly id: string;
+      readonly name: string;
+      readonly available: boolean;
+      readonly inherited: boolean;
+      readonly identity: string;
+    }> = [];
+    try {
+      mcp = this.router.list().map(server => ({ kind: contract.PartnerConnectionKind.MCP, id: server.id,
+        name: redactSecrets(server.displayName).slice(0, 256), available: server.enabled && server.state === "connected",
+        inherited: server.enabled && server.state === "connected", identity: `${server.version}:${server.runtimeGeneration}` }));
+    } catch (error) {
+      if (isHardAbort(error)) throw error;
+      degradedBranches.add("mcp");
+    }
+
+    let toolsets: Array<{
+      readonly kind: contract.PartnerConnectionKind;
+      readonly id: string;
+      readonly name: string;
+      readonly available: boolean;
+      readonly inherited: boolean;
+      readonly identity: string;
+    }> = [];
+    try {
+      toolsets = this.router.toolsetCatalog().map(item => ({ kind: contract.PartnerConnectionKind.TOOLSET, id: item.id,
+        name: redactSecrets(item.name).slice(0, 256), available: item.available,
+        inherited: item.available && (sessionId && targetId && this.inheritedToolsetEnabled
+          ? this.inheritedToolsetEnabled(sessionId, targetId, item.id)
+          : this.router.toolPolicyDeclarations().find(policy => policy.id === item.id)?.productDefaultEnabled === true), identity: item.revision }));
+    } catch (error) {
+      if (isHardAbort(error)) throw error;
+      degradedBranches.add("toolsets");
+    }
+
+    let skills: Array<{
+      readonly kind: contract.PartnerConnectionKind;
+      readonly id: string;
+      readonly name: string;
+      readonly available: boolean;
+      readonly inherited: boolean;
+      readonly personal: boolean;
+      readonly identity: string;
+    }> = [];
+    if (targetId && this.resources) {
+      attemptedBranches += 1;
+      try {
+        const target = this.store.getTarget(targetId).descriptor;
+        const backendId = sessionId ? this.store.getSession(sessionId).descriptor.backendId : target.backendId;
+        const profile = this.profiles.listPartners().find(item => item.homeTargetId === targetId && item.lifecycle !== "deleted");
+        const own = new Set(profile ? this.resources.listPartnerSkills(profile.id, targetId).map(item => item.resource.id) : []);
+        const capability = backendId ? this.store.getBackend(backendId).descriptor.capabilities.get("runtime.resources") : undefined;
+        const supported = capability?.supported === true && capability.options?.includes("skill") === true;
+        skills = this.resources.list({ kind: "skill" })
+          .filter(item => item.backendId === backendId || own.has(item.id))
+          .filter(item => item.state !== "removed" && (item.targetId === undefined || item.targetId === target.id))
+          .map(item => ({ kind: contract.PartnerConnectionKind.SKILL, id: item.id, name: redactSecrets(item.name).slice(0, 256),
+            available: !!supported && target.trusted && target.remoteWorkspace?.kind !== "ssh" && item.enabled && ["approved", "installed", "loaded"].includes(item.state)
+              && !item.symbolicLinkDetected && !item.specialFileDetected, inherited: false, personal: own.has(item.id),
+            identity: JSON.stringify([item.discoveredRevision, item.enabled, item.approvedAt, item.approvedByConnectionId,
+              ["approved", "installed", "loaded"].includes(item.state) ? "ready" : item.state]) }));
+      } catch (error) {
+        if (isHardAbort(error)) throw error;
+        degradedBranches.add("skills");
+      }
+    }
+
+    if (degradedBranches.size >= attemptedBranches) {
+      throw new ConnectError("Partner connection catalogs are unavailable.", Code.Unavailable);
+    }
+
     const entries = [...skills, ...mcp, ...toolsets].sort((a, b) => a.kind - b.kind || a.id.localeCompare(b.id, "en"));
-    return { entries, revision: createHash("sha256").update(JSON.stringify(entries)).digest("hex") };
+    const revisionInput = degradedBranches.size === 0
+      ? entries
+      : { entries, degraded: [...degradedBranches].sort() };
+    return {
+      entries,
+      revision: createHash("sha256").update(JSON.stringify(revisionInput)).digest("hex"),
+      degradedBranches
+    };
+  }
+  readWithDiagnostics(partnerId: string): {
+    readonly connections: contract.PartnerConnections;
+    readonly degradedBranches: ReadonlySet<PartnerConnectionCatalogBranch>;
+  } {
+    const owner = this.owner(partnerId), saved = this.preferences.read(owner.homeTargetId), catalog = this.catalog(owner.canonicalSessionId, owner.homeTargetId);
+    const connections = create(contract.PartnerConnectionsSchema, { owner, ...(saved.revision ? { revision: toProtoRevision(saved.revision) } : {}),
+      catalogRevision: catalog.revision, entries: catalog.entries.map(({ identity: _, ...entry }) => entry), mcp: protoSelection(saved.mcp), toolsets: protoSelection(saved.toolsets), skills: protoSelection(saved.skills) });
+    return { connections, degradedBranches: catalog.degradedBranches };
   }
   read(partnerId: string): contract.PartnerConnections {
-    const owner = this.owner(partnerId), saved = this.preferences.read(owner.homeTargetId), catalog = this.catalog(owner.canonicalSessionId, owner.homeTargetId);
-    return create(contract.PartnerConnectionsSchema, { owner, ...(saved.revision ? { revision: toProtoRevision(saved.revision) } : {}),
-      catalogRevision: catalog.revision, entries: catalog.entries.map(({ identity: _, ...entry }) => entry), mcp: protoSelection(saved.mcp), toolsets: protoSelection(saved.toolsets), skills: protoSelection(saved.skills) });
+    return this.readWithDiagnostics(partnerId).connections;
   }
   async readForClient(partnerId: string, signal: AbortSignal, query?: string): Promise<contract.PartnerConnections> {
     signal.throwIfAborted(); const value = this.read(partnerId);
@@ -141,6 +223,9 @@ export class PartnerConnectionsManager {
       const owner = this.owner(request.partnerId, profileRevision, true), current = this.preferences.read(owner.homeTargetId), catalog = this.catalog(owner.canonicalSessionId, owner.homeTargetId);
       if (request.expectedCatalogRevision !== catalog.revision) throw new ConnectError("Connection catalog changed. Refresh before saving.", Code.Aborted);
       for (const [kind, name] of [[contract.PartnerConnectionKind.MCP, "mcp"], [contract.PartnerConnectionKind.TOOLSET, "toolsets"], [contract.PartnerConnectionKind.SKILL, "skills"]] as const) {
+        if (catalog.degradedBranches.has(name) && JSON.stringify(next[name]) !== JSON.stringify(current[name])) {
+          throw new ConnectError(`Cannot modify ${name} connections while its catalog is unavailable. Refresh before saving.`, Code.Unavailable);
+        }
         if (kind === contract.PartnerConnectionKind.SKILL && next.skills.ids.some(id => catalog.entries.some(entry => entry.kind === kind && entry.id === id && "personal" in entry && entry.personal))) throw new StoreError("Personal skills are independent of external references.");
         for (const id of next[name].ids) if (!current[name].ids.includes(id) && !catalog.entries.some(entry => entry.kind === kind && entry.id === id && entry.available)) throw new StoreError("An unavailable connection cannot be selected.");
       }
@@ -151,11 +236,63 @@ export class PartnerConnectionsManager {
     if (canonical) this.requestRefresh?.(canonical);
     return refreshed;
   }
+  resolveRuntimeReferences(input: {
+    readonly targetId: string;
+    readonly sessionId?: string;
+    readonly projectContext: boolean;
+    readonly homeTargetId?: string;
+  }): {
+    readonly mcpIds?: ReadonlySet<string>;
+    readonly toolsetIds?: ReadonlySet<string>;
+    readonly workerReferenceScope?: string;
+  } | undefined {
+    const resolvedHome = input.homeTargetId ?? input.targetId;
+    if (!this.profiles.listPartners().some(profile => profile.homeTargetId === resolvedHome && profile.lifecycle !== "deleted")) {
+      return input.projectContext ? { workerReferenceScope: "project" } : undefined;
+    }
+    let saved: ConnectionPreferences;
+    try {
+      saved = this.preferences.read(resolvedHome);
+    } catch (error) {
+      if (!input.projectContext) throw error;
+      return { workerReferenceScope: "project:degraded" };
+    }
+    let mcpDegraded = false;
+    try {
+      this.router.list();
+    } catch {
+      if (!input.projectContext) {
+        throw new Error("Partner MCP capability catalog is unavailable; refusing to launch with an empty capability list.");
+      }
+      mcpDegraded = true;
+    }
+    let toolsetsDegraded = false;
+    try {
+      this.router.toolsetCatalog();
+    } catch {
+      if (!input.projectContext) {
+        throw new Error("Partner toolset capability catalog is unavailable; refusing to launch with an empty capability list.");
+      }
+      toolsetsDegraded = true;
+    }
+    const mcpSelection = !mcpDegraded && saved.mcp.mode === "allowlist" ? { mcpIds: new Set(saved.mcp.ids) } : {};
+    const toolsetSelection = !toolsetsDegraded && saved.toolsets.mode === "allowlist" ? { toolsetIds: new Set(saved.toolsets.ids) } : {};
+    if (!input.projectContext) {
+      return { ...mcpSelection, ...toolsetSelection };
+    }
+    return {
+      ...mcpSelection,
+      ...toolsetSelection,
+      workerReferenceScope: JSON.stringify([
+        resolvedHome,
+        saved.revision?.toString(),
+        ...(mcpDegraded ? ["mcp:degraded"] : []),
+        ...(toolsetsDegraded ? ["toolsets:degraded"] : [])
+      ])
+    };
+  }
   targetReferences(targetId: string) {
-    if (!this.profiles.listPartners().some(profile => profile.homeTargetId === targetId && profile.lifecycle !== "deleted")) return undefined;
-    const saved = this.preferences.read(targetId);
-    return { ...(saved.mcp.mode === "allowlist" ? { mcpIds: new Set(saved.mcp.ids) } : {}),
-      ...(saved.toolsets.mode === "allowlist" ? { toolsetIds: new Set(saved.toolsets.ids) } : {}) };
+    return this.resolveRuntimeReferences({ targetId, projectContext: false });
   }
   targetSkillReferences(targetId: string): ReadonlySet<string> | undefined {
     const profile = this.profiles.listPartners().find(item => item.homeTargetId === targetId && item.lifecycle !== "deleted");

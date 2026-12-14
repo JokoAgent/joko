@@ -49,7 +49,11 @@ export class PartnerCapabilityTools implements BridgeToolProvider {
       if (name === "find_partner_capabilities") {
         if (Object.keys(input).some(key => !["kind", "query"].includes(key)) || input["query"] !== undefined && (typeof input["query"] !== "string" || input["query"].length > 200 || input["query"].includes("\0"))) invalid();
         const result = await this.manager.readForClient(caller.partnerId, signal, input["query"] as string | undefined); caller.assertCurrent();
-        const base = this.manager.read(caller.partnerId), selection = base[field]!, selected = new Set(selection.ids);
+        const { connections: base, degradedBranches } = this.manager.readWithDiagnostics(caller.partnerId);
+        if (degradedBranches.has(field)) {
+          throw new ConnectError(`The ${selectedKind} capability catalog is currently unavailable.`, Code.Unavailable);
+        }
+        const selection = base[field]!, selected = new Set(selection.ids);
         const entries = result.entries.filter(item => item.kind === kinds[selectedKind] && !item.personal);
         for (const id of selected) if (!base.entries.some(entry => entry.kind === kinds[selectedKind] && entry.id === id)) {
           const query = String(input["query"] ?? "").trim().toLocaleLowerCase();
