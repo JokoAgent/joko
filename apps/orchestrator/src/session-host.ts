@@ -21529,6 +21529,7 @@ export class SessionHost {
     const providerId = observedProviderId ?? session.descriptor.providerId ?? "";
     const modelId = observedModelId ?? session.descriptor.modelId ?? "";
     const native = usage.nativeAccounting;
+    const backend = store.getBackend(session.descriptor.backendId).descriptor;
     if (native !== undefined && (!/^[A-Za-z0-9._:-]{1,128}$/u.test(native.sourceId)
       || [native.tokensComplete, native.costComplete, native.costEstimated].some(value => typeof value !== "boolean"))) {
       throw new StoreError("The native usage accounting provenance is invalid.");
@@ -21540,7 +21541,8 @@ export class SessionHost {
         if (!models) throw new StoreError("The native per-model usage partition is invalid.");
         const requests = native.requests === undefined ? [] : parseNativeUsageRequests(native.requests, models);
         if (!requests) throw new StoreError("The native request usage partition is invalid.");
-        const subscriptionValue = this.#usageMoneyKind(session.descriptor.backendId, providerId, modelId) === "subscription-value";
+        const priceNativeRequests = this.#usageMoneyKind(session.descriptor.backendId, providerId, modelId) === "subscription-value"
+          || backend.adapterKind === ACP_ENGINE_KIND && native.sourceId.startsWith("acp-prompt:");
         if (provesProviderAvailable) {
           clearProviderRateLimit(store, session.descriptor.backendId, providerId);
           clearProviderCredentialHold(store, session.descriptor.backendId, providerId);
@@ -21563,7 +21565,7 @@ export class SessionHost {
             totalTokens: combined.totalTokens + result.totalTokens, costMicros: combined.costMicros + result.costMicros,
             costComplete: combined.costComplete && result.costComplete, estimated: combined.estimated || result.estimated };
         };
-        if (subscriptionValue) {
+        if (priceNativeRequests) {
           for (const request of requests) {
             const part = parts.find(part => part.modelId === request.modelId)!;
             for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"] as const) part[key] -= request[key];
@@ -21590,16 +21592,15 @@ export class SessionHost {
           const referenceRemainderComplete = [part.inputTokens, part.outputTokens, part.cacheReadTokens, part.cacheWriteTokens].every(value => value === 0);
           const result = this.recordUsageObservation(store, session, generation, {
             inputTokens: part.inputTokens, outputTokens: part.outputTokens, cacheReadTokens: part.cacheReadTokens,
-            cacheWriteTokens: part.cacheWriteTokens, totalTokens: part.totalTokens, cost: subscriptionValue ? 0 : part.cost,
+            cacheWriteTokens: part.cacheWriteTokens, totalTokens: part.totalTokens, cost: priceNativeRequests ? 0 : part.cost,
             nativeAccounting: { sourceId: createHash("sha256").update(JSON.stringify([native.sourceId, part.source])).digest("hex"), tokensComplete: part.tokensComplete,
-              costComplete: subscriptionValue ? referenceRemainderComplete : part.costComplete, costEstimated: native.costEstimated }
+              costComplete: priceNativeRequests ? referenceRemainderComplete : part.costComplete, costEstimated: native.costEstimated }
           }, measuredAt, sourceId, providerId, part.modelId, false, scheduleUsage, runUsageId, false, childAccounting);
           include(result);
         }
         return combined!;
       });
     }
-    const backend = store.getBackend(session.descriptor.backendId).descriptor;
     const rootThread = sourceId === SESSION_RUNTIME_USAGE_SOURCE_ID;
     const threadLastRequest = backend.adapterKind === "codex" && (rootThread || sourceId.startsWith("delegated-run:"))
       ? usage.lastRequestTokens : undefined;
@@ -21609,7 +21610,8 @@ export class SessionHost {
     const substitution = runUsageId === undefined ? undefined : store.findRunModelSubstitution(runUsageId);
     const canPriceReference = referencePricingKnown && (nativeReferenceRequest || native?.costComplete !== false
       && childAccounting?.costComplete !== false && !(substitution?.selectedModelId === modelId));
-    const usageMoneyKind = this.#usageMoneyKind(session.descriptor.backendId, providerId, modelId);
+    const acpReferenceRequest = nativeReferenceRequest && backend.adapterKind === ACP_ENGINE_KIND;
+    const usageMoneyKind = acpReferenceRequest ? "reference-value" : this.#usageMoneyKind(session.descriptor.backendId, providerId, modelId);
     const nativeSubscriptionValue = native !== undefined && usageMoneyKind === "subscription-value";
     if (provesProviderAvailable) {
       clearProviderRateLimit(store, session.descriptor.backendId, providerId);
@@ -21654,7 +21656,9 @@ export class SessionHost {
       else if (priced !== undefined) currencies.add(priced.currencyCode);
     }
     const requestCurrency = currencies.size === 1 ? [...currencies][0] : undefined;
-    const costRates = nativeReferenceRequest && usage.cacheWriteTokens > 0 && usage.pricingContext?.cacheWrite1hTokens === undefined
+    const unknownWriteRate = !acpReferenceRequest || (priced?.rates.cacheWrite1hMicrosPerMillion !== undefined
+      && priced.rates.cacheWrite1hMicrosPerMillion !== priced.rates.cacheWriteMicrosPerMillion);
+    const costRates = nativeReferenceRequest && unknownWriteRate && usage.cacheWriteTokens > 0 && usage.pricingContext?.cacheWrite1hTokens === undefined
       ? priced === undefined ? undefined : {
           ...(priced.rates.inputMicrosPerMillion === undefined ? {} : { inputMicrosPerMillion: priced.rates.inputMicrosPerMillion }),
           ...(priced.rates.outputMicrosPerMillion === undefined ? {} : { outputMicrosPerMillion: priced.rates.outputMicrosPerMillion }),

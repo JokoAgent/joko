@@ -474,6 +474,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     catch (error) { session.owner.account?.idle(); throw error; }
     session.turn = turn;
     clearTimeout(session.openToolTimer);
+    let dispatchedModel: { modelId: string; requestedAt: number } | undefined;
     await new Promise<void>((resolve, reject) => {
       const request = Promise.resolve().then(() => session.owner.transport.request("session/prompt", {
         sessionId: session.binding.nativeSessionId!, prompt
@@ -488,7 +489,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           }
           session.owner.account?.assertDispatchable(model);
         },
-        onDispatch: () => { context.onNativeTurnDispatch?.(); session.needsWorkspaceNote = false; session.needsSkillBriefing = false; turn.dispatched = true; resolve(); },
+        onDispatch: () => {
+          const modelId = config(session, "model")?.value;
+          if (modelId !== undefined && modelId !== DEFAULT_MODEL && !/[\u0000-\u0020\u007f]/u.test(modelId)) {
+            dispatchedModel = { modelId, requestedAt: Date.now() };
+          }
+          context.onNativeTurnDispatch?.();
+          session.needsWorkspaceNote = false;
+          session.needsSkillBriefing = false;
+          turn.dispatched = true;
+          resolve();
+        },
         onResponseObserved: () => { turn.responseReceived = true; }
       }));
       void request.then(async result => {
@@ -496,7 +507,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         await session.drainNotifications();
         const response = record(result);
         const reason = response?.["stopReason"];
-        const usage = promptUsage(response?.["usage"], turn.context.inputAttemptId ?? turn.blockId, session.usage);
+        const usage = promptUsage(response?.["usage"], turn.context.inputAttemptId ?? turn.blockId, session.usage, dispatchedModel);
         if (reason === "cancelled" || turn.cancelled) return this.finishTurn(session, turn, "aborted", undefined, "cancelled", usage);
         if (response === undefined) return this.finishTurn(session, turn, "failed", "The task engine stopped before completing the prompt.");
         if (reason === "refusal") {
@@ -1424,7 +1435,8 @@ function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function promptUsage(value: unknown, attemptId: string, context?: UsageSnapshot): UsageSnapshot | undefined {
+function promptUsage(value: unknown, attemptId: string, context: UsageSnapshot | undefined,
+  dispatchedModel: { modelId: string; requestedAt: number } | undefined): UsageSnapshot | undefined {
   const usage = record(value);
   if (!usage) return undefined;
   const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -1442,11 +1454,16 @@ function promptUsage(value: unknown, attemptId: string, context?: UsageSnapshot)
   const inputTokens = includesCache ? input - cached : input;
   const totalTokens = inputTokens + cached + outputTokens;
   if (inputTokens < 0 || !count(totalTokens)) return undefined;
+  const tokens = { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens };
   return {
-    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, cost: 0,
+    ...tokens, cost: 0,
     ...(context?.contextTokens === undefined ? {} : { contextTokens: context.contextTokens }),
     ...(context?.contextWindow === undefined ? {} : { contextWindow: context.contextWindow }),
-    nativeAccounting: { sourceId: `acp-prompt:${attemptId}`, tokensComplete: true, costComplete: false, costEstimated: false }
+    nativeAccounting: { sourceId: `acp-prompt:${attemptId}`, tokensComplete: true, costComplete: false, costEstimated: false,
+      ...(dispatchedModel === undefined ? {} : {
+        models: [{ ...tokens, modelId: dispatchedModel.modelId, cost: 0, tokensComplete: true, costComplete: false }],
+        requests: [{ ...tokens, ...dispatchedModel, requestId: attemptId, fastMode: false }]
+      }) }
   };
 }
 

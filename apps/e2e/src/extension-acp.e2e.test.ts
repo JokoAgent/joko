@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
-  BackendHealth, ExtensionPackageAction, MessageRole, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
+  BackendHealth, ExtensionPackageAction, MessageRole, ModelPriceCurrency, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
   UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock, thinkingStreamOwner
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
@@ -212,6 +212,29 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(unmetered.run?.usage?.tokensComplete).not.toBe(true);
       expect((await clients.backend.getUsageReport({ group: UsageReportGroup.MODEL, backendId, sessionId })).summary?.usage)
         .toMatchObject({ inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 0n, cacheWriteTokens: 2n, totalTokens: 16n });
+
+      const selected = await switchModel(sessionId, "beta");
+      expect(selected.state, selected.error?.message).toBe(OperationState.SUCCEEDED);
+      const price = await clients.backend.setModelPriceOverride({ backendId, providerId: backendId, modelId: "beta", desired: {
+        currency: ModelPriceCurrency.CNY, inputCostMicrosPerMillion: 2_000_000n, outputCostMicrosPerMillion: 6_000_000n,
+        cacheReadCostMicrosPerMillion: 1_000_000n, cacheWriteCostMicrosPerMillion: 3_000_000n
+      } });
+      expect(price.price?.effective).toMatchObject({ currency: ModelPriceCurrency.CNY, cacheWriteCostMicrosPerMillion: 3_000_000n });
+      const pricedScheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
+        backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND, text: "priced-model-change"
+      })));
+      await submit(clients.operation, connectionId, triggerScheduleMutation(pricedScheduleId));
+      const { history: [pricedHistory] } = await waitFor(() => clients.scheduler.listScheduleRunHistory({ scheduleId: pricedScheduleId }),
+        result => result.history[0]?.outcome === ScheduleRunOutcome.SUCCEEDED, "the priced ACP prompt on the original schedule");
+      expect(pricedHistory).toMatchObject({ sessionId, costAttribution: ScheduleRunCostAttribution.EXACT,
+        estimatedValue: { amountMicros: 55n, currencyCode: "CNY", approximate: true, kind: "value-estimate", estimateReasons: ["reference-price"] } });
+      expect(pricedHistory?.cost).toBeUndefined();
+      const priced = await terminalRun(pricedHistory!.runId);
+      const pricedUsage = { inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 5n, cacheWriteTokens: 2n, totalTokens: 21n, costMicros: 55n, currencyCode: "CNY" };
+      expect(priced.run?.usage).toMatchObject({ tokensComplete: true, costComplete: true, estimated: true, usage: pricedUsage });
+      const { entries } = await clients.backend.getUsageReport({ group: UsageReportGroup.MODEL, backendId, sessionId, modelId: "beta" });
+      expect(entries).toMatchObject([{ modelId: "beta", summary: { usage: pricedUsage, costComplete: true, estimated: true } }]);
+
       const segmented = await send("segmented ACP response");
       const { run: segmentedRun } = await terminalRun(segmented);
       expect(segmentedRun?.state).toBe(RunState.SUCCEEDED);
@@ -600,7 +623,7 @@ input.on("line", line => {
     appendFileSync(join(cwd, "acp-models.txt"), nativeId + " " + model + "\\n");
     respond(id, { configOptions: options() });
   } else if (method === "session/prompt") {
-    const prompt = params.prompt[0]?.text ?? "";
+    const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
     if (prompt.includes("check-account-handoff")) {
       appendFileSync(join(cwd, "engine-handoff-prompts"), JSON.stringify({ nativeId, prompt }) + "\\n");
       return complete(id, "Acknowledged the new input.");
@@ -646,6 +669,12 @@ input.on("line", line => {
     if (prompt === "partial-cache" || prompt === "bad-input-count") {
       return complete(id, prompt, "end_turn", { inputTokens: prompt === "partial-cache" ? 10 : "unknown", outputTokens: 4,
         cachedReadTokens: "unavailable", cachedWriteTokens: 2, totalTokens: 16 });
+    }
+    if (prompt === "priced-model-change") {
+      if (model !== "beta") throw new Error("The priced prompt needs the selected beta model");
+      model = "alpha";
+      update({ sessionUpdate: "config_option_update", configOptions: options() });
+      return complete(id, prompt, "end_turn", { inputTokens: 10, outputTokens: 4, cachedReadTokens: 5, cachedWriteTokens: 2, totalTokens: 21 });
     }
     if (["vendor-stop", "no-stop", "stop_sequence"].includes(prompt)) {
       if (prompt === "vendor-stop") update({ sessionUpdate: "tool_call", toolCallId: "receipt-tool", status: "in_progress" });
