@@ -32,6 +32,26 @@ let root: Root | undefined, host: HTMLDivElement | undefined;
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#777", accent: "#f90", border: "#ddd", brandBackground: "#ffe", negative: "#bb0000" };
 afterEach(async () => { if (root) await act(() => root!.unmount()); host?.remove(); root = undefined; native.state = "active"; native.measure = undefined; native.listeners.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it("keeps the original pending body on the wallpaper tint and returns to the opaque bubble when wallpaper is hidden", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const progress: MobilePendingSendProgress = { phase: "accepted", sentAt: Date.now(), input: plainTextMobileComposerDraft("Original accepted input") };
+  const wallpaper = { raisedSurface: "#ffffff9b", raisedBackground: "#f7f6f39b", raisedBrand: "#fff1db9b" };
+  const render = (theme: typeof colors & { wallpaper?: typeof wallpaper }) => act(() => root!.render(createElement(MobilePendingSendBubble, {
+    progress, colors: theme, files: { readOwnedBytes: vi.fn() }, ownerKey: "task/operation", profileId: "original-profile", locale: "en"
+  })));
+  const background = () => host!.querySelector<HTMLElement>("[data-testid='message.userBody']")!.closest<HTMLElement>("[style*='background-color']")!.style.backgroundColor;
+  await render({ ...colors, wallpaper });
+  const expected = document.createElement("span").style;
+  expected.backgroundColor = wallpaper.raisedBrand;
+  expect(background()).toBe(expected.backgroundColor);
+  expect(host.textContent).toContain("Original accepted input");
+  expect(host.textContent).toContain("Accepted by Joko");
+  await render(colors);
+  expect(background()).toBe("rgb(255, 255, 238)");
+});
+
 it("shows the original body immediately, delays transient status and marks only the image whose upload failed", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.useFakeTimers(); vi.setSystemTime(2_000);
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);

@@ -11,6 +11,11 @@ export type WallpaperChoice = {
   readonly file?: CustomWallpaper;
   readonly appearance: WallpaperAppearance;
 };
+export interface MobileWallpaperSurfaces {
+  readonly raisedSurface: string;
+  readonly raisedBackground: string;
+  readonly raisedBrand: string;
+}
 const off: WallpaperChoice = Object.freeze({ mode: "off", appearance: defaultWallpaperAppearance });
 const key = "joko.mobile.wallpaper.v1";
 
@@ -67,6 +72,15 @@ export function wallpaperReadingFill(surface: string, dark: boolean, appearance?
 
 export function wallpaperRaisedFill(surface: string, dark: boolean, appearance?: WallpaperAppearance): string {
   return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, dark), 1, dark ? 0xA3 : 0xB8);
+}
+
+export function wallpaperSurfaces(surface: string, background: string, brand: string, dark: boolean,
+  appearance: WallpaperAppearance): MobileWallpaperSurfaces {
+  return {
+    raisedSurface: wallpaperRaisedFill(surface, dark, appearance),
+    raisedBackground: wallpaperRaisedFill(background, dark, appearance),
+    raisedBrand: wallpaperRaisedFill(brand, dark, appearance)
+  };
 }
 
 type FileManager = Pick<typeof import("./mobile-wallpaper-files"),

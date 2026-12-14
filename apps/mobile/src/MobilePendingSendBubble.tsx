@@ -9,10 +9,11 @@ import { mobileMessage } from "./mobile-messages";
 import { mobileRadius } from "./mobile-surface-style";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import { MobileUserMessageContent } from "./MobileUserMessageContent";
+import type { MobileWallpaperSurfaces } from "./mobile-wallpaper";
 
 export function MobilePendingSendBubble({ ownerKey, progress, colors, locale, files, profileId, children }: {
   readonly progress: MobilePendingSendProgress; readonly locale: MobileSupportedLocale;
-  readonly ownerKey: string; readonly colors: MobileInteractionSheetColors;
+  readonly ownerKey: string; readonly colors: MobileInteractionSheetColors & { readonly wallpaper?: MobileWallpaperSurfaces };
   readonly files: Pick<MobileAttachmentFiles, "readOwnedBytes">; readonly profileId: string; readonly children?: ReactNode;
 }) {
   const [visible, setVisible] = useState(Date.now() >= progress.sentAt + 300);
@@ -29,7 +30,7 @@ export function MobilePendingSendBubble({ ownerKey, progress, colors, locale, fi
     <View style={styles.line}>
       <View style={styles.indicator}>{!accepted && (visible || failed || unknown) && (failed || unknown ? <Text style={{ color: failed ? colors.negative : colors.muted }}>!</Text>
         : <ActivityIndicator size="small" color={colors.muted} />)}</View>
-      <View style={[styles.bubble, { backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
+      <View style={[styles.bubble, { backgroundColor: colors.wallpaper?.raisedBrand ?? colors.brandBackground, borderColor: colors.border }]}>
         {progress.input.replyQuote && <Text numberOfLines={3} style={{ color: colors.muted }}>{progress.input.replyQuote.excerpt}</Text>}
         {progress.input.todoQuote && <Text numberOfLines={3} style={{ color: colors.muted }}>{progress.input.todoQuote.title}</Text>}
         {!!text && <MobileUserMessageContent ownerKey={ownerKey} text={text} automation={false} selectable

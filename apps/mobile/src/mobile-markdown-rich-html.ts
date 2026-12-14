@@ -1,5 +1,6 @@
 import type { MobileMarkdownInlineMark } from "./mobile-markdown";
 import { repairMobileMermaidSource } from "./mobile-mermaid-repair";
+import type { MobileWallpaperSurfaces } from "./mobile-wallpaper";
 
 export interface MobileMarkdownRichRuntime {
   readonly mermaidScript: string;
@@ -15,6 +16,8 @@ export interface MobileMarkdownColors {
   readonly accent: string;
   readonly border: string;
   readonly negative: string;
+  readonly dark?: boolean;
+  readonly wallpaper?: MobileWallpaperSurfaces;
   readonly positive?: string;
   readonly warning?: string;
 }
@@ -44,6 +47,7 @@ export function buildMobileMarkdownRichHtml(input: {
   readonly source: string;
   readonly colors: MobileMarkdownColors;
   readonly zoomable?: boolean;
+  readonly transparentBackground?: boolean;
 }, runtime: MobileMarkdownRichRuntime): string {
   const { background, surface, ink, muted, accent, border, negative } = input.colors;
   if (!/^[A-Za-z0-9._:-]{1,160}$/u.test(input.instanceId) || input.source.length > 100_000
@@ -51,7 +55,8 @@ export function buildMobileMarkdownRichHtml(input: {
     throw new Error("The rich Markdown surface is invalid.");
   }
   const { colors, source, instanceId, kind } = input;
-  const dark = Number.parseInt(colors.surface.slice(1, 3), 16) < 128;
+  const dark = colors.dark ?? Number.parseInt(colors.surface.slice(1, 3), 16) < 128;
+  const documentFill = input.transparentBackground === true ? "transparent" : surface;
   const repaired = kind === "mermaid" ? repairMobileMermaidSource(source) : source;
   const fillsViewport = kind === "mermaid" && input.zoomable === true;
   const render = kind === "math"
@@ -82,7 +87,7 @@ export function buildMobileMarkdownRichHtml(input: {
   return `<!doctype html><html><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=${input.zoomable ? 5 : 1}">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
-    <style>html,body{margin:0;background:${colors.surface};color:${colors.ink};font-family:system-ui,sans-serif}
+    <style>html,body{margin:0;background:${documentFill};color:${colors.ink};font-family:system-ui,sans-serif}
     #root{box-sizing:border-box;padding:8px;overflow-x:auto}#root svg{max-width:100%;height:auto}
     ${fillsViewport ? "#root.diagram{min-height:100vh;display:flex;align-items:center;justify-content:center}#root.diagram>svg{width:100%!important;max-width:100%!important;height:calc(100vh - 16px)!important}" : ""}
     pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 monospace;margin:0;color:${colors.muted}}

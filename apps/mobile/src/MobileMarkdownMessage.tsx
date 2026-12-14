@@ -203,7 +203,7 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
       style={[
         mobileMarkdownInlineHasMark(inline, "strong") && styles.strong,
         mobileMarkdownInlineHasMark(inline, "emphasis") && styles.emphasis,
-        codeReference && [styles.inlineCode, { backgroundColor: colors.background }],
+        codeReference && [styles.inlineCode, { backgroundColor: colors.wallpaper?.raisedBackground ?? colors.background }],
         external && { color: colors.accent },
         linked && { textDecorationLine: struck ? "underline line-through" : "underline" },
         struck && !linked && styles.strike,
@@ -223,7 +223,8 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
     if (value.type === "code") {
       const codeQuote = selectable ? codeQuoteAction : undefined;
       const runs = codeQuote === undefined ? mobileCodeHighlight(value.text, value.language) : [];
-      return <View key={value.key} style={[styles.frame, { borderColor: colors.border, backgroundColor: colors.background }]}>
+      return <View key={value.key} style={[styles.frame, { borderColor: colors.border,
+        backgroundColor: colors.wallpaper?.raisedBackground ?? colors.background }]}>
         {toolbar(copySources.get(value.key)!, value.language ?? mobileMessage(locale, "markdown.code"))}
         <ScrollView horizontal nestedScrollEnabled contentContainerStyle={styles.codeContent}>
           {codeQuote !== undefined ? <MobileSelectableMessageText text={value.text} ink={colors.ink} lineHeight={20} action={codeQuote} />
@@ -237,7 +238,7 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
       </View>;
     }
     if (value.type === "math" || value.type === "mermaid") return <View key={value.key}
-      style={[styles.frame, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+      style={[styles.frame, { borderColor: colors.border, backgroundColor: colors.wallpaper?.raisedSurface ?? colors.surface }]}>
       {toolbar(copySources.get(value.key)!, mobileMessage(locale, value.type === "math" ? "markdown.math" : "markdown.diagram"), () => {
         diagramScope.current?.abort();
         diagramScope.current = value.type === "mermaid" ? new AbortController() : undefined;
@@ -254,7 +255,8 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
         renderCell={(cell, header) => <Text selectable={textSelectable(cell)}
           style={[bodyStyle(cell), { color: colors.ink }, header && styles.strong]}>{inlines(cell)}</Text>} />;
     }
-    if (value.type === "blockquote") return <View key={value.key} style={[styles.quote, { borderColor: colors.accent }]}>
+    if (value.type === "blockquote") return <View key={value.key} style={[styles.quote, { borderColor: colors.accent,
+      backgroundColor: colors.wallpaper?.raisedSurface }]}>
       <Text selectable={textSelectable(value.inlines)} style={[bodyStyle(value.inlines), { color: colors.muted }]}>{inlines(value.inlines)}</Text>
     </View>;
     return <Text key={value.key} selectable={textSelectable(value.inlines)} style={[bodyStyle(value.inlines), { color: colors.ink },
@@ -355,8 +357,8 @@ function MobileMarkdownTable({ table, colors, label, toolbar, rendersInlineImage
     <ScrollView horizontal nestedScrollEnabled scrollEnabled={viewportWidth === 0 || minimumWidth > viewportWidth}
       onLayout={(event) => setViewportWidth(Math.floor(event.nativeEvent.layout.width))}>
       <View accessibilityLabel={label}>
-        {rows.map((cells, row) => <View key={row}
-          style={[styles.tableRow, row === 0 && { backgroundColor: colors.background }]}>
+        {rows.map((cells, row) => <View key={row} style={[styles.tableRow, { backgroundColor: row === 0
+          ? colors.wallpaper?.raisedBackground ?? colors.background : colors.wallpaper?.raisedSurface }]}>
           {cells.map((cell, column) => <View key={column}
             style={[styles.cell, { width: widths[column], borderColor: colors.border }]}>
             {renderCell(cell, row === 0)}
@@ -445,8 +447,10 @@ function MobileMarkdownRichBlock({ kind, source, colors, locale, ownerKey, zooma
   const owner = useMemo(() => ({ id, token, diagramScope }), [id, token, diagramScope]);
   const currentOwner = useRef(owner);
   currentOwner.current = owner;
+  const transparentBackground = colors.wallpaper !== undefined && !zoomable;
   const html = useMemo(() => source.length > 100_000 ? undefined
-    : buildMobileMarkdownRichHtml({ instanceId: id, kind, source, colors, zoomable }, richRuntime), [colors, id, kind, source, zoomable]);
+    : buildMobileMarkdownRichHtml({ instanceId: id, kind, source, colors, zoomable, transparentBackground }, richRuntime),
+  [colors, id, kind, source, zoomable, transparentBackground]);
   useEffect(() => { setFailed(false); }, [id]);
   useEffect(() => {
     alive.current = true;
@@ -506,7 +510,7 @@ function MobileMarkdownRichBlock({ kind, source, colors, locale, ownerKey, zooma
   const content = html && !failed && lifecycle.rendererMounted
     ? <View style={fillsViewport ? styles.fill : { height: zoomable ? Math.max(320, height) : height }}>
     <WebView ref={webView} key={token} source={{ html }} originWhitelist={["about:blank"]}
-      style={[styles.fill, { backgroundColor: colors.surface }]}
+      style={[styles.fill, { backgroundColor: transparentBackground ? "transparent" : colors.surface }]}
       javaScriptEnabled domStorageEnabled={false} cacheEnabled={false} incognito
       allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
       mixedContentMode="never" setSupportMultipleWindows={false} scrollEnabled={zoomable} nestedScrollEnabled

@@ -57,7 +57,7 @@ vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: 
 vi.mock("react-native", () => {
   const box = ({ children, accessibilityLabel, style }: { children?: ReactNode; accessibilityLabel?: string; style?: unknown }) => {
     const viewStyle = Array.isArray(style) ? Object.assign({}, ...style.flat()) : style as Record<string, unknown> | undefined;
-    return createElement("div", { "aria-label": accessibilityLabel, "data-width": viewStyle?.width,
+    return createElement("div", { "aria-label": accessibilityLabel, "data-width": viewStyle?.width, "data-background": viewStyle?.backgroundColor,
       "data-height": viewStyle?.height, "data-flex": viewStyle?.flex }, children);
   };
   const scroll = ({ children, horizontal, scrollEnabled, onLayout }: { children?: ReactNode; horizontal?: boolean;
@@ -94,6 +94,34 @@ vi.mock("react-native", () => {
 });
 
 describe("native message Markdown", () => {
+  it.each([false, true])("uses separate wallpaper fills for table, code, quote and equation in dark=%s", async dark => {
+    const { wallpaperReadingFill, wallpaperSurfaces } = await import("./mobile-wallpaper");
+    const container = document.createElement("div"), root = createRoot(container);
+    const surface = dark ? "#24292d" : "#ffffff", background = dark ? "#15191d" : "#f7f6f3";
+    const ink = dark ? "#f4f4f2" : "#242a2d", brand = dark ? "#302920" : "#fff1db";
+    const text = "| First | Second |\n| --- | --- |\n| One | Two |\n\n> Exact quote\n\n```text\nsource code\n```\n\n$$\nx^2\n$$";
+    try {
+      richSurface.mounted = true;
+      for (const visibility of [0, 12, 90]) {
+        const appearance = { visibility, blur: 0 };
+        const wallpaper = visibility === 0 ? undefined : wallpaperSurfaces(surface, background, brand, dark, appearance);
+        const colors = { surface: wallpaper ? wallpaperReadingFill(surface, dark, appearance) : surface,
+          background, wallpaper, dark, ink, muted: "#778088", border: "#a0a0a0", accent: "#ff9800", negative: "#cc634e" };
+        await act(async () => root.render(<MobileMarkdownMessage text={text} colors={colors} locale="en" ownerKey="wallpaper" />));
+        const rows = container.querySelector('[aria-label="Table"]')!.children;
+        expect(rows[0]?.getAttribute("data-background")).toBe(wallpaper?.raisedBackground ?? background);
+        expect(rows[1]?.getAttribute("data-background")).toBe(wallpaper?.raisedSurface ?? null);
+        const quote = [...container.querySelectorAll("span")].find(node => node.textContent === "Exact quote")!;
+        expect(quote.parentElement?.getAttribute("data-background")).toBe(wallpaper?.raisedSurface ?? null);
+        const code = [...container.querySelectorAll("span")].find(node => node.textContent === "source code")!;
+        expect(code.closest(`[data-background="${wallpaper?.raisedBackground ?? background}"]`)).not.toBeNull();
+        const math = container.querySelector("[data-rich-web-view]");
+        expect(math?.getAttribute("data-html")).toContain(`background:${wallpaper ? "transparent" : surface};color:${ink}`);
+        expect(math?.closest(`[data-background="${wallpaper?.raisedSurface ?? surface}"]`)).not.toBeNull();
+      }
+    } finally { richSurface.mounted = false; await act(async () => root.unmount()); }
+  });
+
   it("fits short tables to measured message width and retains horizontal scrolling for wide tables", async () => {
     const container = document.createElement("div");
     const root = createRoot(container);

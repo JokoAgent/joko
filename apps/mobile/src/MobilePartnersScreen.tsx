@@ -24,15 +24,10 @@ import type {
 } from "./mobile-partner-private";
 import { mobileRadius } from "./mobile-surface-style";
 
-export interface MobilePartnersColors {
+import type { MobileMarkdownColors } from "./mobile-markdown-rich-html";
+
+export interface MobilePartnersColors extends MobileMarkdownColors {
   readonly canvas?: string;
-  readonly background: string;
-  readonly surface: string;
-  readonly ink: string;
-  readonly muted: string;
-  readonly border: string;
-  readonly accent: string;
-  readonly negative: string;
   readonly brandBackground: string;
 }
 

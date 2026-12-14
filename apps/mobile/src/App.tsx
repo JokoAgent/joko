@@ -440,7 +440,7 @@ import {
   mobileIncomingSharePartnerDestinations,
   mobileIncomingShareTaskDestinations
 } from "./mobile-incoming-share-destinations";
-import { MobileWallpaperStore, supportsAppWallpaper, visibleAppWallpaper, wallpaperReadingFill } from "./mobile-wallpaper";
+import { MobileWallpaperStore, supportsAppWallpaper, visibleAppWallpaper, wallpaperReadingFill, wallpaperSurfaces, type MobileWallpaperSurfaces } from "./mobile-wallpaper";
 import { MobileWallpaperBackdrop } from "./MobileWallpaperBackdrop";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
@@ -853,14 +853,16 @@ export function App() {
   const colors = useMemo(() => {
     const baseBackground = dark ? "#15191d" : "#f7f6f3";
     const baseSurface = dark ? "#24292d" : "#ffffff";
+    const brandBackground = dark ? "#302920" : "#fff1db";
     return {
       canvas: activeWallpaper ? "transparent" : undefined,
       background: baseBackground,
       surface: activeWallpaper ? wallpaperReadingFill(baseSurface, dark, wallpaper.appearance) : baseSurface,
+      wallpaper: activeWallpaper ? wallpaperSurfaces(baseSurface, baseBackground, brandBackground, dark, wallpaper.appearance) : undefined,
       ink: dark ? "#f4f4f2" : "#242a2d", muted: dark ? "#adb6b7" : "#637073",
       border: dark ? "#394246" : "#e1e2df", accent: "#ff9800", negative: "#cc634e",
       positive: dark ? "#69c49f" : "#197451", warning: dark ? "#f4b84f" : "#925800",
-      brandBackground: dark ? "#302920" : "#fff1db", dark
+      brandBackground, dark
     };
   }, [dark, activeWallpaper, wallpaper.appearance]);
 
@@ -1449,7 +1451,7 @@ export function App() {
   );
 }
 
-type Colors = { canvas?: string; background: string; surface: string; ink: string; muted: string; border: string; accent: string; negative: string; brandBackground: string; dark: boolean };
+type Colors = { canvas?: string; wallpaper?: MobileWallpaperSurfaces; background: string; surface: string; ink: string; muted: string; border: string; accent: string; negative: string; brandBackground: string; dark: boolean };
 type ScreenProps = { colors: Colors; state: MobileClient["state"]; locale: MobileSupportedLocale };
 export type TaskHomeNavigationPort = (intent: MobileHomeNavigationIntent, deferred?: boolean) => (() => void) | undefined;
 export interface TaskHomeNavigationProps {
@@ -8319,7 +8321,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           }}
           style={[styles.message, partnerIdentity.partner && item.kind === "assistant" && styles.partnerReply,
             linked && !hasInlineCard && styles.messageFocused,
-            { backgroundColor: linked ? colors.brandBackground : colors.surface,
+            { backgroundColor: linked ? colors.wallpaper?.raisedBrand ?? colors.brandBackground
+                : item.kind === "user" ? colors.wallpaper?.raisedSurface ?? colors.surface : colors.surface,
               borderColor: linked ? colors.accent : colors.border },
             partnerIdentity.partner && item.kind === "assistant" && !linked && (
               colors.canvas
