@@ -939,6 +939,28 @@ describe("OperationalStore", () => {
     expect(reopened.inspect(sessionId, event!.id)).toBeUndefined();
   });
 
+  it("projects a legacy runtime handoff only for its originally adopted binding after a generation advance", () => {
+    const { store } = createFixture(), source = store.getSession("session-1").descriptor;
+    const sessionId = "legacy-handoff", binding = { opaqueRef: "native/adopted-handoff.jsonl", nativeSessionId: "adopted-handoff", generation: 2 };
+    const boundary = { sessionId, backendId: source.backendId, targetId: source.targetId, generation: binding.generation,
+      traceId: "runtime-handoff", payload: { type: "runtime_handoff" as const, fromBackendId: "previous", toBackendId: source.backendId,
+        modelId: "text", resumed: false } };
+    const original = store.transaction(transaction => {
+      transaction.createSession({ ...source, id: sessionId, binding });
+      return transaction.appendEvent({ id: "legacy-original-handoff", ...boundary });
+    });
+    const unrelated = store.appendEvent({ id: "legacy-unproven-handoff", ...boundary });
+    const current = store.getSession(sessionId);
+    const promoted = store.updateSession(sessionId, { binding: { ...binding, generation: 3 } }, current.revision);
+    const read = () => store.listEvents({ sessionId, activeNativeTimeline: true, afterCursor: original.globalCursor - 1n });
+    expect(store.findEvent(original.id)?.metadata).toBeUndefined();
+    expect(read().find(row => row.id === original.id)?.metadata?.fields.nativeBindingFingerprint).toBe(
+      `sha256:${createHash("sha256").update(binding.opaqueRef).digest("hex")}`);
+    expect(read().some(row => row.id === unrelated.id)).toBe(false);
+    store.updateSession(sessionId, { binding: { opaqueRef: "native/different.jsonl", nativeSessionId: "different", generation: 4 } }, promoted.revision);
+    expect(read().some(row => row.id === original.id)).toBe(false);
+  });
+
   it("publishes immutable owner Device content only after commit and keeps Session routing strict", () => {
     const { store } = createFixture();
     store.createConnection({ id: "name-connection", deviceId: "name-device", name: "Unchanged label",

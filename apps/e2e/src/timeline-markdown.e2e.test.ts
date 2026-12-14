@@ -8,6 +8,7 @@ import { GetSnapshotResponseSchema, MessageRole, OperationMutationSchema, Operat
   SessionService, TaskSharingGuestService, TaskSharingService, type ViewedTaskAttention } from "@joko/contracts";
 import type { AdapterContext, NativeHistoryEventContext, PromptInput } from "@joko/core";
 import { isPrivateLanHost } from "@joko/orchestrator";
+import { SessionRuntimeHandoffStore } from "@joko/store";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { TerminalProvider } from "@joko/tool-terminal";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
@@ -67,6 +68,10 @@ describe("mounted Timeline Markdown documents", () => {
     const boundary = store.listEvents({ sessionId }).find(event => event.payload.type === "runtime_handoff");
     expect(boundary?.payload).toMatchObject({ fromBackendId: first.id, toBackendId: second.id,
       metrics: { workLedgerCount: 0, handoffTokens: expect.any(Number) } });
+    const binding = store.getSession(sessionId).descriptor.binding;
+    const historyBoundary = store.listEvents({ sessionId, activeNativeTimeline: true, afterCursor: boundary!.globalCursor - 1n, limit: 1 })[0];
+    expect(historyBoundary?.id, `Original handoff generation ${boundary!.generation}, active generation ${binding.generation}`).toBe(boundary!.id);
+    expect(new SessionRuntimeHandoffStore(store).consumption(sessionId, boundary!.generation)).toMatchObject({ preview: expect.stringContaining(before) });
     expect((await manager.clients.session.getSessionRuntimeControl({ sessionId: other, handoffEventId: boundary!.id })).handoff).toBeUndefined();
     const receipt = (await manager.clients.session.getSessionRuntimeControl({ sessionId, handoffEventId: boundary!.id })).handoff;
     expect(receipt).toMatchObject({ consumed: true, preview: expect.stringContaining(before) });

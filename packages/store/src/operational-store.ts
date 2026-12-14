@@ -9717,6 +9717,7 @@ export class OperationalStore {
       handoffs.settle(sessionId, generation, pending.binding);
       this.appendEvent({ backendId: updated.descriptor.backendId, targetId: updated.descriptor.targetId, sessionId,
         generation: pending.binding.generation, emittedAt: at, traceId: `runtime-handoff:${sessionId}:${generation}`,
+        metadata: runtimeHandoffEventMetadata(nativeBindingFingerprint(pending.binding.opaqueRef)),
         payload: { type: "runtime_handoff", fromBackendId: source.backendId, toBackendId: pending.profile.backendId,
           modelId: pending.profile.modelId, resumed: pending.resumed === true,
           ...(pending.handoff && pending.handoffMetrics ? { metrics: pending.handoffMetrics } : {}) } });
@@ -14248,7 +14249,7 @@ export class OperationalStore {
     const ctePrefix = nativeVisibility === undefined ? "" : `WITH RECURSIVE ${nativeVisibility.ctes}`;
     return (this.database.prepare(
       `${ctePrefix}
-       SELECT event.* FROM events AS event
+       SELECT event.*, ${legacyRuntimeHandoffBinding("event")} AS legacy_handoff_binding FROM events AS event
        LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
        ${where}${nativeVisibility?.clause("event") ?? ""}
        ORDER BY event.global_cursor ${order} LIMIT ?`
@@ -15172,6 +15173,7 @@ export class OperationalStore {
             )
           )
           AND (
+            ${legacyRuntimeHandoffBinding(eventAlias)} IS NOT NULL OR
             (
               NOT EXISTS (
                 SELECT 1 FROM current_native_marker AS marker
@@ -25387,7 +25389,29 @@ function cursorBigInt(value: unknown): bigint {
 }
 
 function eventFromRow(row: Row): PersistedEvent {
-  return publicStoredEvent(replayEventFromRow(row));
+  const event = replayEventFromRow(row);
+  const adoptedBinding = row["legacy_handoff_binding"];
+  if (typeof adoptedBinding === "string" && event.payload.type === "runtime_handoff" && event.metadata === undefined) {
+    return { ...event, payload: event.payload, metadata: runtimeHandoffEventMetadata(adoptedBinding) };
+  }
+  return publicStoredEvent(event);
+}
+
+function runtimeHandoffEventMetadata(bindingFingerprint: string): NonNullable<PersistedEvent["metadata"]> {
+  return { namespace: "joko.runtime_handoff", fields: { [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: bindingFingerprint } };
+}
+
+function legacyRuntimeHandoffBinding(event: string): string {
+  // The adoption and the original handoff were written in the same revision. Recover only the exact current binding.
+  return `CASE WHEN ${event}.metadata_json IS NULL
+    AND json_extract(${event}.payload_json, '$.payload.type') = 'runtime_handoff'
+    THEN (SELECT live.native_binding_fingerprint FROM native_binding_adoptions AS adopted
+      JOIN product_sessions AS live ON live.id = adopted.session_id AND live.backend_id = adopted.backend_id
+        AND live.native_opaque_ref COLLATE BINARY = adopted.native_opaque_ref COLLATE BINARY
+        AND live.native_session_id IS adopted.native_session_id AND live.deleted_at IS NULL
+      WHERE adopted.session_id = ${event}.session_id AND adopted.backend_id = ${event}.backend_id
+        AND adopted.first_generation = ${event}.generation AND adopted.revision = ${event}.revision
+        AND live.target_id = ${event}.target_id) END`;
 }
 
 function publicStoredEvent(event: PersistedEvent): PersistedEvent {
