@@ -418,7 +418,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'admits only an exact resource identity'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/paired-composer-draft.test.ts src/paired-draft-outbox.test.ts src/components/NewSessionPage.native-recovery.test.tsx src/components/composer-inline-mention.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/local-state-preferences.test.ts -t 'prunes retired projects'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Composer.command-palette.test.tsx -t 'keeps following successive paired drafts'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Composer.command-palette.test.tsx -t 'keeps following successive paired drafts|keeps selection ownership, command navigation'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/paired-composer-draft.test.ts src/mobile-workspace-mentions.test.ts
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/paired-draft.test.ts
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'translates a complete turn with|rechecks the selected local directory'

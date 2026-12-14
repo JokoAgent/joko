@@ -971,7 +971,7 @@ it("keeps selection ownership, command navigation, focus, and caret restoration 
   expect(ownerDocument.activeElement).toBe(editor);
   expect(document.activeElement).not.toBe(editor);
   expect(optionLabels(required(typedPalette(ownerDocument)))).toEqual(["/help", "/learn", "/jump-session", "/cmd", "/clear", "/review", "/deploy"]);
-  expect(ownerTimer).toHaveBeenCalledWith(expect.any(Function), 420);
+  expect(ownerTimer).not.toHaveBeenCalledWith(expect.any(Function), 420);
 
   expect(await press(editor, "End")).toBe(true);
   expect(selectedOption(ownerDocument)?.textContent).toContain("/deploy");
@@ -981,6 +981,10 @@ it("keeps selection ownership, command navigation, focus, and caret restoration 
   expect(editorHarness.restoredCaret).toBe(editor.value.length);
   expect(ownerDocument.activeElement).toBe(editor);
   expect(typedPalette(ownerDocument)).toBeNull();
+  const [save] = required(ownerTimer.mock.calls.findLast(([, delay]) => delay === 420));
+  if (typeof save !== "function") throw new Error("The owner document has no pending draft callback.");
+  await act(async () => { save(); });
+  expect(view.api.saveDraft).toHaveBeenCalledExactlyOnceWith(baseSession.id, expect.objectContaining({ text: "/deploy" }));
 });
 
 it("owns private drag position and cancellation in the mounted document without falling through to OS files", async () => {
