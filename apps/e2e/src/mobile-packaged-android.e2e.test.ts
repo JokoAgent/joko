@@ -4,6 +4,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, RunState } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
@@ -15,6 +16,7 @@ import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
+import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
@@ -49,10 +51,14 @@ const evidenceSteps = {
   "confirm-cross-project-import": { action: "external-import", assertions: ["source-filters", "two-projects-selected", "no-adoption-before-confirmation", "running-batch-visible"] },
   "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] },
   "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "accepted-input-restored-after-earlier-answer", "no-dispatch-while-paused"] },
-  "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] }
+  "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
+  "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
+type WallpaperVisibility = 0 | 12 | 90;
+type WallpaperTheme = "light" | "dark";
+type WallpaperFrame = `wallpaper-${WallpaperTheme}-${WallpaperVisibility | "restored"}`;
 type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "gallery-zoomed" | "gallery-drag-reset" | "gallery-chrome-hidden"
   | "gallery-chrome-after-drag-hidden" | "gallery-chrome-error" | "gallery-chrome-after-drag-error"
   | "gallery-dismissed" | "gallery-system-back" | "resource-links" | "file-opened" | "file" | "restored"
@@ -62,7 +68,8 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
-  | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "recovered-accepted-input" | "recovered-canonical-input";
+  | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "recovered-accepted-input" | "recovered-canonical-input"
+  | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -136,6 +143,11 @@ class AndroidResourceAdapter extends NativeMobileModelAdapter {
     const parentEntryId = previousTree?.leafId;
     await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }],
       nativeHistory: { identity: { entryId: userId, ...(parentEntryId === undefined ? {} : { parentEntryId }) } } });
+    if (input.text === nativeWallpaperPrompt) {
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: nativeWallpaperReply }] });
+      await context.emit({ type: "done", outcome: "completed" });
+      return;
+    }
     if (recovering) {
       const reply = input.text === recoverySeed ? recoveryPreviousReply : recoveryReply;
       const entry: SessionTreeNode = { entryId: userId, parentId: parentEntryId, kind: "message", role: "user", label: input.text, timestamp: Date.now(),
@@ -910,6 +922,85 @@ async function runNativeScenario(): Promise<void> {
   expect(current.adapter(profile.id).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
   await screenshot("recovered-canonical-input");
   await completeStep();
+
+  await beginStep("read-over-imported-wallpaper");
+  const readingRun = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+    sendInputMutation(recoveryTask, recoveryGeneration, nativeWallpaperPrompt)));
+  await waitFor(() => manager.clients.run.getRun({ runId: readingRun }), result => result.run?.state === RunState.SUCCEEDED,
+    "the wallpaper reading sample on the same task");
+  await tap("Back to Tasks", true);
+  await verifyAndroidWallpaper(recoveryTitle);
+  await completeStep();
+}
+
+const wallpaperObserver = fileURLToPath(new URL("../../../scripts/ci/native-wallpaper-observation.mjs", import.meta.url));
+
+function runWallpaperObserver(...args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [wallpaperObserver, ...args], { timeout: 15_000, maxBuffer: 16 * 1024, windowsHide: true },
+      (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+}
+
+async function verifyAndroidWallpaper(title: string): Promise<void> {
+  const source = join(dirname(apkPath!), "wallpaper-source.png");
+  const phonePhoto = "/sdcard/Pictures/Joko-Wallpaper-Reading.png";
+  await runWallpaperObserver("fixture", source);
+  await adb("shell", "mkdir", "-p", "/sdcard/Pictures");
+  await adb("push", source, phonePhoto);
+  await adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", `file://${phonePhoto}`);
+  const density = Number((await adb("shell", "wm", "density")).trim().split(/\r?\n/u).at(-1)?.match(/density: (\d+)/iu)?.[1]) / 160;
+  expect(density).toBeGreaterThan(0);
+
+  const openSettings = async () => {
+    await tap("Open menu", true);
+    await tap("Settings", true);
+  };
+  await openSettings();
+  await tap("Choose photo or video", true);
+  const photo = await waitFor(async () => (await nativeHierarchy()).find(node =>
+    /^(?:com\.(?:google\.)?android\.providers\.media\.module|com\.(?:google\.)?android\.photopicker)$/u.test(node.packageName ?? "")
+      && node.bounds.x1 < node.bounds.x2 && node.bounds.y1 < node.bounds.y2
+      && (/:id\/(?:icon_thumbnail|photo_thumbnail)$/u.test(node.resourceId ?? "")
+        || /^(?:Photo taken|Image taken)/iu.test(node.contentDescription ?? ""))),
+  node => node !== undefined, "the seeded photo in Android's system picker", 25_000);
+  await interaction("tap", () => tapNode(photo!));
+  const slider = (node: AndroidUiNode) => node.enabled && node.resourceId?.endsWith("settings.wallpaper.visibility") === true;
+  await waitNode(slider, "the visibility control for the copied system photo");
+
+  for (const [theme, level, image] of [
+    ["light", 12, 12], ["light", 90, 90], ["light", 0, 0], ["light", 90, "restored"],
+    ["dark", 12, 12], ["dark", 0, 0], ["dark", 90, 90]
+  ] as const) {
+    const appearance = `${theme === "light" ? "Light" : "Dark"} appearance`;
+    await tap(appearance, true);
+    const { bounds } = await scrollToNode(slider, "the native wallpaper visibility track");
+    const inset = 10 * density;
+    const x = Math.round(bounds.x1 + inset + (bounds.x2 - bounds.x1 - 2 * inset) * level / 100);
+    await interaction("tap", () => adb("shell", "input", "tap", String(x), String(Math.round((bounds.y1 + bounds.y2) / 2))));
+    await waitNode(node => node.text === `${level}%` || node.contentDescription === `${level}%`, "committed wallpaper visibility");
+    await waitNode(node => node.enabled && node.contentDescription === "Remove", "the original photo is retained");
+    await tap("Back to Joko", true);
+    await openFixtureTask(title);
+    await waitNode(node => node.text === "CEDAR" || node.contentDescription === "CEDAR", "the original rendered code sample");
+    expect((await nodes()).some(node => node.text === "Showing source. Open again to retry rendering.")).toBe(false);
+    const name: WallpaperFrame = `wallpaper-${theme}-${image}`;
+    const observation = await waitFor(async () => {
+      const frame = await screenshot(name);
+      const path = join(dirname(apkPath!), "ui-evidence", frame.file);
+      const bytes = await readFile(path);
+      const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+      const transcript = level === 90 ? await readAndroidScreenshotText(frame.file, true) : "";
+      const words = readAndroidOcrWords(transcript).map(({ text, x, y, w, h }) => ({ text, bounds: [x / width, y / height, w / width, h / height] }));
+      const observed = JSON.parse(await runWallpaperObserver("observe", path, String(level), theme, JSON.stringify(words))) as { passed: boolean };
+      console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, observed }));
+      return observed;
+    }, result => result.passed, `rendered wallpaper and reading surfaces at ${theme} ${level}%`, 14_000);
+    expect(observation.passed).toBe(true);
+    if (theme === "dark" && image === 90) break;
+    await tap("Back to Tasks", true);
+    await openSettings();
+  }
 }
 
 async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-task-model-favorites"): Promise<AndroidUiNode> {
@@ -999,6 +1090,17 @@ async function readAndroidScreenshotText(file: string, tsv = false): Promise<str
   });
 }
 
+function readAndroidOcrWords(transcript: string): Array<{ text: string; x: number; y: number; w: number; h: number }> {
+  return transcript.split(/\r?\n/u).flatMap((line) => {
+    const [level, , , , , , left, top, width, height, , text] = line.split("\t");
+    const x = Number(left), y = Number(top), w = Number(width), h = Number(height);
+    return level === "5" && text && Number.isInteger(x) && x >= 0 && Number.isInteger(y) && y >= 0
+      && Number.isInteger(w) && w > 0 && Number.isInteger(h) && h > 0
+      ? [{ text: text.trim().toLowerCase(), x, y, w, h }]
+      : [];
+  });
+}
+
 async function waitForStableMessage(body: string): Promise<AndroidUiNode> {
   const isBody = (node: AndroidUiNode) => node.text === body && node.enabled
     && node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1;
@@ -1032,15 +1134,7 @@ async function tapSystemMessageQuote(name: "native-user-quote-menu" | "native-as
       return;
     }
     // The floating Android selection toolbar can be visible outside the hierarchy dump.
-    const transcript = await readAndroidScreenshotText(frame.file, true);
-    const words = transcript.split(/\r?\n/u).flatMap((line) => {
-      const [level, , , , , , left, top, width, height, , text] = line.split("\t");
-      const x = Number(left), y = Number(top), w = Number(width), h = Number(height);
-      return level === "5" && text && Number.isInteger(x) && x >= 0 && Number.isInteger(y) && y >= 0
-        && Number.isInteger(w) && w > 0 && Number.isInteger(h) && h > 0
-        ? [{ text: text.trim().toLowerCase(), x, y, w, h }]
-        : [];
-    });
+    const words = readAndroidOcrWords(await readAndroidScreenshotText(frame.file, true));
     const actions = words.filter((word) => word.text === "quote").flatMap((quote) => {
       const centerY = quote.y + quote.h / 2;
       const [selection, copy] = words.filter((word) => word.x > quote.x && centerY >= word.y && centerY <= word.y + word.h)
@@ -1229,10 +1323,14 @@ async function inspectTaskActions(screenWidth: number): Promise<void> {
 }
 
 async function nodes(deadline?: number): Promise<readonly AndroidUiNode[]> {
+  return (await nativeHierarchy(deadline)).filter((node) => node.packageName === packageName);
+}
+
+async function nativeHierarchy(deadline?: number): Promise<readonly AndroidUiNode[]> {
   const output = await adbUntil(deadline, "exec-out", "uiautomator", "dump", "/dev/tty");
   const parsed = parseAndroidUiNodes(normalizeNativeXmlAttributes(output));
   if (parsed.truncated) throw new Error("The native Android hierarchy exceeded its bounded node budget.");
-  return parsed.nodes.filter((node) => node.packageName === packageName);
+  return parsed.nodes;
 }
 
 function normalizeNativeXmlAttributes(xml: string): string {
@@ -1520,7 +1618,11 @@ async function screenshot(name: EvidenceScreenshot): Promise<EvidenceStep["scree
   const file = name + ".png";
   await writeFile(join(directory, file), png);
   const frame = { file, sha256: createHash("sha256").update(png).digest("hex"), capturedAfterMs: elapsed() };
-  activeStep?.screenshots.push(frame);
+  if (activeStep) {
+    const previous = activeStep.screenshots.findIndex(entry => entry.file === file);
+    if (previous === -1) activeStep.screenshots.push(frame);
+    else activeStep.screenshots[previous] = frame;
+  }
   await persistEvidence();
   return frame;
 }

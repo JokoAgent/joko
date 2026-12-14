@@ -652,6 +652,7 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedDraftRevisions(composer, title: title)
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
+        try checkImportedWallpaper()
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {
@@ -797,6 +798,89 @@ final class JokoConnectionUITests: XCTestCase {
             format: "label == %@", "The original Codex reply describes the copper key.")).firstMatch
         XCTAssertTrue(originalReply.waitForExistence(timeout: 20), "The selected task must display the original Codex reply.")
         reportCheckpoint("17-cross-project-original-task-opened")
+    }
+
+    private func checkImportedWallpaper() throws {
+        let task = app.buttons["Open task Original workspace PDF task"].firstMatch
+        let back = app.buttons["Back to Tasks"].firstMatch
+        tapModelControl(back, "Back to Tasks from the imported history")
+        tapModelControl(task, "the already paired workspace task")
+        let composer = app.webViews.textViews["Task message"].firstMatch
+        wait(composer, "exists == true AND enabled == true", timeout: 25)
+        replace(composer, with: "Show the wallpaper reading sample")
+        tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
+        let code = app.staticTexts["CEDAR"].firstMatch
+        wait(code, "exists == true AND hittable == true", timeout: 25)
+        tapModelControl(back, "Back to Tasks to change the reading appearance")
+
+        func openSettings() {
+            tapModelControl(app.buttons["Open menu"].firstMatch, "Open menu")
+            tapModelControl(app.buttons["Settings"].firstMatch, "Settings")
+        }
+        openSettings()
+        let choosePhoto = app.buttons["Choose photo or video"].firstMatch
+        for _ in 0..<4 where !choosePhoto.isHittable { app.swipeUp() }
+        tapModelControl(choosePhoto, "the system photo library picker")
+        let libraryPhoto = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Image,'")).firstMatch
+        let photo = libraryPhoto.waitForExistence(timeout: 4) ? libraryPhoto : app.cells.firstMatch
+        wait(photo, "exists == true AND hittable == true", timeout: 20)
+        photo.tap()
+
+        let visibility = app.descendants(matching: .any).matching(identifier: "settings.wallpaper.visibility").firstMatch
+        wait(visibility, "exists == true AND enabled == true", timeout: 20)
+        for (theme, value, suffix) in [("light", 12, "12"), ("light", 90, "90"), ("light", 0, "0"),
+                                       ("light", 90, "restored"), ("dark", 12, "12"), ("dark", 0, "0"), ("dark", 90, "90")] {
+            let appearance = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(theme.capitalized) appearance")).firstMatch
+            for _ in 0..<4 where !appearance.isHittable { app.swipeDown() }
+            tapModelControl(appearance, "\(theme) appearance")
+            for _ in 0..<4 where !visibility.isHittable { app.swipeUp() }
+            wait(visibility, "exists == true AND hittable == true AND enabled == true")
+            let width = visibility.frame.width
+            XCTAssertGreaterThan(width, 20)
+            let x = (10 + (width - 20) * CGFloat(value) / 100) / width
+            visibility.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+            let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "\(value)%"), object: visibility)
+            XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 10), .completed, "Settings must commit the selected visibility.")
+            XCTAssertTrue(app.buttons["Remove"].firstMatch.exists, "Zero visibility must preserve the photo already copied by Settings.")
+            tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko")
+            tapModelControl(task, "the original wallpaper reading task")
+            wait(code, "exists == true AND hittable == true", timeout: 25)
+            XCTAssertFalse(app.staticTexts["Showing source. Open again to retry rendering."].firstMatch.exists)
+            try captureWallpaperFrame("wallpaper-\(theme)-\(suffix)", checkReading: value == 90)
+            if theme == "dark" && value == 90 { break }
+            tapModelControl(back, "Back to Tasks to check the next visibility")
+            openSettings()
+        }
+    }
+
+    private func captureWallpaperFrame(_ name: String, checkReading: Bool) throws {
+        // Wait on the painted letters as the formula lives in a separate, asynchronous WebView.
+        let terms = ["QUARRY", "CEDAR", "GRANITE", "COBALT"]
+        for _ in 0..<8 {
+            let frame = app.screenshot()
+            guard let image = frame.image.cgImage else { continue }
+            if checkReading {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["en-US"]
+                request.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: image).perform([request])
+                let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                    .flatMap { $0.uppercased().split(whereSeparator: { !$0.isLetter }) }.map(String.init)
+                if !terms.allSatisfy(words.contains) {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    continue
+                }
+            }
+            let attachment = XCTAttachment(screenshot: frame)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            reportCheckpoint(name)
+            return
+        }
+        screenshot(name + "-error", reportProgress: false)
+        XCTFail("The original quote, code, table and formula did not paint on a single native frame at \(name).")
     }
 
     private func checkNarrowPartnerDirectory(returningTo task: XCUIElement) {

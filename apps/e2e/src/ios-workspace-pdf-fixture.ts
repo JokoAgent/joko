@@ -11,12 +11,13 @@ import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
+import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 class PdfTaskAdapter extends NativeMobileModelAdapter {
-  override async send(_input: PromptInput, context: AdapterContext): Promise<void> {
+  override async send(input: PromptInput, context: AdapterContext): Promise<void> {
     await context.emit({ type: "message_complete", role: "assistant", blocks: [
-      { kind: "text", text: "[Reference PDF](./docs/manual.pdf)" }
+      { kind: "text", text: input.text === nativeWallpaperPrompt ? nativeWallpaperReply : "[Reference PDF](./docs/manual.pdf)" }
     ] });
     await context.emit({ type: "done", outcome: "completed" });
   }

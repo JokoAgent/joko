@@ -1,0 +1,86 @@
+import { writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const require = createRequire(new URL("../../apps/orchestrator/package.json", import.meta.url));
+export const wallpaperTestWords = ["QUARRY", "CEDAR", "GRANITE", "COBALT"];
+
+export async function writeWallpaperTestImage(path) {
+  const sharp = require("sharp");
+  const width = 300, height = 600;
+  const row = Buffer.alloc(width * 3);
+  for (let x = 0; x < width; x++) {
+    row.set(x < width / 2 ? [242, 16, 222] : [18, 232, 46], x * 3);
+  }
+  await writeFile(path, await sharp(Buffer.concat(Array.from({ length: height }, () => row)),
+    { raw: { width, height, channels: 3 } }).png().toBuffer());
+}
+
+const channelLinear = Array.from({ length: 256 }, (_, value) => {
+  const srgb = value / 255;
+  return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+});
+
+function luminance(red, green, blue) {
+  return 0.2126 * channelLinear[red] + 0.7152 * channelLinear[green] + 0.0722 * channelLinear[blue];
+}
+
+function contrast(data, width, height, word, dark) {
+  const [x, y, w, h] = word.bounds;
+  const left = Math.max(0, Math.floor(x * width)), top = Math.max(0, Math.floor(y * height));
+  const right = Math.min(width, Math.ceil((x + w) * width)), bottom = Math.min(height, Math.ceil((y + h) * height));
+  const colors = new Map(), pixels = [];
+  for (let row = top; row < bottom; row++) {
+    for (let column = left; column < right; column++) {
+      const start = (row * width + column) * 3;
+      const red = data[start], green = data[start + 1], blue = data[start + 2];
+      const value = luminance(red, green, blue);
+      pixels.push(value);
+      const color = (red >> 2) << 12 | (green >> 2) << 6 | (blue >> 2);
+      const frequency = colors.get(color);
+      if (frequency) frequency.count++;
+      else colors.set(color, { count: 1, value });
+    }
+  }
+  const background = [...colors.values()].sort((a, b) => b.count - a.count)[0]?.value;
+  if (pixels.length < 80 || background === undefined || (dark ? background > 0.24 : background < 0.55)) return 0;
+  // Use several foreground pixels from the rendered glyphs, so one strong edge or a noisy pixel cannot satisfy AA.
+  pixels.sort((a, b) => dark ? b - a : a - b);
+  const ink = pixels[Math.floor(pixels.length * 0.08)];
+  return (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
+}
+
+export async function observeWallpaperFrame(path, visibility, dark, words) {
+  const sharp = require("sharp");
+  const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
+    .toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const hues = [[], []];
+  for (let y = Math.floor(height * 0.18); y < height * 0.78; y += 3) {
+    for (let x = Math.floor(width * 0.035); x < width * 0.965; x += 3) {
+      const side = x < width / 2 ? 0 : 1;
+      const i = (y * width + x) * 3;
+      hues[side].push(((data[i] + data[i + 2]) / 2 - data[i + 1]) * (side === 0 ? 1 : -1));
+    }
+  }
+  const chroma = hues.map(values => {
+    values.sort((a, b) => b - a);
+    return values[Math.floor(values.length * 0.015)];
+  });
+  const wallpaperVisible = chroma.every(value => visibility === 0 ? value <= 12
+    : visibility === 12 ? value >= 12 && value <= 40 : visibility === 90 && value >= 85);
+  const textContrast = Object.fromEntries(wallpaperTestWords.map(term => {
+    const word = words.find(entry => entry.text.toUpperCase() === term);
+    return [term, word ? contrast(data, width, height, word, dark) : 0];
+  }));
+  return { visibility, dark, chroma, wallpaperVisible, textContrast,
+    passed: wallpaperVisible && (visibility !== 90 || Object.values(textContrast).every(ratio => ratio >= 4.5)) };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [, , mode, path, visibility, theme, words] = process.argv;
+  if (mode === "fixture" && path) await writeWallpaperTestImage(path);
+  else if (mode === "observe" && path && ["0", "12", "90"].includes(visibility) && ["light", "dark"].includes(theme) && words) {
+    process.stdout.write(JSON.stringify(await observeWallpaperFrame(path, Number(visibility), theme === "dark", JSON.parse(words))));
+  } else throw new Error("Expected a native wallpaper fixture or observation with its exact visibility and appearance.");
+}

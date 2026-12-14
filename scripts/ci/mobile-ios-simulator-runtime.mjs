@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
   locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, readUiTestSummary, recoverSimulatorApplicationLaunch,
   simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
@@ -636,11 +637,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const modelPickerScreenshots = ["14-task-model-favorites", "15-new-task-model-favorites"];
   const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result"];
   const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-cleared"];
+  const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
+    "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
     ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots] : []),
-    ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : [])];
+    ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots];
   const progressNames = new Set([...names, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
     "11-pdf-address-and-key-confirmed", "11-pdf-identity-check-tapped", "11-pdf-identity-confirmed", "11-pdf-pairing-available",
@@ -797,11 +800,23 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const pairedDraft = pairedDraftObservations === undefined ? undefined : { observations: pairedDraftObservations,
       passed: pairedDraftPhases.every(phase => pairedDraftObservations[phase]?.verified === true)
         && pairedDraftScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
+    const wallpaper = verifyWorkspacePdf ? { observations: await Promise.all(wallpaperScreenshots.map(async name => {
+      const step = steps.find(item => item.name === name);
+      if (!step?.screenshotExported) return { name, passed: false };
+      const [, theme, value] = name.split("-");
+      const visibility = value === "restored" ? 90 : Number(value);
+      const frame = join(selectedScreenshots, `${name}.png`);
+      const words = visibility === 90
+        ? JSON.parse(await command(join(evidence, "screen-text"), [frame, "--wallpaper-words"], { timeout: 10_000 })).words : [];
+      return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, visibility, theme === "dark", words) };
+    })) } : undefined;
+    if (wallpaper) wallpaper.passed = wallpaper.observations.every(observed => observed.passed);
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
-      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft,
+      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
-        && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true && pairedDraft?.passed === true) });
+        && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true
+          && pairedDraft?.passed === true && wallpaper?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -813,7 +828,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (executionError) throw executionError;
     if (summary.result !== "Passed" || summary.passedTests !== 1 || summary.failedTests !== 0 || summary.skippedTests !== 0
       || !steps.every(step => step.screenshotExported) || requests !== 2 || unexpectedRequests !== 0
-      || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true || pairedDraft?.passed !== true))) {
+      || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true
+        || pairedDraft?.passed !== true || wallpaper?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement
@@ -821,8 +837,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     stage = "UI-tested application process identity lookup";
     const pid = await assertIdentity("post-ui-test");
     return { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
-      executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft,
-      scope: pdfTask ? "Connection-page checks, native PDF copy and paste, paired draft revisions, model favorites, and cross-project history import."
+      executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper,
+      scope: pdfTask ? "Connection-page checks, native PDF copy and paste, paired draft revisions, model favorites, cross-project history import, and wallpaper reading appearance."
         : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." };
   } catch (error) {
     uiFailed = true;
@@ -1072,6 +1088,9 @@ async function main() {
       // The paired task is needed by XCTest. Finish the cold launches before starting its service and native model process.
       stage = "owned workspace PDF task preparation";
       workspacePdf = startWorkspacePdfFixture();
+      const wallpaperPhoto = join(evidence, "wallpaper-source.png");
+      await writeWallpaperTestImage(wallpaperPhoto);
+      await sim("addmedia", udid, wallpaperPhoto);
       await workspacePdf.ready();
     }
     const identity = JSON.parse(readFileSync(join(evidence, "identity.json"), "utf8"));
