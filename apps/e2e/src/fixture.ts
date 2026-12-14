@@ -24,6 +24,7 @@ import {
   HistoryMaintenance,
   HostedAgentSources,
   ModelFavoriteSettings,
+  composeModelWorkingContext,
   cleanHistoryMaintenanceCopy,
   OperationalWorkspaceSnapshotRepository,
   OperationalArtifactRepository,
@@ -84,6 +85,7 @@ type FixtureAuxiliaryServices = Pick<OrchestratorApplication,
 
 export interface FixtureOptions {
   readonly taskModelGroups?: boolean;
+  readonly modelWorkingContext?: boolean;
   readonly serverAccess?: boolean;
   readonly tls?: OrchestratorConfig['tls'];
   readonly taskSharing?: boolean;
@@ -464,6 +466,9 @@ export class OrchestratorE2eFixture {
     const connections = new RecordingConnectionManager(store);
     connections.openPairingWindow();
     const serverId = options.serverId ?? options.dictionaryPeerNodeId ?? "orchestrator-e2e";
+    const modelWorkingContext = options.modelWorkingContext && auxiliaryServices?.providers !== undefined
+      ? composeModelWorkingContext({ store, providers: auxiliaryServices.providers, sessionHost,
+        currentOwner: () => ({ ownerId: serverId, generation: 1 }) }) : undefined;
     const groupSources = options.taskModelGroups === true ? new HostedAgentSources({
       store, peers: devicePeers, registry: backendInstances, host: sessionHost,
       temporaryRoot: join(dataDirectory, "hosted-source-transfers"),
@@ -611,6 +616,7 @@ export class OrchestratorE2eFixture {
       },
       nativeMemoryRestartPending: backendId => nativeMemoryPending.has(backendId),
       modelFavorites,
+      modelWorkingContext,
       ...(providerGroups === undefined ? {} : { providerGroups }),
       browserActivity: [],
       contacts,

@@ -2,6 +2,7 @@ export * from "./application.js";
 export * from "./auxiliary-text-routing.js";
 export * from "./subagent-model-settings.js";
 export * from "./model-favorite-settings.js";
+export { composeModelWorkingContext } from "./model-working-context-system.js";
 export * from "./deferred-backend-restart.js";
 export * from "./personalization-inference.js";
 export * from "./session-navigation-coordinator.js";

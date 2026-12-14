@@ -171,6 +171,10 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/credential-manager.test.ts -t 'Zen Messages key'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-provider-proxy.test.ts -t 'sends saved Zen|sends the OpenCode Go Hy4'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/provider-configuration-mounted-browser.e2e.test.ts -t 'Zen routes|new Zen seeds|OpenCode Go seeds'
+      - name: Verify the effective working budget on the mounted model catalog
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        env: *mounted_env
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/provider-configuration-mounted-browser.e2e.test.ts -t 'shows the saved working budgets'
       - name: Verify settings and configuration receipts on two paired nodes
         id: paired_settings
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}

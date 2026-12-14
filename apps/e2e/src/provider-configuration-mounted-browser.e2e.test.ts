@@ -11,7 +11,7 @@ import type { BackendDescriptor } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim()
@@ -48,11 +48,18 @@ describe("mounted Provider configuration", () => {
     return openPresets("claude-code", label, seed);
   }
 
-  function presetFactory(id: "pi" | "claude-code" | "codex") {
+  function presetFactory(id: "pi" | "claude-code" | "codex", workingBudgetCatalog?: () => ProviderCatalogManager | undefined) {
     const displayName = id === "pi" ? "Pi" : id === "codex" ? "Codex" : "Claude Code";
+    const protocol = id === "pi" ? "openai-completions" : id === "codex" ? "openai-responses" : "anthropic-messages";
     class PresetProviderAdapter extends ManagedProviderAdapter {
       override async describe(): Promise<BackendDescriptor> {
-        return { ...await super.describe(), providerRuntimeSupport: id === "pi" ? PI_MANAGED_PROVIDER_SUPPORT
+        const descriptor = await super.describe();
+        const managedModels = workingBudgetCatalog?.()?.listManaged(id).flatMap(({ provider }) =>
+          provider.models.map(model => piProviderModel(provider, model, protocol))) ?? [];
+        return { ...descriptor, models: [...descriptor.models, ...managedModels],
+          ...(workingBudgetCatalog === undefined ? {} : { capabilities: new Map([...descriptor.capabilities,
+            ["model.working_context", { key: "model.working_context", supported: true }]]) }),
+          providerRuntimeSupport: id === "pi" ? PI_MANAGED_PROVIDER_SUPPORT
           : id === "codex" ? CODEX_MANAGED_PROVIDER_SUPPORT : CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
       }
     }
@@ -60,10 +67,14 @@ describe("mounted Provider configuration", () => {
       create: () => new PresetProviderAdapter({ ...PI_LIKE_PROFILE, id, displayName }) } as const;
   }
 
-  async function openPresets(backendId: "pi" | "claude-code" | "codex", label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>, withPi = false) {
+  async function openPresets(backendId: "pi" | "claude-code" | "codex", label: string,
+    seed?: (providers: ProviderCatalogManager) => Promise<void>, { withPi = false, withWorkingContext = false } = {}) {
+    let catalog: ProviderCatalogManager | undefined;
+    const workingBudgetCatalog = withWorkingContext ? () => catalog : undefined;
+    const factories = [presetFactory(backendId, workingBudgetCatalog), ...(withPi ? [presetFactory("pi", workingBudgetCatalog)] : [])];
     fixture = await OrchestratorE2eFixture.start({
       webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!), profiles: [],
-      backendFactories: [presetFactory(backendId), ...(withPi ? [presetFactory("pi")] : [])],
+      modelWorkingContext: withWorkingContext, backendFactories: factories,
       createAuxiliaryServices: async (store, directory) => {
         const vault = await CredentialVault.open(join(directory, "provider-vault.key"));
         const credentials = new CredentialManager({ vault, storagePath: join(directory, "provider-credentials.json") });
@@ -74,9 +85,11 @@ describe("mounted Provider configuration", () => {
         vi.spyOn(providers, "discoverProviderModels").mockImplementation((backend, id) =>
           discover(backend, id, (async () => Response.json({ data: [] })) as typeof fetch));
         await seed?.(providers);
+        catalog = providers;
         return { credentials, providers };
       }
     });
+    if (withWorkingContext) await Promise.all(factories.map(factory => fixture!.application.refreshBackendDescriptor!(factory.instanceId)));
     const inspector = await fixture.pair(label + " inspector");
     browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
     const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
@@ -93,8 +106,66 @@ describe("mounted Provider configuration", () => {
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await editor.waitFor({ state: "hidden", timeout: 20_000 });
     };
-    return { backendId, inspector, providers: fixture.application.providers!, add, errors };
+    return { backendId, inspector, providers: fixture.application.providers!, add, errors, page };
   }
+
+  mountedIt("shows the saved working budgets on the merged row and refreshes it after edits", { timeout: 90_000 }, async () => {
+    const providerId = "working-window-fixture", modelId = "same-model", label = "Working window fixture";
+    const protocol = { codex: "openai-responses", pi: "openai-completions" } as const;
+    const targets = (["codex", "pi"] as const).map(backendId => ({ backendId, providerId, modelId }));
+    const { page, inspector, errors } = await openPresets("codex", label, catalog => catalog.upsertConfiguration({
+      providerId, displayName: label, kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+      runtimes: targets.map(({ backendId }) => ({ backendId, credentialBindings: {}, credentialOrigin: "",
+        provider: { id: providerId, api: protocol[backendId], baseUrl: "http://127.0.0.1:9/v1", keyless: true,
+          models: [{ id: modelId, name: "Shared model", contextWindow: 128_000, maxTokens: 32_000, input: ["text"] }] } }))
+    }), { withPi: true, withWorkingContext: true });
+    const backend = inspector.clients.backend;
+    const readBudget = async (target: typeof targets[number]) => (await backend.getModelWorkingContext({ target })).context!;
+    const showRow = async () => {
+      await page.locator(".provider-master-row", { hasText: label }).click();
+      const row = page.locator(".provider-model-row", { hasText: "Shared model" });
+      await row.waitFor();
+      return row;
+    };
+    const row = await showRow();
+    const budget = row.locator(".provider-model-row__context");
+    expect(await budget.textContent()).toBe("128K");
+    const codex = targets[0]!, current = await readBudget(codex);
+    expect(current).toMatchObject({ canConfigure: true, defaultContextWindowTokens: 128_000n });
+    await backend.setModelWorkingContext({ operationId: "configure-one-working-budget", target: codex, contextWindowTokens: 256_000n,
+      expectedRevision: current.revision, expectedSourceRevision: current.sourceRevision });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, fixture!.baseUrl);
+    await showRow();
+    expect(await budget.textContent()).toBe("—");
+    const details = await budget.getAttribute("title");
+    expect(details).toContain("Codex: 256,000 · Effective budget");
+    expect(details).toContain("Pi: 128,000");
+
+    const open = row.getByRole("button", { name: "Advanced settings for Shared model" });
+    const drawer = page.locator(".model-advanced-drawer");
+    const context = drawer.getByLabel("Context budget (K tokens)");
+    await open.click();
+    await context.fill("192");
+    await context.press("Enter");
+    await expect.poll(async () => Promise.all(targets.map(async target => (await readBudget(target)).limitTokens)), { timeout: 10_000 }).toEqual([192_000n, 192_000n]);
+    await drawer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(() => budget.textContent(), { timeout: 10_000 }).toBe("192K");
+    expect(await budget.getAttribute("title")).toBe("Effective budget · 192,000");
+
+    await open.click();
+    await drawer.getByRole("button", { name: "Restore default context" }).click();
+    await expect.poll(async () => Promise.all(targets.map(async target => (await readBudget(target)).customized)), { timeout: 10_000 }).toEqual([false, false]);
+    await drawer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(() => budget.textContent(), { timeout: 10_000 }).toBe("128K");
+    // The fixture omits the optional handoff badge and the separate image-settings service.
+    const fixtureServices = [
+      ["404 (Not Found)", "/joko.v1.InputHandoffService/ListInputHandoffTasks"],
+      ["501 (Not Implemented)", "/joko.v1.BackendService/GetModelImageInputOverride"]
+    ] as const;
+    expect(errors.filter(error => !fixtureServices.some(([status, method]) =>
+      error.startsWith(`console:Failed to load resource: the server responded with a status of ${status}:`) && error.endsWith(method)))).toEqual([]);
+  });
 
   mountedIt("saves the Hugging Face Hy4 Pi default to its native snapshot without overriding an existing off selection", { timeout: 90_000 }, async () => {
     const root = "https://router.huggingface.co/v1", modelId = "tencent/Hy4-preview";
@@ -143,7 +214,7 @@ describe("mounted Provider configuration", () => {
               api: "openai-completions", models: [{ id: shared, name: "Original model" }] } }]
         });
       }
-    }, withPi);
+    }, { withPi });
     const old = providers.resolveInferenceRoute(backendId, "opencode", shared);
     const go = providers.resolveInferenceRoute(backendId, "opencode-go", shared);
     expect(old).toMatchObject({ baseUrl: root, api: "openai-completions" });
