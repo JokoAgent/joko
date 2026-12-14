@@ -435,7 +435,7 @@ export class PartnerManager {
     if (sessionId !== undefined) {
       let afterCursor = readState.throughCursor;
       for (;;) {
-        const page = this.#operationalStore.listEvents({ sessionId, afterCursor, limit: 1_000 });
+        const page = this.#operationalStore.listEvents({ sessionId, afterCursor, activeNativeTimeline: true, messageCompleteOnly: true, limit: 1_000 });
         for (const event of page) {
           if (event.payload.type === "message_complete" && event.payload.role === "assistant"
             && event.payload.partnerPrivateOrigin === undefined) {
@@ -446,7 +446,7 @@ export class PartnerManager {
         if (page.length < 1_000) break;
         afterCursor = page.at(-1)!.globalCursor;
       }
-      if (latestReply === undefined) latestReply = this.#latestAssistantReply(sessionId, true);
+      if (latestReply === undefined) latestReply = this.#latestPublicAssistantReply(sessionId);
     }
     const artifactCount = this.#store.listSessionLinks(partner.id).filter(link => link.role !== "group")
       .reduce((count, link) => count + this.#operationalStore.countArtifacts({ sessionId: link.sessionId }), 0);
@@ -1536,18 +1536,19 @@ export class PartnerManager {
     return text || "The delegated task completed without a text summary.";
   }
 
-  #latestAssistantReply(sessionId: string, publicOnly = false): PersistedEvent | undefined {
+  #latestPublicAssistantReply(sessionId: string): PersistedEvent | undefined {
     let beforeCursor: bigint | undefined;
     for (;;) {
       const page = this.#operationalStore.listEvents({
         sessionId,
+        activeNativeTimeline: true,
+        messageCompleteOnly: true,
         ...(beforeCursor === undefined ? {} : { beforeCursor }),
         order: "desc",
         limit: 1_000
       });
       const reply = page.find((event) =>
-        event.payload.type === "message_complete" && event.payload.role === "assistant"
-        && (!publicOnly || event.payload.partnerPrivateOrigin === undefined));
+        event.payload.type === "message_complete" && event.payload.role === "assistant" && event.payload.partnerPrivateOrigin === undefined);
       if (reply !== undefined || page.length < 1_000) return reply;
       beforeCursor = page.at(-1)!.globalCursor;
     }

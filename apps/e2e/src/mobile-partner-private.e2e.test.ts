@@ -186,6 +186,10 @@ describe("mobile Partner private HTTP product chain", () => {
       "the newer public Partner Run", 30_000);
     const newer = await waitFor(activity, value => (value?.latestReplyCursor?.value ?? 0n) > originalCursor,
       "the newer public reply to stay unread");
+    const laterAssistantEvents = fixture.application.store.listEvents({ sessionId: first.canonicalSessionId, runId: later, afterCursor: originalCursor })
+      .filter(event => event.payload.type === "message_complete" && event.payload.role === "assistant");
+    expect(laterAssistantEvents.map(event => event.metadata?.namespace)).toEqual(["pi", "pi.native_history"]);
+    expect(newer?.latestReplyCursor?.value).toBe(laterAssistantEvents[1]?.globalCursor);
     const row: ViewedPartnerReply = { partnerId: first.partnerId, canonicalSessionId: first.canonicalSessionId,
       expectedRuntimeGeneration: currentGeneration.toString(), throughCursor: originalCursor.toString() };
     await expect(mobileNetwork.acknowledgePartnerReply(credential,
