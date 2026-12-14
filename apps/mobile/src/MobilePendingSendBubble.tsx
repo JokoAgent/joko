@@ -46,7 +46,9 @@ export function MobilePendingSendBubble({ ownerKey, progress, colors, locale, fi
         </View>)}
       </View>
     </View>
-    {(visible || failed || unknown || accepted) && <Text accessibilityLiveRegion="polite" style={[styles.status, { color: failed ? colors.negative : colors.muted }]}>
+    {(visible || failed || unknown || accepted) && <Text accessibilityLiveRegion="polite"
+      testID={accepted && progress.outboxId !== undefined ? "task.pending-send.accepted-receipt" : undefined}
+      style={[styles.status, { color: failed ? colors.negative : colors.muted }]}>
       {status}{progress.phase === "uploading" ? ` ${progress.input.attachments.filter(item => item.state === "uploaded").length}/${progress.input.attachments.length}` : ""}
       {failed && progress.error ? ` · ${progress.error}` : ""}
     </Text>}

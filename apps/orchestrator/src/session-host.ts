@@ -13945,12 +13945,16 @@ export class SessionHost {
   }
 
   canReplayViewedTaskAttention(stored: StoredSession): boolean {
-    const { id, backendId } = stored.descriptor;
+    return this.canRecoverOrdinaryInput(stored)
+      && this.#store.getBackend(stored.descriptor.backendId).descriptor.capabilities.get("session.attention")?.supported === true;
+  }
+
+  canRecoverOrdinaryInput(stored: StoredSession): boolean {
+    const { id } = stored.descriptor;
     return this.isOrdinarySession(stored) && readProvisionalSession(this.#store, id) === undefined
       && readPersonalDevelopmentPurpose(this.#store, id) === undefined && !this.isReviewReadOnlySession(id)
       && !isCollaborationWorkerSession(this.#store, id)
-      && this.#store.listCollaborationGoals({ leadSessionId: id }).length === 0
-      && this.#store.getBackend(backendId).descriptor.capabilities.get("session.attention")?.supported === true;
+      && this.#store.listCollaborationGoals({ leadSessionId: id }).length === 0;
   }
 
   canSnoozeSession(stored: StoredSession): boolean {

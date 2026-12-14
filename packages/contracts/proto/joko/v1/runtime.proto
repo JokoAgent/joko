@@ -450,6 +450,8 @@ message Session {
   // The host currently permits this ordinary task to replay a passive view.
   // A cached value is presentation evidence. The operation rechecks eligibility.
   optional bool ordinary_viewed_attention = 45;
+  // The host currently treats this as an ordinary task whose admitted input may remain visible locally.
+  optional bool ordinary_input_recovery = 46;
 }
 
 enum LocalAppToolPolicy {

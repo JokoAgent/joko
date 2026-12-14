@@ -847,6 +847,7 @@ async function runNativeScenario(): Promise<void> {
   await waitFor(() => manager.clients.run.getRun({ runId: priorRun }), result => result.run?.state === RunState.SUCCEEDED, "previous turn in the recovery task");
   const priorDetail = (await manager.clients.event.getSnapshot({ scope: { kind: { case: "session",
     value: { sessionId: recoveryTask, recentTimelineItems: 120 } } } })).snapshot;
+  expect(priorDetail?.sessions).toMatchObject([{ sessionId: recoveryTask, ordinaryInputRecovery: true }]);
   expect(priorDetail?.timeline.some(event => event.payload?.kind.case === "messageCompleted"
     && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === recoveryPreviousReply))).toBe(true);
   const recoveryQueue = async () => (await manager.clients.queue.getQueueControl({ sessionId: recoveryTask })).queueControl!;
@@ -870,7 +871,7 @@ async function runNativeScenario(): Promise<void> {
   const timelineInput = (item: AndroidUiNode) => item.resourceId?.endsWith("message.userBody") === true && shows(item, recoveryInput);
   const acceptedPosition = async (): Promise<void> => {
     const items = await waitFor(nodes, visible => visible.some(timelineInput)
-      && visible.some(item => shows(item, "Accepted by Joko"))
+      && visible.some(item => item.resourceId?.endsWith("task.pending-send.accepted-receipt") === true && shows(item, "Accepted by Joko"))
       && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
     "the original accepted input in the native timeline", 25_000);
     const input = items.find(timelineInput)!;

@@ -12536,7 +12536,11 @@ export class MobileClient {
     const credential = this.#ready();
     const authorityKey = this.#taskAuthorityKey();
     if (!authorityKey) throw new Error("The current task authority is unavailable.");
-    const timelineAnchor = observer.ordinarySourceKey && this.#taskOutbox ? this.#taskOutboxTimelineAnchor(session) : undefined;
+    const recoveryRole = this.#ordinaryInputRecovery(sessionId);
+    const source = this.taskHeaderSourceKey();
+    const retainOrdinaryInput = source !== undefined && recoveryRole !== false
+      && (observer.ordinarySourceKey === undefined ? recoveryRole === true : observer.ordinarySourceKey === source);
+    const timelineAnchor = retainOrdinaryInput && this.#taskOutbox ? this.#taskOutboxTimelineAnchor(session) : undefined;
     const epoch = this.#epoch, signal = this.#abort!.signal, sourceGeneration = this.#taskGeneration();
     const mayRestoreArchived = !this.#joinedTask && (session.archived || session.state === SessionState.ARCHIVED);
     const connectionCurrent = (): boolean => this.#current(epoch) && !signal.aborted && this.#foreground
@@ -12700,9 +12704,8 @@ export class MobileClient {
         }) }
       });
       const retainAcceptedInput = async (operation: Operation): Promise<void> => {
-        const source = observer.ordinarySourceKey;
-        if (!this.offlineCache || !this.#taskOutbox || this.#joinedTask || !source || !isCurrent()
-          || this.taskHeaderSourceKey() !== source || observer.keepComposerDraft || session.automationOrigin
+        if (!this.offlineCache || !this.#taskOutbox || this.#joinedTask || !retainOrdinaryInput || !isCurrent()
+          || this.#ordinaryInputRecovery(sessionId) === false || observer.keepComposerDraft || session.automationOrigin
           || session.derivationOrigin?.sideChat || session.archived || session.state === SessionState.ARCHIVED
           || (observer.deliveryMode ?? QueueDeliveryMode.PROMPT) !== QueueDeliveryMode.PROMPT
           || operation.state !== OperationState.SUCCEEDED || operation.operationId !== observer.operationId
@@ -12806,6 +12809,7 @@ export class MobileClient {
     const { owner, detail, status, live } = this.#state;
     const session = uniqueValue(owner?.sessions ?? [], item => item.sessionId === record.sessionId);
     if (!session || session.state === SessionState.CLOSED || session.automationOrigin !== undefined
+      || this.#ordinaryInputRecovery(record.sessionId) === false
       || !mobileTaskOutboxSessionMatches(record, session)
       || owner?.server?.serverId !== record.owner.serverId || this.#state.activeProfileId !== record.owner.profileId
       || status !== "connected" && !((status === "offline" || status === "connecting") && this.#hasOfflineProjection(record.owner.profileId))) return false;
@@ -13020,7 +13024,7 @@ export class MobileClient {
         const sessions = owner.sessions.filter(item => item.sessionId === record.sessionId);
         if (sessions.length > 1) continue;
         const session = sessions[0];
-        if (!session || session.state === SessionState.CLOSED || session.automationOrigin !== undefined
+        if (!session || session.state === SessionState.CLOSED || session.automationOrigin !== undefined || session.ordinaryInputRecovery === false
           || !mobileTaskOutboxSessionMatches(record, session)) {
           await this.#settleAcceptedTaskOutbox(record);
           continue;
@@ -18552,6 +18556,13 @@ export class MobileClient {
 
   #timelineEvents(): readonly Event[] {
     return mobileStateTimelineEvents(this.#state);
+  }
+
+  #ordinaryInputRecovery(sessionId: string): boolean | undefined {
+    const owner = uniqueValue(this.#state.owner?.sessions ?? [], session => session.sessionId === sessionId)?.ordinaryInputRecovery;
+    const detail = uniqueValue(this.#state.detail?.sessions ?? [], session => session.sessionId === sessionId)?.ordinaryInputRecovery;
+    if (owner === false || detail === false) return false;
+    return owner === true && detail === true ? true : undefined;
   }
 
   #taskOutboxTimelineAnchor(session: Session): MobileTaskOutboxTimelineAnchor | undefined {

@@ -592,6 +592,42 @@ describe("durable ordinary mobile task inputs", () => {
       expect(f.network.getOperation).not.toHaveBeenCalled();
     });
 
+  it.each([true, false])("retains an online Queue acceptance only for the host's ordinary task role (%s)", async ordinary => {
+    const f = await fixture(), first = f.makeClient();
+    f.owner.sessions[0]!.ordinaryInputRecovery = ordinary;
+    f.detail.sessions[0]!.ordinaryInputRecovery = ordinary;
+    const earlierInput = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Earlier task input" } }] });
+    const prior = acceptedHistory("prior", earlierInput, 8);
+    f.detail.timeline = [prior];
+    f.online();
+    f.publishHistory(false);
+    await first.client.start();
+    const operationId = "ordinary-host-accepted", input = plainTextMobileComposerDraft("An original accepted prompt");
+    confirmFirstOnlineSend(f, operation => {
+      const result = operation.result!.payload;
+      if (result.case !== "queueItem") throw new Error("Missing the original Queue admission");
+      result.value.state = f.detail.queueItems[0]!.state = QueueItemState.ACCEPTED;
+      if (ordinary) f.owner.sessions[0]!.version!.revision!.value += 1n;
+    });
+    await expect(first.client.send(input, { operationId, ...(ordinary ? {} : { ordinarySourceKey: first.client.taskHeaderSourceKey() }) }))
+      .resolves.toBe(true);
+    first.client.dispose();
+    f.owner.sessions[0]!.version = f.detail.sessions[0]!.version;
+
+    const cold = f.makeClient();
+    await cold.client.start();
+    const records = cold.client.taskOutboxItems(), visible = cold.client.state.detail!.timeline;
+    expect(cold.client.state.detail?.queueItems[0]?.state).toBe(QueueItemState.ACCEPTED);
+    if (ordinary) {
+      expect(records).toMatchObject([{ operationId, input, state: "accepted", timelineAnchor: { precedingEventIds: [prior.eventId] } }]);
+      expect(projectMobilePendingOutboxRows(timelineRows(visible), records, true, visible).map(row => row.id))
+        .toEqual(["message-prior", `optimistic-user:${operationId}`]);
+    } else {
+      expect(records).toEqual([]);
+    }
+    expect(f.network.submit).toHaveBeenCalledOnce();
+  });
+
   it.each(["lookup", "snapshot operation", "terminal run"] as const)(
     "keeps the accepted online text through an empty task snapshot despite a successful %s", async evidence => {
       const f = await fixture(), first = f.makeClient();

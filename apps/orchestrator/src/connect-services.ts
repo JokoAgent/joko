@@ -2167,6 +2167,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolvePartnerSnoozeAllowed: session => dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         resolveOrdinaryViewedAttention: session => dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
+        resolveOrdinaryInputRecovery: session => dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
           dependencies.sessionHost.getSessionRuntimeControl(sessionId).effective
@@ -9252,6 +9253,7 @@ function eventContext(
         partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         ordinaryViewedAttention: sharedTask ? undefined : dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
+        ordinaryInputRecovery: sharedTask ? undefined : dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
         runtimeAttached: sessionActiveRun !== undefined,
@@ -9435,6 +9437,7 @@ export function mapSession(
     partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
     composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
     ordinaryViewedAttention: dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
+    ordinaryInputRecovery: dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
     runtimeAttached: sessionActiveRun !== undefined,
