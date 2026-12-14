@@ -117,18 +117,21 @@ describe("session host, durable events, and reconnect semantics", () => {
     expect(first?.ordinaryViewedAttention).toBe(true);
     const expected = first!.attention!.attentionCursor!, readId = randomUUID(), mutation = viewed(expected);
     const receipt = await submit(phone.clients.operation, phone.connectionId, mutation, readId);
+    const cursorIdentity = ({ generation, sequence, opaqueToken }: EventCursor) => ({ generation, sequence, opaqueToken });
     expect(receipt).toMatchObject({ operationId: readId, connectionId: phone.connectionId, state: OperationState.SUCCEEDED,
-      mutation, result: { payload: { case: "sessionAttention", value: { readThroughCursor: expected } } } });
+      mutation, result: { payload: { case: "sessionAttention", value: { readThroughCursor: cursorIdentity(expected) } } } });
 
     const second = await unreadTurn("The task now becomes a Lead before the phone reconnects");
-    const retained = viewed(second!.attention!.attentionCursor!);
+    const newer = second!.attention!.attentionCursor!, retained = viewed(newer), retainedId = randomUUID();
     const goal = (await manager.clients.collaboration.createCollaborationGoal({ operationId: randomUUID(), leadSessionId: sessionId,
       expectedSessionGeneration: generation, title: "Original review", objective: "Review the original task result." })).tree;
     expect(goal).toBeDefined();
     expect(await read()).toMatchObject({ ordinaryViewedAttention: false, nativeBinding: { runtimeGeneration: generation } });
-    const blocked = await submit(phone.clients.operation, phone.connectionId, retained);
-    expect(blocked.state).toBe(OperationState.FAILED);
-    expect((await read()).attention).toMatchObject({ unread: true, attentionCursor: second!.attention!.attentionCursor });
+    const blocked = await submit(phone.clients.operation, phone.connectionId, retained, retainedId);
+    const denied = { operationId: retainedId, connectionId: phone.connectionId, state: OperationState.FAILED, mutation: retained };
+    expect(blocked).toMatchObject(denied);
+    expect((await phone.clients.operation.getOperation({ operationId: retainedId })).operation).toMatchObject(denied);
+    expect((await read()).attention).toMatchObject({ unread: true, attentionCursor: cursorIdentity(newer), readThroughCursor: cursorIdentity(expected) });
     expect(fixture.application.store.listRuns({ sessionId })).toHaveLength(2);
   });
 
