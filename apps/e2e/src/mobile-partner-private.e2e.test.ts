@@ -144,19 +144,20 @@ describe("mobile Partner private HTTP product chain", () => {
     const activity = async () => (await manager.clients.partner.getPartner({ partnerId: first.partnerId })).partner?.activity;
     const original = await waitFor(activity, value => value?.latestReplyCursor !== undefined, "the original public Partner reply");
     const originalCursor = original!.latestReplyCursor!.value;
+    const activeGeneration = BigInt(fixture.application.store.getSession(first.canonicalSessionId).descriptor.binding.generation);
     const later = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
-      sendInputMutation(first.canonicalSessionId, generation, "A newer public question for this Partner")));
+      sendInputMutation(first.canonicalSessionId, activeGeneration, "A newer public question for this Partner")));
     await waitFor(() => manager.clients.run.getRun({ runId: later }), result => result.run?.state === RunState.SUCCEEDED,
       "the newer public Partner Run", 30_000);
     const newer = await waitFor(activity, value => (value?.latestReplyCursor?.value ?? 0n) > originalCursor,
       "the newer public reply to stay unread");
     const row: ViewedPartnerReply = { partnerId: first.partnerId, canonicalSessionId: first.canonicalSessionId,
-      expectedRuntimeGeneration: generation.toString(), throughCursor: originalCursor.toString() };
+      expectedRuntimeGeneration: activeGeneration.toString(), throughCursor: originalCursor.toString() };
     const signal = new AbortController().signal;
     await expect(mobileNetwork.acknowledgePartnerReply(credential,
       { ...row, canonicalSessionId: second.canonicalSessionId }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     await expect(mobileNetwork.acknowledgePartnerReply(credential,
-      { ...row, expectedRuntimeGeneration: (generation + 1n).toString() }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      { ...row, expectedRuntimeGeneration: (activeGeneration + 1n).toString() }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     const userEvent = fixture.application.store.listEvents({ sessionId: first.canonicalSessionId, beforeCursor: originalCursor })
       .find(event => event.payload.type === "message_complete" && event.payload.role === "user");
     expect(userEvent).toBeDefined();
