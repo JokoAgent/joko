@@ -738,7 +738,8 @@ export function App() {
   const [remoteDesktopEntry, setRemoteDesktopEntry] = useState<MobileRemoteDesktopEntry>();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   useEffect(() => {
-    if (!foreground || state.status !== "connected" || updates.forced || !client.replayPairedTaskDrafts) return;
+    if (!foreground || state.status !== "connected" || updates.forced
+      || (!client.replayPairedTaskDrafts && !client.replayPairedNewTaskDraft)) return;
     const lifetime = new AbortController();
     const openEditorId = page === "task" ? state.selectedId : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -749,7 +750,9 @@ export function App() {
         timer = setTimeout(run, delay);
         delay = Math.min(delay * 2, 15_000);
       };
-      void client.replayPairedTaskDrafts(openEditorId, lifetime.signal).then(again, () => again(true));
+      const task = client.replayPairedTaskDrafts?.(openEditorId, lifetime.signal);
+      const newTask = page === "new" ? undefined : client.replayPairedNewTaskDraft?.(lifetime.signal);
+      void Promise.allSettled([task, newTask]).then(results => again(results.some(result => result.status === "rejected" || result.value)));
     };
     run();
     return () => { lifetime.abort(); if (timer !== undefined) clearTimeout(timer); };
@@ -2857,7 +2860,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     selectionRef.current = selection;
     setDraft(next);
     setComposerSelection(selection);
-    if (identity) mobileNewTaskDrafts.save(identity, next);
+    if (identity) mobileNewTaskDrafts.save(identity, next, client.pairedNewTaskDraftReplayOwner?.(identity, next.targetId));
   };
   useEffect(() => mobileNewTaskDrafts.subscribeErrors((failedIdentity, failure) => {
     if (mountedRef.current && failedIdentity.profileId === profileId) setError(failure.message);
@@ -3019,7 +3022,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       const currentProfileId = profileIdRef.current;
       if (!persist || !currentProfileId) return;
       const currentIdentity = { profileId: currentProfileId };
-      mobileNewTaskDrafts.save(currentIdentity, next);
+      mobileNewTaskDrafts.save(currentIdentity, next, client.pairedNewTaskDraftReplayOwner?.(currentIdentity, next.targetId));
       void mobileNewTaskDrafts.flush(currentIdentity).catch((failure) => {
         if (mountedRef.current && profileIdRef.current === currentProfileId) setError(errorText(failure));
       });
@@ -3460,7 +3463,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     }
     try {
       const result = await commitMobileComposerImagePaste({
-        buildDraft: (input) => ({ targetId: lease.draft.targetId, name: lease.draft.name, input }),
+        buildDraft: (input) => ({ ...lease.draft, input }),
         files: mobileAttachmentFiles,
         flush: () => mobileNewTaskDrafts.flush({ profileId: lease.profileId }),
         imagePaste: mobileComposerImagePaste,
@@ -3477,7 +3480,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         saveIfRevision: (next, revision) => mobileNewTaskDrafts.saveIfRevision(
           { profileId: lease.profileId },
           next,
-          revision
+          revision,
+          client.pairedNewTaskDraftReplayOwner?.({ profileId: lease.profileId }, lease.targetId)
         ),
         signal: lease.controller.signal,
         snapshot: lease.snapshot,

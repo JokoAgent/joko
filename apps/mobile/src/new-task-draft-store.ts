@@ -119,6 +119,13 @@ export interface MobileNewTaskDraftSnapshot {
   readonly draft?: MobileNewTaskDraft;
 }
 
+export interface MobilePairedNewTaskDraftEdit {
+  readonly identity: MobileNewTaskDraftIdentity;
+  readonly revision: number;
+  readonly replayOwner: string;
+  readonly draft: MobileNewTaskEditableDraft;
+}
+
 const storagePrefix = "joko.mobile.new-task-draft.v1";
 const checkpointKey = (profileId: string) => "joko.mobile.new-composer-checkpoint.v1." + encodeURIComponent(profileId);
 const persistDebounceMilliseconds = 400;
@@ -126,6 +133,7 @@ const maximumStoredCharacters = 12_110_000;
 
 export class MobileNewTaskDraftStore {
   readonly #memory = new Map<string, MobileNewTaskDraft>();
+  readonly #replayOwners = new Map<string, string>();
   // Never reconstructed from storage: a retained "creating" row can also
   // represent a request that already reached the host.
   readonly #undispatched = new Map<string, MobileNewTaskSubmission>();
@@ -199,9 +207,10 @@ export class MobileNewTaskDraftStore {
     if (newer !== undefined) return cloneDraft(newer);
     if (this.#cleared.has(key) || stored === null) return null;
     try {
-      const draft = readRecord(stored, exact);
+      const { draft, replayOwner } = readRecord(stored, exact);
       this.#memory.set(key, draft);
       this.#identities.set(key, exact);
+      if (replayOwner !== undefined) this.#replayOwners.set(key, replayOwner);
       return cloneDraft(draft);
     } catch (cause) {
       const error = storageError("read", cause);
@@ -214,7 +223,7 @@ export class MobileNewTaskDraftStore {
     const exact = normalizeIdentity(identity);
     try {
       const stored = await this.driver.getItem(storageKey(exact));
-      return stored === null ? null : cloneDraft(readRecord(stored, exact));
+      return stored === null ? null : cloneDraft(readRecord(stored, exact).draft);
     } catch (cause) {
       const error = storageError("read", cause);
       this.#notify(exact, error);
@@ -222,29 +231,59 @@ export class MobileNewTaskDraftStore {
     }
   }
 
-  save(identity: MobileNewTaskDraftIdentity, draft: MobileNewTaskEditableDraft): void {
+  save(identity: MobileNewTaskDraftIdentity, draft: MobileNewTaskEditableDraft, replayOwner?: string): void {
     const exact = normalizeIdentity(identity);
     const key = identityKey(exact);
-    if (this.#memory.get(key)?.submission !== undefined) return;
+    const current = this.#memory.get(key);
+    if (current?.submission !== undefined) return;
     const value = normalizeEditableDraft(draft);
-    this.#save(exact, value);
+    const priorOwner = current?.targetId === value.targetId && mobileComposerDraftsEqual(current.input, value.input)
+      ? this.#replayOwners.get(key) : undefined;
+    this.#save(exact, value, replayOwner ?? priorOwner);
   }
 
-  #save(exact: MobileNewTaskDraftIdentity, value: MobileNewTaskDraft): void {
+  #save(exact: MobileNewTaskDraftIdentity, value: MobileNewTaskDraft, replayOwner?: string): void {
     const key = identityKey(exact);
-    const serialized = serializeRecord(exact, value);
+    const owner = !value.targetId || value.collaboration || value.submission ? undefined : replayOwner;
+    const serialized = serializeRecord(exact, value, owner);
     this.#cancelTimer(key);
     this.#bumpRevision(key);
+    const revision = this.revision(exact);
     this.#memory.set(key, value);
+    if (owner === undefined) this.#replayOwners.delete(key);
+    else this.#replayOwners.set(key, owner);
     this.#cleared.delete(key);
     this.#dirty.add(key);
     this.#identities.set(key, exact);
     const timer = setTimeout(() => {
       this.#timers.delete(key);
-      void this.#persistIfCurrent(exact, value, serialized).catch(() => undefined);
+      void this.#persistIfCurrent(exact, revision, serialized).catch(() => undefined);
     }, persistDebounceMilliseconds);
     this.#timers.set(key, timer);
     this.#publish();
+  }
+
+  async pendingPairedNewTaskDraft(identity: MobileNewTaskDraftIdentity, signal: AbortSignal): Promise<MobilePairedNewTaskDraftEdit | undefined> {
+    const exact = normalizeIdentity(identity), key = identityKey(exact);
+    await this.read(exact);
+    if (signal.aborted || !this.#replayOwners.has(key)) return;
+    await this.flush(exact);
+    const draft = this.readSync(exact), replayOwner = this.#replayOwners.get(key);
+    if (!signal.aborted && draft && !draft.submission && !draft.collaboration && replayOwner && !this.#dirty.has(key)) {
+      return { identity: exact, revision: this.revision(exact), replayOwner, draft };
+    }
+  }
+
+  pendingPairedNewTaskDraftCurrent(edit: MobilePairedNewTaskDraftEdit): boolean {
+    const key = identityKey(edit.identity);
+    return !this.#dirty.has(key) && this.revision(edit.identity) === edit.revision
+      && this.#replayOwners.get(key) === edit.replayOwner;
+  }
+
+  async settlePairedNewTaskDraft(edit: MobilePairedNewTaskDraftEdit): Promise<void> {
+    if (!this.pendingPairedNewTaskDraftCurrent(edit)) return;
+    this.#save(edit.identity, edit.draft);
+    await this.flush(edit.identity);
   }
 
   async openConversation(identity: MobileNewTaskDraftIdentity, createOperationId: string): Promise<void> {
@@ -324,14 +363,15 @@ export class MobileNewTaskDraftStore {
   saveIfRevision(
     identity: MobileNewTaskDraftIdentity,
     draft: MobileNewTaskEditableDraft,
-    expectedRevision: number
+    expectedRevision: number,
+    replayOwner?: string
   ): boolean {
     const exact = normalizeIdentity(identity);
     const key = identityKey(exact);
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0
       || (this.#revisions.get(key) ?? 0) !== expectedRevision
       || this.#memory.get(key)?.submission !== undefined) return false;
-    this.save(exact, draft);
+    this.#save(exact, normalizeEditableDraft(draft), replayOwner);
     return (this.#revisions.get(key) ?? 0) === expectedRevision + 1;
   }
 
@@ -491,6 +531,7 @@ export class MobileNewTaskDraftStore {
     this.#cancelTimer(key);
     this.#bumpRevision(key);
     this.#memory.delete(key);
+    this.#replayOwners.delete(key);
     this.#undispatched.delete(key);
     this.#cleared.add(key);
     this.#dirty.add(key);
@@ -515,7 +556,9 @@ export class MobileNewTaskDraftStore {
       const exact = this.#identities.get(key);
       const draft = this.#memory.get(key);
       if (!exact) return;
-      if (draft !== undefined) await this.#persistIfCurrent(exact, draft, serializeRecord(exact, draft));
+      if (draft !== undefined) {
+        await this.#persistIfCurrent(exact, this.revision(exact), serializeRecord(exact, draft, this.#replayOwners.get(key)));
+      }
       else if (this.#cleared.has(key)) await this.#removeIfCurrent(exact);
     }));
     await Promise.all([...this.#operations.entries()]
@@ -530,12 +573,14 @@ export class MobileNewTaskDraftStore {
     if (value.submission?.phase !== "creating") this.#undispatched.delete(key);
     this.#cancelTimer(key);
     this.#bumpRevision(key);
+    const revision = this.revision(identity);
     this.#memory.set(key, value);
+    this.#replayOwners.delete(key);
     this.#cleared.delete(key);
     this.#dirty.add(key);
     this.#identities.set(key, identity);
     this.#publish();
-    await this.#persistIfCurrent(identity, value, serialized);
+    await this.#persistIfCurrent(identity, revision, serialized);
   }
 
   #publish(): void { for (const listener of this.#changes) listener(); }
@@ -550,22 +595,26 @@ export class MobileNewTaskDraftStore {
 
   async #persistIfCurrent(
     identity: MobileNewTaskDraftIdentity,
-    draft: MobileNewTaskDraft,
+    revision: number,
     serialized: string
   ): Promise<void> {
-    const key = identityKey(identity);
-    const current = this.#memory.get(key);
-    if (this.#cleared.has(key) || current === undefined || !sameDraft(current, draft)) return;
-    await this.#enqueue(identity, () => this.driver.setItem(storageKey(identity), serialized));
-    const latest = this.#memory.get(key);
-    if (!this.#cleared.has(key) && latest !== undefined && sameDraft(latest, draft)) this.#dirty.delete(key);
+    const current = () => this.revision(identity) === revision;
+    if (!current()) return;
+    await this.#enqueue(identity, async () => {
+      if (!current()) return;
+      await this.driver.setItem(storageKey(identity), serialized);
+      if (current()) this.#dirty.delete(identityKey(identity));
+    });
   }
 
   async #removeIfCurrent(identity: MobileNewTaskDraftIdentity): Promise<void> {
-    const key = identityKey(identity);
-    if (!this.#cleared.has(key) || this.#memory.has(key)) return;
-    await this.#enqueue(identity, () => this.driver.removeItem(storageKey(identity)));
-    if (this.#cleared.has(key) && !this.#memory.has(key)) this.#dirty.delete(key);
+    const key = identityKey(identity), revision = this.revision(identity);
+    if (!this.#cleared.has(key)) return;
+    await this.#enqueue(identity, async () => {
+      if (this.revision(identity) !== revision) return;
+      await this.driver.removeItem(storageKey(identity));
+      if (this.revision(identity) === revision) this.#dirty.delete(key);
+    });
   }
 
   #enqueue(identity: MobileNewTaskDraftIdentity, effect: () => Promise<void>): Promise<void> {
@@ -747,10 +796,10 @@ function normalizeSubmission(value: MobileNewTaskSubmission): MobileNewTaskSubmi
   };
 }
 
-function serializeRecord(identity: MobileNewTaskDraftIdentity, draft: MobileNewTaskDraft): string {
+function serializeRecord(identity: MobileNewTaskDraftIdentity, draft: MobileNewTaskDraft, replayOwner?: string): string {
   const exact = normalizeDraft(draft);
   const serialized = JSON.stringify({
-    version: 1,
+    version: 1, replayOwner,
     identity: normalizeIdentity(identity),
     draft: exact.submission === undefined
       ? exact
@@ -761,7 +810,7 @@ function serializeRecord(identity: MobileNewTaskDraftIdentity, draft: MobileNewT
   return serialized;
 }
 
-function readRecord(serialized: string, identity: MobileNewTaskDraftIdentity): MobileNewTaskDraft {
+function readRecord(serialized: string, identity: MobileNewTaskDraftIdentity): { draft: MobileNewTaskDraft; replayOwner?: string } {
   if (serialized.length > maximumStoredCharacters) throw new Error("saved new-task draft is too large");
   const value: unknown = JSON.parse(serialized);
   if (!isRecord(value) || value["version"] !== 1 || !isRecord(value["identity"])
@@ -783,13 +832,17 @@ function readRecord(serialized: string, identity: MobileNewTaskDraftIdentity): M
     ...(draft["worktree"] === undefined ? {} : { worktree: normalizeMobileNewTaskWorktree(draft["worktree"]) }),
     ...(draft["collaboration"] === undefined ? {} : { collaboration: draft["collaboration"] as unknown as MobileWorkerForm })
   });
-  if (draft["submission"] === undefined) return editable;
+  if (draft["submission"] === undefined) {
+    const replayOwner = value["replayOwner"];
+    return { draft: editable, ...(!editable.collaboration && typeof replayOwner === "string" && replayOwner.length > 0
+      && replayOwner.length <= 4096 ? { replayOwner } : {}) };
+  }
   if (!isRecord(draft["submission"]) || "input" in draft["submission"]) {
     throw new Error("invalid new-task submission envelope");
   }
   const submission = { ...draft["submission"], input: editable.input } as unknown as MobileNewTaskSubmission;
-  return normalizeDraft({ ...editable, submission,
-    ...(draft["conversation"] === undefined ? {} : { conversation: draft["conversation"] as unknown as MobileNewTaskConversation }) });
+  return { draft: normalizeDraft({ ...editable, submission,
+    ...(draft["conversation"] === undefined ? {} : { conversation: draft["conversation"] as unknown as MobileNewTaskConversation }) }) };
 }
 
 function cloneDraft(draft: MobileNewTaskDraft): MobileNewTaskDraft {
@@ -815,18 +868,6 @@ function cloneSubmission(submission: MobileNewTaskSubmission): MobileNewTaskSubm
 function persistedSubmission(submission: MobileNewTaskSubmission): Omit<MobileNewTaskSubmission, "input"> {
   const { input: _input, ...persisted } = submission;
   return persisted;
-}
-
-function sameDraft(left: MobileNewTaskDraft, right: MobileNewTaskDraft): boolean {
-  return left.targetId === right.targetId && left.name === right.name
-    && JSON.stringify(left.taskModelGroup) === JSON.stringify(right.taskModelGroup)
-    && JSON.stringify(left.worktree) === JSON.stringify(right.worktree)
-    && JSON.stringify(left.collaboration) === JSON.stringify(right.collaboration)
-    && JSON.stringify(left.conversation) === JSON.stringify(right.conversation)
-    && mobileComposerDraftsEqual(left.input, right.input)
-    && (left.submission === undefined && right.submission === undefined
-      || left.submission !== undefined && right.submission !== undefined
-        && sameSubmission(left.submission, right.submission));
 }
 
 function cloneEditableDraft(draft: MobileNewTaskEditableDraft): MobileNewTaskEditableDraft {

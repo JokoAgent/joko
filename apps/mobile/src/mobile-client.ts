@@ -360,6 +360,7 @@ import {
   type MobileWorkspacePathPasteResolution
 } from "./mobile-workspace-path-paste";
 import {
+  editableMobileNewTaskDraft,
   mergeMobileNewTaskUnsentInput,
   normalizeMobileNewTaskWorktree,
   sameMobileNewTaskSubmission,
@@ -14168,16 +14169,16 @@ export class MobileClient {
         if (!this.composerDrafts.saveIfRevision(
           lease.owner.identity,
           nextInput,
-          lease.owner.snapshot.revision
+          lease.owner.snapshot.revision,
+          this.pairedTaskDraftReplayOwner(lease.owner.identity)
         )) throw new Error("The task composer changed while the annotated image was being saved.");
         committed = true;
         await this.composerDrafts.flush(lease.owner.identity);
       } else {
         if (!this.newTaskDrafts.saveIfRevision(lease.owner.identity, {
-          targetId: lease.owner.draft.targetId,
-          name: lease.owner.draft.name,
+          ...editableMobileNewTaskDraft(lease.owner.draft),
           input: nextInput
-        }, lease.owner.snapshot.revision)) {
+        }, lease.owner.snapshot.revision, this.pairedNewTaskDraftReplayOwner(lease.owner.identity, lease.owner.draft.targetId))) {
           throw new Error("The new-task composer changed while the annotated image was being saved.");
         }
         committed = true;
@@ -16169,13 +16170,49 @@ export class MobileClient {
     return this.#automationOwnerKey();
   }
 
-  openNewComposerDraft(key: string, signal: AbortSignal): import("@joko/connection-transport").PairedDraftBinding | undefined {
+  openNewComposerDraft(key: string, signal: AbortSignal, bindingCurrent?: () => boolean): import("@joko/connection-transport").PairedDraftBinding | undefined {
     const credential = this.#credential, owner = this.#abort, drafts = this.newTaskDrafts;
     if (!credential || !owner || !drafts || this.newComposerOwnerKey() !== key) return;
     const port = this.network.newComposerDraft?.(credential, AbortSignal.any([signal, owner.signal]));
     const pin = JSON.stringify([mobileCredentialKey(credential), credential.endpointPublicKey ?? ""]);
-    const current = () => !owner.signal.aborted && this.#credential === credential && this.#activeProfileId === credential.profileId;
+    const current = () => !owner.signal.aborted && this.#credential === credential && this.#activeProfileId === credential.profileId
+      && (bindingCurrent?.() ?? true);
     return port && { ...port, checkpoint: next => drafts.pairedCheckpoint({ profileId: credential.profileId }, pin, current, next) };
+  }
+
+  pairedNewTaskDraftReplayOwner(identity: MobileNewTaskDraftIdentity, targetId: string): string | undefined {
+    if (this.#joinedTask || this.#state.taskSource?.kind === "joined" || !this.network.newComposerDraft) return;
+    const authority = this.#newTaskAuthority(targetId, this.#state.owner, true);
+    if (!authority || authority.credential.profileId !== identity.profileId
+      || (authority.workspace && !authority.workspace.trusted)) return;
+    const { credential, target, backend } = authority;
+    return JSON.stringify([mobileCredentialKey(credential), credential.origin, credential.endpointPublicKey ?? "",
+      target.targetId, target.backendId, entityVersionKey(target.version), target.workspaceId, backend.entityVersion?.generation.toString() ?? ""]);
+  }
+
+  async replayPairedNewTaskDraft(signal: AbortSignal): Promise<boolean> {
+    const owner = this.newComposerOwnerKey(), credential = this.#credential, controller = this.#abort;
+    const drafts = this.newTaskDrafts, files = this.attachmentFiles;
+    if (!owner || !credential || !controller || !drafts || !files) return false;
+    const request = AbortSignal.any([signal, controller.signal]);
+    const identity = { profileId: credential.profileId };
+    const edit = await drafts.pendingPairedNewTaskDraft(identity, request);
+    if (!edit) return false;
+    const current = () => !request.aborted && this.#credential === credential && this.newComposerOwnerKey() === owner
+      && drafts.pendingPairedNewTaskDraftCurrent(edit)
+      && this.pairedNewTaskDraftReplayOwner(identity, edit.draft.targetId) === edit.replayOwner;
+    if (!current()) return false;
+    try {
+      const body = await encodeMobileDraft(edit.draft.input, identity.profileId, files, request);
+      if (!current()) return false;
+      const port = this.openNewComposerDraft(owner, request, current);
+      if (port && await publishPairedDraftEdit(undefined, body, port, current, bytes => bytesToHex(sha256(bytes))) && current()) {
+        await drafts.settlePairedNewTaskDraft(edit);
+      }
+    } catch (error) {
+      return !request.aborted && (current() ? pairedDraftReplayRetryable(error) : this.newComposerOwnerKey() !== owner);
+    }
+    return false;
   }
 
   openPairedDraft(id: string, key: string, signal: AbortSignal) {
@@ -16214,8 +16251,7 @@ export class MobileClient {
         }, current, bytes => bytesToHex(sha256(bytes)));
         if (published && current()) await drafts.settlePairedTaskDraft(edit);
       } catch (error) {
-        if (current() && !(error instanceof LocalOnlyDraft) && ![Code.PermissionDenied, Code.Unauthenticated, Code.NotFound,
-          Code.FailedPrecondition, Code.InvalidArgument, Code.Unimplemented].includes(ConnectError.from(error).code)) retry = true;
+        if (current() && pairedDraftReplayRetryable(error)) retry = true;
       }
     }
     return retry || !request.aborted && !active();
@@ -17737,8 +17773,30 @@ export class MobileClient {
   }
 
   #newTaskAuthorityKey(targetId: string, owner = this.#state.owner): string | undefined {
-    const credential = this.#credential;
-    if (!credential || !owner || !targetId || !this.#foreground || this.#state.status !== "connected"
+    const authority = this.#newTaskAuthority(targetId, owner);
+    if (!authority) return undefined;
+    const { credential, connection, device, target, backend, workspace } = authority;
+    return [
+      credential.profileId,
+      credential.connectionId,
+      credential.deviceId,
+      credential.serverId,
+      entityVersionKey(connection.version),
+      entityVersionKey(device.version),
+      target.targetId,
+      target.backendId,
+      entityVersionKey(target.version),
+      backendAuthorityKey(backend),
+      workspace?.workspaceId ?? "",
+      entityVersionKey(workspace?.version)
+    ].join("\u001f");
+  }
+
+  #newTaskAuthority(targetId: string, owner: Snapshot | undefined, offlinePresentation = false) {
+    const status = this.#state.status;
+    const offline = offlinePresentation && (status === "offline" || status === "connecting") && this.#hasOfflineProjection();
+    const credential = this.#credential ?? (offline ? this.#profiles.find(profile => profile.profileId === this.#activeProfileId) : undefined);
+    if (!credential || !owner || !targetId || !this.#foreground || (status !== "connected" && !offline)
       || this.#activeProfileId !== credential.profileId || this.#state.node?.serverId !== credential.serverId
       || owner.server?.serverId !== credential.serverId) return undefined;
     const connection = uniqueValue(owner.connections, (candidate) => candidate.connectionId === credential.connectionId);
@@ -17755,20 +17813,7 @@ export class MobileClient {
       ? uniqueValue(owner.workspaces, (candidate) => candidate.workspaceId === target.workspaceId)
       : undefined;
     if (target.workspaceId && (!workspace || workspace.targetId !== target.targetId)) return undefined;
-    return [
-      credential.profileId,
-      credential.connectionId,
-      credential.deviceId,
-      credential.serverId,
-      entityVersionKey(connection.version),
-      entityVersionKey(device.version),
-      target.targetId,
-      target.backendId,
-      entityVersionKey(target.version),
-      backendAuthorityKey(backend),
-      workspace?.workspaceId ?? "",
-      entityVersionKey(workspace?.version)
-    ].join("\u001f");
+    return { credential, connection, device, target, backend, workspace };
   }
 
   #taskAuthorityKey(offlinePresentation = false): string | undefined {
@@ -20389,6 +20434,11 @@ function pairedTaskDraftOwner(profile: MobileConnectionProfile, task: Session | 
   if (!task?.composerDraftSync || task.archived || task.state === SessionState.CLOSED || !generation) return undefined;
   return JSON.stringify([mobileCredentialKey(profile), profile.origin, profile.endpointPublicKey ?? "", task.sessionId,
     task.backendId, task.targetId, generation.toString()]);
+}
+
+function pairedDraftReplayRetryable(error: unknown): boolean {
+  return !(error instanceof LocalOnlyDraft) && ![Code.PermissionDenied, Code.Unauthenticated, Code.NotFound,
+    Code.FailedPrecondition, Code.InvalidArgument, Code.Unimplemented].includes(ConnectError.from(error).code);
 }
 
 function filesComposerSourceIsCurrent(files: MobileFilesState, source: MobileFilesComposerSource): boolean {

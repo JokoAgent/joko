@@ -6,7 +6,7 @@ import { EndpointTrustError } from "@joko/connection-transport/trust";
 import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
   ComposerDraftStateSchema, pairedDraftBytes,
-  EntityKind, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
+  EntityKind, EntityVersionSchema, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
   RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState,
   QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
   extensionCardFormDeliveryScope, releaseExtensionCardFormDelivery, trackExtensionCardFormDelivery,
@@ -20,6 +20,7 @@ import { MobileAttachmentFiles, type MobileAttachmentFileDriver } from "./mobile
 import { emptyMobileComposerDraft, insertMobilePastedText, plainTextMobileComposerDraft } from "./mobile-composer-document";
 import { mobileIncomingShareStorageId, parseMobileIncomingSharePartIdentity } from "./mobile-incoming-share-order";
 import { MobileOfflineCache } from "./mobile-offline-cache";
+import { MobileNewTaskDraftStore } from "./new-task-draft-store";
 import { MobileTaskOutboxStore, type MobileTaskOutboxRecord } from "./mobile-task-outbox";
 import { projectMobilePendingOutboxRows } from "./mobile-pending-send";
 import { mobileWorkItems } from "./mobile-work-projection";
@@ -140,6 +141,7 @@ async function fixture(savedCredential = credential) {
     readOwner: vi.fn(async (_credential: PairedCredential) => ({ connection, device, snapshot: owner })),
     readSession: vi.fn(async (_credential: PairedCredential, _sessionId: string) => clone(SnapshotSchema, detail)),
     pairedDraft: vi.fn<NonNullable<MobileNetwork["pairedDraft"]>>(),
+    newComposerDraft: vi.fn<NonNullable<MobileNetwork["newComposerDraft"]>>(),
     streamOwner: vi.fn(async function* (_credential: PairedCredential, _cursor: unknown, signal: AbortSignal) {
       if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     }),
@@ -157,10 +159,11 @@ async function fixture(savedCredential = credential) {
   };
   const makeClient = () => {
     const drafts = new MobileComposerDraftStore({ ...plain, async getAllKeys() { return [...values.keys()]; } });
+    const newTaskDrafts = new MobileNewTaskDraftStore(plain);
     const client = new MobileClient(network as unknown as MobileNetwork, storage, { async scan() { return []; } },
-      () => `00000000-0000-4000-8000-${(++sequence).toString(16).padStart(12, "0")}`, "android", () => clock, undefined, undefined, drafts, files,
+      () => `00000000-0000-4000-8000-${(++sequence).toString(16).padStart(12, "0")}`, "android", () => clock, undefined, newTaskDrafts, drafts, files,
       undefined, undefined, undefined, undefined, cache);
-    clients.push(client); return { client, drafts };
+    clients.push(client); return { client, drafts, newTaskDrafts };
   };
   return { makeClient, storage, plain, values, owner, detail, cache, network, files, blobs, fileKey, publishAccepted,
     online(value = true) { online = value; }, setClock(value: number) { clock = value; }, failWrite(value: boolean) { rejectOutboxWrite = value; },
@@ -243,6 +246,65 @@ describe("durable ordinary mobile task inputs", () => {
     expect(write).toHaveBeenCalledTimes(2);
     expect(f.network.submit).not.toHaveBeenCalled();
     await expect(drafts.read(identity)).resolves.toMatchObject({ text: "Old task generation" });
+  });
+
+  it("replays the closed new-task draft on its original project and reconciles a committed write after a lost response", async () => {
+    const f = await fixture();
+    const identity = { profileId: credential.profileId };
+    f.owner.targets[0]!.workspaceId = "workspace";
+    f.owner.workspaces[0]!.trusted = true;
+    f.owner.backends[0]!.entityVersion = create(EntityVersionSchema, { generation: 7n });
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+    const offline = f.makeClient();
+    await offline.client.start();
+    expect(offline.client.state.status).toBe("offline");
+    const owner = offline.client.pairedNewTaskDraftReplayOwner(identity, "target");
+    expect(owner).toEqual(expect.any(String));
+    const form = { targetId: "target", name: "Local title", input: plainTextMobileComposerDraft("New task first message") };
+    offline.newTaskDrafts.save(identity, form, owner);
+    offline.newTaskDrafts.save(identity, { ...form, name: "Renamed locally before leaving" });
+    await offline.newTaskDrafts.flush(identity);
+    offline.client.dispose();
+
+    let remote = create(ComposerDraftStateSchema);
+    let loseReceipt = true;
+    const read = vi.fn(async () => remote);
+    const write = vi.fn<ReturnType<NonNullable<MobileNetwork["newComposerDraft"]>>["write"]>(async (expectedRevision, draft) => {
+      expect(expectedRevision).toBe(remote.revision);
+      const digest = draft ? createHash("sha256").update(pairedDraftBytes(undefined, draft)).digest("hex") : "";
+      remote = create(ComposerDraftStateSchema, { revision: expectedRevision + 1n, digest, draft });
+      if (loseReceipt) { loseReceipt = false; throw new ConnectError("response lost", Code.Unavailable); }
+      return remote;
+    });
+    f.network.newComposerDraft.mockImplementation(() => ({ read, write }));
+    f.online();
+    const { client, newTaskDrafts } = f.makeClient();
+    await client.start();
+    const signal = new AbortController().signal;
+    await expect(client.replayPairedNewTaskDraft(signal)).resolves.toBe(true);
+    expect(f.network.newComposerDraft.mock.calls[0]?.[0]).toMatchObject(credential);
+    expect(remote.draft?.spans).toMatchObject([{ value: { case: "text", value: form.input.text } }]);
+    await expect(client.replayPairedNewTaskDraft(signal)).resolves.toBe(false);
+    expect(write).toHaveBeenCalledOnce();
+    await expect(newTaskDrafts.pendingPairedNewTaskDraft(identity, signal)).resolves.toBeUndefined();
+    await expect(newTaskDrafts.readDurable(identity)).resolves.toMatchObject({ name: "Renamed locally before leaving", input: form.input });
+
+    newTaskDrafts.save(identity, { ...form, input: emptyMobileComposerDraft() }, owner);
+    await expect(client.replayPairedNewTaskDraft(signal)).resolves.toBe(false);
+    expect(remote).toMatchObject({ revision: 2n, digest: "" });
+    expect(remote.draft).toBeUndefined();
+
+    newTaskDrafts.save(identity, form, owner);
+    remote = create(ComposerDraftStateSchema, { revision: 3n, digest: "a".repeat(64) });
+    await expect(client.replayPairedNewTaskDraft(signal)).resolves.toBe(false);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(write).toHaveBeenCalledTimes(2);
+    await expect(newTaskDrafts.readDurable(identity)).resolves.toMatchObject(form);
+    f.owner.backends[0]!.entityVersion!.generation++;
+    await client.refresh();
+    await expect(client.replayPairedNewTaskDraft(signal)).resolves.toBe(false);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(f.network.submit).not.toHaveBeenCalled();
   });
 
   it("uses the guarded offline inbox mutation for an online subscribed task and refuses when its schedule is disabled", async () => {
