@@ -12,6 +12,7 @@ export const mobileImportCodexAnswer = "The original Codex reply describes the c
 const piId = "mobile-history-pi";
 const codexId = "b247e56e-9561-45f1-b68c-98191388f130";
 export const mobileImportCodexKey = `codex:${codexId}`;
+const estimatedSourceBytes = 512 * 1024 * 1024 + 1;
 
 export function nativeMobileImportFixture() {
   const release = new AbortController();
@@ -45,12 +46,22 @@ export function nativeMobileImportFixture() {
 
     return { externalSessionImport: new ExternalSessionImportManager({ store, dataDirectory, homeDir: home, env: {},
       jokoPaths: { dataDirectories: [dataDirectory], managedRuntimeHomes: [join(dataDirectory, "pi-agent-home")] },
-      adapters: SOURCE_ADAPTERS.map(adapter => adapter.id !== "pi" ? adapter : { ...adapter,
-        async *parse(source, context) {
-          // Keep the real Pi source pending until the native client has observed the running batch.
-          if (!release.signal.aborted) await once(release.signal, "abort", { signal: context?.signal });
-          yield* adapter.parse(source, context);
-        }
+      adapters: SOURCE_ADAPTERS.map(adapter => {
+        const fixtureId = adapter.id === "pi" ? piId : adapter.id === "codex" ? codexId : undefined;
+        if (fixtureId === undefined) return adapter;
+        return { ...adapter,
+          async scan(options) {
+            const result = await adapter.scan(options);
+            // Exercise the aggregate-size confirmation while parsing the original compact on-disk transcripts.
+            return { ...result, sessions: result.sessions.map(session => session.sourceSessionId === fixtureId
+              ? { ...session, sizeBytes: estimatedSourceBytes } : session) };
+          },
+          async *parse(source, context) {
+            // Keep the Pi source pending until the native client has observed the running batch.
+            if (source.sourceSessionId === piId && !release.signal.aborted) await once(release.signal, "abort", { signal: context?.signal });
+            yield* adapter.parse(source, context);
+          }
+        };
       })
     }) };
   };
