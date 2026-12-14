@@ -64,7 +64,7 @@ mountedIt.each([false, true])("cold-recovers the original Automation view in mou
     await cold.waitForFunction(id => Object.keys(localStorage).filter(key => key.startsWith("joko.schedule-run-view.v1:"))
       .every(key => !localStorage.getItem(key)?.includes(id)), operationId);
     expect(coldSubmissions).toBe(admitted ? 0 : 1);
-    expect(store.getOperation(operationId)).toMatchObject({ kind: "markScheduleRunRead", status: "succeeded" });
+    expect(store.getOperation(operationId)).toMatchObject({ kind: "markScheduleRunRead", status: "completed", response: { accepted: true } });
     const history = (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history;
     expect(history.find(run => run.triggerId === original.id.toString())?.readAt).toBeDefined();
     expect(history.find(run => run.triggerId === original.id.toString())?.failureDismissedAt).toBeUndefined();
