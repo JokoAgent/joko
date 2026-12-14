@@ -74,10 +74,11 @@ packagedIt("imports original histories from the packaged Home and the current pr
 });
 
 nativeSystemPackagedIt("opens an original paired room image in the default system application from the packaged preview", { timeout: 150_000 }, async () => {
-  fixture = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "packaged-room-reader" });
-  const home = await fixture.pair("Room reader observer");
-  const foreign = await RealPiSystemFixture.start({ taskSharing: true });
+  const receiver = await RealPiSystemFixture.start({ taskSharing: true, enableInternalServer: true });
+  let foreign: RealPiSystemFixture | undefined;
   try {
+    const home = await receiver.pair("Room reader observer");
+    foreign = await RealPiSystemFixture.start({ taskSharing: true });
     const owner = (await foreign.pair("Original room owner")).clients.partnerNetwork;
     const name = "Packaged original room image";
     const room = (await owner.createPartnerNetwork({ operationId: crypto.randomUUID(), name, displayName: "Photo owner" })).room!;
@@ -92,9 +93,11 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
     const current = (await owner.getPartnerNetwork({ roomId: room.id })).snapshot!.room!;
     const { invitation } = await owner.invitePartnerNetwork({ roomId: room.id, expectedRevision: current.revision,
       operationId: crypto.randomUUID() });
+    expect((await home.clients.partnerNetwork.previewPartnerNetwork({ invitation })).room)
+      .toMatchObject({ id: room.id, name, hostServerId: room.hostServerId });
 
     const { application, profilePath } = await launchSettingsDesktop(), page = await application.firstWindow();
-    await pairSettingsDesktop(page, fixture);
+    await pairSettingsDesktop(page, receiver);
     await page.evaluate(() => { location.hash = "/partners"; });
     await page.locator(".partner-network-section").getByRole("button", { name: "Enter invitation link…", exact: true }).click();
     const joinRoom = page.getByRole("dialog", { name: "Enter invitation link…", exact: true });
@@ -136,7 +139,7 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
     expect(materialized).toEqual(bytes);
     console.info("Packaged room image opened", JSON.stringify({ platform: process.platform, byteCount: bytes.length,
       sha256: createHash("sha256").update(materialized).digest("hex") }));
-  } finally { await foreign.close({ removeRoot: true }); }
+  } finally { await Promise.all([foreign?.close({ removeRoot: true }), receiver.close({ removeRoot: true })]); }
 });
 
 nativeSystemPackagedIt("restores the original owner feed in the same packaged window after minimization and transport loss", { timeout: 110_000 }, async () => {
