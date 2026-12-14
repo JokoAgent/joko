@@ -7,7 +7,7 @@ import { createServer as createHttpServer, type IncomingMessage } from "node:htt
 import type { Duplex } from "node:stream";
 import type { BrowserContext, Page } from "playwright-core";
 import { replaceEndpointTrust, type EndpointTransport } from "@joko/connection-transport/trust";
-import type { DeviceKind } from "@joko/contracts";
+import { DeviceKind } from "@joko/contracts";
 
 import type { AdapterContext, BlobRef, PromptInput } from "@joko/core";
 import {
@@ -740,13 +740,15 @@ export class OrchestratorE2eFixture {
   get httpConnectRequests(): number { return this.#httpConnect?.requests() ?? 0; }
 
   async pair(displayName = "E2E client", deviceKind?: DeviceKind): Promise<PairedClient> {
-    const begun = await this.anonymous.connection.beginPairing({ deviceDisplayName: displayName });
+    const native = deviceKind === DeviceKind.MOBILE || deviceKind === DeviceKind.DESKTOP || deviceKind === DeviceKind.SERVICE;
+    const device = { deviceDisplayName: displayName, deviceKind,
+      ...(native ? { deviceNameSource: { defaultDisplayName: displayName } } : {}) };
+    const begun = await this.anonymous.connection.beginPairing(device);
     if (begun.challenge === undefined) throw new Error("Orchestrator did not return a pairing challenge.");
     const completed = await this.anonymous.connection.completePairing({
       challengeId: begun.challenge.challengeId,
       humanCode: this.pairingCode(begun.challenge.challengeId),
-      deviceDisplayName: displayName,
-      ...(deviceKind === undefined ? {} : { deviceKind })
+      ...device
     });
     const authKey = completed.result?.authKey;
     const connectionId = completed.result?.connection?.connectionId;

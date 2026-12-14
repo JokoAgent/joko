@@ -7,7 +7,8 @@ import { withLocalReceiptLock } from "./local-state.js";
 import { randomUuid } from "./web-crypto.js";
 
 export function ordinaryViewedTask(session: SessionView): boolean {
-  return !session.hidden && !session.archived && session.state !== "closed" && !session.collaborationWorker && !session.pairedWorkerOrigin
+  return session.ordinaryViewedAttention !== false
+    && !session.hidden && !session.archived && session.state !== "closed" && !session.collaborationWorker && !session.pairedWorkerOrigin
     && !session.provisionalDraftId && !session.derivationOrigin?.sideChat && !session.taskSource?.extensionId && !session.taskSource?.installationId;
 }
 
@@ -110,11 +111,15 @@ export function useViewedTaskAttention(controller: AppController, rejected: (row
     window.addEventListener("focus", wake);
     return () => { lifetime.abort(); clearTimeout(retry); window.removeEventListener("storage", changed); window.removeEventListener("focus", wake); };
   }, [journal, owner, profile, connectionState, connectionGeneration]);
+  // An owner event or refreshed snapshot may confirm the read after the RPC receipt.
+  useEffect(() => {
+    if (connectionState === "connected") wakeRef.current();
+  }, [connectionState, controller.state.snapshot.generation, controller.state.snapshot.sessions]);
 
   const queue = useCallback(async (task: SessionView, cursor: TimelineHistoryCursorView, serviceGeneration: bigint) => {
     if (!owner || !journal || latest.current.owner !== owner || !ordinaryViewedTask(task)) return false;
     const row: ViewedTaskAttention = { operationId: randomUuid(), sessionId: task.id, backendId: task.backendId, targetId: task.targetId,
-      runtimeGeneration: task.generation.toString(), serviceGeneration: serviceGeneration.toString(), state: "queued",
+      runtimeGeneration: task.generation.toString(), serviceGeneration: serviceGeneration.toString(), state: "queued", requireOrdinaryTask: true,
       cursor: { generation: cursor.generation.toString(), sequence: cursor.sequence.toString(), opaqueToken: cursor.opaqueToken } };
     try { if (await journal.queue(row)) wakeRef.current(); return true; }
     catch { return false; }

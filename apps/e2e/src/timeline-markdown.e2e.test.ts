@@ -205,9 +205,9 @@ describe("mounted Timeline Markdown documents", () => {
         await expect.poll(async () => (await operation())?.state, { timeout: 20_000 }).toBe(OperationState.SUCCEEDED);
         expect(await operation()).toMatchObject({ connectionId: originalPair.id, mutation: {
           payload: { case: "acknowledgeSessionAttention", value: { sessionId: id, intent: SessionAttentionAcknowledgementIntent.VIEWED,
-            throughCursor: { generation: cursor.generation, sequence: cursor.sequence, opaqueToken: cursor.opaqueToken } } },
+            requireOrdinaryTask: true, throughCursor: { generation: cursor.generation, sequence: cursor.sequence, opaqueToken: cursor.opaqueToken } } },
           preconditions: [{ entity: { id }, expectedGeneration: generation }]
-        } });
+        }, result: { payload: { case: "sessionAttention", value: { readThroughCursor: { sequence: cursor.sequence, generation: cursor.generation } } } } });
         await waitFor(read, value => value?.unread === false, "the original viewed receipt");
       } else {
         await expect.poll(() => viewedRows(reopened)).toEqual([]);

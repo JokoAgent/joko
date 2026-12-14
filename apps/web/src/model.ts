@@ -1589,6 +1589,7 @@ export interface TaskTagDeletePreviewView {
 }
 
 export interface SessionView {
+  readonly ordinaryViewedAttention?: boolean;
   /** Empty ids identify ordinary tasks; absence means the node did not disclose a source. */
   readonly taskSource?: { readonly extensionId: string; readonly installationId: string };
   readonly composerDraftSync?: boolean;
