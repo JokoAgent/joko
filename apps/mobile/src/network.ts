@@ -1,4 +1,5 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
+import type { ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
 import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
@@ -364,6 +365,7 @@ export interface MobileNetwork {
     signal?: AbortSignal): Promise<MobilePartnerDirectoryProfile>;
   markPartnerRead?(credential: PairedCredential, partnerId: string, throughCursor: bigint,
     signal?: AbortSignal): Promise<MobilePartnerActivity>;
+  acknowledgePartnerReply?(credential: PairedCredential, row: ViewedPartnerReply, signal: AbortSignal): Promise<MobilePartnerActivity>;
   listPartnerSessions(credential: PairedCredential, partnerId: string, signal?: AbortSignal): Promise<ListPartnerSessionsResponse>;
   listPartnerTaskOutputs?(credential: PairedCredential, partnerId: string, signal?: AbortSignal): Promise<import("./mobile-partner-task-outputs").MobilePartnerTaskOutputs>;
   controlPartnerSessionTask?(credential: PairedCredential, requestId: string, partnerId: string, partnerRevision: bigint, task: PartnerSessionTaskView,
@@ -2382,6 +2384,14 @@ export const mobileNetwork: MobileNetwork = {
     const response = await createClient(PartnerService, credentialTransport(credential))
       .markPartnerRead({ partnerId, throughCursor: { value: throughCursor } }, options(signal));
     return projectMobilePartnerReadResponse(partnerId, throughCursor, response);
+  },
+  async acknowledgePartnerReply(credential, row, signal) {
+    const throughCursor = BigInt(row.throughCursor);
+    const response = await createClient(PartnerService, credentialTransport(credential)).acknowledgePartnerReply({
+      partnerId: row.partnerId, canonicalSessionId: row.canonicalSessionId,
+      expectedRuntimeGeneration: BigInt(row.expectedRuntimeGeneration), throughCursor
+    }, options(signal));
+    return projectMobilePartnerReadResponse(row.partnerId, throughCursor, response);
   },
   async getPartnerProfileOptions(credential, signal) {
     const [response, modelGroups] = await Promise.all([

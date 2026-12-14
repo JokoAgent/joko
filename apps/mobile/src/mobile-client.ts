@@ -4,7 +4,7 @@ import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
-import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedTaskAttention } from "@joko/contracts";
+import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
@@ -15,7 +15,7 @@ import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@jok
 import { projectProviderGroupRebalance, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import { assertMobileExtensionPackagePreview, type MobileExtensionPackagePreview } from "./mobile-extension-packages";
 import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, publishPairedDraftEdit,
-  replayScheduleRunViews, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
+  replayScheduleRunViews, replayViewedPartnerReplies, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import { encodeMobileDraft } from "./paired-composer-draft";
 import type { ProviderDescriptor, SessionArchivePreview } from "@joko/contracts";
@@ -1152,6 +1152,7 @@ export class MobileClient {
   readonly #sessionAttentionFlights = new Set<string>();
   readonly #viewedTaskAttentionFlights = new Map<number, { requested: boolean }>();
   readonly #scheduleRunViewFlights = new Map<number, { requested: boolean }>();
+  readonly #viewedPartnerReplyFlights = new Set<number>();
   #abort?: AbortController;
   #timer?: ReturnType<typeof setTimeout>;
   #proofTimer?: ReturnType<typeof setTimeout>;
@@ -2140,7 +2141,7 @@ export class MobileClient {
       return partner;
     };
     return { ownerKey, sessionId, resolve, acknowledge: async (partner, reply, signal, stillVisible) => {
-      const requireVisible = (): void => {
+      const requireVisible = (): Session => {
         const session = requireCurrent(signal);
         if (!stillVisible() || session.archived || ![SessionState.IDLE, SessionState.ERROR].includes(session.state)) {
           throw new Error("The completed Partner reply is no longer visible in an idle conversation.");
@@ -2152,8 +2153,34 @@ export class MobileClient {
         if (!actual || actual.eventId !== reply.eventId || actual.cursor !== reply.cursor) {
           throw new Error("The Partner read cursor is not a current completed public reply.");
         }
+        return session;
       };
-      requireVisible();
+      const visibleSession = requireVisible();
+      if (partner.canonicalSessionId !== sessionId || partner.homeTargetId !== visibleSession.targetId) {
+        throw new Error("The Partner profile changed before read acknowledgement.");
+      }
+      const generation = visibleSession.nativeBinding?.runtimeGeneration;
+      const context = this.#pairedViewContext(credential, this.#epoch);
+      const acknowledge = this.network.acknowledgePartnerReply;
+      if (context && generation && acknowledge && this.storage.viewedPartnerReplies) {
+        const row: ViewedPartnerReply = { partnerId: partner.partnerId, canonicalSessionId: sessionId,
+          expectedRuntimeGeneration: generation.toString(), throughCursor: reply.cursor.toString() };
+        const journal = this.storage.viewedPartnerReplies(context.profile, context.current);
+        await this.storage.viewedPartnerReplies(context.profile, () => context.current() && stillVisible()).queue(row);
+        requireVisible();
+        try {
+          const activity = await acknowledge(credential, row, signal);
+          if (activity.partnerId !== row.partnerId || activity.readThroughCursor < reply.cursor) {
+            throw new Error("The Partner read acknowledgement is invalid.");
+          }
+          if (context.current()) await journal.remove(row);
+          requireCurrent(signal);
+          return activity;
+        } catch (error) {
+          if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
+          if (context.current()) await journal.remove(row);
+        }
+      }
       const current = await resolve(signal);
       requireVisible();
       if (!current || mobilePartnerDirectoryIdentity(current) !== mobilePartnerDirectoryIdentity(partner)) {
@@ -7958,28 +7985,28 @@ export class MobileClient {
     await this.select(sessionId);
     if (!credential || this.#connectionAttemptEpoch !== pairing || !isMobileAutomationRunUnread(run)) return;
     const epoch = this.#epoch;
-    const context = this.#scheduleRunViewContext(credential, epoch);
+    const context = this.#pairedViewContext(credential, epoch);
     const current = () => context?.current() === true && this.#state.selectedId === sessionId
       && this.#state.detail?.scope?.kind.case === "session" && this.#state.detail.scope.kind.value.sessionId === sessionId;
-    if (!context || !current()) return;
-    const journal = this.storage.scheduleRunViews!(context.profile, current);
+    if (!context || !current() || !this.storage.scheduleRunViews) return;
+    const journal = this.storage.scheduleRunViews(context.profile, current);
     await journal.queue({ operationId: this.newId(), scheduleId, triggerId, viewedAt: this.now() }).catch(() => undefined);
     if (context.current()) void this.#replayScheduleRunViews(credential, epoch);
   }
 
-  #scheduleRunViewContext(credential: PairedCredential, epoch: number) {
+  #pairedViewContext(credential: PairedCredential, epoch: number) {
     const profile = this.#profiles.find(item => item.profileId === credential.profileId
       && pairedOwnerDigest(item) === pairedOwnerDigest(credential));
     const signal = this.#abort?.signal, pairing = this.#connectionAttemptEpoch;
-    if (!profile || !signal || !this.storage.scheduleRunViews) return undefined;
+    if (!profile || !signal) return undefined;
     const current = () => this.#current(epoch) && !signal.aborted && this.#credential === credential
       && this.#automationOwnerKey() !== undefined && this.#viewedOwnerCurrent(credential, pairing);
     return current() ? { profile, signal, current } : undefined;
   }
 
   async #replayScheduleRunViews(credential: PairedCredential, epoch: number): Promise<void> {
-    const context = this.#scheduleRunViewContext(credential, epoch);
-    if (!context) return;
+    const context = this.#pairedViewContext(credential, epoch);
+    if (!context || !this.storage.scheduleRunViews) return;
     const existing = this.#scheduleRunViewFlights.get(epoch);
     if (existing) { existing.requested = true; return; }
     const flight = { requested: false };
@@ -7988,7 +8015,7 @@ export class MobileClient {
     const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
     try {
       const changed = await replayScheduleRunViews({
-        journal: this.storage.scheduleRunViews!(profile, current), current: () => current() && !request.aborted,
+        journal: this.storage.scheduleRunViews(profile, current), current: () => current() && !request.aborted,
         connectionId: credential.connectionId,
         read: id => this.ownerNetwork.getOperation(credential, id, request),
         submit: (id, mutation) => this.ownerNetwork.submit(credential, id, mutation, request)
@@ -7999,6 +8026,21 @@ export class MobileClient {
       this.#scheduleRunViewFlights.delete(epoch);
       if (flight.requested && current()) void this.#replayScheduleRunViews(credential, epoch);
     }
+  }
+
+  async #replayViewedPartnerReplies(credential: PairedCredential, epoch: number): Promise<void> {
+    const context = this.#pairedViewContext(credential, epoch);
+    const acknowledge = this.ownerNetwork.acknowledgePartnerReply;
+    if (!context || !acknowledge || !this.storage.viewedPartnerReplies || this.#viewedPartnerReplyFlights.has(epoch)) return;
+    this.#viewedPartnerReplyFlights.add(epoch);
+    const { profile, signal, current } = context;
+    const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    try {
+      await replayViewedPartnerReplies({ journal: this.storage.viewedPartnerReplies(profile, current),
+        current: () => current() && !request.aborted,
+        acknowledge: row => acknowledge(credential, row, request) });
+    } catch { /* Recheck the retained read on the next authenticated connection. */ }
+    finally { this.#viewedPartnerReplyFlights.delete(epoch); }
   }
 
   #automationOwnerKey(): string | undefined {
@@ -20368,6 +20410,7 @@ export class MobileClient {
     if (!credential || !this.#current(epoch)) return;
     void this.#replayViewedTaskAttention(credential, epoch);
     void this.#replayScheduleRunViews(credential, epoch);
+    void this.#replayViewedPartnerReplies(credential, epoch);
     await this.#replayOfflineInbox(credential, epoch);
     if (!this.#current(epoch)) return;
     if (!this.#joinedTask && this.newTaskDrafts) {

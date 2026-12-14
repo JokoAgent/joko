@@ -637,6 +637,13 @@ message MarkPartnerReadResponse {
   PartnerActivity activity = 1;
 }
 
+message AcknowledgePartnerReplyRequest {
+  string partner_id = 1;
+  string canonical_session_id = 2;
+  uint64 expected_runtime_generation = 3;
+  uint64 through_cursor = 4;
+}
+
 message ListPartnerPrivateThreadsRequest {
   string partner_id = 1;
 }

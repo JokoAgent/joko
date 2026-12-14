@@ -5479,7 +5479,7 @@ describe("mobile Partner private authority", () => {
     await expect(app.partnerConversationTransport()!.resolve(new AbortController().signal)).resolves.toEqual(partner);
   });
 
-  it("opens a roster Partner only after exact profile and canonical Session revalidation", async () => {
+  function canonicalPartnerReadNetwork() {
     const network = fakeNetwork();
     const partner = {
       partnerId: "partner-a", revision: 2n, profileVersion: 3n, displayName: "A", description: "", avatar: "standard",
@@ -5504,6 +5504,11 @@ describe("mobile Partner private authority", () => {
     const completedReply = clone(EventSchema, messageEvent);
     completedReply.cursor!.sequence = 4n;
     network.readSession = vi.fn(async () => create(SnapshotSchema, { ...snapshot, timeline: [completedReply] }));
+    return { network, partner, catalog, completedReply };
+  }
+
+  it("opens a roster Partner only after exact profile and canonical Session revalidation", async () => {
+    const { network, partner, catalog, completedReply } = canonicalPartnerReadNetwork();
     const app = client(network, memoryStorage(credential).storage);
     await app.start();
 
@@ -5534,6 +5539,45 @@ describe("mobile Partner private authority", () => {
     app.setForeground(false);
     finish(catalog);
     await expect(late).rejects.toThrow(/owner changed/u);
+    expect(network.markPartnerRead).not.toHaveBeenCalled();
+  });
+
+  it("cold-recovers the same visible canonical Partner reply on its original pairing", async () => {
+    const { network, partner, completedReply } = canonicalPartnerReadNetwork();
+    const plain = memoryOfflineCache().driver;
+    const secure = { ...memoryOfflineCache().driver, isAvailable: async () => true };
+    const storage = createMobileStorage(plain, secure);
+    await storage.saveConnection(credential);
+    await storage.saveAutomaticProfile(credential.profileId);
+    const mark = network.acknowledgePartnerReply = vi.fn<NonNullable<MobileNetwork["acknowledgePartnerReply"]>>()
+      .mockRejectedValueOnce(new ConnectError("The original Partner read response was lost", Code.Unavailable))
+      .mockResolvedValue({ ...partner.activity, latestReplyCursor: 7n, unreadReplyCount: 1, readThroughCursor: 4n });
+    const first = client(network, storage), signal = new AbortController().signal;
+    await first.start();
+    await first.partnerDirectoryTransport()!.open(partner, signal);
+    const conversation = first.partnerConversationTransport()!;
+    await expect(conversation.resolve(signal)).resolves.toEqual(partner);
+    const reply = { eventId: completedReply.eventId, messageId: "message-1", cursor: 4n };
+    await expect(conversation.acknowledge(partner, reply, signal, () => false)).rejects.toThrow(/no longer visible/u);
+    expect(mark).not.toHaveBeenCalled();
+    await expect(conversation.acknowledge(partner, reply, signal, () => true)).rejects.toThrow(/response was lost/u);
+    const original = { partnerId: partner.partnerId, canonicalSessionId: "session",
+      expectedRuntimeGeneration: snapshot.sessions[0]!.nativeBinding!.runtimeGeneration.toString(), throughCursor: "4" };
+    const owner = profileFromCredential(credential);
+    expect(await storage.viewedPartnerReplies!(owner, () => true).list()).toEqual([original]);
+    first.dispose();
+    await storage.saveSelection(credential.profileId, undefined);
+
+    const reopenedStorage = createMobileStorage(plain, secure), reopened = client(network, reopenedStorage);
+    await reopened.start();
+    await reopened.reconcile();
+    await vi.waitFor(async () => expect(await reopenedStorage.viewedPartnerReplies!(owner, () => true).list()).toEqual([]));
+    expect(reopened.state.selectedId).toBeUndefined();
+    expect(mark).toHaveBeenCalledTimes(2);
+    for (const [source, row] of mark.mock.calls) {
+      expect(source.connectionId).toBe(credential.connectionId);
+      expect(row).toEqual(original);
+    }
     expect(network.markPartnerRead).not.toHaveBeenCalled();
   });
 

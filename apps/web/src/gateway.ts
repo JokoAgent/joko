@@ -6,8 +6,8 @@ import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeM
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
-  replayScheduleRunViews, streamLiveEvents } from "@joko/connection-transport";
-import { ScheduleRunViewJournal } from "@joko/contracts";
+  replayScheduleRunViews, replayViewedPartnerReplies, streamLiveEvents } from "@joko/connection-transport";
+import { ScheduleRunViewJournal, ViewedPartnerReplyJournal, type ViewedPartnerReply } from "@joko/contracts";
 import { withLocalReceiptLock } from "./local-state.js";
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
@@ -1169,9 +1169,9 @@ export interface PairingOutcome {
 }
 
 export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage" | "recoverBrowserPage" | "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-  "getProjectArchivePreview" | "archiveProjectKeepingFiles">,
+  "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-    "getProjectArchivePreview" | "archiveProjectKeepingFiles">>, AppDefaultModelUiPort {
+    "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, AppDefaultModelUiPort {
   submitMessageFork(record: import("./model.js").PendingMessageFork, assertCurrent: () => void): Promise<import("./model.js").SideChatOperationView>;
   readMessageFork(record: import("./model.js").PendingMessageFork): Promise<import("./model.js").SideChatOperationView>;
   scanLocalProviderConfigs?(signal?: AbortSignal): Promise<import("./model.js").LocalProviderImportScanView>;
@@ -1439,6 +1439,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   #stopInputHandoffWatch = () => {};
   #scheduleRunViewFlight?: { signal: AbortSignal; requested: boolean };
   #scheduleRunViewTimer?: ReturnType<typeof setTimeout>;
+  #viewedPartnerReplyFlight?: AbortSignal;
   #stopEndpointTrustWatch = () => {};
 
   inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi {
@@ -1668,6 +1669,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (options?.snapshotOnly !== true) {
         this.watchBrowserNetwork(abort.signal);
         void this.replayScheduleRunViews();
+        void this.replayViewedPartnerReplies();
         if (this.#taskSharing !== undefined) this.publishLiveSnapshot(true);
         if (!this.#taskSharing && this.#callbacks.onLiveSnapshot) this.#stopInputHandoffWatch = watchInputHandoffTasks({ transport, signal: abort.signal,
           isCurrent: () => this.#abort === abort && this.#transport === transport,
@@ -1790,7 +1792,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const restored = connected && !this.#liveSnapshotConnected;
     this.#liveSnapshotConnected = connected;
     this.#callbacks.onLiveSnapshot?.(connected ? this.#snapshot : undefined);
-    if (restored) void this.replayScheduleRunViews();
+    if (restored) {
+      void this.replayScheduleRunViews();
+      void this.replayViewedPartnerReplies();
+    }
   }
 
   private browserReportedOffline(): boolean {
@@ -1808,6 +1813,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         if (current() && this.#liveSnapshotConnected && !this.browserReportedOffline()) {
           this.#callbacks.onState?.("connected");
           void this.replayScheduleRunViews();
+          void this.replayViewedPartnerReplies();
         }
       }, () => undefined);
     };
@@ -5286,13 +5292,21 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   private scheduleRunViewJournal(): ScheduleRunViewJournal | undefined {
+    const owner = this.pairedViewStorage();
+    return owner && new ScheduleRunViewJournal(owner.storage, owner.identity, owner.lock);
+  }
+
+  private pairedViewStorage(viewSignal?: AbortSignal) {
     const profile = this.#profile, view = globalThis.window, signal = this.#abort?.signal;
     if (!profile || !view || !signal || signal.aborted || this.#taskSharing) return undefined;
-    return new ScheduleRunViewJournal({
-      getItem: key => view.localStorage.getItem(key),
-      setItem: (key, value) => { signal.throwIfAborted(); view.localStorage.setItem(key, value); }
-    }, [profile.id, extensionSettingsProfileKey(profile)], (key, update) =>
-      withLocalReceiptLock(view, key, async () => { signal.throwIfAborted(); await update(); }));
+    const requireCurrent = () => { signal.throwIfAborted(); viewSignal?.throwIfAborted(); };
+    const storage = {
+      getItem: (key: string) => view.localStorage.getItem(key),
+      setItem: (key: string, value: string) => { requireCurrent(); view.localStorage.setItem(key, value); }
+    };
+    const lock = (key: string, update: () => Promise<void>) =>
+      withLocalReceiptLock(view, key, async () => { requireCurrent(); await update(); });
+    return { storage, lock, identity: [profile.id, extensionSettingsProfileKey(profile)] };
   }
 
   private async replayScheduleRunViews(): Promise<void> {
@@ -11132,6 +11146,50 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new GatewayError("Orchestrator returned activity owned by another Partner.");
     }
     return activity;
+  }
+
+  async recordViewedPartnerReply(row: ViewedPartnerReply, signal: AbortSignal): Promise<PartnerActivityView> {
+    const scope = this.captureActionScope(signal);
+    const saved = this.pairedViewStorage(), viewing = this.pairedViewStorage(scope.signal);
+    if (!saved || !viewing) throw new GatewayError("An original paired connection is required to save the Partner reply.");
+    const journal = new ViewedPartnerReplyJournal(saved.storage, saved.identity, saved.lock);
+    await new ViewedPartnerReplyJournal(viewing.storage, viewing.identity, viewing.lock).queue(row);
+    scope.signal.throwIfAborted();
+    try {
+      const state = await this.acknowledgePartnerReply(scope.transport, row, scope.signal);
+      await journal.remove(row);
+      return state;
+    } catch (error) {
+      if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
+      await journal.remove(row);
+      scope.signal.throwIfAborted();
+      return this.markPartnerRead(row.partnerId, BigInt(row.throughCursor), scope.signal);
+    }
+  }
+
+  private async acknowledgePartnerReply(transport: Transport, row: ViewedPartnerReply, signal: AbortSignal): Promise<PartnerActivityView> {
+    const throughCursor = BigInt(row.throughCursor);
+    const response = await createClient(PartnerService, transport).acknowledgePartnerReply({ partnerId: row.partnerId,
+      canonicalSessionId: row.canonicalSessionId, expectedRuntimeGeneration: BigInt(row.expectedRuntimeGeneration), throughCursor }, { signal });
+    signal.throwIfAborted();
+    const state = mapPartnerActivity(response.activity);
+    if (state.partnerId !== row.partnerId || state.readThroughCursor < throughCursor) {
+      throw new GatewayError("Orchestrator returned a mismatched Partner read acknowledgement.");
+    }
+    return state;
+  }
+
+  private async replayViewedPartnerReplies(): Promise<void> {
+    const signal = this.#abort?.signal, transport = this.#transport, owner = this.pairedViewStorage();
+    if (!signal || !transport || !owner || this.browserReportedOffline() || this.#viewedPartnerReplyFlight === signal) return;
+    this.#viewedPartnerReplyFlight = signal;
+    const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    const current = () => this.#abort?.signal === signal && this.#transport === transport && !request.aborted && !this.browserReportedOffline();
+    try {
+      await replayViewedPartnerReplies({ journal: new ViewedPartnerReplyJournal(owner.storage, owner.identity, owner.lock),
+        current, acknowledge: row => this.acknowledgePartnerReply(transport, row, request) });
+    } catch { /* Recheck the retained read on the next authenticated connection. */ }
+    finally { if (this.#viewedPartnerReplyFlight === signal) this.#viewedPartnerReplyFlight = undefined; }
   }
 
   async listPartnerPrivateThreads(

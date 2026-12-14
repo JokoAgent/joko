@@ -6099,6 +6099,7 @@ export function useAppController(): AppController {
     listPartnerSessionTasks: (partnerId, signal) => gateway().listPartnerSessionTasks(partnerId, signal),
     controlPartnerSessionTask: (partnerId, revision, task, action, signal) => gateway().controlPartnerSessionTask(partnerId, revision, task, action, signal),
     markPartnerRead: (partnerId, throughCursor, signal) => gateway().markPartnerRead(partnerId, throughCursor, signal),
+    recordViewedPartnerReply: (row, signal) => gateway().recordViewedPartnerReply(row, signal),
     listPartnerPrivateThreads: (partnerId, signal) => gateway().listPartnerPrivateThreads(partnerId, signal),
     getPartnerPrivateThread: async (partnerId, threadId, signal) =>
       gateway().getPartnerPrivateThread(partnerId, threadId, signal),

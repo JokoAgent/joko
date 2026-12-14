@@ -180,6 +180,20 @@ describe("mounted Partner conversation", () => {
     expect(view.app.markPartnerRead).toHaveBeenCalledOnce();
   });
 
+  it("retains the original canonical Partner reply only after its rendered message becomes visible", async () => {
+    replyVisible = false;
+    const record = vi.fn(async () => ({ ...partner().activity, readThroughCursor: 91n }));
+    const view = await mount(controller({ recordViewedPartnerReply: record }));
+    await flushFrames();
+    expect(record).not.toHaveBeenCalled();
+    replyVisible = true;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await flushFrames();
+    expect(record).toHaveBeenCalledExactlyOnceWith({ partnerId: "partner", canonicalSessionId: "session",
+      expectedRuntimeGeneration: "1", throughCursor: "91" }, expect.any(AbortSignal));
+    expect(view.app.markPartnerRead).not.toHaveBeenCalled();
+  });
+
   it.each(["focus", "foreground", "viewport", "streaming", "selection"])("does not read a reply outside its %s owner", async (condition) => {
     focused = condition !== "focus"; foreground = condition !== "foreground"; replyVisible = condition !== "viewport";
     const view = await mount(undefined, condition !== "selection", condition === "streaming");

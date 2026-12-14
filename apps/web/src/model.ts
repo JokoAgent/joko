@@ -7438,6 +7438,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   controlPartnerSessionTask(partnerId: string, partnerRevision: bigint, task: import("@joko/contracts").PartnerSessionTaskView,
     action: "pause" | "resume" | "cancel", signal?: AbortSignal): Promise<import("@joko/contracts").PartnerSessionTaskView>;
   markPartnerRead(partnerId: string, throughCursor: bigint, signal?: AbortSignal): Promise<PartnerActivityView>;
+  recordViewedPartnerReply?(row: import("@joko/contracts").ViewedPartnerReply, signal: AbortSignal): Promise<PartnerActivityView>;
   listPartnerPrivateThreads(partnerId: string, signal?: AbortSignal): Promise<readonly PartnerPrivateThreadView[]>;
   getPartnerPrivateThread(partnerId: string, threadId: string, signal?: AbortSignal): Promise<PartnerPrivateThreadDetailView>;
   markPartnerPrivateThreadRead(partnerId: string, threadId: string, throughSequence: number, signal?: AbortSignal): Promise<PartnerPrivateThreadReadStateView>;

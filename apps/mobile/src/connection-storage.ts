@@ -1,5 +1,6 @@
 import type { PairedCredential } from "./network";
-import { ScheduleRunViewJournal, scheduleRunViewProfilePrefix, ViewedTaskAttentionJournal, viewedTaskAttentionProfilePrefix } from "@joko/contracts";
+import { ScheduleRunViewJournal, scheduleRunViewProfilePrefix, ViewedPartnerReplyJournal, viewedPartnerReplyProfilePrefix,
+  ViewedTaskAttentionJournal, viewedTaskAttentionProfilePrefix } from "@joko/contracts";
 import { clearMobileProfileDrafts, rememberMobileJoinedDrafts, type MobileProfileDraftStores } from "./mobile-profile-drafts";
 import type { MobileTaskOutboxStore } from "./mobile-task-outbox";
 import { pairedOwnerDigest, validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
@@ -93,6 +94,7 @@ interface ViewedAttentionRecord {
 export interface MobileStorage {
   readonly viewedTaskAttention?: (owner: MobileConnectionProfile, current: () => boolean) => ViewedTaskAttentionJournal;
   readonly scheduleRunViews?: (owner: MobileConnectionProfile, current: () => boolean) => ScheduleRunViewJournal;
+  readonly viewedPartnerReplies?: (owner: MobileConnectionProfile, current: () => boolean) => ViewedPartnerReplyJournal;
   readonly viewedAttention?: {
     claim(owner: PairedCredential, ticket: ViewedAttentionTicket, current: () => boolean): Promise<boolean>;
     pending(owner: PairedCredential, now: number, current: () => boolean): Promise<ViewedAttentionTicket[]>;
@@ -304,6 +306,10 @@ export function createMobileStorage(
     const { driver, lock, ownerKey } = savedViewOwner(owner, current);
     return new ScheduleRunViewJournal(driver, ownerKey, lock);
   };
+  const viewedPartnerReplies = (owner: MobileConnectionProfile, current: () => boolean) => {
+    const { driver, lock, ownerKey } = savedViewOwner(owner, current);
+    return new ViewedPartnerReplyJournal(driver, ownerKey, lock);
+  };
 
   const readPending = async (allowDamaged = false): Promise<PendingOperation[]> => {
     const raw = await plain.getItem(pendingKey);
@@ -348,9 +354,11 @@ export function createMobileStorage(
         const profiles = await readProfiles();
         await plain.removeItem(viewedAttentionPrefix + intent.profileId);
         const owner = profiles.find(profile => profile.profileId === intent.profileId);
-        const viewPrefixes = [viewedTaskAttentionProfilePrefix(intent.profileId), scheduleRunViewProfilePrefix(intent.profileId)];
+        const viewPrefixes = [viewedTaskAttentionProfilePrefix(intent.profileId), scheduleRunViewProfilePrefix(intent.profileId),
+          viewedPartnerReplyProfilePrefix(intent.profileId)];
         const viewKeys = plain.getAllKeys ? (await plain.getAllKeys()).filter(key => viewPrefixes.some(prefix => key.startsWith(prefix)))
-          : owner ? [viewedTaskAttention(owner, () => false).key, scheduleRunViews(owner, () => false).key] : [];
+          : owner ? [viewedTaskAttention(owner, () => false).key, scheduleRunViews(owner, () => false).key,
+            viewedPartnerReplies(owner, () => false).key] : [];
         for (const key of viewKeys) await plain.removeItem(key);
         if (owner) {
           const joined = (await readPending(true)).flatMap(operation =>
@@ -395,6 +403,7 @@ export function createMobileStorage(
     ...(taskOutbox ? { taskOutbox } : {}),
     viewedTaskAttention,
     scheduleRunViews,
+    viewedPartnerReplies,
     viewedAttention: {
       claim: (owner, ticket, current) => withViewedAttention(owner, ticket.createdAt, current, (rows, ownerDigest) => {
         const { operationId, mutationDigest, viewDigest, createdAt } = ticket;

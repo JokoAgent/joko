@@ -445,6 +445,7 @@ service PartnerService {
   rpc ListPartnerTaskOutputs(ListPartnerTaskOutputsRequest) returns (ListPartnerTaskOutputsResponse);
   rpc ControlPartnerSessionTask(ControlPartnerSessionTaskRequest) returns (ControlPartnerSessionTaskResponse);
   rpc MarkPartnerRead(MarkPartnerReadRequest) returns (MarkPartnerReadResponse);
+  rpc AcknowledgePartnerReply(AcknowledgePartnerReplyRequest) returns (MarkPartnerReadResponse);
   rpc ListPartnerPrivateThreads(ListPartnerPrivateThreadsRequest) returns (ListPartnerPrivateThreadsResponse);
   rpc GetPartnerPrivateThread(GetPartnerPrivateThreadRequest) returns (GetPartnerPrivateThreadResponse);
   rpc MarkPartnerPrivateThreadRead(MarkPartnerPrivateThreadReadRequest) returns (MarkPartnerPrivateThreadReadResponse);

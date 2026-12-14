@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
   PartnerCapabilitiesSchema, PartnerDraftSchema, PartnerModelRouteSchema,
-  PermissionMode, RunState
+  PermissionMode, RunState, type ViewedPartnerReply
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -44,6 +44,9 @@ interface MobilePartnerNetwork {
     throughSequence: number, maximumSequence: number): Promise<{
       threadId: string; partnerId: string; throughSequence: number
     }>;
+  acknowledgePartnerReply(credential: MobileCredential, row: ViewedPartnerReply, signal: AbortSignal): Promise<{
+    partnerId: string; latestReplyCursor?: bigint; readThroughCursor: bigint; unreadReplyCount: number; readUpdatedAt: number;
+  }>;
 }
 
 const { mobileNetwork } = await vi.importActual<{ mobileNetwork: MobilePartnerNetwork }>("../../mobile/src/network.js");
@@ -137,6 +140,34 @@ describe("mobile Partner private HTTP product chain", () => {
       .readState?.throughSequence).toBe(1);
     expect(fixture.application.partners?.getPrivateThread(threadId, second.partnerId)
       .readState?.throughSequence).toBe(1);
+
+    const activity = async () => (await manager.clients.partner.getPartner({ partnerId: first.partnerId })).partner?.activity;
+    const original = await waitFor(activity, value => value?.latestReplyCursor !== undefined, "the original public Partner reply");
+    const originalCursor = original!.latestReplyCursor!.value;
+    const later = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      sendInputMutation(first.canonicalSessionId, generation, "A newer public question for this Partner")));
+    await waitFor(() => manager.clients.run.getRun({ runId: later }), result => result.run?.state === RunState.SUCCEEDED,
+      "the newer public Partner Run", 30_000);
+    const newer = await waitFor(activity, value => (value?.latestReplyCursor?.value ?? 0n) > originalCursor,
+      "the newer public reply to stay unread");
+    const row: ViewedPartnerReply = { partnerId: first.partnerId, canonicalSessionId: first.canonicalSessionId,
+      expectedRuntimeGeneration: generation.toString(), throughCursor: originalCursor.toString() };
+    const signal = new AbortController().signal;
+    await expect(mobileNetwork.acknowledgePartnerReply(credential,
+      { ...row, canonicalSessionId: second.canonicalSessionId }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(mobileNetwork.acknowledgePartnerReply(credential,
+      { ...row, expectedRuntimeGeneration: (generation + 1n).toString() }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const userEvent = fixture.application.store.listEvents({ sessionId: first.canonicalSessionId, beforeCursor: originalCursor })
+      .find(event => event.payload.type === "message_complete" && event.payload.role === "user");
+    expect(userEvent).toBeDefined();
+    await expect(mobileNetwork.acknowledgePartnerReply(credential,
+      { ...row, throughCursor: userEvent!.globalCursor.toString() }, signal)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const receipt = await mobileNetwork.acknowledgePartnerReply(credential, row, signal);
+    expect(receipt).toMatchObject({ partnerId: first.partnerId, readThroughCursor: originalCursor,
+      latestReplyCursor: newer!.latestReplyCursor!.value, unreadReplyCount: 1 });
+    expect(await mobileNetwork.acknowledgePartnerReply(credential, row, signal)).toMatchObject({
+      partnerId: first.partnerId, readThroughCursor: originalCursor, readUpdatedAt: receipt.readUpdatedAt });
+    expect((await activity())?.readThroughCursor?.value).toBe(originalCursor);
 
     await expect(mobileNetwork.listPartners({ ...credential, authKey: "invalid-auth-key" }))
       .rejects.toMatchObject({ code: Code.Unauthenticated });

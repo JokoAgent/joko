@@ -486,6 +486,25 @@ export class PartnerManager {
     return this.#store.markRead(partner.id, throughCursor);
   }
 
+  acknowledgeReply(input: { partnerId: string; canonicalSessionId: string; expectedRuntimeGeneration: bigint; throughCursor: bigint }): void {
+    const partner = this.#store.getPartner(input.partnerId);
+    const session = this.#operationalStore.findSession(input.canonicalSessionId)?.descriptor;
+    if (!session || partner.canonicalSessionId !== input.canonicalSessionId || session.archived || session.deletedAt !== undefined
+      || (partner.lifecycle !== "active" && partner.lifecycle !== "paused")
+      || BigInt(session.binding.generation) !== input.expectedRuntimeGeneration) {
+      throw new PartnerManagerError("PARTNER_SESSION_INACTIVE", "The original canonical Partner task changed.");
+    }
+    if (input.throughCursor < 1n || input.throughCursor > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new PartnerStoreError("PARTNER_INVALID", "The Partner reply cursor is invalid.");
+    }
+    const reply = this.#operationalStore.listEvents({ sessionId: session.id, afterCursor: input.throughCursor - 1n, limit: 1 })[0];
+    if (reply?.globalCursor !== input.throughCursor || reply.payload.type !== "message_complete"
+      || reply.payload.role !== "assistant" || reply.payload.partnerPrivateOrigin !== undefined) {
+      throw new PartnerStoreError("PARTNER_INVALID", "The original cursor no longer identifies a public Partner reply.");
+    }
+    this.#store.markRead(partner.id, input.throughCursor);
+  }
+
   listSessions(partnerId: string, includeGroup = false): readonly PartnerSessionView[] {
     const partner = this.#store.getPartner(partnerId);
     return this.#store.listSessionLinks(partner.id).filter(link => includeGroup || link.role !== "group" && link.role !== 'channel').map((link) => {

@@ -421,6 +421,13 @@ export function createPartnerConnectService(
         });
       });
     },
+    acknowledgePartnerReply: (request, context) => {
+      assertPermissionOwner(context);
+      return partnerRpc(() => {
+        owner().acknowledgeReply(request);
+        return create(contract.MarkPartnerReadResponseSchema, { activity: toProtoActivity(activity(request.partnerId)) });
+      });
+    },
     listPartnerPrivateThreads: (request, context) => {
       authenticate(context);
       return partnerRpc(() => create(contract.ListPartnerPrivateThreadsResponseSchema, {

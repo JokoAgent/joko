@@ -28,6 +28,7 @@ export * from "./extension-library-sql.js";
 export * from "./partner-session-tasks.js";
 export * from "./session-handoff-messages.js";
 export * from "./schedule-run-view.js";
+export * from "./viewed-partner-reply.js";
 export * from "./session-import-boundary.js";
 export * from "./question-references.js";
 export * from "./message-reference.js";
