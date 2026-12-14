@@ -3,8 +3,9 @@ import type { JSONContent } from "@tiptap/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
 import type { AppController } from "../controller.js";
-import type { ProviderGroupRebalanceView } from "@joko/contracts";
+import { ListProviderSharesResponseSchema, RefreshProviderSharingResponseSchema, type ProviderGroupRebalanceView } from "@joko/contracts";
 import { composerDocumentPlainText, plainTextToComposerDocument } from "../composer-quote-document.js";
 import { deferred } from "../deferred.test-support.js";
 import { dispatchGamepadOwnedAction } from "../gamepad-actions.js";
@@ -246,6 +247,36 @@ describe("Composer model authorization", () => {
     await view.render([{ ...provider, authenticationState: "notRequired", kind: "localKeyless" }]);
     expect(view.host.querySelector('.composer__source-notice')).toBeNull();
     expect(view.send().disabled).toBe(false);
+  });
+
+  it("recovers a revoked shared model from the current task composer and keeps the original draft", async () => {
+    const view = await mount();
+    const grant = { joinId: "original-share", backendId: model.backendId, providerId: model.providerId,
+      providerName: "Original received share", state: "removed" };
+    const list = vi.fn(async () => create(ListProviderSharesResponseSchema, { received: [grant] }));
+    const refresh = vi.fn(async () => create(RefreshProviderSharingResponseSchema, { received: [grant] }));
+    const reload = vi.fn(async () => undefined), refreshProviderModels = vi.fn(async () => undefined);
+    Object.assign(view.api, { providerSharing: { list, refresh }, refresh: reload, refreshProviderModels });
+    await view.render([{ ...provider, authenticationState: "expired" }], {
+      ...session, model: { ...model, available: false },
+    });
+    const notice = view.host.querySelector(".composer__source-notice")!;
+    const button = (label: string) => [...notice.querySelectorAll("button")].find(candidate => candidate.textContent === label)!;
+    expect(notice.textContent).toContain("modelPicker.shareRemoved");
+    expect(notice.textContent).toContain(grant.providerName);
+    expect(notice.textContent).not.toContain("providerLogin.signIn");
+    expect(view.send().disabled).toBe(true);
+    expect(view.draft()).toBe("Keep this draft");
+    await act(async () => button("modelPicker.checkSource").click());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(refreshProviderModels).not.toHaveBeenCalled();
+    const url = window.location.href;
+    try {
+      await act(async () => button("modelPicker.connectSource").click());
+      expect(window.location.hash).toBe("#/settings/sharing");
+      expect(view.api.send).not.toHaveBeenCalled();
+    } finally { window.history.replaceState(null, "", url); }
   });
 
   it("retires a send when authorization expires during durable draft clearing and restores the draft", async () => {
