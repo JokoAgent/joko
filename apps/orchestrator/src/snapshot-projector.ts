@@ -114,6 +114,7 @@ export interface SnapshotProjectorOptions {
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolvePartnerSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
+  readonly resolveOrdinaryViewedAttention?: (session: StoredSession) => boolean;
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
   readonly canRetryFailedQueueInput?: (item: QueueItemRecord) => boolean;
   readonly canRecoverFailedQueueInput?: (item: QueueItemRecord) => boolean;
@@ -153,6 +154,7 @@ export interface SessionProjectionContextOptions {
   readonly inboxSnoozeAllowed?: boolean;
   readonly partnerSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
+  readonly ordinaryViewedAttention?: boolean;
   readonly activeRun?: StoredRun;
   readonly runtimeAttached?: boolean;
   readonly resolveContextDefaults?: SnapshotProjectorOptions["resolveSessionContextDefaults"];
@@ -212,6 +214,7 @@ export function sessionProjectionContext(
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
     partnerSnoozeAllowed: options.partnerSnoozeAllowed,
     composerDraftSync: options.composerDraftSync,
+    ordinaryViewedAttention: options.ordinaryViewedAttention,
     ...(session.descriptor.deletedAt !== undefined ? {} : { provisionalDraftId: readProvisionalSession(store, session.descriptor.id)?.draftId }),
     ...(localWorkspace === undefined ? {} : { localWorkspace: { workspaceId: localWorkspace.workspaceId, path: localWorkspace.path } }),
     ...(options.activeRun === undefined ? {} : { activeRun: options.activeRun }),
@@ -696,6 +699,7 @@ export class SnapshotProjector {
         inboxSnoozeAllowed: this.options.resolveInboxSnoozeAllowed?.(session),
         partnerSnoozeAllowed: this.options.resolvePartnerSnoozeAllowed?.(session),
         composerDraftSync: this.options.resolveComposerDraftSync?.(session),
+        ordinaryViewedAttention: this.options.resolveOrdinaryViewedAttention?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),
         ...(activeRun === undefined ? {} : { activeRun }),
         runtimeAttached: activeRun !== undefined,

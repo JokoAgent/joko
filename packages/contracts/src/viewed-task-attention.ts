@@ -9,6 +9,7 @@ export interface ViewedTaskAttention {
   readonly targetId: string;
   readonly runtimeGeneration: string;
   readonly serviceGeneration: string;
+  readonly requireOrdinaryTask?: true;
   readonly cursor: { readonly generation: string; readonly sequence: string; readonly opaqueToken: string };
   readonly state: "queued" | "issued" | "accepted";
 }
@@ -26,6 +27,7 @@ function valid(value: unknown): value is ViewedTaskAttention {
   return typeof row.operationId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(row.operationId)
     && id(row.sessionId) && id(row.backendId) && id(row.targetId)
     && counter(row.runtimeGeneration) && row.runtimeGeneration !== "0" && counter(row.serviceGeneration)
+    && (row.requireOrdinaryTask === undefined || row.requireOrdinaryTask === true)
     && counter(row.cursor?.sequence) && row.cursor?.sequence !== "0" && counter(row.cursor?.generation)
     && typeof row.cursor?.opaqueToken === "string" && /^[a-z0-9_-]{1,256}$/iu.test(row.cursor.opaqueToken)
     && (row.state === "queued" || row.state === "issued" || row.state === "accepted");
@@ -34,6 +36,7 @@ function valid(value: unknown): value is ViewedTaskAttention {
 export function viewedTaskAttentionMutation(row: ViewedTaskAttention) {
   return create(OperationMutationSchema, { payload: { case: "acknowledgeSessionAttention", value: {
     sessionId: row.sessionId, intent: SessionAttentionAcknowledgementIntent.VIEWED,
+    requireOrdinaryTask: row.requireOrdinaryTask === true,
     throughCursor: { generation: BigInt(row.cursor.generation), sequence: BigInt(row.cursor.sequence), opaqueToken: row.cursor.opaqueToken }
   } }, preconditions: [{ entity: { kind: EntityKind.SESSION, id: row.sessionId }, expectedGeneration: BigInt(row.runtimeGeneration) }] });
 }

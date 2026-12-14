@@ -181,7 +181,7 @@ import { policySnapshotFor } from "./policy-settings.js";
 import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL, type OrdinaryMemoryIndex } from "./maker-memory.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
 import { PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
-import { sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
+import { isCollaborationWorkerSession, sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
@@ -13942,6 +13942,15 @@ export class SessionHost {
       return false;
     }
     return true;
+  }
+
+  canReplayViewedTaskAttention(stored: StoredSession): boolean {
+    const { id, backendId } = stored.descriptor;
+    return this.isOrdinarySession(stored) && readProvisionalSession(this.#store, id) === undefined
+      && readPersonalDevelopmentPurpose(this.#store, id) === undefined && !this.isReviewReadOnlySession(id)
+      && !isCollaborationWorkerSession(this.#store, id)
+      && this.#store.listCollaborationGoals({ leadSessionId: id }).length === 0
+      && this.#store.getBackend(backendId).descriptor.capabilities.get("session.attention")?.supported === true;
   }
 
   canSnoozeSession(stored: StoredSession): boolean {

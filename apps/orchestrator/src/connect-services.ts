@@ -2164,6 +2164,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
         resolvePartnerSnoozeAllowed: session => dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
+        resolveOrdinaryViewedAttention: session => dependencies.sessionHost.canReplayViewedTaskAttention?.(session) === true,
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
           dependencies.sessionHost.getSessionRuntimeControl(sessionId).effective
@@ -9241,6 +9242,7 @@ function eventContext(
         inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
         partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
+        ordinaryViewedAttention: sharedTask ? undefined : dependencies.sessionHost.canReplayViewedTaskAttention?.(session) === true,
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
         runtimeAttached: sessionActiveRun !== undefined,
@@ -9423,6 +9425,7 @@ export function mapSession(
     inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
     partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
     composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
+    ordinaryViewedAttention: dependencies.sessionHost.canReplayViewedTaskAttention?.(session) === true,
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
     runtimeAttached: sessionActiveRun !== undefined,
@@ -20298,12 +20301,20 @@ async function dispatchMutation(
       if (intent === undefined) {
         throw invalidArgument("acknowledge_session_attention.intent is required");
       }
+      if (payload.value.requireOrdinaryTask && (intent !== "viewed" || !mutation.preconditions.some(condition =>
+        condition.entity?.kind === contract.EntityKind.SESSION && condition.entity.id === payload.value.sessionId
+          && condition.expectedGeneration > 0n))) {
+        throw invalidArgument("A retained task view requires the original Session generation.");
+      }
       const execution = await host.mutate({
         operationId,
         connection,
         kind: payload.case,
         body: mutation,
         commit: (store) => {
+          if (payload.value.requireOrdinaryTask && !host.canReplayViewedTaskAttention(store.getSession(payload.value.sessionId))) {
+            throw new StoreError("The original task is no longer eligible for passive attention replay.");
+          }
           store.acknowledgeSessionAttention({
             sessionId: payload.value.sessionId,
             throughCursor: through.sequence,

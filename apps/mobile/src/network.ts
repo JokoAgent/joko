@@ -3601,7 +3601,8 @@ export const mobileNetwork: MobileNetwork = {
     const response = await createClient(OperationService, credentialTransport(credential)).submitOperation({
       operationId, connectionId: credential.connectionId, mutation
     }, options(signal));
-    if (!response.operation || response.operation.operationId !== operationId || response.operation.connectionId !== credential.connectionId) {
+    if (!response.operation) throw new Error("The Joko node did not return an operation receipt.");
+    if (response.operation.operationId !== operationId || response.operation.connectionId !== credential.connectionId) {
       throw new Error("The Joko node returned a mismatched operation receipt.");
     }
     return response.operation;
@@ -3642,7 +3643,7 @@ export const mobileNetwork: MobileNetwork = {
       if (error instanceof ConnectError && error.code === Code.NotFound) return undefined;
       throw error;
     }
-    if (response.operation && (response.operation.operationId !== operationId || response.operation.connectionId !== credential.connectionId)) {
+    if (!response.operation || response.operation.operationId !== operationId || response.operation.connectionId !== credential.connectionId) {
       throw new Error("The Joko node returned a mismatched operation identity.");
     }
     return response.operation;

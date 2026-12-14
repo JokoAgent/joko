@@ -2350,6 +2350,99 @@ describe("ordinary task attention", () => {
       { kind: "viewed", taskKey: app.taskHeaderSourceKey()!, signal });
   }
 
+  async function retainedViews() {
+    const fixture = attentionFixture();
+    fixture.owner.sessions[0]!.ordinaryViewedAttention = true;
+    fixture.detail.sessions[0]!.ordinaryViewedAttention = true;
+    const plain = memoryPlainStorage(), secure = memoryPlainStorage();
+    const open = () => createMobileStorage(plain.driver, { ...secure.driver, isAvailable: async () => true });
+    const storage = open(), { cache } = memoryOfflineCache();
+    const profile = profileFromCredential(credential), operationId = "df5460ba-1a9c-45bc-9c38-9950268e6d1b";
+    await storage.saveConnection(credential);
+    await storage.saveAutomaticProfile(credential.profileId);
+    await storage.saveSelection(credential.profileId, "session");
+    const make = () => clientWithOfflineCache(fixture.network, open(), cache, () => 2_000, () => operationId);
+    const saved = () => open().viewedTaskAttention!(profile, () => true).list();
+    const record = (app: MobileClient) => {
+      const owner = app.state.owner;
+      const source = app.viewedTaskAttentionSourceKey();
+      expect(source).toBeDefined();
+      return app.recordViewedTaskAttention(source!, "session", mobileSessionAttention(owner, owner?.sessions[0])!, new AbortController().signal);
+    };
+    return { ...fixture, make, saved, record, operationId };
+  }
+
+  it.each(["unchanged cursor", "newer cursor"] as const)("recovers a retained ordinary task view after a cold launch with %s", async freshness => {
+    const { network, owner, detail, operationId, record, make, saved } = await retainedViews();
+    const warm = make();
+    await warm.start();
+    warm.dispose();
+    vi.mocked(network.inspect).mockRejectedValue(new ConnectError("offline", Code.Unavailable));
+    const first = make();
+    await first.start();
+    expect(first.state.status).toBe("offline");
+    await expect(record(first)).resolves.toBe(true);
+    expect(first.state.owner?.sessions[0]?.attention?.unread).toBe(true);
+    expect(first.viewedTaskAttentionProjection(first.state.owner)?.sessions[0]?.attention?.unread).toBe(false);
+    expect(network.submit).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject([{ operationId, state: "queued", requireOrdinaryTask: true,
+      sessionId: "session", runtimeGeneration: "8", cursor: { sequence: "9", generation: "8", opaqueToken: "durable-attention-9" } }]);
+    first.dispose();
+    vi.mocked(network.inspect).mockResolvedValue(node);
+
+    if (freshness === "newer cursor") {
+      const newer = create(SessionAttentionSchema, { kind: SessionAttentionKind.DONE, unread: true,
+        attentionCursor: { generation: 8n, sequence: 10n, opaqueToken: "durable-attention-10" } });
+      owner.sessions[0]!.attention = newer;
+      detail.sessions[0]!.attention = newer;
+    }
+    const restarted = make();
+    await restarted.start();
+    if (freshness === "newer cursor") {
+      await vi.waitFor(async () => expect(await saved()).toEqual([]));
+      expect(network.submit).not.toHaveBeenCalled();
+      expect(restarted.viewedTaskAttentionProjection(restarted.state.owner)?.sessions[0]?.attention?.unread).toBe(true);
+    } else {
+      await vi.waitFor(async () => expect(await saved()).toMatchObject([{ operationId, state: "accepted" }]));
+      expect(network.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(credential), operationId, expect.objectContaining({
+        preconditions: [expect.objectContaining({ entity: expect.objectContaining({ kind: EntityKind.SESSION, id: "session" }), expectedGeneration: 8n })],
+        payload: { case: "acknowledgeSessionAttention", value: expect.objectContaining({ sessionId: "session", requireOrdinaryTask: true,
+          intent: SessionAttentionAcknowledgementIntent.VIEWED, throughCursor: owner.sessions[0]!.attention!.attentionCursor }) }
+      }), expect.any(AbortSignal));
+    }
+  });
+
+  it.each(["before admission", "after admission"] as const)("settles the original retained task view when its first response is lost %s", async cut => {
+    const { network, operationId, record, make, saved } = await retainedViews();
+    const first = make();
+    await first.start();
+    const submit = network.submit;
+    let receipt: Operation | undefined;
+    vi.mocked(network.submit).mockImplementationOnce(async (...args) => {
+      if (cut === "after admission") {
+        const [owner, id, mutation] = args;
+        const payload = mutation.payload;
+        if (payload.case !== "acknowledgeSessionAttention") throw new Error("Expected the retained task view.");
+        receipt = create(OperationSchema, { operationId: id, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "sessionAttention", value: { readThroughCursor: payload.value.throughCursor } } } });
+      }
+      throw new ConnectError("response lost", Code.Unavailable);
+    });
+    await expect(record(first)).resolves.toBe(true);
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(await saved()).toMatchObject([{ operationId, state: "issued" }]);
+    const original = vi.mocked(submit).mock.calls[0]![2];
+    first.dispose();
+
+    vi.mocked(network.getOperation).mockResolvedValue(receipt);
+    const restarted = make();
+    await restarted.start();
+    await vi.waitFor(async () => expect(await saved()).toMatchObject([{ operationId, state: "accepted" }]));
+    expect(network.getOperation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(credential), operationId, expect.any(AbortSignal));
+    expect(vi.mocked(submit).mock.calls.map(([, id, mutation]) => [id, mutation]))
+      .toEqual(cut === "after admission" ? [[operationId, original]] : [[operationId, original], [operationId, original]]);
+  });
+
   async function lostView() {
     const fixture = attentionFixture(), { network } = fixture;
     const plain = memoryPlainStorage(), secure = memoryPlainStorage();

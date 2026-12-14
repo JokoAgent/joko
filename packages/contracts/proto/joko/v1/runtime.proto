@@ -447,6 +447,9 @@ message Session {
   // conversations are read-only history and cannot be unarchived through
   // ordinary task controls.
   optional bool collaboration_worker = 44;
+  // The host currently permits this ordinary task to replay a passive view.
+  // A cached value is presentation evidence. The operation rechecks eligibility.
+  optional bool ordinary_viewed_attention = 45;
 }
 
 enum LocalAppToolPolicy {

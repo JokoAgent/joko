@@ -7,6 +7,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import {
   CompactSessionOutcome,
   CompletePairingResponseSchema,
+  DeviceKind,
   EntityKind,
   EventCursorSchema,
   InteractionState,
@@ -18,12 +19,14 @@ import {
   QueueDeliveryMode,
   RunState,
   SearchSessionMessagesRequestSchema,
+  SessionAttentionAcknowledgementIntent,
   SessionMessageSearchSemanticMode,
   SessionSnapshotScopeSchema,
   SnapshotInvalidationReason,
   SnapshotScopeSchema,
   SubmitOperationRequestSchema,
   SubmitOperationResponseSchema,
+  type EventCursor,
   type SubmitOperationRequest,
   nativeSessionTreeRoots
 } from "@joko/contracts";
@@ -88,6 +91,44 @@ describe("session host, durable events, and reconnect semantics", () => {
         fixture = undefined;
       }
     }
+  });
+
+  it("replays a retained ordinary task view only while the original task keeps that role", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.attention", supported: true }] };
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], collaborationGoals: true });
+    const manager = await fixture.pair("Task attention writer"), phone = await fixture.pair("Original viewing phone", DeviceKind.MOBILE);
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: profile.id, targetId: fixture.targetId(), displayName: "Originally ordinary task"
+    })));
+    const read = async () => (await phone.clients.session.getSession({ sessionId })).session!;
+    const generation = (await read()).nativeBinding!.runtimeGeneration;
+    const unreadTurn = async (text: string) => {
+      const runId = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId, sendInputMutation(sessionId, generation, text)));
+      await waitFor(() => manager.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "completed source attention");
+      return waitFor(read, task => task.attention?.unread === true && task.attention.attentionCursor !== undefined, "original unread task cursor");
+    };
+    const viewed = (throughCursor: EventCursor) => create(OperationMutationSchema, {
+      payload: { case: "acknowledgeSessionAttention", value: { sessionId, throughCursor, requireOrdinaryTask: true,
+        intent: SessionAttentionAcknowledgementIntent.VIEWED } },
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: generation }]
+    });
+    const first = await unreadTurn("Reply visible to the original viewing phone");
+    expect(first?.ordinaryViewedAttention).toBe(true);
+    const expected = first!.attention!.attentionCursor!, readId = randomUUID(), mutation = viewed(expected);
+    const receipt = await submit(phone.clients.operation, phone.connectionId, mutation, readId);
+    expect(receipt).toMatchObject({ operationId: readId, connectionId: phone.connectionId, state: OperationState.SUCCEEDED,
+      mutation, result: { payload: { case: "sessionAttention", value: { readThroughCursor: expected } } } });
+
+    const second = await unreadTurn("The task now becomes a Lead before the phone reconnects");
+    const retained = viewed(second!.attention!.attentionCursor!);
+    const goal = (await manager.clients.collaboration.createCollaborationGoal({ operationId: randomUUID(), leadSessionId: sessionId,
+      expectedSessionGeneration: generation, title: "Original review", objective: "Review the original task result." })).tree;
+    expect(goal).toBeDefined();
+    expect(await read()).toMatchObject({ ordinaryViewedAttention: false, nativeBinding: { runtimeGeneration: generation } });
+    const blocked = await submit(phone.clients.operation, phone.connectionId, retained);
+    expect(blocked.state).toBe(OperationState.FAILED);
+    expect((await read()).attention).toMatchObject({ unread: true, attentionCursor: second!.attention!.attentionCursor });
+    expect(fixture.application.store.listRuns({ sessionId })).toHaveLength(2);
   });
 
   it("keeps an authenticated event stream alive without advancing the durable cursor and resumes from the original owner cursor", { timeout: 45_000 }, async () => {

@@ -573,6 +573,9 @@ message AcknowledgeSessionAttentionMutation {
   string session_id = 1;
   EventCursor through_cursor = 2;
   SessionAttentionAcknowledgementIntent intent = 3;
+  // Passive reads retained on a device must use the original Session generation
+  // precondition and recheck that the task still owns ordinary attention.
+  bool require_ordinary_task = 4;
 }
 
 enum SessionAttentionAcknowledgementIntent {

@@ -1619,8 +1619,12 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     state.homeSearchStatus === "ready" && currentSearch
       ? state.homeSearchMatches.map(match => [match.sessionId, match] as const) : []
   ), [currentSearch, state.homeSearchMatches, state.homeSearchStatus]);
+  const listSnapshot = useMemo(() => {
+    const snapshot = offlineInboxAvailable ? client.offlineInboxProjection() : state.owner;
+    return client.viewedTaskAttentionProjection?.(snapshot) ?? snapshot;
+  }, [client, offlineInboxAvailable, state.activeProfileId, state.offlineInbox, state.owner, state.status, state.viewedTaskAttention]);
   const sections = useMemo(() => buildMobileHomeSections({
-    snapshot: offlineInboxAvailable ? client.offlineInboxProjection() : state.owner,
+    snapshot: listSnapshot,
     statusFilter: listStatusFilter,
     query: projectView === undefined ? search : "",
     searchSort,
@@ -1635,7 +1639,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived")
     } : undefined,
     labels: mobileHomeSectionLabels(locale)
-  }), [activeCollaborationLeadSessionIds, client, currentMessageMatches, display, filterNow, listStatusFilter, locale, offlineInboxAvailable, projectView, search, searchDisplay, searchSort, state.offlineInbox, state.owner, taskInboxShown]);
+  }), [activeCollaborationLeadSessionIds, currentMessageMatches, display, filterNow, listSnapshot, listStatusFilter, locale,
+    projectView, search, searchDisplay, searchSort, taskInboxShown]);
   const clearScope = taskInboxShown && foreground && state.status === "connected" && state.owner && !state.error
     && state.offlineSnapshotAt === undefined && !hasMobileHomeDisplayFilters(display) ? JSON.stringify([homeScopeKey, state.owner.generation.toString()]) : undefined;
   const [clearedInbox, setClearedInbox] = useState<MobileInboxClear>();
@@ -6403,25 +6408,31 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       || state.status === "offline" && (item.id === "add-to-composer" || item.id === 'reply'))
     : [];
   const latestConversation = stableTimelineMessages.at(-1);
-  const canViewAttention = state.status === "connected" && state.selectedId !== undefined && headerSourceKey !== undefined
-    && headerRole.role === "ordinary" && partnerIdentity.ready && !partnerIdentity.partner && state.window === undefined
+  const durableAttentionSource = client.viewedTaskAttentionSourceKey?.();
+  const legacyView = state.status === "connected" && headerSourceKey !== undefined && headerRole.role === "ordinary"
+    && partnerIdentity.ready && !partnerIdentity.partner;
+  const canViewAttention = (durableAttentionSource !== undefined || legacyView) && state.selectedId !== undefined && state.window === undefined
     && !drawerOpen && !drawerMounted && !partnerSettingsVisible && !messageActionsVisible && !taskActionsVisible && !contextVisible
-    && !conversationShare.active && !searchVisible && !imageGallery.view && AppState.currentState === "active"
+    && !conversationShare.active && !searchVisible && !imageGallery.view && !interactionVisible && !runtimeControlsVisible
+    && !nativeTreeVisible && AppState.currentState === "active"
     && latestConversation !== undefined && visibleTimelineRows?.has(latestConversation.id);
   const viewedAttention = canViewAttention && state.selectedId !== undefined
     ? mobileViewedSessionAttention(state.owner, state.detail, state.selectedId) : undefined;
-  const viewedAttentionOwner = viewedAttention === undefined ? undefined : client.sessionAttentionOwnerKey();
-  const viewedAttentionKey = viewedAttentionOwner && viewedAttention
-    ? JSON.stringify([viewedAttentionOwner, headerSourceKey, mobileAttentionKey(viewedAttention)]) : undefined;
+  const viewedAttentionOwner = viewedAttention === undefined ? undefined : durableAttentionSource ?? client.sessionAttentionOwnerKey();
+  const attentionTaskKey = durableAttentionSource ?? headerSourceKey;
+  const viewedAttentionKey = viewedAttentionOwner && viewedAttention && attentionTaskKey
+    ? JSON.stringify([viewedAttentionOwner, attentionTaskKey, mobileAttentionKey(viewedAttention)]) : undefined;
   const visibleAttentionRef = useRef<{
     readonly key: string;
     readonly owner: string;
     readonly taskKey: string;
     readonly sessionId: string;
     readonly attention: MobileSessionAttention;
+    readonly durable: boolean;
   } | undefined>(undefined);
-  visibleAttentionRef.current = viewedAttentionKey && viewedAttentionOwner && viewedAttention && headerSourceKey && state.selectedId
-    ? { key: viewedAttentionKey, owner: viewedAttentionOwner, taskKey: headerSourceKey, sessionId: state.selectedId, attention: viewedAttention }
+  visibleAttentionRef.current = viewedAttentionKey && viewedAttentionOwner && viewedAttention && attentionTaskKey && state.selectedId
+    ? { key: viewedAttentionKey, owner: viewedAttentionOwner, taskKey: attentionTaskKey, sessionId: state.selectedId,
+        attention: viewedAttention, durable: durableAttentionSource !== undefined }
     : undefined;
   const confirmedAttentionRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -6430,8 +6441,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     const timer = setTimeout(() => {
       const view = visibleAttentionRef.current;
       if (!view || view.key !== viewedAttentionKey || !taskMountedRef.current || AppState.currentState !== "active") return;
-      void client.acknowledgeSessionAttention(view.owner, view.sessionId, view.attention,
-        { kind: "viewed", taskKey: view.taskKey, signal: abort.signal }).then(confirmed => {
+      const request = view.durable
+        ? client.recordViewedTaskAttention(view.taskKey, view.sessionId, view.attention, abort.signal)
+        : client.acknowledgeSessionAttention(view.owner, view.sessionId, view.attention,
+            { kind: "viewed", taskKey: view.taskKey, signal: abort.signal });
+      void request.then(confirmed => {
         if (confirmed && !abort.signal.aborted) confirmedAttentionRef.current = view.key;
       }).catch(() => undefined);
     }, 200);

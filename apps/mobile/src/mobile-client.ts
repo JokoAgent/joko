@@ -4,6 +4,7 @@ import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
+import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedTaskAttention } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
@@ -100,7 +101,8 @@ import {
 import { mobileVoiceCredentialBindingChanged, type MobileVoiceSettingsTransport } from "./mobile-voice-service-settings";
 import { McpAppNativeOperation, McpAppOperation, McpAppNativeServiceOperateRequestSchema, McpAppServiceOperateRequestSchema } from "@joko/contracts";
 import { mobileDeviceNameSource, validMobileDeviceName, type MobileDeviceNameSourceProvider } from "./mobile-device-name";
-import { mobileAttentionKey, mobileSessionAttention, mobileViewedSessionAttention, type MobileSessionAttention } from "./mobile-session-attention";
+import { mobileAttentionKey, mobileSessionAttention, mobileViewedSessionAttention, mobileViewedTaskProjection,
+  mobileViewedTaskReplay, type MobileSessionAttention } from "./mobile-session-attention";
 import { resolveMobileMessageForkSource, type MobileMessageForkSource } from "./mobile-message-fork";
 import {
   assertMobileWorkspaceRewindPreview, mobileMessageChangeSet, mobileMessageRewindIdle, mobileRewindCapability,
@@ -579,6 +581,7 @@ export interface MobileState {
   readonly discoveryError?: string;
   readonly challenge?: { readonly id: string; readonly origin: string; readonly deviceName: string; readonly endpointPublicKey?: string; readonly transportKind?: import('@joko/connection-transport/trust').EndpointTransportKind };
   readonly owner?: Snapshot;
+  readonly viewedTaskAttention?: { readonly owner: string; readonly rows: readonly ViewedTaskAttention[] };
   readonly offlineInbox?: { readonly owner: string; readonly entries: readonly OfflineInboxEntry[] };
   readonly offlineInboxRejectedOwner?: string;
   readonly selectedId?: string;
@@ -1146,6 +1149,7 @@ export class MobileClient {
   #listeners = new Set<(state: MobileState) => void>();
   #epoch = 0;
   readonly #sessionAttentionFlights = new Set<string>();
+  readonly #viewedTaskAttentionFlights = new Map<number, { requested: boolean }>();
   #abort?: AbortController;
   #timer?: ReturnType<typeof setTimeout>;
   #proofTimer?: ReturnType<typeof setTimeout>;
@@ -4603,7 +4607,10 @@ export class MobileClient {
     this.#state = next;
     // A transient loss of the original authority must not give an old button back its grant.
     if (this.#newTaskPreflight && !this.#newTaskPreflight.current()) this.#newTaskPreflight = undefined;
-    if (patch.status === "offline") void this.#loadOfflineInbox();
+    if (patch.status === "offline") {
+      void this.#loadOfflineInbox();
+      void this.#loadViewedTaskAttention();
+    }
     if ((this.#filesPreviewPager && !this.#filesPreviewPagerCurrent(this.#filesPreviewPager)) || (next.files.previewPager && !this.#filesPreviewPager)) {
       this.#retireFilesPreviewPager(); this.#filesPreviewAbort?.abort();
       this.#state = { ...next, files: { ...next.files, preview: undefined, previewPager: undefined } };
@@ -17042,6 +17049,117 @@ export class MobileClient {
       && connections[0]!.deviceId === credential.deviceId && connections[0]!.state === ConnectionState.CONNECTED;
   }
 
+  #viewedTaskContext() {
+    const profile = this.#profiles.find(item => item.profileId === this.#activeProfileId);
+    if (!profile || !this.storage.viewedTaskAttention) return undefined;
+    const epoch = this.#epoch, owner = pairedOwnerDigest(profile);
+    const current = () => this.#current(epoch) && !this.#joinedTask && this.#state.taskSource?.kind !== "joined"
+      && this.#state.activeProfileId === profile.profileId && this.#state.node?.serverId === profile.serverId
+      && this.#state.owner?.server?.serverId === profile.serverId && this.#state.owner.scope?.kind.case === "owner"
+      && (this.#state.status === "connected" || this.#state.status === "offline" && this.#hasOfflineProjection(profile.profileId))
+      && this.#profiles.some(item => item.profileId === profile.profileId && pairedOwnerDigest(item) === owner);
+    return current() ? { profile, owner, current, journal: this.storage.viewedTaskAttention(profile, current) } : undefined;
+  }
+
+  viewedTaskAttentionSourceKey(): string | undefined {
+    const context = this.#viewedTaskContext(), authority = this.#taskAuthorityKey(true), sessionId = this.#state.selectedId;
+    if (!context || !authority || sessionId === undefined || this.#state.window !== undefined
+      || this.#state.owner?.sessions.find(item => item.sessionId === sessionId)?.ordinaryViewedAttention !== true
+      || this.#state.detail?.sessions.find(item => item.sessionId === sessionId)?.ordinaryViewedAttention !== true) return undefined;
+    return JSON.stringify([context.owner, authority]);
+  }
+
+  viewedTaskAttentionProjection(snapshot: Snapshot | undefined): Snapshot | undefined {
+    const loaded = this.#state.viewedTaskAttention;
+    return loaded && loaded.owner === this.#viewedTaskContext()?.owner ? mobileViewedTaskProjection(snapshot, loaded.rows) : snapshot;
+  }
+
+  async #loadViewedTaskAttention(context = this.#viewedTaskContext()): Promise<void> {
+    if (!context) return;
+    try {
+      const rows = await context.journal.list();
+      if (!context.current()) return;
+      const previous = this.#state.viewedTaskAttention;
+      if (previous?.owner !== context.owner || previous.rows.length !== rows.length || rows.some((row, index) => {
+        const old = previous.rows[index];
+        return old?.operationId !== row.operationId || old.state !== row.state;
+      })) this.#set({ viewedTaskAttention: { owner: context.owner, rows } });
+    } catch {
+      if (context.current() && this.#state.viewedTaskAttention?.owner === context.owner) this.#set({ viewedTaskAttention: undefined });
+    }
+  }
+
+  async recordViewedTaskAttention(sourceKey: string, sessionId: string, expected: MobileSessionAttention, signal: AbortSignal): Promise<boolean> {
+    const context = this.#viewedTaskContext(), owner = this.#state.owner;
+    const session = owner?.sessions.find(item => item.sessionId === sessionId);
+    const runtimeGeneration = session?.nativeBinding?.runtimeGeneration;
+    if (!context || !owner || !session || !runtimeGeneration) return false;
+    const visible = () => {
+      if (signal.aborted || this.#state.selectedId !== sessionId || this.viewedTaskAttentionSourceKey() !== sourceKey) return false;
+      const latest = mobileViewedSessionAttention(this.#state.owner, this.#state.detail, sessionId);
+      return !!latest && mobileAttentionKey(latest) === mobileAttentionKey(expected);
+    };
+    if (!visible()) return false;
+    const row: ViewedTaskAttention = { operationId: this.newId(), sessionId, backendId: session.backendId, targetId: session.targetId,
+      runtimeGeneration: runtimeGeneration.toString(), serviceGeneration: owner.generation.toString(), requireOrdinaryTask: true,
+      cursor: { generation: expected.cursor.generation.toString(), sequence: expected.cursor.sequence.toString(), opaqueToken: expected.cursor.opaqueToken },
+      state: "queued" };
+    try {
+      await this.storage.viewedTaskAttention!(context.profile, () => context.current() && visible()).queue(row);
+      await this.#loadViewedTaskAttention(context);
+      const credential = this.#credential;
+      if (credential && context.current() && this.#state.status === "connected") void this.#replayViewedTaskAttention(credential, this.#epoch);
+      return true;
+    } catch { return false; }
+  }
+
+  async #replayViewedTaskAttention(credential: PairedCredential, epoch: number): Promise<void> {
+    const context = this.#viewedTaskContext(), signal = this.#abort?.signal, pairing = this.#connectionAttemptEpoch;
+    if (!context || !signal || pairedOwnerDigest(credential) !== context.owner) return;
+    const current = () => context.current() && this.#current(epoch) && !signal.aborted && this.#state.status === "connected"
+      && this.#viewedOwnerCurrent(credential, pairing);
+    if (!current()) return;
+    const existing = this.#viewedTaskAttentionFlights.get(epoch);
+    if (existing) { existing.requested = true; return; }
+    const flight = { requested: false };
+    this.#viewedTaskAttentionFlights.set(epoch, flight);
+    const journal = this.storage.viewedTaskAttention!(context.profile, current);
+    try {
+      for (const original of await journal.list()) {
+        if (!current()) break;
+        let row = original;
+        const decision = () => mobileViewedTaskReplay(this.#state.owner!, row);
+        if (decision() === "retire") { await journal.change(row, "remove"); continue; }
+        if (row.state === "accepted" || decision() === "wait") continue;
+        try {
+          const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+          const previous = row.state === "issued" ? await this.ownerNetwork.getOperation(credential, row.operationId, request) : undefined;
+          if (!current() || request.aborted) break;
+          if (row.state === "queued") {
+            if (!await journal.change(row, "issued")) continue;
+            row = { ...row, state: "issued" };
+          }
+          if (!current() || decision() !== "current" || request.aborted) continue;
+          const receipt = previous ?? await this.ownerNetwork.submit(credential, row.operationId, viewedTaskAttentionMutation(row), request);
+          if (!current() || request.aborted) break;
+          const outcome = viewedTaskAttentionReceipt(row, credential.connectionId, receipt);
+          if (outcome === "accepted") await journal.change(row, "accepted");
+          else if (outcome === "rejected") await journal.change(row, "remove");
+        } catch (error) {
+          if (!current()) break;
+          if (error instanceof ConnectError && [Code.InvalidArgument, Code.PermissionDenied, Code.Unimplemented].includes(error.code)) {
+            await journal.change(row, "remove");
+          }
+        }
+      }
+    } catch { /* An uncertain original Operation remains available for the next projection. */ }
+    finally {
+      await this.#loadViewedTaskAttention(context);
+      this.#viewedTaskAttentionFlights.delete(epoch);
+      if (flight.requested && current()) void this.#replayViewedTaskAttention(credential, epoch);
+    }
+  }
+
   // Only an authenticated Home projection starts recovery. GetOperation's
   // result is a current projection, not the original read-through cursor.
   async #recoverViewedAttention(credential: PairedCredential, epoch: number): Promise<void> {
@@ -20188,6 +20306,7 @@ export class MobileClient {
   async reconcile(epoch = this.#epoch): Promise<void> {
     const credential = this.#credential;
     if (!credential || !this.#current(epoch)) return;
+    void this.#replayViewedTaskAttention(credential, epoch);
     await this.#replayOfflineInbox(credential, epoch);
     if (!this.#current(epoch)) return;
     if (!this.#joinedTask && this.newTaskDrafts) {
