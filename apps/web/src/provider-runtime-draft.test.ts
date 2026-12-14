@@ -49,6 +49,41 @@ describe("Provider runtime draft transfer", () => {
     expect(target.models[0]!.inheritedFields).toEqual(["name", "contextWindowTokens", "supportsFastMode"]);
   });
 
+  it("transfers an unsupported model protocol through the destination Backend's same-product interface", () => {
+    const claude: BackendView = { ...sourceBackend, id: "claude-code",
+      providerRuntimeSupport: { protocols: ["anthropic"], fields: ["modelEndpoint"] } };
+    const codex: BackendView = { ...targetBackend, id: "codex",
+      providerRuntimeSupport: { protocols: ["openaiResponses", "openaiCompletions"], fields: ["modelEndpoint"] } };
+    const base = "https://openrouter.ai/api";
+    const original = route(claude, { endpoint: base, credentialOrigin: "https://openrouter.ai", catalogPresetId: "openrouter" });
+    const source = { ...original, models: [{ ...original.models[0]!, compatibility: "anthropic" as const,
+      modelId: "deepseek/deepseek-v4-pro", name: "My model", supportsTools: false }] };
+    const target = route(codex, { endpoint: base + "/v1", credentialOrigin: "https://openrouter.ai", credentialId: "codex-key", models: [] });
+    expect(providerTransferDifferences(source, target, claude, codex)).toEqual(expect.arrayContaining([
+      { field: "endpoint", state: "incompatible" }, { field: "models", state: "empty" }, { field: "authentication", state: "conflict" }
+    ]));
+    const copied = transferProviderRuntime(source, target, claude, codex, ["models"]);
+    expect(copied).toMatchObject({ backendId: "codex", endpoint: target.endpoint, credentialId: "codex-key", compatibility: "openaiResponses",
+      models: [{ modelId: "deepseek/deepseek-v4-pro", name: "My model", supportsTools: false, compatibility: undefined, endpoint: undefined }] });
+    expect(source.models[0]!.compatibility).toBe("anthropic");
+
+    const sameOrigin = { ...target, endpoint: base, compatibility: "openaiCompletions" as const };
+    expect(transferProviderRuntime(source, sameOrigin, claude, codex, ["models"]).models[0])
+      .toMatchObject({ compatibility: "openaiResponses", endpoint: base + "/v1" });
+
+    for (const blocked of [
+      { ...target, endpoint: "https://other.example/api/v1" },
+      { ...target, endpoint: base + "/custom" },
+      { ...target, requestPath: "/custom/chat" },
+      { ...target, catalogPresetId: "opencode-go" }
+    ]) {
+      expect(providerTransferDifferences(source, blocked, claude, codex)).toContainEqual({ field: "models", state: "incompatible" });
+      expect(() => transferProviderRuntime(source, blocked, claude, codex, ["models"])).toThrow(/unavailable/u);
+    }
+    expect(providerTransferDifferences({ ...source, models: [{ ...source.models[0]!, endpoint: base + "/custom" }] }, target, claude, codex))
+      .toContainEqual({ field: "models", state: "incompatible" });
+  });
+
   it("keeps endpoint fields together and transfers only supported model declarations", () => {
     const source = route(sourceBackend, { requestPath: "/responses" });
     const target = route(targetBackend, { endpoint: "", credentialId: "", credentialOrigin: "", models: [] });

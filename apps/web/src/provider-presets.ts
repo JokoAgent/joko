@@ -1,6 +1,6 @@
 import { capabilityNames, preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel, type PublicProviderInterface, type PublicProviderModelDefaults } from "@joko/contracts";
 import type { BackendView, ProviderCompatibilityView, ProviderModelConfigurationView, ProviderRuntimeConfigurationView } from "./model.js";
-import { emptyProviderModel, emptyProviderRuntime, providerEndpointOrigin, supportsProviderField } from "./provider-runtime-draft.js";
+import { compatibilityForWireProtocol, emptyProviderModel, emptyProviderRuntime, providerEndpointOrigin, supportsProviderField } from "./provider-runtime-draft.js";
 import presets from "./provider-presets.json" with { type: "json" };
 import catalog from "./provider-preset-catalog.json" with { type: "json" };
 
@@ -135,17 +135,6 @@ const defaultProtocol: Readonly<Record<PresetBackend, string>> = {
 
 function presetBackend(backendId: string): PresetBackend | undefined {
   return backendId === "claude-code" || backendId === "codex" || backendId === "pi" ? backendId : undefined;
-}
-
-function compatibilityForWireProtocol(protocol: string | undefined): ProviderCompatibilityView | undefined {
-  switch (protocol) {
-    case "anthropic-messages": return "anthropic";
-    case "openai-responses": return "openaiResponses";
-    case "openai-chat":
-    case "openai-completions": return "openaiCompletions";
-    case "google-generative-ai": return "google";
-    default: return undefined;
-  }
 }
 
 export function providerModelInterfaceOptions(backend: BackendView, endpoint: string, modelId: string, catalogId = publicProviderCatalogId(endpoint)) {

@@ -1,4 +1,4 @@
-import { resolveProviderCatalogEndpoint } from "@joko/contracts";
+import { preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces, resolveProviderCatalogEndpoint } from "@joko/contracts";
 import type { BackendView, ProviderCompatibilityView, ProviderConfigurationFieldView, ProviderModelConfigurationView, ProviderRuntimeConfigurationView } from "./model.js";
 
 export type ProviderTransferField = "endpoint" | "models" | "authentication" | "headers" | "modelsEndpoint";
@@ -103,13 +103,61 @@ export function providerCompatibilityLabel(compatibility: ProviderCompatibilityV
   }
 }
 
+export function compatibilityForWireProtocol(protocol: string | undefined): ProviderCompatibilityView | undefined {
+  switch (protocol) {
+    case "anthropic-messages": return "anthropic";
+    case "openai-responses": return "openaiResponses";
+    case "openai-chat":
+    case "openai-completions": return "openaiCompletions";
+    case "google-generative-ai": return "google";
+    default: return undefined;
+  }
+}
+
+const comparableEndpoint = (url: string): string => url.replace(/\/+$/u, "");
+const comparableProtocol = (api: ProviderCompatibilityView): ProviderCompatibilityView => api === "openaiChat" ? "openaiCompletions" : api;
+
+function transferredModelRoute(model: ProviderModelConfigurationView, source: ProviderRuntimeConfigurationView,
+  target: ProviderRuntimeConfigurationView, backend: BackendView) {
+  const origin = providerEndpointOrigin(source.endpoint);
+  const destination = providerEndpointOrigin(target.endpoint);
+  const protocols = backend.providerRuntimeSupport?.protocols ?? [];
+  if ((model.compatibility === undefined || protocols.includes(model.compatibility))
+    && (model.endpoint === undefined || origin !== undefined && origin === destination
+      && providerEndpointOrigin(model.endpoint) === origin && supportsProviderField(backend, "modelEndpoint"))) {
+    return { compatibility: model.compatibility, endpoint: model.endpoint, usesOriginal: true };
+  }
+  if (origin === undefined || destination !== origin || source.requestPath || target.requestPath) return undefined;
+  const catalog = source.catalogPresetId ?? publicProviderCatalogId(source.endpoint);
+  if (catalog === undefined || target.catalogPresetId !== undefined && target.catalogPresetId !== catalog) return undefined;
+  const originalApi = comparableProtocol(model.compatibility ?? source.compatibility);
+  const originalEndpoint = comparableEndpoint(model.endpoint ?? source.endpoint);
+  if (!publicProviderInterfaces(catalog, source.endpoint, model.modelId).some(profile =>
+    compatibilityForWireProtocol(profile.api) === originalApi && comparableEndpoint(profile.baseUrl) === originalEndpoint)) return undefined;
+  const targetEndpoint = comparableEndpoint(target.endpoint);
+  const candidates = publicProviderInterfaces(catalog, target.endpoint, model.modelId).filter(profile =>
+    providerEndpointOrigin(profile.baseUrl) === origin
+    && protocols.some(api => comparableProtocol(api) === compatibilityForWireProtocol(profile.api))
+    && (comparableEndpoint(profile.baseUrl) === targetEndpoint || supportsProviderField(backend, "modelEndpoint")));
+  const preferred = preferredPublicProviderInterface(candidates, target.endpoint, backend.id, model.modelId)
+    ?? candidates.find(profile => comparableEndpoint(profile.baseUrl) === targetEndpoint
+      && compatibilityForWireProtocol(profile.api) === comparableProtocol(target.compatibility));
+  if (preferred === undefined) return undefined;
+  const api = protocols.find(value => comparableProtocol(value) === compatibilityForWireProtocol(preferred.api))!;
+  return { compatibility: api === target.compatibility ? undefined : api,
+    endpoint: comparableEndpoint(preferred.baseUrl) === targetEndpoint ? undefined : preferred.baseUrl, usesOriginal: false };
+}
+
 /** Transfer model declarations only where both runtime descriptors support them. */
 function transferModels(source: ProviderRuntimeConfigurationView, target: ProviderRuntimeConfigurationView,
-  sourceBackend: BackendView, targetBackend: BackendView): readonly ProviderModelConfigurationView[] {
+  sourceBackend: BackendView, targetBackend: BackendView): readonly ProviderModelConfigurationView[] | undefined {
   const allowed = (field: ProviderConfigurationFieldView): boolean => supportsProviderField(sourceBackend, field) && supportsProviderField(targetBackend, field);
-  return source.models.filter((model) => model.modelId.trim() && model.name.trim()).map((model) => {
+  const result: ProviderModelConfigurationView[] = [];
+  for (const model of source.models.filter(model => model.modelId.trim() && model.name.trim())) {
+    const route = transferredModelRoute(model, source, target, targetBackend);
+    if (route === undefined) return undefined;
     const retained = target.models.find((candidate) => candidate.modelId === model.modelId) ?? emptyProviderModel(targetBackend);
-    return updateProviderModelMetadata(retained, {
+    result.push(updateProviderModelMetadata(retained, {
       modelId: model.modelId, name: model.name,
       mode: model.mode,
       ...(allowed("modelLimits") ? { contextWindowTokens: model.contextWindowTokens, maximumOutputTokens: model.maximumOutputTokens } : {}),
@@ -120,11 +168,13 @@ function transferModels(source: ProviderRuntimeConfigurationView, target: Provid
       ...(allowed("modelFastMode") ? { supportsFastMode: model.supportsFastMode } : {}),
       ...(model.supportsTools === undefined ? {} : { supportsTools: model.supportsTools }),
       ...(allowed("modelSampling") ? { sampling: model.sampling } : {}),
-      ...(allowed("modelCompatibility") || allowed("modelEndpoint") ? { compatibility: model.compatibility } : {}),
-      ...(allowed("modelCompatibility") ? { compatibilityOptions: model.compatibilityOptions } : {}),
-      ...(allowed("modelEndpoint") ? { endpoint: model.endpoint } : {})
-    });
-  });
+      ...(!route.usesOriginal || allowed("modelCompatibility") || allowed("modelEndpoint") ? { compatibility: route.compatibility } : {}),
+      ...(!route.usesOriginal ? { compatibilityOptions: undefined }
+        : allowed("modelCompatibility") ? { compatibilityOptions: model.compatibilityOptions } : {}),
+      ...(!route.usesOriginal || allowed("modelEndpoint") ? { endpoint: route.endpoint } : {})
+    }));
+  }
+  return result;
 }
 
 export function providerTransferDifferences(source: ProviderRuntimeConfigurationView, target: ProviderRuntimeConfigurationView,
@@ -142,12 +192,10 @@ export function providerTransferDifferences(source: ProviderRuntimeConfiguration
   if (source.endpoint.trim()) add("endpoint", [source.endpoint.trim(), source.compatibility, source.requestPath ?? ""],
     [target.endpoint.trim(), target.compatibility, target.requestPath ?? ""], target.endpoint.trim() !== "", endpointCompatible);
   if (source.models.some((model) => model.modelId.trim() && model.name.trim())) {
-    const routesCompatible = source.models.every(model =>
-      (model.compatibility === undefined || targetBackend.providerRuntimeSupport?.protocols.includes(model.compatibility))
-      && (model.endpoint === undefined || destinationOriginCompatible && supportsProviderField(targetBackend, "modelEndpoint")
-        && providerEndpointOrigin(model.endpoint) === sourceOrigin));
-    add("models", transferModels(source, target, sourceBackend, targetBackend), target.models,
-      target.models.some((model) => model.modelId.trim() !== ""), routesCompatible);
+    const models = transferModels(source, target, sourceBackend, targetBackend) ?? (endpointCompatible
+      ? transferModels(source, { ...target, endpoint: source.endpoint.trim(), compatibility: source.compatibility, requestPath: source.requestPath }, sourceBackend, targetBackend)
+      : undefined);
+    add("models", models, target.models, target.models.some((model) => model.modelId.trim() !== ""), models !== undefined);
   }
   if (hasSourceSecret || source.credentialId || source.keyless) {
     const authHeader = source.keyless || !supportsProviderField(targetBackend, "authHeader") ? false
@@ -185,9 +233,6 @@ export function transferProviderRuntime(source: ProviderRuntimeConfigurationView
   const sourceOrigin = providerEndpointOrigin(source.endpoint);
   if ((selected.includes("authentication") || selected.includes("headers") || selected.includes("modelsEndpoint"))
     && (origin === undefined || origin !== sourceOrigin)) throw new Error("Select the source endpoint before transferring its credential or catalog authority.");
-  if (selected.includes("models") && source.models.some(model => model.endpoint !== undefined && providerEndpointOrigin(model.endpoint) !== origin)) {
-    throw new Error("Select the source endpoint before transferring its model routes.");
-  }
   if (next.credentialOrigin !== origin && (selected.includes("authentication") && !source.keyless && next.headers.length > 0 && !selected.includes("headers")
     || selected.includes("headers") && next.credentialId !== "" && !selected.includes("authentication"))) {
     throw new Error("Transferring one credential cannot authorize unrelated destination credentials.");
@@ -205,6 +250,10 @@ export function transferProviderRuntime(source: ProviderRuntimeConfigurationView
     next = { ...next, headers: source.headers, credentialOrigin: origin! };
   }
   if (selected.includes("modelsEndpoint")) next = { ...next, modelsEndpoint: source.modelsEndpoint };
-  if (selected.includes("models")) next = { ...next, models: transferModels(source, target, sourceBackend, targetBackend) };
+  if (selected.includes("models")) {
+    const models = transferModels(source, next, sourceBackend, targetBackend);
+    if (models === undefined) throw new Error("Select an endpoint that supports the transferred model routes.");
+    next = { ...next, models };
+  }
   return retainDeferredToolsOnSameRoute(target, next);
 }
