@@ -111,9 +111,9 @@ describe("native message Markdown", () => {
         const rows = container.querySelector('[aria-label="Table"]')!.children;
         expect(rows[0]?.getAttribute("data-background")).toBe(wallpaper?.raisedBackground ?? background);
         expect(rows[1]?.getAttribute("data-background")).toBe(wallpaper?.raisedSurface ?? null);
-        const quote = [...container.querySelectorAll("span")].find(node => node.textContent === "Exact quote")!;
+        const quote = Array.from(container.querySelectorAll("span")).find(node => node.textContent === "Exact quote")!;
         expect(quote.parentElement?.getAttribute("data-background")).toBe(wallpaper?.raisedSurface ?? null);
-        const code = [...container.querySelectorAll("span")].find(node => node.textContent === "source code")!;
+        const code = Array.from(container.querySelectorAll("span")).find(node => node.textContent === "source code")!;
         expect(code.closest(`[data-background="${wallpaper?.raisedBackground ?? background}"]`)).not.toBeNull();
         const math = container.querySelector("[data-rich-web-view]");
         expect(math?.getAttribute("data-html")).toContain(`background:${wallpaper ? "transparent" : surface};color:${ink}`);
