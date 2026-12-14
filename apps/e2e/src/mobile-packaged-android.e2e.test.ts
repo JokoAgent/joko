@@ -114,6 +114,14 @@ const plainAnswer = "Read this plain assistant response";
 class AndroidResourceAdapter extends InstrumentedFakeAdapter {
   readonly #trees = new Map<string, SessionTree>();
 
+  override async describe() {
+    const backend = await super.describe();
+    return { ...backend, providers: [
+      { providerId: "test", displayName: "Test" }, { providerId: "vision", displayName: "Vision" }
+    ].map(provider => ({ ...provider, api: "test", authenticationState: "not_required" as const,
+      loginMethods: [], supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false })) };
+  }
+
   override async send(input: PromptInput, context: AdapterContext): Promise<void> {
     this.sendCalls.push(input);
     const userId = "resource-user-" + this.sendCalls.length;
