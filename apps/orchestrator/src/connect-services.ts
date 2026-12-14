@@ -21506,7 +21506,7 @@ async function dispatchMutation(
             }
             const traceId = `operation:${operationId}:failed-input-replacement`;
             store.discardFailedQueueInput({ queueItemId: durableCurrent.id, connectionId: connection.id, traceId, lockToken: payload.value.lockToken });
-            const replacement = host.commitQueuedInput(store, { operationId, connection, sessionId: durableCurrent.sessionId,
+            const replacement = host.commitQueuedInput(store, { operationId, sessionId: durableCurrent.sessionId,
               prompt: canonical, parentRunId: durableRun.id, overrides: durableCurrent.executionOverrides });
             return { accepted: true, resultCase: "queueItem", entityId: replacement.queueItemId } satisfies OperationOutcome;
           }
