@@ -1311,6 +1311,7 @@ const MAX_PAGE_SIZE = 500;
 const DEFAULT_MESSAGE_SEARCH_PAGE_SIZE = 25;
 const MAX_MESSAGE_SEARCH_PAGE_SIZE = 100;
 const EVENT_STREAM_PAGE_SIZE = 1_000;
+const EVENT_STREAM_HEARTBEAT_MS = 15_000;
 const STORE_QUERY_PAGE_SIZE = 100_000;
 const BROWSER_PROVIDER_ID = "browser";
 const MANAGED_PROVIDER_CATALOG_CAPABILITY = "provider.managed_catalog";
@@ -2232,7 +2233,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const authenticated = authenticate(context);
       const projection = request.scope?.kind.case === undefined || request.scope.kind.case === "owner" ? "ownerCatalog" : "node";
       const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
-      const queue = new AsyncEventQueue(signal, 4_096);
+      const heartbeat = Symbol("event stream heartbeat");
+      const queue = new AsyncEventQueue<PersistedEvent | typeof heartbeat>(signal, 4_096);
+      let pulse: ReturnType<typeof setInterval> | undefined;
+      let heartbeatQueued = false;
       let overflowed = false;
       const stopRevocation = dependencies.connections.onRevoked(authenticated.id, () => queue.close());
       const unsubscribe = dependencies.store.subscribe((item) => {
@@ -2268,7 +2272,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
         // without inventing an Event or advancing the consumer's cursor.
         if (signal.aborted) return;
         dependencies.connections.fence(authenticated);
-        yield {};
+        yield request.idleHeartbeat ? { idleHeartbeat: true } : {};
+        if (request.idleHeartbeat && !signal.aborted) pulse = setInterval(() => {
+          if (!heartbeatQueued) heartbeatQueued = queue.push(heartbeat);
+        }, EVENT_STREAM_HEARTBEAT_MS);
         let observed = highWater;
         while (!signal.aborted) {
           const item = await queue.next();
@@ -2278,6 +2285,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
             }
             break;
           }
+          if (item === heartbeat) {
+            heartbeatQueued = false;
+            dependencies.connections.fence(authenticated);
+            yield { idleHeartbeat: true };
+            continue;
+          }
           if (item.globalCursor <= observed) continue;
           observed = item.globalCursor;
           if (!eventMatchesScope(item, request.scope, dependencies)) continue;
@@ -2285,6 +2298,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           yield { event: eventWithServiceCursor(item, dependencies, generation, projection) };
         }
       } finally {
+        clearInterval(pulse);
         unsubscribe();
         stopRevocation();
         queue.close();

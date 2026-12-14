@@ -5,7 +5,7 @@ import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
-import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected } from "@joko/connection-transport";
+import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, streamLiveEvents } from "@joko/connection-transport";
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
 import { providerModelInheritedField, protoProviderModelInheritedField } from "./provider-model-inheritance.js";
@@ -13487,7 +13487,6 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           refreshLiveSnapshot = false;
         }
         const transport = this.requireTransport();
-        const client = createClient(EventService, transport);
         const cursor = this.#rawSnapshot?.resumeCursor;
         // A new stream starting from a snapshot that covers the commit cannot replay its old rows.
         if (cursor !== undefined) {
@@ -13509,7 +13508,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           && cursor !== undefined && typeof SharedWorker === "function"
           ? streamSharedOwnerEvents({ profileId: profile.id, serverId: profile.serverId, deviceId: profile.deviceId, origin: profile.origin, endpointPublicKey: profile.endpointPublicKey },
             this.#authKey, cursor, signal, () => { if (this.#abort?.signal === signal) this.disconnect(); }, onAccepted)
-          : client.streamEvents({ scope: OWNER_SCOPE, afterCursor: cursor }, { signal });
+          : streamLiveEvents(transport, OWNER_SCOPE, cursor, signal);
         for await (const response of stream) {
           if (signal.aborted || this.#abort?.signal !== signal) return;
           if ("resync" in response) {

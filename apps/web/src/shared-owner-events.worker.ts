@@ -1,6 +1,5 @@
-import { createClient, Code } from "@connectrpc/connect";
-import { createConnectTransport } from "@joko/connection-transport";
-import { EventService } from "@joko/contracts";
+import { Code } from "@connectrpc/connect";
+import { createConnectTransport, streamLiveEvents } from "@joko/connection-transport";
 import { SharedOwnerEventsBroker, type SharedOwnerEventsOwner, type SharedOwnerEventsSubscription } from "./shared-owner-events-broker.js";
 import type { SharedOwnerEventsReply, SharedOwnerEventsRequest } from "./shared-owner-events.js";
 
@@ -15,8 +14,7 @@ const broker = new SharedOwnerEventsBroker({
         request.header.set("x-joko-client-version", "0.1.0");
         return next(request);
       }] });
-    const client = createClient(EventService, transport);
-    for await (const response of client.streamEvents({ scope: { kind: { case: "owner", value: {} } }, afterCursor }, { signal })) {
+    for await (const response of streamLiveEvents(transport, { kind: { case: "owner", value: {} } }, afterCursor, signal)) {
       onAccepted();
       if (response.event !== undefined) yield response.event;
     }

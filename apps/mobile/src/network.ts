@@ -3,7 +3,7 @@ import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@jo
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
 import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { createProviderAccountResetApi } from "@joko/connection-transport";
-import { streamTaskActivity } from "@joko/connection-transport";
+import { streamLiveEvents, streamTaskActivity } from "@joko/connection-transport";
 import { createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import type { MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice, MobileTaskModelGroupMedia } from "./mobile-task-model-groups";
@@ -3565,12 +3565,10 @@ export const mobileNetwork: MobileNetwork = {
     return projectMobileVoiceSession(response.session);
   },
   async *streamOwner(credential, after, signal, onReady) {
-    const client = createClient(EventService, credentialTransport(credential));
-    for await (const response of client.streamEvents({
-      scope: { kind: { case: "owner", value: {} } }, afterCursor: after
-    }, { signal })) {
+    let ready = false;
+    for await (const response of streamLiveEvents(credentialTransport(credential), { kind: { case: "owner", value: {} } }, after, signal)) {
       if (response.event) yield response.event;
-      else onReady?.();
+      else if (!ready) { ready = true; onReady?.(); }
     }
   },
   pairedDraft(credential, id, generation, signal) {

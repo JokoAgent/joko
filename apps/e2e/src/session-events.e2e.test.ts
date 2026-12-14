@@ -90,6 +90,43 @@ describe("session host, durable events, and reconnect semantics", () => {
     }
   });
 
+  it("keeps an authenticated event stream alive without advancing the durable cursor and resumes from the original owner cursor", { timeout: 45_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start();
+    const active = fixture, paired = await active.pair("Original heartbeat owner");
+    const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
+    const before = (await paired.clients.event.getSnapshot({ scope })).snapshot?.resumeCursor;
+    expect(before).toBeDefined();
+    const first = new AbortController();
+    const connection = paired.clients.event.streamEvents({ scope, afterCursor: before, idleHeartbeat: true }, { signal: first.signal })[Symbol.asyncIterator]();
+    try {
+      const ready = await connection.next(), pulse = await connection.next();
+      expect([ready, pulse]).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ done: false,
+        value: expect.objectContaining({ idleHeartbeat: true }) })));
+      expect([ready.value?.event, pulse.value?.event]).toEqual([undefined, undefined]);
+      expect(active.application.store.health().globalCursor).toBe(before?.sequence);
+    } finally { first.abort(); await connection.return?.(); }
+
+    const backendId = active.adapter().id, targetId = active.targetId();
+    const id = sessionIdFrom(await submit(paired.clients.operation, paired.connectionId, createSessionMutation({ backendId, targetId, displayName: "Task after idle heartbeat" })));
+    const second = new AbortController();
+    const resumed = paired.clients.event.streamEvents({ scope, afterCursor: before, idleHeartbeat: true }, { signal: second.signal })[Symbol.asyncIterator]();
+    try {
+      const consumed: bigint[] = [];
+      let found = false;
+      for (;;) {
+        const next = await resumed.next();
+        expect(next.done).toBe(false);
+        if (next.value?.idleHeartbeat) break;
+        const event = next.value?.event;
+        if (event?.cursor) consumed.push(event.cursor.sequence);
+        if (event?.identity?.sessionId === id) found = true;
+      }
+      expect(found).toBe(true);
+      expect(consumed.every(sequence => sequence > before!.sequence)).toBe(true);
+      expect(consumed).toEqual([...new Set(consumed)].sort((a, b) => a < b ? -1 : 1));
+    } finally { second.abort(); await resumed.return?.(); }
+  });
+
   it("fences input at atomic admission and replays accepted input after runtime activation", async () => {
     fixture = await OrchestratorE2eFixture.start();
     const paired = await fixture.pair();

@@ -1134,10 +1134,15 @@ message GetRuntimeActivityResponse {
 message StreamEventsRequest {
   SnapshotScope scope = 1;
   EventCursor after_cursor = 2;
+  // Request transport heartbeats on this authenticated stream.
+  bool idle_heartbeat = 3;
 }
 
 message StreamEventsResponse {
   Event event = 1;
+  // A control frame with no Event and no durable cursor. The first such frame
+  // also confirms support for periodic heartbeats on the accepted stream.
+  bool idle_heartbeat = 2;
 }
 
 message SubmitOperationRequest {
