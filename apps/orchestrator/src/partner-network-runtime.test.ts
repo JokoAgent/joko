@@ -5,6 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { acknowledgeViewedPartnerRoom, replayViewedPartnerGroups } from "@joko/connection-transport";
 import * as contract from "@joko/contracts";
 import type { AdapterContext, NativeTextInferenceInput, PromptInput } from "@joko/core";
 import { OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, networkHumanId } from "@joko/store";
@@ -563,6 +564,63 @@ describe("Built-in conversation authority and execution", () => {
     expect(after.threads[0]?.unreadCount).toBe(0n); expect(after.room?.readSequence).toBe(before.room?.readSequence);
     await f.manage("remove-member", f.joined.selfId);
     await expect(pairedAgain.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, threadRootId: root.id }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
+
+  it.each([false, true])("cold-recovers the exact original room thread read across machines (admitted=%s)", async admitted => {
+    const f = await fixture();
+    const root = (await f.owner.sendPartnerNetwork({ operationId: "retained-read-root", roomId: f.room.id, text: "Original thread" })).message!;
+    const original = (await f.owner.sendPartnerNetwork({ operationId: "retained-read-reply", roomId: f.room.id,
+      text: "Reply that was visible", threadRootId: root.id, mentions: [f.joined.selfId] })).message!;
+    const route = create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId, threadRootId: root.id });
+    const first = await f.foreign.snapshot(route, authority());
+    const id = crypto.randomUUID(), row = contract.viewedPartnerRoom(first.room!, root.id, original.sequence, id);
+    const stored = new Map<string, string>();
+    const journalFor = (owner: string) => new contract.ViewedPartnerGroupJournal({
+      getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); }
+    }, [owner], async (_key, update) => { await update(); });
+    const journal = journalFor("original-pair");
+    await journal.queue(row);
+    expect(await journal.queue({ ...row, operationId: crypto.randomUUID() })).toEqual(row);
+    expect(await journalFor("another-pair").list()).toEqual([]);
+
+    const reads = (home: PartnerNetworkHome): Parameters<typeof acknowledgeViewedPartnerRoom>[0] => ({
+      getPartnerNetwork: async request => create(contract.GetPartnerNetworkResponseSchema, {
+        snapshot: await home.snapshot(create(contract.GetPartnerNetworkRequestSchema, request), authority())
+      }),
+      managePartnerNetwork: async request => create(contract.ManagePartnerNetworkResponseSchema, {
+        room: await home.manage(create(contract.ManagePartnerNetworkRequestSchema, request), authority())
+      })
+    });
+    const api = reads(f.foreign), initial = vi.fn(api.managePartnerNetwork).mockImplementation(async (request, options) => {
+      if (admitted) await api.managePartnerNetwork(request, options);
+      throw new ConnectError("The remote group read response was lost", Code.Unavailable);
+    });
+    const signal = new AbortController().signal;
+    await replayViewedPartnerGroups({ journal, current: () => true,
+      acknowledge: async pending => { if (pending.kind === "room") await acknowledgeViewedPartnerRoom({ ...api, managePartnerNetwork: initial }, pending, signal); } });
+    expect(initial).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operationId: id, threadRootId: root.id,
+      throughSequence: original.sequence }), expect.anything());
+    expect(await journal.list()).toEqual([row]);
+
+    const newer = (await f.owner.sendPartnerNetwork({ operationId: "newer-thread-reply", roomId: f.room.id,
+      text: "A newer unread reply", threadRootId: root.id, mentions: [f.joined.selfId] })).message!;
+    const reopened = new PartnerNetworkHome(f.foreignOptions); await reopened.initialize(); cleanups.push(() => reopened.close());
+    const recovered = journalFor("original-pair"), restored = reads(reopened), submit = vi.fn(restored.managePartnerNetwork);
+    const replay = () => replayViewedPartnerGroups({ journal: recovered, current: () => true,
+      acknowledge: async pending => { if (pending.kind === "room") await acknowledgeViewedPartnerRoom({ ...restored, managePartnerNetwork: submit }, pending, signal); } });
+    await replay();
+    expect(await recovered.list()).toEqual([]);
+    expect(submit).toHaveBeenCalledTimes(admitted ? 0 : 1);
+    if (!admitted) expect(submit).toHaveBeenCalledWith(expect.objectContaining({ operationId: id, throughSequence: original.sequence }), expect.anything());
+    const current = await reopened.snapshot(route, authority());
+    expect(current).toMatchObject({ threadReadSequence: original.sequence, room: { readSequence: first.room?.readSequence } });
+    expect(current.threads.find(thread => thread.rootId === root.id)).toMatchObject({ latestUnreadSequence: newer.sequence, unreadCount: 1n });
+
+    await recovered.queue(contract.viewedPartnerRoom(first.room!, root.id, newer.sequence, crypto.randomUUID()));
+    await f.manage("remove-member", f.joined.selfId);
+    await replay();
+    expect(submit).toHaveBeenCalledTimes(admitted ? 0 : 1);
+    expect(await recovered.list()).toEqual([]);
   });
   it("keeps a sealed foreign membership on its original pinned locator when the authority publishes a new entrance", async () => {
     const f = await fixture();

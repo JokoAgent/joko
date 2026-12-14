@@ -299,7 +299,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (!lifetime.current.signal.aborted) { planAttempt.current = undefined; await read(); }
     } catch (reason) { if (!lifetime.current.signal.aborted) { if (wire.partnerMutationWasRejected(reason)) planAttempt.current = undefined; setError(errorText(reason, m)); } } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
-  const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined), lastRead = useRef(0n);
+  const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>());
   const [dismissedThreads, setDismissedThreads] = useState(0n), [threadList, setThreadList] = useState(false);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
   const following = useRef(!focusId && !focusFailure), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
@@ -354,9 +354,14 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", update); };
   }, [pollingStopped, thread]);
   const markVisible = () => {
-    const element = list.current, through = messages.at(-1)?.sequence;
-    if (!element || document.visibilityState === "hidden" || !document.hasFocus() || element.scrollHeight - element.scrollTop - element.clientHeight > 48 || !through || through <= lastRead.current || !room) return;
-    lastRead.current = through; void api.managePartnerNetwork({ ...target, operationId: randomUuid(), action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: lifetime.current.signal }).catch(() => { lastRead.current = 0n; });
+    const element = list.current, through = messages.findLast(message => !message.deleted && message.threadRootId === thread)?.sequence;
+    if (!allowed || !room || !element || document.visibilityState === "hidden" || !document.hasFocus()
+      || element.scrollHeight - element.scrollTop - element.clientHeight > 48 || !through || through <= (lastRead.current.get(thread) ?? 0n)) return;
+    lastRead.current.set(thread, through);
+    const operationId = randomUuid(), signal = lifetime.current.signal;
+    const saved = api.recordViewedRoom?.(wire.viewedPartnerRoom(room, thread, through, operationId), signal)
+      ?? api.managePartnerNetwork({ ...target, operationId, action: "mark-read", threadRootId: thread, throughSequence: through }, { signal });
+    void saved.catch(() => { if (!signal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
   const markRef = useRef(markVisible); markRef.current = markVisible;
   useEffect(() => {

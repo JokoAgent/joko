@@ -4,7 +4,8 @@ import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import type { DraftCheckpoint } from "@joko/connection-transport";
 import type { PendingPairedDraft, PairedDraftTask, PairedNewDraftOrigin, PendingPairedNewDraft, PairedNewDraftClear, PendingPairedNewDraftClear } from "./paired-draft-outbox.js";
-import { offlineInboxProfileKeyPrefix, scheduleRunViewProfilePrefix, viewedPartnerReplyProfilePrefix, viewedTaskAttentionProfilePrefix } from "@joko/contracts";
+import { offlineInboxProfileKeyPrefix, scheduleRunViewProfilePrefix, viewedPartnerGroupProfilePrefix,
+  viewedPartnerReplyProfilePrefix, viewedTaskAttentionProfilePrefix } from "@joko/contracts";
 import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, retireEndpointTrust, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
 import { savedTaskDeletion, type PendingTaskDeletion } from "./task-deletion-receipt.js";
@@ -743,7 +744,7 @@ async function removeProfileStorage(id: string, profile?: ConnectionProfile): Pr
     const own = profile && JSON.stringify([profile.serverId, profile.id, profile.deviceId]);
     const owned = (key: string) => {
       if (key.startsWith(offline) || key.startsWith(viewedTaskAttentionProfilePrefix(id)) || key.startsWith(scheduleRunViewProfilePrefix(id))
-        || key.startsWith(viewedPartnerReplyProfilePrefix(id))) return true;
+        || key.startsWith(viewedPartnerReplyProfilePrefix(id)) || key.startsWith(viewedPartnerGroupProfilePrefix(id))) return true;
       if (!profile || !own) return false;
       if (key.startsWith(`joko:interaction-owner:v1:terminal:${JSON.stringify([profile.serverId, id]).slice(0, -1)},`)) return true;
       const colon = key.indexOf(":");

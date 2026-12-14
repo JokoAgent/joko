@@ -42,7 +42,8 @@ test("loading and pagination never acknowledge unseen messages and preserve the 
   const source = api(), view = new PartnerGroupViewController(source); source.setBefore([2n, 3n]); view.select(group.id); view.setActive(true); await ready(view);
   assert.deepEqual(source.reads, []); await view.older(); assert.deepEqual(view.state.detail.detail.messages.map(item => item.sequence), [2n, 3n, 4n, 5n]);
   await view.refresh(); assert.deepEqual(view.state.detail.detail.messages.map(item => item.sequence), [2n, 3n, 4n, 5n]); assert.deepEqual(source.reads, []);
-  view.markVisible(4n); view.markVisible(3n); view.markVisible(5n); assert.deepEqual(source.reads, [[group.id, 4n], [group.id, 5n]]); view.dispose();
+  view.markVisible(4n); view.markVisible(3n); view.markVisible(5n); view.markVisible(99n);
+  assert.deepEqual(source.reads, [[group.id, 4n], [group.id, 5n]]); view.dispose();
 });
 test("background retirement rejects late effects and the same current view can reactivate", async () => {
   const view = new PartnerGroupViewController(api()); view.select(group.id); view.setActive(true); await ready(view); let finish;

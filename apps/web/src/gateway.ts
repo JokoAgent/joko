@@ -6,8 +6,8 @@ import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeM
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
-  replayScheduleRunViews, replayViewedPartnerReplies, streamLiveEvents } from "@joko/connection-transport";
-import { ScheduleRunViewJournal, ViewedPartnerReplyJournal, type ViewedPartnerReply } from "@joko/contracts";
+  acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerGroups, replayViewedPartnerReplies, streamLiveEvents } from "@joko/connection-transport";
+import { ScheduleRunViewJournal, ViewedPartnerGroupJournal, ViewedPartnerReplyJournal, type ViewedPartnerGroup, type ViewedPartnerReply } from "@joko/contracts";
 import { withLocalReceiptLock } from "./local-state.js";
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
@@ -92,7 +92,7 @@ import { projectPartnerRestart, type PartnerRestartView, type PartnerRestartResu
 import { projectPartnerSessionTaskReceipt } from "@joko/contracts";
 import { isValidCodeHostPullRequestReference, createPartnerRoutineApi, PartnerRoutineService, createPartnerImportApi, PartnerImportService, createPartnerAutonomyApi, createPartnerMessagingApi, createPartnerNightlyLearningApi } from "@joko/contracts";
 import { createPartnerHomeApi, PartnerHomeService } from "@joko/contracts";
-import { createPartnerGroupApi, PartnerGroupService } from "@joko/contracts";
+import { createPartnerGroupApi, PartnerGroupService, PartnerNetworkService } from "@joko/contracts";
 import { createPartnerMemoryApi } from "@joko/contracts";
 import { savedMemoryApi } from "./saved-memory.js";
 import { projectPartnerLearningFeedback } from "@joko/contracts";
@@ -1440,6 +1440,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   #scheduleRunViewFlight?: { signal: AbortSignal; requested: boolean };
   #scheduleRunViewTimer?: ReturnType<typeof setTimeout>;
   #viewedPartnerReplyFlight?: AbortSignal;
+  #viewedPartnerGroupFlight?: AbortSignal;
   #stopEndpointTrustWatch = () => {};
 
   inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi {
@@ -1460,8 +1461,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   partnerNetworkApi(): PartnerNetworkApi {
     if (this.#taskSharing) throw new GatewayError("The computer owner must open group conversations.", { code: "ACCESS_DENIED" });
     const scope = this.captureActionScope();
-    return createPartnerNetworkApi(scope.transport, scope.signal, () => { scope.signal.throwIfAborted();
+    const api = createPartnerNetworkApi(scope.transport, scope.signal, () => { scope.signal.throwIfAborted();
       if (this.#transport !== scope.transport) throw new Error("The group conversation connection changed."); });
+    return { ...api, recordViewedRoom: (row, signal) => this.recordViewedPartnerGroup(row, AbortSignal.any([signal, scope.signal]), (pending, active) => {
+      if (pending.kind !== "room") throw new GatewayError("The original group membership changed.");
+      return acknowledgeViewedPartnerRoom(api, pending, active);
+    }) };
   }
   partnerIdentityApi(): PartnerIdentityApi {
     if (this.#taskSharing) throw new GatewayError("The Home owner must manage Partner identities.", { code: "ACCESS_DENIED" });
@@ -1670,6 +1675,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         this.watchBrowserNetwork(abort.signal);
         void this.replayScheduleRunViews();
         void this.replayViewedPartnerReplies();
+        void this.replayViewedPartnerGroups();
         if (this.#taskSharing !== undefined) this.publishLiveSnapshot(true);
         if (!this.#taskSharing && this.#callbacks.onLiveSnapshot) this.#stopInputHandoffWatch = watchInputHandoffTasks({ transport, signal: abort.signal,
           isCurrent: () => this.#abort === abort && this.#transport === transport,
@@ -1795,6 +1801,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (restored) {
       void this.replayScheduleRunViews();
       void this.replayViewedPartnerReplies();
+      void this.replayViewedPartnerGroups();
     }
   }
 
@@ -1814,6 +1821,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           this.#callbacks.onState?.("connected");
           void this.replayScheduleRunViews();
           void this.replayViewedPartnerReplies();
+          void this.replayViewedPartnerGroups();
         }
       }, () => undefined);
     };
@@ -7419,13 +7427,46 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     } });
   }
   partnerGroupApi(ownerKey: string) {
-    const transport = this.requireTransport();
-    return createPartnerGroupApi({ rpc: createClient(PartnerGroupService, transport), ownerKey, newRequestId: randomUuid, respond: async (interaction, decision, signal) => {
+    const transport = this.requireTransport(), lifetime = this.#abort!.signal;
+    const api = createPartnerGroupApi({ rpc: createClient(PartnerGroupService, transport), ownerKey, newRequestId: randomUuid, respond: async (interaction, decision, signal) => {
       await this.submit({ case: "resolveInteraction", value: { interactionId: interaction.interactionId, interactionGeneration: interaction.generation,
         resolution: { connectionId: this.#profile?.id ?? "", decision } } }, false, [], signal);
     }, assertCurrent: () => {
-      if (this.#transport !== transport || this.#abort?.signal.aborted) throw new GatewayError("Group connection owner changed.");
+      lifetime.throwIfAborted();
+      if (this.#transport !== transport) throw new GatewayError("Group connection owner changed.");
     } });
+    return { ...api, markRead: (groupId: string, throughSequence: bigint, signal: AbortSignal) =>
+      this.recordViewedPartnerGroup({ kind: "local", groupId, throughSequence: throughSequence.toString() }, AbortSignal.any([signal, lifetime]), (row, active) => {
+        if (row.kind !== "local") throw new GatewayError("The original local group changed.");
+        return api.markRead(row.groupId, BigInt(row.throughSequence), active);
+      }) };
+  }
+
+  private async recordViewedPartnerGroup(row: ViewedPartnerGroup, signal: AbortSignal,
+    acknowledge: (row: ViewedPartnerGroup, signal: AbortSignal) => Promise<void>): Promise<void> {
+    const saved = this.pairedViewStorage(), viewing = this.pairedViewStorage(signal);
+    if (!saved || !viewing) throw new GatewayError("The original group connection changed.");
+    const pending = await new ViewedPartnerGroupJournal(viewing.storage, viewing.identity, viewing.lock).queue(row);
+    signal.throwIfAborted();
+    await acknowledge(pending, signal);
+    await new ViewedPartnerGroupJournal(saved.storage, saved.identity, saved.lock).remove(pending);
+  }
+
+  private async replayViewedPartnerGroups(): Promise<void> {
+    const signal = this.#abort?.signal, transport = this.#transport, owner = this.pairedViewStorage();
+    if (!signal || !transport || !owner || this.browserReportedOffline() || this.#viewedPartnerGroupFlight === signal) return;
+    this.#viewedPartnerGroupFlight = signal;
+    const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    const current = () => this.#abort?.signal === signal && this.#transport === transport && !request.aborted && !this.browserReportedOffline();
+    const local = createClient(PartnerGroupService, transport), rooms = createClient(PartnerNetworkService, transport);
+    try {
+      await replayViewedPartnerGroups({ journal: new ViewedPartnerGroupJournal(owner.storage, owner.identity, owner.lock), current,
+        acknowledge: async row => {
+          if (row.kind === "room") await acknowledgeViewedPartnerRoom(rooms, row, request);
+          else await local.markPartnerGroupRead({ groupId: row.groupId, throughSequence: BigInt(row.throughSequence) }, { signal: request });
+        } });
+    } catch { /* Recheck the retained read on the next authenticated connection. */ }
+    finally { if (this.#viewedPartnerGroupFlight === signal) this.#viewedPartnerGroupFlight = undefined; }
   }
 
   mcpAppApi(): McpAppApi | undefined {

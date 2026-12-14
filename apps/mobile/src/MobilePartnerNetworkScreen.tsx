@@ -88,7 +88,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [caret, setCaret] = useState<number>();
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number }>();
   const [memberQuery, setMemberQuery] = useState("");
-  const lifetime = useRef(new AbortController()), apiRef = useRef(api), following = useRef(true), list = useRef<FlatList<contract.PartnerNetworkMessage>>(null), request = useRef<{ body: string; id: string } | undefined>(undefined), lastRead = useRef(0n), pages = useRef<bigint[]>([]), draftVersion = useRef(0);
+  const lifetime = useRef(new AbortController()), apiRef = useRef(api), following = useRef(true), list = useRef<FlatList<contract.PartnerNetworkMessage>>(null), request = useRef<{ body: string; id: string } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>()), pages = useRef<bigint[]>([]), draftVersion = useRef(0);
   const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined);
   const roomSignal = lifetime.current.signal;
   const [failureFocus, setFailureFocus] = useState<contract.PartnerNetworkFailurePointer>();
@@ -168,7 +168,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     activeRead.current = undefined;
     pages.current = [];
     openedRead.current = undefined; followAttempt.current = undefined; setThread(rootId); setThreadList(false);
-    lastRead.current = 0n;
+    lastRead.current.clear();
     following.current = !focus;
     setVisibleSources([]); setFailureFocus(focus); focusRetries.current = 0;
     setBusy(false); setError(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
@@ -322,15 +322,18 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     finally { if (!roomSignal.aborted) setBusy(false); }
   };
   const markVisible = (through: bigint | undefined) => {
-    if (!foreground || !following.current || !api || !target || !through || through <= lastRead.current || roomSignal.aborted) return;
-    lastRead.current = through; void api.managePartnerNetwork({ ...target, operationId: randomUUID(), action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: roomSignal }).catch(() => {
-      if (!roomSignal.aborted && lastRead.current === through) lastRead.current = 0n;
-    });
+    if (!foreground || !following.current || !canSend || !room || !api || !target || !through
+      || through <= (lastRead.current.get(thread) ?? 0n) || roomSignal.aborted) return;
+    lastRead.current.set(thread, through);
+    const operationId = randomUUID();
+    const saved = api.recordViewedRoom?.(contract.viewedPartnerRoom(room, thread, through, operationId), roomSignal)
+      ?? api.managePartnerNetwork({ ...target, operationId, action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: roomSignal });
+    void saved.catch(() => { if (!roomSignal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
   const markVisibleRef = useRef(markVisible); markVisibleRef.current = markVisible;
   const viewable = useMemo(() => ({ viewableItems }: { viewableItems: readonly { isViewable: boolean; item: contract.PartnerNetworkMessage }[] }) => {
     if (roomSignal.aborted) return;
-    const visible = viewableItems.filter(row => row.isViewable && row.item.threadRootId === thread);
+    const visible = viewableItems.filter(row => row.isViewable && !row.item.deleted && row.item.threadRootId === thread);
     setVisibleSources(visible.map(row => row.item.id));
     markVisibleRef.current(visible.reduce((latest, row) => row.item.sequence > latest ? row.item.sequence : latest, 0n));
   }, [roomSignal, thread]);

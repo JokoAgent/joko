@@ -1,7 +1,8 @@
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
-import { PartnerNetworkService } from "@joko/contracts";
+import { PartnerNetworkService, type ViewedPartnerNetworkRoom } from "@joko/contracts";
 
-export type MobilePartnerNetworkApi = Client<typeof PartnerNetworkService> & { readonly ownerKey: string };
+export type MobilePartnerNetworkApi = Client<typeof PartnerNetworkService> & { readonly ownerKey: string;
+  recordViewedRoom?(row: ViewedPartnerNetworkRoom, signal: AbortSignal): Promise<void> };
 export function createMobilePartnerNetworkApi(transport: Transport, ownerKey: string, assertCurrent: (signal: AbortSignal) => void): MobilePartnerNetworkApi {
   const client = createClient(PartnerNetworkService, transport);
   return { ownerKey, ...Object.fromEntries(Object.entries(client).map(([name, method]) => [name,

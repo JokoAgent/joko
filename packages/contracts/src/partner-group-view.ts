@@ -137,6 +137,8 @@ export class PartnerGroupViewController {
   markVisible(throughSequence: bigint): void {
     const id = this.#state.selectedId, signal = this.#abort?.signal;
     if (!id || !signal || signal.aborted || throughSequence <= (this.#readThrough.get(id) ?? 0n)) return;
+    const detail = this.#state.detail?.detail;
+    if (detail?.group?.id !== id || !detail.messages.some(message => message.sequence === throughSequence)) return;
     this.#readThrough.set(id, throughSequence);
     void this.api.markRead(id, throughSequence, signal).catch(() => { if (this.#readThrough.get(id) === throughSequence) this.#readThrough.delete(id); });
   }
