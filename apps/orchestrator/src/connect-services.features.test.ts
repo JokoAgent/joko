@@ -1329,6 +1329,7 @@ describe("Connect typed feature boundaries", () => {
       findSetting: () => undefined,
       findLatestVisibleUserMessageAt: () => undefined,
       listRuns: () => [],
+      sessionCreationServiceKind: () => undefined,
       acknowledgeSessionAttention
     };
     const sessionHost = {
@@ -1395,7 +1396,8 @@ describe("Connect typed feature boundaries", () => {
       getSession: () => storedSession,
       findSetting: () => undefined,
       findLatestVisibleUserMessageAt: () => undefined,
-      listRuns: () => []
+      listRuns: () => [],
+      sessionCreationServiceKind: () => undefined
     };
     const resetSession = vi.fn(async (input: any) => {
       input.precondition?.(store);
