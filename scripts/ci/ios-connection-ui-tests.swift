@@ -680,6 +680,8 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(app.buttons["Back to Tasks"].firstMatch)
         let newTask = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "New task", "New")).firstMatch
         tapModelControl(newTask)
+        let project = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Project Pi-like Fake target")).firstMatch
+        tapModelControl(project)
         tapModelControl(app.buttons["Model"].firstMatch)
         _ = inspectModelFavorites()
         screenshot("15-new-task-model-favorites")

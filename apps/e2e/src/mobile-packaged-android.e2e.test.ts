@@ -42,7 +42,7 @@ const evidenceSteps = {
   "browse-workspace-html": { action: "resource-navigation", assertions: ["canonical-html-link", "child-document-fragment", "back-and-forward", "document-reload"] },
   "open-isolated-html-website": { action: "native-address", assertions: ["native-address-entry", "website-request-received", "website-rendered", "no-node-credentials", "return-to-file-history"] },
   "choose-task-model-favorite": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "explicit-model-receipt", "no-extra-run"] },
-  "inspect-new-task-model-favorites": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "no-new-session"] },
+  "inspect-new-task-model-favorites": { action: "model-picker", assertions: ["original-project-selected", "matching-provider-only", "two-effort-and-speed-labels", "no-new-session"] },
   "confirm-cross-project-import": { action: "external-import", assertions: ["source-filters", "two-projects-selected", "no-adoption-before-confirmation", "running-batch-visible"] },
   "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] }
 } as const;
@@ -711,6 +711,12 @@ async function runNativeScenario(): Promise<void> {
   const openNew = await waitNode(node => node.clickable && node.enabled && (node.contentDescription === "New task"
     || node.contentDescription === "New" || node.text === "New"), "native New task action");
   await interaction("tap", () => tapNode(openNew));
+  const projectLabel = `Project ${profile.displayName} target`;
+  const project = await waitNode(node => node.enabled && node.clickable && node.contentDescription === projectLabel,
+    "original project on the new-task form");
+  await interaction("tap", () => tapNode(project));
+  await waitNode(node => node.contentDescription === projectLabel && (node.selected === true || node.checked === true),
+    "selected original project on the new-task form");
   await tap("Model", true);
   await inspectAndroidModelFavorites("new-task-model-favorites");
   const tasks = await manager.clients.session.listSessions({ targetId: current.targetId(profile.id) });
@@ -718,6 +724,7 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
 
   await beginStep("confirm-cross-project-import");
+  await tap("Model", true);
   await tap("Back to Tasks", true);
   await tap("Open menu");
   await tap("Settings", true);
@@ -762,8 +769,10 @@ async function runNativeScenario(): Promise<void> {
 }
 
 async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-task-model-favorites"): Promise<AndroidUiNode> {
-  const filter = await waitNode(node => node.enabled && node.clickable && /^Show models: .*\btest\b/iu.test(node.contentDescription ?? ""),
-    "Test provider in the native model source filters");
+  const testProvider = (node: AndroidUiNode) => node.enabled && node.clickable
+    && /^Show models: .*\btest\b/iu.test(node.contentDescription ?? "");
+  const label = "Test provider in the native model source filters";
+  const filter = await (name === "new-task-model-favorites" ? scrollToNode(testProvider, label) : waitNode(testProvider, label));
   await interaction("tap", () => tapNode(filter));
   await waitNode(node => node.contentDescription === filter.contentDescription && node.selected === true, "selected native provider filter");
   const saved = (node: AndroidUiNode) => node.enabled && node.clickable && /Test Text.*Saved favorite/u.test(node.contentDescription ?? "");
