@@ -222,6 +222,76 @@ function responsesEvents(body: string): Record<string, unknown>[] {
 
 describe("Managed Provider native proxy", () => {
   it.each([
+    { protocol: "anthropic-messages", modelId: "claude-opus-4-7", path: "/zen/v1/messages", legacy: false },
+    { protocol: "anthropic-messages", modelId: "claude-opus-4-7", path: "/zen/v1/messages", legacy: true },
+    { protocol: "openai-completions", modelId: "amazon-ergo-1.0", path: "/inference/openai/v1/chat/completions", legacy: true },
+    { protocol: "openai-responses", modelId: "tinsel-alpha-free", path: "/inference/openai/v1/responses", legacy: true }
+  ] as const)("sends saved Zen $protocol to the declared path (legacy authorization flag: $legacy)", async ({ protocol, modelId, path, legacy }) => {
+    const origin = "https://opencode.ai", baseUrl = origin + "/zen/v1";
+    const openai = origin + "/inference/openai/v1";
+    const messages = protocol === "anthropic-messages";
+    const f = await fixture(false, protocol, "saved-zen", null, messages ? protocol : undefined, { baseUrl, modelId });
+    const { backendId, providerId } = f.owner;
+    try {
+      await f.providers.upsertConfiguration({
+        providerId, displayName: "OpenCode Zen", kind: "custom_endpoint", enabled: true,
+        expectedVersion: f.providers.get(backendId, providerId).version,
+        runtimes: [{ backendId, credentialOrigin: origin, credentialBindings: { PROVIDER_KEY: "credential-0" },
+          provider: { id: providerId, api: "openai-completions", baseUrl, apiKeyEnv: "PROVIDER_KEY", catalogPresetId: "opencode",
+            ...(legacy ? { authHeader: true } : {}),
+            models: [
+              { id: "claude-opus-4-7", api: "anthropic-messages", baseUrl: origin + "/zen" },
+              { id: "amazon-ergo-1.0", api: "openai-completions", baseUrl: openai },
+              { id: "tinsel-alpha-free", api: "openai-responses", baseUrl: openai }
+            ] } }]
+      });
+      expect(f.providers.get(backendId, providerId).provider.authHeader).toBe(legacy ? true : undefined);
+      const binding = await f.port.prepare(f.owner);
+      expect(binding.protocol).toBe(protocol);
+      const lease = await binding.activate({ operationId: "saved-zen-turn", signal: new AbortController().signal, assertCurrent() {} });
+      try {
+        const prompt = "Use the saved Zen model.";
+        const answer = "Reply from the original Zen route.";
+        const delta = { type: "response.output_text.delta", delta: answer };
+        switch (protocol) {
+          case "anthropic-messages":
+            f.respondWith(chatEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: answer } })
+              + chatEvent({ type: "message_stop" }));
+            break;
+          case "openai-completions":
+            f.respondWith(chatEvent({ id: "zen-chat", choices: [{ index: 0, delta: { content: answer }, finish_reason: null }] })
+              + chatEvent({ id: "zen-chat", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) + "data: [DONE]\n\n");
+            break;
+          case "openai-responses":
+            f.respondWith(chatEvent(delta) + chatEvent({ type: "response.completed",
+              response: { id: "zen-responses", model: modelId, status: "completed", output: [] } }));
+            break;
+        }
+        const user = { role: "user", content: prompt };
+        const send = () => fetch(binding.baseUrl + (messages ? "/v1/messages" : "/responses"), {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(messages ? { "x-api-key": f.token } : { authorization: `Bearer ${f.token}` }) },
+          body: JSON.stringify({ model: modelId, stream: true, ...(messages ? { messages: [user], max_tokens: 100 } : { input: prompt }) })
+        });
+        const response = await send();
+        expect(response.status).toBe(200);
+        expect(responsesEvents(await response.text())).toEqual(expect.arrayContaining(messages
+          ? [{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: answer } }, { type: "message_stop" }]
+          : [expect.objectContaining(delta), expect.objectContaining({ type: "response.completed" })]));
+        expect(f.received).toEqual([{ path, model: modelId, authorization: messages ? undefined : "Bearer first-private-provider-credential" }]);
+        expect(f.forwardedClaudeKeys).toEqual([messages ? "first-private-provider-credential" : undefined]);
+        expect(f.forwardedProxyTokens).toEqual([undefined]);
+        expect(f.receivedBodies[0]).toMatchObject({ model: modelId, stream: true,
+          ...(protocol === "openai-responses" ? { input: prompt } : { messages: [user] }) });
+        expect(f.nativeReceived).toEqual([]);
+        await f.credentials.delete("credential-0");
+        expect((await send()).ok).toBe(false);
+        expect(f.received).toHaveLength(1);
+      } finally { lease.release(); binding.dispose(); }
+    } finally { await f.dispose(); }
+  });
+
+  it.each([
     { protocol: "anthropic-messages" as const, client: "anthropic-messages" as const, baseUrl: "https://tokenrhythm.studio", path: "/v1/messages", priced: true },
     { protocol: "anthropic-messages" as const, client: "anthropic-messages" as const, baseUrl: "https://tokenrhythm.studio", path: "/private/messages", priced: false },
     { protocol: "openai-responses" as const, client: undefined, baseUrl: "https://tokenrhythm.studio/v1", path: "/v1/responses", priced: false }
