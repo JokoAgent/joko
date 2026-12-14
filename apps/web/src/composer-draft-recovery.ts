@@ -35,6 +35,9 @@ export function mergeRejectedComposerDraft(input: ComposerDraft, current: Compos
     deliveryMode: current?.deliveryMode ?? input.deliveryMode,
     mentions,
     inlineMentionRanges,
+    ...(restoredText.trim() !== "" && (input.voiceDictation === true || current?.voiceDictation === true)
+      ? { voiceDictation: true }
+      : {}),
     attachments: mergeDraftItemsById(input.attachments, current?.attachments ?? []),
     browserComments: mergeDraftItemsById(input.browserComments ?? [], current?.browserComments ?? []),
     ...((current?.extraDirectoryIds ?? input.extraDirectoryIds) === undefined

@@ -100,7 +100,8 @@ export async function flushPairedDraftOutbox(
       // Only the ordinary first message is shared. Creation settings stay in this browser.
       const body = await encodeNewComposerDraft({ text: draft.text, editorDocument: draft.editorDocument, attachments: draft.attachments,
         mentions: draft.mentions, inlineMentionRanges: draft.inlineMentionRanges, browserComments: draft.browserComments,
-        builtinSkillIntent: draft.builtinSkillIntent, deliveryMode: "prompt" }, signal);
+        builtinSkillIntent: draft.builtinSkillIntent, deliveryMode: "prompt",
+        ...(draft.voiceDictation === true ? { voiceDictation: true } : {}) }, signal);
       const port = active() && newComposer.open();
       if (port) await publishSavedDraft(undefined, body, port, active, next => local.newComposerCheckpoint(profile, next, row));
     } catch (error) {

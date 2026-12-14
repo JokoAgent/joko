@@ -1376,7 +1376,8 @@ export function toProtoInputContent(input: PromptInput): InputContent {
       end: range.end,
       mentionIndex: range.mentionIndex
     })),
-    messageReferences: messageReferences.map((reference) => message<contract.InputMessageReference>("joko.v1.InputMessageReference", reference))
+    messageReferences: messageReferences.map((reference) => message<contract.InputMessageReference>("joko.v1.InputMessageReference", reference)),
+    ...(input.voiceDictation === true && input.text.trim() !== "" ? { voiceDictation: true } : {})
   });
 }
 
@@ -1484,7 +1485,8 @@ export function fromProtoInputContent(
     ...(content?.quotesEncoded === true ? { quotesEncoded: true } : {}),
     ...(pastedTextRanges.length === 0 ? {} : { pastedTextRanges }),
     ...(mentionRanges.length === 0 ? {} : { mentionRanges }),
-    ...(messageReferences.length === 0 ? {} : { messageReferences })
+    ...(messageReferences.length === 0 ? {} : { messageReferences }),
+    ...(content?.voiceDictation === true && joinedText.trim() !== "" ? { voiceDictation: true as const } : {})
   };
 }
 

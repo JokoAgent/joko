@@ -317,7 +317,8 @@ export function composerDraftService(
         draft = create(PairedComposerDraftSchema, { spans: patch.spans, files, sessionMentions: patch.sessionMentions,
           artifactMentions: patch.artifactMentions, workspaceMentions: patch.workspaceMentions, resourceMentions: patch.resourceMentions,
           ...(patch.replyQuote ? { replyQuote: patch.replyQuote } : {}),
-          ...(patch.todoQuote ? { todoQuote: patch.todoQuote } : {}) });
+          ...(patch.todoQuote ? { todoQuote: patch.todoQuote } : {}),
+          ...(patch.voiceDictation === true ? { voiceDictation: true } : {}) });
       }
       if (draft) {
         assertEditorReferenceSupport(request, draft);

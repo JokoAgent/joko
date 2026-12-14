@@ -2791,7 +2791,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           quotesEncoded: serialized.quotesEncoded,
           pastedTextRanges: shiftedPasteRanges,
           mentionRanges,
-          messageReferences
+          messageReferences,
+          ...(draft.voiceDictation === true && text.trim() !== "" ? { voiceDictation: true } : {})
         },
         deliveryMode: deliveryMode(draft.deliveryMode),
         ...(admission.providerGroupRebalance === undefined ? {} : { providerGroupRebalance: admission.providerGroupRebalance }),
@@ -24159,7 +24160,8 @@ function editedQueueInput(original: InputContent, edit: QueueItemTextEditView): 
     ...(original.todoQuote ? { todoQuote: original.todoQuote } : {}),
     quotesEncoded: false,
     pastedTextRanges: pastedTextRanges.map((range) => create(InlineTextRangeSchema, range)),
-    mentionRanges: ranges.map(range => create(InputMentionRangeSchema, range))
+    mentionRanges: ranges.map(range => create(InputMentionRangeSchema, range)),
+    ...(original.voiceDictation === true && edit.text.trim() !== "" ? { voiceDictation: true } : {})
   });
 }
 

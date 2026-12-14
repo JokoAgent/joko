@@ -173,6 +173,15 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   readonly onCompact?: () => void;
 }): JSX.Element {
   const [text, setText] = useState("");
+  const [voiceDictation, setVoiceDictation] = useState(false);
+  const voiceDictationRef = useRef(false);
+  const updateVoiceDictation = useCallback((next: boolean) => {
+    voiceDictationRef.current = next;
+    setVoiceDictation(next);
+  }, []);
+  useLayoutEffect(() => {
+    if (text.trim() === "" && voiceDictationRef.current) updateVoiceDictation(false);
+  }, [text, updateVoiceDictation]);
   const [prewarmInputOwner, setPrewarmInputOwner] = useState<object>();
   const sourceKey = taskSourceKey(controller.state.taskSource ?? { kind: "own" });
   const provisionalGeneration = session.provisionalDraftId === undefined ? undefined : session.generation;
@@ -562,6 +571,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         const ranges = remapComposerInlineMentionReplacement(inlineMentionRangesRef.current, fence.from, fence.to, applied.caret - fence.from);
         editorDocumentRef.current = applied.document; textRef.current = applied.text;
         setEditorDocument(applied.document); setText(applied.text); replaceInlineMentionRanges(ranges);
+        if (applied.text.trim() !== "") updateVoiceDictation(true);
         const nextMentions = composerMentionsFromRanges(mentionsRef.current, ranges);
         mentionsRef.current = nextMentions; setMentions(nextMentions);
         voiceCaretRef.current = applied.caret;
@@ -639,10 +649,11 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   partnerTodoQuoteRef.current = partnerTodoQuote;
   const pairedInput = useMemo<ComposerDraft>(() => ({
     text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds,
+    ...(voiceDictation && text.trim() !== "" ? { voiceDictation: true } : {}),
     ...(partnerReplyQuote ? { replyQuote: partnerReplyQuote } : {}),
     ...(partnerTodoQuote ? { todoQuote: { partnerId: partnerTodoQuote.partnerId, todoId: partnerTodoQuote.todoId, revision: partnerTodoQuote.revision, title: partnerTodoQuote.title } } : {}),
     deliveryMode: draftDeliveryMode ?? deliveryMode, builtinSkillIntent: builtinSkillIntentForText(text, builtinSkillIntentRef.current)
-  }), [text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds, partnerReplyQuote, partnerTodoQuote, deliveryMode, draftDeliveryMode]);
+  }), [text, voiceDictation, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds, partnerReplyQuote, partnerTodoQuote, deliveryMode, draftDeliveryMode]);
   const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
   const pairedLabels = draftLabels(controller.state.effectiveLocale);
   const partnerDraftEligible = !partnerPresentation || partnerConversation?.editable === true;
@@ -686,6 +697,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         revokeAttachments(attachmentsRef.current);
         attachmentsRef.current = files; editorDocumentRef.current = document; textRef.current = next.text;
         setAttachments(files); setEditorDocument(document); setText(next.text);
+        updateVoiceDictation(next.voiceDictation === true && next.text.trim() !== "");
         setMentions(next.mentions); replaceInlineMentionRanges(next.inlineMentionRanges ?? []);
         partnerConversationRef.current?.setReplyQuote?.(next.replyQuote);
         partnerConversationRef.current?.setTodoQuote?.(next.todoQuote);
@@ -738,6 +750,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     hydratedDraftRevisionRef.current = 0;
     textRef.current = "";
     setText("");
+    updateVoiceDictation(false);
     setEditorDocument(emptyComposerDocument());
     setDeliveryMode(undefined);
     setMentions([]);
@@ -784,6 +797,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         setEditorDocument(restoredDocument);
         textRef.current = restoredText;
         setText(restoredText);
+        updateVoiceDictation(draft?.voiceDictation === true && restoredText.trim() !== "");
         setMentions(restoredMentions);
         replaceInlineMentionRanges(restoreComposerInlineMentionRanges(restoredText, restoredMentions, draft?.inlineMentionRanges));
         setExtraDirectoryIds(draft?.extraDirectoryIds === undefined
@@ -1103,6 +1117,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const owner = guard.capture(session.id);
     const draft = {
       text,
+      ...(voiceDictation && text.trim() !== "" ? { voiceDictation: true } : {}),
       ...(partnerReplyQuote ? { replyQuote: partnerReplyQuote } : {}),
       ...(partnerTodoQuote ? { todoQuote: { partnerId: partnerTodoQuote.partnerId, todoId: partnerTodoQuote.todoId, revision: partnerTodoQuote.revision, title: partnerTodoQuote.title } } : {}),
       builtinSkillIntent: builtinSkillIntentForText(text, builtinSkillIntentRef.current),
@@ -1144,7 +1159,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => {
       ownerWindow.clearTimeout(timer);
     };
-  }, [controller.saveDraft, attachments, browserComments, deliveryMode, draftDeliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, partnerReplyQuote, partnerTodoQuote, partnerDraftEligible, readOnly, rewindDraftContinuation, session.id, session.generation, session.backendId, session.targetId, session.composerDraftSync, guest, effectiveBashMode, voiceActive, submissionKind, text, voiceDictionaryOwnerKey]);
+  }, [controller.saveDraft, attachments, browserComments, deliveryMode, draftDeliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, partnerReplyQuote, partnerTodoQuote, partnerDraftEligible, readOnly, rewindDraftContinuation, session.id, session.generation, session.backendId, session.targetId, session.composerDraftSync, guest, effectiveBashMode, voiceActive, voiceDictation, submissionKind, text, voiceDictionaryOwnerKey]);
 
   useEffect(() => {
     const continuation = rewindDraftContinuation;
@@ -1410,6 +1425,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       historyDraftRef.current = undefined;
       hydratedHistoryDraftRef.current = undefined;
     } else {
+      updateVoiceDictation(false);
       setMentions([]);
       replaceInlineMentionRanges([]);
       hydratedHistoryDraftRef.current = composerHistoryDraftSignature(nextEntry.editorDocument);
@@ -2198,8 +2214,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const sourceAttachments = [...attachments];
     const sourceBrowserComments = [...browserComments];
     const sourceExtraDirectoryIds = extraDirectoriesSupported ? extraDirectoryIds : undefined;
+    const sourceVoiceDictation = voiceDictationRef.current && sourceText.trim() !== "";
     const sourceBuiltinSkillIntent = builtinSkillIntentForText(sourceText, builtinSkillIntentRef.current);
     const sourceInput: ComposerDraft = { text: sourceText,
+      ...(sourceVoiceDictation ? { voiceDictation: true } : {}),
       ...(sourceReplyQuote ? { replyQuote: sourceReplyQuote } : {}),
       ...(sourceTodoQuote ? { todoQuote: { partnerId: sourceTodoQuote.partnerId, todoId: sourceTodoQuote.todoId, revision: sourceTodoQuote.revision, title: sourceTodoQuote.title } } : {}),
       builtinSkillIntent: sourceBuiltinSkillIntent, editorDocument: sourceEditorDocument, attachments: sourceAttachments,
@@ -2226,6 +2244,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     mentionsRef.current = [];
     setEditorDocument(clearedDocument);
     setText("");
+    updateVoiceDictation(false);
     setDeliveryMode(undefined);
     setMentions([]);
     replaceInlineMentionRanges([]);
@@ -2253,6 +2272,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       const current: ComposerDraft = ownsLiveComposer
         ? {
             text: textRef.current,
+            ...(voiceDictationRef.current && textRef.current.trim() !== "" ? { voiceDictation: true } : {}),
             builtinSkillIntent: builtinSkillIntentRef.current,
             editorDocument: editorDocumentRef.current,
             deliveryMode,
@@ -2264,6 +2284,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         : await sourceController.readDraft(sourceSessionId) ?? clearedDraft;
       const restoredDraft = mergeRejectedComposerDraft({
         text: sourceText,
+        ...(sourceVoiceDictation ? { voiceDictation: true } : {}),
         builtinSkillIntent: sourceBuiltinSkillIntent,
         editorDocument: sourceEditorDocument, deliveryMode: sourceDeliveryMode, mentions: sourceMentions, inlineMentionRanges: sourceMentionRanges,
         attachments: sourceAttachments, browserComments: sourceBrowserComments, extraDirectoryIds: sourceExtraDirectoryIds
@@ -2279,6 +2300,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         browserCommentsRef.current = restoredDraft.browserComments;
         setEditorDocument(restoredDraft.editorDocument);
         setText(restoredDraft.text);
+        updateVoiceDictation(restoredDraft.voiceDictation === true && restoredDraft.text.trim() !== "");
         setMentions(restoredDraft.mentions);
         replaceInlineMentionRanges(restoredDraft.inlineMentionRanges);
         setExtraDirectoryIds(restoredDraft.extraDirectoryIds);
@@ -3643,6 +3665,7 @@ export function sameObjectiveInvocationDraft(left: ComposerDraft, right: Compose
     const document = normalizeComposerDocument(draft.editorDocument, draft.text);
     return {
       text: composerDocumentPlainText(document),
+      voiceDictation: draft.voiceDictation === true,
       editorDocument: document,
       deliveryMode: draft.deliveryMode,
       mentions: draft.mentions,

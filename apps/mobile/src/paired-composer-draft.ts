@@ -239,6 +239,10 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
       body.files.push(create(ComposerDraftFileSchema, { name: a.fileName, mediaType: a.mediaType, data: owned.bytes }));
     }
   }
+  if (source.voiceDictation === true
+    && body.spans.some(span => (span.value.case === "text" || span.value.case === "pastedText") && span.value.value.trim() !== "")) {
+    body.voiceDictation = true;
+  }
   return body.spans.length || body.files.length || body.replyQuote || body.todoQuote ? body : undefined;
 }
 
@@ -410,6 +414,7 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
         ...emptyMobileComposerDraft(),
         ...(replyQuote === undefined ? {} : { replyQuote }),
         ...(todoQuote === undefined ? {} : { todoQuote }),
+        ...(body?.voiceDictation === true && text.trim() !== "" ? { voiceDictation: true as const } : {}),
         text,
         atoms,
         attachments,

@@ -139,6 +139,7 @@ message PairedComposerDraft {
   repeated ComposerDraftResourceMention resource_mentions = 6;
   ComposerDraftPartnerReplyQuote reply_quote = 7;
   ComposerDraftPartnerTodoQuote todo_quote = 8;
+  optional bool voice_dictation = 9;
 }
 
 message ComposerDraftFileChange {
@@ -159,6 +160,7 @@ message ComposerDraftPatch {
   repeated ComposerDraftResourceMention resource_mentions = 7;
   ComposerDraftPartnerReplyQuote reply_quote = 8;
   ComposerDraftPartnerTodoQuote todo_quote = 9;
+  optional bool voice_dictation = 10;
 }
 
 message ComposerDraftState {

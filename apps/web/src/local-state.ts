@@ -2333,7 +2333,8 @@ export function normalizeNewSessionLocalDraft(value: unknown): NewSessionLocalDr
     ...(inlineMentionRanges.length === 0 ? {} : { inlineMentionRanges }),
     attachments,
     browserComments,
-    ...(extraDirectoryIds === undefined ? {} : { extraDirectoryIds })
+    ...(extraDirectoryIds === undefined ? {} : { extraDirectoryIds }),
+    ...(record["voiceDictation"] === true && record["text"].trim() !== "" ? { voiceDictation: true } : {})
   };
 }
 
@@ -3013,6 +3014,7 @@ function persistComposerDraft(draft: ComposerDraft): PersistedComposerDraft {
     ...(inlineMentionRanges.length === 0 ? {} : { inlineMentionRanges }),
     ...(draft.editorDocument === undefined ? {} : { editorDocument }),
     ...(extraDirectoryIds === undefined ? {} : { extraDirectoryIds }),
+    ...(draft.voiceDictation === true && draft.text.trim() !== "" ? { voiceDictation: true } : {}),
     attachments: draft.attachments.map(persistAttachment),
     browserComments: browserComments.map(item => ({ ...item, screenshot: persistAttachment(item.screenshot) }))
   };
@@ -3038,7 +3040,8 @@ function restoreComposerDraft(persisted: PersistedComposerDraft): ComposerDraft 
     ...(persisted.editorDocument === undefined ? {} : { editorDocument }),
     attachments: restorePersistedAttachments(persisted.attachments),
     browserComments: restorePersistedBrowserComments(persisted.browserComments),
-    ...(extraDirectoryIds === undefined ? {} : { extraDirectoryIds })
+    ...(extraDirectoryIds === undefined ? {} : { extraDirectoryIds }),
+    ...(persisted.voiceDictation === true && persisted.text.trim() !== "" ? { voiceDictation: true } : {})
   };
 }
 

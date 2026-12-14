@@ -147,6 +147,35 @@ describe("composer voice dictionary observation", () => {
     }] }));
     expect(controller.applyVoiceInputDictionaryLearning).not.toHaveBeenCalled();
   });
+
+  it("marks voiceDictation on dictated and edited drafts, clears it when emptied, and does not leak to subsequent typed sends", async () => {
+    const view = await mount("", vi.fn(async () => ({ actions: [] })));
+    // Edit dictated text -> voiceDictation remains true.
+    await view.edit("voice kit edited");
+    await act(async () => { view.host.querySelector<HTMLButtonElement>(".send-button")!.click(); await Promise.all(view.actions); });
+    expect(view.controller.send).toHaveBeenLastCalledWith(
+      session.id,
+      expect.objectContaining({ text: "voice kit edited", voiceDictation: true }),
+      { expectedGeneration: session.generation }
+    );
+
+    // Subsequent plain typed send -> voiceDictation is not set.
+    await view.edit("plain typed follow-up");
+    await act(async () => { view.host.querySelector<HTMLButtonElement>(".send-button")!.click(); await Promise.all(view.actions); });
+    expect(view.controller.send).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(view.controller.send).mock.calls[1]?.[1]?.voiceDictation).toBeUndefined();
+
+    // Dictate again, clear the draft to empty, then type manually -> voiceDictation is cleared.
+    const micButton = view.host.querySelector<HTMLButtonElement>('button[aria-label="voice.start"]')!;
+    await act(async () => micButton.click());
+    expect(view.host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("voice kit");
+    await view.edit("");
+    await view.edit("typed from scratch");
+    await act(async () => { view.host.querySelector<HTMLButtonElement>(".send-button")!.click(); await Promise.all(view.actions); });
+    expect(view.controller.send).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(view.controller.send).mock.calls[2]?.[1]).toMatchObject({ text: "typed from scratch" });
+    expect(vi.mocked(view.controller.send).mock.calls[2]?.[1]?.voiceDictation).toBeUndefined();
+  });
 });
 
 async function mount(initialText: string, advice: AppController["adviseVoiceInputDictionaryEdit"], guest = false): Promise<{

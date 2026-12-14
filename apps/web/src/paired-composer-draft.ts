@@ -204,6 +204,10 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal,
       body.files.push(create(ComposerDraftFileSchema, { name: item.file.name, mediaType, data: new Uint8Array(await item.file.arrayBuffer()) }));
     }
   }
+  if (source.voiceDictation === true
+    && body.spans.some(span => (span.value.case === "text" || span.value.case === "pastedText") && span.value.value.trim() !== "")) {
+    body.voiceDictation = true;
+  }
   return body.spans.length || body.files.length || body.replyQuote || body.todoQuote ? body : undefined;
 }
 
@@ -554,8 +558,10 @@ export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMo
     revision: body.todoQuote.revision,
     title: body.todoQuote.title
   };
-  return { text: composerDocumentPlainText(editorDocument), editorDocument, attachments, deliveryMode, mentions: restored?.mentions ?? [],
+  const plainText = composerDocumentPlainText(editorDocument);
+  return { text: plainText, editorDocument, attachments, deliveryMode, mentions: restored?.mentions ?? [],
     ...(replyQuote === undefined ? {} : { replyQuote }),
     ...(todoQuote === undefined ? {} : { todoQuote }),
+    ...(body?.voiceDictation === true && plainText.trim() !== "" ? { voiceDictation: true } : {}),
     ...(restored === undefined ? {} : { inlineMentionRanges: restored.inlineMentionRanges }) };
 }

@@ -189,6 +189,7 @@ export interface MobileComposerSlashCommandMark {
 export interface MobileComposerDraft {
   readonly replyQuote?: MobilePartnerReplyQuote;
   readonly todoQuote?: MobilePartnerTodoQuote;
+  readonly voiceDictation?: true;
   readonly text: string;
   readonly mentions: readonly MobileComposerMention[];
   readonly atoms: readonly MobileComposerAtom[];
@@ -391,7 +392,8 @@ export function normalizeMobileComposerDraft(value: MobileComposerDraft): Mobile
   const attachments = normalizeMobileComposerAttachmentSet(value.attachments);
   const draft = { text: value.text, mentions, atoms, slashCommands, attachments,
     ...(value.replyQuote ? { replyQuote: normalizeMobileReplyQuote(value.replyQuote) } : {}),
-    ...(value.todoQuote ? { todoQuote: normalizeMobileTodoQuote(value.todoQuote) } : {}) };
+    ...(value.todoQuote ? { todoQuote: normalizeMobileTodoQuote(value.todoQuote) } : {}),
+    ...(value.voiceDictation === true && value.text.trim() !== "" ? { voiceDictation: true as const } : {}) };
   serializeMobileComposerText(draft);
   return draft;
 }
@@ -402,6 +404,7 @@ export function cloneMobileComposerDraft(draft: MobileComposerDraft): MobileComp
     text: exact.text,
     ...(exact.replyQuote ? { replyQuote: { ...exact.replyQuote } } : {}),
     ...(exact.todoQuote ? { todoQuote: { ...exact.todoQuote } } : {}),
+    ...(exact.voiceDictation === true ? { voiceDictation: true as const } : {}),
     mentions: exact.mentions.map((mention) => mention.kind === "workspace" && mention.lineRange !== undefined
       ? { ...mention, lineRange: { ...mention.lineRange } }
       : { ...mention }),
@@ -414,7 +417,9 @@ export function cloneMobileComposerDraft(draft: MobileComposerDraft): MobileComp
 export function mobileComposerDraftsEqual(left: MobileComposerDraft, right: MobileComposerDraft): boolean {
   const first = normalizeMobileComposerDraft(left);
   const second = normalizeMobileComposerDraft(right);
-  return JSON.stringify(first.todoQuote) === JSON.stringify(second.todoQuote) && JSON.stringify(first.replyQuote) === JSON.stringify(second.replyQuote) && first.text === second.text && first.mentions.length === second.mentions.length
+  return JSON.stringify(first.todoQuote) === JSON.stringify(second.todoQuote) && JSON.stringify(first.replyQuote) === JSON.stringify(second.replyQuote)
+    && (first.voiceDictation === true) === (second.voiceDictation === true)
+    && first.text === second.text && first.mentions.length === second.mentions.length
     && first.atoms.length === second.atoms.length
     && first.slashCommands.length === second.slashCommands.length
     && first.attachments.length === second.attachments.length
@@ -899,6 +904,7 @@ export function appendPlainTextToMobileComposer(draft: MobileComposerDraft, addi
     text: `${current.text}${separator}${addition}`,
     ...(current.replyQuote ? { replyQuote: current.replyQuote } : {}),
     ...(current.todoQuote ? { todoQuote: current.todoQuote } : {}),
+    ...(current.voiceDictation === true ? { voiceDictation: true as const } : {}),
     mentions: current.mentions,
     atoms: current.atoms,
     slashCommands: current.slashCommands,
@@ -953,6 +959,7 @@ export function prependMobileComposerDraft(
     text: `${source.text}${separator}${existing.text}`,
     ...((existing.replyQuote ?? source.replyQuote) ? { replyQuote: existing.replyQuote ?? source.replyQuote } : {}),
     ...(todoQuote ? { todoQuote } : {}),
+    ...(existing.voiceDictation === true || source.voiceDictation === true ? { voiceDictation: true as const } : {}),
     mentions,
     atoms,
     slashCommands,
@@ -980,6 +987,7 @@ export function mobileComposerDraftWithoutPrefix(
       text: existing.text,
       ...(existing.replyQuote ? { replyQuote: existing.replyQuote } : {}),
       ...(existing.todoQuote ? { todoQuote: existing.todoQuote } : {}),
+      ...(existing.voiceDictation === true ? { voiceDictation: true as const } : {}),
       mentions: existing.mentions,
       atoms: existing.atoms,
       slashCommands: existing.slashCommands,
@@ -1003,6 +1011,7 @@ export function mobileComposerDraftWithoutPrefix(
     text: source.text,
     ...(existing.replyQuote ? { replyQuote: existing.replyQuote } : {}),
     ...(existing.todoQuote ? { todoQuote: existing.todoQuote } : {}),
+    ...(source.voiceDictation === true && existing.voiceDictation === true ? { voiceDictation: true as const } : {}),
     mentions: sourceMentions,
     atoms: sourceAtoms,
     slashCommands: sourceSlashCommands,
@@ -1080,7 +1089,8 @@ export function mobileComposerInput(draft: MobileComposerDraft): InputContent {
     quotesEncoded: exact.atoms.some(isMobileComposerQuoteAtom),
     pastedTextRanges: serialized.pastedTextRanges.map((range) => create(InlineTextRangeSchema, range)),
     messageReferences: serialized.messageReferences.map((range) => create(InputMessageReferenceSchema, range)),
-    mentionRanges: mentionRanges.map((range) => create(InputMentionRangeSchema, range))
+    mentionRanges: mentionRanges.map((range) => create(InputMentionRangeSchema, range)),
+    ...(exact.voiceDictation === true && serialized.text.trim() !== "" ? { voiceDictation: true } : {})
   });
 }
 
@@ -1193,7 +1203,8 @@ export function restoreMobileComposerInput(input: InputContent, source: {
   });
   return normalizeMobileComposerDraft({ text, mentions, atoms, attachments: [], slashCommands: [],
     ...(input.replyQuote ? { replyQuote: normalizeMobileReplyQuote({ ...input.replyQuote, generation: input.replyQuote.generation.toString() }) } : {}),
-    ...(input.todoQuote ? { todoQuote: normalizeMobileTodoQuote({ ...input.todoQuote, revision: input.todoQuote.revision.toString() }) } : {}) });
+    ...(input.todoQuote ? { todoQuote: normalizeMobileTodoQuote({ ...input.todoQuote, revision: input.todoQuote.revision.toString() }) } : {}),
+    ...(input.voiceDictation === true && text.trim() !== "" ? { voiceDictation: true as const } : {}) });
 }
 
 export function mobileInputSummary(input: InputContent | undefined, typedMetadataTrusted = true): string {
@@ -1266,6 +1277,7 @@ export function replaceMobileComposerRange(
     text,
     ...(exact.replyQuote ? { replyQuote: exact.replyQuote } : {}),
     ...(exact.todoQuote ? { todoQuote: exact.todoQuote } : {}),
+    ...(exact.voiceDictation === true ? { voiceDictation: true as const } : {}),
     mentions,
     atoms,
     slashCommands,
@@ -1315,6 +1327,7 @@ function insertMobileComposerMention(
     text: result.draft.text,
     ...(result.draft.replyQuote ? { replyQuote: result.draft.replyQuote } : {}),
     ...(result.draft.todoQuote ? { todoQuote: result.draft.todoQuote } : {}),
+    ...(result.draft.voiceDictation === true ? { voiceDictation: true as const } : {}),
     mentions,
     atoms: result.draft.atoms,
     slashCommands: result.draft.slashCommands,
@@ -1346,6 +1359,7 @@ function insertMobileComposerAtom(
     text: result.draft.text,
     ...(result.draft.replyQuote ? { replyQuote: result.draft.replyQuote } : {}),
     ...(result.draft.todoQuote ? { todoQuote: result.draft.todoQuote } : {}),
+    ...(result.draft.voiceDictation === true ? { voiceDictation: true as const } : {}),
     mentions: result.draft.mentions,
     atoms,
     slashCommands: result.draft.slashCommands,

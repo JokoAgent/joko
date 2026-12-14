@@ -5999,6 +5999,7 @@ export interface NewSessionLocalDraft {
   readonly attachments: readonly AttachmentDraft[];
   readonly browserComments?: readonly BrowserCommentDraftItem[];
   readonly extraDirectoryIds?: readonly string[];
+  readonly voiceDictation?: boolean;
 }
 
 interface ComposerTokenMentionBaseDraft {
@@ -6159,6 +6160,8 @@ export interface ComposerDraft {
   readonly deliveryMode: DeliveryMode;
   /** Explicit per-turn directory selection. Undefined follows Session defaults; [] grants none. */
   readonly extraDirectoryIds?: readonly string[];
+  /** True when the draft text was produced wholly or partly by voice dictation. */
+  readonly voiceDictation?: boolean;
 }
 
 export interface PartnerReplyQuoteView {

@@ -222,6 +222,10 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
       || tq.title.length === 0 || tq.title.length > 300 || loneSurrogateRe.test(tq.title)) throw invalid();
     chars += tq.title.length;
   }
+  if (body.voiceDictation === false) throw invalid();
+  if (body.voiceDictation === true && !body.spans.some(span => (span.value.case === "text" || span.value.case === "pastedText") && span.value.value.trim() !== "")) {
+    throw invalid();
+  }
   if (chars > 256 * 1024) throw invalid();
   const mentions = [body.sessionMentions, body.artifactMentions, body.workspaceMentions, body.resourceMentions];
   if (mentions.some(list => list.length > 0)) {

@@ -6,7 +6,9 @@ import {
   insertMobileSessionMention,
   markMobileComposerSlashCommand,
   mobileComposerDraftsEqual,
-  plainTextMobileComposerDraft
+  mobileComposerInput,
+  plainTextMobileComposerDraft,
+  replaceMobileComposerRange
 } from "./mobile-composer-document";
 import { applyMobileVoiceTranscript, rollbackMobileVoiceTranscript } from "./mobile-voice-draft";
 
@@ -142,5 +144,44 @@ describe("mobile voice draft projection", () => {
     const restored = rollbackMobileVoiceTranscript(updated.draft!, updated.context!);
     expect(restored).toBeDefined();
     expect(mobileComposerDraftsEqual(restored!.draft, base)).toBe(true);
+  });
+
+  it("tracks voiceDictation across dictation, manual edits, InputContent serialization, clearing, and rollback", () => {
+    const typed = plainTextMobileComposerDraft("Draft:");
+    expect(typed.voiceDictation).toBeUndefined();
+    expect(mobileComposerInput(typed).voiceDictation).toBeUndefined();
+
+    const dictated = applyMobileVoiceTranscript(
+      typed,
+      { start: typed.text.length, end: typed.text.length },
+      undefined,
+      " check deploy",
+      true,
+      "draft-voice"
+    );
+    expect(dictated.draft?.voiceDictation).toBe(true);
+    expect(mobileComposerInput(dictated.draft!).voiceDictation).toBe(true);
+
+    // Manual editing preserves voiceDictation while text stays non-empty.
+    const edited = replaceMobileComposerRange(
+      dictated.draft!,
+      { start: dictated.draft!.text.length, end: dictated.draft!.text.length },
+      " logs"
+    );
+    expect(edited.draft.voiceDictation).toBe(true);
+    expect(mobileComposerInput(edited.draft).voiceDictation).toBe(true);
+
+    // Clearing all text clears voiceDictation.
+    const cleared = replaceMobileComposerRange(
+      edited.draft,
+      { start: 0, end: edited.draft.text.length },
+      ""
+    );
+    expect(cleared.draft.voiceDictation).toBeUndefined();
+
+    // Rolling back a dictation over a previously typed draft restores voiceDictation=undefined.
+    const rolledBack = rollbackMobileVoiceTranscript(dictated.draft!, dictated.context!);
+    expect(rolledBack?.draft.voiceDictation).toBeUndefined();
+    expect(mobileComposerInput(rolledBack!.draft).voiceDictation).toBeUndefined();
   });
 });

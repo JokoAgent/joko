@@ -28,6 +28,7 @@ export interface MobileVoiceDraftInsertionContext {
   })[];
   readonly transcriptPrefix: string;
   readonly transcriptSuffix: string;
+  readonly rollbackVoiceDictation?: true;
   readonly persisted: boolean;
 }
 
@@ -65,7 +66,7 @@ export function applyMobileVoiceTranscript(
         },
         persisted: context.persisted || persist
       },
-      draft: result.draft,
+      draft: normalizeMobileComposerDraft({ ...result.draft, voiceDictation: true }),
       selection: result.selection
     };
   }
@@ -107,9 +108,10 @@ export function applyMobileVoiceTranscript(
       rollbackSlashCommands,
       transcriptPrefix,
       transcriptSuffix,
+      ...(current.voiceDictation === true ? { rollbackVoiceDictation: true as const } : {}),
       persisted: persist
     },
-    draft: result.draft,
+    draft: normalizeMobileComposerDraft({ ...result.draft, voiceDictation: true }),
     selection: result.selection
   };
 }
@@ -148,9 +150,11 @@ export function rollbackMobileVoiceTranscript(
       end: context.insertion.start + relativeEnd
     } as MobileComposerSlashCommandMark;
   });
+  const { voiceDictation: _previousVoiceDictation, ...restoredBase } = restored.draft;
   return {
     draft: normalizeMobileComposerDraft({
-      ...restored.draft,
+      ...restoredBase,
+      ...(context.rollbackVoiceDictation === true ? { voiceDictation: true as const } : {}),
       mentions: [...restored.draft.mentions, ...restoredMentions]
         .sort((left, right) => left.start - right.start || left.end - right.end),
       atoms: [...restored.draft.atoms, ...restoredAtoms]

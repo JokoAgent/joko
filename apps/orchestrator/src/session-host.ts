@@ -3,7 +3,7 @@ import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
 import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, supportsConversationOutput, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
 import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
-  parseNativeModelUsage, parseNativeUsageRequests, type ModelPriceOverride } from "@joko/core";
+  parseNativeModelUsage, parseNativeUsageRequests, VOICE_DICTATION_INPUT_NOTE, type ModelPriceOverride } from "@joko/core";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
@@ -9917,13 +9917,17 @@ export class SessionHost {
       replyQuote: _untrustedReplyQuote,
       todoQuote: _untrustedTodoQuote,
       messagingOrigin: _untrustedMessagingOrigin,
+      voiceDictation: proposedVoiceDictation,
       ...publicProposal
     } = proposed;
+    const preserveVoiceDictation = replayed.text.trim() !== ""
+      && (proposedVoiceDictation === true || current.body.voiceDictation === true);
     return this.canonicalQueuedPrompt(current.sessionId, {
       ...publicProposal,
       text: replayed.text,
       ...attachments,
       ...steer,
+      ...(preserveVoiceDictation ? { voiceDictation: true as const } : {}),
       ...(current.body.replyQuote ? { replyQuote: current.body.replyQuote } : {}),
       ...(current.body.todoQuote ? { todoQuote: current.body.todoQuote } : {}),
       ...(current.body.messagingOrigin ? { messagingOrigin: current.body.messagingOrigin } : {}),
@@ -10170,6 +10174,7 @@ export class SessionHost {
     const {
       sessionReferenceSnapshots: suppliedSnapshots,
       artifactReferenceSnapshots: suppliedArtifactSnapshots,
+      voiceDictation,
       ...publicPrompt
     } = prompt;
     if (sessionMentionIndexes.length === 0) {
@@ -10242,6 +10247,7 @@ export class SessionHost {
           });
     return {
       ...publicPrompt,
+      ...(voiceDictation === true && publicPrompt.text.trim() !== "" ? { voiceDictation: true as const } : {}),
       mentions,
       ...(snapshots.length === 0 ? {} : { sessionReferenceSnapshots: snapshots }),
       ...(artifactSnapshots.length === 0 ? {} : { artifactReferenceSnapshots: artifactSnapshots })
@@ -10401,6 +10407,7 @@ export class SessionHost {
       objectiveContinuation: _objectiveContinuation,
       inputHandoffContinuation: _inputHandoffContinuation,
       messagingOrigin: _messagingOrigin,
+      voiceDictation: _voiceDictation,
       ...adapterPrompt
     } = prompt;
     const sessionMentions = prompt.mentions.flatMap((mention, mentionIndex) => mention.kind === "session"
@@ -18877,9 +18884,20 @@ export class SessionHost {
           if (messageReferenceAppendix !== undefined) {
             dispatchBody = { ...dispatchBody, text: dispatchBody.text + messageReferenceAppendix };
           }
+          const voiceDictationPrefix = !protectedInput
+            && !reviewReadOnly
+            && originalPrompt.voiceDictation === true
+            && originalPrompt.text.trim() !== ""
+            && !originalPrompt.text.trimStart().startsWith("/")
+            && item.body.automaticContinuation === undefined
+            && item.body.objectiveContinuation === undefined
+            && item.body.backgroundCommandContinuation !== true
+            && item.body.inputHandoffContinuation === undefined
+            ? `${VOICE_DICTATION_INPUT_NOTE}\n\n`
+            : "";
           const refreshPrefix = worktreeRefreshText === undefined ? "" : `${worktreeRefreshText}\n\n`;
           const handoffText = preparedHandoff === undefined ? "" : fitSessionHandoffForInput(preparedHandoff, {
-            sessionId, input: refreshPrefix + dispatchBody.text,
+            sessionId, input: voiceDictationPrefix + refreshPrefix + dispatchBody.text,
             targetContextWindow: this.#runtimeHandoffWindow(runtimeContext, runtimeContext.modelSelection),
             compactMode: run.descriptor.source === "schedule",
             ...(sending.adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {})
@@ -18889,7 +18907,7 @@ export class SessionHost {
           }
           let handoffAttached = !!handoffText;
           let handoffPlacement: "before" | "after" = "before";
-          if (handoffText && claimBackend.adapterKind === "pi" && !refreshPrefix && !protectedInput && !reviewReadOnly
+          if (handoffText && claimBackend.adapterKind === "pi" && !refreshPrefix && !voiceDictationPrefix && !protectedInput && !reviewReadOnly
             && item.disposition === "prompt" && dispatchBody.text.trimStart().startsWith("/") && dispatchBody.text === originalPrompt.text
             && !dispatchBody.images.length && !dispatchBody.files.length && !dispatchBody.mentions.length
             && this.isOwnerRunInput(item) && this.isOrdinaryLocalSession(stored)) {
@@ -18908,11 +18926,11 @@ export class SessionHost {
             if (isPureControlSlashCommand(dispatchBody.text)) {
               handoffAttached = false;
               this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
-            } else if (!refreshPrefix && preservesLeadingSlashCommand(dispatchBody.text, claimBackend.adapterKind, sending.adapter instanceof ExtensionAcpAdapter)) {
+            } else if (!refreshPrefix && !voiceDictationPrefix && preservesLeadingSlashCommand(dispatchBody.text, claimBackend.adapterKind, sending.adapter instanceof ExtensionAcpAdapter)) {
               handoffPlacement = "after";
             }
           }
-          const prefix = refreshPrefix + (handoffAttached && handoffPlacement === "before" ? `${handoffText}\n\n` : "");
+          const prefix = voiceDictationPrefix + refreshPrefix + (handoffAttached && handoffPlacement === "before" ? `${handoffText}\n\n` : "");
           if (prefix) {
             dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
               ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),

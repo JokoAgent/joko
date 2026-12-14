@@ -308,6 +308,15 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [storedOneOff, setWtOneOff] = useState(false);
   const [storedUseMainOnce, setWtUseMainOnce] = useState(false);
   const [text, setText] = useState("");
+  const [voiceDictation, setVoiceDictation] = useState(false);
+  const voiceDictationRef = useRef(false);
+  const updateVoiceDictation = useCallback((next: boolean) => {
+    voiceDictationRef.current = next;
+    setVoiceDictation(next);
+  }, []);
+  useLayoutEffect(() => {
+    if (text.trim() === "" && voiceDictationRef.current) updateVoiceDictation(false);
+  }, [text, updateVoiceDictation]);
   const [editorDocument, setEditorDocument] = useState<JSONContent>(emptyComposerDocument);
   const [mentions, setMentions] = useState<readonly ComposerMentionDraft[]>([]);
   const [inlineMentionRanges, setInlineMentionRanges] = useState<readonly ComposerInlineMentionRange[]>([]);
@@ -1117,6 +1126,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         textRef.current = applied.text;
         setEditorDocument(applied.document);
         setText(applied.text);
+        if (applied.text.trim() !== "") updateVoiceDictation(true);
         voiceDictionaryLearning.track(createVoiceInsertedEditTracker({
           fence,
           insertedText: transcript,
@@ -1316,6 +1326,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setEditorDocument(restoredDocument);
       textRef.current = restoredText;
       setText(restoredText);
+      updateVoiceDictation(draft?.voiceDictation === true && restoredText.trim() !== "");
       replaceMentions(restoredMentions, restoredRanges);
       setAttachments((current) => {
         revokeAttachments(current);
@@ -1654,6 +1665,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         refreshRemote: refreshWorktreeRemote
       },
       text,
+      ...(voiceDictation && text.trim() !== "" ? { voiceDictation: true } : {}),
       editorDocument,
       mentions: composerMentionsFromRanges(mentions, inlineMentionRanges),
       inlineMentionRanges,
@@ -1674,7 +1686,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
-    attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, worktreeEnabled, worktreeSourceRef]);
+    attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, voiceDictation, worktreeEnabled, worktreeSourceRef]);
 
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
   const attachmentsAllowed = draftAttachmentsAllowed(draftMedia, attachmentPolicy);
@@ -1807,8 +1819,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const pairedSkillIntent = builtinSkillIntentForText(text, builtinSkillIntentRef.current);
   const pairedInput = useMemo<ComposerDraft>(() => ({
     text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, deliveryMode: "prompt",
+    ...(voiceDictation && text.trim() !== "" ? { voiceDictation: true } : {}),
     builtinSkillIntent: pairedSkillIntent
-  }), [text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, pairedSkillIntent]);
+  }), [text, voiceDictation, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, pairedSkillIntent]);
   const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
   const pairedLabels = draftLabels(controller.state.effectiveLocale);
   const pairedReady = pairedEligible && controller.state.connectionState === "connected";
@@ -1834,7 +1847,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         if (!current() || !latest || latest.draft.editorDocument !== editorDocument) return false;
         const document = next.editorDocument!, files = next.attachments.map(withAttachmentPreview);
         const merged = { ...latest.draft, editorDocument: document, text: next.text, attachments: files,
-          mentions: next.mentions, inlineMentionRanges: next.inlineMentionRanges ?? [] };
+          mentions: next.mentions, inlineMentionRanges: next.inlineMentionRanges ?? [],
+          ...(next.voiceDictation === true && next.text.trim() !== "" ? { voiceDictation: true } : { voiceDictation: undefined }) };
         latestDraftRef.current = { controller: latest.controller, draft: merged };
         revokeAttachments(attachmentsRef.current);
         editorDocumentRef.current = document;
@@ -1843,6 +1857,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         setPrewarmInputIntent(false);
         setEditorDocument(document);
         setText(next.text);
+        updateVoiceDictation(next.voiceDictation === true && next.text.trim() !== "");
         setAttachments(files);
         replaceMentions(next.mentions, next.inlineMentionRanges ?? []);
         await enqueueNewSessionDraftSave(draftSaveChainRef, { current: latest.controller }, merged);
@@ -2448,6 +2463,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const sourceDraft = editorDocumentRef.current;
     const sourceInput: ComposerDraft = {
       text: sourceText,
+      ...(useComposer && voiceDictationRef.current && sourceText.trim() !== "" ? { voiceDictation: true } : {}),
       builtinSkillIntent: useComposer ? builtinSkillIntentForText(sourceText, builtinSkillIntentRef.current) : undefined,
       editorDocument: sourceEditorDocument,
       attachments: sourceAttachments,
@@ -2511,6 +2527,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       browserCommentsRef.current = [];
       setEditorDocument(clearedDocument);
       setText("");
+      updateVoiceDictation(false);
       replaceMentions([], []);
       setAttachments([]);
       replaceBrowserComments([]);
@@ -2779,6 +2796,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     textRef.current = prompt;
     setEditorDocument(nextDocument);
     setText(prompt);
+    updateVoiceDictation(false);
     replaceMentions([], []);
     closePalette();
     const latest = latestDraftRef.current;
@@ -3169,6 +3187,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               textRef.current = prompt;
               setEditorDocument(nextDoc);
               setText(prompt);
+              updateVoiceDictation(false);
               window.requestAnimationFrame(() => richEditorRef.current?.focus("end"));
             }}
           />

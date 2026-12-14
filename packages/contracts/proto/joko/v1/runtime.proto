@@ -783,6 +783,9 @@ message InputContent {
   // Inline references deliberately inserted from a visible ordinary message.
   // Only the receiving task may resolve the exact event to model context.
   repeated InputMessageReference message_references = 7;
+  // True when this input text was produced wholly or partly by voice dictation.
+  // Receivers must only apply the voice-dictation system note to this exact input.
+  optional bool voice_dictation = 8;
 }
 message PartnerTodoQuote { string partner_id = 1; string todo_id = 2; uint64 revision = 3; string title = 4; }
 

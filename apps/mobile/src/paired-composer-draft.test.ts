@@ -361,3 +361,26 @@ it("round-trips Partner reply/todo quotes and session/project/directory route re
   };
   await expect(encodeMobileDraft(filePathAtom, "profile-1", files, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });
+
+it("round-trips voiceDictation through paired mobile drafts and preserves absence on plain text", async () => {
+  const signal = new AbortController().signal;
+  const files = {
+    readBase64: async () => "",
+    saveBase64: async () => "file:///unused",
+    remove: async () => undefined
+  } as unknown as MobileAttachmentFiles;
+  const dictatedWire = create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "text", value: "dictated mobile message" } }],
+    voiceDictation: true
+  });
+  const { draft } = await decodeMobileDraft(dictatedWire, "profile-1", files, undefined, () => "atom-1", signal);
+  expect(draft.voiceDictation).toBe(true);
+  expect(await encodeMobileDraft(draft, "profile-1", files, signal)).toEqual(dictatedWire);
+
+  const plainWire = create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "text", value: "plain typed mobile message" } }]
+  });
+  const plainDecoded = await decodeMobileDraft(plainWire, "profile-1", files, undefined, () => "atom-2", signal);
+  expect(plainDecoded.draft.voiceDictation).toBeUndefined();
+  expect(await encodeMobileDraft(plainDecoded.draft, "profile-1", files, signal)).toEqual(plainWire);
+});

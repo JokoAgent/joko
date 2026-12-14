@@ -319,3 +319,28 @@ it("round-trips Partner reply/todo quotes and session/project/directory route re
   expect(await encodeWebDraft(decodedPartner, signal)).toEqual(partnerWire);
   await expect(encodeNewComposerDraft(decodedPartner, signal)).rejects.toBeInstanceOf(LocalOnlyDraft);
 });
+
+it("round-trips voiceDictation on paired drafts and rejects non-canonical or textless flags", async () => {
+  const signal = new AbortController().signal;
+  const dictatedWire = create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "text", value: "voice dictated note" } }],
+    voiceDictation: true
+  });
+  expect(() => pairedDraftBytes("session-1", dictatedWire)).not.toThrow();
+  expect(() => pairedDraftBytes(undefined, dictatedWire)).not.toThrow();
+  const decoded = decodeWebDraft(dictatedWire, "prompt", { images: true, files: true });
+  expect(decoded.voiceDictation).toBe(true);
+  expect(await encodeWebDraft(decoded, signal)).toEqual(dictatedWire);
+  expect(await encodeNewComposerDraft(decoded, signal)).toEqual(dictatedWire);
+
+  // Explicit false is rejected so wire digests stay canonical (absent === not dictated).
+  expect(() => pairedDraftBytes("session-1", create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "text", value: "plain" } }],
+    voiceDictation: false
+  }))).toThrow(LocalOnlyDraft);
+  // Textless draft cannot carry voiceDictation.
+  expect(() => pairedDraftBytes("session-1", create(PairedComposerDraftSchema, {
+    spans: [{ value: { case: "text", value: "   " } }],
+    voiceDictation: true
+  }))).toThrow(LocalOnlyDraft);
+});

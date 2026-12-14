@@ -84,6 +84,7 @@ export function pairedDraftPatch(draft: PairedComposerDraft, expectedDigest: str
     resourceMentions: draft.resourceMentions,
     ...(draft.replyQuote ? { replyQuote: draft.replyQuote } : {}),
     ...(draft.todoQuote ? { todoQuote: draft.todoQuote } : {}),
+    ...(draft.voiceDictation === true ? { voiceDictation: true } : {}),
     expectedDigest,
     files: draft.files.map((file, i) => ({
       source: indices[i]! < 0 ? { case: "upload" as const, value: file } : { case: "previousIndex" as const, value: indices[i]! }
