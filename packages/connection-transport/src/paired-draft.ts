@@ -180,14 +180,18 @@ export function watchPairedDraftPresence(
   };
 
   const sleep = (ms: number | undefined, wakeOnActivity: boolean): Promise<void> => new Promise<void>((resolve) => {
-    const win = wakeOnActivity && typeof window !== "undefined" ? window : undefined;
-    const doc = wakeOnActivity && typeof document !== "undefined" ? document : undefined;
+    const win = wakeOnActivity && typeof window !== "undefined" && typeof window.addEventListener === "function" ? window : undefined;
+    const doc = wakeOnActivity && typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : undefined;
     const done = () => {
       if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
       signal.removeEventListener("abort", done);
-      win?.removeEventListener("focus", done);
-      win?.removeEventListener("online", done);
-      doc?.removeEventListener("visibilitychange", onVisibility);
+      if (typeof win?.removeEventListener === "function") {
+        win.removeEventListener("focus", done);
+        win.removeEventListener("online", done);
+      }
+      if (typeof doc?.removeEventListener === "function") {
+        doc.removeEventListener("visibilitychange", onVisibility);
+      }
       resolve();
     };
     const onVisibility = () => {

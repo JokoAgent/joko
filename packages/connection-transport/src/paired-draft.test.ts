@@ -240,3 +240,35 @@ it("polls paired draft presence without opening a streaming RPC and stops on rev
     expect(subscribeCalls).toBe(0);
   } finally { stop(); vi.useRealTimers(); }
 });
+
+it("watchPairedDraftPresence polls cleanly when window lacks DOM event listeners (React Native)", async () => {
+  vi.useFakeTimers();
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {} });
+  let calls = 0;
+  const transport = createRouterTransport(router => router.service(ComposerDraftService, {
+    listComposerDrafts: () => {
+      calls += 1;
+      return create(ListComposerDraftsResponseSchema, {
+        drafts: [create(ComposerDraftSummarySchema, { sessionId: `rn-${calls}`, revision: BigInt(calls), hasDraft: true })]
+      });
+    }
+  }));
+  const states: string[][] = [];
+  const stop = watchPairedDraftPresence(transport, {
+    mode: "poll",
+    pollIntervalMs: 1_000,
+    onChange: (state: PairedDraftPresenceState) => states.push([...state.sessionIds])
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(states).toEqual([["rn-1"]]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(states).toEqual([["rn-1"], ["rn-2"]]);
+  } finally {
+    stop();
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    vi.useRealTimers();
+  }
+});
