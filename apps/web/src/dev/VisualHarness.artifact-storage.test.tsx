@@ -61,7 +61,10 @@ describe("Artifact storage visual harness", () => {
     expect(health.disabled).toBe(false);
     expect(scan.disabled).toBe(false);
     await click(health);
-    expect(state()).toMatchObject({ phase: "checking", healthRequests: 1, pending: { kind: "health", protectedSha256: [draftSha256] } });
+    await act(async () => {
+      await vi.waitFor(() => expect(state()).toMatchObject({ phase: "checking", healthRequests: 1,
+        pending: { kind: "health", protectedSha256: [draftSha256] } }));
+    });
     await click(health);
     await click(scan);
     expect(state()).toMatchObject({ healthRequests: 1, scanRequests: 0 });
@@ -69,7 +72,7 @@ describe("Artifact storage visual harness", () => {
     expect(document.body.textContent).toContain("Storage records and files are consistent.");
 
     await click(scan);
-    const failedAttempt = required(state().pending);
+    const failedAttempt = await waitForAttempt("scan");
     expect(state()).toMatchObject({ phase: "scanning", scanRequests: 1 });
     await click(scan);
     expect(state().scanRequests).toBe(1);
@@ -77,7 +80,7 @@ describe("Artifact storage visual harness", () => {
     expect(document.body.textContent).toContain("Artifact storage could not be scanned.");
     expect(state()).toMatchObject({ failedScans: 1, cleanupRequests: 0 });
     await click(scan);
-    expect(required(state().pending).token).not.toBe(failedAttempt.token);
+    expect((await waitForAttempt("scan")).token).not.toBe(failedAttempt.token);
     await settle("success", failedAttempt);
     expect(state().phase).toBe("scanning");
     await settle("warning");
@@ -108,16 +111,20 @@ describe("Artifact storage visual harness", () => {
     await act(async () => wait(40));
     expect(document.activeElement?.textContent).toBe("Clean up 11 B");
     await click(button("Clean up 11 B"));
-    expect(state()).toMatchObject({ phase: "running", cleanupRequests: 1,
-      cleanup: { token: acceptedToken, maintenanceId: acceptedToken, protectedSha256: [draftSha256], status: "running", percent: 60 } });
+    await act(async () => {
+      await vi.waitFor(() => expect(state()).toMatchObject({ phase: "running", cleanupRequests: 1,
+        cleanup: { token: acceptedToken, maintenanceId: acceptedToken, protectedSha256: [draftSha256], status: "running", percent: 60 } }));
+    });
     const recoveryKey = 'joko.artifact-storage.maintenance-id.["visual-server","visual-desktop"]';
     expect(window.sessionStorage.getItem(recoveryKey)).toBe(acceptedToken);
     expect(document.querySelector<HTMLProgressElement>('progress[value="60"]')).not.toBeNull();
     expect(health.disabled).toBe(true);
     expect(scan.disabled).toBe(true);
     expect([...document.querySelectorAll('[role="alertdialog"] button')].some((value) => value.textContent?.trim() === "Cancel")).toBe(false);
-    await act(async () => wait(300));
-    expect(state()).toMatchObject({ progressReads: 1, pending: { kind: "progress", token: acceptedToken, maintenanceId: acceptedToken } });
+    await act(async () => {
+      await vi.waitFor(() => expect(state()).toMatchObject({ progressReads: 1,
+        pending: { kind: "progress", token: acceptedToken, maintenanceId: acceptedToken } }));
+    });
     await settle("completed", failedAttempt);
     expect(state().phase).toBe("running");
     await settle("completed");
@@ -167,8 +174,8 @@ describe("Artifact storage visual harness", () => {
 
     await renderHarness();
     await click(button("Check health"));
+    const pending = await waitForAttempt("health");
     const mounted = state();
-    const pending = required(mounted.pending);
     await act(async () => root?.unmount());
     root = undefined;
     expect(document.documentElement.dataset.harnessArtifactStorageState).toBeUndefined();
@@ -192,6 +199,12 @@ function state(): VisualArtifactStorageState {
 function button(label: string): HTMLButtonElement {
   return required([...document.querySelectorAll<HTMLButtonElement>("button")].find((value) => value.textContent?.trim() === label
     || value.getAttribute("aria-label") === label));
+}
+async function waitForAttempt(kind: NonNullable<VisualArtifactStorageState["pending"]>["kind"]) {
+  await act(async () => {
+    await vi.waitFor(() => expect(state().pending?.kind).toBe(kind));
+  });
+  return required(state().pending);
 }
 async function click(control: HTMLButtonElement): Promise<void> {
   await act(async () => { control.click(); await wait(35); });
