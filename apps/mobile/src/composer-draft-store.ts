@@ -131,7 +131,7 @@ export class MobileComposerDraftStore {
     this.#identities.set(key, exact);
     this.#dirty.add(key);
     if (value.text.length === 0 && value.mentions.length === 0 && value.atoms.length === 0
-      && value.slashCommands.length === 0 && value.attachments.length === 0) {
+      && value.slashCommands.length === 0 && value.attachments.length === 0 && !value.replyQuote && !value.todoQuote) {
       this.#memory.delete(key);
       this.#cleared.add(key);
       void this.#removeIfCurrent(exact).catch(() => undefined);

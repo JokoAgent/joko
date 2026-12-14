@@ -8,6 +8,7 @@ import type { MobilePlainStorageDriver } from "./connection-storage";
 import {
   appendMobileSelectionQuote,
   appendMobileFileSelectionQuote,
+  emptyMobileComposerDraft,
   insertMobileArtifactMention,
   insertMobileResourceMention,
   insertMobileSessionMention,
@@ -35,6 +36,23 @@ function memoryDriver() {
 describe("mobile composer draft store", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it.each([
+    { replyQuote: { generation: "3", eventId: "source-event", messageId: "source-message", role: "assistant" as const, excerpt: "Original reply" } },
+    { todoQuote: { partnerId: "partner", todoId: "todo", revision: "7", title: "Follow up" } }
+  ])("retains a quote-only Partner draft through persistence and reopen", async (quote) => {
+    const memory = memoryDriver();
+    const draft = { ...emptyMobileComposerDraft(), ...quote };
+    const store = new MobileComposerDraftStore(memory.driver);
+    store.save(first, draft);
+    await store.flush(first);
+    const restarted = new MobileComposerDraftStore(memory.driver);
+    await expect(restarted.read(first)).resolves.toEqual(draft);
+    const { revision } = await restarted.readSnapshot(first);
+    expect(restarted.saveIfRevision(first, emptyMobileComposerDraft(), revision)).toBe(true);
+    await restarted.flush(first);
+    await expect(new MobileComposerDraftStore(memory.driver).read(first)).resolves.toBeNull();
+  });
 
   it("persists exact file quote occurrences under the current task draft without manufacturing message authority", async () => {
     const memory = memoryDriver(); const store = new MobileComposerDraftStore(memory.driver);
