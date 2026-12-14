@@ -7798,11 +7798,11 @@ export function composePiCommandHandoff(
   input: string, command: ResolvedPiComposerSlashCommand, handoff: NonNullable<AdapterContext["runtimeCommandHandoff"]>
 ): string {
   if (!input.trimStart().startsWith("/")) return handoff("before") + "\n\n" + input;
-  const requested = input.match(/^\/(\S+)(?:\s|$)/u)?.[1];
+  const requested = input.trimStart().match(/^\/(\S+)(?:\s|$)/u)?.[1];
   if (requested && !command.extensionCommand && !isProductSlashCommand(requested)
-    && !/^(?:compact|(?:skill|cindy|joko):learn)$/iu.test(requested)) {
-    if (command.skillResourceId && command.message === input && /^\/skill:\S+(?: |$)/u.test(input)) {
-      return input + (input.includes(" ") ? "\n\n" : " \n") + handoff("after");
+    && !/^(?:compact|clear|(?:(?:skill|cindy|joko):)?learn)$/iu.test(requested)) {
+    if (command.skillResourceId && /^\/skill:\S+(?: |$)/u.test(command.message)) {
+      return command.message + (command.message.includes(" ") ? "\n\n" : " \n") + handoff("after");
     }
     // Unknown slash text (for example an absolute path) is literal, not a command.
     if (command.message === " " + input && !MANAGED_INTERNAL_PI_COMMANDS.has(requested)) {

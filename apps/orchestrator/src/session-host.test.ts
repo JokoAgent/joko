@@ -1743,6 +1743,7 @@ describe("SessionHost", () => {
     const wire: string[] = [];
     const commands: RuntimeCommand[] = [
       { name: "skill:audit", description: "", source: "skill", inputMode: "text", resourceId: "audit-skill", loaded: true },
+      { name: "skill:repo-audit", description: "", source: "skill", inputMode: "text", resourceId: "repo-audit-skill", loaded: true },
       { name: "skill:learn", description: "", source: "skill", inputMode: "text", resourceId: "learn-skill", loaded: true },
       { name: "audit", description: "", source: "extension", inputMode: "text", loaded: true },
       { name: "release", description: "", source: "prompt", inputMode: "text", loaded: true }
@@ -1761,7 +1762,23 @@ describe("SessionHost", () => {
         return super.send({ ...input, text }, context);
       }
     }({ ...profile, id: "slash-second" });
-    const f = await createMultiAdapterFixture([first, second]);
+    const claudeWire: string[] = [];
+    const claude = new class extends FakeBackendAdapter {
+      override async describe() { return { ...await super.describe(), adapterKind: "claude-agent-sdk-stdio" }; }
+      override async send(input: PromptInput, context: AdapterContext): Promise<void> {
+        claudeWire.push(input.text);
+        return super.send(input, context);
+      }
+    }({ ...profile, id: "slash-claude" });
+    const acpWire: string[] = [];
+    const acp = new class extends FakeBackendAdapter {
+      override async describe() { return { ...await super.describe(), adapterKind: "acp" }; }
+      override async send(input: PromptInput, context: AdapterContext): Promise<void> {
+        acpWire.push(input.text);
+        return super.send(input, context);
+      }
+    }({ ...profile, id: "slash-acp" });
+    const f = await createMultiAdapterFixture([first, second, claude, acp]);
     await f.host.registerTarget({ id: "slash-target", backendId: first.id, displayName: "Workspace",
       workspaceRoot: f.directory, managed: false, trusted: true });
     const connection = f.store.createConnection({ id: "slash-device", name: "Owner", authKeyDigest: "digest" });
@@ -1778,18 +1795,47 @@ describe("SessionHost", () => {
     await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
       patch: { backendId: second.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
     const handoffs = new SessionRuntimeHandoffStore(f.store);
-    for (const [index, command] of ["/audit only-this", "/skill:learn now", "/release v1"].entries()) {
+    for (const [index, command] of ["/audit only-this", "/learn now", "/skill:learn now", "/clear", "/release v1"].entries()) {
       await send("slash-defer-" + index, command);
-      expect(wire.at(-1)).toBe(command);
+      expect(wire.at(-1)).toBe(command === "/learn now" || command === "/clear" ? ` ${command}` : command);
       expect(handoffs.read(sessionId)?.injection?.text).toContain("Check the original workspace.");
       expect(handoffs.read(sessionId)?.injection?.queueItemId).toBeUndefined();
     }
     const prepared = handoffs.read(sessionId)!.injection!.text;
-    await send("slash-skill", "/skill:audit current");
-    expect(wire.at(-1)).toBe("/skill:audit current\n\n" + prepared.replace(/; the user's new message follows ==$/u, " =="));
+    await send("slash-short-alias", "/repo-audit current");
+    expect(wire.at(-1)).toBe("/skill:repo-audit current\n\n" + prepared.replace(/; the user's new message follows ==$/u, " =="));
     expect(handoffs.read(sessionId)?.injection).toBeUndefined();
     await send("slash-after", "Continue.");
     expect(wire.at(-1)).toBe("Continue.");
+
+    await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId: claude.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    for (const [index, command] of ["/compact focus", "/clear", "/learn", "/joko:learn topic"].entries()) {
+      await send("claude-defer-" + index, command);
+      expect(claudeWire.at(-1)).toBe(command);
+      expect(handoffs.read(sessionId)?.injection?.text).toContain("Continue.");
+      expect(handoffs.read(sessionId)?.injection?.queueItemId).toBeUndefined();
+    }
+    const claudePrepared = handoffs.read(sessionId)!.injection!.text;
+    await send("claude-leading-cmd", "/review src/index.ts");
+    expect(claudeWire.at(-1)).toBe("/review src/index.ts\n\n" + claudePrepared.replace(/; the user's new message follows ==$/u, " =="));
+    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
+
+    await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId: acp.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    await send("acp-defer-compact", "/compact");
+    expect(acpWire.at(-1)).toBe("/compact");
+    expect(handoffs.read(sessionId)?.injection?.text).toContain("/review src/index.ts");
+    const acpPrepared = handoffs.read(sessionId)!.injection!.text;
+    await send("acp-leading-cmd", "/plugin:audit now");
+    expect(acpWire.at(-1)).toBe("/plugin:audit now\n\n" + acpPrepared.replace(/; the user's new message follows ==$/u, " =="));
+    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
+
+    await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId: claude.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    await send("claude-literal-path", "/etc/hosts check");
+    expect(claudeWire.at(-1)?.endsWith("\n\n/etc/hosts check")).toBe(true);
+    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
   });
 
   it("discards parked bindings and unsent runtime handoff text when clearing context", async () => {

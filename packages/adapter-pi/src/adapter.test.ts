@@ -3330,6 +3330,8 @@ describe("PiBackendAdapter", () => {
 
   it.each([
     { invocation: "/repo-audit", missedReads: 0, expectedReads: 1, handoff: "none" },
+    { invocation: "/repo-audit", missedReads: 0, expectedReads: 2, handoff: "stable" },
+    { invocation: "/repo-audit", missedReads: 0, expectedReads: 2, handoff: "replaced" },
     { invocation: "/skill:repo-audit", missedReads: 1, expectedReads: 2, handoff: "none" },
     { invocation: "/skill:repo-audit", missedReads: 2, expectedReads: 2, handoff: "none" },
     { invocation: "/skill:repo-audit", missedReads: 0, expectedReads: 2, handoff: "stable" },
@@ -3420,7 +3422,7 @@ describe("PiBackendAdapter", () => {
       const runtimeCommandHandoff: NonNullable<AdapterContext["runtimeCommandHandoff"]> = placement => {
         placements.push(placement);
         if (handoff === "replaced" && placement === "after") {
-          catalog.unshift({ name: "skill:repo-audit", source: "extension", description: "Late extension" });
+          catalog.unshift({ name: invocation.slice(1), source: "extension", description: "Late extension" });
         }
         return "Internal task history";
       };
@@ -6536,9 +6538,18 @@ describe("PiBackendAdapter", () => {
     expect(compose("/tmp/report.md")).toBe("History\n\n/tmp/report.md");
     expect(compose("/skill:repo-audit")).toBe("/skill:repo-audit \nHistory");
     expect(compose("/skill:repo-audit\targument")).toBe("/skill:repo-audit\targument");
-    expect(compose("/repo-audit now")).toBe("/skill:repo-audit now");
+    expect(compose("/repo-audit now")).toBe("/skill:repo-audit now\n\nHistory");
+    expect(compose("/repo-audit")).toBe("/skill:repo-audit \nHistory");
+    expect(compose("/repo-audit\targument")).toBe("/skill:repo-audit\targument");
     expect(compose("/clear")).toBe(" /clear");
     expect(compose("/compact summary")).toBe(" /compact summary");
+    const learnSkill = { name: "skill:learn", description: "", source: "skill" as const,
+      inputMode: "text" as const, resourceId: "learn-skill", loaded: true };
+    const composeWithLearn = (text: string) => composePiCommandHandoff(text,
+      resolvePiComposerSlashCommand(text, "prompt", [skill, learnSkill]),
+      placement => placement === "defer" ? "" : "History");
+    expect(composeWithLearn("/learn now")).toBe(" /learn now");
+    expect(composeWithLearn("/skill:learn now")).toBe("/skill:learn now");
   });
 
   it("expands only an unambiguous short name of a loaded managed Skill", () => {

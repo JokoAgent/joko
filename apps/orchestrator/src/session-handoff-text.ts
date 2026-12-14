@@ -400,6 +400,24 @@ export function buildSessionHandoffText(
 }
 
 const HANDOFF_TERMINATOR = "== End of handoff note; the user's new message follows ==";
+const PURE_CONTROL_SLASH_COMMAND_RE = /^\s*\/(?:compact|clear|(?:(?:skill|cindy|joko):)?learn)(?:\s|$)/iu;
+const LEADING_SLASH_COMMAND_RE = /^\/[A-Za-z][A-Za-z0-9_-]*(?::[A-Za-z][A-Za-z0-9_-]*)?(?:\s|$)/u;
+
+/** Pure control slash commands run without consuming a pending runtime handoff note. */
+export function isPureControlSlashCommand(text: string): boolean {
+  return PURE_CONTROL_SLASH_COMMAND_RE.test(text);
+}
+
+/** Keep leading slash commands intact for backends that parse leading /command tokens. */
+export function preservesLeadingSlashCommand(text: string, adapterKind: string, isAcpAdapter = false): boolean {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("/")) return false;
+  if (adapterKind === "pi") return true;
+  if (isAcpAdapter || adapterKind === "acp" || adapterKind === "claude-agent-sdk-stdio" || adapterKind === "claude-code" || adapterKind === "codex") {
+    return LEADING_SLASH_COMMAND_RE.test(trimmed);
+  }
+  return false;
+}
 
 /** A Skill invocation must stay first. Shorten only the generated footer, never historical text. */
 export function trailingSessionHandoff(note: string): string {

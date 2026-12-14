@@ -124,7 +124,7 @@ import type { ExternalNativeImportRequest, StagedExternalNativeImport } from "./
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
-import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, isPureControlSlashCommand, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
@@ -18888,8 +18888,9 @@ export class SessionHost {
             this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
           }
           let handoffAttached = !!handoffText;
+          let handoffPlacement: "before" | "after" = "before";
           if (handoffText && claimBackend.adapterKind === "pi" && !refreshPrefix && !protectedInput && !reviewReadOnly
-            && item.disposition === "prompt" && dispatchBody.text.startsWith("/") && dispatchBody.text === originalPrompt.text
+            && item.disposition === "prompt" && dispatchBody.text.trimStart().startsWith("/") && dispatchBody.text === originalPrompt.text
             && !dispatchBody.images.length && !dispatchBody.files.length && !dispatchBody.mentions.length
             && this.isOwnerRunInput(item) && this.isOrdinaryLocalSession(stored)) {
             // Only the live Pi adapter knows which leading tokens can run without a model turn.
@@ -18903,12 +18904,23 @@ export class SessionHost {
               }
               return placement === "after" ? trailingSessionHandoff(handoffText) : handoffText;
             } };
+          } else if (handoffText && !protectedInput && !reviewReadOnly && item.disposition === "prompt") {
+            if (isPureControlSlashCommand(dispatchBody.text)) {
+              handoffAttached = false;
+              this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
+            } else if (!refreshPrefix && preservesLeadingSlashCommand(dispatchBody.text, claimBackend.adapterKind, sending.adapter instanceof ExtensionAcpAdapter)) {
+              handoffPlacement = "after";
+            }
           }
-          const prefix = refreshPrefix + (handoffAttached ? `${handoffText}\n\n` : "");
+          const prefix = refreshPrefix + (handoffAttached && handoffPlacement === "before" ? `${handoffText}\n\n` : "");
           if (prefix) {
             dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
               ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),
               ...(dispatchBody.mentionRanges === undefined ? {} : { mentionRanges: dispatchBody.mentionRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }) };
+            assertPromptInlineTextRanges(dispatchBody);
+          }
+          if (handoffAttached && handoffPlacement === "after") {
+            dispatchBody = { ...dispatchBody, text: `${dispatchBody.text}\n\n${trailingSessionHandoff(handoffText)}` };
             assertPromptInlineTextRanges(dispatchBody);
           }
           assertGroupRetry?.();
