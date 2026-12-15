@@ -112,7 +112,7 @@ import {
 } from "./backend-control-capabilities.js";
 import { sessionDerivationOriginRoute } from "./session-derivation-origin.js";
 import { CollaborationGoalPanel } from "./CollaborationGoalPanel.js";
-import { verifyWorkerDispatch, type ReplyAccessBlockKind, type WorkerDispatchApi } from "@joko/contracts";
+import { findTrustedPairedProfile, verifyWorkerDispatch, type ReplyAccessBlockKind, type WorkerDispatchApi } from "@joko/contracts";
 import { deviceControlRelation } from "./DeviceControlSettings.js";
 import { PairedWorkerOriginMark } from "./PairedWorkerOriginMark.js";
 import { PortableReplacementCleanupNotice } from "./PortableReplacementCleanupNotice.js";
@@ -437,7 +437,38 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         if (!worker || tree.goal.leadSessionId !== session.id || tree.goal.sessionGeneration !== session.generation) {
           throw new Error("The paired Worker is unavailable.");
         }
-        return { deviceName: worker.deviceName, role: worker.role, reachable: !!worker.executionDeviceReachable };
+        const trustedProfile = worker.executionDeviceReachable === true
+          ? findTrustedPairedProfile(controllerRef.current.state.profiles, worker.serverId, controllerRef.current.state.activeProfile?.serverId)
+          : undefined;
+        return {
+          deviceName: worker.deviceName,
+          role: worker.role,
+          reachable: !!worker.executionDeviceReachable,
+          ...(trustedProfile ? { jump: { profileId: trustedProfile.id, serverId: trustedProfile.serverId, sessionId: worker.sessionId } } : {}),
+        };
+      },
+      openPaired: async (jump, signal) => {
+        const current = controllerRef.current;
+        const leadConnectionGeneration = controller.state.connectionGeneration;
+        const leadServerId = controller.state.activeProfile?.serverId;
+        const isCurrentLead = (): boolean => {
+          const latest = controllerRef.current;
+          return !signal.aborted
+            && latest.state.connectionGeneration === leadConnectionGeneration
+            && latest.state.connectionState === "connected"
+            && latest.state.sessionAccess?.role !== "guest"
+            && activeSessionIdRef.current === session.id
+            && sessionRouteIsCurrent(latest.state.route, session.id)
+            && latest.state.snapshot.sessions.some(item => item.id === session.id && item.generation === session.generation);
+        };
+        if (!isCurrentLead()) throw new Error("The Lead task changed before navigation.");
+        const matched = findTrustedPairedProfile(current.state.profiles, jump.serverId, leadServerId);
+        if (!matched || matched.id !== jump.profileId) throw new Error("The paired execution machine is unavailable.");
+        await current.openMachineSession(matched.id, jump.sessionId, {
+          serverId: matched.serverId,
+          openAtLatest: true,
+          isCurrent: isCurrentLead,
+        });
       },
       ...(activeDeviceId ? {
         replyAccess: {

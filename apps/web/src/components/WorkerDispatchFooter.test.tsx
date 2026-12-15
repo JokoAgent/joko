@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import {
+  findTrustedPairedProfile,
   ReplyAccessBlockReason,
   WorkerDispatchReceiptSchema,
   type ReplyAccessBlockKind,
@@ -207,4 +208,73 @@ it("hides reply access notice when no block is active and omits recovery CTA whe
   const notice = f.element.querySelector('[data-testid="reply-access-notice"]')!;
   expect(notice.textContent).toContain("消息已发出，但这台电脑没有允许配对设备控制本机");
   expect(notice.querySelector(".worker-dispatches__reply-access-cta")).toBeNull();
+});
+
+it("resolves trusted paired profile mapping unambiguously and jumps across devices without routing paired IDs locally", async () => {
+  expect(findTrustedPairedProfile([{ id: "p1", serverId: "srv-lead" }, { id: "p2", serverId: "srv-exec" }], "srv-exec", "srv-lead"))
+    .toEqual({ id: "p2", serverId: "srv-exec" });
+  expect(findTrustedPairedProfile([{ id: "p1", serverId: "srv-lead" }], "srv-lead", "srv-lead")).toBeUndefined();
+  expect(findTrustedPairedProfile([{ id: "p1", serverId: "srv-exec" }, { id: "p2", serverId: "srv-exec" }], "srv-exec", "srv-lead")).toBeUndefined();
+  expect(findTrustedPairedProfile([{ id: "p1", serverId: "srv-exec" }], undefined, "srv-lead")).toBeUndefined();
+
+  const f = mount();
+  const onOpen = vi.fn();
+  let failJump = false;
+  const openPaired = vi.fn(async () => {
+    if (failJump) throw new Error("Execution machine offline");
+  });
+  const rows = [
+    pairedReceipt("w-jump", "dev-exec", ReplyAccessBlockReason.UNSPECIFIED, true),
+    pairedReceipt("w-offline", "dev-off", ReplyAccessBlockReason.UNSPECIFIED, true),
+    pairedReceipt("w-spoof", "dev-spoof", ReplyAccessBlockReason.UNSPECIFIED, true),
+  ];
+  const api: WorkerDispatchApi = {
+    ownerKey: "owner-jump",
+    dispatches: async () => rows,
+    resolveDispatch: async receipt => {
+      if (receipt.workerId === "w-jump") {
+        return {
+          deviceName: "Mac Studio",
+          role: "Build",
+          reachable: true,
+          jump: { profileId: "prof-exec", serverId: "srv-exec", sessionId: receipt.workerSessionId },
+        };
+      }
+      if (receipt.workerId === "w-offline") {
+        return { deviceName: "Linux Box", role: "Test", reachable: false };
+      }
+      return { sessionId: receipt.workerSessionId };
+    },
+    openPaired,
+  };
+
+  await act(async () => {
+    f.root.render(<WorkerDispatchFooter api={api} rows={rows} zh={false} onOpen={onOpen} />);
+  });
+
+  await act(async () => {
+    f.element.querySelector<HTMLButtonElement>('button[aria-label="Worker w-jump"]')!.click();
+  });
+  expect(openPaired).toHaveBeenCalledWith(
+    { profileId: "prof-exec", serverId: "srv-exec", sessionId: "remote-w-jump" },
+    expect.any(AbortSignal),
+  );
+  expect(onOpen).not.toHaveBeenCalled();
+
+  failJump = true;
+  await act(async () => {
+    f.element.querySelector<HTMLButtonElement>('button[aria-label="Worker w-jump"]')!.click();
+  });
+  expect(f.element.querySelector('[role="status"]')?.textContent).toBe("Worker w-jump · Build · Mac Studio · Online");
+
+  await act(async () => {
+    f.element.querySelector<HTMLButtonElement>('button[aria-label="Worker w-offline"]')!.click();
+  });
+  expect(f.element.querySelector('[role="status"]')?.textContent).toBe("Worker w-offline · Test · Linux Box · Unreachable");
+  expect(openPaired).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    f.element.querySelector<HTMLButtonElement>('button[aria-label="Worker w-spoof"]')!.click();
+  });
+  expect(onOpen).not.toHaveBeenCalled();
 });

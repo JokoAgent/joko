@@ -52,6 +52,32 @@ it("projects inbound reply access block notices on paired mobile dispatch receip
   await act(async () => root.render(createElement(MobileWorkerDispatchFooter, { api, rows, colors, zh: false, disabled: false, onOpen: vi.fn() })));
   expect(host.textContent).toContain("Message sent, but this computer doesn't allow control from paired devices");
 });
+it("jumps across devices through trusted paired mapping on mobile and falls back to read-only status on failure", async () => {
+  const rows = [create(WorkerDispatchReceiptSchema, { workerId: "remote", label: "Reviewer", workerSessionId: "remote-session", deviceId: "dev-studio" })];
+  let failJump = false;
+  const openPaired = vi.fn(async () => { if (failJump) throw new Error("Unreachable"); });
+  const onOpen = vi.fn();
+  const api: WorkerDispatchApi = {
+    ownerKey: "lead-mobile-jump",
+    dispatches: async () => rows,
+    resolveDispatch: async row => ({
+      deviceName: "Studio",
+      role: "review",
+      reachable: true,
+      jump: { profileId: "prof-studio", serverId: "srv-studio", sessionId: row.workerSessionId },
+    }),
+    openPaired,
+  };
+  await act(async () => root.render(createElement(MobileWorkerDispatchFooter, { api, rows, colors, zh: false, disabled: false, onOpen })));
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Reviewer"]')!.click());
+  expect(openPaired).toHaveBeenCalledWith({ profileId: "prof-studio", serverId: "srv-studio", sessionId: "remote-session" }, expect.any(AbortSignal));
+  expect(onOpen).not.toHaveBeenCalled();
+
+  failJump = true;
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Reviewer"]')!.click());
+  expect(host.textContent).toContain("Reviewer · review · Studio · Online");
+  expect(onOpen).not.toHaveBeenCalled();
+});
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active";
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);

@@ -25373,6 +25373,7 @@ function mapCollaborationGoalTree(value: ProtoCollaborationGoalTree | undefined)
     if (!worker.revision || worker.revision.value < 1n || !worker.workerId || !worker.deviceId
       || !["opening", "ready", "sending", "releasing", "archiving", "released", "archived"].includes(state)) throw new GatewayError("Invalid paired Worker state.");
     return { id: worker.workerId, deviceId: worker.deviceId, deviceName: worker.deviceName, label: worker.label, role: worker.role,
+      ...(worker.project?.serverId && { serverId: worker.project.serverId }),
       ...(worker.executionDeviceReachable !== undefined && { executionDeviceReachable: worker.executionDeviceReachable }),
       ...(worker.executionDeviceReachable === true && worker.executionTurnRunning !== undefined && { executionTurnRunning: worker.executionTurnRunning }),
       ...(worker.lastInterrupt?.operationId && { lastInterrupt: { operationId: worker.lastInterrupt.operationId,

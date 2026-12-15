@@ -1039,6 +1039,7 @@ export interface CollaborationGoalTreeView {
 }
 export interface PairedWorkerView {
   readonly id: string; readonly deviceId: string; readonly deviceName: string; readonly label: string; readonly role: string;
+  readonly serverId?: string;
   readonly executionDeviceReachable?: boolean;
   readonly executionTurnRunning?: boolean;
   readonly lastInterrupt?: { readonly operationId: string; readonly queueItemId: string; readonly stopOutcome: CollaborationInterruptStopOutcomeView };

@@ -23,12 +23,30 @@ export interface WorkerDispatchReplyAccessApi {
 }
 
 export type WorkerDispatchReader = (runIds: readonly string[], signal: AbortSignal) => Promise<readonly WorkerDispatchReceipt[]>;
-export type WorkerDispatchTarget = { readonly sessionId: string } | { readonly deviceName: string; readonly role: string; readonly reachable: boolean };
+export interface WorkerDispatchPairedJump {
+  readonly profileId: string;
+  readonly serverId: string;
+  readonly sessionId: string;
+}
+export type WorkerDispatchTarget =
+  | { readonly sessionId: string }
+  | { readonly deviceName: string; readonly role: string; readonly reachable: boolean; readonly jump?: WorkerDispatchPairedJump };
 export interface WorkerDispatchApi {
   readonly ownerKey: string;
   readonly dispatches: WorkerDispatchReader;
   readonly resolveDispatch: (receipt: WorkerDispatchReceipt, signal: AbortSignal) => Promise<WorkerDispatchTarget>;
+  readonly openPaired?: (jump: WorkerDispatchPairedJump, signal: AbortSignal) => Promise<void>;
   readonly replyAccess?: WorkerDispatchReplyAccessApi;
+}
+
+export function findTrustedPairedProfile<T extends { readonly serverId: string }>(
+  profiles: readonly T[],
+  targetServerId: string | undefined,
+  activeServerId: string | undefined,
+): T | undefined {
+  if (!targetServerId || !activeServerId || targetServerId === activeServerId) return undefined;
+  const matches = profiles.filter(profile => profile.serverId === targetServerId);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export async function loadWorkerDispatches(sessionId: string, generation: bigint, runIds: readonly string[], signal: AbortSignal,

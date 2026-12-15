@@ -37,6 +37,15 @@ export function MobileWorkerDispatchFooter({ api, rows, zh, colors, disabled, on
       if (abort.signal.aborted) return;
       if ("sessionId" in target) {
         if (!receipt.deviceId && target.sessionId === receipt.workerSessionId) onOpen(target.sessionId);
+      } else if (receipt.deviceId && target.reachable && target.jump
+        && target.jump.sessionId === receipt.workerSessionId && api.openPaired) {
+        try {
+          await api.openPaired(target.jump, abort.signal);
+        } catch {
+          if (!abort.signal.aborted) {
+            setDetail([receipt.label, target.role, target.deviceName, target.reachable ? copy.online : copy.offline].join(" · "));
+          }
+        }
       } else setDetail([receipt.label, target.role, target.deviceName, target.reachable ? copy.online : copy.offline].join(" · "));
     } catch { if (!abort.signal.aborted) setDetail(copy.failed); }
   };

@@ -8,7 +8,7 @@ import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPar
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
-import { verifyWorkerDispatch, type WorkerDispatchApi } from "@joko/contracts";
+import { findTrustedPairedProfile, verifyWorkerDispatch, type WorkerDispatchApi } from "@joko/contracts";
 import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTargets, mobilePairedOperation, mobilePairedOutcome, ownsMobilePairedOperation, pairedOwnerDigest, pairedWorkerOpen, pairedWorkerUpdate,
   placementRoute, type MobileWorkerDiscovery, type MobileWorkerPlacement } from "./mobile-paired-workers";
 import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@joko/contracts";
@@ -15481,8 +15481,58 @@ export class MobileClient {
         if (!worker || tree.goal?.leadSessionId !== session.sessionId || tree.goal.sessionGeneration !== generation) {
           throw new Error("The paired Worker is unavailable.");
         }
-        return { deviceName: worker.deviceName, role: worker.role, reachable: !!worker.executionDeviceReachable };
-      }
+        const trustedProfile = worker.executionDeviceReachable === true
+          ? findTrustedPairedProfile(this.#profiles, worker.project?.serverId, credential.serverId)
+          : undefined;
+        return {
+          deviceName: worker.deviceName,
+          role: worker.role,
+          reachable: !!worker.executionDeviceReachable,
+          ...(trustedProfile ? { jump: { profileId: trustedProfile.profileId, serverId: trustedProfile.serverId, sessionId: worker.sessionId } } : {}),
+        };
+      },
+      openPaired: async (jump, signal) => {
+        const request = requestSignal(signal);
+        assert(request);
+        const matched = findTrustedPairedProfile(this.#profiles, jump.serverId, credential.serverId);
+        if (!matched || matched.profileId !== jump.profileId) throw new Error("The paired execution machine is unavailable.");
+        let targetCredential = await this.storage.loadCredential(matched.profileId);
+        assert(request);
+        if (!targetCredential || !credentialMatchesProfile(targetCredential, matched)) {
+          throw new Error("The paired execution machine credentials are unavailable.");
+        }
+        if (matched.endpointPublicKey && this.storage.readConnectionEntries) {
+          const entryApi = await import("@joko/connection-transport/entries");
+          const savedEntries = await this.storage.readConnectionEntries(matched);
+          assert(request);
+          if (savedEntries) {
+            const owner = { profileId: matched.profileId, serverId: matched.serverId, deviceId: matched.deviceId, endpointPublicKey: matched.endpointPublicKey };
+            const resolved = await entryApi.resolvePreparedConnection(owner, savedEntries, async () => targetCredential!.authKey,
+              this.connectionEntrySupported, request);
+            assert(request);
+            entryApi.activateConnectionEntry(owner, resolved.entry);
+            targetCredential = { ...targetCredential, origin: resolved.entry.origin, entryId: resolved.entry.id, transportKind: resolved.entry.kind };
+          }
+        }
+        const probed = await this.network.readOwner(targetCredential, undefined, request);
+        assert(request);
+        if (probed.snapshot.sessions.filter(candidate => candidate.sessionId === jump.sessionId).length !== 1) {
+          throw new Error("The paired Worker task no longer exists on the execution machine.");
+        }
+        await this.composerDrafts?.flush();
+        await this.newTaskDrafts?.flush();
+        assert(request);
+        // After crossing the saved-machine handoff boundary, do not cancel via the retired Lead footer abort.
+        await this.#connectSavedWithAttempt(matched.profileId, {});
+        if (this.#disposed || !this.#foreground || this.#activeProfileId !== matched.profileId
+          || this.#state.status !== "connected" || !this.#credential || this.#credential.serverId !== matched.serverId) {
+          throw new Error("The paired execution machine was not adopted.");
+        }
+        if (this.#state.owner?.sessions.filter(candidate => candidate.sessionId === jump.sessionId).length !== 1) {
+          throw new Error("The paired Worker task disappeared while switching machines.");
+        }
+        await this.select(jump.sessionId);
+      },
     };
     return { ownerKey: key, sessionId: session.sessionId, generation, profileId: credential.profileId, targets,
       ...(workerDispatch && { workerDispatch }),
