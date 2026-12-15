@@ -55,7 +55,9 @@ const evidenceSteps = {
   "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
   "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
   "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
-  "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] }
+  "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] },
+  "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
+  "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -73,7 +75,8 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
-  | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input" | WallpaperFrame;
+  | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
+  | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -127,6 +130,7 @@ const nativeIt = serial && avd && adbExecutable && apkPath ? it : it.skip;
 const packageName = "app.joko.mobile";
 const prompt = "Show the workspace resources";
 const taskName = "Android resource task";
+const protectedPdfName = "protected-reading.pdf";
 const answer = "![Workspace image](images/pixel.png)\n\n`README.md:2:4`";
 const plainAnswer = "Read this plain assistant response";
 
@@ -304,6 +308,8 @@ async function runNativeScenario(): Promise<void> {
   await writeFile(join(current.workspaceDirectory, "images", "pixel.png"), Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
   await writeFile(join(current.workspaceDirectory, "README.md"), "first\nfocus line\nlast\n");
+  await writeFile(join(current.workspaceDirectory, protectedPdfName),
+    await readFile(new URL(`../../mobile/fixtures/${protectedPdfName}`, import.meta.url)));
   await mkdir(join(current.workspaceDirectory, "html-guide"));
   await writeFile(join(current.workspaceDirectory, "html-guide", "index.html"),
     '<meta name="viewport" content="width=device-width"><a style="display:block;padding:20px;font-size:24px" href="./details.html#chapter">Open the guide</a>');
@@ -859,7 +865,8 @@ async function runNativeScenario(): Promise<void> {
     ["accepted input and delivery", () => verifyAndroidAcceptedInput(current, manager, profile.id, connectionId)],
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
-    ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)]
+    ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
+    ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)]
   ] as const;
   const failures: Error[] = [];
   let recoverHome = false;
@@ -901,6 +908,46 @@ async function connectSavedAndroidNode(): Promise<void> {
   await launch();
   await tap("Saved nodes");
   await tap("Connect", true);
+}
+
+async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessionId: string): Promise<void> {
+  await beginStep("unlock-protected-workspace-pdf");
+  await returnToAndroidTasks();
+  await openFixtureTask();
+  await waitNode(node => node.enabled && node.clickable && shows(node, "Files"), "original task Files authority");
+  await tap("Files");
+  await tap(`Preview file ${protectedPdfName}`, true);
+  const enterPassword = async (value: "incorrect-reader-code" | "reader-demo") => {
+    const field = await waitNode(node => node.enabled && node.password === true && node.className === "android.widget.EditText",
+      "the Workspace PDF secure password field");
+    await interaction("text-entry", async () => {
+      await tapNode(field);
+      await adb("shell", "input", "text", value);
+    });
+    await tap("Open");
+  };
+  await enterPassword("incorrect-reader-code");
+  await assertAndroidWebViewText("Incorrect password. Try again.", "protected-pdf-rejected-password");
+  await enterPassword("reader-demo");
+  await assertAndroidWebViewText("Quartz River", "protected-pdf-open");
+  await completeStep();
+
+  await beginStep("share-protected-workspace-pdf");
+  const originalRuns = current.application.store.listRuns({ sessionId }).map(run => run.descriptor.id);
+  await tap(`Share ${protectedPdfName}`);
+  await waitFor(() => nativeHierarchy(), items => items.some(node =>
+    (node.packageName === "com.android.intentresolver" || node.packageName === "com.google.android.intentresolver")
+    && shows(node, protectedPdfName)), "the original encrypted PDF in Android's system share sheet", 30_000);
+  await screenshot("protected-pdf-system-share");
+  await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+  const back = await waitNode(node => node.enabled && node.clickable
+    && ["Back to Files", "Back to Task", "Back to Tasks"].some(label => shows(node, label)), "the paired task or its Files after cancelling share");
+  if (shows(back, "Back to Files")) await tap("Back to Files");
+  if (!shows(back, "Back to Tasks")) await tap("Back to Task");
+  await waitFor(nodes, items => items.some(node => shows(node, taskName)) && items.some(node => shows(node, "Back to Tasks")),
+    "the same task after closing the Android share sheet", 20_000);
+  expect(current.application.store.listRuns({ sessionId }).map(run => run.descriptor.id)).toEqual(originalRuns);
+  await completeStep();
 }
 
 async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string, connectionId: string): Promise<void> {

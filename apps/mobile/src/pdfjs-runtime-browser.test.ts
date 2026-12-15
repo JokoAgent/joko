@@ -73,7 +73,7 @@ describe("bundled mobile pdf.js browser runtime", () => {
       await context.grantPermissions(["clipboard-read"], { origin });
       await page.goto(origin);
 
-      const bytes = protectedFile ? protectedPdf() : textPdf();
+      const bytes = protectedFile ? readFileSync(new URL("../fixtures/protected-reading.pdf", import.meta.url)) : textPdf();
       await page.evaluate((commands) => {
         for (const data of commands) window.dispatchEvent(new MessageEvent("message", { data }));
       }, [buildMobilePdfViewerCommand(instanceId, { command: "begin", byteSize: bytes.byteLength,
@@ -196,31 +196,6 @@ function twoPagePdf(): Uint8Array {
     "<< /Type /Annot /Subtype /Link /Rect [36 688 206 712] /Dest [5 0 R /XYZ 36 660 null] >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
   ]);
-}
-
-// Two synthetic pages containing “Quartz River” and “Basalt Mountain”, encrypted with the test reader password.
-function protectedPdf(): Uint8Array {
-  return Buffer.from(
-    "JVBERi0xLjcKJcK1wrYKJSBXcml0dGVuIGJ5IE11UERGIDEuMjkuMAoKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFIv" +
-    "SW5mbzw8L1Byb2R1Y2VyPEQ1MzJGMDg2QzEzRkQ2MDZFNTk2Nzg4MzRDQjg4RkZDQUU2MjUxQzJGOTVBMTE5RTM4RkUwMUI3NzYyQzkw" +
-    "NzY+Pj4+PgplbmRvYmoKCjIgMCBvYmoKPDwvVHlwZS9QYWdlcy9Db3VudCAyL0tpZHNbNCAwIFIgNyAwIFJdPj4KZW5kb2JqCgozIDAg" +
-    "b2JqCjw8L0ZvbnQ8PC9oZWx2IDUgMCBSPj4+PgplbmRvYmoKCjQgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA2MTIgNzky" +
-    "XS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvUGFyZW50IDIgMCBSL0NvbnRlbnRzWzYgMCBSXT4+CmVuZG9iagoKNSAwIG9iago8PC9U" +
-    "eXBlL0ZvbnQvU3VidHlwZS9UeXBlMS9CYXNlRm9udC9IZWx2ZXRpY2EvRW5jb2RpbmcvV2luQW5zaUVuY29kaW5nPj4KZW5kb2JqCgo2" +
-    "IDAgb2JqCjw8L0xlbmd0aCA5Ni9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KtfVYOxosMGTersetkkEELIoXhzmjbyVI+qU+R9Aq" +
-    "LG5doS14ylshyGZRgjOes7x2ZUN6qdnTCbRNQdRMN9+otfIInHnzpyEqubfg0Sn0zM5Ns3AJwr0NE5ehZlwSmqXaCmVuZHN0cmVhbQpl" +
-    "bmRvYmoKCjcgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA2MTIgNzkyXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvUGFy" +
-    "ZW50IDIgMCBSL0NvbnRlbnRzWzggMCBSXT4+CmVuZG9iagoKOCAwIG9iago8PC9MZW5ndGggMTEyL0ZpbHRlci9GbGF0ZURlY29kZT4+" +
-    "CnN0cmVhbQpkQHXLJOBxWfSNzbuMczdAaZCGst26pMoTPz1c95RHZq6A9c0c4QwRiHaJWXslQ27IYJCmvetfCug3DpMsfYj+yBDWp5GG" +
-    "Z0ZKWstd5OMr02UTMEPh80Cszgneftvlfw8BCsQvjccw1Dob4VvZ5rOXCmVuZHN0cmVhbQplbmRvYmoKCnhyZWYKMCA5CjAwMDAwMDAw" +
-    "MDAgNjU1MzUgZiAKMDAwMDAwMDA0MiAwMDAwMCBuIAowMDAwMDAwMTcyIDAwMDAwIG4gCjAwMDAwMDAyMzAgMDAwMDAgbiAKMDAwMDAw" +
-    "MDI3MSAwMDAwMCBuIAowMDAwMDAwMzc4IDAwMDAwIG4gCjAwMDAwMDA0NjcgMDAwMDAgbiAKMDAwMDAwMDYzMSAwMDAwMCBuIAowMDAw" +
-    "MDAwNzM4IDAwMDAwIG4gCgp0cmFpbGVyCjw8L1NpemUgOS9Sb290IDEgMCBSL0lEWzxDMjg4QzM5MkMyQjRDM0IzQzI4QTI0QzJCMzMw" +
-    "MTQwNj48MUQxM0YyRjc4QzZCRjM3RjE0NEZDNEY2REQxQjk1NjA+XS9FbmNyeXB0PDwvRmlsdGVyL1N0YW5kYXJkL1IgNC9WIDQvTGVu" +
-    "Z3RoIDEyOC9QIC0zODg4L0VuY3J5cHRNZXRhZGF0YSB0cnVlL1N0bUYvU3RkQ0YvU3RyRi9TdGRDRi9DRjw8L1N0ZENGPDwvQXV0aEV2" +
-    "ZW50L0RvY09wZW4vQ0ZNL0FFU1YyL0xlbmd0aCAxNj4+Pj4vTzw1NTQyRjA4RjA1MUVFMEEzM0QxRjgxNUQxMzBEQTNDRTI2ODVDODY4" +
-    "MkYwREM1QjhBMTBCMDdCRTFDN0REREQ0Pi9VPDBFNTVBMTg0NDM3OUM4RUFFN0QwRDA4ODQxRDg0QjVDMjhCRjRFNUU0RTc1OEE0MTY0" +
-    "MDA0RTU2RkZGQTAxMDg+Pj4+PgpzdGFydHhyZWYKOTE5CiUlRU9GCg==", "base64");
 }
 
 function textPdf(): Uint8Array {
