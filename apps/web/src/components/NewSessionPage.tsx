@@ -1767,12 +1767,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const timer = window.setTimeout(() => {
       if (latestDraftRef.current?.draft !== draft || submittingRef.current) return;
       void enqueueNewSessionDraftSave(draftSaveChainRef, sourceControllerRef, draft, paired).then(() => {
-        if (latestDraftRef.current?.draft === draft) lastSavedDraftRef.current = draft;
+        // The outbox compares against the last committed version, even if the editor changed while saving it.
+        if (mountedRef.current && preparationOwnerRef.current === preparationOwner) lastSavedDraftRef.current = draft;
         if (!cancelled) setDraftError(undefined);
       }).catch((error: unknown) => { if (!cancelled) setDraftError(messageOf(error)); });
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
+  }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, preparationOwner, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
     attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, linkedCheckoutToRestore, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, voiceDictation, worktreeEnabled, worktreeSourceRef, wtExistingWorktree?.worktreeKey, wtExistingWorktree?.branch]);
 
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
@@ -2825,6 +2826,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (canStageOrdinaryTask && startKind === "fresh" && contactsDialogue === undefined && stagedDraft
         && taskQueue?.canStart?.(stagedDraft.selection) && preparationRef.current?.adoptOperationId === undefined) {
         await provisionalTask.waitForPending();
+        await draftSaveChainRef.current;
         if (!owner.isCurrent()) return;
         const latest = latestDraftRef.current;
         if (!latest) throw new Error(t("composer.inputUnavailable"));

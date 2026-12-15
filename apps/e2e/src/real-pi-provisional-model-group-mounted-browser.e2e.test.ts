@@ -62,12 +62,15 @@ mountedIt("removes the original unsent Pi task before a model group creates and 
       if (payload?.case === "createSession" && payload.value.taskModelGroup?.groupId === "work") requests.push("create");
     });
     await composer.getByRole("combobox", { name: "Model groups", exact: true }).selectOption("group:work");
-    await composer.locator(".send-button").click();
     const pane = page.locator(".session-pane[data-input-session-id]");
-    try { await pane.getByText("Grouped input received.", { exact: true }).first().waitFor({ timeout: 40_000 }); }
-    catch (error) {
+    try {
+      await composer.locator(".send-button").click();
+      await pane.getByText("Grouped input received.", { exact: true }).first().waitFor({ timeout: 40_000 });
+    } catch (error) {
       console.info("Grouped Pi first input state", JSON.stringify({ requests,
         providerRequestCount: fixture.providerRequests.length,
+        warnings: await page.locator(".new-task-warning").allTextContents(),
+        pendingTasks: await page.locator(".new-task-outbox").allTextContents(),
         renderedTask: await pane.first().getAttribute("data-input-session-id", { timeout: 1_000 }).catch(() => undefined),
         sessions: sessions().map(id => ({ id, prepared: id === preparedId,
           queueStates: store.listQueueItems({ sessionId: id }).map(item => item.state),

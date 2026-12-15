@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { plainTextToComposerDocument } from "../composer-quote-document.js";
 import { emptySnapshot, type AppSnapshot, type ComposerInlineMentionRange, type NewSessionDraft, type NewSessionLocalDraft } from "../model.js";
-import type { DelayedNewSessionDraft } from "../new-session-flow.js";
+import type { DelayedNewSessionDraft, NewSessionSubmissionOwner } from "../new-session-flow.js";
 import { NewSessionPage } from "./NewSessionPage.js";
 
 let editor: { onDocumentChange(document: JSONContent, composing: boolean, map: (ranges: readonly ComposerInlineMentionRange[]) => readonly ComposerInlineMentionRange[]): void };
@@ -19,7 +19,7 @@ vi.mock("./ModelPicker.js", () => ({ ModelPicker: () => null }));
 const roots: Root[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); localStorage.clear(); vi.unstubAllGlobals(); });
 
-async function renderDraft() {
+async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreations"]>["queue"]) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("requestAnimationFrame", () => 0);
   const base = emptySnapshot();
   const snapshot: AppSnapshot = { ...base, settings: { ...base.settings, taskModelGroupsAvailable: true }, generation: 1n, backends: [{ id: "native", name: "Native", version: "1", health: "healthy", instanceGeneration: 1,
@@ -31,12 +31,16 @@ async function renderDraft() {
       supportsImages: false, supportsFast: false, efforts: [], inputModalities: ["text"], outputModalities: ["text"], contextWindow: 1000, maximumOutputTokens: 100,
       inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, currencyCode: "USD" }] };
   let saved: NewSessionLocalDraft | undefined;
+  const save = vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; });
   let creations = 0;
   const create = vi.fn(async (_draft: NewSessionDraft) => ({ sessionId: `prepared-${++creations}`, generation: 1n }));
   const discard = vi.fn(async (_sessionId: string, _draftId: string, _operationId: string) => undefined);
   const api = { state: { activeProfile: { id: "connection", serverId: "node", deviceId: "device", origin: "https://node.example" }, snapshot,
     connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", route: { kind: "newSession" }, preferences: { locale: "en", newSessionWorktreeEnabled: false } },
-    readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
+    readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save,
+    ...(queue === undefined ? {} : { queuedTaskCreations: {
+      canStart: () => true, canQueue: () => false, list: async () => [], subscribe: () => () => undefined, queue
+    } }),
     providerGroups: { taskModels: { list: async () => ({ config: { revision: 7n, groups: [{ groupId: "work", name: "Work", candidates: [] }] },
       automaticGroups: [{ groupId: "auto-provider-smart", name: "OpenAI · Model", candidates: [] }], sources: [] }),
       preview: async () => ({ selected: { modelName: "Group model", providerName: "Account", computerName: "Node" } }) } },
@@ -44,12 +48,15 @@ async function renderDraft() {
     refreshProviderModels: vi.fn(async () => undefined), listTargetWorktreeSources: vi.fn(async () => []),
     createSession: create, readSessionPreparation: vi.fn(async () => ({ state: "pending" as const })),
     prewarmSession: vi.fn(async () => undefined), discardProvisionalSession: discard };
-  const controller = api as unknown as AppController, submit = vi.fn(async (_draft: DelayedNewSessionDraft) => undefined);
+  const controller = api as unknown as AppController;
+  const submit = vi.fn(async (_draft: DelayedNewSessionDraft, _input: unknown, owner: NewSessionSubmissionOwner) => {
+    await owner.queueFirstInput?.({ signal: owner.signal, created: () => undefined, accepted: () => undefined });
+  });
   const container = document.body.appendChild(document.createElement("div")), root = createRoot(container); roots.push(root);
   await act(async () => root.render(<NewSessionPage controller={controller} snapshot={snapshot} initialTargetId="project" navigationOpen t={key => key}
     onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={submit} />));
   await vi.waitFor(() => expect(saved).toBeDefined());
-  return { container, create, discard, submit, saved: () => saved };
+  return { container, create, discard, submit, save, saved: () => saved };
 }
 
 it("prepares on real input, discards a cleared draft, and sends by adopting the next exact task", async () => {
@@ -69,6 +76,43 @@ it("prepares on real input, discards a cleared draft, and sends by adopting the 
   await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
   expect(submit.mock.calls[0]![0]).toMatchObject({ reuseProvisionalSessionId: "prepared-2", provisionalDraftId: saved()!.preparation!.draftId });
   expect(create).toHaveBeenCalledTimes(2);
+});
+
+it("stages a grouped first input against the committed draft after a slow local save", async () => {
+  const queue = vi.fn<NonNullable<AppController["queuedTaskCreations"]>["queue"]>(async () => undefined);
+  const { container, saved, save } = await renderDraft(queue);
+  await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Unsent prepared input"), false, ranges => ranges));
+  await act(async () => { await vi.waitFor(() => expect(saved()?.preparation?.sessionId).toBe("prepared-1")); });
+
+  const entered = Promise.withResolvers<NewSessionLocalDraft>();
+  const release = Promise.withResolvers<void>();
+  const persist = save.getMockImplementation()!;
+  save.mockImplementationOnce(async draft => {
+    entered.resolve(draft);
+    await release.promise;
+    await persist(draft);
+  });
+  await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Send the newer input through Work"), false, ranges => ranges));
+  const inFlight = await entered.promise;
+
+  try {
+    const group = container.querySelector<HTMLSelectElement>('select[aria-label="modelGroups.title"]')!;
+    await act(async () => {
+      group.value = "group:work";
+      group.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>("button.send-button")!.click());
+    expect(queue).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => release.resolve());
+  }
+
+  expect(queue).toHaveBeenCalledOnce();
+  const [draft, form, lastSaved] = queue.mock.calls[0]!;
+  expect(draft.taskModelGroup?.groupId).toBe("work");
+  expect(form.text).toBe("Send the newer input through Work");
+  expect(form.preparation?.sessionId).toBe("prepared-1");
+  expect(lastSaved).toBe(inFlight);
 });
 
 it.each(["work", "auto-provider-smart"])("retires the exact prepared task before sending through %s and reuses a lost discard receipt", async groupId => {
