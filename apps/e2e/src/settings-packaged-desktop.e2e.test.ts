@@ -37,6 +37,7 @@ let fixture: OrchestratorE2eFixture | undefined;
 let desktop: ElectronApplication | undefined;
 let desktopIdentity: OwnedWindowsDesktopProcess | undefined;
 let profileDirectory: string | undefined;
+let openedRoomImage: string | undefined;
 const workspaceRequests = new WeakMap<Page, string[]>();
 const startupEvidence = createPackagedDesktopStartupEvidence();
 
@@ -58,8 +59,11 @@ afterEach(async ({ task }) => {
       if (dirname(target) !== resolve(tmpdir()) || !target.split(/[\\/]/u).at(-1)?.startsWith("joko-settings-desktop-")) {
         throw new Error("Refusing to remove an unexpected settings Desktop profile.");
       }
-      await rm(target, { recursive: true, force: true });
       profileDirectory = undefined;
+      const image = openedRoomImage;
+      openedRoomImage = undefined;
+      if (process.platform === "win32" && image !== undefined) await closeOpenedWindowsImage(image);
+      await rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     }
   }
 }, 90_000);
@@ -82,7 +86,7 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
     const owner = (await foreign.pair("Original room owner")).clients.partnerNetwork;
     const name = "Packaged original room image";
     const room = (await owner.createPartnerNetwork({ operationId: crypto.randomUUID(), name, displayName: "Photo owner" })).room!;
-    const fileName = "Original room image.png";
+    const fileName = `Original room image ${crypto.randomUUID()}.png`;
     const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
     const upload = await owner.mediaPartnerNetwork({ action: "begin", roomId: room.id, operationId: crypto.randomUUID(),
       name: fileName, mediaType: "image/png", sizeBytes: BigInt(bytes.length) });
@@ -123,6 +127,7 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
     await preview.locator('summary[aria-label="File actions"]').click();
     const openWith = preview.getByRole("menuitem", { name: "Open with", exact: true });
     if (await openWith.isVisible()) await openWith.click();
+    openedRoomImage = fileName;
     await preview.getByRole("menuitem", { name: "Open with default app", exact: true }).click();
     // The preview closes only on the real shell.openPath success reply. The main process may retain a file even on an unknown reply.
     await preview.waitFor({ state: "hidden", timeout: 25_000 });
@@ -141,6 +146,17 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
       sha256: createHash("sha256").update(materialized).digest("hex") }));
   } finally { await Promise.all([foreign?.close({ removeRoot: true }), receiver.close({ removeRoot: true })]); }
 });
+
+async function closeOpenedWindowsImage(fileName: string): Promise<void> {
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "$image = [IO.Path]::GetFileNameWithoutExtension($env:JOKO_E2E_OPENED_ROOM_IMAGE)",
+    "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.IndexOf($image, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { [void]$_.CloseMainWindow() }"
+  ].join("; ");
+  await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    env: { ...process.env, JOKO_E2E_OPENED_ROOM_IMAGE: fileName }, windowsHide: true, timeout: 10_000
+  });
+}
 
 nativeSystemPackagedIt("restores the original owner feed in the same packaged window after minimization and transport loss", { timeout: 110_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start();
