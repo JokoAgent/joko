@@ -436,6 +436,48 @@ describe("Sidebar organizer display controls", () => {
     expect(onPinTarget).toHaveBeenLastCalledWith(mainTarget);
   });
 
+  it.each(["expanded", "rail"] as const)("identifies same-named pinned tasks by project, Dialogue and original device in %s mode", async mode => {
+    const now = 1_000;
+    const main = { id: "local", deviceId: "local-device", serverId: "local-node", name: "Home", origin: "http://127.0.0.1:1" };
+    const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const onOpenCachedSession = vi.fn();
+    const targets = ["north", "south"].map(id => ({ id, backendId: "backend", name: "Roadmap", workspaceId: "workspace-" + id,
+      revision: 1n, workspaceName: "Roadmap", trusted: true, pinned: false, archived: false }));
+    const name = "Release task";
+    const workspaces = targets.map(target => ({ id: target.workspaceId, targetId: target.id, name: target.name,
+      kind: "userProject" as const, serverPath: `/work/${target.id}`, trusted: true, dirty: false, entries: [] }));
+    const local = targets.map(target => ({ ...session(), id: "task-" + target.id, name, projectId: target.id, targetId: target.id, pinned: true }));
+    const dialogue = { ...session(), id: "task-dialogue", name, projectId: undefined, pinned: true };
+    const rendered = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      mode,
+      snapshot: { ...emptySnapshot(), revision: 1n, targets, workspaces, sessions: [...local, dialogue] },
+      machineControl: { profiles: [main, peer], activeProfile: main, selection: "all", presenceByProfile: { local: "current", peer: "online" },
+        onSelectionChange: vi.fn(), onRefresh: vi.fn(), onSwitch: vi.fn(), onOpenCachedSession, onOpenMessageMatch: vi.fn(),
+        caches: [{ profileId: peer.id, serverId: peer.serverId, origin: peer.origin, name: peer.name, updatedAt: now,
+          sessions: [{ id: local[0]!.id, name, state: "idle", pinned: true, archived: false, taskTags: [], lastActivityAt: now,
+            project: { id: "studio-roadmap", name: "Roadmap" } }] }] }
+    });
+    const pinned = required(rendered.container.querySelector(mode === "expanded" ? ".session-section--pinned" : ".sidebar__rail-pinned"));
+    const identities = [
+      ["button[data-session-id='task-north']:not([data-machine-profile])", "Roadmap (/work/north)"],
+      ["button[data-session-id='task-south']:not([data-machine-profile])", "Roadmap (/work/south)"],
+      ["button[data-session-id='task-dialogue']:not([data-machine-profile])", "nav.dialogue"],
+      ["button[data-session-id='task-north'][data-machine-profile='peer']", "Roadmap · Studio"]
+    ] as const;
+    for (const [selector, location] of identities) {
+      const row = required(pinned.querySelector<HTMLButtonElement>(selector));
+      expect(row.getAttribute("aria-label")).toContain(`${name} · ${location} · `);
+      if (mode === "expanded") expect(row.querySelector("small")?.textContent).toContain(location);
+      else {
+        await act(async () => row.focus());
+        expect(document.body.querySelector(".sidebar-rail-preview")?.textContent).toContain(location);
+      }
+      expect(row.tabIndex).toBe(0);
+    }
+    await act(async () => required(pinned.querySelector<HTMLButtonElement>(identities[3][0])).click());
+    expect(onOpenCachedSession).toHaveBeenCalledExactlyOnceWith(peer.id, local[0]!.id);
+  });
+
   it("uses pinned task tiles and keyboard-reachable project and dialogue rail panels", async () => {
     vi.useFakeTimers();
     const onPinTarget = vi.fn();

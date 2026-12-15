@@ -314,6 +314,7 @@ interface SidebarRailPanelState {
 interface SidebarRailPreviewState {
   readonly entry: SidebarPinnedSessionEntry;
   readonly anchor: SidebarRailPanelAnchor;
+  readonly location: string;
 }
 interface SidebarProjectActions {
   readonly allSessions: readonly SessionView[];
@@ -617,6 +618,14 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const workspacePathFor = useCallback((target: TargetView): string => target.remoteWorkspace?.workspaceRoot
     ?? workspacePathsByTargetId.get(target.id)
     ?? target.workspaceName, [workspacePathsByTargetId]);
+  const pinnedProjectNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const target of snapshot.targets) counts.set(target.name, (counts.get(target.name) ?? 0) + 1);
+    return new Map(snapshot.targets.map(target => [target.id, (counts.get(target.name) ?? 0) > 1
+      ? `${target.name} (${workspacePathFor(target)})` : target.name]));
+  }, [snapshot.targets, workspacePathFor]);
+  const pinnedProjectNameFor = (session: SessionView): string => session.projectId === undefined ? t("nav.dialogue")
+    : pinnedProjectNames.get(session.projectId) ?? t("session.noProjectsAvailable");
   const currentSearchProfileId = props.machineControl?.activeProfile.id ?? "local";
   const localSearchProfileKey = props.machineControl === undefined ? props.sidebarOwnerId : remoteMachineProfileKey(props.machineControl.activeProfile);
   const currentMachineIncluded = props.machineControl === undefined
@@ -2373,6 +2382,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               onViewModeChange={(pinnedViewMode) => props.onSidebarDisplayPreferencesChange({ pinnedViewMode })}
               projectActions={projectActions}
               workspacePathFor={workspacePathFor}
+              pinnedProjectNameFor={pinnedProjectNameFor}
               remotePresenceByProfile={props.machineControl?.presenceByProfile ?? {}}
               remoteScheduleFor={remoteScheduleFor}
               onOpenRemote={(profileId, sessionId) => {
@@ -2472,19 +2482,22 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               const stateLabel = indicator === undefined
                 ? sessionStateLabel(entry.session.state, t)
                 : sidebarRightStatusLabel(indicator, t);
-              const machineLabel = local ? "" : ` · ${entry.cache.name}`;
+              const identity = local ? pinnedProjectNameFor(entry.session) : remotePinnedTaskLocation(entry.cache, entry.session, t);
+              const showPreview = (tile: HTMLButtonElement): void => {
+                const rect = tile.getBoundingClientRect();
+                setRailPreview({ entry, location: identity, anchor: { right: rect.right, top: rect.top } });
+              };
               return <button
                 type="button"
                 className={cx("sidebar__rail-pinned-tile", active && "is-active", !local && "is-remote")}
                 data-session-id={entry.session.id}
                 data-machine-profile={local ? undefined : entry.cache.profileId}
-                aria-label={`${title}${machineLabel} · ${stateLabel}`}
+                aria-label={`${title} · ${identity} · ${stateLabel}`}
                 aria-current={active ? "page" : undefined}
-                onPointerEnter={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  setRailPreview({ entry, anchor: { right: rect.right, top: rect.top } });
-                }}
+                onPointerEnter={event => showPreview(event.currentTarget)}
                 onPointerLeave={() => setRailPreview(undefined)}
+                onFocus={event => showPreview(event.currentTarget)}
+                onBlur={() => setRailPreview(undefined)}
                 onClick={() => {
                   setRailPreview(undefined);
                   closeRailPanels();
@@ -2497,7 +2510,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               >
                 <span className="sidebar__rail-pinned-icon">
                   <SidebarRightStatusIndicator status={indicator} active={active} className="sidebar-right-status--rail" t={t} />
-                  {local ? <MessageSquare aria-hidden="true" /> : <Laptop aria-hidden="true" />}
+                  {local ? entry.session.projectId === undefined ? <MessageSquare aria-hidden="true" />
+                    : <FolderOpen aria-hidden="true" /> : <Laptop aria-hidden="true" />}
                 </span>
                 <span className="sidebar__rail-pinned-label">{sidebarRailPinnedLabel(title)}</span>
               </button>;
@@ -2866,7 +2880,7 @@ function SidebarRailPreviewCard({ preview, locale, t }: {
   >
     <strong>{session.name}</strong>
     {summary !== undefined && summary.trim() !== "" && <p>{summary}</p>}
-    <small>{entry.kind === "session" ? status : `${entry.cache.name} · ${status}`} · {formatRelativeTime(updatedAt, locale)}</small>
+    <small>{preview.location} · {status} · {formatRelativeTime(updatedAt, locale)}</small>
   </div>, document.body);
 }
 
@@ -4874,6 +4888,7 @@ function PinnedSessionSection({
   onViewModeChange,
   projectActions,
   workspacePathFor,
+  pinnedProjectNameFor,
   remotePresenceByProfile,
   remoteScheduleFor,
   onOpenRemote,
@@ -4904,6 +4919,7 @@ function PinnedSessionSection({
   readonly onViewModeChange: (viewMode: SidebarLayout["pinnedViewMode"]) => void;
   readonly projectActions: SidebarProjectActions;
   readonly workspacePathFor: (target: TargetView) => string;
+  readonly pinnedProjectNameFor: (session: SessionView) => string;
   readonly remotePresenceByProfile: Readonly<Record<string, MachinePresenceView>>;
   readonly remoteScheduleFor: RemoteScheduleFor;
   readonly onOpenRemote: (profileId: string, sessionId: string) => void;
@@ -4913,7 +4929,6 @@ function PinnedSessionSection({
   readonly browsableTargetIds: ReadonlySet<string>;
   readonly reducedMotion: boolean;
 } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps & ScheduleGroupPresentationProps): JSX.Element {
-  const targetNames = new Map(targets.filter((target) => !target.archived).map((target) => [target.id, target.name]));
   const [collapsed, setCollapsed] = useState(false);
   const [viewMenu, setViewMenu] = useState<{ readonly x: number; readonly y: number }>();
   const viewTriggerRef = useRef<HTMLButtonElement>(null);
@@ -4961,7 +4976,8 @@ function PinnedSessionSection({
         session={session}
         active={session.id === activeSessionId}
         locale={locale}
-        targetName={(session.projectId === undefined ? undefined : targetNames.get(session.projectId)) ?? t("nav.dialogue")}
+        targetName={pinnedProjectNameFor(session)}
+        showPinnedIdentity
         t={t}
         priorityContext={priorityContext}
         {...callbacks}
@@ -4974,6 +4990,7 @@ function PinnedSessionSection({
         presence={remotePresenceByProfile[entry.cache.profileId] ?? "offline"}
         locale={locale}
         t={t}
+        showPinnedIdentity
         scheduleShortcut={remoteScheduleFor(entry.cache, entry.session)}
         onOpen={onOpenRemote}
         onOpenNewWindow={onOpenRemoteNewWindow}
@@ -5119,12 +5136,13 @@ function SidebarDeviceSection({ profileId, name, presence, collapsed, t, onToggl
   </section>;
 }
 
-function RemoteMachineSessionRow({ cache, session, presence, locale, t, scheduleShortcut, onOpen, onOpenNewWindow }: {
+function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinnedIdentity, scheduleShortcut, onOpen, onOpenNewWindow }: {
   readonly cache: MachineCacheView;
   readonly session: MachineSessionCacheView;
   readonly presence: MachinePresenceView;
   readonly locale: string;
   readonly t: Translator;
+  readonly showPinnedIdentity?: boolean;
   readonly scheduleShortcut?: RemoteScheduleShortcut;
   readonly onOpen: (profileId: string, sessionId: string) => void;
   readonly onOpenNewWindow?: (profileId: string, session: MachineSessionCacheView, presence: MachinePresenceView) => void;
@@ -5132,13 +5150,16 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, schedule
   const presenceLabel = machinePresenceText(presence, t);
   const stateLabel = sessionStateLabel(session.state, t);
   const cachedStatus = remoteCachedStatus(session);
+  const location = showPinnedIdentity ? remotePinnedTaskLocation(cache, session, t) : session.targetName ?? cache.name;
+  const RowIcon = showPinnedIdentity && sidebarRemoteNavigationProject(session) ? FolderOpen : MessageSquare;
   return <li className="session-row session-row--remote" data-sidebar-session-row="true">
     <button
       className="session-row__main"
       type="button"
       data-session-id={session.id}
       data-machine-profile={cache.profileId}
-      title={`${session.name} · ${cache.name} · ${stateLabel} · ${formatRelativeTime(session.lastActivityAt, locale)}`}
+      title={`${session.name} · ${showPinnedIdentity ? location : cache.name} · ${stateLabel} · ${formatRelativeTime(session.lastActivityAt, locale)}`}
+      aria-label={showPinnedIdentity ? `${session.name} · ${location} · ${stateLabel} · ${presenceLabel}` : undefined}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => {
         if (onOpenNewWindow !== undefined && isSidebarNewWindowActivation(event)) {
@@ -5155,8 +5176,8 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, schedule
         onOpenNewWindow(cache.profileId, session, presence);
       }}
     >
-      <MessageSquare className="session-row__agent" aria-hidden="true" />
-      <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}>{session.name}</SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /></span><small>{session.targetName ?? cache.name} · {stateLabel}</small></span>
+      <RowIcon className="session-row__agent" aria-hidden="true" />
+      <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}>{session.name}</SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /></span><small>{location} · {stateLabel}</small></span>
       {sidebarTaskPinned(session) && <Pin className="session-row__pin" aria-label={t("session.pin")} />}
       <span className="session-row__right-slot">{cachedStatus === undefined ? <span
         className={cx("remote-machine-session__presence", presence !== "online" && "is-offline")}
@@ -5167,6 +5188,11 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, schedule
     {scheduleShortcut !== undefined && <IconButton className="remote-machine-session__schedule"
       label={t("nav.openSchedule", { name: scheduleShortcut.name })} onClick={scheduleShortcut.open}><CalendarClock aria-hidden="true" /></IconButton>}
   </li>;
+}
+
+function remotePinnedTaskLocation(cache: MachineCacheView, session: MachineSessionCacheView, t: Translator): string {
+  const projectName = session.project === null ? t("nav.dialogue") : sidebarRemoteNavigationProject(session)?.name;
+  return projectName === undefined ? cache.name : `${projectName} · ${cache.name}`;
 }
 
 function sidebarRemoteNavigationProject(session: MachineSessionCacheView): { readonly key: string; readonly name: string } | undefined {
@@ -6060,7 +6086,17 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   );
 }
 
-function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
+function SessionRow({ session, active, locale, targetName, showPinnedIdentity, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: {
+  readonly session: SessionView;
+  readonly active: boolean;
+  readonly locale: string;
+  readonly targetName?: string;
+  readonly showPinnedIdentity?: boolean;
+  readonly match?: SidebarFuzzyMatch;
+  readonly t: Translator;
+} & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
+  const RowIcon = showPinnedIdentity && session.projectId !== undefined ? FolderOpen : MessageSquare;
+  const pinnedLocation = showPinnedIdentity && targetName !== undefined ? ` · ${targetName}` : "";
   const draftPreview = useProvisionalTaskPreview(sessionProfileId, session.id, session.provisionalDraftId);
   const archiveBlocker = peerWorktreeArchiveBlocker(session, !session.archived);
   if (session.provisionalDraftId) session = { ...session, name: draftPreview || t("session.unsent") };
@@ -6308,7 +6344,7 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
         draggable={!session.archived}
         aria-current={active ? "page" : undefined}
         aria-describedby={hover["aria-describedby"]}
-        aria-label={`${session.name} · ${stateLabel} · ${formatRelativeTime(session.updatedAt, locale)}${hasPairedDraft ? ` · ${t("session.draftBadge")}` : ""}${codeHostTooltip === "" ? "" : `\n${codeHostTooltip}`}`}
+        aria-label={`${session.name}${pinnedLocation} · ${stateLabel} · ${formatRelativeTime(session.updatedAt, locale)}${hasPairedDraft ? ` · ${t("session.draftBadge")}` : ""}${codeHostTooltip === "" ? "" : `\n${codeHostTooltip}`}`}
         onPointerEnter={hover.onPointerEnter}
         onPointerLeave={hover.onPointerLeave}
         onPointerDown={hover.onPointerDown}
@@ -6365,7 +6401,7 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
           finishSessionWindowDragPreview(ownerWindow ?? undefined);
         }}
       >
-        <MessageSquare className="session-row__agent" aria-hidden="true" />
+        <RowIcon className="session-row__agent" aria-hidden="true" />
         <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}><HighlightedText value={session.name} ranges={match?.nameRanges ?? []} /></SidebarTitleMarquee>{hasPairedDraft && <span className="session-row__draft-badge" data-testid="session-draft-badge">{t("session.draftBadge")}</span>}<TaskTagDots tags={session.taskTags} t={t} /><PairedWorkerOriginMark origin={session.pairedWorkerOrigin} compact t={t} /></span>{sidebarTaskPinned(session) && session.summary !== undefined && <span className="session-row__summary">{session.summary}</span>}<small>{targetName !== undefined && <><HighlightedText value={targetName} ranges={match?.targetRanges ?? []} /> · </>}{stateLabel}</small></span>
         {sidebarTaskPinned(session) && <Pin className="session-row__pin" aria-label={t("session.pin")} />}
         <span className="session-row__right-slot">{indicator === undefined
