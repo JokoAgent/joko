@@ -866,8 +866,14 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
           onPress={() => set("scriptDispatchSessions", !draft.scriptDispatchSessions)} />
         <Choice label={mobileMessage(locale, "automation.editor.readUsage")} selected={draft.scriptReadUsage ?? false} colors={colors} disabled={!editable}
           onPress={() => set("scriptReadUsage", !draft.scriptReadUsage)} />
+        <Choice label={mobileMessage(locale, "automation.editor.readSettings")} selected={draft.scriptReadSettings ?? false} colors={colors} disabled={!editable}
+          onPress={() => set("scriptReadSettings", !draft.scriptReadSettings)} />
         <Choice label={mobileMessage(locale, "automation.editor.readGithub")} selected={draft.scriptReadGithub ?? false} colors={colors} disabled={!editable}
           onPress={() => set("scriptReadGithub", !draft.scriptReadGithub)} />
+        <Choice label={mobileMessage(locale, "automation.editor.readJira")} selected={draft.scriptReadJira ?? false} colors={colors} disabled={!editable}
+          onPress={() => set("scriptReadJira", !draft.scriptReadJira)} />
+        <Choice label={mobileMessage(locale, "automation.editor.commentJira")} selected={draft.scriptCommentJira ?? false} colors={colors} disabled={!editable}
+          onPress={() => set("scriptCommentJira", !draft.scriptCommentJira)} />
         {draft.sessionMode === "bound" && <Choice label={mobileMessage(locale, "automation.editor.readFeishu")} selected={draft.scriptReadFeishu ?? false} colors={colors} disabled={!editable}
           onPress={() => set("scriptReadFeishu", !draft.scriptReadFeishu)} />}
       </>}

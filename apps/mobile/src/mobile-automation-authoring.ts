@@ -92,7 +92,10 @@ export interface MobileAutomationDraft {
   readonly scriptTimeoutSeconds: string;
   readonly scriptDispatchSessions: boolean;
   readonly scriptReadUsage?: boolean;
+  readonly scriptReadSettings?: boolean;
   readonly scriptReadGithub?: boolean;
+  readonly scriptReadJira?: boolean;
+  readonly scriptCommentJira?: boolean;
   readonly scriptReadFeishu?: boolean;
   readonly model?: MobileModelControlSelection;
   readonly permissionMode: "ask" | "acceptEdits" | "auto" | "bypassPermissions";
@@ -357,7 +360,10 @@ export function createMobileAutomationDraft(
     scriptTimeoutSeconds: schedule?.script?.timeoutMs === undefined ? "" : String(schedule.script.timeoutMs / 1_000),
     scriptDispatchSessions: schedule?.script?.dispatchSessions ?? false,
     scriptReadUsage: schedule?.script?.readUsage ?? false,
+    scriptReadSettings: schedule?.script?.readSettings ?? false,
     scriptReadGithub: schedule?.script?.readGithub ?? false,
+    scriptReadJira: schedule?.script?.readJira ?? false,
+    scriptCommentJira: schedule?.script?.commentJira ?? false,
     scriptReadFeishu: schedule?.script?.readFeishu ?? false,
     ...(schedule?.executionMode === "script" ? {} : schedule?.model !== undefined
       ? { model: { ...schedule.model, ...(schedule.model.effortId === undefined ? {} : { effortId: schedule.model.effortId }) } }
@@ -609,7 +615,10 @@ export function buildMobileAutomationScheduleInput(
         capabilities: [
           ...(draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []),
           ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : []),
+          ...(draft.scriptReadSettings ? [ScheduleScriptCapability.SETTINGS_READ] : []),
           ...(draft.scriptReadGithub ? [ScheduleScriptCapability.GITHUB_READ] : []),
+          ...(draft.scriptReadJira ? [ScheduleScriptCapability.JIRA_READ] : []),
+          ...(draft.scriptCommentJira ? [ScheduleScriptCapability.JIRA_COMMENT] : []),
           ...(draft.sessionMode === "bound" && draft.scriptReadFeishu ? [ScheduleScriptCapability.FEISHU_READ] : [])
         ]
       } } : {}),

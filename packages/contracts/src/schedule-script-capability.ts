@@ -4,7 +4,10 @@ const scriptPermissions = {
   "sessions.dispatch": ScheduleScriptCapability.SESSIONS_DISPATCH,
   "usage.read": ScheduleScriptCapability.USAGE_READ,
   "github.read": ScheduleScriptCapability.GITHUB_READ,
-  "feishu.read": ScheduleScriptCapability.FEISHU_READ
+  "feishu.read": ScheduleScriptCapability.FEISHU_READ,
+  "settings.read": ScheduleScriptCapability.SETTINGS_READ,
+  "jira.read": ScheduleScriptCapability.JIRA_READ,
+  "jira.comment": ScheduleScriptCapability.JIRA_COMMENT
 } as const;
 
 export type ScheduleScriptPermission = keyof typeof scriptPermissions;

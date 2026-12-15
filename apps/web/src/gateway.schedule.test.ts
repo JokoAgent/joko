@@ -19,6 +19,7 @@ import {
   ScheduleRecurrenceSchema,
   ScheduleRunPhase,
   ScheduleSchema,
+  ScheduleScriptCapability,
   ScheduleSessionMode,
   ScheduleSource,
   ScheduleState,
@@ -428,6 +429,90 @@ describe("schedule gateway snapshots", () => {
       { case: "promoteScheduleToProject", value: expect.objectContaining({ scheduleId: "schedule-user" }) },
       { case: "cloneProjectScheduleToUser", value: expect.objectContaining({ scheduleId: "schedule-project", displayName: "Copy of Nightly" }) },
       { case: "removeProjectSchedule", value: expect.objectContaining({ scheduleId: "schedule-project", keepPersonalCopy: true }) }
+    ]);
+    gateway.disconnect();
+  });
+
+  it("round-trips settings.read, jira.read, jira.comment, and bound feishu.read script capabilities", async () => {
+    const payloads: any[] = [];
+    const transport = {
+      unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
+        if (method.localName === "getSnapshot") {
+          return response(method, create(GetSnapshotResponseSchema, {
+            snapshot: create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } })
+          }));
+        }
+        if (method.localName === "submitOperation") {
+          payloads.push(input.mutation?.payload);
+          return response(method, create(SubmitOperationResponseSchema, {
+            operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED }
+          }));
+        }
+        throw new Error(`Unexpected method: ${method.localName}`);
+      }),
+      stream: vi.fn(async (method: any) => response(method, idleStream(), true))
+    } as unknown as Transport;
+    const gateway = createOrchestratorGateway({ id: "connection-script-caps", deviceId: "device-test", name: "Browser", origin: "https://orchestrator.example", serverId: "server-test" }, "secret", {}, () => transport);
+    await gateway.connect();
+
+    const draft = {
+      ...scheduleDraft({
+        id: "sched-1",
+        name: "Script caps",
+        source: "user",
+        backendId: "backend-one",
+        targetId: "target-one",
+        sessionMode: "bound",
+        sessionId: "session-1",
+        enabled: true,
+        kind: "manual",
+        expression: "",
+        timezone: "UTC",
+        inputText: "",
+        executionMode: "script",
+        script: {
+          command: "node probe.mjs",
+          capabilities: ["sessions.dispatch", "usage.read", "settings.read", "github.read", "jira.read", "jira.comment", "feishu.read"]
+        },
+        permissionMode: "ask",
+        planMode: false,
+        useWorktree: false,
+        refreshWorktreeRemote: false,
+        extraDirectoryIds: [],
+        silentWhenIdle: false,
+        notifyDesktop: true,
+        overlapPolicy: "queue",
+        misfirePolicy: "runOnce",
+        revision: 1,
+        generation: 1,
+        unreadRunCount: 0,
+        recentRuns: []
+      } as any, [], [], [])
+    };
+    expect(draft.scriptReadSettings).toBe(true);
+    expect(draft.scriptReadJira).toBe(true);
+    expect(draft.scriptCommentJira).toBe(true);
+    expect(draft.scriptReadFeishu).toBe(true);
+
+    await gateway.saveSchedule(undefined, draft);
+    expect(payloads[0]?.value?.schedule?.execution?.script?.capabilities).toEqual([
+      ScheduleScriptCapability.SESSIONS_DISPATCH,
+      ScheduleScriptCapability.USAGE_READ,
+      ScheduleScriptCapability.SETTINGS_READ,
+      ScheduleScriptCapability.GITHUB_READ,
+      ScheduleScriptCapability.JIRA_READ,
+      ScheduleScriptCapability.JIRA_COMMENT,
+      ScheduleScriptCapability.FEISHU_READ
+    ]);
+
+    await gateway.saveSchedule(undefined, { ...draft, sessionMode: "fresh", sessionId: "" });
+    expect(payloads[1]?.value?.schedule?.execution?.script?.capabilities).toEqual([
+      ScheduleScriptCapability.SESSIONS_DISPATCH,
+      ScheduleScriptCapability.USAGE_READ,
+      ScheduleScriptCapability.SETTINGS_READ,
+      ScheduleScriptCapability.GITHUB_READ,
+      ScheduleScriptCapability.JIRA_READ,
+      ScheduleScriptCapability.JIRA_COMMENT
     ]);
     gateway.disconnect();
   });

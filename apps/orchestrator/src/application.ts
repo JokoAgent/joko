@@ -369,6 +369,8 @@ import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { ScheduleScriptGithub } from "./schedule-script-github.js";
+import { ScheduleScriptJira } from "./schedule-script-jira.js";
+import { ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import { hostScheduleExecutionLimit } from "./scheduler-runtime-state.js";
 import {
@@ -3158,6 +3160,34 @@ export async function createOrchestratorApplication(
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
     resultDelivery,
     scriptUsage: providerGroups.scriptUsage,
+    scriptSettings: providerSharing
+      ? new ScheduleScriptSettings({ listOwnedShares: () => providerSharing!.host.list() })
+      : undefined,
+    scriptJira: new ScheduleScriptJira({
+      store,
+      listCandidates: (targetId) => {
+        const candidates = [];
+        for (const entry of extensionCatalog.snapshot().entries) {
+          if (entry.owner.kind !== "mcp" || !entry.enabled) continue;
+          if (entry.setup.state !== "not_required" && entry.setup.state !== "ready") continue;
+          if (!extensionProjects.enabledForTarget(entry.id, targetId)) continue;
+          try {
+            const server = mcpRouter.get(entry.owner.serverId);
+            if (!server.enabled || server.state !== "connected") continue;
+            candidates.push({
+              extensionId: entry.id,
+              serverId: server.id,
+              generation: server.runtimeGeneration,
+              tools: server.tools.map((tool) => tool.name)
+            });
+          } catch {
+            // Skip disconnected or removed MCP servers.
+          }
+        }
+        return candidates;
+      },
+      callTool: (input) => mcpRouter.callTool(input)
+    }),
     scriptMessaging: messaging,
     scriptGithub: new ScheduleScriptGithub({
       store, vault: credentialVault, host: sessionHost, authorization: new OperationalCodeHostSessionAuthorization(store),

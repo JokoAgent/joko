@@ -101,7 +101,10 @@ export interface MobileAutomationSchedule {
     readonly timeoutMs?: number;
     readonly dispatchSessions: boolean;
     readonly readUsage?: boolean;
+    readonly readSettings?: boolean;
     readonly readGithub?: boolean;
+    readonly readJira?: boolean;
+    readonly commentJira?: boolean;
     readonly readFeishu?: boolean;
   };
   readonly model?: {
@@ -527,7 +530,10 @@ function scheduleExecution(
         : { timeoutMs: requiredDuration(execution.script.timeout, "Automation script timeout") }),
       dispatchSessions: capabilities.includes(ScheduleScriptCapability.SESSIONS_DISPATCH),
       ...(capabilities.includes(ScheduleScriptCapability.USAGE_READ) ? { readUsage: true } : {}),
+      ...(capabilities.includes(ScheduleScriptCapability.SETTINGS_READ) ? { readSettings: true } : {}),
       ...(capabilities.includes(ScheduleScriptCapability.GITHUB_READ) ? { readGithub: true } : {}),
+      ...(capabilities.includes(ScheduleScriptCapability.JIRA_READ) ? { readJira: true } : {}),
+      ...(capabilities.includes(ScheduleScriptCapability.JIRA_COMMENT) ? { commentJira: true } : {}),
       ...(capabilities.includes(ScheduleScriptCapability.FEISHU_READ) ? { readFeishu: true } : {})
     };
   } else if (execution.script !== undefined) {

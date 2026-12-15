@@ -13,13 +13,17 @@ import type { SessionHost } from "./session-host.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { safeUsageId, usageMethods, type ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { githubMethods, type ScheduleScriptGithub } from "./schedule-script-github.js";
+import { settingsMethods, type ScheduleScriptSettings } from "./schedule-script-settings.js";
+import { jiraMethods, type ScheduleScriptJira, type ScheduleScriptJiraMethod } from "./schedule-script-jira.js";
 
 export type ScheduleScriptMessaging = Pick<import("./messaging-manager.js").MessagingManager,
   "scheduleFeishuChats" | "scheduleFeishuMessages">;
 
 const METHOD_CATALOG = [
   ...usageMethods,
+  ...settingsMethods,
   ...githubMethods,
+  ...jiraMethods,
   {
     method: "feishu.recent_chats",
     capability: "feishu.read" as const,
@@ -64,7 +68,9 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     private readonly host: SessionHost,
     private readonly usage?: ScheduleScriptUsage,
     private readonly github?: ScheduleScriptGithub,
-    private readonly messaging?: ScheduleScriptMessaging
+    private readonly messaging?: ScheduleScriptMessaging,
+    private readonly settings?: ScheduleScriptSettings,
+    private readonly jira?: ScheduleScriptJira
   ) {}
 
   hasActiveCalls(runId: string): boolean { return this.#active.has(runId); }
@@ -88,6 +94,8 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     if (request.method === "host.capabilities") {
       assertOnlyKeys(request.params, []);
       const feishuAvailable = granted.has("feishu.read") && this.hasFeishuChat(context);
+      const jiraReadAvailable = granted.has("jira.read") && this.jira?.isAvailable(context.schedule.targetId, "jira.read") === true;
+      const jiraCommentAvailable = granted.has("jira.comment") && this.jira?.isAvailable(context.schedule.targetId, "jira.comment") === true;
       return {
         protocol: "joko-schedule-script/1",
         granted: [...granted].sort(),
@@ -95,10 +103,25 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
           ...entry,
           available: entry.capability === null || (granted.has(entry.capability) &&
             (entry.capability !== "usage.read" || this.usage !== undefined) &&
+            (entry.capability !== "settings.read" || this.settings !== undefined) &&
             (entry.capability !== "github.read" || this.github !== undefined) &&
+            (entry.capability !== "jira.read" || jiraReadAvailable) &&
+            (entry.capability !== "jira.comment" || jiraCommentAvailable) &&
             (entry.capability !== "feishu.read" || feishuAvailable))
         }))
       };
+    }
+    const settingsMethod = settingsMethods.find(entry => entry.method === request.method);
+    if (settingsMethod) {
+      requireCapability(granted, "settings.read");
+      if (!this.settings) throw new ScheduleScriptCapabilityError("UNSUPPORTED_CAPABILITY", "Provider share settings reads are unavailable on this host.");
+      return this.settings.read(settingsMethod.method, request.params, this.readContext(context, "settings.read"));
+    }
+    const jiraMethod = jiraMethods.find(entry => entry.method === request.method);
+    if (jiraMethod) {
+      requireCapability(granted, jiraMethod.capability);
+      if (!this.jira) throw new ScheduleScriptCapabilityError("UNSUPPORTED_CAPABILITY", "Jira plugin capabilities are unavailable on this host.");
+      return this.jira.invoke(jiraMethod.method as ScheduleScriptJiraMethod, request.params, this.readContext(context, jiraMethod.capability));
     }
     if (request.method === "feishu.recent_chats" || request.method === "feishu.recent_messages") {
       requireCapability(granted, "feishu.read");
