@@ -96,7 +96,9 @@ export function discoverBrowserExecutable(
 
   const platform = options.platform ?? process.platform;
   const flavor = platform === "win32" ? win32 : posix;
-  const query = options.readSystemQuery ?? (platform === process.platform ? readSystemQuery : () => undefined);
+  const query = options.readSystemQuery ?? (platform === process.platform
+    ? (program, args) => readSystemQuery(program, args, environment)
+    : () => undefined);
   const firstInstalled = (paths: Iterable<string>): string | undefined => {
     for (const path of paths) {
       const absolute = flavor.resolve(path);
@@ -149,8 +151,8 @@ export function browserCandidates(environment: NodeJS.ProcessEnv, platform: Node
 
 type Query = NonNullable<BrowserExecutableDiscoveryOptions["readSystemQuery"]>;
 
-function readSystemQuery(program: string, args: readonly string[]): string | undefined {
-  const result = spawnSync(program, args, { timeout: 1_500, maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true });
+function readSystemQuery(program: string, args: readonly string[], environment: NodeJS.ProcessEnv): string | undefined {
+  const result = spawnSync(program, args, { env: environment, timeout: 1_500, maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true });
   return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
@@ -207,7 +209,8 @@ function macDefaultBrowsers(environment: NodeJS.ProcessEnv, query: Query): strin
 
 function linuxDefaultBrowsers(environment: NodeJS.ProcessEnv, query: Query, readEntry: (path: string) => string | undefined): string[] {
   const id = query("/usr/bin/xdg-settings", ["get", "default-web-browser"])
-    || query("/usr/bin/xdg-mime", ["query", "default", "x-scheme-handler/https"]);
+    || query("/usr/bin/xdg-mime", ["query", "default", "x-scheme-handler/https"])
+    || query("/usr/bin/xdg-mime", ["query", "default", "x-scheme-handler/http"]);
   if (!id?.endsWith(".desktop")) return [];
   const key = id.slice(0, -".desktop".length);
   if (!Object.hasOwn(linuxDesktopCommands, key)) return [];

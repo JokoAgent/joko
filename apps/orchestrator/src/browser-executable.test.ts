@@ -103,6 +103,19 @@ describe("Browser executable discovery", () => {
     expect(isExecutable).toHaveBeenCalledExactlyOnceWith(preferred);
   });
 
+  it("checks an HTTP-only Linux default browser when the desktop and HTTPS queries are empty", () => {
+    const preferred = "/opt/vivaldi/vivaldi-stable";
+    const query = vi.fn((_program: string, args: readonly string[]) =>
+      args.includes("x-scheme-handler/http") ? "vivaldi-stable.desktop" : undefined);
+    expect(discoverBrowserExecutable({ HOME: "/home/owner" }, {
+      platform: "linux",
+      readSystemQuery: query,
+      readDesktopEntry: () => `[Desktop Entry]\nExec=${preferred} %U\n`,
+      isExecutableFile: path => path === preferred
+    })).toBe(preferred);
+    expect(query).toHaveBeenNthCalledWith(3, "/usr/bin/xdg-mime", ["query", "default", "x-scheme-handler/http"]);
+  });
+
   it("uses the newest executable full Chromium build in the existing Linux Playwright cache", () => {
     const root = "/home/owner/.cache/ms-playwright", executable = (build: number) => `${root}/chromium-${build}/chrome-linux64/chrome`;
     const list = vi.fn((path: string) => path === root ? ["chromium-90", "chromium-999", "chromium_headless_shell-1000", "chromium-100"] : []);
