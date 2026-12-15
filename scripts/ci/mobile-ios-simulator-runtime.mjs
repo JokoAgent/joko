@@ -31,6 +31,7 @@ const observationDeadlineAt = observationStartedAt + observationBudgetMs;
 const simulatorInstallTimeoutMs = 180_000;
 // Under hosted runner pressure SpringBoard can take more than two minutes to start the installed app.
 const simulatorLaunchTimeoutMs = 180_000;
+const simulatorPhotoImportTimeoutMs = 150_000;
 // A cold Intel runner can finish the real Debug graph after four minutes.
 const metroBundleTimeoutMs = 300_000;
 const observationDeadlineError = new Error("iOS startup and UI operation deadline exceeded.");
@@ -50,7 +51,7 @@ const startupCommandLabels = new Set(["list-ios-runtimes", "list-device-types", 
   ...Object.values(simulatorApplicationLookupLabels).flatMap(label => [label, `retry-${label}`]),
   "capture-pre-appearance-framebuffer", "retry-pre-appearance-framebuffer", "read-initial-appearance", "read-final-appearance", "compile-screen-observer",
   ...Object.values(simulatorProcessLookupLabels),
-  "ocr-first-launch-frame", "ocr-reopened-frame"]);
+  "ocr-first-launch-frame", "ocr-reopened-frame", "import-owned-wallpaper-photo"]);
 
 function save(name, value) { writeFileSync(join(evidence, name), JSON.stringify(value, null, 2) + "\n"); }
 async function recordHostResources(phase) {
@@ -1120,7 +1121,9 @@ async function main() {
       workspacePdf = startWorkspacePdfFixture();
       const wallpaperPhoto = join(evidence, "wallpaper-source.png");
       await writeWallpaperTestImage(wallpaperPhoto);
-      await sim("addmedia", udid, wallpaperPhoto);
+      stage = "owned wallpaper photo import";
+      await command("xcrun", ["simctl", "addmedia", udid, wallpaperPhoto],
+        { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
       await workspacePdf.ready();
     }
     const identity = JSON.parse(readFileSync(join(evidence, "identity.json"), "utf8"));
