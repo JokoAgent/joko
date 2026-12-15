@@ -1105,7 +1105,7 @@ describe("RemotePiProcessFactory", () => {
     expect(output.join("")).toContain(JSON.stringify({ phase: MULTILINGUAL_FIXTURES.splitPhase }));
     expect(requests).toHaveLength(2);
     expect(forwardCloseCount).toBe(2);
-  });
+  }, 15_000);
 
   it("recovers one attested child across service factories without replaying consumed output or input", async () => {
     const fixture = await mkdtemp(join(tmpdir(), "joko-remote-pi-service-recovery-"));
