@@ -9,6 +9,7 @@ import { emptySnapshot, type PartnerActivityView, type PartnerPrivateThreadDetai
 import { PartnerConversationProvider, usePartnerConversation } from "./PartnerConversation.js";
 import { PartnerConversationHeader } from "./PartnerConversationHeader.js";
 import { Timeline } from "./Timeline.js";
+import { observePrivateThreadHeaders } from "./partner-private-thread.test-support.js";
 import { setPendingPartnerReplyQuote } from '../partner-reply-quote.js';
 import { ListPartnerHomeTargetsResponseSchema, InspectPartnerHomeTargetResponseSchema, MovePartnerHomeResponseSchema,
   GetPartnerHomeMoveResponseSchema, RetryPartnerHomeMoveResponseSchema, GetPartnerGlanceResponseSchema, PartnerTaskOutputSchema,
@@ -287,6 +288,7 @@ describe("mounted Partner conversation", () => {
   });
 
   it("expands an outbound receipt in the canonical timeline and opens only the verified thread", async () => {
+    const viewport = observePrivateThreadHeaders();
     const thread: PartnerPrivateThreadView = { id: "sent-thread", firstPartnerId: "partner", secondPartnerId: "recipient", status: "active",
       messageCount: 1, maxMessages: 12, expiresAt: 60_000, createdAt: 1_000, updatedAt: 1_000 };
     const messageId = `partner-private-message:${"a".repeat(64)}`;
@@ -332,7 +334,10 @@ describe("mounted Partner conversation", () => {
     expect(getThread).toHaveBeenCalledTimes(3);
     expect(getThread).toHaveBeenLastCalledWith("partner", thread.id, expect.any(AbortSignal));
     expect(document.querySelector(".partner-private-list button.is-selected")?.closest("[role='dialog']")).not.toBeNull();
-    expect(app.markPartnerPrivateThreadRead).toHaveBeenCalledExactlyOnceWith("partner", thread.id, 1, expect.any(AbortSignal));
+    await act(async () => { viewport.show(); await settle(); });
+    expect(app.markPartnerPrivateThreadRead).not.toHaveBeenCalled();
+    await act(async () => { viewport.show(1); await settle(); });
+    expect(app.markPartnerPrivateThreadRead).toHaveBeenCalledExactlyOnceWith("partner", thread.id, 1, expect.any(AbortSignal), "recipient");
   });
 });
 

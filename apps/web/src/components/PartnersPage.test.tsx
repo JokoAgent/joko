@@ -29,6 +29,7 @@ import { translate } from "../i18n.js";
 import { ListPartnerGroupsResponseSchema, type PartnerGroupApi } from "@joko/contracts";
 import type { ConnectionsDetail, PartnerConnectionsApi, PartnerSkillsApi, PersonalSkillDetail } from "@joko/contracts";
 import { requestPartnerNavigationLeave } from "../partner-navigation-leave.js";
+import { observePrivateThreadHeaders } from "./partner-private-thread.test-support.js";
 
 const roots: Root[] = [];
 
@@ -41,31 +42,6 @@ afterEach(async () => {
   localStorage.clear();
   vi.unstubAllGlobals();
 });
-
-function observePrivateThreadHeaders() {
-  type Entry = Pick<IntersectionObserverEntry, "target" | "isIntersecting" | "intersectionRatio">;
-  const observers = new Set<{ elements: Set<Element>; callback: (entries: Entry[]) => void }>();
-  vi.stubGlobal("IntersectionObserver", class {
-    private readonly subscription: { elements: Set<Element>; callback: (entries: Entry[]) => void };
-    constructor(callback: (entries: Entry[]) => void) {
-      this.subscription = { elements: new Set(), callback };
-      observers.add(this.subscription);
-    }
-    observe(target: Element) { this.subscription.elements.add(target); }
-    disconnect() { observers.delete(this.subscription); }
-  });
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  return {
-    focused,
-    show: (...sequences: number[]) => {
-      for (const { elements, callback } of observers) callback([...elements].map(target => {
-        const isIntersecting = sequences.includes(Number((target as HTMLElement).dataset.privateReadSequence));
-        return { target, isIntersecting, intersectionRatio: isIntersecting ? 1 : 0 };
-      }));
-    }
-  };
-}
 
 describe("PartnersPage", () => {
   it("defaults private input handoff on and autosaves the independent owner switch both ways", async () => {
