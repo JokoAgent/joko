@@ -39,8 +39,10 @@ describe("Sidebar organizer display controls", () => {
     const snoozed = { ...message, id: "snoozed", name: "Snoozed original", messagingOrigin: false, snooze: { setAt: Date.now() } };
     const remoteTask = { ...message, name: "Remote original", messagingOrigin: false };
     const peerSnapshot = { ...scheduleSnapshot([remoteTask]), generation: 1n };
+    const onInboxChoice = vi.fn();
     const machineControl = { ...local, profiles: [...local.profiles, remote], caches: [machineCacheFromSnapshot(remote, peerSnapshot)],
-      presenceByProfile: { local: "current", peer: "online" } as const, liveProjectSources: [{ profile: remote, snapshot: peerSnapshot, epoch: 1 }] };
+      presenceByProfile: { local: "current", peer: "online" } as const, onInboxChoice,
+      liveProjectSources: [{ profile: remote, snapshot: peerSnapshot, epoch: 1 }] };
     const onCompleteInboxTask = vi.fn(), onSidebarOwnerLayoutChange = vi.fn(), onPreferencesChange = vi.fn();
     const preferences = { ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, backendId: "backend" };
     const owner = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, hideMessagingTasks: true };
@@ -58,9 +60,20 @@ describe("Sidebar organizer display controls", () => {
     expect(section("working").textContent).toContain(working.name);
     expect(section("snoozed").textContent).toContain(snoozed.name);
     expect(section("archived").textContent).toContain(archive.name);
-    await act(async () => required(section("inbox").querySelector<HTMLButtonElement>('[data-machine-profile="peer"]')).click());
+    const peerButton = required(section("inbox").querySelector<HTMLButtonElement>('[data-machine-profile="peer"]'));
+    await act(async () => peerButton.click());
     expect(machineControl.onOpenCachedSession).toHaveBeenCalledWith(remote.id, remoteTask.id);
-    await act(async () => required(section("inbox").querySelector<HTMLButtonElement>('button[aria-label="inbox.done"]')).click());
+    const peerRow = required(peerButton.closest("li"));
+    await act(async () => required(peerRow.querySelector<HTMLButtonElement>('button[aria-label="inbox.snooze"]')).click());
+    const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => buttonWithText(dialog, "inbox.indefinitely").click());
+    expect(onInboxChoice).toHaveBeenLastCalledWith(remote, expect.objectContaining({ session: expect.objectContaining({
+      id: remoteTask.id, name: remoteTask.name, generation: remoteTask.generation, targetId: remoteTask.targetId }) }), "indefinitely");
+    await act(async () => required(peerRow.querySelector<HTMLButtonElement>('button[aria-label="inbox.done"]')).click());
+    expect(onInboxChoice).toHaveBeenLastCalledWith(remote, expect.objectContaining({ session: expect.objectContaining({ name: remoteTask.name }) }), "complete");
+    expect(onCompleteInboxTask).not.toHaveBeenCalled();
+    const localRow = required(required(section("inbox").querySelector('[data-session-id="same-task"]:not([data-machine-profile])')).closest("li"));
+    await act(async () => required(localRow.querySelector<HTMLButtonElement>('button[aria-label="inbox.done"]')).click());
     expect(onCompleteInboxTask).toHaveBeenCalledWith(message, false, message.updatedAt);
     await act(async () => buttonWithText(section("working"), "inbox.section.working").click());
     expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ collapsedInboxSections: ["working"] });
@@ -74,8 +87,10 @@ describe("Sidebar organizer display controls", () => {
     expect(section("inbox").textContent).not.toContain(message.name);
     expect(section("inbox").textContent).toContain(remoteTask.name);
     expect(section("working").textContent).not.toContain(working.name);
+    await act(async () => required(peerRow.querySelector<HTMLButtonElement>('button[aria-label="inbox.snooze"]')).click());
     await view.rerenderMachineControl({ ...machineControl, presenceByProfile: { local: "current", peer: "identityMismatch" } });
     expect(section("inbox").textContent).not.toContain(remoteTask.name);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     await view.rerender(preferences);
     expect(view.container.querySelector(".sidebar-inbox-section")).toBeNull();
     expect(view.container.textContent).not.toContain(message.name);

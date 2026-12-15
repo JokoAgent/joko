@@ -1,8 +1,9 @@
 import { create, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError, createRouterTransport, type Transport } from "@connectrpc/connect";
-import { EventService, GetSnapshotResponseSchema, StreamEventsResponseSchema } from "@joko/contracts";
+import { EntityKind, EventService, GetSnapshotResponseSchema, OperationService, OperationState, StreamEventsResponseSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway, type GatewayConnectionState, type OrchestratorGateway } from "./gateway.js";
+import type { InboxTaskSource } from "./model.js";
 
 const profile = { id: "event-connection", deviceId: "event-device", serverId: "event-node", name: "Node", origin: "http://127.0.0.1:4318" };
 const gateways: OrchestratorGateway[] = [];
@@ -49,6 +50,37 @@ function httpSource() {
 }
 
 describe("Event connection acceptance", () => {
+  it("sends an inbox choice on the original authenticated Gateway with the exact Session revision and generation", async () => {
+    timers();
+    const submit = vi.fn((request: SubmitOperationRequest) => ({ operation: { operationId: request.operationId,
+      connectionId: request.connectionId, state: OperationState.SUCCEEDED } }));
+    const transport = createRouterTransport(router => {
+      router.service(EventService, { getSnapshot: () => ({ snapshot: { generation: 7n, resumeCursor: { generation: 7n, opaqueToken: "cursor-zero" }, sessions: [{
+        sessionId: "same-task", backendId: "pi", targetId: "remote-target", inboxSnoozeAllowed: true,
+        location: { kind: { case: "serviceNode", value: {} } },
+        nativeBinding: { backendId: "pi", runtimeGeneration: 3n }, version: { revision: { value: 21n } }
+      }] } }) });
+      router.service(OperationService, { submitOperation: submit });
+    });
+    const gateway = createOrchestratorGateway(profile, "paired-credential", {}, () => transport);
+    gateways.push(gateway);
+    await gateway.connect({ snapshotOnly: true });
+    const source: InboxTaskSource = { session: { id: "same-task", name: "Remote task", generation: 3n, targetId: "remote-target",
+      backendId: "pi", updatedAt: 12_000, lastUserInputAt: 11_000, state: "idle", archived: false, pinned: false, inboxSnoozeAllowed: true },
+      awaiting: false, unread: true, subscribed: false, teammate: false, unreadActivityAt: 13_000 };
+    await expect(gateway.applyRemoteInboxChoice({ ...source, session: { ...source.session, targetId: "local-target" } }, "complete"))
+      .rejects.toThrow("original inbox task changed");
+    await expect(gateway.applyRemoteInboxChoice({ ...source, subscribed: true }, "complete")).rejects.toThrow("subscription changed");
+    expect(submit).not.toHaveBeenCalled();
+    await gateway.applyRemoteInboxChoice(source, "complete");
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit.mock.calls[0]?.[0]).toMatchObject({ connectionId: profile.id, mutation: {
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id: source.session.id }, expectedRevision: { value: 21n }, expectedGeneration: 3n }],
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId: source.session.id, backendId: "pi", targetId: "remote-target",
+        runtimeGeneration: 3n, basedOnActivityAt: { seconds: 13n }, basedOnUserInputAt: { seconds: 11n }, choice: { case: "complete", value: true } } }
+    } });
+  });
+
   it("publishes an initial Owner snapshot as live only after decoding the original stream's response", async () => {
     timers();
     const source = httpSource();

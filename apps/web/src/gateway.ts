@@ -1173,6 +1173,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
     "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, AppDefaultModelUiPort {
+  applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
   submitMessageFork(record: import("./model.js").PendingMessageFork, assertCurrent: () => void): Promise<import("./model.js").SideChatOperationView>;
   readMessageFork(record: import("./model.js").PendingMessageFork): Promise<import("./model.js").SideChatOperationView>;
   scanLocalProviderConfigs?(signal?: AbortSignal): Promise<import("./model.js").LocalProviderImportScanView>;
@@ -3349,6 +3350,38 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const mutation = retainedInboxCompletion(session, snapshot?.schedules ?? [], generation, observedAt);
     if (this.#taskSharing || mutation?.payload.case !== "applyOfflineInboxIntent") throw new GatewayError("The inbox task changed. Refresh before completing it.");
     await this.submit(mutation.payload, true, mutation.preconditions, this.captureActionScope().signal);
+  }
+
+  async applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void> {
+    const scope = this.captureActionScope();
+    const snapshot = this.#rawSnapshot, task = source.session;
+    const session = snapshot?.sessions.find(row => row.sessionId === task.id);
+    const revision = session?.version?.revision;
+    const observedAt = choice === "complete" ? Math.max(task.updatedAt, source.unreadActivityAt ?? 0) : task.updatedAt;
+    if (this.#taskSharing || !session || session.hidden || session.archived !== task.archived || session.backendId !== task.backendId
+      || session.targetId !== task.targetId || task.generation < 1n || session.nativeBinding?.runtimeGeneration !== task.generation
+      || session.pinned !== task.pinned || !revision?.value || !Number.isSafeInteger(observedAt) || observedAt < 1
+      || (choice === "unarchive" ? !session.archived || session.collaborationWorker : session.archived || !session.inboxSnoozeAllowed)) {
+      throw new GatewayError("The original inbox task changed. Refresh the paired node before acting.");
+    }
+    if (choice === "complete") {
+      const schedules = snapshot?.schedules ?? [];
+      const subscribed = schedules.some(schedule => activeInboxSchedule(schedule)
+        && (schedule.sessionId === task.id || schedule.scheduleId === session.automationOrigin?.scheduleId));
+      if (subscribed !== source.subscribed) throw new GatewayError("The original inbox subscription changed.");
+      if (task.pinned || subscribed) {
+        await this.completeRetainedInboxTask(task.id, task.generation, observedAt);
+        return;
+      }
+    }
+    const payload: MutationPayload = choice === "unarchive"
+      ? { case: "archiveSession", value: { sessionId: task.id, archived: false } }
+      : { case: "applyOfflineInboxIntent", value: { sessionId: task.id, backendId: task.backendId, targetId: task.targetId,
+        runtimeGeneration: task.generation, basedOnActivityAt: timestampFromMs(observedAt),
+        basedOnUserInputAt: task.lastUserInputAt === undefined ? undefined : timestampFromMs(task.lastUserInputAt),
+        choice: typeof choice === "number" ? { case: "until", value: timestampFromMs(choice) } : { case: choice, value: true } } };
+    await this.submit(payload, true, [{ entity: { kind: EntityKind.SESSION, id: task.id },
+      expectedRevision: revision, expectedGeneration: task.generation }], scope.signal);
   }
 
   async offlineInboxOperation(profile: ConnectionProfile, operationId: string,

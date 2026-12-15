@@ -5,7 +5,7 @@ import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as Rea
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
-import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, liveInboxSources } from "../task-inbox-sources.js";
+import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import {
   AlignJustify,
@@ -129,6 +129,7 @@ import {
 } from "../sidebar-layout.js";
 import { workspaceSelectedFileStore } from "../workspace-selected-file.js";
 import { useActiveCollaborationLeads } from "./TaskActivity.js";
+import { TaskSnoozeDialog } from "./TaskInboxPage.js";
 import { PinnedCardMasonry } from "./PinnedCardMasonry.js";
 import { type FuzzyTextMatch, type SidebarFuzzyMatch } from "./coding-ui-behavior.js";
 import {
@@ -274,7 +275,13 @@ interface SidebarRemoteTaskEntry {
 
 type SidebarInboxEntry =
   | { readonly kind: "local"; readonly source: InboxTaskSource<SessionView> }
-  | { readonly kind: "remote"; readonly source: InboxTaskSource; readonly row: SidebarRemoteTaskEntry };
+  | { readonly kind: "remote"; readonly source: InboxTaskSource; readonly row: SidebarRemoteTaskEntry; readonly profile: ConnectionProfile };
+
+type SidebarRemoteInboxEntry = Extract<SidebarInboxEntry, { readonly kind: "remote" }>;
+
+function remoteInboxRowKey({ profile, source: { session } }: SidebarRemoteInboxEntry): string {
+  return JSON.stringify([remoteMachineProfileKey(profile), session.id, session.targetId, session.backendId, session.generation.toString()]);
+}
 
 interface RemoteScheduleShortcut {
   readonly name: string;
@@ -482,6 +489,7 @@ export interface SidebarProps {
     readonly onRenameSession?: (profileId: string, sessionId: string, name: string) => Promise<void>;
     readonly onPinSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
     readonly onArchiveSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
+    readonly onInboxChoice?: (profile: ConnectionProfile, source: InboxTaskSource, choice: RemoteInboxChoice) => void;
     readonly onDeleteSession?: (profileId: string, sessionId: string, deleteNative?: boolean) => Promise<void>;
   };
 }
@@ -573,6 +581,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     ...ownerLayout
   }), [ownerLayout, props.sidebarDisplayPreferences]);
   const inboxMode = sidebarLayout.listMode === "inbox";
+  const [remoteSnoozeKey, setRemoteSnoozeKey] = useState<{ readonly owner: string | undefined; readonly row: string }>();
   const listLayout: SidebarLayout = inboxMode ? { ...sidebarLayout, status: "active",
     backendId: "all", lastActivity: "all", projectFilter: "all", taskSource: undefined, hideScheduledTasks: false, hideMessagingTasks: false,
     ...sidebarLayout.inboxDisplayFilters, ...sidebarLayout.inboxSourceFilters } : sidebarLayout;
@@ -819,13 +828,20 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     const ownsSource = remoteListSourceMatcher(cache, remoteSearchScopes.find(scope => scope.profileId === cache.profileId)?.liveForList, listLayout);
     const rows = new Map(cache.sessions.map(session => [session.id, session]));
     const cutoff = sidebarLastActivityCutoff(listLayout.lastActivity, Date.now());
-    return (cachedInboxSources(profile, [cache]) ?? []).flatMap<SidebarInboxEntry>(source => {
+    return (cachedInboxSources(profile, [cache]) ?? []).flatMap<SidebarRemoteInboxEntry>(source => {
       const session = rows.get(source.session.id);
       return session && ownsSource(session) && (listLayout.backendId === "all" || listLayout.backendId === session.backendId)
         && (cutoff === undefined || session.lastActivityAt >= cutoff)
-        ? [{ kind: "remote", source, row: { cache, session } }] : [];
+        ? [{ kind: "remote", source, row: { cache, session }, profile }] : [];
     });
   }) : [];
+  const remoteSnooze = remoteSnoozeKey?.owner === props.sidebarOwnerId && inboxRemoteEntries.find(entry =>
+    remoteInboxRowKey(entry) === remoteSnoozeKey?.row && !entry.source.session.archived && !!entry.source.session.inboxSnoozeAllowed
+    && props.machineControl?.presenceByProfile[entry.profile.id] === "online");
+  useEffect(() => { if (remoteSnoozeKey && !remoteSnooze) setRemoteSnoozeKey(undefined); }, [remoteSnoozeKey, remoteSnooze]);
+  const chooseRemoteInbox = (entry: SidebarRemoteInboxEntry, choice: RemoteInboxChoice): void => {
+    props.machineControl?.onInboxChoice?.(entry.profile, entry.source, choice);
+  };
   const inboxNow = useTaskSnoozeClock([...inboxSessions, ...inboxRemoteEntries.map(entry => entry.source.session)]);
   const unreadInbox = localInboxSources.some(source => source.unread && !source.awaiting && !source.teammate
     && inboxSectionForSource(source, inboxNow) === "inbox");
@@ -2153,9 +2169,23 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           if (entry.kind === "remote") {
             const { cache, session } = entry.row;
             const presence = props.machineControl?.presenceByProfile[cache.profileId] ?? "offline";
+            const task = entry.source.session;
+            const canAct = presence === "online" && props.machineControl?.onInboxChoice !== undefined && section !== "working";
+            const canSnooze = canAct && !task.archived && task.inboxSnoozeAllowed;
+            const canFinish = canAct && (task.archived ? !task.collaborationWorker : task.inboxSnoozeAllowed
+              && task.state !== "running" && task.state !== "retrying" && (!(task.pinned || entry.source.subscribed) || entry.source.unread));
             return <RemoteMachineSessionRow key={JSON.stringify([cache.profileId, session.id])} cache={cache} session={session}
               showPinnedIdentity presence={presence} locale={props.locale} t={t} sessionInfoFields={listLayout.sessionInfoFields} scheduleShortcut={remoteScheduleFor(cache, session)}
               onOpen={(profileId, sessionId) => { props.machineControl?.onOpenCachedSession(profileId, sessionId); props.onClose(); }}
+              inboxActions={(canSnooze || canFinish) && <div className="session-row__actions">
+                {canSnooze && <IconButton className="session-row__quick-archive" label={t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
+                  onClick={() => section === "snoozed" ? chooseRemoteInbox(entry, "wake")
+                    : setRemoteSnoozeKey({ owner: props.sidebarOwnerId, row: remoteInboxRowKey(entry) })}><Clock aria-hidden="true" /></IconButton>}
+                {canFinish && <IconButton className="session-row__quick-archive" label={t(task.archived ? "session.unarchive" : "inbox.done")}
+                  onClick={() => chooseRemoteInbox(entry, task.archived ? "unarchive" : "complete")}>
+                  {task.archived ? <Undo2 aria-hidden="true" /> : <Check aria-hidden="true" />}
+                </IconButton>}
+              </div>}
               onOpenNewWindow={props.onOpenSessionWindow === undefined ? undefined : openRemoteSessionInNewWindow} />;
           }
           const { session, subscribed, unread, unreadActivityAt } = entry.source;
@@ -2919,6 +2949,11 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       onClose={closeDeleteSchedule}
       onConfirm={() => void confirmDeleteSchedule()}
     />
+    {remoteSnooze && <TaskSnoozeDialog session={remoteSnooze.source.session} t={t} locale={props.locale}
+      onClose={() => setRemoteSnoozeKey(undefined)} onChoose={choice => {
+        setRemoteSnoozeKey(undefined);
+        chooseRemoteInbox(remoteSnooze, choice);
+      }} />}
   </>;
 }
 
@@ -5353,7 +5388,7 @@ function SidebarInboxSection({ title, collapsed, onToggle, empty, t, children }:
   </section>;
 }
 
-function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinnedIdentity, sessionInfoFields, scheduleShortcut, onOpen, onOpenNewWindow }: {
+function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinnedIdentity, sessionInfoFields, scheduleShortcut, inboxActions, onOpen, onOpenNewWindow }: {
   readonly cache: MachineCacheView;
   readonly session: MachineSessionCacheView;
   readonly presence: MachinePresenceView;
@@ -5362,6 +5397,7 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinn
   readonly showPinnedIdentity?: boolean;
   readonly sessionInfoFields: readonly SidebarSessionInfoField[];
   readonly scheduleShortcut?: RemoteScheduleShortcut;
+  readonly inboxActions?: ReactNode;
   readonly onOpen: (profileId: string, sessionId: string) => void;
   readonly onOpenNewWindow?: (profileId: string, session: MachineSessionCacheView, presence: MachinePresenceView) => void;
 }): JSX.Element {
@@ -5411,6 +5447,7 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinn
     </button>
     {scheduleShortcut !== undefined && <IconButton className="remote-machine-session__schedule"
       label={t("nav.openSchedule", { name: scheduleShortcut.name })} onClick={scheduleShortcut.open}><CalendarClock aria-hidden="true" /></IconButton>}
+    {inboxActions}
   </li>;
 }
 

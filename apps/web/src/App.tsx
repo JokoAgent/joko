@@ -3282,6 +3282,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
               await controller.archiveRemoteSession!(profileId, sessionId, archived);
             }
           }),
+          ...(controller.applyRemoteInboxChoice === undefined ? {} : {
+            onInboxChoice: (...args: Parameters<NonNullable<AppController["applyRemoteInboxChoice"]>>) =>
+              runAction(`remote-inbox:${args[0].id}:${args[1].session.id}`, () => controller.applyRemoteInboxChoice!(...args))
+          }),
           ...(controller.deleteRemoteSession === undefined ? {} : {
             onDeleteSession: async (profileId: string, sessionId: string, deleteNative?: boolean) => {
               await controller.deleteRemoteSession!(profileId, sessionId, deleteNative);
