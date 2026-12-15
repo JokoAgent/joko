@@ -512,16 +512,27 @@ final class JokoConnectionUITests: XCTestCase {
         }
         if #available(iOS 26.0, *) {
             let search = app.textFields["home.search.input"].firstMatch
+            reportCheckpoint("11-home-search-waiting-for-field")
             XCTAssertTrue(search.waitForExistence(timeout: 10), "The paired Home must expose the bottom task search.")
             XCTAssertGreaterThan(search.frame.midY, task.frame.midY, "Home search must sit below the task list.")
-            tap(search)
+            dismissDevelopmentNotice(overlapping: search.frame, beforeConnectionInput: false)
+            wait(search, "exists == true AND hittable == true")
+            search.tap()
+            reportCheckpoint("11-home-search-field-tapped")
             let keyboard = app.keyboards.firstMatch
             XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Home search must bring up the native keyboard.")
-            wait(search, "hittable == true")
-            XCTAssertLessThanOrEqual(search.frame.maxY, keyboard.frame.minY + 2, "Home search must stay above the keyboard.")
+            reportCheckpoint("11-home-search-keyboard-visible")
+            let searchClearOfKeyboard = NSPredicate { _, _ in
+                search.exists && search.isHittable && keyboard.exists && search.frame.maxY <= keyboard.frame.minY + 2
+            }
+            let clearance = XCTNSPredicateExpectation(predicate: searchClearOfKeyboard, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [clearance], timeout: 10), .completed, "Home search must stay above the keyboard.")
+            reportCheckpoint("11-home-search-field-above-keyboard")
             search.typeText("no match for this fixture")
             wait(task, "exists == false")
+            reportCheckpoint("11-home-search-nonmatching-task-hidden")
             replace(search, with: "workspace PDF")
+            reportCheckpoint("11-home-search-matching-query-entered")
             let resultReady = NSPredicate { _, _ in
                 guard keyboard.exists, task.exists, task.isEnabled, task.isHittable else { return false }
                 return !task.frame.isEmpty && task.frame.maxY <= keyboard.frame.minY + 2
