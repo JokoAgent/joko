@@ -232,6 +232,9 @@ export class ExtensionCardsManager {
     const declarations = cardDeclarations(scope.html);
     const mail = readMailCard(scope.html), attachment = Boolean(!input.change && mail && !mail.supersededBy && ["draft", "syncing", "error"].includes(mail.state)
       && mail.fields.some(field => field.kind === "mail-attachments") && ["attach", "image"].some(action => input.actionId === `mail:${action}:${mail.key}`));
+    const quoteAction = Boolean(!input.change && mail && !mail.supersededBy && Boolean(mail.addQuoteLabel) && ["draft", "syncing", "error"].includes(mail.state)
+      && input.actionId === `mail:quote:${mail.key}`);
+    if (!input.change && mail && input.actionId.startsWith("mail:quote:") && (!quoteAction || !hasValues)) return { accepted: false };
     const pickers = readExtensionCardModelPickers(scope.html);
     const picker = pickers.get(input.actionId);
     const clear = [...pickers.values()].find(declaration => declaration.clearAction?.id === input.actionId);
