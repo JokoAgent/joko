@@ -1,6 +1,6 @@
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
-import { capabilityNames, portableSessionNativeFormat, type ConnectionService, type PortableSessionService,
-  type PortableTaskCopyGrant, type PortableTaskCopyReceipt } from "@joko/contracts";
+import { capabilityNames, portableSessionNativeFormat, PortableTaskCopyTransferState, type ConnectionService,
+  type PortableSessionService, type PortableTaskCopyGrant, type PortableTaskCopyProgress, type PortableTaskCopyReceipt } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AppSnapshot, BackendView, ConnectionProfile, SessionView, TargetView } from "./model.js";
 import { portableSessionExportSupported } from "./portable-session-ui.js";
@@ -23,13 +23,28 @@ export interface TaskCopySelection {
   readonly parent?: Pick<TargetView, "id" | "revision">;
 }
 
+export type TaskCopyProgressPhase = "transferring" | "restoring" | "importing" | "cancelling" | "cancelled" | "completed" | "failed";
+
+export interface TaskCopyProgressView {
+  readonly state: TaskCopyProgressPhase;
+  readonly bytesTransferred: number;
+  readonly totalBytes: number;
+}
+
+export interface TaskCopyCancelOutcome {
+  readonly state: "completed" | "cancelled" | "unknown";
+  readonly receipt?: PortableTaskCopyReceipt;
+}
+
 export interface TaskCopyApi {
   readonly owner: string;
   readonly machines: readonly ConnectionProfile[];
   loadDestination(profileId: string, source: SessionView, signal: AbortSignal): Promise<TaskCopyDestination>;
   copy(selection: TaskCopySelection, source: SessionView, operationId: string, signal: AbortSignal,
-    onPhase: (phase: "preparing" | "transferring") => void): Promise<PortableTaskCopyReceipt>;
+    onPhase: (phase: "preparing" | "transferring") => void,
+    onProgress?: (progress: TaskCopyProgressView) => void): Promise<PortableTaskCopyReceipt>;
   receipt(selection: TaskCopySelection, operationId: string, signal: AbortSignal): Promise<PortableTaskCopyReceipt | undefined>;
+  cancel?(selection: TaskCopySelection, operationId: string, signal: AbortSignal): Promise<TaskCopyCancelOutcome>;
 }
 
 export class TaskCopyOutcomeUnknownError extends Error {
@@ -71,6 +86,59 @@ async function sourceRoute(channel: TaskCopyChannel, profile: ConnectionProfile)
   return { origin, invitation: formatTrustedNodeInvitation({ origin, endpointPublicKey: key, serverId: profile.serverId }) };
 }
 
+export function mapTaskCopyProgress(progress: PortableTaskCopyProgress | undefined): TaskCopyProgressView | undefined {
+  if (!progress) return undefined;
+  let state: TaskCopyProgressPhase;
+  switch (progress.state) {
+    case PortableTaskCopyTransferState.TRANSFERRING: state = "transferring"; break;
+    case PortableTaskCopyTransferState.RESTORING: state = "restoring"; break;
+    case PortableTaskCopyTransferState.IMPORTING: state = "importing"; break;
+    case PortableTaskCopyTransferState.CANCELLING: state = "cancelling"; break;
+    case PortableTaskCopyTransferState.CANCELLED: state = "cancelled"; break;
+    case PortableTaskCopyTransferState.COMPLETED: state = "completed"; break;
+    case PortableTaskCopyTransferState.FAILED: state = "failed"; break;
+    default: return undefined;
+  }
+  return {
+    state,
+    bytesTransferred: Number(progress.bytesTransferred),
+    totalBytes: Number(progress.totalBytes)
+  };
+}
+
+export async function cancelPortableTaskImport(input: {
+  readonly operationId: string;
+  readonly destination: TaskCopyChannel;
+  readonly assertCurrent: () => void;
+}): Promise<TaskCopyCancelOutcome> {
+  const { operationId, destination, assertCurrent } = input;
+  try {
+    const result = await destination.portable.cancelPortableTaskCopyImport(
+      { operationId },
+      { signal: destination.signal, timeoutMs: 30_000 }
+    );
+    assertCurrent();
+    if (result.state === PortableTaskCopyTransferState.COMPLETED) {
+      if (result.receipt?.task && result.receipt.operationId === operationId) {
+        return { state: "completed", receipt: result.receipt };
+      }
+      return { state: "unknown" };
+    }
+    if (result.state === PortableTaskCopyTransferState.CANCELLED || result.state === PortableTaskCopyTransferState.FAILED) {
+      return { state: "cancelled" };
+    }
+    return { state: "unknown" };
+  } catch (error) {
+    if (destination.signal.aborted) throw error;
+    const code = ConnectError.from(error).code;
+    if (code === Code.Unimplemented || code === Code.Unavailable || code === Code.DeadlineExceeded
+      || code === Code.Unknown || code === Code.Internal || code === Code.Canceled) {
+      return { state: "unknown" };
+    }
+    throw error;
+  }
+}
+
 export async function copyPortableTask(input: {
   readonly operationId: string;
   readonly source: SessionView;
@@ -82,8 +150,11 @@ export async function copyPortableTask(input: {
   readonly assertCurrent: () => void;
   readonly assertTask: () => void;
   readonly onPhase: (phase: "preparing" | "transferring") => void;
+  readonly onProgress?: (progress: TaskCopyProgressView) => void;
+  readonly pollIntervalMs?: number;
 }): Promise<PortableTaskCopyReceipt> {
-  const { operationId, source, sourceProfile, selection, sourceChannel, destination, assertCurrent, onPhase } = input;
+  const { operationId, source, sourceProfile, selection, sourceChannel, destination, assertCurrent, onPhase, onProgress } = input;
+  const pollIntervalMs = input.pollIntervalMs ?? 400;
   const read = () => destination.portable.getPortableTaskCopyReceipt({ operationId }, { signal: destination.signal, timeoutMs: 15_000 });
   const saved = await read();
   assertCurrent();
@@ -102,19 +173,49 @@ export async function copyPortableTask(input: {
   }
   let transferring = false;
   let release = false;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let polling = false;
+  let stopped = false;
+  const stopPolling = () => {
+    stopped = true;
+    if (pollTimer !== undefined) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+    }
+  };
   try {
     assertCurrent();
     onPhase("transferring");
+    const totalBytes = Number(grant.sessionPackage?.size ?? 0n) + Number(grant.workspaceArchive?.size ?? 0n);
+    if (onProgress && totalBytes > 0) {
+      onProgress({ state: "transferring", bytesTransferred: 0, totalBytes });
+      const poll = () => {
+        if (stopped || polling || destination.signal.aborted) return;
+        polling = true;
+        void destination.portable.getPortableTaskCopyReceipt({ operationId }, { signal: destination.signal, timeoutMs: 10_000 })
+          .then(status => {
+            if (stopped || destination.signal.aborted) return;
+            const mapped = mapTaskCopyProgress(status.progress);
+            if (mapped) onProgress(mapped);
+          })
+          .catch(() => undefined)
+          .finally(() => { polling = false; });
+      };
+      pollTimer = setInterval(poll, pollIntervalMs);
+    }
     transferring = true;
     const result = await destination.portable.importPortableTaskCopy({
       grant, sourceOrigin: route.origin, sourceInvitation: route.invitation, backendId: selection.backendId,
       ...(selection.parent ? { parentTargetId: selection.parent.id, expectedParentRevision: { value: selection.parent.revision } } : {})
     }, { signal: destination.signal });
+    stopPolling();
     if (!result.receipt?.task || result.receipt.operationId !== operationId) throw new TaskCopyOutcomeUnknownError(undefined);
     release = true;
     assertCurrent();
+    if (onProgress && totalBytes > 0) onProgress({ state: "completed", bytesTransferred: totalBytes, totalBytes });
     return result.receipt;
   } catch (error) {
+    stopPolling();
     if (!transferring) { release = true; throw error; }
     if (sourceChannel.signal.aborted || destination.signal.aborted) {
       release = true;
@@ -134,6 +235,7 @@ export async function copyPortableTask(input: {
     release = true;
     throw error;
   } finally {
+    stopPolling();
     if (release) input.cancelSource(grant);
     grant.readSecret.fill(0);
   }

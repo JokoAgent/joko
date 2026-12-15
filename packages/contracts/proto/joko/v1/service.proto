@@ -206,6 +206,7 @@ service PortableSessionService {
   rpc CancelPortableTaskCopy(CancelPortableTaskCopyRequest) returns (CancelPortableTaskCopyResponse);
   rpc ImportPortableTaskCopy(ImportPortableTaskCopyRequest) returns (ImportPortableTaskCopyResponse);
   rpc GetPortableTaskCopyReceipt(GetPortableTaskCopyReceiptRequest) returns (GetPortableTaskCopyReceiptResponse);
+  rpc CancelPortableTaskCopyImport(CancelPortableTaskCopyImportRequest) returns (CancelPortableTaskCopyImportResponse);
 }
 
 service RunService {

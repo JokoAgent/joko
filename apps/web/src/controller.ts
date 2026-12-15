@@ -24,7 +24,7 @@ import type { NativeTaskStatusCompletionSource } from "./native-task-status-comp
 import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
 import { bindPortableSessionImportApi } from "./portable-session-import-connection.js";
-import { copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
+import { cancelPortableTaskImport, copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
 import { createSetupMigrationPlan, hasDesktopSetupSettings, isDesktopSetupGroupId, rendererPreferenceReview, setupCredentialChecklist, setupGroupReceipt, setupLocalPermissionChecklist, type ReviewedSetupSshHost, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
 import { desktopRemoteDesktopApi } from "./desktop-remote-desktop.js";
 import { createSetupSkillOperations, createSetupSkillsPreview } from "./setup-skill-migration.js";
@@ -3585,10 +3585,11 @@ export function useAppController(): AppController {
         assertTask(task);
         return taskCopyDestination(target, snapshot, task);
       },
-      async copy(selection, task, operationId, signal, onPhase) {
+      async copy(selection, task, operationId, signal, onPhase, onProgress) {
         assertSource();
         return withDestination(selection, signal, (source, destination, assertCurrent) => copyPortableTask({
           operationId, source: task, selection, sourceProfile: profile, sourceChannel: source, destination, assertCurrent, onPhase,
+          ...(onProgress === undefined ? {} : { onProgress }),
           assertTask: () => assertTask(task),
           cancelSource: (grant) => {
             try {
@@ -3607,6 +3608,11 @@ export function useAppController(): AppController {
           }
           return result.receipt;
         });
+      },
+      async cancel(selection, operationId, signal) {
+        return withDestination(selection, signal, (_source, destination, assertCurrent) => cancelPortableTaskImport({
+          operationId, destination, assertCurrent
+        }));
       }
     };
   }, [state.activeProfile, state.connectionState, state.profiles, state.sessionAccess, artifactGateway, linkGatewayGeneration,

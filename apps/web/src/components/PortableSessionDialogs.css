@@ -3,6 +3,10 @@
 .portable-session-form { display: grid; gap: 12px; }
 .portable-session-form p { margin: 0; }
 .task-copy-skipped-path { overflow-wrap: anywhere; }
+.task-copy-progress { display: grid; gap: 6px; }
+.task-copy-progress__track { height: 6px; border: 1px solid var(--line); border-radius: var(--radius-none); background: var(--surface-subtle); overflow: hidden; }
+.task-copy-progress__fill { height: 100%; background: var(--accent); transition: width 120ms linear; }
+.task-copy-progress__bytes { color: var(--text-faint); font-family: var(--font-mono); font-size: var(--text-10); font-variant-numeric: tabular-nums; }
 .portable-session-form__hint { color: var(--text-soft); font-size: var(--text-12); line-height: 1.5; }
 .portable-session-form__error { color: var(--red); font-size: var(--text-11); line-height: 1.45; }
 .portable-session-check { display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: var(--text-12); cursor: pointer; }
@@ -44,4 +48,5 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .portable-session-dialog, .modal-layer:has(.portable-session-dialog), .portable-session-drop-overlay { animation: none; }
+  .task-copy-progress__fill { transition: none; }
 }

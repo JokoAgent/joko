@@ -560,7 +560,7 @@ import { createObjectiveConnectService } from "./objective-connect-service.js";
 import type { ManagedModelRuntimeRegistry } from "./managed-model-runtime-registry.js";
 import { PortableSessionPackageError } from "./portable-session-package.js";
 import { PORTABLE_IMPORT_DRAFT_TTL_MS, PortableSessionExportTooLargeError } from "./portable-session-transfer.js";
-import { TaskCopyHost, type PreparedTaskCopy, type TaskCopyReceipt } from "./task-copy-host.js";
+import { TaskCopyHost, type PreparedTaskCopy, type TaskCopyProgress, type TaskCopyReceipt, type TaskCopyTransferState } from "./task-copy-host.js";
 import type { RemoteHostRegistry } from "./remote-host-registry.js";
 import { SetupSshEnrollmentOwner } from "./setup-ssh-enrollment.js";
 import { setupCredentialRevision } from "./setup-credential-exchange.js";
@@ -3692,8 +3692,23 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     getPortableTaskCopyReceipt: (request, context) => {
       const connection = authenticate(context);
-      const receipt = requiredTaskCopyHost(dependencies).receipt(request.operationId, stableConnection(connection));
-      return receipt ? { receipt: protoTaskCopyReceipt(receipt) } : {};
+      const status = requiredTaskCopyHost(dependencies).status(request.operationId, stableConnection(connection));
+      return {
+        ...(status.receipt === undefined ? {} : { receipt: protoTaskCopyReceipt(status.receipt) }),
+        ...(status.progress === undefined ? {} : { progress: protoTaskCopyProgress(status.progress) })
+      };
+    },
+    cancelPortableTaskCopyImport: async (request, context) => {
+      const connection = authenticate(context);
+      const owner = requiredTaskCopyHost(dependencies);
+      try {
+        const result = await owner.cancelReceive(request.operationId, stableConnection(connection), context.signal);
+        return {
+          state: protoTaskCopyTransferState(result.state),
+          ...(result.receipt === undefined ? {} : { receipt: protoTaskCopyReceipt(result.receipt) }),
+          ...(result.progress === undefined ? {} : { progress: protoTaskCopyProgress(result.progress) })
+        };
+      } catch (error) { throw toConnectError(error); }
     },
     exportPortableSession: async (request, context) => {
       const connection = authenticate(context);
@@ -28039,6 +28054,28 @@ function protoTaskCopyReceipt(value: TaskCopyReceipt): contract.PortableTaskCopy
       ...(task.activationError === undefined ? {} : { activationError: mapErrorToProto(task.activationError) }) }),
     skippedFileCount: BigInt(value.workspace.skippedCount),
     skippedFiles: value.workspace.skipped.map(file => create(contract.PortableTaskCopySkippedFileSchema, { relativePath: file.path, reason: file.reason }))
+  });
+}
+
+function protoTaskCopyTransferState(state: TaskCopyTransferState): contract.PortableTaskCopyTransferState {
+  switch (state) {
+    case "transferring": return contract.PortableTaskCopyTransferState.TRANSFERRING;
+    case "restoring": return contract.PortableTaskCopyTransferState.RESTORING;
+    case "importing": return contract.PortableTaskCopyTransferState.IMPORTING;
+    case "cancelling": return contract.PortableTaskCopyTransferState.CANCELLING;
+    case "cancelled": return contract.PortableTaskCopyTransferState.CANCELLED;
+    case "completed": return contract.PortableTaskCopyTransferState.COMPLETED;
+    case "failed": return contract.PortableTaskCopyTransferState.FAILED;
+  }
+}
+
+function protoTaskCopyProgress(progress: TaskCopyProgress): contract.PortableTaskCopyProgress {
+  return create(contract.PortableTaskCopyProgressSchema, {
+    operationId: progress.operationId,
+    state: protoTaskCopyTransferState(progress.state),
+    bytesTransferred: BigInt(progress.bytesTransferred),
+    totalBytes: BigInt(progress.totalBytes),
+    ...(progress.errorMessage === undefined ? {} : { errorMessage: progress.errorMessage })
   });
 }
 

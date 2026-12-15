@@ -42,11 +42,53 @@ export interface TaskCopyReceipt {
   readonly workspace: TaskCopyWorkspaceSummary;
 }
 
+export type TaskCopyTransferState =
+  | "transferring"
+  | "restoring"
+  | "importing"
+  | "cancelling"
+  | "cancelled"
+  | "completed"
+  | "failed";
+
+export interface TaskCopyProgress {
+  readonly operationId: string;
+  readonly state: TaskCopyTransferState;
+  readonly bytesTransferred: number;
+  readonly totalBytes: number;
+  readonly errorMessage?: string;
+}
+
+export interface TaskCopyCancelResult {
+  readonly state: TaskCopyTransferState;
+  readonly receipt?: TaskCopyReceipt;
+  readonly progress?: TaskCopyProgress;
+}
+
 interface PrivateDirectory { readonly path: string; readonly identity: BigIntStats }
 interface SourceLease {
   readonly grant: PreparedTaskCopy; readonly directory: PrivateDirectory; readonly archive: string; readonly package: BlobRef;
   readonly owner: ConnectionRecord; readonly stop: AbortController; readonly timer: NodeJS.Timeout; readonly revoke: () => void;
+  expiresAt: number;
+  readonly renew: () => void;
 }
+interface ActiveReceive {
+  readonly ownerId: string;
+  readonly binding: string;
+  readonly cancel: AbortController;
+  promise: Promise<TaskCopyReceipt>;
+  state: TaskCopyTransferState;
+  bytesTransferred: number;
+  readonly totalBytes: number;
+  errorMessage?: string;
+}
+interface SettledProgressEntry {
+  readonly ownerId: string;
+  readonly progress: TaskCopyProgress;
+  readonly updatedAt: number;
+}
+const SETTLED_PROGRESS_TTL_MS = 15 * 60_000;
+const MAXIMUM_SETTLED_PROGRESS = 64;
 interface DestinationCopy {
   readonly operationId: string; readonly targetId: string; readonly connectionId: string; readonly bindingHash: string;
   readonly package: BlobRef; readonly workspace: TaskCopyWorkspaceSummary;
@@ -68,8 +110,11 @@ interface DestinationRequest {
 export class TaskCopyHost {
   readonly #transfers = new Map<string, SourceLease>();
   readonly #preparations = new Map<string, { readonly binding: string; readonly promise: Promise<PreparedTaskCopy> }>();
-  readonly #receiving = new Map<string, { readonly binding: string; readonly promise: Promise<TaskCopyReceipt> }>();
+  readonly #receiving = new Map<string, ActiveReceive>();
+  readonly #settledProgress = new Map<string, SettledProgressEntry>();
+  readonly #retiring = new Map<string, Promise<void>>();
   readonly #stop = new AbortController();
+  readonly #transferIdleTimeoutMs: number;
   #cleanupTimer: NodeJS.Timeout | undefined;
   #cleanup: Promise<void> | undefined;
 
@@ -77,7 +122,12 @@ export class TaskCopyHost {
     readonly store: OperationalStore; readonly host: SessionHost; readonly connections: ConnectionManager;
     readonly artifacts: ArtifactStore; readonly dataDirectory: string; readonly serverId: string;
     readonly applicationVersion: string; readonly allowInsecureLoopback: boolean; readonly allowInsecureLan: boolean;
-  }) {}
+    readonly transferIdleTimeoutMs?: number;
+  }) {
+    const idleTimeout = options.transferIdleTimeoutMs ?? TRANSFER_TTL_MS;
+    if (!Number.isFinite(idleTimeout) || idleTimeout < 1) throw invalidGrant();
+    this.#transferIdleTimeoutMs = idleTimeout;
+  }
 
   startMaintenance(): void {
     if (this.#cleanupTimer !== undefined || this.#stop.signal.aborted) return;
@@ -135,9 +185,10 @@ export class TaskCopyHost {
     const check = () => {
       this.#fence(lease.owner, input.signal);
       lease.stop.signal.throwIfAborted();
-      if (Date.now() >= lease.grant.expiresAt) throw new ConnectError("The task copy grant expired.", Code.FailedPrecondition);
+      if (Date.now() >= lease.expiresAt) throw new ConnectError("The task copy grant expired.", Code.FailedPrecondition);
     };
     check();
+    lease.renew();
     const metadata = input.part === "session" ? lease.grant.sessionPackage : lease.grant.workspaceArchive;
     const download = input.part === "session" ? await this.options.artifacts.createDownloadTicket(lease.package.id) : undefined;
     const file = input.part === "workspace" ? await open(lease.archive, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)) : undefined;
@@ -152,12 +203,15 @@ export class TaskCopyHost {
           check();
           const content = bytes.subarray(start, start + CHUNK_BYTES);
           if (offset + content.length > metadata.size) throw invalidGrant();
+          lease.renew();
           yield { offset: BigInt(offset), content };
+          lease.renew();
           offset += content.length;
         }
       }
       if (offset !== metadata.size) throw invalidGrant();
       check();
+      lease.renew();
     } finally { stream.destroy(); }
   }
 
@@ -182,8 +236,17 @@ export class TaskCopyHost {
     const active = this.#receiving.get(grant.operationId);
     if (active) { if (active.binding !== requestBinding) throw conflict(); return active.promise; }
     if (this.#receiving.size >= MAXIMUM_ACTIVE_TRANSFERS) throw new ConnectError("The node is receiving too many task copies.", Code.ResourceExhausted);
-    const promise = this.#receive(input, owner, targetId, binding, signal).finally(() => this.#receiving.delete(grant.operationId));
-    this.#receiving.set(grant.operationId, { binding: requestBinding, promise });
+    this.#settledProgress.delete(grant.operationId);
+    const totalBytes = grant.sessionPackage.size + grant.workspaceArchive.size;
+    const entry: ActiveReceive = {
+      ownerId: owner.id, binding: requestBinding, cancel: new AbortController(), promise: undefined!,
+      state: "transferring", bytesTransferred: 0, totalBytes
+    };
+    const promise = this.#receive(input, owner, targetId, binding, signal, entry).finally(() => {
+      if (this.#receiving.get(grant.operationId) === entry) this.#receiving.delete(grant.operationId);
+    });
+    entry.promise = promise;
+    this.#receiving.set(grant.operationId, entry);
     return promise;
   }
 
@@ -198,13 +261,102 @@ export class TaskCopyHost {
     return task === undefined ? undefined : { operationId, targetId, workspace: prepared.workspace, task };
   }
 
+  status(operationId: string, owner: ConnectionRecord): { readonly receipt?: TaskCopyReceipt; readonly progress?: TaskCopyProgress } {
+    this.#fence(owner);
+    if (!uuid.test(operationId)) throw invalidGrant();
+    this.#pruneSettledProgress();
+    const receipt = this.receipt(operationId, owner);
+    if (receipt) {
+      const settled = this.#settledProgress.get(operationId);
+      const totalBytes = settled?.ownerId === owner.id ? settled.progress.totalBytes : 0;
+      return { receipt, progress: { operationId, state: "completed", bytesTransferred: totalBytes, totalBytes } };
+    }
+    const active = this.#receiving.get(operationId);
+    if (active) {
+      if (active.ownerId !== owner.id) throw conflict();
+      return { progress: snapshotProgress(operationId, active) };
+    }
+    const settled = this.#settledProgress.get(operationId);
+    if (settled) {
+      if (settled.ownerId !== owner.id) throw conflict();
+      return { progress: settled.progress };
+    }
+    return {};
+  }
+
+  async cancelReceive(operationId: string, owner: ConnectionRecord, signal?: AbortSignal): Promise<TaskCopyCancelResult> {
+    this.#fence(owner, signal);
+    if (!uuid.test(operationId)) throw invalidGrant();
+    this.#pruneSettledProgress();
+    const existing = this.receipt(operationId, owner);
+    if (existing) {
+      const settled = this.#settledProgress.get(operationId);
+      const totalBytes = settled?.ownerId === owner.id ? settled.progress.totalBytes : 0;
+      const progress: TaskCopyProgress = { operationId, state: "completed", bytesTransferred: totalBytes, totalBytes };
+      return { state: "completed", receipt: existing, progress };
+    }
+    const active = this.#receiving.get(operationId);
+    let lastBytes = 0;
+    let lastTotal = 0;
+    if (active) {
+      if (active.ownerId !== owner.id) throw conflict();
+      lastBytes = active.bytesTransferred;
+      lastTotal = active.totalBytes;
+      if (active.state !== "completed" && active.state !== "failed" && active.state !== "cancelled") {
+        active.state = "cancelling";
+      }
+      active.cancel.abort(new ConnectError("The task copy was cancelled.", Code.Canceled));
+      await awaitSettledWithSignal(active.promise, signal);
+      this.#fence(owner, signal);
+      lastBytes = active.bytesTransferred;
+      lastTotal = active.totalBytes;
+    }
+    const committed = this.receipt(operationId, owner);
+    if (committed) {
+      const settled = this.#settledProgress.get(operationId);
+      const totalBytes = lastTotal || (settled?.ownerId === owner.id ? settled.progress.totalBytes : 0);
+      const progress: TaskCopyProgress = { operationId, state: "completed", bytesTransferred: totalBytes, totalBytes };
+      return { state: "completed", receipt: committed, progress };
+    }
+    const targetId = taskCopyTargetId(operationId);
+    const staged = this.options.store.findSetting<DestinationCopy>("target", targetId, TARGET_SETTING);
+    if (staged) {
+      if (staged.value.connectionId !== owner.id || staged.value.operationId !== operationId || staged.value.targetId !== targetId) {
+        throw conflict();
+      }
+      await this.#retireDestination(staged, { immediate: true });
+      this.#fence(owner, signal);
+      const committedAfter = this.receipt(operationId, owner);
+      if (committedAfter) {
+        const totalBytes = lastTotal;
+        const progress: TaskCopyProgress = { operationId, state: "completed", bytesTransferred: totalBytes, totalBytes };
+        return { state: "completed", receipt: committedAfter, progress };
+      }
+    }
+    const settled = this.#settledProgress.get(operationId);
+    if (settled) {
+      if (settled.ownerId !== owner.id) throw conflict();
+      if (settled.progress.state === "failed" && !active && !staged) {
+        return { state: "failed", progress: settled.progress };
+      }
+      const progress: TaskCopyProgress = { ...settled.progress, state: "cancelled", errorMessage: undefined };
+      this.#recordSettled(owner.id, progress);
+      return { state: "cancelled", progress };
+    }
+    const progress: TaskCopyProgress = { operationId, state: "cancelled", bytesTransferred: lastBytes, totalBytes: lastTotal };
+    if (active || staged) this.#recordSettled(owner.id, progress);
+    return { state: "cancelled", progress };
+  }
+
   async close(): Promise<void> {
     this.#stop.abort();
     clearInterval(this.#cleanupTimer);
     this.#cleanupTimer = undefined;
     const transfers = [...this.#transfers.values()];
     for (const transfer of transfers) this.#retire(transfer);
-    await Promise.allSettled([this.#cleanup, ...[...this.#preparations.values(), ...this.#receiving.values()].map(value => value.promise)]);
+    for (const active of this.#receiving.values()) active.cancel.abort(new ConnectError("The node is shutting down.", Code.Canceled));
+    await Promise.allSettled([this.#cleanup, ...this.#retiring.values(), ...[...this.#preparations.values(), ...this.#receiving.values()].map(value => value.promise)]);
+    this.#settledProgress.clear();
   }
 
   reconcileAbandonedCopies(): Promise<void> {
@@ -220,12 +372,23 @@ export class TaskCopyHost {
     return this.#cleanup = sweep;
   }
 
-  async #retireDestination(row: SettingRecord<DestinationCopy>): Promise<void> {
+  #retireDestination(row: SettingRecord<DestinationCopy>, options?: { readonly immediate?: boolean }): Promise<void> {
+    const operationId = row.value.operationId;
+    const existing = this.#retiring.get(operationId);
+    if (existing) return existing;
+    const task = this.#runRetireDestination(row, options?.immediate === true).finally(() => {
+      if (this.#retiring.get(operationId) === task) this.#retiring.delete(operationId);
+    });
+    this.#retiring.set(operationId, task);
+    return task;
+  }
+
+  async #runRetireDestination(row: SettingRecord<DestinationCopy>, immediate: boolean): Promise<void> {
     const { store, host } = this.options;
     let copy = row.value;
     if (!uuid.test(copy.operationId) || row.scopeId !== taskCopyTargetId(copy.operationId) || copy.targetId !== row.scopeId
       || this.#receiving.has(copy.operationId) || store.findOperation(copy.operationId) !== undefined) return;
-    if (copy.retiringAt === undefined && (copy.expiresAt ?? row.updatedAt + UNTIL_IMPORTED_MS) > Date.now()
+    if (!immediate && copy.retiringAt === undefined && (copy.expiresAt ?? row.updatedAt + UNTIL_IMPORTED_MS) > Date.now()
       && store.getConnection(copy.connectionId).state === "active") {
       if (copy.parent === undefined) return;
       const parent = store.getTarget(copy.parent.id);
@@ -368,14 +531,23 @@ export class TaskCopyHost {
       await removePrivateDirectory(layout);
       const workspaceArchive = await digestFile(archive, maximum, check);
       check();
+      const idleTimeoutMs = this.#transferIdleTimeoutMs;
+      const expiresAt = Date.now() + idleTimeoutMs;
       const grant: PreparedTaskCopy = Object.freeze({ transferId: randomUUID(), secret: randomBytes(32), operationId: input.operationId,
         sourceServerId: this.options.serverId, destinationServerId: input.destinationServerId, sourceSessionId: input.sessionId,
-        sourceSessionGeneration: input.generation, expiresAt: Date.now() + TRANSFER_TTL_MS,
+        sourceSessionGeneration: input.generation, expiresAt,
         sessionPackage: { sha256: exported.artifact.sha256, size: exported.artifact.byteLength }, workspaceArchive,
         title: capture.lead.title, backendId: capture.lead.backendId, managed: capture.lead.managed });
-      const timer = setTimeout(() => { const current = this.#transfers.get(grant.transferId); if (current) this.#retire(current); }, TRANSFER_TTL_MS);
+      const timer = setTimeout(() => { const current = this.#transfers.get(grant.transferId); if (current) this.#retire(current); }, idleTimeoutMs);
       timer.unref();
-      const lease: SourceLease = { grant, directory, archive, package: exported.artifact, owner, stop, timer, revoke };
+      const lease: SourceLease = {
+        grant, directory, archive, package: exported.artifact, owner, stop, timer, revoke, expiresAt,
+        renew() {
+          if (stop.signal.aborted) return;
+          lease.expiresAt = Date.now() + idleTimeoutMs;
+          timer.refresh();
+        }
+      };
       stop.signal.addEventListener("abort", () => this.#retire(lease), { once: true });
       this.#transfers.set(grant.transferId, lease);
       published = true;
@@ -423,24 +595,45 @@ export class TaskCopyHost {
       || input.parentTarget !== undefined && (!checkedId.test(input.parentTarget.id) || input.parentTarget.revision < 1n)) throw invalidGrant();
   }
 
-  async #receive(input: DestinationRequest, owner: ConnectionRecord, targetId: string, binding: string, requestSignal: AbortSignal): Promise<TaskCopyReceipt> {
+  async #receive(input: DestinationRequest, owner: ConnectionRecord, targetId: string, binding: string,
+    requestSignal: AbortSignal, active: ActiveReceive): Promise<TaskCopyReceipt> {
     const { store, host, connections, artifacts } = this.options;
     const { grant } = input;
     const stop = new AbortController();
     const revoke = connections.onRevoked(owner.id, () => stop.abort());
-    const signal = AbortSignal.any([requestSignal, this.#stop.signal, stop.signal, AbortSignal.timeout(TRANSFER_TTL_MS)]);
+    const stall = new AbortController();
+    const stallTimer = setTimeout(() => {
+      stall.abort(new ConnectError("The task copy transfer stalled without progress.", Code.DeadlineExceeded));
+    }, this.#transferIdleTimeoutMs);
+    stallTimer.unref();
+    const touch = () => { if (!stall.signal.aborted) stallTimer.refresh(); };
+    const onRequestAbort = () => {
+      if (active.state !== "completed" && active.state !== "failed" && active.state !== "cancelled") {
+        active.state = "cancelling";
+      }
+      active.cancel.abort(new ConnectError("The task copy was cancelled.", Code.Canceled));
+    };
+    if (requestSignal.aborted) onRequestAbort();
+    else requestSignal.addEventListener("abort", onRequestAbort, { once: true });
+    const signal = AbortSignal.any([this.#stop.signal, stop.signal, active.cancel.signal, stall.signal]);
     const check = () => this.#fence(owner, signal);
+    const checkProgress = () => { check(); touch(); };
     let stage: PrivateDirectory | undefined;
     const destinations: PrivateDirectory[] = [];
     const stagedPackages: string[] = [];
     let ready = false;
     try {
-      check();
+      checkProgress();
       let prepared = store.findSetting<DestinationCopy>("target", targetId, TARGET_SETTING)?.value;
       if (prepared !== undefined && (prepared.connectionId !== owner.id || prepared.bindingHash !== binding
         || prepared.operationId !== grant.operationId || prepared.targetId !== targetId || prepared.retiringAt !== undefined)) throw conflict();
       const receipt = this.receipt(grant.operationId, owner);
-      if (receipt) return receipt;
+      if (receipt) {
+        active.state = "completed";
+        active.bytesTransferred = active.totalBytes;
+        this.#recordSettled(owner.id, snapshotProgress(grant.operationId, active));
+        return receipt;
+      }
       const checkParent = () => {
         check();
         if (!input.parentTarget) return undefined;
@@ -451,7 +644,8 @@ export class TaskCopyHost {
         }
         return parent.descriptor.workspaceRoot;
       };
-      const parent = checkParent();
+      const checkParentProgress = () => { const value = checkParent(); touch(); return value; };
+      const parent = checkParentProgress();
       this.#assertBackend(input.backendId, grant.backendId);
       if (!prepared) {
         if (grant.expiresAt <= Date.now()) throw new ConnectError("The source task copy grant expired.", Code.FailedPrecondition);
@@ -463,7 +657,7 @@ export class TaskCopyHost {
         const origin = this.#sourceTransport(input);
         const source = createClient(contract.ConnectionService, origin);
         const identity = await source.getServerInfo({}, { signal, timeoutMs: 15_000 });
-        check();
+        checkProgress();
         if (identity.server?.serverId !== grant.sourceServerId) throw new ConnectError("The source node identity changed.", Code.PermissionDenied);
         const client = createClient(contract.PortableSessionService, origin);
         const headers = { authorization: `JokoTaskCopy ${Buffer.from(grant.secret).toString("base64url")}` };
@@ -472,15 +666,21 @@ export class TaskCopyHost {
         }, { headers, signal });
         stage = await createPrivateDirectory(await this.#scratchRoot(), "destination-");
         const packagePath = join(stage.path, "session.jshare"), copyPath = join(stage.path, "copy.tar");
-        await receiveCopyPart(packagePath, grant.sessionPackage, download(contract.PortableTaskCopyPartKind.SESSION), check);
-        await receiveCopyPart(copyPath, grant.workspaceArchive, download(contract.PortableTaskCopyPartKind.WORKSPACE), check);
-        const layout = await unpackTaskCopyLayout(copyPath, stage.path, artifacts.maximumBlobBytes, check);
+        const onBytes = (count: number) => {
+          touch();
+          active.bytesTransferred = Math.min(active.totalBytes, active.bytesTransferred + count);
+        };
+        await receiveCopyPart(packagePath, grant.sessionPackage, download(contract.PortableTaskCopyPartKind.SESSION), check, onBytes);
+        await receiveCopyPart(copyPath, grant.workspaceArchive, download(contract.PortableTaskCopyPartKind.WORKSPACE), check, onBytes);
+        active.state = "restoring";
+        touch();
+        const layout = await unpackTaskCopyLayout(copyPath, stage.path, artifacts.maximumBlobBytes, checkProgress);
         const chosenWorkerBackend = layout.goal?.workers.map(worker => {
           const backendId = worker.backendId === grant.backendId ? input.backendId : worker.backendId;
           this.#assertBackend(backendId, worker.backendId);
           return backendId;
         }) ?? [];
-        checkParent();
+        checkParentProgress();
         const base = grant.title.normalize("NFC").replace(/[^a-z0-9]+/giu, "-").replace(/^-+|-+$/gu, "").slice(0, 50) || "task";
         const prefix = parent === undefined && grant.managed ? `${targetId}-` : `${base}-copy-`;
         if (relative(canonicalParent, await realpath(canonicalParent)) !== "") throw conflict();
@@ -492,36 +692,36 @@ export class TaskCopyHost {
           const unpacked = await createPrivateDirectory(stage.path, "unpacked-");
           const workspace = await restoreTaskCopyWorkspace({
             archive: join(stage.path, taskCopyWorkspaceName(i)), stage: unpacked.path, destination: destination.path,
-            maximumBytes: remaining, signal, assertCurrent: () => { checkParent(); }
+            maximumBytes: remaining, signal, assertCurrent: () => { checkParentProgress(); }
           });
           remaining -= workspace.uncompressedBytes;
           skippedCount += workspace.skippedCount;
           skipped.push(...workspace.skipped.map(file => i === 0 ? file : { ...file, path: `worker-${i}/${file.path}` }));
         }
-        checkParent();
+        checkParentProgress();
         const target: TargetDescriptor = { id: targetId, backendId: input.backendId, displayName: grant.title, workspaceRoot: destinations[0]!.path,
           managed: parent === undefined && grant.managed, trusted: false };
         const targets = [target];
         const workers: DestinationCopyWorker[] = [];
-        const blob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParent, grant.sessionPackage);
+        const blob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParentProgress, grant.sessionPackage);
         stagedPackages.push(blob.id);
         for (const [index, worker] of (layout.goal?.workers ?? []).entries()) {
           const workerTargetId = `${targetId}-worker-${index}`;
           targets.push({ id: workerTargetId, backendId: chosenWorkerBackend[index]!, displayName: `${layout.goal!.title} · ${worker.label}`,
             workspaceRoot: destinations[worker.workspace]!.path, managed: parent === undefined && worker.managed, trusted: false });
           const packagePath = join(stage.path, taskCopyWorkerName(index));
-          const packageBlob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParent);
+          const packageBlob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParentProgress);
           stagedPackages.push(packageBlob.id);
           workers.push({ ...worker, targetId: workerTargetId, operationId: `${grant.operationId}:worker:${index}`, package: packageBlob });
         }
-        for (const item of targets) { await host.validateTarget(item); checkParent(); }
+        for (const item of targets) { await host.validateTarget(item); checkParentProgress(); }
         const directories = destinations.map(directory => ({ path: directory.path, device: directory.identity.dev.toString(), inode: directory.identity.ino.toString() }));
-        await assertCopyDirectories(directories, check);
+        await assertCopyDirectories(directories, checkProgress);
         prepared = { operationId: grant.operationId, targetId, connectionId: owner.id, bindingHash: binding, package: blob,
           workspace: { skippedCount, skipped: skipped.slice(0, 100) }, directories,
           goal: layout.goal === undefined ? undefined : { ...layout.goal, workers } };
         store.transaction(current => {
-          checkParent();
+          checkParentProgress();
           if (current.findSetting("target", targetId, TARGET_SETTING) || current.findOperation(grant.operationId)) throw conflict();
           const targetRevisions: Record<string, string> = {};
           for (const item of targets) {
@@ -534,28 +734,73 @@ export class TaskCopyHost {
         });
         ready = true;
       }
-      await assertCopyDirectories(prepared.directories, checkParent);
+      active.state = "importing";
+      touch();
+      await assertCopyDirectories(prepared.directories, checkParentProgress);
       const members: StagedTaskCopyWorker[] = [];
       for (const worker of prepared.goal?.workers ?? []) {
-        checkParent();
+        checkParentProgress();
         const imported = await host.importPortableSession({ operationId: worker.operationId, connection: owner, targetId: worker.targetId,
           package: worker.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false,
-          taskCopy: { kind: "worker" }, assertTaskCopyCurrent: checkParent });
+          taskCopy: { kind: "worker" }, assertTaskCopyCurrent: checkParentProgress });
         members.push({ ...worker, sessionId: imported.value.sessionId });
       }
-      checkParent();
+      checkParentProgress();
       const imported = await host.importPortableSession({ operationId: grant.operationId, connection: owner, targetId,
-        package: prepared.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false, assertTaskCopyCurrent: checkParent,
+        package: prepared.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false, assertTaskCopyCurrent: checkParentProgress,
         taskCopy: prepared.goal === undefined ? undefined : { kind: "lead", goal: { ...prepared.goal, workers: members } } });
       this.#releaseStaging([prepared.package.id, ...(prepared.goal?.workers ?? []).map(worker => worker.package.id)]);
-      return { operationId: grant.operationId, targetId, task: imported.value, workspace: prepared.workspace };
+      const completedReceipt: TaskCopyReceipt = { operationId: grant.operationId, targetId, task: imported.value, workspace: prepared.workspace };
+      active.state = "completed";
+      active.bytesTransferred = active.totalBytes;
+      this.#recordSettled(owner.id, snapshotProgress(grant.operationId, active));
+      return completedReceipt;
+    } catch (error) {
+      let committed: TaskCopyReceipt | undefined;
+      try { committed = this.receipt(grant.operationId, owner); }
+      catch { committed = undefined; }
+      if (committed) {
+        active.state = "completed";
+        active.bytesTransferred = active.totalBytes;
+        this.#recordSettled(owner.id, snapshotProgress(grant.operationId, active));
+        return committed;
+      }
+      if (active.cancel.signal.aborted) {
+        active.state = "cancelled";
+        active.errorMessage = undefined;
+      } else {
+        active.state = "failed";
+        active.errorMessage = error instanceof ConnectError ? error.rawMessage : error instanceof Error ? error.message : String(error);
+      }
+      this.#recordSettled(owner.id, snapshotProgress(grant.operationId, active));
+      throw error;
     } finally {
+      clearTimeout(stallTimer);
+      requestSignal.removeEventListener("abort", onRequestAbort);
       revoke();
       if (stage) await removePrivateDirectory(stage).catch(() => undefined);
       if (!ready) {
         this.#releaseStaging(stagedPackages);
         await Promise.allSettled(destinations.map(directory => removePrivateDirectory(directory)));
       }
+    }
+  }
+
+  #recordSettled(ownerId: string, progress: TaskCopyProgress): void {
+    this.#pruneSettledProgress();
+    this.#settledProgress.delete(progress.operationId);
+    this.#settledProgress.set(progress.operationId, { ownerId, progress, updatedAt: Date.now() });
+    while (this.#settledProgress.size > MAXIMUM_SETTLED_PROGRESS) {
+      const oldest = this.#settledProgress.keys().next().value;
+      if (oldest === undefined) break;
+      this.#settledProgress.delete(oldest);
+    }
+  }
+
+  #pruneSettledProgress(): void {
+    const cutoff = Date.now() - SETTLED_PROGRESS_TTL_MS;
+    for (const [operationId, entry] of this.#settledProgress) {
+      if (entry.updatedAt < cutoff) this.#settledProgress.delete(operationId);
     }
   }
 
@@ -663,8 +908,37 @@ async function digestFile(path: string, maximum: number, check: () => void): Pro
   } finally { await handle.close(); }
 }
 
+function snapshotProgress(operationId: string, active: ActiveReceive): TaskCopyProgress {
+  return {
+    operationId,
+    state: active.state,
+    bytesTransferred: active.bytesTransferred,
+    totalBytes: active.totalBytes,
+    ...(active.errorMessage === undefined ? {} : { errorMessage: active.errorMessage })
+  };
+}
+
+async function awaitSettledWithSignal(promise: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await promise.catch(() => undefined);
+    return;
+  }
+  signal.throwIfAborted();
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([promise.then(() => undefined, () => undefined), aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function receiveCopyPart(path: string, expected: PreparedTaskCopyPart,
-  stream: AsyncIterable<{ readonly offset: bigint; readonly content: Uint8Array }>, check: () => void): Promise<void> {
+  stream: AsyncIterable<{ readonly offset: bigint; readonly content: Uint8Array }>, check: () => void,
+  onBytes?: (count: number) => void): Promise<void> {
   const handle = await open(path, "wx", 0o600);
   try {
     const hash = createHash("sha256");
@@ -681,6 +955,7 @@ async function receiveCopyPart(path: string, expected: PreparedTaskCopyPart,
         offset += written.bytesWritten;
       }
       length += bytes.byteLength;
+      onBytes?.(bytes.byteLength);
     }
     if (length !== expected.size || hash.digest("hex") !== expected.sha256) throw invalidGrant();
     check();
