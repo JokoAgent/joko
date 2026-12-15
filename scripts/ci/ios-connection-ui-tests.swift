@@ -807,8 +807,8 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func checkImportedWallpaper() throws {
-        let photo = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-photo", method: "POST", timeout: 165))
-        XCTAssertEqual(photo["result"], "passed", "The original photo must reach the owned Simulator library.")
+        let photoImport = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-photo", method: "POST", timeout: 165))
+        XCTAssertEqual(photoImport["result"], "passed", "The original photo must reach the owned Simulator library.")
         let task = app.buttons["Open task Original workspace PDF task"].firstMatch
         let back = app.buttons["Back to Tasks"].firstMatch
         tapModelControl(back, "Back to Tasks from the handoff task")
