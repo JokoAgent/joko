@@ -4262,7 +4262,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   if (identity && retained && retainedDraft?.conversation) return <MobilePendingNewTaskConversation
     key={`${identity.profileId}:${retained.createOperationId}`} client={client} store={mobileNewTaskDrafts} identity={identity}
     draft={retainedDraft} colors={colors} locale={locale} onBack={requestLeave} error={error || state.error} />;
-  return <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+  return <ScrollView testID="newTask.form" contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <Back label={mobileMessage(locale, "common.tasks")}
       accessibilityLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}
       onPress={requestLeave} colors={colors} />
@@ -4715,7 +4715,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         ? mobileMessage(locale, "newTask.creationRecovery")
         : mobileMessage(locale, "newTask.deliveryRecovery")}</Text>
     </View>}
-    <Action label={mobileMessage(locale, queueOffline ? "newTask.queueOffline" : state.busy ? "newTask.creatingAndSending" : "newTask.createAndSend")}
+    <Action testID="newTask.submit" label={mobileMessage(locale, queueOffline ? "newTask.queueOffline" : state.busy ? "newTask.creatingAndSending" : "newTask.createAndSend")}
       disabled={!ownerReady || !draft.targetId || !targetAvailable
         || (!draft.input.text.trim() && draft.input.attachments.length === 0)
         || state.busy || mentionBusy || attachmentBusy || voice.busy
@@ -9990,7 +9990,8 @@ function MobileRuntimeHandoff({ eventId, locale, colors, client, metrics, intera
   };
   return <View>
     {summary && <Text style={[styles.caption, { color: colors.muted }]}>{sessionHandoffMetricsLabel(locale, summary)}</Text>}
-    {owner && <Pressable style={styles.inlineTouchAction} accessibilityRole="button"
+    {owner && <Pressable testID="task.runtimeHandoff.toggle" style={styles.inlineTouchAction} accessibilityRole="button"
+      accessibilityLabel={current ? copy.hide : copy.show}
       accessibilityState={{ expanded: current !== undefined }} onPress={toggle}>
       <Text style={[styles.label, { color: colors.accent }]}>{current ? copy.hide : copy.show}</Text>
     </Pressable>}
