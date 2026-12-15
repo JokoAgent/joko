@@ -1,9 +1,11 @@
 import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
+import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acknowledgeViewedPartnerRoom, replayViewedPartnerConversations } from "@joko/connection-transport";
 import * as contract from "@joko/contracts";
@@ -125,6 +127,35 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("serves the current room avatar to joined readers and fences writes by revision and live role", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const jpeg = await sharp({ create: { width: 512, height: 512, channels: 3, background: "orange" } }).jpeg().toBuffer();
+    const room = async () => (await f.owner.getPartnerNetwork({ roomId })).snapshot!.room!;
+    const selection = { value: { case: "jpeg" as const, value: jpeg } };
+    expect(f.joined.supportsGroupAvatar).toBe(true);
+    const request = { ...target, action: "group-avatar", expectedRevision: (await room()).revision, operationId: "guest-avatar-attempt", avatarSelection: selection };
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, request), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const installed = (await f.owner.managePartnerNetwork({ ...request, joinId: "", operationId: "owner-group-avatar" })).room!;
+    const read = create(contract.ReadPartnerNetworkAvatarRequestSchema, { ...target, sha256: installed.avatarSha256 });
+    expect((await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).room?.avatarSha256).toBe(installed.avatarSha256);
+    expect((await f.foreign.refresh(authority())).find(candidate => candidate.joinId === target.joinId)?.avatarSha256).toBe(installed.avatarSha256);
+    const portrait = await f.foreign.readAvatar(read, authority());
+    expect(createHash("sha256").update(portrait).digest("hex")).toBe(installed.avatarSha256);
+    const previewLink = await f.owner.invitePartnerNetwork({ roomId, operationId: "avatar-preview-invitation", expectedRevision: installed.revision, reusable: true });
+    expect(f.host.inspect(previewLink.invitation).room?.avatarSha256).toBeUndefined();
+    const anonymous = createClient(contract.PartnerNetworkGuestService, createConnectTransport({ baseUrl: f.baseUrl, httpVersion: "1.1" }));
+    await expect(anonymous.readPartnerNetworkAvatar({ roomId, sha256: installed.avatarSha256 })).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(f.owner.managePartnerNetwork({ ...request, joinId: "", operationId: "stale-group-avatar" })).rejects.toMatchObject({ code: Code.Aborted });
+
+    await f.manage("set-role", f.joined.selfId, "admin");
+    const reset = create(contract.ManagePartnerNetworkRequestSchema, { ...target, action: "group-avatar", operationId: "admin-reset-avatar",
+      expectedRevision: (await room()).revision, avatarSelection: { value: { case: "reset", value: true } } });
+    expect((await f.foreign.manage(reset, authority())).avatarSha256).toBeUndefined();
+    expect((await f.foreign.manage(reset, authority())).avatarSha256).toBeUndefined();
+    await expect(f.foreign.readAvatar(read, authority())).rejects.toMatchObject({ code: Code.NotFound });
+    await f.manage("set-role", f.joined.selfId, "member");
+    await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
   it("pauses guest inference after an admitted silent reply and resumes from the owner's settings or message", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const target = { roomId: f.room.id, joinId: f.joined.joinId };
@@ -694,7 +725,7 @@ describe("Built-in conversation authority and execution", () => {
     const read = (ids: readonly string[]) => f.foreign.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId, sourceMessageIds: [...ids] }), authority());
     expect((await read([root.id, thread.id])).executions.map(job => job.sourceMessageId).sort()).toEqual([root.id, thread.id].sort());
     await expect(read(sources.slice(0, 101).map(source => source.id))).rejects.toMatchObject({ code: Code.InvalidArgument });
-    f.host.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "continue-thread", roomId: f.room.id, expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "continue", value: root.id }), actor.ownerId, true);
+    await f.host.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "continue-thread", roomId: f.room.id, expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "continue", value: root.id }), actor.ownerId, true);
     expect((await read([thread.id])).executions).toEqual([]);
     const current = f.host.claim(create(contract.ClaimPartnerNetworkRequestSchema, { roomId: f.room.id, actorId: actor.id }), actor.ownerId).execution!;
     f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId: f.room.id, executionId: current.id, lease: current.lease, action: "complete", text: "Recovered" }), actor.ownerId);

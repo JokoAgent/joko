@@ -4,6 +4,7 @@ import * as wire from "@joko/contracts";
 import type { PartnerGroupAttachment, PartnerGroupChangeNotice, PartnerGroupDetail, PartnerGroupMessage, PartnerGroupPlan, PartnerGroupSummary } from "@joko/core";
 import { PartnerGroupStoreError, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import { PartnerGroupError, type PartnerGroupManager } from "./partner-group-manager.js";
+import { preparePartnerGroupAvatar } from "./partner-group-avatar.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import type { WorkspaceService } from "./workspace-service.js";
 import { fromProtoBlobRef, fromProtoRevision, toProtoBlobRef, toProtoInteraction, toProtoRevision, toProtoTimestamp } from "./proto-mapper.js";
@@ -64,9 +65,16 @@ export function createPartnerGroupConnectService(manager: PartnerGroupManager | 
         ...(request.replyMode === undefined ? {} : { replyMode: readEnum(request.replyMode, replyModes) }),
         ...(request.speakingMode === undefined ? {} : { speakingMode: readEnum(request.speakingMode, speakingModes) }),
         ...(request.organizerSelection.case === undefined ? {} : { organizerPartnerId: request.organizerSelection.case === "organizerPartnerId" ? request.organizerSelection.value : null }),
-        ...(request.projectSelection.case === undefined ? {} : { projectDir: request.projectSelection.case === "projectDir" ? request.projectSelection.value : null })
+        ...(request.projectSelection.case === undefined ? {} : { projectDir: request.projectSelection.case === "projectDir" ? request.projectSelection.value : null }),
+        ...(request.avatarSelection === undefined ? {} : { avatar: await preparePartnerGroupAvatar(request.avatarSelection) })
       }, value.assertRequest, value.controller);
       return create(wire.UpdatePartnerGroupResponseSchema, { group: summary(request.groupId, value) });
+    }),
+    readPartnerGroupAvatar: (request, context) => invoke(context, value => {
+      value.visible(request.groupId);
+      const jpeg = owner().options.storage.readAvatar(request.groupId, request.sha256);
+      if (!jpeg) throw new ConnectError("The group avatar changed or is unavailable.", Code.NotFound);
+      return create(wire.ReadPartnerGroupAvatarResponseSchema, { jpeg });
     }),
     setPartnerGroupMembers: (request, context) => invoke(context, async value => {
       value.visible(request.groupId); await owner().setMembers(request.groupId, numberRevision(request.expectedRevision), request.memberIds, value.assertRequest);
@@ -151,7 +159,7 @@ function fromAttachment(value: wire.PartnerGroupAttachment): PartnerGroupAttachm
 function toAttachment(value: PartnerGroupAttachment) { return create(wire.PartnerGroupAttachmentSchema, { id: value.id, name: value.name, category: enumValue(value.category, categories), blob: toProtoBlobRef(value.blob), annotated: value.annotated }); }
 export function toGroup(value: PartnerGroupSummary) {
   return create(wire.PartnerGroupSummarySchema, { id: value.id, revision: revision(value.revision), name: value.name, deleting: value.lifecycle === "deleting",
-    projectionDigest: value.projectionDigest,
+    projectionDigest: value.projectionDigest, avatarSha256: value.avatarSha256, supportsGroupAvatar: true,
     replyMode: enumValue(value.replyMode, replyModes), speakingMode: enumValue(value.speakingMode, speakingModes), organizerPartnerId: value.organizerPartnerId ?? undefined,
     projectDir: value.projectDir ?? undefined, projectDirName: value.projectDirName ?? undefined,
     members: value.members.map(member => create(wire.PartnerGroupMemberSchema, { partnerId: member.partnerId, name: member.name, status: enumValue(member.status, memberStates) })),

@@ -18,7 +18,7 @@ export interface MobilePartnerRosterSourceTransport {
   readonly ownerKey: string;
   readonly profile: MobileConnectionProfile;
   readonly avatar?: MobilePartnerAvatarTransport;
-  readonly groups?: Pick<PartnerGroupApi, "list" | "get">;
+  readonly groups?: Pick<PartnerGroupApi, "list" | "get" | "readAvatar">;
   isCurrent(): boolean;
   list(signal: AbortSignal): Promise<MobilePartnerCatalog>;
   observation(): MobilePartnerDirectoryObservation | undefined;

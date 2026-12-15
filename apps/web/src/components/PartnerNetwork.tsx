@@ -30,12 +30,18 @@ import { NetworkPlanCard, NetworkPlanFollowUp, NetworkProjectSetting } from "./P
 import { NetworkOwnerControls } from "./PartnerNetworkOwnerControls.js";
 import { readNetworkDraft, writeNetworkDraft, type NetworkComposerDraft } from "../partner-network-drafts.js";
 import { usePartnerNetworkFailures, useVisiblePartnerFailures } from "../use-partner-network-failures.js";
+import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
 import "./partner-network.css";
 import "./partner-groups.css";
 
 type Copy = ReturnType<typeof wire.partnerNetworkMessages>;
 export function partnerNetworkRoute(room: wire.PartnerNetworkRoom): string { return `network:${room.joinId || "host"}:${room.id}`; }
 function networkPinId(room: wire.PartnerNetworkRoom): string { return JSON.stringify([room.hostServerId, room.id, room.joinId]); }
+function NetworkAvatar({ api, room }: { api: PartnerNetworkApi; room: wire.PartnerNetworkRoom }) {
+  return <PartnerGroupAvatar owner={api} groupKey={networkPinId(room)} sha256={room.availability === "available" ? room.avatarSha256 : undefined}
+    read={async signal => (await api.readPartnerNetworkAvatar({ roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256 }, { signal })).jpeg}
+    fallback={<Users />} />;
+}
 function routeKey(value: string): { roomId: string; joinId: string } {
   const parsed = /^network:(host|[A-Za-z0-9-]+):([A-Za-z0-9-]+)$/u.exec(value);
   if (!parsed) throw new Error("The conversation route is invalid."); return { roomId: parsed[2]!, joinId: parsed[1] === "host" ? "" : parsed[1]! };
@@ -68,7 +74,7 @@ export function PartnerNetworkNavigation({ controller, onClose }: { controller: 
     <div className="partner-group-pin-row" key={networkPinId(room)}><button type="button" className="partner-group-directory-row"
       {...partnerConversationDragProps(profile, "group", partnerNetworkRoute(room), room.name, dragHint)}
       onClick={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
-      <Users aria-hidden="true" /><span><strong>{room.name}</strong><small>{room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
+      <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
       {room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
       <GroupPinButton profile={profile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} /></div>)}</section>;
 }
@@ -99,7 +105,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
       <button type="button" className="partner-group-directory-row"
         {...partnerConversationDragProps(room.state === "active" ? profile : undefined, "group", partnerNetworkRoute(room), room.name, dragHint)}
         onClick={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
-        <Users aria-hidden="true" /><span><strong>{room.name}</strong><small>{room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>{room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
+        <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>{room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
       {(room.state === "active" || pins.has(networkPinId(room))) && (
         <GroupPinButton profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />
       )}
@@ -389,15 +395,20 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     if (!snapshot.hasMore || search.pages >= 5) { setError(m.sourceUnavailable); return; }
     search.pages++; search.reading = true; void read(true).finally(() => { search.reading = false; });
   }, [focusId, messages, snapshot]);
-  const manage = async (action: string, actorId = "", value = "", guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">) => {
+  const manage = async (action: string, actorId = "", value = "", guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">,
+    avatar?: { value: wire.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!room || busy) return; setBusy(true); setError(undefined);
-    try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, guestRequests, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal: lifetime.current.signal });
+    const signal = avatar ? AbortSignal.any([lifetime.current.signal, avatar.signal]) : lifetime.current.signal;
+    try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, guestRequests,
+      avatarSelection: avatar ? { value: avatar.value } : undefined, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal });
       if (!lifetime.current.signal.aborted && result.room) {
         if (["archive", "dissolve", "leave", "remove-list"].includes(action)) void setGroupPinned(profile, networkPinId(room), false).catch(() => undefined);
-        setSnapshot(previous => create(wire.PartnerNetworkSnapshotSchema, { ...(previous ?? create(wire.PartnerNetworkSnapshotSchema)), room: result.room }));
+        const updated = result.room;
+        setSnapshot(previous => previous?.room && previous.room.revision > updated.revision ? previous
+          : previous ? { ...previous, room: updated } : create(wire.PartnerNetworkSnapshotSchema, { room: updated }));
         if (action === "leave" || action === "remove-list") controller.navigate({ kind: "partners" }); else await read();
       } }
-    catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
+    catch (reason) { if (avatar) throw reason; if (!signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const submit = (item: Pending) => {
     const id = item.request.operationId, signal = lifetime.current.signal;
@@ -602,6 +613,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const speakingName = room?.members.find(actor => actor.id === speaking?.actorId)?.name;
   return <section className="partner-group-page partner-network-page"><header className="partner-group-header">
     {(thread || controller.state.partnerWindowOwner === undefined) && <IconButton label={thread ? m.close : m.back} onClick={() => thread ? setThread("") : onOpenNavigation()}><ArrowLeft /></IconButton>}
+    {room?.avatarSha256 && <NetworkAvatar api={api} room={room} />}
     <div><h1>{thread ? m.replies : room?.name || m.title}</h1><small>{speakingName ? `${speakingName} · ${m.speaking}` : thread ? room?.name : `${room?.members.filter(member => member.state === "joined").length ?? 0} ${m.members}`}</small></div>
     {thread && snapshot?.readerStateSupported ? <Button tone="ghost" aria-pressed={snapshot.threadFollowing} disabled={busy || !allowed} onClick={() => { void followThread(); }}>{snapshot.threadFollowing ? m.following : m.follow}</Button> : <IconButton label={m.settings} onClick={() => setSettings(true)} disabled={!room}><Settings /></IconButton>}
   </header>
@@ -676,7 +688,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       {!thread && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
     </form>
-    {settings && room && <NetworkSettings api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage} onClose={() => setSettings(false)} />}
+    {settings && room && <NetworkSettings api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
+      changeAvatar={(value, signal) => manage("group-avatar", "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
   </section>;
 }
 function NetworkFailureNotice({ jobs, room, locale }: { jobs?: readonly wire.PartnerNetworkExecution[]; room?: wire.PartnerNetworkRoom; locale: string }) {
@@ -740,7 +753,8 @@ function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, do
       labels={{ close: m.close, copy: m.copy, copied: t("workspace.imageCopied"), copyFailed: t("workspace.imageCopyFailed"), saveAs: t("workspace.imageSaveAs"), saveFailed: t("workspace.imageSaveFailed"), annotate: t("workspace.imageAnnotate"), discardAnnotation: t("workspace.imageDiscardAnnotation"), undoAnnotation: t("workspace.imageUndoAnnotation"), sendToChat: t("workspace.imageSendToChat"), sendFailed: t("workspace.imageSendFailed"), zoomIn: t("timeline.zoomIn"), zoomOut: t("timeline.zoomOut"), fitImage: t("timeline.fitImage"), actualSize: t("timeline.actualSize"), loading: m.loading, unavailable: m.unavailable }} />}
   </div>;
 }
-function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>; onClose(): void }) {
+function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
+  changeAvatar(value: wire.PartnerGroupAvatarSelection["value"], signal: AbortSignal): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
   const [name, setName] = useState(room.name), [invitation, setInvitation] = useState<wire.InvitePartnerNetworkResponse>(), [reusable, setReusable] = useState(true), [expiry, setExpiry] = useState("0"), [error, setError] = useState<string>(), [inviting, setInviting] = useState(false);
   const [memberQuery, setMemberQuery] = useState("");
@@ -769,6 +783,8 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
   const validLink = invitation?.link?.state === "active" && (invitation.link.expiresAtMs === 0n || invitation.link.expiresAtMs > BigInt(Date.now()));
   const confirm = (action: string, actorId = "", value = "", warning = m.destructive) => { if (window.confirm(warning)) void manage(action, actorId, value); };
   return <Modal open showClose closeLabel={m.close} title={m.settings} onClose={onClose}><div className="partner-group-form">
+    {admin && room.state === "active" && room.supportsGroupAvatar && <PartnerGroupAvatarSettings m={wire.partnerGroupMessages(locale)} busy={busy} avatar={room.avatarSha256}
+      picture={<NetworkAvatar api={api} room={room} />} update={changeAvatar} />}
     <label>{m.name}<input value={name} disabled={!admin || room.state === "dissolved" || busy} onChange={event => setName(event.target.value)} /></label><Button disabled={!admin || busy || name === room.name} onClick={() => { void manage("rename", "", name); }}>{m.save}</Button>
     {owner && self?.state === "joined" && room.state === "active" && wire.supportsNetworkMentionAudiences(room) && <label className="partner-group-check"><input type="checkbox" checked={room.allowMentionAllPartners} disabled={busy}
       onChange={event => { void manage("partner-broadcast", "", String(event.currentTarget.checked)); }} />{m.allowMentionAllPartners}</label>}

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
+import { base64Encode } from "@bufbuild/protobuf/wire";
 import * as wire from "@joko/contracts";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,6 +10,8 @@ import { emptySnapshot, type PartnerProfileView } from "../model.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { PartnerGroupPage, PartnerGroupsNavigation, PartnerGroupsSection } from "./PartnerGroups.js";
 import * as imageAttachments from "../image-attachment.js";
+import * as partnerAvatar from "../partner-avatar.js";
+import { sha256HexSync } from "../web-crypto.js";
 
 const m = wire.partnerGroupMessages("en"), t = (key: string) => key;
 let root: Root, host: HTMLDivElement;
@@ -30,6 +33,7 @@ function fixture(empty = false) {
     list: vi.fn(async () => create(wire.ListPartnerGroupsResponseSchema, { revision: { value: changeSequence }, groups, changeSequence })),
     get: vi.fn(async (_id, before) => create(wire.GetPartnerGroupResponseSchema, { detail: { group, messages: before === undefined ? messages : [2n, 3n].map(sequence => ({ id: `message-${sequence}`, sequence, content: `Earlier ${sequence}` })),
       plans, hasMoreBefore: before === undefined, canContinue: true } })),
+    readAvatar: vi.fn(),
     create: vi.fn(async (_revision, name, ids) => { group = { ...group, name, members: group.members.filter(item => ids.includes(item.partnerId)) }; groups = [group]; throw new Error("Creation response was lost"); }),
     lookup: vi.fn(async () => create(wire.GetPartnerGroupCreationResponseSchema, { group })), retire: vi.fn(),
     send: vi.fn(async (_group, input, requestId) => { const prior = receipts.get(requestId); if (prior) return prior;
@@ -52,6 +56,30 @@ function fixture(empty = false) {
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 function button(label: string, parent: ParentNode = host) { const found = [...parent.querySelectorAll<HTMLButtonElement>("button")].find(item => item.getAttribute("aria-label") === label || item.textContent === label); expect(found, label).toBeDefined(); return found!; }
 async function input(element: HTMLInputElement | HTMLTextAreaElement, text: string) { await act(async () => { Object.getOwnPropertyDescriptor(element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")!.set!.call(element, text); element.dispatchEvent(new Event("input", { bubbles: true })); }); }
+it("updates and resets the original group avatar from its mounted settings", async () => {
+  const f = fixture(); f.group.supportsGroupAvatar = true;
+  const jpeg = Uint8Array.of(255, 216, 255, 217), digest = sha256HexSync(jpeg);
+  vi.spyOn(partnerAvatar, "preparePartnerPhoto").mockResolvedValue({ base64: base64Encode(jpeg) });
+  vi.mocked(f.api.readAvatar).mockResolvedValue(jpeg);
+  vi.mocked(f.api.update).mockImplementation(async (_group, { avatarSelection }) => {
+    f.group.avatarSha256 = avatarSelection?.value?.case === "jpeg" ? digest : undefined;
+    f.group.revision = create(wire.RevisionSchema, { value: f.group.revision!.value + 1n });
+    return f.group;
+  });
+  await act(async () => { root.render(<PartnerGroupPage controller={f.controller} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />); await settle(); });
+  await act(async () => button(m.settings).click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const picker = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(picker, "files", { value: [new File([jpeg], "group.jpg", { type: "image/jpeg" })] });
+  await act(async () => { picker.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
+  await act(async () => { for (const callback of observers) callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver); await settle(); });
+  expect(f.api.update).toHaveBeenCalledWith(expect.objectContaining({ id: f.group.id }), { avatarSelection: { value: { case: "jpeg", value: jpeg } } }, expect.any(AbortSignal));
+  expect(f.api.readAvatar).toHaveBeenCalledWith(f.group.id, digest, expect.any(AbortSignal));
+  expect(dialog.querySelector("img.partner-group-photo")?.getAttribute("src")).toBe(wire.partnerGroupAvatarUri(jpeg));
+  await act(async () => { button(m.resetAvatar, dialog).click(); await settle(); });
+  expect(f.api.update).toHaveBeenLastCalledWith(expect.objectContaining({ id: f.group.id }), { avatarSelection: { value: { case: "reset", value: true } } }, expect.any(AbortSignal));
+  expect(dialog.querySelector("img.partner-group-photo")).toBeNull();
+});
 it("retains an authenticated text attachment preview through snapshots and retires it on connection replacement", async () => {
   const f = fixture();
   vi.mocked(f.controller.partnerGroupApi).mockImplementation(ownerKey => ({ ...f.api, ownerKey }));

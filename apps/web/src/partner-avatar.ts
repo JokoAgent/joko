@@ -38,21 +38,21 @@ export function partnerAvatarInput(value: PartnerAvatarDraft): value is PartnerA
   } catch { return false; }
 }
 
-export async function preparePartnerPhoto(file: File, signal: AbortSignal): Promise<{ readonly base64: string }> {
+export async function preparePartnerPhoto(file: File, signal: AbortSignal, target = { edge: 256, maxBytes: 41_250 }): Promise<{ readonly base64: string }> {
   signal.throwIfAborted();
   if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || !file.size || file.size > PARTNER_AVATAR_MAX_BYTES) throw new Error("Invalid Partner photo.");
   const bitmap = await createImageBitmap(file);
   try {
     signal.throwIfAborted();
     if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 40_000_000) throw new Error("Invalid Partner photo dimensions.");
-    const canvas = document.createElement("canvas"); canvas.width = canvas.height = 256;
+    const canvas = document.createElement("canvas"); canvas.width = canvas.height = target.edge;
     const context = canvas.getContext("2d"); if (!context) throw new Error("Partner photo preparation is unavailable.");
     const size = Math.min(bitmap.width, bitmap.height);
-    context.drawImage(bitmap, (bitmap.width - size) / 2, (bitmap.height - size) / 2, size, size, 0, 0, 256, 256);
+    context.drawImage(bitmap, (bitmap.width - size) / 2, (bitmap.height - size) / 2, size, size, 0, 0, target.edge, target.edge);
     for (const quality of [0.85, 0.65, 0.4]) {
       const base64 = canvas.toDataURL("image/jpeg", quality).replace(/^data:image\/jpeg;base64,/u, "");
       signal.throwIfAborted();
-      if (base64 && base64.length <= 55_000 && partnerAvatarInput({ base64 })) return { base64 };
+      if (base64 && base64.length <= Math.ceil(target.maxBytes / 3) * 4 && partnerAvatarInput({ base64 })) return { base64 };
     }
     throw new Error("Partner photo preparation failed.");
   } finally { bitmap.close(); }

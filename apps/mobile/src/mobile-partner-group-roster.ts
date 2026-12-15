@@ -1,4 +1,4 @@
-import type { ListPartnerGroupsResponse } from "@joko/contracts";
+import type { ListPartnerGroupsResponse, PartnerGroupApi } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobilePartnerRosterSource } from "./mobile-partner-roster";
 import { createMobileDirectoryReadRecovery, isRecoverableMobileDirectoryRead, readMobileDirectory } from "./mobile-directory-read-recovery";
@@ -9,6 +9,7 @@ export interface MobilePartnerGroupSourceTransport {
   readonly receiptScope: string;
   isCurrent(): boolean;
   list(signal: AbortSignal): Promise<ListPartnerGroupsResponse>;
+  readonly readAvatar?: PartnerGroupApi["readAvatar"];
 }
 export interface MobilePartnerGroupSelection {
   readonly sourceKey: string;

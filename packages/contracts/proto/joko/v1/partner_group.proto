@@ -181,6 +181,14 @@ message PartnerGroupSummary {
   bool deleting = 18;
   // Equality of this reader's visible summary, never a mutation precondition.
   optional string projection_digest = 19;
+  optional string avatar_sha256 = 20;
+  bool supports_group_avatar = 21;
+}
+message PartnerGroupAvatarSelection {
+  oneof value {
+    bytes jpeg = 1;
+    bool reset = 2;
+  }
 }
 message PartnerGroupDetail {
   PartnerGroupSummary group = 1;
@@ -225,6 +233,7 @@ message UpdatePartnerGroupRequest {
   optional PartnerGroupSpeakingMode speaking_mode = 5;
   oneof organizer_selection { string organizer_partner_id = 6; bool clear_organizer = 7; }
   oneof project_selection { string project_dir = 8; bool clear_project_dir = 9; }
+  PartnerGroupAvatarSelection avatar_selection = 10;
 }
 message UpdatePartnerGroupResponse { PartnerGroupSummary group = 1; }
 message SetPartnerGroupMembersRequest { string group_id = 1; Revision expected_revision = 2; repeated string member_ids = 3; }
@@ -259,6 +268,8 @@ message StreamPartnerGroupChangesRequest { uint64 after_sequence = 1; }
 message StreamPartnerGroupChangesResponse { PartnerGroupChangeNotice notice = 1; }
 message ReadPartnerGroupFileRequest { string group_id = 1; string message_id = 2; string relative_path = 3; }
 message ReadPartnerGroupFileResponse { BlobRef blob = 1; }
+message ReadPartnerGroupAvatarRequest { string group_id = 1; string sha256 = 2; }
+message ReadPartnerGroupAvatarResponse { bytes jpeg = 1; }
 
 service PartnerGroupService {
   rpc ListPartnerGroups(ListPartnerGroupsRequest) returns (ListPartnerGroupsResponse);
@@ -277,4 +288,5 @@ service PartnerGroupService {
   rpc RetirePartnerGroupCreation(RetirePartnerGroupCreationRequest) returns (RetirePartnerGroupCreationResponse);
   rpc StreamPartnerGroupChanges(StreamPartnerGroupChangesRequest) returns (stream StreamPartnerGroupChangesResponse);
   rpc ReadPartnerGroupFile(ReadPartnerGroupFileRequest) returns (ReadPartnerGroupFileResponse);
+  rpc ReadPartnerGroupAvatar(ReadPartnerGroupAvatarRequest) returns (ReadPartnerGroupAvatarResponse);
 }

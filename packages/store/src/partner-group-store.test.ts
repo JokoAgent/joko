@@ -23,6 +23,27 @@ function create(store: PartnerGroupStore, requestId = "group-create-original") {
 }
 
 describe("Partner group durable authority", () => {
+  it("opens the original v1 database and keeps the selected group avatar scoped through reset and reopen", () => {
+    const f = fixture(), group = create(f.store), other = create(f.store, "other-group");
+    const original = f.store.appendMessage(group.id, message("before-avatar"));
+    const db = new DatabaseSync(f.path);
+    db.exec("DROP TABLE group_avatars");
+    db.prepare("UPDATE group_schema SET baseline_id = ? WHERE singleton = 1")
+      .run("697fffa760464d231dd125a8cddafd6bb8a18656f78ae5724db31d64186c6ab5");
+    db.close();
+    expect(f.reopen().messages(group.id).messages).toEqual([original.message]);
+    expect(f.store.get(group.id).avatarSha256).toBeUndefined();
+    const avatar = { sha256: "a".repeat(64), jpeg: Uint8Array.of(255, 216, 255, 217) };
+    const current = f.store.get(group.id);
+    const updated = f.store.update(group.id, current.revision, { avatar });
+    expect(f.reopen().get(group.id).avatarSha256).toBe(avatar.sha256);
+    expect(f.store.readAvatar(group.id, avatar.sha256)).toEqual(avatar.jpeg);
+    expect(f.store.readAvatar(other.id, avatar.sha256)).toBeUndefined();
+    expect(() => f.store.update(group.id, current.revision, { avatar: null })).toThrow();
+    expect(f.store.readAvatar(group.id, avatar.sha256)).toEqual(avatar.jpeg);
+    expect(f.store.update(group.id, updated.revision, { avatar: null }).avatarSha256).toBeUndefined();
+    expect(f.reopen().readAvatar(group.id, avatar.sha256)).toBeUndefined();
+  });
   it("publishes body-free change notices only after commit and replays them after reopen", () => {
     const f = fixture(), group = create(f.store), notices: number[] = [];
     f.store.subscribe(notice => { expect(f.store.changes(0).some(saved => saved.sequence === notice.sequence)).toBe(true); notices.push(notice.sequence); });

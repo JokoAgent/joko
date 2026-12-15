@@ -50,6 +50,7 @@ export interface PartnerGroupRecord {
   readonly id: string;
   readonly revision: number;
   readonly name: string;
+  readonly avatarSha256?: string;
   readonly replyMode: PartnerGroupReplyMode;
   readonly speakingMode: PartnerGroupSpeakingMode;
   readonly organizerPartnerId: string | null;
@@ -150,6 +151,7 @@ export interface PartnerGroupSummary {
   readonly revision: number;
   readonly lifecycle: "active" | "deleting";
   readonly name: string;
+  readonly avatarSha256?: string;
   readonly replyMode: PartnerGroupReplyMode;
   readonly speakingMode: PartnerGroupSpeakingMode;
   readonly organizerPartnerId: string | null;

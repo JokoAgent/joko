@@ -87,7 +87,7 @@ export type * from "./types.js";
 export { questionAnswerValues } from "./interaction-shape.js";
 export { PartnerRoutineStore } from "./partner-routine-store.js";
 export { PartnerGroupStore, PartnerGroupStoreError } from "./partner-group-store.js";
-export type { AppendPartnerGroupMessage } from "./partner-group-store.js";
+export type { AppendPartnerGroupMessage, PartnerGroupAvatarAsset } from "./partner-group-store.js";
 export type * from "./usage-report.js";
 export { UsageReportQueryError, UsageReportCapacityError } from "./usage-report.js";
 export type * from "./resource-usage-report.js";

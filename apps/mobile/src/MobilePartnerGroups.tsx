@@ -11,6 +11,7 @@ import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobileGroupAttachmentTransport } from "./mobile-partner-groups";
 import type { MobileLocalComposerAttachment } from "./mobile-attachments";
 import { MobilePartnerAvatar } from "./MobilePartnerAvatar";
+import { MobilePartnerGroupAvatar, MobilePartnerGroupAvatarSettings } from "./MobilePartnerGroupAvatar";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import { MobileInteractionSheet } from "./MobileInteractionSheet";
 import { createMobileInteractionResolution } from "./mobile-interactions";
@@ -61,21 +62,23 @@ function GroupIconAction({ label, name, colors, onPress, disabled = false, prima
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} hitSlop={4} onPress={onPress}
     style={[styles.iconAction, { borderColor: primary ? colors.accent : colors.border, backgroundColor: primary ? colors.brandBackground : colors.surface }, disabled && styles.disabled]}><MobileGroupIcon name={name} color={primary ? colors.accent : colors.ink} size={18} /></Pressable>;
 }
-function GroupAvatars({ group, partners, colors }: { group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors }) {
-  return <View style={styles.avatars}>{group.members.slice(0, 4).map(member => {
+function GroupAvatars({ group, partners, colors, api }: { group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; api?: wire.PartnerGroupApi }) {
+  const fallback = <View style={styles.avatars}>{group.members.slice(0, 4).map(member => {
     const partner = partners.find(item => item.partnerId === member.partnerId);
     return <View key={member.partnerId} style={styles.avatar}><MobilePartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} colors={colors} size={26} /></View>;
   })}</View>;
+  return <MobilePartnerGroupAvatar owner={api} groupKey={group.id} digest={group.avatarSha256}
+    read={signal => api!.readAvatar(group.id, group.avatarSha256!, signal)} fallback={fallback} />;
 }
-export function MobilePartnerGroupRow({ group, partners, colors, locale, onOpen, disabled, pinned = false, onTogglePin }: {
-  group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; onOpen(): void; disabled: boolean; pinned?: boolean; onTogglePin?(): void;
+export function MobilePartnerGroupRow({ group, partners, colors, locale, api, onOpen, disabled, pinned = false, onTogglePin }: {
+  group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; api?: wire.PartnerGroupApi; onOpen(): void; disabled: boolean; pinned?: boolean; onTogglePin?(): void;
 }) {
   const m = wire.partnerGroupMessages(locale);
   const pinLabel = mobileMessage(locale, pinned ? "common.unpin" : "common.pin");
   return <View style={[styles.directoryRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={`${group.name} · ${m.groups}${pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}${group.unread ? ` · ${m.unread}` : ""}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onOpen}
       testID={`partnerGroups.item.${group.id}`} style={[styles.directoryRowMain, styles.grow]}>
-      <GroupAvatars group={group} partners={partners} colors={colors} /><View style={styles.grow}><Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{group.name}</Text>
+      <GroupAvatars group={group} partners={partners} colors={colors} api={api} /><View style={styles.grow}><Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{group.name}</Text>
         <Text style={{ color: colors.muted }} numberOfLines={1}>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</Text></View>
       {pinned && <Text style={[styles.caption, { color: colors.accent }]}>{mobileMessage(locale, "common.pinned")}</Text>}
       {group.unread && <View style={[styles.unread, { backgroundColor: colors.accent }]} />}
@@ -132,7 +135,9 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   const interactions = state.detail?.interactions.flatMap(context => context.interactions) ?? [];
   const act = (label: string, run: (signal: AbortSignal) => Promise<unknown>) => <MobileGroupAction label={label} colors={colors} disabled={state.busy || state.status !== "ready"} onPress={() => void view.action(run)} />;
   return <SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} enabled={!settings}>
-    <View style={[styles.header, readingSurface, { borderColor: colors.border }]}><GroupIconAction name="back" label={m.back} colors={colors} onPress={onBack} /><View style={styles.grow}><Text accessibilityRole="header" style={[styles.chatTitle, { color: colors.ink }]}>{group?.name ?? m.groups}</Text><Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{group?.members.map(member => member.name).join(" · ")}</Text></View>
+    <View style={[styles.header, readingSurface, { borderColor: colors.border }]}><GroupIconAction name="back" label={m.back} colors={colors} onPress={onBack} />
+      {group?.avatarSha256 && <MobilePartnerGroupAvatar owner={view.api} groupKey={group.id} digest={group.avatarSha256} size={32} read={signal => view.api.readAvatar(group.id, group.avatarSha256!, signal)} />}
+      <View style={styles.grow}><Text accessibilityRole="header" style={[styles.chatTitle, { color: colors.ink }]}>{group?.name ?? m.groups}</Text><Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{group?.members.map(member => member.name).join(" · ")}</Text></View>
       <GroupIconAction name="settings" label={m.settings} colors={colors} disabled={!group || state.busy} onPress={() => setSettings(true)} /></View>
     {(state.error || localError) && <View style={[styles.notice, readingSurface]}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{state.error || localError}</Text><MobileGroupAction label={m.refresh} colors={colors} onPress={() => { setLocalError(undefined); view.setActive(true); }} /></View>}
     {!detail ? <View style={styles.center}>{state.status === "loading" && <ActivityIndicator color={colors.accent} />}<Text style={[readingPill, { color: colors.muted }]}>{state.status === "loading" ? m.loading : m.unavailable}</Text></View>
@@ -362,7 +367,11 @@ function MobilePartnerGroupSettings({ view, group, partners, colors, locale, onB
   const locked = state.busy || state.status !== "ready", current = () => view.group() ?? group;
   const update = (patch: wire.PartnerGroupSettingsPatch) => void view.action(signal => view.api.update(current(), patch, signal));
   return <View style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><MobileGroupAction label={m.back} colors={colors} onPress={onBack} /><Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{m.settings}</Text></View>
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"><Text style={{ color: colors.ink }}>{m.name}</Text><TextInput accessibilityLabel={m.name} value={name} onChangeText={setName} maxLength={40} editable={!locked} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
+    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      {group.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([view.api.ownerKey, group.id])} m={m} colors={colors} busy={locked} avatar={group.avatarSha256}
+        picture={<GroupAvatars group={group} partners={partners} colors={colors} api={view.api} />}
+        update={async (value, signal) => { await view.action(actionSignal => view.api.update(group, { avatarSelection: { value } }, AbortSignal.any([actionSignal, signal])), true, true); }} />}
+      <Text style={{ color: colors.ink }}>{m.name}</Text><TextInput accessibilityLabel={m.name} value={name} onChangeText={setName} maxLength={40} editable={!locked} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
       <MobileGroupAction label={m.save} colors={colors} disabled={locked || !name.trim()} onPress={() => update({ name: name.trim() })} />
       <Text style={{ color: colors.ink }}>{m.replyMode}</Text><View style={styles.choices}>{[[wire.PartnerGroupReplyMode.ALL, m.all], [wire.PartnerGroupReplyMode.MENTIONED, m.mentioned]].map(([value, label]) => <MobileGroupAction key={value} label={String(label)} colors={colors} disabled={locked} selected={group.replyMode === value} onPress={() => update({ replyMode: Number(value) })} />)}</View>
       <Text style={{ color: colors.ink }}>{m.speaking}</Text><View style={styles.choices}>{[[wire.PartnerGroupSpeakingMode.AUTO, m.auto], [wire.PartnerGroupSpeakingMode.SEQUENTIAL, m.sequential]].map(([value, label]) => <MobileGroupAction key={value} label={String(label)} colors={colors} disabled={locked} selected={group.speakingMode === value} onPress={() => update({ speakingMode: Number(value) })} />)}</View>

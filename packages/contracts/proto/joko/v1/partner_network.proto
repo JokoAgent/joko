@@ -4,6 +4,7 @@ package joko.v1;
 
 import "joko/v1/partner_network_plan.proto";
 import "joko/v1/interaction.proto";
+import "joko/v1/partner_group.proto";
 
 // A room is owned by one Orchestrator. Foreign keys authorize only this service.
 message PartnerNetworkActor {
@@ -127,6 +128,8 @@ message PartnerNetworkRoom {
   bool supports_idle_guest_reply_limit = 25;
   bool supports_occupied_execution_claims = 26;
   bool supports_auto_guest_access = 27;
+  optional string avatar_sha256 = 28;
+  bool supports_group_avatar = 29;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -208,7 +211,7 @@ message ManagePartnerNetworkRequest {
   uint64 expected_revision = 4;
   // rename, archive, restore, dissolve, leave, remove-list, restore-list,
   // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
-  // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode.
+  // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode, group-avatar.
   string action = 5;
   string actor_id = 6;
   string value = 7;
@@ -218,12 +221,15 @@ message ManagePartnerNetworkRequest {
   optional bool following = 11;
   repeated PartnerNetworkFailurePointer seen_failures = 12;
   PartnerNetworkGuestRequests guest_requests = 13;
+  PartnerGroupAvatarSelection avatar_selection = 14;
 }
 message ManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message ReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
 message ReactPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message MediaPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string media_id = 4; string name = 5; string media_type = 6; uint64 size_bytes = 7; uint64 offset = 8; bytes data = 9; string action = 10; }
 message MediaPartnerNetworkResponse { PartnerNetworkAttachment attachment = 1; uint64 offset = 2; bytes data = 3; bool complete = 4; string download_url = 5; }
+message ReadPartnerNetworkAvatarRequest { string room_id = 1; string join_id = 2; string sha256 = 3; }
+message ReadPartnerNetworkAvatarResponse { bytes jpeg = 1; }
 
 // No Connection bearer or arbitrary RPC is accepted by the foreign surface.
 message AcceptPartnerNetworkRequest { string operation_id = 1; string invitation = 2; string home_server_id = 3; string display_name = 4; string credential_sha256 = 5; }
@@ -288,7 +294,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   uint64 expected_revision = 4;
   // rename, archive, restore, dissolve, leave, remove-list, restore-list,
   // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
-  // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode.
+  // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode, group-avatar.
   string action = 5;
   string actor_id = 6;
   string value = 7;
@@ -298,12 +304,15 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   optional bool following = 11;
   repeated PartnerNetworkFailurePointer seen_failures = 12;
   PartnerNetworkGuestRequests guest_requests = 13;
+  PartnerGroupAvatarSelection avatar_selection = 14;
 }
 message PartnerNetworkGuestServiceManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message PartnerNetworkGuestServiceReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
 message PartnerNetworkGuestServiceReactPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message PartnerNetworkGuestServiceMediaPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string media_id = 4; string name = 5; string media_type = 6; uint64 size_bytes = 7; uint64 offset = 8; bytes data = 9; string action = 10; }
 message PartnerNetworkGuestServiceMediaPartnerNetworkResponse { PartnerNetworkAttachment attachment = 1; uint64 offset = 2; bytes data = 3; bool complete = 4; string download_url = 5; }
+message PartnerNetworkGuestServiceReadPartnerNetworkAvatarRequest { string room_id = 1; string sha256 = 2; }
+message PartnerNetworkGuestServiceReadPartnerNetworkAvatarResponse { bytes jpeg = 1; }
 message PartnerNetworkGuestServicePlanPartnerNetworkRequest {
   string operation_id = 1;
   string room_id = 2;
@@ -330,6 +339,7 @@ service PartnerNetworkService {
   rpc ManagePartnerNetwork(ManagePartnerNetworkRequest) returns (ManagePartnerNetworkResponse);
   rpc ReactPartnerNetwork(ReactPartnerNetworkRequest) returns (ReactPartnerNetworkResponse);
   rpc MediaPartnerNetwork(MediaPartnerNetworkRequest) returns (MediaPartnerNetworkResponse);
+  rpc ReadPartnerNetworkAvatar(ReadPartnerNetworkAvatarRequest) returns (ReadPartnerNetworkAvatarResponse);
   rpc PlanPartnerNetwork(PlanPartnerNetworkRequest) returns (PlanPartnerNetworkResponse);
   rpc ConfigurePartnerNetworkProject(ConfigurePartnerNetworkProjectRequest) returns (ConfigurePartnerNetworkProjectResponse);
   rpc GetPartnerNetworkOwnerControls(GetPartnerNetworkOwnerControlsRequest) returns (GetPartnerNetworkOwnerControlsResponse);
@@ -345,6 +355,7 @@ service PartnerNetworkGuestService {
   rpc ManagePartnerNetwork(PartnerNetworkGuestServiceManagePartnerNetworkRequest) returns (PartnerNetworkGuestServiceManagePartnerNetworkResponse);
   rpc ReactPartnerNetwork(PartnerNetworkGuestServiceReactPartnerNetworkRequest) returns (PartnerNetworkGuestServiceReactPartnerNetworkResponse);
   rpc MediaPartnerNetwork(PartnerNetworkGuestServiceMediaPartnerNetworkRequest) returns (PartnerNetworkGuestServiceMediaPartnerNetworkResponse);
+  rpc ReadPartnerNetworkAvatar(PartnerNetworkGuestServiceReadPartnerNetworkAvatarRequest) returns (PartnerNetworkGuestServiceReadPartnerNetworkAvatarResponse);
   rpc ClaimPartnerNetwork(ClaimPartnerNetworkRequest) returns (ClaimPartnerNetworkResponse);
   rpc SettlePartnerNetwork(SettlePartnerNetworkRequest) returns (SettlePartnerNetworkResponse);
   rpc PublishPartnerNetworkActor(PublishPartnerNetworkActorRequest) returns (PublishPartnerNetworkActorResponse);

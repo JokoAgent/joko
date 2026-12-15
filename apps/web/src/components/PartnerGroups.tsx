@@ -11,6 +11,7 @@ import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./P
 import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model.js";
 import type { Translator } from "./types.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
+import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
 import { StreamingMarkdown, TimelineImageLightbox } from "./Timeline.js";
 import { useTimelineArtifactUrlCache } from "./timeline-artifact-url-cache.js";
 import type { TimelineGalleryImage } from "./timeline-image-gallery.js";
@@ -65,11 +66,13 @@ function useGroups(controller: AppController, groupId?: string) {
   useEffect(() => { view?.select(groupId); }, [view, groupId]);
   return { root, view, state, key, scope, m: groupWire.partnerGroupMessages(controller.state.effectiveLocale) };
 }
-function AvatarPile({ group, partners }: { group: groupWire.PartnerGroupSummary; partners: readonly PartnerProfileView[] }) {
-  return <span className="partner-group-avatars" aria-hidden="true">{group.members.slice(0, 4).map(member => {
+function AvatarPile({ group, partners, api }: { group: groupWire.PartnerGroupSummary; partners: readonly PartnerProfileView[]; api: groupWire.PartnerGroupApi }) {
+  const fallback = <span className="partner-group-avatars">{group.members.slice(0, 4).map(member => {
     const profile = partners.find(partner => partner.id === member.partnerId);
     return <PartnerAvatar key={member.partnerId} preset={profile?.avatar ?? "orbit"} partner={profile} />;
   })}</span>;
+  return <PartnerGroupAvatar owner={api} groupKey={group.id} sha256={group.avatarSha256}
+    read={signal => api.readAvatar(group.id, group.avatarSha256!, signal)} fallback={fallback} />;
 }
 export function PartnerGroupsNavigation({ controller, t, onClose }: { controller: AppController; t: Translator; onClose(): void }): JSX.Element | null {
   const { root, view, state, key, m } = useGroups(controller), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]), [creating, setCreating] = useState(false);
@@ -81,7 +84,7 @@ export function PartnerGroupsNavigation({ controller, t, onClose }: { controller
     <header><span>{m.groups}</span><IconButton label={m.create} disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus /></IconButton></header>
     {orderedGroups(state.catalog?.groups ?? [], pins, group => "group:" + group.id).map(group => <div className="partner-group-pin-row" key={group.id}><button type="button" className={`partner-group-directory-row${controller.state.route.kind === "partners" && controller.state.route.groupId === group.id ? " is-active" : ""}`}
       {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
-      onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{group.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
+      onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{group.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
       <GroupPinButton profile={profile} id={"group:" + group.id} name={group.name} pinned={pins.has("group:" + group.id)} locale={controller.state.effectiveLocale} /></div>)}
     {state.error && <p role="alert">{state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
     {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }} ownerDocument={root.current?.ownerDocument} />}
@@ -98,7 +101,7 @@ export function PartnerGroupsSection({ controller, partners, t }: { controller: 
     <div className="partner-group-directory">{state.catalog?.groups.map(group => <button type="button" key={group.id} className="partner-group-directory-row"
       {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
       onClick={() => controller.navigate({ kind: "partners", groupId: group.id })}>
-      <AvatarPile group={group} partners={partners} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>
+      <AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>
       {group.unread && <span className="partner-group-unread" aria-label={m.unread} />}
     </button>)}</div>
     {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); }} ownerDocument={root.current?.ownerDocument} />}
@@ -161,7 +164,7 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
     onDragOver={event => { if (dropFiles.current && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
     onDrop={event => { if (dropFiles.current && event.dataTransfer.files.length) { event.preventDefault(); dropFiles.current(Array.from(event.dataTransfer.files)); } }}>
     <header className="partner-group-header">{!separateWindow && <IconButton label={m.back} onClick={() => controller.navigate({ kind: "partners" })}><ArrowLeft /></IconButton>}
-      {composerGroup && <AvatarPile group={composerGroup} partners={partners} />}<div><h1>{composerGroup?.name ?? m.groups}</h1><small>{composerGroup?.members.map(member => member.name).join(" · ")}</small></div>
+      {composerGroup && view && <AvatarPile group={composerGroup} partners={partners} api={view.api} />}<div><h1>{composerGroup?.name ?? m.groups}</h1><small>{composerGroup?.members.map(member => member.name).join(" · ")}</small></div>
       <IconButton label={m.settings} disabled={!group || state.busy} onClick={() => setSettings(true)}><Settings /></IconButton></header>
     {state.error && <div className="partner-group-error" role="alert">{state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></div>}
     {!detail ? <div className="partner-group-empty">{state.status === "loading" ? <Spinner /> : <Users />}<p>{state.status === "loading" ? m.loading : m.unavailable}</p></div>
@@ -362,6 +365,9 @@ function GroupSettings({ group, partners, view, controller, m, onClose, ownerDoc
   const [remove, setRemove] = useState(false), current = () => view.group() ?? group;
   const update = (patch: groupWire.PartnerGroupSettingsPatch) => void view.action(signal => view.api.update(current(), patch, signal));
   return <Modal open title={m.settings} onClose={onClose} closeLabel={m.cancel} showClose ownerDocument={ownerDocument}><div className="partner-group-form">
+    {group.supportsGroupAvatar && <PartnerGroupAvatarSettings key={JSON.stringify([view.api.ownerKey, group.id])} m={m} busy={state.busy || state.status !== "ready"} avatar={group.avatarSha256}
+      picture={<AvatarPile group={group} partners={partners} api={view.api} />}
+      update={async (value, signal) => { await view.action(actionSignal => view.api.update(group, { avatarSelection: { value } }, AbortSignal.any([actionSignal, signal])), true, true); }} />}
     <label>{m.name}<input value={name} maxLength={40} disabled={state.busy} onChange={event => setName(event.target.value)} onBlur={() => { if (name.trim() && name !== current().name) update({ name }); }} /></label>
     <label>{m.replyMode}<select aria-label={m.replyMode} value={group.replyMode} disabled={state.busy} onChange={event => update({ replyMode: Number(event.target.value) })}><option value={groupWire.PartnerGroupReplyMode.ALL}>{m.all}</option><option value={groupWire.PartnerGroupReplyMode.MENTIONED}>{m.mentioned}</option></select></label>
     <label>{m.speaking}<select aria-label={m.speaking} value={group.speakingMode} disabled={state.busy} onChange={event => update({ speakingMode: Number(event.target.value) })}><option value={groupWire.PartnerGroupSpeakingMode.AUTO}>{m.auto}</option><option value={groupWire.PartnerGroupSpeakingMode.SEQUENTIAL}>{m.sequential}</option></select></label>

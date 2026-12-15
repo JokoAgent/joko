@@ -127,7 +127,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
         signal.throwIfAborted();
         return create(ListPartnerGroupsResponseSchema, { revision: { value: 1n }, changeSequence: 0n });
       },
-      create: unavailable, get: unavailable, update: unavailable, members: unavailable, remove: unavailable,
+      create: unavailable, get: unavailable, readAvatar: unavailable, update: unavailable, members: unavailable, remove: unavailable,
       send: unavailable, continue: unavailable, stop: unavailable, markRead: unavailable,
       planAction: unavailable, planEdit: unavailable, lookup: unavailable, retire: unavailable,
       changes: async function* () { throw new Error("The visual group stream is unavailable."); },

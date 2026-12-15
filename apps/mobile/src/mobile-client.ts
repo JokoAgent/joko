@@ -1657,7 +1657,8 @@ export class MobileClient {
     };
     return { sourceKey, ownerKey, profile, isCurrent, list,
       groups: groupFactory ? { list: caller => readGroup(caller, (api, request) => api.list(request)),
-        get: (groupId, before, caller) => readGroup(caller, (api, request) => api.get(groupId, before, request)) } : undefined,
+        get: (groupId, before, caller) => readGroup(caller, (api, request) => api.get(groupId, before, request)),
+        readAvatar: (groupId, digest, caller) => readGroup(caller, (api, request) => api.readAvatar(groupId, digest, request)) } : undefined,
       observation: () => isCurrent() ? { ownerKey, online: true, snapshot: snapshot! } : undefined,
       avatar: this.network.readPartnerAvatar ? { ownerKey, read: (partner, caller) => owned(caller, async request => {
         const fresh = (await list(request)).partners.filter(item => item.partnerId === partner.partnerId);
@@ -1691,7 +1692,7 @@ export class MobileClient {
     if (!api) throw new Error("Partner groups are unavailable on this source.");
     return { sourceKey: source.sourceKey, ownerKey: `${source.ownerKey}\u001fgroup-roster`,
       receiptScope: JSON.stringify([source.profile.serverId, source.profile.profileId, source.profile.deviceId, new URL(source.profile.origin).href]),
-      isCurrent: source.isCurrent,
+      isCurrent: source.isCurrent, readAvatar: api.readAvatar,
       list: async caller => {
         const catalog = await api.list(caller), partners = await source.list(caller);
         caller.throwIfAborted();

@@ -38,9 +38,12 @@ export function createPartnerNetworkService(options: { readonly host: PartnerNet
     getPartnerNetwork: (request, context) => owner(context, async auth => create(contract.GetPartnerNetworkResponseSchema, { snapshot: request.joinId ? await options.home.snapshot(request, auth) : options.host.snapshot(request, options.host.selfId) })),
     readPartnerNetworkFailures: (request, context) => owner(context, auth => request.joinId ? options.home.failures(request, auth) : options.host.failures(request, options.host.selfId)),
     sendPartnerNetwork: (request, context) => owner(context, async auth => create(contract.SendPartnerNetworkResponseSchema, { message: request.joinId ? await options.home.send(request, auth) : options.host.send(request, options.host.selfId) })),
-    managePartnerNetwork: (request, context) => owner(context, async auth => create(contract.ManagePartnerNetworkResponseSchema, { room: request.joinId ? await options.home.manage(request, auth) : options.host.manage(request, options.host.selfId, true) })),
+    managePartnerNetwork: (request, context) => owner(context, async auth => create(contract.ManagePartnerNetworkResponseSchema, {
+      room: request.joinId ? await options.home.manage(request, auth) : await options.host.manage(request, options.host.selfId, true, auth.assertCurrent) })),
     reactPartnerNetwork: (request, context) => owner(context, async auth => create(contract.ReactPartnerNetworkResponseSchema, { message: request.joinId ? await options.home.react(request, auth) : options.host.react(request, options.host.selfId) })),
     mediaPartnerNetwork: (request, context) => owner(context, auth => request.joinId ? options.home.media(request, auth) : options.host.media(request, options.host.selfId, auth)),
+    readPartnerNetworkAvatar: (request, context) => owner(context, async auth => create(contract.ReadPartnerNetworkAvatarResponseSchema, {
+      jpeg: request.joinId ? await options.home.readAvatar(request, auth) : options.host.readAvatar(request, options.host.selfId) })),
     planPartnerNetwork: (request, context) => owner(context, auth => request.joinId ? options.home.plan(request, auth) : options.host.plan(request, options.host.selfId)),
     configurePartnerNetworkProject: (request, context) => owner(context, auth => { if (!options.configureProject) throw new ConnectError("Local project settings are unavailable.", Code.Unimplemented);
       return options.configureProject(request, auth); }),
@@ -65,14 +68,22 @@ export function createPartnerNetworkGuestService(host: PartnerNetworkHost): Serv
       { ...host.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema, { ...request, $typeName: undefined }), actor(request.roomId, context)), $typeName: undefined })),
     sendPartnerNetwork: (request, context) => invoke(context, () => create(contract.PartnerNetworkGuestServiceSendPartnerNetworkResponseSchema,
       { message: host.send(create(contract.SendPartnerNetworkRequestSchema, { ...request, $typeName: undefined }), actor(request.roomId, context)) })),
-    managePartnerNetwork: (request, context) => invoke(context, () => create(contract.PartnerNetworkGuestServiceManagePartnerNetworkResponseSchema,
-      { room: host.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...request, $typeName: undefined }), actor(request.roomId, context), false) })),
+    managePartnerNetwork: (request, context) => invoke(context, async () => {
+      const actorId = actor(request.roomId, context);
+      const room = await host.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...request, $typeName: undefined }), actorId, false, () => {
+        context.signal.throwIfAborted();
+        if (actor(request.roomId, context) !== actorId) throw new ConnectError("The conversation membership changed.", Code.PermissionDenied);
+      });
+      return create(contract.PartnerNetworkGuestServiceManagePartnerNetworkResponseSchema, { room });
+    }),
     reactPartnerNetwork: (request, context) => invoke(context, () => create(contract.PartnerNetworkGuestServiceReactPartnerNetworkResponseSchema,
       { message: host.react(create(contract.ReactPartnerNetworkRequestSchema, { ...request, $typeName: undefined }), actor(request.roomId, context)) })),
     mediaPartnerNetwork: (request, context) => invoke(context, async () => { const actorId = actor(request.roomId, context);
       const result = await host.media(create(contract.MediaPartnerNetworkRequestSchema, { ...request, $typeName: undefined }), actorId,
         { signal: context.signal, assertCurrent: () => { if (actor(request.roomId, context) !== actorId) throw new ConnectError("The conversation membership changed.", Code.PermissionDenied); } });
       return create(contract.PartnerNetworkGuestServiceMediaPartnerNetworkResponseSchema, { ...result, $typeName: undefined }); }),
+    readPartnerNetworkAvatar: (request, context) => invoke(context, () => create(contract.PartnerNetworkGuestServiceReadPartnerNetworkAvatarResponseSchema, {
+      jpeg: host.readAvatar(request, actor(request.roomId, context)) })),
     claimPartnerNetwork: (request, context) => invoke(context, () => host.claim(request, actor(request.roomId, context))),
     settlePartnerNetwork: (request, context) => invoke(context, () => create(contract.SettlePartnerNetworkResponseSchema, { execution: host.settle(request, actor(request.roomId, context)) })),
     publishPartnerNetworkActor: (request, context) => invoke(context, () => create(contract.PublishPartnerNetworkActorResponseSchema, { message: host.publish(request, actor(request.roomId, context)) })),

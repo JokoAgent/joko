@@ -201,6 +201,7 @@ export class PartnerNetworkHome {
   async manage(request: contract.ManagePartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkRoom> {
     const row = this.#room(request.joinId, request.roomId);
     if (request.action === "partner-broadcast" && !contract.supportsNetworkMentionAudiences(this.#public(row))) throw new ConnectError("This room authority has not advertised companion broadcasts.", Code.FailedPrecondition);
+    if (request.action === "group-avatar" && !this.#public(row).supportsGroupAvatar) throw new ConnectError("This room authority has not advertised group avatars.", Code.FailedPrecondition);
     let partner: contract.PartnerNetworkActor | undefined;
     if (request.action === "add-partner") { const local = this.options.partner(request.actorId); partner = create(contract.PartnerNetworkActorSchema,
       { partnerId: local.id, name: local.name, description: local.description }); }
@@ -221,6 +222,12 @@ export class PartnerNetworkHome {
     if (result.room.revision < this.#public(row).revision) return this.#public(row);
     row.room = toJsonString(contract.PartnerNetworkRoomSchema, result.room); if (request.action === "leave") row.status = "left";
     await this.#save(); this.#check(auth); return this.#public(row);
+  }
+  async readAvatar(request: contract.ReadPartnerNetworkAvatarRequest, auth: PartnerNetworkAuthority): Promise<Uint8Array> {
+    const row = this.#room(request.joinId, request.roomId);
+    const result = await this.#client(row, auth).client.readPartnerNetworkAvatar({ roomId: request.roomId, sha256: request.sha256 }, { signal: auth.signal });
+    this.#check(auth);
+    return result.jpeg;
   }
   async react(request: contract.ReactPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkMessage> {
     const row = this.#room(request.joinId, request.roomId), response = await this.#client(row, auth).client.reactPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);
@@ -253,6 +260,7 @@ export class PartnerNetworkHome {
     contract.taskShareOrigin(room.hostOrigin);
     if (room.id !== row.roomId || room.hostServerId !== row.serverId || room.revision < 1n
       || room.selfId && room.selfId !== row.memberId || !["active", "archived", "dissolved"].includes(room.state)) throw invalid();
+    if (room.avatarSha256 !== undefined && (!room.supportsGroupAvatar || !/^[a-f0-9]{64}$/u.test(room.avatarSha256))) throw invalid();
     if (room.pendingFailures.length > 50 || new Set(room.pendingFailures.map(row => row.executionId)).size !== room.pendingFailures.length
       || room.pendingFailures.length && (room.selfId !== row.memberId || room.availability !== "available" || room.state !== "active")) throw invalid();
     for (const failure of room.pendingFailures) {

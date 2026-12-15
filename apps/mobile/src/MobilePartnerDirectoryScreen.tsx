@@ -46,6 +46,7 @@ import { MobilePartnerMemorySheet } from "./MobilePartnerMemorySheet";
 import { partnerMemoryMessages, type PartnerMemoryEditor } from "@joko/contracts";
 import { partnerGroupMessages, type PartnerGroupApi, type PartnerGroupSummary, type RoutineReceiptStorage } from "@joko/contracts";
 import { MobileGroupAction, MobilePartnerGroupChat, MobilePartnerGroupCreateSheet, MobilePartnerGroupRow, useMobilePartnerGroups } from "./MobilePartnerGroups";
+import { MobilePartnerGroupAvatar } from "./MobilePartnerGroupAvatar";
 import type { MobileGroupAttachmentTransport } from "./mobile-partner-groups";
 import type { MobileComposerDraftStore } from "./composer-draft-store";
 import { MobileActionSheet } from "./MobileActionSheet";
@@ -644,14 +645,17 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
           const preview = live ? working ? groupCopy.replying : group?.openPlan ? groupCopy.plan : row.preview || row.members.map(member => member.name).join(" · ")
             : `${mobileMessage(locale, "common.offline")} · ${row.preview || row.members.map(member => member.name).join(" · ")}`;
           const disabled = !live || !rosterActive || sourceOpening !== undefined || !onOpenGroupSource || !group || group.deleting;
+          const avatarSource = groupRoster?.transport(source.key);
+          const fallback = <View style={styles.groupAvatars}>{row.members.slice(0, 4).map(member => {
+            const partner = partners.find(item => item.partnerId === member.partnerId), cached = cachedPartners.find(item => item.partnerId === member.partnerId);
+            return <View key={member.partnerId} style={styles.groupAvatar}><MobilePartnerAvatar preset={partner?.avatar ?? cached?.avatar ?? "orbit"} partner={partner} colors={colors} size={26} /></View>;
+          })}</View>;
           return <MobilePartnerAvatarProvider transport={roster?.transport(source.key)?.avatar}>
             <Pressable accessibilityRole="button" accessibilityLabel={`${row.name} · ${groupCopy.groups}${row.unread ? ` · ${groupCopy.unread}` : ""}${!live ? ` · ${mobileMessage(locale, "common.offline")}` : ""}`}
               accessibilityState={{ disabled }} disabled={disabled} onPress={() => openGroupSource(source, row.groupId)}
               testID={`partnerGroups.sourceItem.${source.profile.profileId}.${row.groupId}`} style={[styles.row, !live && styles.unavailable]}>
-              <View style={styles.groupAvatars}>{row.members.slice(0, 4).map(member => {
-                const partner = partners.find(item => item.partnerId === member.partnerId), cached = cachedPartners.find(item => item.partnerId === member.partnerId);
-                return <View key={member.partnerId} style={styles.groupAvatar}><MobilePartnerAvatar preset={partner?.avatar ?? cached?.avatar ?? "orbit"} partner={partner} colors={colors} size={26} /></View>;
-              })}</View>
+              <MobilePartnerGroupAvatar owner={avatarSource?.readAvatar ? avatarSource : undefined} groupKey={row.groupId} digest={group?.avatarSha256}
+                read={signal => avatarSource!.readAvatar!(row.groupId, group!.avatarSha256!, signal)} fallback={fallback} />
               <View style={[styles.rowBody, { borderBottomWidth: index === entries.length - 1 ? 0 : StyleSheet.hairlineWidth, borderColor: colors.border }]}>
                 <View style={styles.titleRow}><Text style={[styles.name, styles.grow, { color: colors.ink }]} numberOfLines={1}>{row.name}</Text>
                   {sourceOpening === JSON.stringify([source.key, row.groupId]) ? <ActivityIndicator color={colors.muted} />
@@ -688,7 +692,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
         if (entry.kind === "group") {
           const pinId = localPartnerGroupPinId(entry.group.id);
           const pinned = localGroupPins.has(pinId);
-          return <MobilePartnerGroupRow group={entry.group} partners={catalog?.partners ?? []} colors={colors} locale={locale}
+          return <MobilePartnerGroupRow group={entry.group} partners={catalog?.partners ?? []} colors={colors} locale={locale} api={groups.view?.api}
             pinned={pinned}
             onTogglePin={groupCreationStorage && groupReceiptScope ? () => {
               void setMobileGroupPinned(groupCreationStorage, groupReceiptScope, pinId, !pinned).catch(() => undefined);

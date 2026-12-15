@@ -9,6 +9,7 @@ import { PartnerNetworkStore, PartnerNetworkStoreError, networkHash, networkHuma
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
+import { preparePartnerGroupAvatar } from "./partner-group-avatar.js";
 
 export interface PartnerNetworkAuthority { readonly signal: AbortSignal; readonly deviceId: string; assertCurrent(): void; }
 export const networkInteger = (value: bigint): number => { const result = Number(value); if (!Number.isSafeInteger(result) || result < 0) throw new PartnerNetworkStoreError("invalid"); return result; };
@@ -23,7 +24,8 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
-    supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true });
+    supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true,
+    ...(self?.state === "joined" && room.state !== "dissolved" && room.avatarSha256 ? { avatarSha256: room.avatarSha256 } : {}) });
 }
 function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: string): contract.PartnerNetworkActor {
   return create(contract.PartnerNetworkActorSchema, { id: actor.id, kind: actor.kind, name: actor.name, ownerId: actor.ownerId,
@@ -168,8 +170,12 @@ export class PartnerNetworkHost {
       ...(request.mentionAllPartners ? { mentionAllPartners: true } : {}),
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })) }));
   }
-  manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean): contract.PartnerNetworkRoom {
+  readAvatar(request: { readonly roomId: string; readonly sha256: string }, actorId: string): Uint8Array {
+    return this.storage.readAvatar(request.roomId, actorId, request.sha256);
+  }
+  async manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean, assertCurrent = () => {}): Promise<contract.PartnerNetworkRoom> {
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
+    if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar")) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "mark-failures-read") {
       if (request.actorId || request.throughSequence || request.value || request.following !== undefined
         || request.threadRootId || request.partner) throw new PartnerNetworkStoreError("invalid");
@@ -184,9 +190,15 @@ export class PartnerNetworkHost {
       if (local) partner = this.options.partner(request.actorId);
       else { if (!request.partner) throw new PartnerNetworkStoreError("invalid"); partner = { id: request.partner.partnerId, name: request.partner.name, description: request.partner.description }; }
     }
+    let avatar;
+    if (request.avatarSelection) {
+      this.storage.assertAvatarManager(request.roomId, actorId);
+      avatar = await preparePartnerGroupAvatar(request.avatarSelection);
+      assertCurrent();
+    }
     return this.#room(this.storage.manage({ operationId: request.operationId, roomId: request.roomId, actorId, expectedRevision: networkInteger(request.expectedRevision),
       action: request.action, targetId: request.actorId, value: request.value, throughSequence: networkInteger(request.throughSequence), threadRootId: request.threadRootId,
-      ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}),
+      ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}), ...(avatar !== undefined ? { avatar } : {}),
       ...(request.guestRequests === undefined ? {} : { guestRequests: { trustedOnly: request.guestRequests.trustedOnly,
         trustedMemberIds: request.guestRequests.trustedMemberIds, allowGuestMemory: request.guestRequests.allowGuestMemory,
         ...(request.guestRequests.idleReplyLimit === undefined ? {} : { idleReplyLimit: request.guestRequests.idleReplyLimit }),

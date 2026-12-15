@@ -3,6 +3,7 @@ import type { OperationalStore } from "./operational-store.js";
 import { operationBodyHash } from "./serialization.js";
 import { PartnerNetworkRounds, networkRoundJobId, type NetworkRoundTurn } from "./partner-network-rounds.js";
 import { PartnerNetworkPlans, type NetworkExecutionSettlement } from "./partner-network-plans.js";
+import type { PartnerGroupAvatarAsset } from "./partner-group-store.js";
 
 export interface NetworkActor {
   id: string; kind: "human" | "partner"; name: string; ownerId: string; homeServerId: string; partnerId: string;
@@ -23,7 +24,7 @@ export interface NetworkRoom {
   format: 1; id: string; name: string; hostServerId: string; hostOrigin: string; revision: number;
   state: "active" | "archived" | "dissolved"; members: NetworkActor[]; latestSequence: number;
   replyMode: "all" | "mentioned"; speakingMode: "auto" | "sequential"; updatedAt: number; organizerId?: string;
-  singleSpeaker?: boolean; allowMentionAllPartners?: boolean;
+  singleSpeaker?: boolean; allowMentionAllPartners?: boolean; avatarSha256?: string;
 }
 export interface NetworkAttachment { id: string; name: string; mediaType: string; sizeBytes: number; }
 export interface NetworkTaskCard {
@@ -132,6 +133,7 @@ export class PartnerNetworkStore {
   #check(room: NetworkRoom): NetworkRoom {
     if (room.format !== 1 || !Number.isSafeInteger(room.revision) || room.revision < 1 || !Array.isArray(room.members)
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
+      || room.avatarSha256 !== undefined && !/^[a-f0-9]{64}$/u.test(room.avatarSha256)
       || !room.members.every(member => ["human", "partner"].includes(member.kind) && ["joined", "left", "removed"].includes(member.state)
         && ["owner", "admin", "member"].includes(member.role) && ["none", "chat", "read-only-project", "auto", "tools"].includes(member.guestAccess)
         && (member.guestRequests === undefined || member.kind === "partner" && typeof member.guestRequests.trustedOnly === "boolean"
@@ -167,6 +169,17 @@ export class PartnerNetworkStore {
   assertJoined(roomId: string, actorId: string): { room: NetworkRoom; actor: NetworkActor } { const room = this.get(roomId); return { room, actor: this.member(room, actorId) }; }
   #active(room: NetworkRoom): void { if (room.state !== "active") throw new PartnerNetworkStoreError("denied", "This conversation no longer accepts messages."); }
   #admin(actor: NetworkActor): void { if (!["owner", "admin"].includes(actor.role)) throw new PartnerNetworkStoreError("denied"); }
+  assertAvatarManager(roomId: string, actorId: string): void {
+    const { room, actor } = this.assertJoined(roomId, actorId);
+    this.#admin(actor); this.#active(room);
+  }
+  readAvatar(roomId: string, actorId: string, sha256: string): Uint8Array {
+    const { room } = this.assertJoined(roomId, actorId);
+    if (!room.avatarSha256 || room.avatarSha256 !== sha256 || room.state === "dissolved") throw new PartnerNetworkStoreError("not_found");
+    const base64 = this.#get<string>(room.id, "group-avatar");
+    if (!base64) throw new PartnerNetworkStoreError("not_found");
+    return Buffer.from(base64, "base64");
+  }
   operation<T>(roomId: string, actorId: string, operationId: string, input: unknown, action: () => T): T {
     const key = `receipt:${networkHash([networkIdentity(actorId), networkIdentity(operationId)])}`, bodyHash = networkHash(input);
     return this.store.transaction(() => {
@@ -231,14 +244,21 @@ export class PartnerNetworkStore {
   }
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
     partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean;
-    guestRequests?: NetworkGuestRequests }): NetworkRoom {
+    guestRequests?: NetworkGuestRequests; avatar?: PartnerGroupAvatarAsset | null }): NetworkRoom {
     const current = this.get(input.roomId), restoring = input.action === "restore-list";
-    this.member(current, input.actorId, input.action !== "remove-list");
+    const actor = this.member(current, input.actorId, input.action !== "remove-list");
+    const { avatar, ...body } = input;
+    if (input.action === "group-avatar") {
+      this.#admin(actor); this.#active(current);
+      if (avatar === undefined || input.targetId || input.value || input.throughSequence || input.threadRootId || input.following !== undefined || input.partner || input.guestRequests) {
+        throw new PartnerNetworkStoreError("invalid");
+      }
+    } else if (avatar !== undefined) throw new PartnerNetworkStoreError("invalid");
     if (restoring) {
       this.#active(current);
       if (input.targetId && input.targetId !== input.actorId) throw new PartnerNetworkStoreError("denied");
     }
-    const result = this.operation(input.roomId, input.actorId, input.operationId, input, () => {
+    const result = this.operation(input.roomId, input.actorId, input.operationId, avatar === undefined ? body : { ...body, avatarSha256: avatar?.sha256 ?? null }, () => {
       const room = this.get(input.roomId), actor = this.member(room, input.actorId, input.action !== "remove-list");
       const target = room.members.find(member => member.id === input.targetId);
       if (input.action === "remove-list") { actor.removedFromList = true; return this.#save(room); }
@@ -255,6 +275,15 @@ export class PartnerNetworkStore {
           actor.removedFromList = false;
           break;
         case "rename": room.name = networkText(input.value.trim(), 120); break;
+        case "group-avatar":
+          if (avatar) {
+            this.#put(room.id, "group-avatar", Buffer.from(avatar.jpeg).toString("base64"));
+            room.avatarSha256 = avatar.sha256;
+          } else {
+            this.store.deleteSetting("service", `${SCOPE}:${room.id}`, "group-avatar");
+            delete room.avatarSha256;
+          }
+          break;
         case "archive": room.state = "archived"; this.plans.stop(room.id); this.#cancel(room.id); break;
         case "restore": room.state = "active"; break;
         case "dissolve": if (actor.role !== "owner") throw new PartnerNetworkStoreError("denied"); room.state = "dissolved"; this.plans.stop(room.id); this.#cancel(room.id); break;

@@ -19,7 +19,7 @@ const MAX_RECORD_BYTES = 1024 * 1024;
 const MAX_INTEGER = Number.MAX_SAFE_INTEGER;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
-const DEFINITIONS = [
+const ORIGINAL_DEFINITIONS = [
   { name: "group_schema", sql: "CREATE TABLE group_schema (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), version INTEGER NOT NULL CHECK(version = 1), baseline_id TEXT NOT NULL) STRICT" },
   { name: "group_directory", sql: "CREATE TABLE group_directory (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991)) STRICT" },
   { name: "partner_groups", sql: "CREATE TABLE partner_groups (id TEXT PRIMARY KEY, creation_id TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL, revision INTEGER NOT NULL, name TEXT NOT NULL, reply_mode TEXT NOT NULL CHECK(reply_mode IN ('all','mentioned')), speaking_mode TEXT NOT NULL CHECK(speaking_mode IN ('auto','sequential')), organizer_partner_id TEXT, project_dir TEXT, lifecycle TEXT NOT NULL CHECK(lifecycle IN ('active','deleting')), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT" },
@@ -33,7 +33,14 @@ const DEFINITIONS = [
   { name: "group_messages_sequence", sql: "CREATE INDEX group_messages_sequence ON group_messages(group_id,sequence)" },
   { name: "group_plans_created", sql: "CREATE INDEX group_plans_created ON group_plans(group_id,created_at)" }
 ] as const;
-const BASELINE = createHash("sha256").update(DEFINITIONS.map(entry => entry.sql).join(";\n")).digest("hex");
+const AVATAR_TABLE = { name: "group_avatars", sql: "CREATE TABLE group_avatars (group_id TEXT PRIMARY KEY REFERENCES partner_groups(id) ON DELETE CASCADE, sha256 TEXT NOT NULL, jpeg BLOB NOT NULL) STRICT" };
+const DEFINITIONS = [...ORIGINAL_DEFINITIONS, AVATAR_TABLE];
+const baseline = (definitions: readonly { readonly sql: string }[]) => createHash("sha256").update(definitions.map(entry => entry.sql).join(";\n")).digest("hex");
+const BASELINE = baseline(DEFINITIONS), ORIGINAL_BASELINE = baseline(ORIGINAL_DEFINITIONS);
+
+export interface PartnerGroupAvatarAsset { readonly sha256: string; readonly jpeg: Uint8Array; }
+type GroupPatch = Partial<Pick<PartnerGroupRecord, "name" | "replyMode" | "speakingMode" | "organizerPartnerId" | "projectDir">>
+  & { readonly avatar?: PartnerGroupAvatarAsset | null };
 
 export class PartnerGroupStoreError extends Error {
   constructor(readonly code: "invalid" | "changed" | "not_found" | "unavailable", message: string) {
@@ -61,20 +68,26 @@ export class PartnerGroupStore {
     this.#db = new DatabaseSync(path);
     try {
       this.#db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA trusted_schema = OFF; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
-      const tables = this.#db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Row[];
-      if (tables.length === 0) {
-        this.#db.exec("BEGIN IMMEDIATE");
-        try {
+      this.#db.exec("BEGIN IMMEDIATE");
+      try {
+        const actual = this.#db.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all() as Row[];
+        const matches = (definitions: readonly { readonly name: string; readonly sql: string }[]) => actual.length === definitions.length
+          && definitions.every(expected => actual.find(row => row["name"] === expected.name)?.["sql"] === expected.sql);
+        if (actual.length === 0) {
           for (const definition of DEFINITIONS) this.#db.exec(definition.sql);
           this.#db.prepare("INSERT INTO group_schema VALUES (1,1,?)").run(BASELINE);
-          this.#db.exec("INSERT INTO group_directory VALUES (1,1); PRAGMA user_version = 1; COMMIT;");
-        } catch (error) { try { this.#db.exec("ROLLBACK"); } catch { /* Preserve original SQLite failure. */ } throw error; }
-      }
-      const marker = this.#db.prepare("SELECT version, baseline_id FROM group_schema WHERE singleton = 1").get() as Row | undefined;
-      const version = this.#db.prepare("PRAGMA user_version").get() as Row;
-      if (marker?.version !== 1 || marker.baseline_id !== BASELINE || version["user_version"] !== 1) invalid();
-      const actual = this.#db.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all() as Row[];
-      if (actual.length !== DEFINITIONS.length || DEFINITIONS.some(expected => actual.find(row => row["name"] === expected.name)?.["sql"] !== expected.sql)) invalid();
+          this.#db.exec("INSERT INTO group_directory VALUES (1,1); PRAGMA user_version = 1;");
+        } else {
+          const marker = this.#db.prepare("SELECT version, baseline_id FROM group_schema WHERE singleton = 1").get() as Row | undefined;
+          const version = this.#db.prepare("PRAGMA user_version").get() as Row;
+          if (marker?.version !== 1 || version["user_version"] !== 1) invalid();
+          if (marker.baseline_id === ORIGINAL_BASELINE && matches(ORIGINAL_DEFINITIONS)) {
+            this.#db.exec(AVATAR_TABLE.sql);
+            this.#db.prepare("UPDATE group_schema SET baseline_id = ? WHERE singleton = 1").run(BASELINE);
+          } else if (marker.baseline_id !== BASELINE || !matches(DEFINITIONS)) invalid();
+        }
+        this.#db.exec("COMMIT");
+      } catch (error) { try { this.#db.exec("ROLLBACK"); } catch { /* Preserve original SQLite failure. */ } throw error; }
     } catch (error) { this.#db.close(); throw error; }
   }
   close(): void { this.#subscribers.clear(); this.#db.close(); }
@@ -164,7 +177,11 @@ export class PartnerGroupStore {
       return this.get(group.id);
     });
   }
-  update(groupId: string, expectedRevision: number, patch: Partial<Pick<PartnerGroupRecord, "name" | "replyMode" | "speakingMode" | "organizerPartnerId" | "projectDir">>): PartnerGroupRecord {
+  readAvatar(groupId: string, sha256: string): Uint8Array | undefined {
+    const row = this.#db.prepare("SELECT jpeg FROM group_avatars WHERE group_id = ? AND sha256 = ?").get(identity(groupId), sha256) as Row | undefined;
+    return row?.["jpeg"] as Uint8Array | undefined;
+  }
+  update(groupId: string, expectedRevision: number, patch: GroupPatch): PartnerGroupRecord {
     return this.#write(() => {
       const current = this.#active(groupId, expectedRevision), next = { ...current, ...patch };
       groupName(next.name); choice(next.replyMode, ["all", "mentioned"]); choice(next.speakingMode, ["auto", "sequential"]);
@@ -172,6 +189,9 @@ export class PartnerGroupStore {
       if (next.projectDir !== null) text(next.projectDir, 4096);
       this.#db.prepare("UPDATE partner_groups SET name = ?,reply_mode = ?,speaking_mode = ?,organizer_partner_id = ?,project_dir = ? WHERE id = ?")
         .run(next.name, next.replyMode, next.speakingMode, next.organizerPartnerId, next.projectDir, groupId);
+      if (patch.avatar === null) this.#db.prepare("DELETE FROM group_avatars WHERE group_id = ?").run(groupId);
+      else if (patch.avatar) this.#db.prepare("INSERT INTO group_avatars (group_id,sha256,jpeg) VALUES (?,?,?) ON CONFLICT(group_id) DO UPDATE SET sha256 = excluded.sha256,jpeg = excluded.jpeg")
+        .run(groupId, patch.avatar.sha256, patch.avatar.jpeg);
       this.#touch(groupId); return this.get(groupId);
     });
   }
@@ -394,12 +414,13 @@ export class PartnerGroupStore {
     const id = identity(row["id"]);
     const memberIds = this.memberships(id).map(member => member.partnerId);
     const organizer = nullableIdentity(row["organizer_partner_id"]);
+    const avatar = this.#db.prepare("SELECT sha256 FROM group_avatars WHERE group_id = ?").get(id) as { sha256: string } | undefined;
     return { id, revision: integer(row["revision"], 1), name: groupName(row["name"]),
       replyMode: choice(row["reply_mode"], ["all", "mentioned"]), speakingMode: choice(row["speaking_mode"], ["auto", "sequential"]),
       organizerPartnerId: organizer !== null && memberIds.includes(organizer) ? organizer : null,
       projectDir: row["project_dir"] === null ? null : text(row["project_dir"], 4096),
       lifecycle: choice(row["lifecycle"], ["active", "deleting"]), memberIds,
-      createdAt: integer(row["created_at"], 0), updatedAt: integer(row["updated_at"], 0) };
+      createdAt: integer(row["created_at"], 0), updatedAt: integer(row["updated_at"], 0), ...(avatar ? { avatarSha256: avatar.sha256 } : {}) };
   }
   #message(row: Row): PartnerGroupMessage {
     const message = parseMessage(decode(row["payload_json"]));

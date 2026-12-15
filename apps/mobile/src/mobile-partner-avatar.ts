@@ -27,11 +27,11 @@ export function projectMobilePartnerAvatar(value: PartnerAvatar | undefined): Mo
   throw new Error("The Joko node returned an invalid Partner avatar.");
 }
 
-export function mobilePartnerPhotoValid(base64: string): boolean {
+export function mobilePartnerPhotoValid(base64: string, maxBytes = 41_250): boolean {
   try {
-    if (!base64 || base64.length > 55_000) return false;
+    if (!base64 || base64.length > Math.ceil(maxBytes / 3) * 4) return false;
     const bytes = base64Decode(base64);
-    return bytes.length > 0 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff && base64Encode(bytes) === base64;
+    return bytes.length > 0 && bytes.length <= maxBytes && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff && base64Encode(bytes) === base64;
   } catch { return false; }
 }
 
@@ -40,7 +40,7 @@ export function protoMobilePartnerAvatar(value: string | { readonly base64: stri
     : { case: "imageBase64", value: value.base64 } };
 }
 
-export async function pickMobilePartnerPhoto(signal: AbortSignal): Promise<{ readonly base64: string } | undefined> {
+export async function pickMobilePartnerPhoto(signal: AbortSignal, target = { edge: 256, maxBytes: 41_250 }): Promise<{ readonly base64: string } | undefined> {
   signal.throwIfAborted();
   const picker = await import("expo-image-picker");
   const result = await picker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsEditing: true, aspect: [1, 1], quality: 1 });
@@ -52,14 +52,14 @@ export async function pickMobilePartnerPhoto(signal: AbortSignal): Promise<{ rea
   const context = ImageManipulator.manipulate(result.assets[0].uri);
   let image: Awaited<ReturnType<typeof context.renderAsync>> | undefined;
   try {
-    context.resize({ width: 256, height: 256 });
+    context.resize({ width: target.edge, height: target.edge });
     image = await context.renderAsync();
     signal.throwIfAborted();
     for (const compress of [0.85, 0.65, 0.4]) {
       const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress, base64: true });
       try { new File(saved.uri).delete(); } catch { /* Only this generated thumbnail is disposable. */ }
       signal.throwIfAborted();
-      if (saved.base64 && mobilePartnerPhotoValid(saved.base64)) return { base64: saved.base64 };
+      if (saved.base64 && mobilePartnerPhotoValid(saved.base64, target.maxBytes)) return { base64: saved.base64 };
     }
     throw new Error("Partner photo preparation failed.");
   } finally { image?.release(); context.release(); }

@@ -3077,6 +3077,7 @@ describe("paired Partner group sources", () => {
         list: vi.fn(async signal => { assertCurrent(signal); return create(ListPartnerGroupsResponseSchema, { revision: { value: 3n }, groups: [original()], changeSequence: 1n }); }),
         get: vi.fn(async (groupId, _before, signal) => { assertCurrent(signal); if (groupId !== original().id) throw new Error("Group not found.");
           return create(GetPartnerGroupResponseSchema, { detail: { group: original() } }); }),
+        readAvatar: vi.fn(),
         create: vi.fn(async () => original()), lookup: vi.fn(async () => create(GetPartnerGroupCreationResponseSchema, { group: original() })),
         retire: vi.fn(async () => create(RetirePartnerGroupCreationResponseSchema, { retired: true })),
         changes: vi.fn((_sequence, signal) => (async function* () { await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true })); })()),

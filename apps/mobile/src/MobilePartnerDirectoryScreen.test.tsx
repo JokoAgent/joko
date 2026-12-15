@@ -268,6 +268,7 @@ function groupFixture(empty = false) {
   const api: groupWire.PartnerGroupApi = { ownerKey: "group-owner-one", newRequestId: () => "group-creation-request-0001",
     list: vi.fn(async () => create(groupWire.ListPartnerGroupsResponseSchema, { revision: { value: 1n }, groups: currentGroups })),
     get: vi.fn(async () => create(groupWire.GetPartnerGroupResponseSchema, { detail: { group, plans: [plan], messages: [message], canContinue: true } })),
+    readAvatar: vi.fn(),
     create: vi.fn(async () => { currentGroups = [group]; throw new Error("Creation response lost"); }), lookup: vi.fn(async () => create(groupWire.GetPartnerGroupCreationResponseSchema, { group })),
     retire: vi.fn(), update: vi.fn(), members: vi.fn(), remove: vi.fn(), send: vi.fn(), continue: vi.fn(async () => undefined), stop: vi.fn(), markRead: vi.fn(async () => undefined),
     planAction: vi.fn(async () => undefined), planEdit: vi.fn(async () => undefined), respond: vi.fn(), file: vi.fn(),

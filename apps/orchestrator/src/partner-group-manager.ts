@@ -229,6 +229,7 @@ export class PartnerGroupManager {
     const members = roster.map(({ profile: _profile, ...member }) => member);
     const readThrough = this.options.storage.readThrough(group.id, deviceId);
     const summary: PartnerGroupSummary = { id: group.id, revision: group.revision, lifecycle: group.lifecycle, name: group.name, replyMode: group.replyMode,
+      ...(group.avatarSha256 ? { avatarSha256: group.avatarSha256 } : {}),
       speakingMode: group.speakingMode, organizerPartnerId: this.#organizer(group)?.partnerId ?? null,
       projectDir: controller ? null : group.projectDir, projectDirName: group.projectDir === null ? null : basename(group.projectDir), members,
       lastMessage: last ? { authorKind: last.authorKind, authorName: last.authorName, content: clampGroupText(last.content, 80), createdAt: last.createdAt } : null,
@@ -275,7 +276,12 @@ export class PartnerGroupManager {
       const owner = this.#owner(groupId, expectedRevision, assertRequest);
       if (controller && patch.projectDir !== undefined) invalid();
       const normalized = patch.projectDir === undefined || patch.projectDir === null ? patch : { ...patch, projectDir: await this.options.work.validateProject(patch.projectDir) };
-      owner.assertCurrent(); const group = this.options.storage.update(groupId, expectedRevision, normalized); this.#emit(groupId, "updated"); return group;
+      owner.assertCurrent();
+      return this.options.storage.transaction(storage => {
+        const group = storage.update(groupId, expectedRevision, normalized);
+        this.#emit(groupId, "updated");
+        return group;
+      });
     });
   }
   setMembers(groupId: string, expectedRevision: number, ids: readonly string[], assertRequest: () => void) {

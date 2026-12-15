@@ -9,6 +9,7 @@ import * as contract from "@joko/contracts";
 import { createPartnerMemberSearch } from "@joko/contracts";
 import * as pinyinSearch from "pinyin-pro";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
+import { MobilePartnerGroupAvatar, MobilePartnerGroupAvatarSettings } from "./MobilePartnerGroupAvatar";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { MobileImageLightbox } from "./MobileImageLightbox";
@@ -225,17 +226,25 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!snapshot && !denied) refresh();
     return () => scope.abort();
   }, [api?.ownerKey, roomSignal, foreground, Boolean(selected), selectedPollingStopped]);
-  const action = async (type: string, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">) => {
+  const action = async (type: string, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">,
+    avatar?: { value: contract.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!api || !target || !room || busy || roomSignal.aborted) return; setBusy(true);
-    try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, guestRequests, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}) }, { signal: roomSignal });
+    const signal = avatar ? AbortSignal.any([roomSignal, avatar.signal]) : roomSignal;
+    try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, guestRequests,
+      avatarSelection: avatar ? { value: avatar.value } : undefined, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}) }, { signal });
       if (!roomSignal.aborted && response.room) {
         if (["leave", "remove-list", "archive", "dissolve"].includes(type)) {
           void setMobileGroupPinned(storage, recentScope, federatedPartnerNetworkPinId(room), false).catch(() => undefined);
         }
         if (["leave", "remove-list", "archive"].includes(type)) selectRoom();
-        else { setSelected(response.room); await load(); }
+        else {
+          const updated = response.room;
+          setSelected(previous => previous?.revision && previous.revision > updated.revision ? previous : updated);
+          setSnapshot(previous => previous?.room && previous.room.revision <= updated.revision ? { ...previous, room: updated } : previous);
+          await load();
+        }
       } }
-    catch (reason) { if (!roomSignal.aborted) setError(failure(reason)); } finally { if (!roomSignal.aborted) setBusy(false); }
+    catch (reason) { if (avatar) throw reason; if (!signal.aborted) setError(failure(reason)); } finally { if (!roomSignal.aborted) setBusy(false); }
   };
   const confirm = (type: string, actorId = "", value = "", warning = m.destructive) => Alert.alert(m.settings, warning, [{ text: m.cancel, style: "cancel" }, { text: m.confirm, style: "destructive", onPress: () => { void action(type, actorId, value); } }]);
   const actPlan = async (action: string, plan: contract.PartnerNetworkPlan, position = 0, actorId = "") => {
@@ -391,7 +400,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     const filtered = rooms?.filter(item => !item.removedFromList && (history || item.state === "active"));
     return filtered ? orderMobilePinnedGroups(filtered, pins, federatedPartnerNetworkPinId) : undefined;
   }, [rooms, history, pins]);
-  return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={styles.header}>{button(m.back, () => { if (thread && room) selectRoom(room); else if (selected) selectRoom(); else onBack(); })}<Text style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
+  const picture = (room: contract.PartnerNetworkRoom, size?: number) => <MobilePartnerGroupAvatar owner={api} groupKey={federatedPartnerNetworkPinId(room)} size={size}
+    digest={room.availability === "available" ? room.avatarSha256 : undefined}
+    read={async signal => (await api!.readPartnerNetworkAvatar({ roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256 }, { signal })).jpeg} />;
+  return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={styles.header}>{button(m.back, () => { if (thread && room) selectRoom(room); else if (selected) selectRoom(); else onBack(); })}
+    {room?.avatarSha256 && picture(room, 32)}<Text style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
     {error && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{error}</Text>}
     {failures.error && !error && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!api && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
@@ -407,8 +420,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         const pinned = pins.has(pinId);
         return <View style={[styles.row, styles.roomRow, { borderColor: colors.border }]}>
           <Pressable accessibilityRole="button" onPress={() => selectRoom(item)} style={styles.roomRowMain}>
+            {item.avatarSha256 && picture(item)}<View style={styles.roomRowText}>
             <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}{item.unread ? ` · ${m.unread}` : ""}</Text>
-            <Text style={{ color: colors.muted }}>{item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text>
+            <Text style={{ color: colors.muted }}>{item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text></View>
           </Pressable>
           {(item.state === "active" || pinned) && button(mobileMessage(locale, pinned ? "common.unpin" : "common.pin"), () => {
             void setMobileGroupPinned(storage, recentScope, pinId, !pinned).catch(() => setError(m.unavailable));
@@ -468,6 +482,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
               setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{button(m.continue, () => { void action("continue"); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(m.send, () => { void send(); }, !canSend || !journalReady || busy || !draft.trim())}</View></View></>}
     <Modal visible={members && !!room} animationType="slide" onRequestClose={() => setMembers(false)}><SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={bottom} behavior="padding"><View style={styles.header}>{button(m.back, () => setMembers(false))}<Text style={[styles.title, { color: colors.ink }]}>{m.settings}</Text></View><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}>
+      {members && admin && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={federatedPartnerNetworkPinId(room)}
+        m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground} avatar={room.avatarSha256} picture={picture(room)}
+        update={(value, signal) => action("group-avatar", "", "", undefined, { value, signal })} />}
       <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
       {self?.role === "owner" && self.state === "joined" && room?.state === "active" && contract.supportsNetworkMentionAudiences(room) && <Pressable accessibilityRole="switch" accessibilityState={{ checked: room.allowMentionAllPartners, disabled: busy }} disabled={busy}
         style={[styles.button, { borderColor: room.allowMentionAllPartners ? colors.accent : colors.border }]}
@@ -555,4 +572,4 @@ function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?
     {manager && plan && <View style={styles.actions}>{plan.status === "proposed" && <>{control(m.start, "start")}{control(m.dismiss, "dismiss")}</>}{plan.status === "waiting" && <>{control(plan.steps[plan.currentStep]?.status === "failed" ? m.retry : talk ? n.nextSpeaker : m.next, plan.steps[plan.currentStep]?.status === "failed" ? "retry" : "continue")}{control(talk ? n.endQueue : m.stop, "stop")}</>}</View>}
   </View>;
 }
-const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, roomRow: { flexDirection: "row", alignItems: "center" }, roomRowMain: { flex: 1, minWidth: 0, gap: 4 }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });
+const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, roomRow: { flexDirection: "row", alignItems: "center" }, roomRowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12 }, roomRowText: { flex: 1, minWidth: 0, gap: 4 }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });

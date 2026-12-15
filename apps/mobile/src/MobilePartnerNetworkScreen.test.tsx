@@ -2,14 +2,19 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { base64Encode } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
+import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
 type Viewable = (input: { viewableItems: { item: contract.PartnerNetworkMessage; isViewable: boolean }[] }) => void;
 const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
   scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
+vi.mock("./mobile-partner-avatar", () => ({ pickMobilePartnerPhoto: vi.fn() }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
 vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text, answerStateKey, messageId }: { text: string; answerStateKey?: string; messageId?: string }) =>
   createElement("p", { "data-answer-state-key": answerStateKey, "data-message-id": messageId }, text) }));
@@ -22,6 +27,7 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
 vi.mock("react-native", async () => {
   const React = await import("react"); const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
+    Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
     Pressable: ({ children, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
       children?: ReactNode; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean };
@@ -64,6 +70,41 @@ async function mount(f: ReturnType<typeof fixture>, api = f.api) { const contain
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
 async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
+it("updates and resets the original joined room avatar through the native picker", async () => {
+  const f = fixture(), m = contract.partnerGroupMessages("en");
+  f.room.joinId = "original-join"; f.room.availability = "available"; f.room.supportsGroupAvatar = true;
+  const jpeg = Uint8Array.of(255, 216, 255, 217), digest = bytesToHex(sha256(jpeg));
+  vi.mocked(pickMobilePartnerPhoto).mockResolvedValue({ base64: base64Encode(jpeg) });
+  const readAvatar = vi.fn(async () => create(contract.ReadPartnerNetworkAvatarResponseSchema, { jpeg }));
+  const manage = vi.fn(async (request: Parameters<MobilePartnerNetworkApi["managePartnerNetwork"]>[0]) => {
+    f.room.avatarSha256 = request.avatarSelection?.value?.case === "jpeg" ? digest : undefined;
+    f.room.revision++;
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: f.room });
+  });
+  const { container } = await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkAvatar: readAvatar });
+  await click(f.room.name);
+  await click(m.settings);
+  await click(m.changeAvatar);
+  expect(pickMobilePartnerPhoto).toHaveBeenCalledWith(expect.any(AbortSignal), contract.partnerGroupAvatarPhoto);
+  expect(manage).toHaveBeenCalledWith(expect.objectContaining({ roomId: f.room.id, joinId: "original-join", expectedRevision: 1n,
+    action: "group-avatar", avatarSelection: { value: { case: "jpeg", value: jpeg } } }), expect.anything());
+  expect(readAvatar).toHaveBeenCalledWith({ roomId: f.room.id, joinId: "original-join", sha256: digest }, expect.anything());
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(contract.partnerGroupAvatarUri(jpeg));
+  await click(m.resetAvatar);
+  expect(manage).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 2n, avatarSelection: { value: { case: "reset", value: true } } }), expect.anything());
+  expect(container.querySelector("img")).toBeNull();
+});
+it.each([["owner", false], ["member", true]] as const)("keeps room avatar actions unavailable to %s with host capability %s", async (role, supported) => {
+  const f = fixture(), m = contract.partnerGroupMessages("en");
+  f.room.members[0]!.role = role;
+  f.room.supportsGroupAvatar = supported;
+  const { container } = await mount(f);
+  await click(f.room.name);
+  await click(m.settings);
+  expect(container.textContent).not.toContain(m.changeAvatar);
+  expect(container.textContent).not.toContain(m.resetAvatar);
+  expect(f.manage).not.toHaveBeenCalled();
+});
 it("previews a hidden membership and opens only its original join after a separate tap", async () => {
   const f = fixture();
   const group = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "original", availability: "available", removedFromList: true });
