@@ -45,6 +45,11 @@ message Interaction {
   EntityVersion version = 31;
 }
 
+message SharedProviderCredentialTrust {
+  string owner_name = 1;
+  string provider_name = 2;
+}
+
 message PermissionRequest {
   PermissionMode active_mode = 1;
   PermissionRisk risk = 2;
@@ -54,6 +59,7 @@ message PermissionRequest {
   repeated PermissionDecisionKind allowed_decisions = 6;
   bool auto_review_attempted = 7;
   string policy_rule_id = 8;
+  optional SharedProviderCredentialTrust shared_provider_trust = 9;
 }
 
 enum PermissionRisk {
@@ -183,6 +189,7 @@ enum PermissionDecisionKind {
   PERMISSION_DECISION_KIND_DENY_ONCE = 4;
   PERMISSION_DECISION_KIND_DENY_FOR_SESSION = 5;
   PERMISSION_DECISION_KIND_ABORT_RUN = 6;
+  PERMISSION_DECISION_KIND_TRUST_PROVIDER_SHARE = 7;
 }
 
 message QuestionRequest {

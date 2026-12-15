@@ -145,6 +145,7 @@ import {
   type PermissionRequest,
   type PermissionResolution,
   type PermissionSubject,
+  type SharedProviderCredentialTrust,
   type PiEventMetadata as ProtoPiEventMetadata,
   type PlanReviewRequest,
   type PlanReviewResolution,
@@ -4420,7 +4421,13 @@ function toProtoInteractionRequest(payload: InteractionPayload): ProtoInteractio
           subject,
           allowedDecisions: payload.choices.map(permissionDecision).filter((value) => value !== PermissionDecisionKind.UNSPECIFIED),
           autoReviewAttempted: false,
-          policyRuleId: ""
+          policyRuleId: "",
+          ...(payload.sharedProviderTrust === undefined ? {} : {
+            sharedProviderTrust: message<SharedProviderCredentialTrust>("joko.v1.SharedProviderCredentialTrust", {
+              ownerName: payload.sharedProviderTrust.ownerName,
+              providerName: payload.sharedProviderTrust.providerName
+            })
+          })
         })
       };
     }
@@ -4463,12 +4470,16 @@ function fromProtoInteractionRequest(interaction: ProtoInteraction): Interaction
       const toolName = subject?.kind.case === "customTool"
         ? subject.kind.value.toolId
         : "permission";
+      const trust = interaction.request.value.sharedProviderTrust;
       return {
         id: interaction.interactionId,
         kind: "permission",
         title: interaction.request.value.title,
         toolName,
         summary: interaction.request.value.explanation,
+        ...(trust !== undefined && trust.ownerName.trim() !== "" && trust.providerName.trim() !== "" ? {
+          sharedProviderTrust: { ownerName: trust.ownerName, providerName: trust.providerName }
+        } : {}),
         risk: fromPermissionRisk(interaction.request.value.risk),
         choices: interaction.request.value.allowedDecisions.map(permissionDecisionName)
       };
@@ -6116,6 +6127,7 @@ function permissionDecision(value: string): PermissionDecisionKind {
     case "allow_once": return PermissionDecisionKind.ALLOW_ONCE;
     case "allow_for_turn": return PermissionDecisionKind.ALLOW_FOR_TURN;
     case "allow_for_session": return PermissionDecisionKind.ALLOW_FOR_SESSION;
+    case "trust_provider_share": return PermissionDecisionKind.TRUST_PROVIDER_SHARE;
     case "deny":
     case "deny_once": return PermissionDecisionKind.DENY_ONCE;
     case "deny_for_session": return PermissionDecisionKind.DENY_FOR_SESSION;
@@ -6130,6 +6142,7 @@ function permissionDecisionName(value: PermissionDecisionKind): string {
     case PermissionDecisionKind.ALLOW_ONCE: return "allow_once";
     case PermissionDecisionKind.ALLOW_FOR_TURN: return "allow_for_turn";
     case PermissionDecisionKind.ALLOW_FOR_SESSION: return "allow_for_session";
+    case PermissionDecisionKind.TRUST_PROVIDER_SHARE: return "trust_provider_share";
     case PermissionDecisionKind.DENY_ONCE: return "deny_once";
     case PermissionDecisionKind.DENY_FOR_SESSION: return "deny_for_session";
     case PermissionDecisionKind.ABORT_RUN: return "abort_run";

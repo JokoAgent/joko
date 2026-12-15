@@ -20,6 +20,7 @@ service ProviderSharingService {
   rpc SetProviderShareModelAccess(SetProviderShareModelAccessRequest) returns (SetProviderShareModelAccessResponse);
   rpc SetProviderShareVisibility(SetProviderShareVisibilityRequest) returns (SetProviderShareVisibilityResponse);
   rpc GetReceivedProviderShareInsights(GetReceivedProviderShareInsightsRequest) returns (GetReceivedProviderShareInsightsResponse);
+  rpc SetReceivedProviderShareTrust(SetReceivedProviderShareTrustRequest) returns (SetReceivedProviderShareTrustResponse);
 }
 service ProviderSharingGuestService {
   rpc InspectProviderShare(InspectProviderShareRequest) returns (InspectProviderShareResponse);
@@ -71,6 +72,7 @@ message ProviderSharingReceived {
   string provider_id = 9; string provider_name = 10; ProviderSharingPerson owner = 11;
   string state = 12; repeated ModelDescriptor models = 13;
   ProviderSharingVisibility visibility = 14; uint64 access_revision = 15;
+  bool trusted_for_credentials = 16;
 }
 message ProviderSharingIntent {
   string operation_id = 1; string join_id = 2; string status = 3; string error_code = 4;
@@ -167,3 +169,5 @@ message ReadProviderShareInsightsRequest { string share_id = 1; bool include_usa
 message ReadProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }
 message GetReceivedProviderShareInsightsRequest { string join_id = 1; bool include_usage = 2; }
 message GetReceivedProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }
+message SetReceivedProviderShareTrustRequest { string operation_id = 1; string join_id = 2; bool trusted = 3; }
+message SetReceivedProviderShareTrustResponse { ProviderSharingReceived received = 1; }

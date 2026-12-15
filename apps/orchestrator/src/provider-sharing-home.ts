@@ -40,6 +40,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   readonly #intents = new Map<string, StoredIntent>(); readonly #joins = new Map<string, StoredJoin>();
   readonly #actions = new Map<string, HomeDisk["actions"][number]>(); readonly #listeners = new Set<() => void>();
   readonly #flights = new Map<string, Promise<unknown>>(); readonly #reshareStates = new Map<string, ReadonlyMap<string, string>>();
+  readonly #trustQueues = new Map<string, Promise<unknown>>();
   readonly #continuity: ProviderShareAuthorityContinuity;
   #saveFlight = Promise.resolve(); #closed = false;
   constructor(readonly options: { readonly directory: string; readonly serverId: string; readonly vault: CredentialVault;
@@ -75,7 +76,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     return this.received().map(row => ({ joinId: row.joinId, shareId: row.shareId, memberId: row.memberId, generation: integer(row.generation),
       hostServerId: row.hostServerId, nativeBackendId: row.nativeBackendId, backendId: row.backendId, providerId: row.providerId,
       displayName: row.providerName, ownerName: row.owner?.name ?? "", models: row.models.map(fromModel), sourceNodeId: row.hostServerId,
-      state: row.state as ProviderSharingReceivedEntry["state"] }));
+      state: row.state as ProviderSharingReceivedEntry["state"], trustedForCredentials: row.trustedForCredentials === true }));
   }
   async preview(link: string, auth: ProviderSharingHomeAuthority): Promise<contract.ProviderSharingPreview> {
     this.check(auth); const parsed = contract.parseProviderSharingLink(link), remote = this.remote({ origin: parsed.origin, endpointPublicKey: parsed.endpointPublicKey, assertCurrent: () => this.check(auth) });
@@ -143,7 +144,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
         catch (error) { if (!(error instanceof ConnectError && error.code === Code.NotFound)) throw error;
           const receipt = await remote.guest.leaveProviderShare({ operationId, shareId: original.shareId }, { signal: auth.signal }); this.check(auth); if (receipt.member?.status !== "left") throw denied(); }
       } else { const receipt = await remote.guest.leaveProviderShare({ operationId, shareId: original.shareId }, { signal: auth.signal }); this.check(auth); if (receipt.member?.status !== "left") throw denied(); }
-      stored.value = toJsonString(contract.ProviderSharingReceivedSchema, { ...original, state: "removed", models: [] }); this.eraseMemberCredential(joinId);
+      stored.value = toJsonString(contract.ProviderSharingReceivedSchema, { ...original, state: "removed", models: [], trustedForCredentials: false }); this.eraseMemberCredential(joinId);
       this.#actions.set(operationId, { ...this.#actions.get(operationId)!, status: "complete" }); this.#reshareStates.delete(joinId); this.#continuity.clear(joinId);
     } catch { this.#actions.set(operationId, { ...this.#actions.get(operationId)!, status: "unknown" }); throw unavailable(); }
     finally { await this.save(); this.changed(); }
@@ -153,6 +154,53 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     if (this.#closed) throw unavailable(); this.reconcileExpired(false); const row = this.get(identity.joinId);
     if (row.state !== "active" || row.shareId !== identity.shareId || row.memberId !== identity.memberId || Number(row.generation) !== identity.generation
       || row.hostServerId !== identity.hostServerId || row.nativeBackendId !== identity.nativeBackendId || row.providerId !== identity.providerId) throw denied();
+  }
+  isTrustedForCredentials(identity: ProviderSharingReceivedIdentity): boolean {
+    if (this.#closed) return false;
+    this.reconcileExpired(false);
+    const stored = this.#joins.get(identity.joinId);
+    if (!stored) return false;
+    const row = this.parseReceived(stored.value);
+    return row.state === "active" && row.trustedForCredentials === true
+      && row.shareId === identity.shareId && row.memberId === identity.memberId && Number(row.generation) === identity.generation
+      && row.hostServerId === identity.hostServerId && row.nativeBackendId === identity.nativeBackendId && row.providerId === identity.providerId;
+  }
+  setTrustedForCredentials(operationId: string, joinId: string, trusted: boolean, auth: ProviderSharingHomeAuthority): Promise<contract.ProviderSharingReceived> {
+    id(operationId);
+    const targetJoinId = id(joinId);
+    if (typeof trusted !== "boolean") throw invalid();
+    return this.enqueueTrust(targetJoinId, async () => {
+      this.check(auth);
+      this.reconcileExpired(false);
+      const stored = this.#joins.get(targetJoinId);
+      if (!stored) throw denied();
+      const current = this.parseReceived(stored.value);
+      if (current.state === "removed") throw denied();
+      if (trusted && current.state !== "active") throw denied();
+      const updated = create(contract.ProviderSharingReceivedSchema, { ...current, trustedForCredentials: trusted });
+      stored.value = toJsonString(contract.ProviderSharingReceivedSchema, updated);
+      await this.save();
+      this.check(auth);
+      this.changed();
+      return this.parseReceived(stored.value);
+    });
+  }
+  trustForCredentials(identity: ProviderSharingReceivedIdentity, signal?: AbortSignal): Promise<void> {
+    const targetJoinId = id(identity.joinId);
+    return this.enqueueTrust(targetJoinId, async () => {
+      if (this.#closed) throw unavailable();
+      signal?.throwIfAborted();
+      this.assertReceived(identity);
+      const stored = this.#joins.get(targetJoinId);
+      if (!stored) throw denied();
+      const current = this.parseReceived(stored.value);
+      if (current.trustedForCredentials === true) return;
+      const updated = create(contract.ProviderSharingReceivedSchema, { ...current, trustedForCredentials: true });
+      stored.value = toJsonString(contract.ProviderSharingReceivedSchema, updated);
+      await this.save();
+      signal?.throwIfAborted();
+      this.changed();
+    });
   }
   canRelayToRecipient(identity: ProviderSharingReceivedIdentity, recipient: ProviderSharingRecipient) {
     const opaqueReshareKey = providerSharingReshareKey(recipient), approved = this.#reshareStates.get(identity.joinId)?.get(opaqueReshareKey) === "approved";
@@ -252,21 +300,26 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
       } else {
         this.#continuity.clear(joinId);
       }
-      const value = create(contract.ProviderSharingReceivedSchema, { ...before, generation: member.generation, providerName: share.providerName, owner: share.owner,
-        state, models: provider?.models ?? [], visibility: share.visibility, accessRevision: share.accessRevision });
+      const latest = this.parseReceived(stored.value);
+      const trustedForCredentials = latest.generation === member.generation && state !== "removed"
+        ? latest.trustedForCredentials === true
+        : false;
+      const value = create(contract.ProviderSharingReceivedSchema, { ...latest, generation: member.generation, providerName: share.providerName, owner: share.owner,
+        state, models: provider?.models ?? [], visibility: share.visibility, accessRevision: share.accessRevision, trustedForCredentials });
       stored.value = toJsonString(contract.ProviderSharingReceivedSchema, value);
       if (value.generation !== before.generation || state !== "active") this.#reshareStates.delete(joinId);
     } catch (error) {
       this.check(auth);
       if (!current()) return;
+      const latest = this.parseReceived(stored.value);
       if (error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code)) {
         this.#continuity.clear(joinId);
-        stored.value = toJsonString(contract.ProviderSharingReceivedSchema, { ...before, state: "removed", models: [] }); this.eraseMemberCredential(joinId); this.#reshareStates.delete(joinId);
+        stored.value = toJsonString(contract.ProviderSharingReceivedSchema, { ...latest, state: "removed", models: [], trustedForCredentials: false }); this.eraseMemberCredential(joinId); this.#reshareStates.delete(joinId);
       } else if (before.state === "active" && isTransientProviderShareRefreshError(error) && this.#continuity.remainingMs(joinId) > 0) {
         return;
       } else {
         this.#continuity.clear(joinId);
-        stored.value = toJsonString(contract.ProviderSharingReceivedSchema, { ...before, state: "unavailable" });
+        stored.value = toJsonString(contract.ProviderSharingReceivedSchema, { ...latest, state: "unavailable" });
         this.#reshareStates.delete(joinId);
       }
     }
@@ -320,6 +373,15 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   private check(auth: ProviderSharingHomeAuthority): void { if (this.#closed) throw unavailable(); auth.signal.throwIfAborted(); auth.assertCurrent(); }
   private single<T>(key: string, task: () => Promise<T>): Promise<T> { const old = this.#flights.get(key); if (old) return old as Promise<T>;
     const promise = task().finally(() => { if (this.#flights.get(key) === promise) this.#flights.delete(key); }); this.#flights.set(key, promise); return promise; }
+  private enqueueTrust<T>(joinId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.#trustQueues.get(joinId) ?? Promise.resolve();
+    const run = previous.then(task);
+    const tail = run.then(() => undefined, () => undefined).finally(() => {
+      if (this.#trustQueues.get(joinId) === tail) this.#trustQueues.delete(joinId);
+    });
+    this.#trustQueues.set(joinId, tail);
+    return run;
+  }
   private save(): Promise<void> {
     const value: HomeDisk = { format: 1, serverId: this.options.serverId, intents: [...this.#intents.values()].map(row => ({ ...row })), joined: [...this.#joins].map(([id, row]) => [id, { ...row }]), actions: [...this.#actions.values()].map(row => ({ ...row })) };
     const text = JSON.stringify(value); if (Buffer.byteLength(text) > 16 * 1024 * 1024) throw invalid();

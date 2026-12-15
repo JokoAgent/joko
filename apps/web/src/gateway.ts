@@ -18585,6 +18585,10 @@ export function mapInteraction(interaction: Interaction): InteractionView {
   };
   if (request.case === "permission") {
     const permissionSubject = request.value.subject === undefined ? undefined : mapPermissionSubject(request.value.subject);
+    const trust = request.value.sharedProviderTrust;
+    const sharedProviderTrust = trust !== undefined && trust.ownerName.trim() !== "" && trust.providerName.trim() !== ""
+      ? { ownerName: trust.ownerName, providerName: trust.providerName }
+      : undefined;
     return {
       ...base,
       kind: "permission",
@@ -18592,6 +18596,7 @@ export function mapInteraction(interaction: Interaction): InteractionView {
       message: request.value.explanation,
       risk: permissionRisk(request.value.risk),
       ...(permissionSubject === undefined ? {} : { permissionSubject }),
+      ...(sharedProviderTrust === undefined ? {} : { sharedProviderTrust }),
       options: request.value.allowedDecisions.map((decision) => ({ id: String(decision), label: permissionDecisionLabel(decision) }))
     };
   }
@@ -24146,6 +24151,7 @@ const CURRENT_PERMISSION_DECISIONS: ReadonlySet<number> = new Set([
   PermissionDecisionKind.ALLOW_ONCE,
   PermissionDecisionKind.ALLOW_FOR_TURN,
   PermissionDecisionKind.ALLOW_FOR_SESSION,
+  PermissionDecisionKind.TRUST_PROVIDER_SHARE,
   PermissionDecisionKind.DENY_ONCE,
   PermissionDecisionKind.DENY_FOR_SESSION,
   PermissionDecisionKind.ABORT_RUN
@@ -27488,6 +27494,7 @@ function permissionDecisionLabel(value: PermissionDecisionKind): string {
     [PermissionDecisionKind.ALLOW_ONCE]: "Allow once",
     [PermissionDecisionKind.ALLOW_FOR_TURN]: "Allow for turn",
     [PermissionDecisionKind.ALLOW_FOR_SESSION]: "Allow for task",
+    [PermissionDecisionKind.TRUST_PROVIDER_SHARE]: "Trust & allow",
     [PermissionDecisionKind.DENY_ONCE]: "Deny",
     [PermissionDecisionKind.DENY_FOR_SESSION]: "Deny for task",
     [PermissionDecisionKind.ABORT_RUN]: "Stop task"

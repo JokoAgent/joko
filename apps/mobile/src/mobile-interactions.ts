@@ -67,6 +67,7 @@ const currentPermissionDecisions = new Set<number>([
   PermissionDecisionKind.ALLOW_ONCE,
   PermissionDecisionKind.ALLOW_FOR_TURN,
   PermissionDecisionKind.ALLOW_FOR_SESSION,
+  PermissionDecisionKind.TRUST_PROVIDER_SHARE,
   PermissionDecisionKind.DENY_ONCE,
   PermissionDecisionKind.DENY_FOR_SESSION,
   PermissionDecisionKind.ABORT_RUN
@@ -364,6 +365,7 @@ export function mobilePermissionDecisionLabel(decision: PermissionDecisionKind, 
   if (decision === PermissionDecisionKind.ALLOW_ONCE) return mobileMessage(locale, "interaction.decision.allowOnce");
   if (decision === PermissionDecisionKind.ALLOW_FOR_TURN) return mobileMessage(locale, "interaction.decision.allowTurn");
   if (decision === PermissionDecisionKind.ALLOW_FOR_SESSION) return mobileMessage(locale, "interaction.decision.allowTask");
+  if (decision === PermissionDecisionKind.TRUST_PROVIDER_SHARE) return mobileMessage(locale, "interaction.decision.trustProviderShare");
   if (decision === PermissionDecisionKind.DENY_ONCE) return mobileMessage(locale, "interaction.decision.deny");
   if (decision === PermissionDecisionKind.DENY_FOR_SESSION) return mobileMessage(locale, "interaction.decision.denyTask");
   if (decision === PermissionDecisionKind.ABORT_RUN) return mobileMessage(locale, "interaction.decision.stop");
@@ -389,7 +391,8 @@ export function mobilePermissionDecisionNeedsConfirmation(interaction: Interacti
   if (interaction.request.case !== "permission") return false;
   const allows = decision === PermissionDecisionKind.ALLOW_ONCE
     || decision === PermissionDecisionKind.ALLOW_FOR_TURN
-    || decision === PermissionDecisionKind.ALLOW_FOR_SESSION;
+    || decision === PermissionDecisionKind.ALLOW_FOR_SESSION
+    || decision === PermissionDecisionKind.TRUST_PROVIDER_SHARE;
   const risk = interaction.request.value.risk;
   return allows && risk !== PermissionRisk.READ_ONLY
     && risk !== PermissionRisk.LOW

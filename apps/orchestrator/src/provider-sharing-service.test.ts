@@ -445,3 +445,82 @@ it("keeps an online-confirmed share usable during transient failures within boun
     await f.close();
   }
 });
+
+it("persists shared-provider credential trust monotonically across refresh, restart, pause, and revocation", async () => {
+  const f = await fixture();
+  try {
+    const intent = await f.apply(f.issue().link);
+    const received = await f.approve(intent.request!.requestId);
+    const identity = {
+      joinId: received.joinId,
+      shareId: received.shareId,
+      memberId: received.memberId,
+      generation: Number(received.generation),
+      hostServerId: received.hostServerId,
+      nativeBackendId: received.nativeBackendId,
+      providerId: received.providerId
+    };
+    expect(f.home().isTrustedForCredentials(identity)).toBe(false);
+
+    // 1. Concurrent refresh returning stale snapshot must NOT overwrite trust saved mid-flight
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve; });
+    let enteredRefresh!: () => void;
+    const inRefresh = new Promise<void>(resolve => { enteredRefresh = resolve; });
+    f.afterRead(async () => {
+      enteredRefresh();
+      await refreshGate;
+    });
+    const pendingRefresh = f.home().refresh(f.authority);
+    await inRefresh;
+    await f.home().trustForCredentials(identity, signal());
+    expect(f.home().isTrustedForCredentials(identity)).toBe(true);
+    releaseRefresh();
+    await pendingRefresh;
+    f.afterRead(undefined);
+    expect(f.home().isTrustedForCredentials(identity)).toBe(true);
+    expect(f.home().received()[0]!.trustedForCredentials).toBe(true);
+
+    // 2. Restart preserves persisted preference once online confirmed again
+    await f.restart();
+    expect(f.home().isTrustedForCredentials(identity)).toBe(false); // cold start is unavailable -> fail closed
+    await f.home().refresh(f.authority);
+    expect(f.home().isTrustedForCredentials(identity)).toBe(true);
+    expect(f.home().listReceived()[0]!.trustedForCredentials).toBe(true);
+
+    // 3. Settings toggle off works and immediately disables credential trust
+    const untrusted = await f.home().setTrustedForCredentials("op-untrust-1", received.joinId, false, f.authority);
+    expect(untrusted.trustedForCredentials).toBe(false);
+    expect(f.home().isTrustedForCredentials(identity)).toBe(false);
+
+    // 4. Pausing blocks enabling trust, while leaving clears saved trust permanently
+    const trustedAgain = await f.home().setTrustedForCredentials("op-trust-2", received.joinId, true, f.authority);
+    expect(trustedAgain.trustedForCredentials).toBe(true);
+    const pausedShare = f.sharing.member(create(contract.SetProviderShareMemberRequestSchema, {
+      operationId: "pause-member", shareId: received.shareId, memberId: received.memberId, generation: BigInt(received.generation), action: "pause"
+    }));
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]!.state).toBe("paused");
+    expect(f.home().isTrustedForCredentials(identity)).toBe(false);
+    await expect(f.home().trustForCredentials(identity, signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(f.home().setTrustedForCredentials("op-trust-paused", received.joinId, true, f.authority)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    // Turning OFF trust while paused is still allowed
+    const clearedWhilePaused = await f.home().setTrustedForCredentials("op-untrust-paused", received.joinId, false, f.authority);
+    expect(clearedWhilePaused.trustedForCredentials).toBe(false);
+
+    // Resume, trust, then leave -> trust must be cleared
+    const pausedMember = pausedShare.members.find(member => member.memberId === received.memberId)!;
+    f.sharing.member(create(contract.SetProviderShareMemberRequestSchema, {
+      operationId: "resume-member", shareId: received.shareId, memberId: pausedMember.memberId, generation: pausedMember.generation, action: "resume"
+    }));
+    await f.home().refresh(f.authority);
+    await f.home().setTrustedForCredentials("op-trust-before-leave", received.joinId, true, f.authority);
+    const left = await f.home().leave("op-leave-trust", received.joinId, f.authority);
+    expect(left.state).toBe("removed");
+    expect(left.trustedForCredentials).toBe(false);
+    expect(f.home().isTrustedForCredentials(identity)).toBe(false);
+  } finally {
+    f.afterRead(undefined);
+    await f.close();
+  }
+});

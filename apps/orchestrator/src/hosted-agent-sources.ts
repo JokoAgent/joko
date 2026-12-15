@@ -121,6 +121,7 @@ export class HostedAgentSources {
   #groupSwitch?: ProviderGroupGuestSwitch;
   #groupStore?: ProviderGroupStore;
   readonly #preparedGroupMembers = new Map<string, string>();
+  readonly #sessionCredentialConsents = new Set<string>();
   readonly #contextGuards = new WeakMap<AdapterContext, () => void>();
   readonly #attachments?: HostedAgentSourceAttachments;
   #closed = false;
@@ -443,6 +444,7 @@ export class HostedAgentSources {
     await Promise.allSettled([...this.#pools.values()].map(({ pool }) => pool.poller.close()).concat([...this.#retiringPollers]));
     this.#pools.clear();
     for (const pool of this.#connectionPools.values()) pool.close(); this.#connectionPools.clear();
+    this.#sessionCredentialConsents.clear();
   }
   /** Drain each original Source lease before retiring the Device transports. */
   releaseTransportSessions(): Promise<void> {
@@ -629,7 +631,13 @@ export class HostedAgentSources {
             workspaceRetirements.delete(context);
           })().finally(() => { delete owner.flight; });
         },
-        deleteWorkspace: async context => { this.#assertContext(context); await this.#attachments?.forget(context.sessionId); },
+        deleteWorkspace: async context => {
+          this.#assertContext(context);
+          for (const key of this.#sessionCredentialConsents) {
+            if (key.startsWith(`${entry.id}\0${context.sessionId}\0`)) this.#sessionCredentialConsents.delete(key);
+          }
+          await this.#attachments?.forget(context.sessionId);
+        },
         prepareInput: (input, context, shadow) => {
           this.#assertContext(context);
           const session = this.#options.store.getSession(context.sessionId).descriptor, target = this.#options.store.getTarget(context.target.id);
@@ -694,6 +702,34 @@ export class HostedAgentSources {
           const peer = context.target.remoteWorkspace ? await captureHostedAgentPeerWorkspace(context, this.#options.remoteExecution ?? missingPeerWorkspace(), () => this.#assertContext(context)) : undefined;
           if (peer) peerWorkspaces.set(mcpKey(context), peer);
           const codexExecutable = peer ? "codex" : await this.#options.resolveCodexExecutable?.(); this.#assertContext(context); pool.assertCurrent();
+          const received = entry.record.received;
+          const sharing = received ? this.#options.sharing : undefined;
+          const consentKey = `${entry.id}\0${context.sessionId}\0${context.generation}`;
+          const receivedMeta = received && sharing
+            ? sharing.listReceived().find(row => row.joinId === received.joinId)
+            : undefined;
+          const credentialConsent = {
+            hasForSession: () => this.#sessionCredentialConsents.has(consentKey),
+            allowForSession: async () => {
+              this.#assertContext(context);
+              pool.assertCurrent();
+              this.#sessionCredentialConsents.add(consentKey);
+            },
+            ...(received && sharing?.isTrustedForCredentials && sharing.trustForCredentials ? {
+              trustShare: {
+                ownerName: receivedMeta?.ownerName || entry.record.deviceName,
+                providerName: receivedMeta?.displayName || received.providerId,
+                isTrusted: () => sharing.isTrustedForCredentials!(received),
+                persistTrust: async (signal: AbortSignal) => {
+                  this.#assertContext(context);
+                  pool.assertCurrent();
+                  await sharing.trustForCredentials!(received, signal);
+                  this.#assertContext(context);
+                  pool.assertCurrent();
+                }
+              }
+            } : {})
+          };
           return { client: pool.client, assertCurrent: pool.assertCurrent, close: captured.close,
             createController: input => createHostedAgentSourceController({ ...input, poller: pool.poller, temporaryRoot: this.#options.temporaryRoot,
               allowClaudeBackgroundCommand: entry.catalog.nativeAdapterKind === "claude-agent-sdk-stdio",
@@ -702,10 +738,13 @@ export class HostedAgentSources {
               seedSearchPathsBeforeInputAliases: entry.catalog.nativeAdapterKind === "pi",
               ...(peer ? { remote: peer } : {}),
               ...(mcps.get(mcpKey(input.context)) ? { mcp: mcps.get(mcpKey(input.context))! } : {}),
+              credentialConsent,
               readPolicy: sourceContext => {
                 const policy = this.#options.readPolicy(sourceContext), authority = resources.authority(sourceContext, input.shadow), attachments = this.#attachments?.authority(sourceContext, input.shadow);
                 const roots = [...authority.approvedRoots, ...(attachments?.files.map((file, index) => ({ id: `input:${index}`, path: file.path, access: "read_only" as const })) ?? [])];
-                return { ...policy, revision: JSON.stringify([policy.revision, authority.revision, attachments?.revision]), approvedRoots: [...policy.approvedRoots,
+                const shareTrusted = received !== undefined && sharing?.isTrustedForCredentials?.(received) === true;
+                return { ...policy, confirmCredentials: policy.confirmCredentials && !shareTrusted,
+                  revision: JSON.stringify([policy.revision, authority.revision, attachments?.revision]), approvedRoots: [...policy.approvedRoots,
                   ...roots.map(root => peer ? { ...root, path: peer.mountPath(root.path, () => { resources.authority(sourceContext, input.shadow); this.#attachments?.authority(sourceContext, input.shadow); }) } : root)] };
               }, aliases: sourceContext => { const aliases = [...resources.authority(sourceContext, input.shadow).aliases, ...(this.#attachments?.authority(sourceContext, input.shadow).aliases ?? [])];
                 return peer ? peer.projectAliases(aliases, () => { resources.authority(sourceContext, input.shadow); this.#attachments?.authority(sourceContext, input.shadow); }) : aliases; },

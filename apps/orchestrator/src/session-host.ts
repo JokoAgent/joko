@@ -25647,6 +25647,7 @@ const CURRENT_PERMISSION_DECISIONS: ReadonlySet<string> = new Set([
   "allow_once",
   "allow_for_turn",
   "allow_for_session",
+  "trust_provider_share",
   "deny_once",
   "deny_for_session",
   "abort_run"
@@ -25681,6 +25682,22 @@ function validatedInteractionDecision(
 }
 
 function validateInteractionRequestDeclaration(payload: InteractionPayload): void {
+  if (payload.kind === "permission") {
+    const advertisesTrust = payload.choices.includes("trust_provider_share");
+    const hasTrustMetadata = payload.sharedProviderTrust !== undefined;
+    if (advertisesTrust || hasTrustMetadata) {
+      if (
+        !payload.id.startsWith("hosted-executor:")
+        || !advertisesTrust
+        || !hasTrustMetadata
+        || payload.sharedProviderTrust.ownerName.trim() === ""
+        || payload.sharedProviderTrust.providerName.trim() === ""
+      ) {
+        throw invalidInteractionDecision("Shared provider credential trust is only allowed on host-owned credential prompts.");
+      }
+    }
+    return;
+  }
   if (payload.kind !== "question") return;
   const declaration = payload as unknown;
   if (!isRecord(declaration)
@@ -25717,6 +25734,7 @@ function validatedPermissionDecision(
     typeof decision !== "string"
     || !CURRENT_PERMISSION_DECISIONS.has(decision)
     || !payload.choices.includes(decision)
+    || (decision === "trust_provider_share" && (!payload.id.startsWith("hosted-executor:") || payload.sharedProviderTrust === undefined))
   ) {
     throw invalidInteractionDecision("Permission response is not one of the currently advertised decisions.");
   }

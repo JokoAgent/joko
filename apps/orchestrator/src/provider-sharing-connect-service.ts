@@ -38,7 +38,8 @@ export function createProviderSharingConnectService(options: ProviderSharingConn
     applyProviderShare: (request, context) => owner(context, async authority => create(contract.ApplyProviderShareResponseSchema, { intent: await options.home.apply(request, authority) })),
     refreshProviderSharing: (_request, context) => owner(context, async authority => { await options.home.refresh(authority); await options.host.reconcile(); return list(); }),
     withdrawProviderShare: (request, context) => owner(context, async authority => create(contract.WithdrawProviderShareResponseSchema, { intent: await options.home.withdraw(request.operationId, request.applicationId, authority) })),
-    leaveReceivedProviderShare: (request, context) => owner(context, async authority => create(contract.LeaveReceivedProviderShareResponseSchema, { received: await options.home.leave(request.operationId, request.joinId, authority) }))
+    leaveReceivedProviderShare: (request, context) => owner(context, async authority => create(contract.LeaveReceivedProviderShareResponseSchema, { received: await options.home.leave(request.operationId, request.joinId, authority) })),
+    setReceivedProviderShareTrust: (request, context) => owner(context, async authority => create(contract.SetReceivedProviderShareTrustResponseSchema, { received: await options.home.setTrustedForCredentials(request.operationId, request.joinId, request.trusted, authority) }))
   };
 }
 /** The sole public control surface for foreign Provider credentials. The

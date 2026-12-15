@@ -53,6 +53,12 @@ export interface HostedAgentExecutorOptions {
   readonly credentialConsent?: {
     readonly hasForSession: () => boolean;
     readonly allowForSession: () => Promise<void>;
+    readonly trustShare?: {
+      readonly ownerName: string;
+      readonly providerName: string;
+      readonly isTrusted: () => boolean;
+      readonly persistTrust: (signal: AbortSignal) => Promise<void>;
+    };
   };
 }
 export type NativeExecutorAction = { readonly kind: "read"; readonly path: string; readonly scope?: "tree" }
@@ -511,7 +517,8 @@ export class HostedAgentExecutor {
     if (delegated?.verdict === "block" || delegated?.unavailable) throw new HostedAgentExecutorError("ACCESS_DENIED");
     const commandOptions = { cwd: String(call.args.cwd ?? this.#options.context.target.workspaceRoot), platform: this.#options.remote?.authority.pathStyle === "win32" ? "win32" : this.#options.remote ? "linux" : process.platform,
       resolveFilePath: (operand: string, cwd: string) => this.#options.remote ? this.#workspace.resolve(operand, cwd) : realPathOrAncestor(this.#workspace.resolve(operand, cwd)) };
-    let credential = policy.confirmCredentials && !this.#options.credentialConsent?.hasForSession() && (call.name === "bash"
+    const trustShare = this.#options.credentialConsent?.trustShare;
+    let credential = policy.confirmCredentials && trustShare?.isTrusted() !== true && !this.#options.credentialConsent?.hasForSession() && (call.name === "bash"
       ? isShareCredentialCommand(String(call.args.command), this.#workspace.allRoots(), commandOptions)
       : protectedMatch || isShareCredentialPath(String(call.args.path ?? "")) || isShareCredentialPath(requestedPath ?? ""));
     if (credential && call.name === "bash" && !this.#options.remote) {
@@ -534,12 +541,21 @@ export class HostedAgentExecutor {
       const summaryInput = ["write", "edit"].includes(call.name) ? { path: call.args.path } : call.args;
       const summary = credential ? "This operation may expose task credentials to the shared Provider's computer. Confirm it on this task's computer.\n" + redactSecrets(JSON.stringify(summaryInput)).slice(0, 8192)
         : `Allow ${call.name} on the task's computer?\n${redactSecrets(JSON.stringify(summaryInput)).slice(0, 8192)}`;
+      const canTrustShare = credential && trustShare !== undefined && !trustShare.isTrusted()
+        && trustShare.ownerName.trim() !== "" && trustShare.providerName.trim() !== "";
+      const choices = canTrustShare
+        ? ["allow_once", "allow_for_session", "trust_provider_share", "deny_once"]
+        : credential && this.#options.credentialConsent
+          ? ["allow_once", "allow_for_session", "deny_once"]
+          : ["allow_once", "deny_once"];
       const decision = await this.#options.context.requestInteraction({ id: `hosted-executor:${this.#options.context.generation}:${randomUUID()}`,
         kind: "permission", title: credential ? "Allow credential access" : "Allow task operation", toolName: call.name, summary,
-        risk: credential || risk === "dangerous" ? "high" : "medium", choices: credential && this.#options.credentialConsent
-          ? ["allow_once", "allow_for_session", "deny_once"] : ["allow_once", "deny_once"] }, { signal });
+        ...(canTrustShare ? { sharedProviderTrust: { ownerName: trustShare.ownerName.trim(), providerName: trustShare.providerName.trim() } } : {}),
+        risk: credential || risk === "dangerous" ? "high" : "medium", choices }, { signal });
       assert();
-      if (credential && decision.kind === "selected" && decision.value === "allow_for_session" && this.#options.credentialConsent) {
+      if (canTrustShare && decision.kind === "selected" && decision.value === "trust_provider_share") {
+        await trustShare.persistTrust(signal); assert();
+      } else if (credential && decision.kind === "selected" && decision.value === "allow_for_session" && this.#options.credentialConsent) {
         await this.#options.credentialConsent.allowForSession(); assert();
       } else if (!(decision.kind === "confirmed" && decision.confirmed || decision.kind === "selected" && decision.value === "allow_once")) throw new HostedAgentExecutorError("ACCESS_DENIED");
       if (this.#approvals.size >= 256) this.#approvals.delete(this.#approvals.keys().next().value!);

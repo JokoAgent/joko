@@ -19,9 +19,10 @@ function fixture() {
   const preview = vi.fn(async () => create(contract.PreviewProviderShareResponseSchema, { preview: { providerName: "Foreign Provider", owner: { name: "Issuer" }, hostServerId: "foreign-home", state: "unused", expiresAtMs: BigInt(Date.now() + 300_000) } }));
   const apply = vi.fn(async () => create(contract.ApplyProviderShareResponseSchema, { intent: { status: "unknown" } }));
   const insights = vi.fn(async () => create(contract.GetReceivedProviderShareInsightsResponseSchema));
-  const api = { list, refresh, createLink, decide, member, reshare, preview, apply, insights, withdraw: vi.fn(), leave: vi.fn() } as unknown as contract.ProviderSharingApi;
+  const setTrust = vi.fn(async () => create(contract.SetReceivedProviderShareTrustResponseSchema));
+  const api = { list, refresh, createLink, decide, member, reshare, preview, apply, insights, setTrust, withdraw: vi.fn(), leave: vi.fn() } as unknown as contract.ProviderSharingApi;
   const catalog = create(contract.GetHostedAgentCatalogResponseSchema, { remoteControlEnabled: true, backends: [{ backendId: "native", displayName: "Native", providers: [{ providerId: "provider", displayName: "Provider", connected: true, remoteInvocationEnabled: true, models: [{ key: { providerId: "provider", modelId: "model" } }] }] }] });
-  return { api, catalog, list, refresh, createLink, decide, member, reshare, preview, apply, insights };
+  return { api, catalog, list, refresh, createLink, decide, member, reshare, preview, apply, insights, setTrust };
 }
 async function mount(f: ReturnType<typeof fixture>, nodeKey = "home") {
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
@@ -85,4 +86,23 @@ it("shows each anonymous quota window and its balance in the accepted Provider's
   expect(rows).toEqual(expect.arrayContaining(["Account 1: Available", "Weekly · Remaining 30.0% · 10080 min", "Fast · Remaining 97.5%",
     "Balance 4.50 CNY", "Account 2: Available", "Remaining 55.0%"]));
   expect(rows.filter(row => row?.includes("30.0%"))).toHaveLength(1);
+});
+
+it("toggles received share credential trust in Settings and blocks enabling when paused", async () => {
+  const f = fixture();
+  f.list.mockResolvedValue(create(contract.ListProviderSharesResponseSchema, {
+    received: [
+      { joinId: "active-join", providerName: "Shared Claude", owner: { name: "Magi" }, hostServerId: "peer-1", state: "active", trustedForCredentials: false },
+      { joinId: "paused-join", providerName: "Paused Codex", owner: { name: "Alex" }, hostServerId: "peer-2", state: "paused", trustedForCredentials: false }
+    ]
+  }));
+  const { container } = await mount(f);
+  await act(async () => button(container, "Received").click());
+  const checkboxes = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(checkboxes).toHaveLength(2);
+  expect(checkboxes[0]!.checked).toBe(false);
+  expect(checkboxes[0]!.disabled).toBe(false);
+  expect(checkboxes[1]!.disabled).toBe(true);
+  await act(async () => { checkboxes[0]!.click(); });
+  expect(f.setTrust).toHaveBeenCalledWith(expect.any(String), "active-join", true, expect.any(AbortSignal));
 });

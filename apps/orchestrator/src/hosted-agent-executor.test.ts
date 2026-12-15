@@ -273,3 +273,83 @@ it("stops publishing native command output when its admitted policy changes", as
   expect(Buffer.concat(streamed).toString()).toBe("first progress\n");
   expect(f.gate.snapshot()).toEqual({ running: 0, queued: 0 });
 });
+
+it("offers shared-provider trust on credential prompts, persists trust without leaking session consent, and re-prompts when untrusted", async () => {
+  const f = await fixture();
+  await writeFile(join(f.task, ".env"), "SECRET_TOKEN=top-secret");
+  let sessionAllowed = false;
+  let shareTrusted = false;
+  let persistCalls = 0;
+  let persistError: Error | undefined;
+  const executor = new HostedAgentExecutor({
+    context: f.context,
+    virtualRoot: f.agent,
+    readPolicy: () => ({ revision: "shared-policy", permissionMode: "bypassPermissions", planMode: false, approvedRoots: [], confirmCredentials: true }),
+    assertCurrent: () => undefined,
+    credentialConsent: {
+      hasForSession: () => sessionAllowed,
+      allowForSession: async () => { sessionAllowed = true; },
+      trustShare: {
+        ownerName: "Magi",
+        providerName: "Anthropic",
+        isTrusted: () => shareTrusted,
+        persistTrust: async () => {
+          persistCalls += 1;
+          if (persistError) throw persistError;
+          shareTrusted = true;
+        }
+      }
+    }
+  });
+  let seq = 0;
+  const readEnv = async () => {
+    const callId = `trust-call-${++seq}`;
+    const path = join(f.agent, ".env");
+    await executor.execute({ format: 1, callId, requestId: `${callId}:1`, operation: "tool.begin", payload: { name: "read", input: { path } } });
+    try {
+      return await executor.execute({ format: 1, callId, requestId: `${callId}:2`, operation: "fs.read", payload: { path } });
+    } finally {
+      await executor.execute({ format: 1, callId, requestId: `${callId}:3`, operation: "tool.end", payload: {} }).catch(() => undefined);
+    }
+  };
+  try {
+    // 1. Fail closed if persistTrust rejects (e.g. share paused or revoked before commit)
+    persistError = new Error("Share revoked");
+    f.setAnswer(async question => {
+      expect(question).toMatchObject({
+        kind: "permission",
+        title: "Allow credential access",
+        sharedProviderTrust: { ownerName: "Magi", providerName: "Anthropic" },
+        choices: ["allow_once", "allow_for_session", "trust_provider_share", "deny_once"]
+      });
+      return { kind: "selected", value: "trust_provider_share" };
+    });
+    await expect(readEnv()).rejects.toThrow(/Share revoked|executor rejected/iu);
+    expect(shareTrusted).toBe(false);
+    expect(sessionAllowed).toBe(false);
+
+    // 2. Selecting trust_provider_share persists share trust and does NOT leak into sessionAllowed
+    persistError = undefined;
+    const first = await readEnv();
+    expect(Buffer.from(String(first.data), "base64").toString("utf8")).toBe("SECRET_TOKEN=top-secret");
+    expect(persistCalls).toBe(2);
+    expect(shareTrusted).toBe(true);
+    expect(sessionAllowed).toBe(false);
+
+    // 3. Subsequent read skips prompt while trusted
+    const askedBefore = f.questions.length;
+    await readEnv();
+    expect(f.questions).toHaveLength(askedBefore);
+
+    // 4. Untrusting in Settings immediately prompts again (since sessionAllowed stayed false)
+    shareTrusted = false;
+    f.setAnswer(async () => ({ kind: "selected", value: "allow_for_session" }));
+    await readEnv();
+    expect(f.questions).toHaveLength(askedBefore + 1);
+    expect(sessionAllowed).toBe(true);
+    expect(shareTrusted).toBe(false);
+    expect(persistCalls).toBe(2);
+  } finally {
+    executor.dispose();
+  }
+});

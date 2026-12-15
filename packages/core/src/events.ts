@@ -690,6 +690,8 @@ export type InteractionPayload =
       readonly summary: string;
       /** Owner-facing context for this guest turn. Never use these display fields as authority. */
       readonly guestMemory?: { readonly displayName: string; readonly scopes: readonly ("user" | "project")[] };
+      /** Host-owned display context for a shared-provider credential prompt. Never use as authority. */
+      readonly sharedProviderTrust?: { readonly ownerName: string; readonly providerName: string };
       readonly risk: "low" | "medium" | "high";
       readonly choices: readonly string[];
     }

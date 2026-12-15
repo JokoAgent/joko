@@ -462,20 +462,45 @@ function PermissionDecision({ disabled, interaction, onResolve, t }: { readonly 
   if (interaction.options.length === 0) {
     return <p className="interaction-empty" role="status">{t("interaction.noPermissionDecisions")}</p>;
   }
-  return <div className="decision-options">{interaction.options.map((option) => {
-    const denying = option.id === "4" || option.id === "5" || option.id === "6" || option.label.toLowerCase().includes("deny") || option.label.toLowerCase().includes("stop");
-    const localized = permissionDecision(option.id, option.label, option.description, t);
-    return <button type="button" disabled={disabled} className={cx("decision-option", denying ? "decision-option--deny" : "decision-option--allow")} key={option.id} onClick={() => onResolve(option.id)}><span>{denying ? <X aria-hidden="true" /> : <Check aria-hidden="true" />}</span><div><strong>{localized.label}</strong><p>{localized.description}</p></div></button>;
-  })}</div>;
+  const trust = interaction.sharedProviderTrust;
+  return <>
+    {trust !== undefined && <div className="permission-trust-notice" role="note">
+      <Shield aria-hidden="true" />
+      <div>
+        <strong>{t("interaction.sharedProviderTrustTitle", { owner: trust.ownerName, provider: trust.providerName })}</strong>
+        <p>{t("interaction.sharedProviderTrustBody", { owner: trust.ownerName, provider: trust.providerName })}</p>
+      </div>
+    </div>}
+    <div className="decision-options">{interaction.options.map((option) => {
+      const denying = option.id === "4" || option.id === "5" || option.id === "6" || option.label.toLowerCase().includes("deny") || option.label.toLowerCase().includes("stop");
+      const trustOption = option.id === "7";
+      const localized = permissionDecision(option.id, option.label, option.description, t, trust);
+      return <button type="button" disabled={disabled} className={cx("decision-option", denying ? "decision-option--deny" : trustOption ? "decision-option--trust" : "decision-option--allow")} key={option.id} onClick={() => onResolve(option.id)}><span>{denying ? <X aria-hidden="true" /> : trustOption ? <Shield aria-hidden="true" /> : <Check aria-hidden="true" />}</span><div><strong>{localized.label}</strong><p>{localized.description}</p></div></button>;
+    })}</div>
+  </>;
 }
 
-function permissionDecision(id: string, fallbackLabel: string, fallbackDescription: string | undefined, t: Translator): { readonly label: string; readonly description: string } {
+function permissionDecision(
+  id: string,
+  fallbackLabel: string,
+  fallbackDescription: string | undefined,
+  t: Translator,
+  trust?: InteractionView["sharedProviderTrust"]
+): { readonly label: string; readonly description: string } {
   if (id === "1") return { label: t("interaction.allowOnce"), description: t("interaction.allowHelp") };
   if (id === "2") return { label: t("interaction.allowTurn"), description: t("interaction.allowTurnHelp") };
   if (id === "3") return { label: t("interaction.allowTask"), description: t("interaction.allowTaskHelp") };
   if (id === "4") return { label: t("interaction.deny"), description: t("interaction.denyHelp") };
   if (id === "5") return { label: t("interaction.denyTask"), description: t("interaction.denyTaskHelp") };
   if (id === "6") return { label: t("interaction.stopTask"), description: t("interaction.stopTaskHelp") };
+  if (id === "7") {
+    return {
+      label: t("interaction.trustProviderShare"),
+      description: trust === undefined
+        ? t("interaction.trustProviderShareHelpGeneric")
+        : t("interaction.trustProviderShareHelp", { owner: trust.ownerName, provider: trust.providerName })
+    };
+  }
   return { label: fallbackLabel, description: fallbackDescription ?? t("interaction.chooseHelp") };
 }
 
@@ -891,7 +916,7 @@ function findDecisionOption(
     const option = options.find((candidate) => candidate.id === id);
     if (option !== undefined) return option;
   }
-  return options.find((option) => fallback.test(option.label.toLocaleLowerCase()));
+  return options.find((option) => option.id !== "7" && fallback.test(option.label.toLocaleLowerCase()));
 }
 
 function findPlanDecisionOption(

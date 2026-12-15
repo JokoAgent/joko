@@ -396,3 +396,56 @@ it("renders a 0px neutral recommended badge for (Recommended) / （推荐） opt
     host.remove();
   }
 });
+
+it("displays the shared-provider credential trust notice and requires high-risk confirmation before resolving TRUST_PROVIDER_SHARE", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onResolve = vi.fn(async () => true);
+  const sharedPermission = create(InteractionSchema, {
+    interactionId: "hosted-executor:2:mobile-trust",
+    kind: InteractionKind.PERMISSION,
+    state: InteractionState.PENDING,
+    backendId: "shared-provider-1",
+    targetId: "target",
+    sessionId: "task",
+    generation: 2n,
+    version: { revision: { value: 3n }, generation: 2n },
+    request: {
+      case: "permission",
+      value: {
+        title: "Allow credential access",
+        explanation: "Read .env on this computer",
+        risk: PermissionRisk.HIGH,
+        sharedProviderTrust: { ownerName: "Magi", providerName: "Anthropic" },
+        allowedDecisions: [
+          PermissionDecisionKind.ALLOW_ONCE,
+          PermissionDecisionKind.ALLOW_FOR_SESSION,
+          PermissionDecisionKind.TRUST_PROVIDER_SHARE,
+          PermissionDecisionKind.DENY_ONCE
+        ]
+      }
+    }
+  });
+  const button = (label: string) => Array.from(host.querySelectorAll("button")).find(candidate => candidate.getAttribute("aria-label") === label)!;
+  try {
+    await act(async () => {
+      root.render(<MobileInteractionSheet visible profileId="profile" interactions={[sharedPermission]} busy={false} colors={colors}
+        locale="en" onSelect={() => undefined} onMinimize={() => undefined} onResolve={onResolve}
+        onDismiss={async () => true} onError={() => undefined} />);
+    });
+    expect(host.textContent).toContain("Shared provider from Magi (Anthropic)");
+    expect(host.textContent).toContain("Provider sharing settings");
+    await act(async () => button("Trust & allow").click());
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(host.textContent).toContain(mobileMessage("en", "interaction.highRiskBody"));
+    await act(async () => button("Trust & allow").click());
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith(sharedPermission, {
+      kind: "permission",
+      decision: PermissionDecisionKind.TRUST_PROVIDER_SHARE
+    });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

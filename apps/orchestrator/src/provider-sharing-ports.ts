@@ -9,6 +9,7 @@ export interface ProviderSharingReceivedIdentity {
 export interface ProviderSharingReceivedEntry extends ProviderSharingReceivedIdentity {
   readonly backendId: string; readonly displayName: string; readonly ownerName: string;
   readonly models: readonly ProviderModel[]; readonly state: "active" | "paused" | "unavailable" | "removed"; readonly sourceNodeId: string;
+  readonly trustedForCredentials?: boolean;
 }
 export interface ProviderSharingRecipient {
   readonly shareId: string; readonly memberId: string; readonly generation: number; readonly name: string; readonly avatarUrl: string | null;
@@ -25,6 +26,8 @@ export interface ProviderSharingDirectoryPort {
   captureNative(identity: ProviderSharingReceivedIdentity, sourceDeviceId: string, recipient?: ProviderSharingRecipient): {
     readonly client: HostedAgentConnectClient; assertCurrent(): void; close(runId: string, signal: AbortSignal): Promise<void>;
   };
+  isTrustedForCredentials?(identity: ProviderSharingReceivedIdentity): boolean;
+  trustForCredentials?(identity: ProviderSharingReceivedIdentity, signal?: AbortSignal): Promise<void>;
 }
 export function providerSharingBackendId(joinId: string, nativeBackendId: string): string {
   return "shared-provider-" + createHash("sha256").update(JSON.stringify([joinId, nativeBackendId])).digest("hex").slice(0, 32);

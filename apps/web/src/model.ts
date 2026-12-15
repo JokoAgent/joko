@@ -2298,6 +2298,7 @@ export interface InteractionView {
   readonly prefill?: string;
   readonly risk?: "read" | "low" | "medium" | "high" | "critical";
   readonly permissionSubject?: PermissionSubjectView;
+  readonly sharedProviderTrust?: { readonly ownerName: string; readonly providerName: string };
   readonly createdAt: number;
   readonly expiresAt?: number;
 }

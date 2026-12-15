@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
 import { ModelOutputModality, QueueInputDispatchOutcome } from "@joko/contracts";
-import { CapabilitySupport, PermissionMode, ProviderApiCompatibility, ProviderConfigurationField, WorkspaceLocationSchema, capabilityNames } from "@joko/contracts";
+import { CapabilitySupport, PermissionDecisionKind, PermissionMode, ProviderApiCompatibility, ProviderConfigurationField, WorkspaceLocationSchema, capabilityNames } from "@joko/contracts";
 import { AuthenticationState, BackgroundTaskState, CompactionState, ContextRebuildReason, EventSchema, InlineTextRangeSchema, InputContentSchema, InputMentionRangeSchema, InstallationState, InteractionState, MessageInputDelivery, ModelPriceSource, QueueSourceKind, ResourceUsageActivity, ReviewFreshnessState, RetryState, RunState, ScheduleExecutionMode, ScheduleFireSource, ScheduleRunPhase, ScheduleSessionMode, ToolCallOutputMode } from "@joko/contracts";
 import type { EventPayload, PiEventMetadata, PromptInput, ProviderModel, RunUsageSummary, SubagentRunDetail, SubagentTranscriptEntry } from "@joko/core";
 import { OperationConflictError, type ArtifactRecord, type InteractionRecord, type PersistedEvent, type PersistedSessionEvent, type QueueItemRecord, type ScheduleRecord, type ScheduleRunRecord, type StoredAttempt, type StoredBackend, type StoredRun, type StoredSession } from "@joko/store";
@@ -2568,6 +2568,38 @@ describe("proto mapper", () => {
       const proto = toProtoInteraction({ ...base, decision }, { backendId: "pi", targetId: "target-1" });
       expect(fromProtoInteractionDecision(proto.resolution!)).toEqual({ kind: "decision", value: expected });
     }
+  });
+
+  it("round-trips shared-provider credential trust metadata and TRUST_PROVIDER_SHARE decision", () => {
+    const interaction: InteractionRecord = {
+      id: "hosted-executor:2:trust-1",
+      sessionId: "session-1",
+      generation: 2,
+      kind: "permission",
+      status: "resolved",
+      payload: {
+        id: "hosted-executor:2:trust-1",
+        kind: "permission",
+        title: "Allow credential access",
+        toolName: "read",
+        summary: "Read .env",
+        sharedProviderTrust: { ownerName: "Magi", providerName: "Anthropic" },
+        risk: "high",
+        choices: ["allow_once", "allow_for_session", "trust_provider_share", "deny_once"]
+      },
+      decision: { kind: "selected", value: "trust_provider_share" },
+      createdAt: 1_000,
+      resolvedAt: 2_000,
+      revision: 3n
+    };
+    const proto = toProtoInteraction(interaction, { backendId: "shared-provider-1", targetId: "target-1" });
+    expect(proto.request.case).toBe("permission");
+    if (proto.request.case === "permission") {
+      expect(proto.request.value.sharedProviderTrust).toMatchObject({ ownerName: "Magi", providerName: "Anthropic" });
+      expect(proto.request.value.allowedDecisions).toContain(PermissionDecisionKind.TRUST_PROVIDER_SHARE);
+    }
+    expect(fromProtoInteraction(proto, "trace-trust").payload).toEqual(interaction.payload);
+    expect(fromProtoInteractionDecision(proto.resolution!)).toEqual({ kind: "decision", value: "trust_provider_share" });
   });
 
   it("round-trips typed multi-field questions and all three Pi plan review decisions", () => {

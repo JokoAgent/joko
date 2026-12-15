@@ -353,6 +353,18 @@ function PermissionRequest({ interaction, disabled, colors, locale, onResolve }:
       <Text style={[sheetStyles.riskText, { color: riskDanger ? "#fff" : colors.ink }]}>{mobilePermissionRiskLabel(request.risk, locale)}</Text>
     </View>
     {request.explanation.trim() !== "" && <Text selectable style={[sheetStyles.body, { color: colors.ink }]}>{request.explanation}</Text>}
+    {request.sharedProviderTrust && request.sharedProviderTrust.ownerName.trim() !== "" && request.sharedProviderTrust.providerName.trim() !== "" && <View
+      style={[sheetStyles.detailCard, { borderColor: colors.border, backgroundColor: colors.background }]}>
+      <Text style={[sheetStyles.detailLabel, { color: colors.accent }]}>
+        {mobileMessage(locale, "interaction.sharedProviderTrustTitle", {
+          owner: request.sharedProviderTrust.ownerName,
+          provider: request.sharedProviderTrust.providerName
+        })}
+      </Text>
+      <Text style={[sheetStyles.body, { color: colors.ink }]}>
+        {mobileMessage(locale, "interaction.sharedProviderTrustBody")}
+      </Text>
+    </View>}
     {details.length > 0 && <View style={[sheetStyles.detailCard, { borderColor: colors.border, backgroundColor: colors.background }]}>
       {details.map((detail, index) => <View key={`${detail.label}:${index}`} style={sheetStyles.detailRow}>
         <Text style={[sheetStyles.detailLabel, { color: colors.muted }]}>{detail.label}</Text>

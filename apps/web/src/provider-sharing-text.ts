@@ -14,6 +14,8 @@ export function providerSharingText(language = "en") {
     paste: zh ? "粘贴邀请链接" : "Paste invitation link", preview: zh ? "预览邀请" : "Preview invitation", apply: zh ? "提交申请" : "Submit application",
     applicationRule: zh ? "提交后链接立即锁定。申请保留 24 小时，须经发行者对码并同意。" : "Submitting immediately locks the link. The application lasts 24 hours and requires the issuer to compare the digits and approve.",
     withdraw: zh ? "撤回申请" : "Withdraw application", leave: zh ? "退出分享" : "Leave share",
+    trustOwner: zh ? "信任对方（跳过敏感凭据确认）" : "Trust this owner (skip sensitive credential prompts)",
+    trustOwnerHint: zh ? "在本机使用此分享供应商时，不再反复弹出敏感凭据读取确认；随时可在此关闭。" : "Skip repeated sensitive credential prompts on this computer for this shared provider. You can turn this off anytime.",
     from: (name: string, node: string) => zh ? `来自 ${name} · ${node}` : `From ${name} · ${node}`,
     reshare: (member: string, recipient: string) => zh ? `${member} 希望再分享给 ${recipient}` : `${member} wants to share with ${recipient}`,
     models: (count: number) => zh ? `${count} 个可用模型，可在任务模型来源中选择。` : `${count} models available in the task model sources.`,

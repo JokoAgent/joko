@@ -4,7 +4,7 @@ import type { AdapterContext, BlobRef, NativeSessionBinding, PromptInput, ToolCa
 import type { HostedAgentSourceController } from "@joko/adapter-hosted";
 import type { CommandConcurrencyGate } from "@joko/runtime-governance";
 import { HostedAgentController, type HostedAgentOperationOwner } from "./hosted-agent-controller.js";
-import { HostedAgentExecutor, type HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
+import { HostedAgentExecutor, type HostedAgentExecutorOptions, type HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
 import type { HostedAgentPoller } from "./hosted-agent-poller.js";
 import { HostedAgentCodexExecServerRelay } from "./hosted-agent-codex-relay.js";
 import { openHostedCodexHttp, type HostedCodexHttpRequest } from "./hosted-agent-codex-http.js";
@@ -37,6 +37,7 @@ export function createHostedAgentSourceController(options: {
   readonly readBlob?: (blob: BlobRef, context: AdapterContext) => Promise<Uint8Array>;
   readonly resolveProxy?: HostedAgentClaudeWebFetchOptions["resolveProxy"];
   readonly environmentProxyForTarget?: HostedAgentClaudeWebFetchOptions["environmentProxyForTarget"];
+  readonly credentialConsent?: HostedAgentExecutorOptions["credentialConsent"];
 }): HostedAgentSourceController {
   const owners = new Map<string, HostedAgentOperationOwner>(), port = options.poller.attach(options.runId,
     () => nativeRelay?.busy === true || claudeExecutor.busy);
@@ -51,6 +52,7 @@ export function createHostedAgentSourceController(options: {
     ...(options.inputFiles === undefined ? {} : { inputFiles: () => options.inputFiles!(context) }),
     readPolicy: () => options.readPolicy(context), assertCurrent: () => { options.assertContext(context); options.assertCurrent(); },
     ...(options.reviewTool === undefined ? {} : { reviewTool: (call, signal, assertCurrent, policy) => options.reviewTool!(context, call, signal, assertCurrent, policy) }),
+    ...(options.credentialConsent === undefined ? {} : { credentialConsent: options.credentialConsent }),
     ...(options.commandConcurrencyGate === undefined ? {} : { commandConcurrencyGate: options.commandConcurrencyGate }) });
   const initialExecutor = executor(options.context);
   const lifetime = new AbortController();

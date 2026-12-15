@@ -40,7 +40,8 @@ export function createProviderSharingApi(rpc: ProviderSharingRpc, assertCurrent:
     preview: (link: string, signal: AbortSignal) => call(signal, active => rpc.previewProviderShare({ link }, { signal: active })),
     apply: (input: Parameters<typeof rpc.applyProviderShare>[0], signal: AbortSignal) => call(signal, active => rpc.applyProviderShare(input, { signal: active })),
     withdraw: (operationId: string, applicationId: string, signal: AbortSignal) => call(signal, active => rpc.withdrawProviderShare({ operationId, applicationId }, { signal: active })),
-    leave: (operationId: string, joinId: string, signal: AbortSignal) => call(signal, active => rpc.leaveReceivedProviderShare({ operationId, joinId }, { signal: active }))
+    leave: (operationId: string, joinId: string, signal: AbortSignal) => call(signal, active => rpc.leaveReceivedProviderShare({ operationId, joinId }, { signal: active })),
+    setTrust: (operationId: string, joinId: string, trusted: boolean, signal: AbortSignal) => call(signal, active => rpc.setReceivedProviderShareTrust({ operationId, joinId, trusted }, { signal: active }))
   };
 }
 export type ProviderSharingApi = ReturnType<typeof createProviderSharingApi>;

@@ -133,6 +133,15 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, language, initi
       </article>)}
       {value?.received.map(row => <article className="settings-card" key={row.joinId}><h4>{row.providerName}</h4><p>{text.from(row.owner?.name ?? "", row.hostServerId)}</p>
         <Pill>{text.state(row.state)}</Pill>{row.state === "active" && <p>{text.models(row.models.length)}</p>}
+        {row.state !== "removed" && <div className="provider-sharing-person">
+          <label className="provider-sharing-compare"><input type="checkbox" checked={row.trustedForCredentials === true}
+            disabled={disabled || (!row.trustedForCredentials && row.state !== "active")}
+            onChange={event => {
+              const trusted = event.target.checked;
+              void action(async signal => { await api.setTrust(randomUuid(), row.joinId, trusted, signal); });
+            }} />{text.trustOwner}</label>
+          <p>{text.trustOwnerHint}</p>
+        </div>}
         <ProviderSharingInsights key={`${row.joinId}:${row.generation}:${row.accessRevision}:${row.state}`} api={api} joinId={row.joinId} language={language}
           disabled={row.state === "removed" || row.state === "paused"} />
         {row.state !== "removed" && <Button disabled={disabled} onClick={() => void action(async signal => { await api.leave(randomUuid(), row.joinId, signal); })}>{text.leave}</Button>}
