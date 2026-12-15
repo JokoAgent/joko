@@ -414,6 +414,8 @@ async function runNativeScenario(): Promise<void> {
   await verifyAndroidToolFocus();
   await completeStep();
   await beginStep("task-actions-menu");
+  await waitNode((node) => node.contentDescription === "Files" && node.enabled && node.clickable,
+    "authorized Files action in the original task header", 45_000);
   await tap("Task actions");
   await inspectTaskActions(screenWidth);
   await tap("Cancel");
