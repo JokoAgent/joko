@@ -2,6 +2,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 const en = {
   stoppedTurn: "Previous turn stopped", noTurn: "No previous turn was running", stopRequested: "Stop requested", stopUnconfirmed: "Previous turn stop unconfirmed",
   executionComputer: "Execution computer", leadComputer: "Lead computer", workingDirectory: "Working directory on the execution computer (optional)",
+  partner: "Execution Partner (optional)", noPartner: "None (standard worker)",
   pairedSend: "Assign work", interruptWorker: "Interrupt and assign", stopWorker: "Stop turn", releaseWorker: "Release worker", releaseBody: "Release {name} from this team?",
   retryWorker: "Retry original command", offline: "Offline", online: "Online", released: "Released",
   sourceFrom: "Worker for {device}", sourceEnded: "Collaboration ended · {device}", sourceUnknown: "another computer",
@@ -25,6 +26,7 @@ type Copy = { readonly [K in keyof typeof en]: string };
 const zhCN: Copy = {
   stoppedTurn: "原轮次已停止", noTurn: "原先没有正在运行的轮次", stopRequested: "已请求停止", stopUnconfirmed: "原轮次是否停止尚未确认",
   executionComputer: "执行电脑", leadComputer: "Lead 所在电脑", workingDirectory: "执行电脑上的工作目录（可选）",
+  partner: "执行机伙伴（可选）", noPartner: "无（普通 Worker）",
   pairedSend: "派工", interruptWorker: "中断并派工", stopWorker: "停止当前轮次", releaseWorker: "解除 Worker", releaseBody: "要解除 {name} 与团队的绑定吗？",
   retryWorker: "重试原指令", offline: "离线", online: "在线", released: "已解除",
   sourceFrom: "来自{device}的协作", sourceEnded: "协作已结束 · {device}", sourceUnknown: "另一台电脑",
@@ -43,6 +45,7 @@ const zhCN: Copy = {
 const zhTW: Copy = {
   stoppedTurn: "原回合已停止", noTurn: "先前沒有執行中的回合", stopRequested: "已要求停止", stopUnconfirmed: "原回合是否停止尚未確認",
   executionComputer: "執行電腦", leadComputer: "Lead 所在電腦", workingDirectory: "執行電腦上的工作目錄（選填）",
+  partner: "執行機夥伴（選填）", noPartner: "無（一般 Worker）",
   pairedSend: "指派工作", interruptWorker: "中斷並指派工作", stopWorker: "停止目前回合", releaseWorker: "解除 Worker", releaseBody: "解除 {name} 與團隊的連結？",
   retryWorker: "重試原指令", offline: "離線", online: "上線", released: "已解除",
   sourceFrom: "來自{device}的協作", sourceEnded: "協作已結束 · {device}", sourceUnknown: "另一台電腦",
@@ -61,6 +64,7 @@ const zhTW: Copy = {
 const ja: Copy = {
   stoppedTurn: "前のターンは停止済み", noTurn: "実行中のターンなし", stopRequested: "停止要求済み", stopUnconfirmed: "前のターンの停止は未確認",
   executionComputer: "実行コンピューター", leadComputer: "Lead のコンピューター", workingDirectory: "実行コンピューターの作業ディレクトリ（任意）",
+  partner: "実行機のパートナー（任意）", noPartner: "なし（通常の Worker）",
   pairedSend: "仕事を割り当てる", interruptWorker: "中断して割り当てる", stopWorker: "ターンを停止", releaseWorker: "Worker を解除", releaseBody: "{name} をチームから解除しますか？",
   retryWorker: "元のコマンドを再試行", offline: "オフライン", online: "オンライン", released: "解除済み",
   sourceFrom: "{device} のワーカー", sourceEnded: "協働終了 · {device}", sourceUnknown: "別のコンピューター",
@@ -79,6 +83,7 @@ const ja: Copy = {
 const ko: Copy = {
   stoppedTurn: "이전 턴 중지됨", noTurn: "실행 중이던 턴 없음", stopRequested: "중지 요청됨", stopUnconfirmed: "이전 턴 중지 여부 미확인",
   executionComputer: "실행 컴퓨터", leadComputer: "Lead 컴퓨터", workingDirectory: "실행 컴퓨터의 작업 디렉터리(선택 사항)",
+  partner: "실행 컴퓨터 파트너(선택 사항)", noPartner: "없음(일반 Worker)",
   pairedSend: "작업 할당", interruptWorker: "중단하고 할당", stopWorker: "현재 턴 중지", releaseWorker: "Worker 연결 해제", releaseBody: "팀에서 {name}의 연결을 해제할까요?",
   retryWorker: "원래 명령 다시 시도", offline: "오프라인", online: "온라인", released: "연결 해제됨",
   sourceFrom: "{device}의 작업자", sourceEnded: "협업 종료 · {device}", sourceUnknown: "다른 컴퓨터",

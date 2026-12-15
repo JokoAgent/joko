@@ -81,7 +81,7 @@ function NativePairedWorker(props: MobileCollaborationNativeSheetProps & { reado
   const { worker, locale } = props, [message, setMessage] = useState(""), [sent, setSent] = useState(0), copy = mobileCollaborationCopy(locale);
   const actions = props.onPaired ? mobilePairedActions(worker) : [], blocked = props.busy || props.disabled;
   return <Group><Text>{worker.label} · {worker.role}</Text><Text modifiers={[foregroundStyle(props.colors.muted)]}>{mobilePairedStatus(worker, locale)}</Text>
-    <Text>{worker.project?.modelId}{worker.openedProfile?.workingDirectory ? ` · ${worker.openedProfile.workingDirectory}` : ""}</Text>
+    <Text>{worker.project?.modelId}{worker.project?.partner?.displayName ? ` · ${worker.project.partner.displayName}` : ""}{worker.openedProfile?.workingDirectory ? ` · ${worker.openedProfile.workingDirectory}` : ""}</Text>
     {actions.includes("send") && <NativeField key={sent} label={`${copy.pairedSend} · ${worker.label}`} value={message} disabled={blocked} multiline onChange={setMessage} />}
     {actions.map(kind => <Button key={kind} label={mobilePairedActionLabel(kind, locale)} modifiers={[disabled(blocked || (kind === "send" || kind === "interrupt") && !message.trim())]}
       onPress={() => { void props.onPaired?.(worker, kind === "send" || kind === "interrupt" ? { kind, message } : { kind }).then(applied => {
@@ -106,6 +106,13 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
     </Picker></Section>
     {target?.placement?.supportsWorkingDirectory && <Section title={copy.workingDirectory}><NativeField key={target.placement.deviceId + form.targetId}
       label={copy.workingDirectory} value={form.workingDirectory ?? ""} disabled={block} maxLength={4096} onChange={workingDirectory => patch({ workingDirectory })} /></Section>}
+    {!!target?.partners?.length && <Section title={copy.partner}><Picker label={copy.partner} selection={form.partner?.partnerId ?? ""} onSelectionChange={value => {
+      const selected = target.partners?.find(partner => partner.partnerId === value);
+      patch({ partner: selected });
+    }} modifiers={[pickerStyle("menu"), disabled(block)]}>
+      <Text modifiers={[tag("")]}>{copy.noPartner}</Text>
+      {target.partners.map(partner => <Text key={partner.partnerId} modifiers={[tag(partner.partnerId)]}>{partner.displayName}</Text>)}
+    </Picker></Section>}
     <Section title={copy.model}>
     {!form.placement && (!!form.taskModelGroupId || !!props.modelGroups?.groups.length) &&
       <Picker label={mobileMessage(locale, "models.group")} selection={form.taskModelGroupId ?? ""} onSelectionChange={value =>

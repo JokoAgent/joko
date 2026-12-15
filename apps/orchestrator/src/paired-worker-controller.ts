@@ -1,10 +1,11 @@
 import { create, isMessage } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { AuthorizationError, NotFoundError, operationBodyHash, RevisionConflictError, StoreError, type ConnectionRecord, type OperationalStore } from "@joko/store";
+import { AuthorizationError, NotFoundError, operationBodyHash, RevisionConflictError, StoreError, TaskShareStore, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import { WorkerHardLimitError, type CollaborationSettings } from "@joko/runtime-governance";
 import type { SessionHost } from "./session-host.js";
 import { CollaborationGoalManagerError, type CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
 import { fromProtoRouteIdentity } from "./device-peer-connect-service.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
 import {
@@ -120,7 +121,7 @@ export function pairedReportStillAuthorized(store: OperationalStore, report: Par
 export type WorkerReachability = (worker: OutgoingPairedWorker) => boolean | undefined;
 
 export function publicPairedWorker(store: OperationalStore, { worker, revision }: { worker: OutgoingPairedWorker; revision: bigint }, reachable?: boolean) {
-  const { permissionMode, fastMode, ...project } = worker.project;
+  const { permissionMode, fastMode, partner, ...project } = worker.project;
   const opened = reachable === undefined ? undefined : worker.openedProfile
     ?? store.findSetting<PairedWorkerOpenedProfile>("service", worker.workerId, recoveredProfileKey)?.value;
   const replyAccessBlock = reachable === undefined
@@ -128,7 +129,8 @@ export function publicPairedWorker(store: OperationalStore, { worker, revision }
     : toProtoReplyAccessBlockReason(deviceInboundReplyBlockReason(store, worker.controllerDeviceId, worker.deviceId));
   return create(contract.PairedWorkerSchema, { workerId: worker.workerId, deviceId: worker.deviceId, deviceName: worker.deviceName,
     project: { ...project, targetRevision: { value: BigInt(project.targetRevision) }, backendGeneration: BigInt(project.backendGeneration),
-      ...contract.encodeModelSpeed(fastMode ?? false), permissionMode: permissionMode && contract.pairedWorkerPermissionModes[permissionMode] },
+      ...contract.encodeModelSpeed(fastMode ?? false), permissionMode: permissionMode && contract.pairedWorkerPermissionModes[permissionMode],
+      ...(partner && { partner: { id: partner.id, profileVersion: BigInt(partner.profileVersion), displayName: partner.displayName } }) },
     label: worker.label, role: worker.role, sessionId: worker.sessionId ?? "", state: worker.state, revision: { value: revision },
     lastQueueItemId: worker.lastQueueItemId ?? "", executionDeviceReachable: reachable, openingRejected: worker.openingRejected,
     lastInterrupt: reachable !== undefined && worker.lastInterrupt ? publicInterrupt(worker.lastInterrupt) : undefined,
@@ -541,9 +543,21 @@ export class PairedWorkerController {
     if (goal.maximumWorkers !== undefined && team.length + other.length >= goal.maximumWorkers) throw new StoreError("The Goal reached its worker limit.");
     const mode = project.permissionMode === undefined ? "ask" : contract.pairedWorkerPermission(project.permissionMode);
     const speed = contract.decodeModelSpeed(project);
+    let partner: PairedWorkerProject["partner"];
+    if (project.partner) {
+      if (new TaskShareStore(this.store).list().some(share => share.status === "active" && share.sessionId === goal.leadSessionId)) {
+        throw new AuthorizationError("A shared Lead cannot admit a Partner Worker with private resources.");
+      }
+      const profileVersion = Number(project.partner.profileVersion);
+      if (!Number.isSafeInteger(profileVersion) || profileVersion < 1) {
+        throw new StoreError("The selected Partner version is invalid.");
+      }
+      partner = { id: project.partner.id, profileVersion, displayName: project.partner.displayName.trim() };
+    }
     const selected = pairedWorkerProject.parse({ serverId: project.serverId, targetId: project.targetId, backendId: project.backendId,
       ...(workingDirectory !== undefined && { workingDirectory }),
       ...(project.effort !== undefined ? { effort: project.effort } : {}), ...(speed && { fastMode: speed }), ...(mode !== "ask" && { permissionMode: mode }),
+      ...(partner && { partner }),
       providerId: project.providerId, modelId: project.modelId, targetRevision: project.targetRevision?.value.toString(), backendGeneration: Number(project.backendGeneration) });
     const id = pairedWorkerId("worker", goal.id, actor.deviceId, request.operationId);
     const command = pairedWorkerCommand.parse({ kind: "open", goalId: goal.id, workerId: id, operationId: request.operationId,
@@ -557,6 +571,9 @@ export class PairedWorkerController {
       relationRevision: identity.relationRevision.toString(), project: selected, label: open.label.trim(), role: open.role.trim(),
       state: "opening", sessionId: pairedSessionId(this.nodeId, actor.deviceId, id), pending: command };
     this.store.touchCollaborationGoal(goal.id, goal.leadSessionId, goal.revision);
+    if (partner && !this.store.findSetting("session", goal.leadSessionId, PRIVATE_WORKER_RESOURCES_KEY)) {
+      this.store.setSetting("session", goal.leadSessionId, PRIVATE_WORKER_RESOURCES_KEY, true);
+    }
     this.store.setSetting("service", roster, id, worker); return worker;
   }
 

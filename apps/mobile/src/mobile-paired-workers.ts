@@ -4,7 +4,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { CollaborationInterruptStopOutcome, DevicePeerRouteIdentitySchema, DevicePeerCapabilityKind, ManagePairedWorkerRequestSchema, PairedWorkerOperationState, PermissionMode,
   encodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerRequestBody, type CollaborationGoal, type DevicePeerDescriptor, type DevicePeerRouteIdentity,
   type GetPairedWorkerOperationResponse, type ListCollaborationExecutionTargetsResponse, type ManagePairedWorkerRequest, type PairedWorker } from "@joko/contracts";
-import type { MobileWorkerForm, MobileWorkerTarget } from "./mobile-collaboration";
+import type { MobileWorkerForm, MobileWorkerPartner, MobileWorkerTarget } from "./mobile-collaboration";
 import type { MobileConnectionProfile } from "./connection-storage";
 
 export interface MobileWorkerPlacement {
@@ -52,6 +52,7 @@ export function assertExecutionSelection(form: MobileWorkerForm, targets: readon
   const model = form.model, target = targets.find(item => item.id === form.targetId && sameWorkerPlacement(item.placement, form.placement));
   const route = target?.models.find(value => value.providerId === model?.providerId && value.modelId === model?.modelId);
   if (!target?.permissionModes.includes(form.permissionMode) || form.workingDirectory && !target.placement?.supportsWorkingDirectory || !model || !route
+    || form.partner && !target.partners?.some(partner => partner.partnerId === form.partner!.partnerId && partner.profileVersion === form.partner!.profileVersion)
     || model.effortId && !route.efforts.some(effort => effort.id === model.effortId) || model.fastMode === true && !route.supportsFastMode
     || model.fastMode === "ultrafast" && !route.supportsUltrafastMode) throw new Error("The selected execution project or model changed. Review the Worker form.");
 }
@@ -71,6 +72,15 @@ export function mobileExecutionTargets(response: ListCollaborationExecutionTarge
   const catalog = response.catalog;
   if (!catalog || !id(catalog.serverId) || response.devices.length) throw new Error("The original execution computer did not return its projects.");
   if (!catalog.supportsWorkerCommands) return [];
+  const partnerIds = new Set<string>();
+  const partners: MobileWorkerPartner[] = catalog.partners.map(partner => {
+    const version = partner.profileVersion.toString();
+    if (!id(partner.id) || !id(partner.displayName) || !counter(version) || partnerIds.has(partner.id)) {
+      throw new Error("A Worker Partner is invalid.");
+    }
+    partnerIds.add(partner.id);
+    return { partnerId: partner.id, displayName: partner.displayName, profileVersion: version };
+  });
   const targets = new Set<string>();
   return catalog.targets.map(target => {
     const placement: MobileWorkerPlacement = { deviceId: device.targetDeviceId, relationId: device.relationId,
@@ -89,7 +99,7 @@ export function mobileExecutionTargets(response: ListCollaborationExecutionTarge
     });
     target.permissionModes.forEach(pairedWorkerPermission);
     return { id: target.targetId, name: target.displayName || target.targetId, backendId: target.backendId, backendName: target.backendId, models,
-      placement, permissionModes: [...new Set([PermissionMode.ASK, ...target.permissionModes])], canSetEffort: true, canSetFastMode: true };
+      placement, ...(partners.length ? { partners } : {}), permissionModes: [...new Set([PermissionMode.ASK, ...target.permissionModes])], canSetEffort: true, canSetFastMode: true };
   });
 }
 
@@ -100,7 +110,8 @@ export function pairedWorkerOpen(goal: CollaborationGoal, form: MobileWorkerForm
     device: placementRoute(place), expectedGoalRevision: goal.revision, role: form.role, label, initialTask: form.initialTask,
     project: { serverId: place.serverId, backendId: place.backendId, backendGeneration: BigInt(place.backendGeneration), targetId: form.targetId,
       targetRevision: { value: BigInt(place.targetRevision) }, providerId: model.providerId, modelId: model.modelId, effort: model.effortId,
-      ...encodeModelSpeed(model.fastMode), permissionMode: form.permissionMode } };
+      ...encodeModelSpeed(model.fastMode), permissionMode: form.permissionMode,
+      ...(form.partner ? { partner: { id: form.partner.partnerId, displayName: form.partner.displayName, profileVersion: BigInt(form.partner.profileVersion) } } : {}) } };
   return create(ManagePairedWorkerRequestSchema, { operationId, goalId: goal.goalId, callerLeadSessionId: goal.leadSessionId,
     command: pairedWorkerOpenCommand(open, form.workingDirectory) });
 }

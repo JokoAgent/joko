@@ -11458,11 +11458,15 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       || new Set(devices.map(item => item.route.targetDeviceId)).size !== devices.length || Boolean(device) !== Boolean(response.catalog)
       || device && devices.length) throw new GatewayError("The Worker execution-device selection is inconsistent.");
     if (!response.catalog) return { devices };
-    const { serverId, targets } = response.catalog;
-    if (!validCollaborationOwnedIdentity(serverId) || new Set(targets.map(item => item.targetId)).size !== targets.length) {
+    const { serverId, targets, partners } = response.catalog;
+    if (!validCollaborationOwnedIdentity(serverId) || new Set(targets.map(item => item.targetId)).size !== targets.length
+      || new Set(partners.map(item => item.id)).size !== partners.length
+      || partners.some(item => !validCollaborationOwnedIdentity(item.id) || item.profileVersion < 1n || !item.displayName.trim())) {
       throw new GatewayError("The execution computer returned an invalid project catalog.");
     }
-    return { devices, catalog: { serverId, supportsWorkerCommands: response.catalog.supportsWorkerCommands, supportsWorkerDirectory: response.supportsWorkerDirectory, targets: targets.map(item => {
+    return { devices, catalog: { serverId, supportsWorkerCommands: response.catalog.supportsWorkerCommands, supportsWorkerDirectory: response.supportsWorkerDirectory,
+      ...(partners.length > 0 ? { partners: partners.map(item => ({ id: item.id, profileVersion: item.profileVersion, displayName: item.displayName })) } : {}),
+      targets: targets.map(item => {
       if (!item.revision || item.revision.value < 1n || !validCollaborationOwnedIdentity(item.targetId) || !validCollaborationOwnedIdentity(item.backendId)
         || !item.models.length || item.models.some(model => !model.modelId || !model.providerId)) throw new GatewayError("The Worker project is unavailable.");
       return { targetId: item.targetId, displayName: item.displayName, backendId: item.backendId, revision: item.revision.value,
@@ -11590,7 +11594,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       expectedGoalRevision: { value: goal.revision }, device: devicePeerRouteMessage(action.device), label: action.label, role: action.role,
       initialTask: action.initialTask, project: { serverId: action.serverId, targetId: action.project.targetId, targetRevision: { value: action.project.revision },
         backendId: action.project.backendId, backendGeneration: action.project.backendGeneration, providerId: action.providerId, modelId: action.modelId,
-        effort: action.effort, ...encodeModelSpeed(action.fastMode ?? false), permissionMode: action.permissionMode && pairedWorkerPermissionModes[action.permissionMode] }
+        effort: action.effort, ...encodeModelSpeed(action.fastMode ?? false), permissionMode: action.permissionMode && pairedWorkerPermissionModes[action.permissionMode],
+        ...(action.partner && { partner: { id: action.partner.id, profileVersion: action.partner.profileVersion, displayName: action.partner.displayName } }) }
     }, action.workingDirectory) : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
       action: action.kind === "send" || action.kind === "interrupt" ? { case: action.kind, value: action.message ?? "" } :
         action.kind === "stop" ? { case: "stop" as const, value: true } :
@@ -25374,6 +25379,8 @@ function mapCollaborationGoalTree(value: ProtoCollaborationGoalTree | undefined)
       || !["opening", "ready", "sending", "releasing", "archiving", "released", "archived"].includes(state)) throw new GatewayError("Invalid paired Worker state.");
     return { id: worker.workerId, deviceId: worker.deviceId, deviceName: worker.deviceName, label: worker.label, role: worker.role,
       ...(worker.project?.serverId && { serverId: worker.project.serverId }),
+      ...(worker.project?.partner?.id && worker.project.partner.profileVersion > 0n && worker.project.partner.displayName.trim()
+        && { partner: { id: worker.project.partner.id, profileVersion: worker.project.partner.profileVersion, displayName: worker.project.partner.displayName } }),
       ...(worker.executionDeviceReachable !== undefined && { executionDeviceReachable: worker.executionDeviceReachable }),
       ...(worker.executionDeviceReachable === true && worker.executionTurnRunning !== undefined && { executionTurnRunning: worker.executionTurnRunning }),
       ...(worker.lastInterrupt?.operationId && { lastInterrupt: { operationId: worker.lastInterrupt.operationId,

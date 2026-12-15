@@ -77,7 +77,8 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
               supportsFastMode: speed && model.supportsFastMode, supportsUltrafastMode: speed && model.supportsUltrafastMode }] : []));
         if (!models.length) continue;
         for (const target of settings.store.listTargets(backend.backendId)) {
-          if (!target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)) continue;
+          if (!target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)
+            || execution?.owner.partners?.isPartnerHomeTarget(target.descriptor.id)) continue;
           const entry = create(contract.CollaborationExecutionTargetSchema, { targetId: target.descriptor.id, displayName: target.descriptor.displayName,
             revision: { value: target.revision }, backendId: backend.backendId, backendGeneration: backend.instanceGeneration, models, permissionModes });
           bytes += toBinary(contract.CollaborationExecutionTargetSchema, entry).byteLength + 5;
@@ -85,8 +86,10 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
           targets.push(entry);
         }
       }
+      const partners = (execution?.owner.partners?.listForExecution() ?? []).map(partner =>
+        create(contract.CollaborationPartnerSchema, { id: partner.id, profileVersion: BigInt(partner.profileVersion), displayName: partner.displayName }));
       const result = toBinary(contract.CollaborationExecutionCatalogSchema, create(contract.CollaborationExecutionCatalogSchema, {
-        serverId: nodeId, targets, supportsWorkerCommands: execution !== undefined,
+        serverId: nodeId, targets, partners, supportsWorkerCommands: execution !== undefined,
         supportsWorkerDirectory: execution?.owner.host.supportsLocalWorkerWorkspace?.() === true
       }));
       if (result.byteLength > catalogBytes) throw new Error("The execution computer's Worker catalog exceeds the response limit.");
@@ -113,8 +116,11 @@ export async function listCollaborationExecutionTargets(peers: DevicePeerOwner, 
   if (payload?.case !== "hostedAgent" || !isMessage(payload.value, contract.DevicePeerHostedAgentResultSchema)
     || payload.value.responseBytes.byteLength > catalogBytes) throw new ConnectError("Invalid Worker catalog response.", Code.DataLoss);
   const catalog = fromBinary(contract.CollaborationExecutionCatalogSchema, payload.value.responseBytes);
+  const partnerIds = new Set(catalog.partners.map(partner => partner.id));
   if (!catalog.serverId || catalog.serverId.length > 256 || !catalog.targets.every(target => target.targetId && target.backendId
-    && target.revision && target.revision.value > 0n && target.models.length && target.models.every(model => model.modelId && model.providerId))) {
+    && target.revision && target.revision.value > 0n && target.models.length && target.models.every(model => model.modelId && model.providerId))
+    || partnerIds.size !== catalog.partners.length
+    || !catalog.partners.every(partner => partner.id && partner.id.length <= 256 && partner.profileVersion > 0n && partner.displayName.trim().length > 0)) {
     throw new ConnectError("Invalid Worker catalog identities.", Code.DataLoss);
   }
   return create(contract.ListCollaborationExecutionTargetsResponseSchema, { catalog, supportsWorkerDirectory: catalog.supportsWorkerCommands && catalog.supportsWorkerDirectory });

@@ -10,6 +10,7 @@ import type { PairedWorkerToolForwarder } from "@joko/device-peer";
 import { MAX_WORKERS } from "@joko/runtime-governance";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { isTargetDeleted, operationBodyHash, type OperationalStore, type QueueItemRecord, type StoredSession } from "@joko/store";
+import type { CollaborationPartners } from "./collaboration-partners.js";
 import type { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import { planWorkerWorkspace, readWorkerWorkspaceBinding, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
@@ -21,11 +22,17 @@ const text = z.string().trim().min(1).max(32_000);
 const revision = z.string().regex(/^[1-9]\d{0,18}$/u);
 export const pairedWorkerDirectory = z.string().min(1).max(4096).refine(value =>
   !/[\0\r\n]/u.test(value) && (posix.isAbsolute(value) || win32.isAbsolute(value)), "An absolute directory on the execution computer is required.");
+export const pairedWorkerPartner = z.strictObject({
+  id,
+  profileVersion: z.number().int().positive().safe(),
+  displayName: z.string().trim().min(1).max(256),
+});
 export const pairedWorkerProject = z.strictObject({ serverId: id, targetId: id, targetRevision: revision, backendId: id,
   backendGeneration: z.number().int().nonnegative().safe(), providerId: id, modelId: id,
   effort: id.optional(), fastMode: z.union([z.literal(true), z.literal("ultrafast")]).optional(),
   workingDirectory: pairedWorkerDirectory.optional(),
-  permissionMode: z.enum(["auto", "bypassPermissions"]).optional() });
+  permissionMode: z.enum(["auto", "bypassPermissions"]).optional(),
+  partner: pairedWorkerPartner.optional() });
 const owner = { workerId: id, goalId: id, leadSessionId: id, executionServerId: id, operationId: id };
 const open = z.strictObject({ ...owner, kind: z.literal("open"), project: pairedWorkerProject,
   label: z.string().trim().min(1).max(64), role: z.string().trim().min(1).max(128), initialTask: z.string().trim().max(32_000) });
@@ -161,7 +168,8 @@ export class PairedWorkerExecution {
   constructor(readonly nodeId: string, readonly settings: HostedAgentSettings,
     readonly host: Pick<SessionHost, "createServiceSession" | "enqueueServiceInput" | "closeIfActive" | "assertSessionLifecycleIdle">
       & Partial<Pick<SessionHost, "collaborationGroupForSession" | "collaborationRuntimeSources" | "setPairedWorkerRuntimeHandoffs" | "supportsLocalWorkerWorkspace" | "setPairedWorkerQueueGuard" | "isPrivateSessionCreationClosed" | "releasePrivateSessionCreationReceipt" | "readLiveTurnRunning" | "isSessionActive" | "abort" | "drainQueuedInput">>,
-    readonly forwardDesktop?: (controllerDeviceId: string, desktopDeviceId: string) => PairedWorkerToolForwarder) {
+    readonly forwardDesktop?: (controllerDeviceId: string, desktopDeviceId: string) => PairedWorkerToolForwarder,
+    readonly partners?: CollaborationPartners) {
     this.#runtimeHandoffs = new PairedWorkerRuntimeHandoffs(settings, () => host.collaborationRuntimeSources?.() ?? [], binding => this.assertExecution(binding));
     host.setPairedWorkerRuntimeHandoffs?.(this.#runtimeHandoffs);
     host.setPairedWorkerQueueGuard?.((item, claiming) => {
@@ -466,6 +474,20 @@ export class PairedWorkerExecution {
       || !model) {
       throw new Error("The executing project's trust, model or native authority changed.");
     }
+    if (project.partner) {
+      if (!this.partners) {
+        if (!receiptOnly && !binding.sessionId) throw new WorkerAdmissionUnavailable("Partner Workers are unavailable on this execution computer.");
+        if (!receiptOnly) throw new Error("Partner Workers are unavailable on this execution computer.");
+      } else if (!receiptOnly && !binding.sessionId) {
+        try {
+          this.partners.captureForExecution({ id: project.partner.id, profileVersion: project.partner.profileVersion }, project.targetId, project.backendId);
+        } catch (error) {
+          throw new WorkerAdmissionUnavailable(error instanceof Error ? error.message : "The selected Partner is unavailable.");
+        }
+      } else if (!receiptOnly && !this.partners.pairedWorkerEligible(binding)) {
+        throw new Error("The executing Worker's bound Partner is no longer available.");
+      }
+    }
     const modes = backend.capabilities.get("permission.modes");
     if (!receiptOnly && !binding.sessionId && (project.effort !== undefined && (backend.capabilities.get("model.effort")?.supported !== true || !model.thinkingLevels.includes(project.effort))
       || project.fastMode && (backend.capabilities.get("model.fast_mode")?.supported !== true || !supportsModelSpeed(model, project.fastMode))
@@ -617,6 +639,9 @@ export class PairedWorkerExecution {
             nativeBinding: { opaqueRef, ...(nativeSessionId === undefined ? {} : { nativeSessionId }) } });
           database.setSetting("service", session.descriptor.id, sessionBindingKey, input.workerId);
         };
+        const releasePartner = input.project.partner && this.partners
+          ? this.partners.preparePairedWorker(expectedSession, input.project.partner, input.project.targetId, input.project.backendId, current)
+          : undefined;
         try {
           await this.host.createServiceSession({ operationId, workerWorkspace: original.workspace,
             serviceKind: "collaboration", targetId: input.project.targetId, title: input.label, providerId: input.project.providerId,
@@ -630,6 +655,8 @@ export class PairedWorkerExecution {
           const rejected = currentBinding && this.#closedOpening(currentBinding, input);
           if (rejected) return rejected;
           throw error;
+        } finally {
+          releasePartner?.();
         }
         binding = read();
       }

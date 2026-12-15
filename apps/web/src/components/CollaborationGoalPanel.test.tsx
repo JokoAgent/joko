@@ -275,6 +275,39 @@ describe("CollaborationGoalPanel", () => {
     expect(row.textContent).not.toContain("/projects/bound-review");
   });
 
+  it("lets the user select an execution-node Partner for a paired Worker and displays it on the paired row", async () => {
+    const device = { name: "Studio", kind: "desktop" as const, platform: "darwin", capabilities: ["files", "process", "native_agents", "collaboration_workers"] as const,
+      route: { targetDeviceId: "studio-device", targetDeviceRevision: 2n, relationId: "rel-studio", relationRevision: 3n, routeGeneration: 4n } };
+    const project = { targetId: "studio-project", displayName: "App", revision: 5n, backendId: "pi", backendGeneration: 6n,
+      models: [{ providerId: "native-provider", modelId: "allowed", displayName: "Remote model" }] };
+    const partner = { id: "partner-arch", profileVersion: 2n, displayName: "Architect" };
+    const load = vi.fn<NonNullable<AppController["listCollaborationExecutionTargets"]>>()
+      .mockResolvedValueOnce({ devices: [device] })
+      .mockResolvedValueOnce({ devices: [], catalog: { serverId: "studio-service", supportsWorkerCommands: true, partners: [partner], targets: [project] } });
+    const confirmed = { id: "worker-partner", deviceId: device.route.targetDeviceId, deviceName: device.name, label: "Partner reviewer",
+      role: "review", partner, sessionId: "remote-partner-session", revision: 2n, state: "ready" as const, lastQueueItemId: "", executionDeviceReachable: true };
+    const manage = vi.fn<NonNullable<AppController["managePairedWorker"]>>()
+      .mockResolvedValueOnce(tree({ pairedWorkers: [confirmed] }));
+    await render(panel(controller({ listCollaborationExecutionTargets: load, managePairedWorker: manage })));
+    await act(async () => { button("collaboration.readExecutionComputers").click(); await settle(); });
+    const section = required(host.querySelector<HTMLElement>('section[aria-label="collaboration.executionComputers"]'));
+    const pick = async (position: number, value: string) => {
+      const select = required(section.querySelectorAll("select")[position]);
+      await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
+    };
+    await pick(0, device.route.targetDeviceId);
+    await pick(1, project.targetId);
+    await pick(2, JSON.stringify(["native-provider", "allowed"]));
+    await pick(3, partner.id);
+    const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const inputs = form.querySelectorAll("input");
+    await act(async () => { changeValue(required(inputs[0]), confirmed.label); changeValue(required(inputs[1]), confirmed.role); });
+    await act(async () => { button("collaboration.addPairedWorker", form).click(); await settle(); });
+    expect(manage).toHaveBeenCalledOnce();
+    expect(manage.mock.calls[0]![2]).toMatchObject({ kind: "open", partner, label: confirmed.label, role: confirmed.role });
+    expect(host.textContent).toContain("Architect");
+  });
+
   it("submits the chosen project directory and source revision while retaining a failed worker draft", async () => {
     const createCollaborationWorker = vi.fn().mockRejectedValueOnce(new Error("Project source unavailable"));
     await render(panel(controller({ createCollaborationWorker })));

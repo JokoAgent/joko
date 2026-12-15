@@ -32,6 +32,8 @@ message CollaborationExecutionCatalog {
   repeated CollaborationExecutionTarget targets = 2;
   bool supports_worker_commands = 3;
   bool supports_worker_directory = 4;
+  // Eligible active local Partners on this execution computer.
+  repeated CollaborationPartner partners = 5;
 }
 
 // Original execution choices retained by both nodes. The controller device
@@ -49,6 +51,8 @@ message PairedWorkerProject {
   bool ultrafast_mode = 10;
   // Omission retains the original Worker default of asking for permission.
   optional PermissionMode permission_mode = 11;
+  // Optional Partner on the execution computer whose private runtime resources bind to this Worker.
+  CollaborationPartner partner = 12;
 }
 
 message OpenPairedWorker {

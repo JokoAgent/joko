@@ -58,6 +58,7 @@ export function mobileWorkerFormValid(form: MobileWorkerForm | undefined, target
   const defaultSelection = form.model && target?.defaultModel && form.model.providerId === target.defaultModel.providerId && form.model.modelId === target.defaultModel.modelId
     && form.model.effortId === target.defaultModel.effortId && form.model.fastMode === target.defaultModel.fastMode;
   return !!target && sameWorkerPlacement(form.placement, target.placement) && (!form.workingDirectory || target.placement?.supportsWorkingDirectory === true)
+    && (!form.partner || !!target.partners?.some(partner => partner.partnerId === form.partner!.partnerId && partner.profileVersion === form.partner!.profileVersion))
     && (!form.taskModelGroupId || !!target.modelGroups)
     && target.permissionModes.includes(form.permissionMode) && (!form.model || defaultSelection || !!route
     && (!form.model.effortId || target.canSetEffort && route.efforts.some(value => value.id === form.model!.effortId))
@@ -149,7 +150,7 @@ function PairedWorkerRow({ worker, colors, locale, busy, disabled, onPaired }: M
   const actions = onPaired ? mobilePairedActions(worker) : [];
   return <View style={[styles.worker, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text>
     <Text style={{ color: colors.muted }}>{mobilePairedStatus(worker, locale)}</Text>
-    <Text style={{ color: colors.muted }}>{worker.project?.modelId}{worker.openedProfile?.workingDirectory ? ` · ${worker.openedProfile.workingDirectory}` : ""}</Text>
+    <Text style={{ color: colors.muted }}>{worker.project?.modelId}{worker.project?.partner?.displayName ? ` · ${worker.project.partner.displayName}` : ""}{worker.openedProfile?.workingDirectory ? ` · ${worker.openedProfile.workingDirectory}` : ""}</Text>
     {actions.includes("send") && <TextInput accessibilityLabel={`${copy.pairedSend} · ${worker.label}`} value={message} editable={!disabled && !busy} multiline maxLength={32_000}
       onChangeText={setMessage} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />}
     {actions.map(kind => <Pressable key={kind} accessibilityRole="button" accessibilityLabel={mobilePairedActionLabel(kind, locale)} disabled={disabled || busy || (kind === "send" || kind === "interrupt") && !message.trim()}
@@ -181,6 +182,13 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
       onChangeText={role => patch({ role })} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.target}</Text>
     {choices("target", target ? `${target.backendName} · ${target.name}` : form.targetId, targets.map(value => ({ id: value.id, label: `${value.backendName} · ${value.name}`, select: () => props.onTarget(value.id) })))}
+    {!!target?.partners?.length && <>
+      <Text style={[styles.label, { color: colors.ink }]}>{copy.partner}</Text>
+      {choices("partner", form.partner ? form.partner.displayName : copy.noPartner, [
+        { id: "none", label: copy.noPartner, select: () => patch({ partner: undefined }) },
+        ...target.partners.map(partner => ({ id: partner.partnerId, label: partner.displayName, select: () => patch({ partner }) })),
+      ])}
+    </>}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.model}</Text>
     {!form.placement && <MobileTaskModelGroupPicker catalog={props.modelGroups} value={form.taskModelGroupId} locale={locale}
       disabled={disabled} colors={colors} onSelect={choice => patch({ taskModelGroupId: choice?.groupId, model: undefined })} />}

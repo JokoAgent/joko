@@ -1,7 +1,7 @@
 import type { SessionDescriptor } from "@joko/core";
 import { isTargetDeleted, PartnerStoreError, StoreError, TaskShareStore, type OperationalStore, type PartnerProfileRecord, type PartnerStore } from "@joko/store";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
-import { incomingPairedWorker } from "./paired-worker-execution.js";
+import { activeIncomingWorkers, incomingPairedWorker, type IncomingPairedWorker } from "./paired-worker-execution.js";
 
 export interface SelectedPartner { readonly id: string; readonly profileVersion: number }
 export interface AssignedPartner extends SelectedPartner { readonly displayName: string }
@@ -18,6 +18,7 @@ export function partnerSnapshot({ id, profileVersion, displayName }: PartnerProf
 
 export class CollaborationPartners {
   readonly #preparing = new Map<string, { workerId: string; assertCurrent: () => void }>();
+  readonly #preparingPaired = new Map<string, { partner: AssignedPartner; targetId: string; backendId: string; assertCurrent: () => void }>();
   constructor(readonly store: OperationalStore, readonly profiles: PartnerStore,
     readonly localHome: (id: string) => boolean, readonly localBackend: (id: string) => boolean) {}
 
@@ -50,6 +51,14 @@ export class CollaborationPartners {
   list(leadId: string, generation: number): readonly AssignedPartner[] {
     const lead = this.store.getSession(leadId).descriptor;
     if (lead.binding.generation !== generation || !this.eligibleLead(lead)) return [];
+    return this.listForExecution();
+  }
+
+  isPartnerHomeTarget(targetId: string): boolean {
+    return this.profiles.findPartnerByHomeTarget(targetId) !== undefined;
+  }
+
+  listForExecution(): readonly AssignedPartner[] {
     return this.profiles.listPartners({ lifecycle: "active" }).filter(profile => this.eligible(profile)).map(partnerSnapshot);
   }
 
@@ -65,9 +74,42 @@ export class CollaborationPartners {
     return profile;
   }
 
+  captureForExecution(selection: SelectedPartner, targetId: string, backendId: string): PartnerProfileRecord {
+    if (!this.localProject(targetId) || !this.localBackend(backendId) || this.profiles.findPartnerByHomeTarget(targetId)) {
+      throw new StoreError("A paired Partner Worker requires a trusted local project and local Backend.");
+    }
+    const profile = this.profiles.getPartner(selection.id);
+    if (!this.eligible(profile) || profile.profileVersion !== selection.profileVersion) {
+      throw new StoreError("The selected Partner changed or is unavailable.");
+    }
+    return profile;
+  }
+
+  pairedWorkerEligible(binding: Pick<IncomingPairedWorker, "open">): boolean {
+    const selected = binding.open.project.partner;
+    if (!selected) return true;
+    const { targetId, backendId } = binding.open.project;
+    if (!this.localProject(targetId) || !this.localBackend(backendId) || this.profiles.findPartnerByHomeTarget(targetId)) return false;
+    try {
+      return this.eligible(this.profiles.getPartner(selected.id));
+    } catch (error) {
+      if (error instanceof PartnerStoreError && error.code === "PARTNER_NOT_FOUND") return false;
+      throw error;
+    }
+  }
+
+  #pairedPartnerFor(sessionId: string): { partner: AssignedPartner; targetId: string; backendId: string; preparing: boolean; assertCurrent?: () => void } | undefined {
+    const preparing = this.#preparingPaired.get(sessionId);
+    if (preparing) return { ...preparing, preparing: true };
+    const incoming = incomingPairedWorker(this.store, sessionId);
+    const partner = incoming && (incoming.state === "ready" || incoming.state === "opening") ? incoming.open.project.partner : undefined;
+    if (!incoming || !partner) return undefined;
+    return { partner, targetId: incoming.open.project.targetId, backendId: incoming.open.project.backendId, preparing: false };
+  }
+
   private membership(sessionId: string): AssignedPartner | undefined {
     const id = this.store.findCollaborationWorkerBySession(sessionId)?.id ?? this.store.findActiveCollaborationGoalByLeadSession(sessionId)?.id;
-    return id === undefined ? undefined : assignedPartner(this.store, id);
+    return id !== undefined ? assignedPartner(this.store, id) : this.#pairedPartnerFor(sessionId)?.partner;
   }
 
   /** Native resource preparation precedes publication of a new or woken runtime. */
@@ -77,6 +119,14 @@ export class CollaborationPartners {
     const lease = { workerId, assertCurrent };
     this.#preparing.set(sessionId, lease);
     return () => { if (this.#preparing.get(sessionId) === lease) this.#preparing.delete(sessionId); };
+  }
+
+  preparePairedWorker(sessionId: string, partner: AssignedPartner, targetId: string, backendId: string, assertCurrent: () => void): () => void {
+    assertCurrent();
+    if (this.#preparingPaired.has(sessionId)) throw new StoreError("Paired Worker resource preparation is already active.");
+    const lease = { partner, targetId, backendId, assertCurrent };
+    this.#preparingPaired.set(sessionId, lease);
+    return () => { if (this.#preparingPaired.get(sessionId) === lease) this.#preparingPaired.delete(sessionId); };
   }
 
   private worker(sessionId: string) {
@@ -105,12 +155,21 @@ export class CollaborationPartners {
         }
       } catch { /* Ineligible or retired workers are skipped. */ }
     }
+    for (const incoming of activeIncomingWorkers(this.store)) {
+      if (incoming.state !== "ready" || !incoming.sessionId || incoming.open.project.partner?.id !== partnerId) continue;
+      try {
+        if (this.workerHome(incoming.sessionId, incoming.open.project.targetId, incoming.open.project.backendId) !== undefined) {
+          sessions.push(incoming.sessionId);
+        }
+      } catch { /* Ineligible or retired paired workers are skipped. */ }
+    }
     return sessions;
   }
 
   hasWorkerPartner(sessionId: string): boolean {
     const worker = this.worker(sessionId);
-    return worker !== undefined && assignedPartner(this.store, worker.id) !== undefined;
+    if (worker !== undefined && assignedPartner(this.store, worker.id) !== undefined) return true;
+    return this.#pairedPartnerFor(sessionId) !== undefined;
   }
 
   /** Only the selected Partner's runtime resources follow the Worker. Its
@@ -119,7 +178,22 @@ export class CollaborationPartners {
     const preparing = this.#preparing.get(sessionId);
     const worker = this.worker(sessionId);
     const selected = worker && assignedPartner(this.store, worker.id);
-    if (!worker || !selected) return undefined;
+    if (!worker || !selected) {
+      const paired = this.#pairedPartnerFor(sessionId);
+      if (!paired) return undefined;
+      paired.assertCurrent?.();
+      const session = this.store.findSession(sessionId)?.descriptor;
+      const profile = this.profiles.getPartner(paired.partner.id);
+      if (paired.targetId !== targetId || !this.localProject(targetId)
+        || this.profiles.findPartnerByHomeTarget(targetId)
+        || !this.localBackend(backendId ?? session?.backendId ?? paired.backendId)
+        || !this.eligible(profile)
+        || session && (session.targetId !== targetId || session.remoteWorkspace || session.archived || session.deletedAt !== undefined)
+        || !paired.preparing && !session) {
+        throw new StoreError("The paired Worker no longer owns this Partner resource selection.");
+      }
+      return profile.homeTargetId;
+    }
     preparing?.assertCurrent();
     const goal = this.store.getCollaborationGoal(worker.goalId);
     const lead = this.store.getSession(goal.leadSessionId).descriptor;
@@ -143,10 +217,13 @@ export class CollaborationPartners {
   admitWorkerHome(sessionId: string, targetId: string, backendId?: string): string | undefined {
     const home = this.workerHome(sessionId, targetId, backendId);
     if (home === undefined) return undefined;
-    const { leadSessionId } = this.store.getCollaborationGoal(this.worker(sessionId)!.goalId);
-    // Sharing exposes the Lead transcript, including reports based on private resources.
-    if (!this.store.findSetting("session", leadSessionId, PRIVATE_WORKER_RESOURCES_KEY)) {
-      this.store.setSetting("session", leadSessionId, PRIVATE_WORKER_RESOURCES_KEY, true);
+    const worker = this.worker(sessionId);
+    if (worker) {
+      const { leadSessionId } = this.store.getCollaborationGoal(worker.goalId);
+      // Sharing exposes the Lead transcript, including reports based on private resources.
+      if (!this.store.findSetting("session", leadSessionId, PRIVATE_WORKER_RESOURCES_KEY)) {
+        this.store.setSetting("session", leadSessionId, PRIVATE_WORKER_RESOURCES_KEY, true);
+      }
     }
     return home;
   }

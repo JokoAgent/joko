@@ -4,7 +4,7 @@ import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 
-export type WorkerDestination = Pick<Extract<PairedWorkerActionView, { kind: "open" }>, "device" | "serverId" | "project" | "providerId" | "modelId" | "effort" | "fastMode" | "permissionMode" | "workingDirectory">;
+export type WorkerDestination = Pick<Extract<PairedWorkerActionView, { kind: "open" }>, "device" | "serverId" | "project" | "providerId" | "modelId" | "effort" | "fastMode" | "permissionMode" | "workingDirectory" | "partner">;
 export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPermissionMode }: {
   goal: CollaborationGoalView; load: NonNullable<OperationApi["listCollaborationExecutionTargets"]>; t: Translator;
   choose?: (value: WorkerDestination | null | undefined) => void;
@@ -72,6 +72,13 @@ export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPe
         return <option key={key} value={key}>{model.displayName} · {model.providerId}</option>;
       })}</select></label>
       {destination && model && <>
+        {!!catalog.partners?.length && <label>{t("collaboration.workerPartner")}<select value={destination.partner?.id ?? ""} onChange={event => {
+          const partner = catalog.partners?.find(item => item.id === event.currentTarget.value);
+          select({ ...destination, partner });
+        }}>
+          <option value="">{t("common.none")}</option>
+          {catalog.partners.map(partner => <option key={partner.id} value={partner.id}>{partner.displayName}</option>)}
+        </select></label>}
         {catalog.supportsWorkerDirectory && <label>{t("collaboration.workerDirectory")}<input value={destination.workingDirectory ?? ""} maxLength={4096}
           onChange={event => select({ ...destination, workingDirectory: event.currentTarget.value || undefined })} /></label>}
         {!!model.efforts?.length && <label>{t("controls.effort")}<select value={destination.effort ?? ""} onChange={event => select({ ...destination, effort: event.currentTarget.value || undefined })}>
@@ -103,7 +110,7 @@ export function PairedWorkerRow({ worker, run, disabled, t }: { worker: PairedWo
   const terminal = worker.state === "released" || worker.state === "archived";
   return <section aria-label={worker.label}><h4>{worker.label} · {worker.deviceName}{worker.executionDeviceReachable !== undefined
     && <> · {t(worker.executionDeviceReachable ? "machine.online" : "machine.offline")}</>}</h4>
-    <p>{worker.role} · {t(worker.openingRejected ? "collaboration.pairedOpenRejected" : `collaboration.pairedState.${worker.state}`)}
+    <p>{[worker.role, worker.partner?.displayName, t(worker.openingRejected ? "collaboration.pairedOpenRejected" : `collaboration.pairedState.${worker.state}`)].filter(Boolean).join(" · ")}
       {worker.executionDeviceReachable && worker.executionTurnRunning !== undefined && <> · {t(worker.executionTurnRunning ? "session.running" : "session.idle")}</>}</p>
     {worker.workingDirectory && <p>{t("settings.workingDirectory")} <code>{worker.workingDirectory}</code></p>}
     {(worker.effort || worker.fastMode || worker.permissionMode) && <p>{[

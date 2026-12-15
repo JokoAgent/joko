@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationWorkerStatus, DevicePeerDescriptorSchema, ListCollaborationExecutionTargetsResponseSchema, PermissionMode } from "@joko/contracts";
-import { mobileExecutionTargets } from "./mobile-paired-workers";
+import { assertExecutionSelection, mobileExecutionTargets, pairedWorkerOpen } from "./mobile-paired-workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileCollaborationApi, MobileCollaborationView } from "./mobile-collaboration";
 import { Platform } from "react-native";
@@ -178,5 +178,67 @@ describe("mobile collaboration native form controller", () => {
       expect.objectContaining({ workerId: "worker-archived", sessionId: "session-archived" }),
       expect.any(AbortSignal)
     );
+  });
+  it.each(["android", "ios"] as const)("selects an execution-node Partner on %s, serializes it in pairedWorkerOpen, rejects stale profileVersion, and displays bound Partner names", async platform => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
+    const device = create(DevicePeerDescriptorSchema, {
+      displayName: "Execution computer E",
+      route: { targetDeviceId: "E", relationId: "C-E", targetDeviceRevision: { value: 2n }, relationRevision: { value: 3n }, routeGeneration: 4n }
+    });
+    const targets = mobileExecutionTargets(create(ListCollaborationExecutionTargetsResponseSchema, {
+      catalog: {
+        serverId: "server-E",
+        supportsWorkerCommands: true,
+        partners: [{ id: "partner-arch", displayName: "Architect", profileVersion: 4n }],
+        targets: [{
+          targetId: "target", displayName: "Project on E", backendId: "native-E", backendGeneration: 6n, revision: { value: 5n },
+          models: [{ providerId: "provider-E", modelId: "model-E", displayName: "E model" }],
+          permissionModes: [PermissionMode.ASK],
+        }],
+      },
+    }), device.route!);
+    const tree = create(CollaborationGoalTreeSchema, {
+      goal: { goalId: "goal", leadSessionId: "lead", revision: { value: 1n }, status: CollaborationGoalStatus.ACTIVE },
+      pairedWorkers: [{
+        workerId: "pw-1", label: "arch-1", role: "developer", deviceId: "E", deviceName: "Execution computer E", state: "ready",
+        project: {
+          serverId: "server-E", backendId: "native-E", backendGeneration: 6n, targetId: "target", targetRevision: { value: 5n },
+          providerId: "provider-E", modelId: "model-E", permissionMode: PermissionMode.ASK,
+          partner: { id: "partner-arch", displayName: "Architect", profileVersion: 4n },
+        },
+      }],
+    });
+    const value = api({ role: "lead", tree });
+    value.devices = vi.fn(async () => [device]);
+    value.projects = vi.fn(async () => targets);
+    await render(value);
+    expect(host.textContent).toContain("model-E · Architect");
+
+    await press("Create worker");
+    if (platform === "ios") {
+      const choose = async (label: string, key: string) => act(() => {
+        const picker = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+        picker.value = key;
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await choose("Execution computer", "E");
+      await choose("Execution Partner (optional)", "partner-arch");
+    } else {
+      await press("Execution computer E");
+      await press("None (standard worker)");
+      await press("Architect");
+    }
+    await press("Create worker");
+    expect(value.create).toHaveBeenCalledTimes(1);
+    const submittedForm = vi.mocked(value.create).mock.calls[0]![1];
+    expect(submittedForm.partner).toEqual({ partnerId: "partner-arch", displayName: "Architect", profileVersion: "4" });
+
+    const request = pairedWorkerOpen(tree.goal!, submittedForm, "dev-1", "op-1");
+    expect(request.command.case).toBe("open");
+    if (request.command.case === "open") {
+      expect(request.command.value.project?.partner).toMatchObject({ id: "partner-arch", displayName: "Architect", profileVersion: 4n });
+    }
+    const staleTargets = [{ ...targets[0]!, partners: [{ partnerId: "partner-arch", displayName: "Architect", profileVersion: "5" }] }];
+    expect(() => assertExecutionSelection(submittedForm, staleTargets)).toThrow(/project or model changed/i);
   });
 });

@@ -12,9 +12,15 @@ import { resolveMobileNewTaskDefaultModelAuthority, resolveMobileNewTaskExecutio
 import { TargetState, type Snapshot } from "@joko/contracts";
 
 export const mobileWorkerRoles = ["developer", "designer", "reviewer", "tester", "merger"] as const;
+export interface MobileWorkerPartner {
+  readonly partnerId: string;
+  readonly displayName: string;
+  readonly profileVersion: string;
+}
 export interface MobileWorkerForm {
   readonly taskModelGroupId?: string;
   readonly placement?: MobileWorkerPlacement;
+  readonly partner?: MobileWorkerPartner;
   readonly workingDirectory?: string;
   readonly sourceScope?: string;
   readonly role: string;
@@ -26,6 +32,7 @@ export interface MobileWorkerForm {
 export interface MobileWorkerTarget {
   readonly modelGroups?: MobileGroupCatalogTransport;
   readonly placement?: MobileWorkerPlacement;
+  readonly partners?: readonly MobileWorkerPartner[];
   readonly id: string;
   readonly name: string;
   readonly backendId: string;
@@ -105,6 +112,11 @@ export function normalizeMobileWorkerForm(value: MobileWorkerForm): MobileWorker
   }
   if (value.sourceScope !== undefined && (typeof value.sourceScope !== "string" || !value.sourceScope || value.sourceScope.length > 64_000 || value.sourceScope.includes("\0"))) throw new Error("The confirmed collaboration source is invalid.");
   if (value.placement !== undefined && (!validWorkerPlacement(value.placement) || !value.model)) throw new Error("The selected execution computer and model are invalid.");
+  if (value.partner !== undefined && (!value.placement || !identity(value.partner.partnerId) || !text(value.partner.displayName, 256)
+    || typeof value.partner.profileVersion !== "string" || !/^[1-9][0-9]{0,19}$/u.test(value.partner.profileVersion)
+    || BigInt(value.partner.profileVersion) > 18_446_744_073_709_551_615n)) {
+    throw new Error("The selected execution computer Partner is invalid.");
+  }
   if (value.taskModelGroupId !== undefined && (!identity(value.taskModelGroupId) || value.taskModelGroupId.length > 96
     || value.model || value.placement)) throw new Error("Choose a model group or a concrete model on the Worker's computer.");
   if (value.workingDirectory !== undefined && (typeof value.workingDirectory !== "string" || value.workingDirectory.length > 4_096
@@ -117,7 +129,9 @@ export function normalizeMobileWorkerForm(value: MobileWorkerForm): MobileWorker
   }
   return { role: value.role.trim(), targetId: value.targetId, permissionMode: value.permissionMode,
     ...(value.taskModelGroupId && { taskModelGroupId: value.taskModelGroupId }),
-    initialTask: value.initialTask.trim(), ...(value.placement && { placement: { ...value.placement } }), ...(value.workingDirectory && { workingDirectory: value.workingDirectory }),
+    initialTask: value.initialTask.trim(), ...(value.placement && { placement: { ...value.placement } }),
+    ...(value.partner && { partner: { partnerId: value.partner.partnerId, displayName: value.partner.displayName.trim(), profileVersion: value.partner.profileVersion } }),
+    ...(value.workingDirectory && { workingDirectory: value.workingDirectory }),
     ...(value.model === undefined ? {} : { model: { ...value.model } }), ...(value.sourceScope ? { sourceScope: value.sourceScope } : {}) };
 }
 

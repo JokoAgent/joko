@@ -364,7 +364,9 @@ export interface DevicePeerView {
 
 export interface CollaborationExecutionView {
   readonly devices: readonly DevicePeerView[];
-  readonly catalog?: { readonly serverId: string; readonly supportsWorkerCommands?: boolean; readonly supportsWorkerDirectory?: boolean; readonly targets: readonly {
+  readonly catalog?: { readonly serverId: string; readonly supportsWorkerCommands?: boolean; readonly supportsWorkerDirectory?: boolean;
+    readonly partners?: readonly CollaborationPartnerView[];
+    readonly targets: readonly {
     readonly targetId: string; readonly displayName: string; readonly revision: bigint; readonly backendId: string; readonly backendGeneration: bigint;
     readonly permissionModes?: readonly import("@joko/contracts").PairedWorkerPermission[];
     readonly models: readonly { readonly providerId: string; readonly modelId: string; readonly displayName: string;
@@ -1040,6 +1042,7 @@ export interface CollaborationGoalTreeView {
 export interface PairedWorkerView {
   readonly id: string; readonly deviceId: string; readonly deviceName: string; readonly label: string; readonly role: string;
   readonly serverId?: string;
+  readonly partner?: CollaborationPartnerView;
   readonly executionDeviceReachable?: boolean;
   readonly executionTurnRunning?: boolean;
   readonly lastInterrupt?: { readonly operationId: string; readonly queueItemId: string; readonly stopOutcome: CollaborationInterruptStopOutcomeView };
@@ -1052,6 +1055,7 @@ export interface PairedWorkerView {
 export type PairedWorkerActionView = {
   readonly kind: "open"; readonly device: DevicePeerRouteIdentityView; readonly serverId: string;
   readonly workingDirectory?: string;
+  readonly partner?: CollaborationPartnerView;
   readonly project: NonNullable<CollaborationExecutionView["catalog"]>["targets"][number];
   readonly providerId: string; readonly modelId: string; readonly label: string; readonly role: string; readonly initialTask: string;
   readonly effort?: string; readonly fastMode?: boolean | "ultrafast"; readonly permissionMode?: import("@joko/contracts").PairedWorkerPermission;

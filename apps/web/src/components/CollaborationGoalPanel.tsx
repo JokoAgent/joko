@@ -329,7 +329,7 @@ export function CollaborationGoalPanel({
     if (!tree || !manage) return Promise.resolve(false);
     const selection = action.kind === "open"
       ? [action.kind, action.device.targetDeviceId, action.device.relationId, action.serverId, action.project.backendId, action.project.targetId,
-        action.providerId, action.modelId, action.effort, action.fastMode, action.permissionMode, action.label, action.role, action.initialTask]
+        action.providerId, action.modelId, action.effort, action.fastMode, action.permissionMode, action.partner?.id, action.partner?.profileVersion, action.label, action.role, action.initialTask]
       : [action.kind, action.worker.id, action.message];
     const fingerprint = JSON.stringify([executionScope, selection], (_key, value) => typeof value === "bigint" ? value.toString() : value);
     const saved = pairedOperations.current.get(fingerprint) ?? { id: randomUuid(), goal: tree.goal, original: action };

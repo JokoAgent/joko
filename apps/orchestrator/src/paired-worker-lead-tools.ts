@@ -15,10 +15,11 @@ const device = z.strictObject({ targetDeviceId: id, relationId: id, targetDevice
 const catalog = z.strictObject({ device: device.optional() });
 const queueStatus = z.strictObject({ worker_id: id });
 const project = z.strictObject({ serverId: id, targetId: id, targetRevision: revision, backendId: id, backendGeneration: counter, providerId: id, modelId: id });
+const partner = z.strictObject({ id, profileVersion: counter, displayName: z.string().trim().min(1).max(256) });
 const open = z.strictObject({ device, project, expected_goal_revision: counter, label: z.string().trim().min(1).max(64),
   role: z.string().trim().min(1).max(128), assignment: z.string().trim().max(32_000).optional(),
   working_directory: z.string().min(1).max(4096).optional().describe("An absolute directory within the selected project on the execution computer, when supported."),
-  effort: id.optional(), speed: z.enum(["standard", "fast", "ultrafast"]).optional() });
+  effort: id.optional(), speed: z.enum(["standard", "fast", "ultrafast"]).optional(), partner: partner.optional() });
 const update = z.strictObject({ worker_id: id, expected_revision: counter, action: z.enum(["send", "interrupt", "stop", "retry", "release", "archive"]),
   message: z.string().trim().min(1).max(32_000).optional() });
 
@@ -85,6 +86,7 @@ export class PairedWorkerLeadTools {
       }
       return { server_id: result.catalog.serverId, goal_revision: this.controller.store.getCollaborationGoal(goalId).revision.toString(),
         supports_commands: result.catalog.supportsWorkerCommands, supports_working_directory: result.supportsWorkerDirectory,
+        ...(result.catalog.partners.length > 0 ? { partners: result.catalog.partners.map(item => ({ id: item.id, profileVersion: item.profileVersion.toString(), displayName: item.displayName })) } : {}),
         targets: result.catalog.targets.map(target => ({
           name: target.displayName,
           model_options: target.models.map(model => ({ providerId: model.providerId, modelId: model.modelId, efforts: model.effortIds,
@@ -102,7 +104,8 @@ export class PairedWorkerLeadTools {
         device: routeIdentity(selection.device), expectedGoalRevision: { value: BigInt(selection.expected_goal_revision) },
         role: selection.role, label: selection.label, initialTask: selection.assignment ?? "",
         project: { ...project, targetRevision: { value: BigInt(project.targetRevision.value) }, backendGeneration: BigInt(project.backendGeneration),
-          effort: selection.effort, fastMode: selection.speed === "fast", ultrafastMode: selection.speed === "ultrafast" }
+          effort: selection.effort, fastMode: selection.speed === "fast", ultrafastMode: selection.speed === "ultrafast",
+          ...(selection.partner ? { partner: { id: selection.partner.id, profileVersion: BigInt(selection.partner.profileVersion), displayName: selection.partner.displayName } } : {}) }
       }, selection.working_directory);
     } else if (name === "manage_paired_worker") {
       const selection = update.parse(args);

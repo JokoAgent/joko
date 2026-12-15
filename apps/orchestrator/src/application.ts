@@ -2834,7 +2834,7 @@ export async function createOrchestratorApplication(
           (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, sessionHost.isSessionActive(leadId)));
       } finally { route.assertCurrent(); }
     };
-  });
+  }, collaborationPartners);
   const stopPairedWorkerRecovery = devicePeers.onRouteAvailable(deviceId => {
     void pairedWorkerExecution.resumeModelComputerQueues(async backendId => await hostedAgentSources?.refreshWorkerSource(backendId, deviceId) ?? false);
   });
