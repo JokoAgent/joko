@@ -8,6 +8,11 @@ import type { CredentialVault, EncryptedCredential } from "../credential-vault.j
 import type { ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
 import { ExtensionCardService, type ExtensionCardScope, type ExtensionCardRow, type ExtensionCardPush } from "./service.js";
 import { MailCardService } from "./mail-cards.js";
+import {
+  createOperationalLegacyMailKvAdapter,
+  createOperationalMailDraftRecordStore,
+  type MailRecordPruneLimits,
+} from "./mail-record-store.js";
 import { validTaskModelGroupRevision } from "@joko/contracts";
 import { EXTENSION_CARD_ACTION_ID_RE, EXTENSION_CARD_ACTION_PROMPT_MAX_LEN, extensionCardRootCallId, isExtensionCardLinkAllowed } from "./protocol.js";
 import type { ExtensionMailPreview, ExtensionMailPreviewRequest } from "./mail-reader.js";
@@ -48,6 +53,7 @@ interface Options {
   readonly media?: ExtensionCardMedia;
   readonly oauthCards?: () => ExtensionOAuthCards | undefined;
   readonly pendingDeps?: Partial<CardActionPendingTrackerDeps>;
+  readonly mailRecordLimits?: Partial<MailRecordPruneLimits>;
 }
 const SETTING_OWNER = "extension-card-records";
 
@@ -75,8 +81,15 @@ export class ExtensionCardsManager {
         this.pending.cardUpdated(card.callId, card.html);
       }
     });
-    this.mail = new MailCardService({ cards: this.cards, read: async id => this.#readAny(id)?.row ?? null,
+    this.mail = new MailCardService({ cards: this.cards, read: async id => this.#readMailRow(id),
       list: async sessionId => this.#list(sessionId), persist: async row => { this.#write(row); },
+      records: createOperationalMailDraftRecordStore({
+        store: options.store,
+        vault: options.vault,
+        ...(options.mailRecordLimits?.hardMaxBytes !== undefined ? { hardMaxBytes: options.mailRecordLimits.hardMaxBytes } : {}),
+      }),
+      legacyKv: createOperationalLegacyMailKvAdapter({ store: options.store, vault: options.vault, redact: options.redact }),
+      ...(options.mailRecordLimits ? { recordLimits: options.mailRecordLimits } : {}),
       broadcast: card => {
         this.#remember(card);
         this.pending.cardUpdated(card.callId, card.html);
@@ -322,6 +335,15 @@ export class ExtensionCardsManager {
     if (saved.version !== 1 || saved.row.version !== 1 || saved.row.callId !== cardId) throw new Error("Extension card unavailable.");
     this.assertScope(saved.row);
     return saved;
+  }
+  #readMailRow(cardId: string): ExtensionCardRow | null {
+    if (!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/u.test(cardId)) return null;
+    const sealed = this.options.store.findSetting<EncryptedCredential>("service", SETTING_OWNER, cardId)?.value;
+    if (!sealed) return null;
+    const saved = JSON.parse(this.options.vault.open(sealed, cardId)) as SavedCard;
+    if (saved.version !== 1 || saved.row.version !== 1 || saved.row.callId !== cardId) return null;
+    try { this.assertScope(saved.row); } catch { return null; }
+    return saved.row;
   }
   #read(sessionId: string, cardId: string): SavedCard {
     const saved = this.#readAny(cardId);

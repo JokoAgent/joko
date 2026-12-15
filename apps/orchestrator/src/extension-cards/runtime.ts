@@ -555,6 +555,9 @@ export class ExtensionCardRuntime {
       case "mail-draft-read":
         if (!instance.authority.runtime.mail) return { ok: false };
         return this.options.cards.mail.restore(id, instance.authority.key, request, () => { try { current(); return true; } catch { return false; } });
+      case "mail-draft-records":
+        if (!instance.authority.runtime.mail) return { ok: false };
+        return this.options.cards.mail.handleRecords(id, request, () => { try { current(); return true; } catch { return false; } });
       case "agent-run": {
         if (!instance.authority.runtime.agent) return { ok: false };
         if (typeof request.userActionToken !== "string") return { ok: false };

@@ -17,6 +17,7 @@ import { parseExtensionRuntime, type ExtensionRuntimeDescriptor } from "../exten
 import { launchExtensionBrowser } from "../extension-browser.js";
 import { ExtensionCardRuntime, validateExtensionEnvelope, validateExtensionRuntimeRequest } from "./runtime.js";
 import { ExtensionCardsManager } from "./manager.js";
+import { MAIL_RECORDS_SETTING_OWNER, type MailDraftRecordDocument } from "./mail-record-store.js";
 import { createExtensionCardConnectService } from "./connect-service.js";
 import type { ExtensionTasks, ExtensionTaskOwner } from "../extension-tasks.js";
 import { ExtensionProjectPolicies, extensionProjectForTarget } from "../extension-project-policy.js";
@@ -370,38 +371,37 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(originalOpens).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ extensionId: id, sessionId: "other-task", focus: true }));
     expect(otherOpens).not.toHaveBeenCalled();
     stopSource(); stopOther();
-    const activeMail = { account: "account-one", draftId: "still-editing", state: "draft", fingerprint: "saved-edit" };
-    const pendingMail = { account: "account-one", draftId: "awaiting-confirmation", state: "pending", fingerprint: "original-send" };
+    const activeMail = { account: "account-one", draftId: "still-editing", callId: "extension-card:editing", state: "draft", fingerprint: "saved-edit" };
+    const pendingMail = { account: "account-one", draftId: "awaiting-confirmation", callId: "extension-card:pending", state: "pending", fingerprint: "original-send" };
+    const continueMail = { account: "account-one", draftId: "sent-continue", callId: "extension-card:continue", state: "sent", continuePending: true, receipt: { id: "sent-continue-1" }, updatedAt: 1 };
     const archive = Array.from({ length: 300 }, (_, settledAt) => {
       const draftId = `archived-${settledAt}`;
-      return [draftId, { account: "account-one", draftId, state: settledAt % 2 ? "sent" : "deleted", settledAt }] as const;
+      return [draftId, { account: "account-one", draftId, callId: `extension-card:${draftId}`, state: settledAt % 2 ? "sent" : "deleted", settledAt }] as const;
     });
-    const seedMail = (records: typeof archive, nearByteLimit: boolean) => {
-      const data = { mailDraftCards: { ...Object.fromEntries(records), editing: activeMail, uncertain: pendingMail }, folder: "" };
-      if (nearByteLimit) {
-        const remaining = 64 * 1024 - Buffer.byteLength(JSON.stringify(data));
-        data.folder = "档".repeat(Math.floor(remaining / Buffer.byteLength("档")));
-      }
+    const seedLegacyMailKv = (records: typeof archive) => {
+      const data = { mailDraftCards: { ...Object.fromEntries(records), editing: activeMail, uncertain: pendingMail, awaitingContinue: continueMail }, folder: "inbox" };
       store.setSetting("service", "extension-runtime-kv", id, vault.seal(JSON.stringify({ version: 1, data }), id));
-      return data.folder;
     };
-    const readMailData = () => {
+    const readKvData = () => {
       const sealed = store.findSetting<EncryptedCredential>("service", "extension-runtime-kv", id)!.value;
-      return (JSON.parse(vault.open(sealed, id)) as { data: { mailDraftCards: Record<string, { state: string }>; folder: string } }).data;
+      return (JSON.parse(vault.open(sealed, id)) as { data: Record<string, unknown> }).data;
     };
-    seedMail(archive, false);
-    expect((await provider.callTool("mail", {}, undefined, context)).isError).toBe(false);
-    const compacted = readMailData().mailDraftCards;
-    expect(Object.keys(compacted).filter(key => key.startsWith("archived-")).sort())
-      .toEqual(archive.slice(-40).map(([key]) => key).sort());
-    expect(compacted).toMatchObject({ editing: activeMail, uncertain: pendingMail });
-    const folder = seedMail(archive.slice(-12), true);
-    const shown = await provider.callTool("mail", {}, undefined, context); expect(shown.isError).toBe(false);
-    const bounded = readMailData();
-    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(64 * 1024);
-    expect(bounded.folder).toBe(folder);
-    expect(bounded.mailDraftCards).toMatchObject({ editing: activeMail, uncertain: pendingMail, "archived-299": { state: "sent" } });
-    expect(bounded.mailDraftCards["archived-288"]).toBeUndefined();
+    const readHostMailRecords = () => {
+      const sealed = store.findSetting<EncryptedCredential>("service", MAIL_RECORDS_SETTING_OWNER, id)!.value;
+      return JSON.parse(vault.open(sealed, id)) as MailDraftRecordDocument;
+    };
+    seedLegacyMailKv(archive);
+    const shown = await provider.callTool("mail", {}, undefined, context);
+    expect(shown.isError).toBe(false);
+    expect(readKvData()).toEqual({ folder: "inbox" });
+    const migrated = readHostMailRecords();
+    expect(migrated).toMatchObject({ version: 1, migratedFromKv: true, legacyKvCleaned: true });
+    expect(migrated.records).toMatchObject({
+      editing: activeMail,
+      uncertain: pendingMail,
+      awaitingContinue: continueMail,
+      "archived-299": { account: "account-one", draftId: "archived-299", state: "sent", updatedAt: 299 }
+    });
     const mailId = shown.structuredContent?.joko_card_id as string;
     let draft = readMailCard(manager.get("task", mailId).card.html)!; expect(draft.state).toBe("draft");
     const fields = Object.fromEntries(draft.fields.map(field => [field.name, field.value]));
