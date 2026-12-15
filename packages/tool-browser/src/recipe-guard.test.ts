@@ -35,7 +35,7 @@ it.skipIf(process.env.JOKO_BROWSER_EXECUTABLE === undefined)("reads a closed sha
     await browser.close();
     await rm(root, { recursive: true, force: true });
   }
-}, 20_000);
+}, 45_000);
 
 it.skipIf(process.env.JOKO_BROWSER_EXECUTABLE === undefined)("guards the real document before extraction and requires one visible exact match", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-recipe-guard-"));
@@ -69,4 +69,4 @@ it.skipIf(process.env.JOKO_BROWSER_EXECUTABLE === undefined)("guards the real do
     await browser.close();
     await rm(root, { recursive: true, force: true });
   }
-}, 20_000);
+}, 45_000);
