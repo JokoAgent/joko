@@ -10,7 +10,8 @@ export type SidebarLastActivity = "all" | "1d" | "3d" | "7d" | "30d";
 export type SidebarMainViewMode = "text" | "list";
 export type SidebarPinnedViewMode = "text" | "list" | "card";
 export type SidebarListMode = "tasks" | "inbox";
-export type SidebarSessionInfoField = "time" | "pr" | "worktree" | "tokens" | "cost";
+export type SidebarSessionInfoField = "project" | "projectName" | "backend" | "automation" | "teammate" | "remote"
+  | "time" | "pr" | "worktree" | "tokens" | "cost";
 export type SidebarProjectFilter = "all" | readonly string[];
 export interface SidebarPluginInstance {
   readonly profileScope: string;
@@ -362,7 +363,7 @@ function normalizeSidebarListDisplayFilters(record: Record<string, unknown>): Si
 
 export function normalizeSidebarSessionInfoFields(value: unknown): readonly SidebarSessionInfoField[] {
   if (!Array.isArray(value)) return DEFAULT_SIDEBAR_DISPLAY_PREFERENCES.sessionInfoFields;
-  const allowed = new Set<SidebarSessionInfoField>(["time", "pr", "worktree", "tokens", "cost"]);
+  const allowed = new Set<SidebarSessionInfoField>(["project", "projectName", "backend", "automation", "teammate", "remote", "time", "pr", "worktree", "tokens", "cost"]);
   const seen = new Set<SidebarSessionInfoField>();
   const result: SidebarSessionInfoField[] = [];
   for (const candidate of value) {

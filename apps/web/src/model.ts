@@ -39,6 +39,9 @@ export interface MachineSessionCacheView {
   readonly state: SessionView["state"];
   readonly targetName?: string;
   readonly backendId?: string;
+  readonly backendName?: string;
+  readonly automationLabel?: string;
+  readonly teammateTask?: true;
   /** Null identifies a Dialogue. Older caches did not carry navigation membership. */
   readonly project?: { readonly id: string; readonly name: string; readonly pinned?: true } | null;
   readonly pinned: boolean;

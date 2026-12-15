@@ -7,6 +7,11 @@ export function inboxSectionForSource({ session, awaiting, unread, subscribed, t
     running: session.state === "running" || session.state === "retrying" }, now);
 }
 
+export function hasPartnerTaskIdentity(session: Pick<SessionView, "partnerSnoozeAllowed" | "taskActivity">): boolean {
+  return session.partnerSnoozeAllowed === true || session.taskActivity?.completionNotification === "pending"
+    || session.taskActivity?.completionNotification === "teammate";
+}
+
 export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "schedules" | "interactions" | "inputHandoffs">): InboxTaskSource<SessionView>[] {
   const enabled = snapshot.schedules.filter(schedule => schedule.enabled);
   const followed = new Set(enabled.flatMap(schedule => schedule.sessionId === undefined ? [] : [schedule.sessionId]));

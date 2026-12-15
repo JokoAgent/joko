@@ -704,6 +704,19 @@
   align-items: center;
 }
 
+.session-row__identity {
+  flex: 0 1 auto;
+  min-width: 12px;
+  max-width: 90px;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: var(--text-10);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row__identity svg { width: 12px; height: 12px; display: block; }
+
 @media (any-hover: hover) and (not (any-pointer: coarse)) {
   .session-row:not(:hover):not(:focus-within) .session-row__quick-archive {
     width: 0;

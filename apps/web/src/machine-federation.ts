@@ -1,5 +1,5 @@
 import type { AppSnapshot, ConnectionProfile, MachineCacheView, MachinePresenceView, MachineScheduleCacheView, MachineSessionCacheView, PermissionMode, ScheduleRunHistoryView, ScheduleView, SessionMessageSearchCollectionOptions, SessionMessageSearchMatchView, SessionMessageSearchResultView, TaskTagColorView, TaskTagDisplayView } from "./model.js";
-import { liveInboxSources } from "./task-inbox-sources.js";
+import { hasPartnerTaskIdentity, liveInboxSources } from "./task-inbox-sources.js";
 
 export type MachineSelection = "all" | readonly string[];
 
@@ -118,6 +118,8 @@ export function toggleMachineProfile(
 
 export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: AppSnapshot, now = Date.now()): MachineCacheView {
   const targets = new Map(snapshot.targets.map((target) => [target.id, target] as const));
+  const backends = new Map(snapshot.backends.map(backend => [backend.id, backend.name] as const));
+  const schedulesBySession = new Map(snapshot.schedules.flatMap(schedule => schedule.sessionId === undefined ? [] : [[schedule.sessionId, schedule.name] as const]));
   const navigationTargets = new Set(snapshot.workspaces.filter(workspace => workspace.kind === "userProject").map(workspace => workspace.targetId));
   const interactions = new Map(snapshot.interactions.map((interaction) => [interaction.sessionId, interaction.kind] as const));
   const cursor = snapshot.generation > 0n && snapshot.cursor >= 0n
@@ -179,12 +181,17 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
         const project = session.projectId === undefined ? undefined : targets.get(session.projectId);
         const projectName = boundedText(project?.name, MAX_NAME_LENGTH);
         const source = inboxSources.get(session.id);
+        const backendName = boundedText(backends.get(session.backendId), MAX_NAME_LENGTH);
+        const automationLabel = boundedText(session.automationOrigin?.scheduleName ?? schedulesBySession.get(session.id), MAX_NAME_LENGTH);
         return {
           id: session.id,
           name: boundedText(session.name, MAX_NAME_LENGTH) || session.id,
           state: session.state,
           ...(targetName === "" ? {} : { targetName }),
           ...(safeIdentifier(session.backendId) ? { backendId: session.backendId } : {}),
+          ...(safeIdentifier(session.backendId) && backendName ? { backendName } : {}),
+          ...(automationLabel ? { automationLabel } : {}),
+          ...(hasPartnerTaskIdentity(session) ? { teammateTask: true as const } : {}),
           project: project !== undefined && !project.archived && safeIdentifier(project.id) && projectName !== ""
             ? { id: project.id, name: projectName, ...(project.pinned && navigationTargets.has(project.id) ? { pinned: true as const } : {}) } : null,
           pinned: session.pinned,
@@ -315,7 +322,8 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const required = ["archived", "id", "lastActivityAt", "name", "pinned", "state", "taskTags"];
-  const allowed = new Set([...required, "attentionKind", "attentionUnread", "interactionKind", "targetName", "backendId", "project", "inbox", "collaborationWorker"]);
+  const allowed = new Set([...required, "attentionKind", "attentionUnread", "interactionKind", "targetName", "backendId", "backendName",
+    "automationLabel", "teammateTask", "project", "inbox", "collaborationWorker"]);
   if (required.some((key) => !Object.hasOwn(record, key)) || Object.keys(record).some((key) => !allowed.has(key)) ||
     !safeIdentifier(record["id"]) || !SESSION_STATES.has(record["state"] as MachineSessionCacheView["state"]) ||
     boundedText(record["name"], MAX_NAME_LENGTH) === "" || boundedText(record["name"], MAX_NAME_LENGTH) !== record["name"] || typeof record["pinned"] !== "boolean" ||
@@ -327,6 +335,8 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   const hasTargetName = Object.hasOwn(record, "targetName");
   const targetName = boundedText(record["targetName"], MAX_NAME_LENGTH);
   const backendId = record["backendId"];
+  const backendName = boundedText(record["backendName"], MAX_NAME_LENGTH);
+  const automationLabel = boundedText(record["automationLabel"], MAX_NAME_LENGTH);
   const project = normalizeCachedProject(record["project"]);
   const inbox = normalizeCachedInbox(record["inbox"]);
   if (record["inbox"] !== undefined && (!inbox || !safeIdentifier(backendId) || !cacheTime(lastActivityAt))) return undefined;
@@ -336,6 +346,9 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   if (
     (hasTargetName && (targetName === "" || targetName !== record["targetName"]))
     || (Object.hasOwn(record, "backendId") && !safeIdentifier(backendId))
+    || (Object.hasOwn(record, "backendName") && (!safeIdentifier(backendId) || !backendName || backendName !== record["backendName"]))
+    || (Object.hasOwn(record, "automationLabel") && (!automationLabel || automationLabel !== record["automationLabel"]))
+    || (Object.hasOwn(record, "teammateTask") && record["teammateTask"] !== true)
     || (Object.hasOwn(record, "project") && project === undefined)
     || hasAttentionKind !== hasAttentionUnread
     || (hasAttentionKind && attentionKind !== "done" && attentionKind !== "awaiting" && attentionKind !== "error")
@@ -355,6 +368,9 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
     state: record["state"] as MachineSessionCacheView["state"],
     ...(hasTargetName ? { targetName } : {}),
     ...(safeIdentifier(backendId) ? { backendId } : {}),
+    ...(backendName ? { backendName } : {}),
+    ...(automationLabel ? { automationLabel } : {}),
+    ...(record["teammateTask"] === true ? { teammateTask: true } : {}),
     ...(project === undefined ? {} : { project }),
     ...(inbox ? { inbox } : {}),
     pinned: record["pinned"],

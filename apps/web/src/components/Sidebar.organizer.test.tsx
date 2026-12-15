@@ -126,6 +126,36 @@ describe("Sidebar organizer display controls", () => {
     expect(mark()?.getAttribute("aria-label")).toBe("Collaboration ended · Desk $&");
   });
 
+  it("shows selected identities from each row's own project, runtime and machine during active work", async () => {
+    const local = activeProfileMachineControl("local");
+    const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const original = { ...session(), id: "same-task", state: "running" as const, generation: 1n,
+      automationOrigin: { kind: "scheduler" as const, scheduleId: "same-schedule", scheduleName: "Local automation" },
+      taskActivity: { runId: "run", completedReplySummary: "", completionNotification: "pending" as const, silent: false },
+      remoteWorkspace: { kind: "ssh" as const, hostId: "host", hostTargetId: "host-target", workspaceRoot: "/unpublished" } };
+    const makeSnapshot = (project: string, backend: string, row: SessionView) => {
+      const base = scheduleSnapshot([row]);
+      return { ...base, generation: 2n, targets: [{ ...base.targets[0]!, name: project }], backends: [{ ...base.backends[0]!, name: backend }] };
+    };
+    const peerSnapshot = makeSnapshot("Remote project", "Remote Backend", { ...original, name: "Peer task",
+      automationOrigin: { ...original.automationOrigin, scheduleName: "Remote automation" }, taskActivity: undefined });
+    const machineControl = { ...local, profiles: [...local.profiles, peer], caches: [machineCacheFromSnapshot(peer, peerSnapshot)],
+      presenceByProfile: { local: "current", peer: "online" } as const };
+    const opts = { ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, groupBy: "flat" as const, groupDevice: false };
+    const view = await renderSidebar(opts, vi.fn(), { snapshot: makeSnapshot("Local project", "Local Backend", original), machineControl,
+      t: (key, values) => translate("en", key, values) });
+    const row = (remote: boolean) => required(view.container.querySelector<HTMLButtonElement>(`[data-session-id="${original.id}"]${remote ? '[data-machine-profile="peer"]' : ':not([data-machine-profile])'}`));
+    expect(row(false).querySelectorAll("[data-task-identity]")).toHaveLength(0);
+    await view.rerender({ ...opts, sessionInfoFields: ["project", "projectName", "backend", "automation", "teammate", "remote"] });
+    const fields = (remote: boolean) => [...row(remote).querySelectorAll<HTMLElement>("[data-task-identity]")].map(node => node.dataset["taskIdentity"]);
+    expect(fields(false)).toEqual(["project", "projectName", "backend", "automation", "teammate", "remote"]);
+    expect(fields(true)).toEqual(["project", "projectName", "backend", "automation", "remote"]);
+    expect(row(false).getAttribute("aria-label")).toContain("Local project · Local Backend · Local automation · Partner task · SSH workspace");
+    expect(row(true).getAttribute("aria-label")).toContain("Remote project · Remote Backend · Remote automation · Studio");
+    expect(row(true).getAttribute("aria-label")).not.toContain("Local automation");
+    expect(row(false).getAttribute("aria-label")).not.toContain("/unpublished");
+  });
+
   it("shows a paired draft badge only on unopened active tasks and clears it when opened or cleared", async () => {
     const taskA = { ...session(), id: "task-a", name: "Task A" };
     const taskB = { ...session(), id: "task-b", name: "Task B" };
