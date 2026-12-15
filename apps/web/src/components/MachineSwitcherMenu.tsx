@@ -24,18 +24,17 @@ export interface MachineSwitcherMenuProps {
   readonly onRemoteDesktop?: (deviceId: string) => void;
 }
 
+function visibleMachineProfiles({ profiles, caches, activeProfile, presenceByProfile }: Pick<MachineSwitcherMenuProps, "profiles" | "caches" | "activeProfile" | "presenceByProfile">): ConnectionProfile[] {
+  const cachedIds = new Set(caches.map(cache => cache.profileId));
+  return profiles.filter(profile => profile.id === activeProfile.id || presenceByProfile[profile.id] !== "offline" || cachedIds.has(profile.id))
+    .sort((left, right) => Number(right.id === activeProfile.id) - Number(left.id === activeProfile.id)
+      || left.name.localeCompare(right.name, undefined, { sensitivity: "base" }) || left.id.localeCompare(right.id));
+}
+
 export function MachineSwitcherMenu(props: MachineSwitcherMenuProps): JSX.Element | null {
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const [unavailableProfileId, setUnavailableProfileId] = useState<string>();
-  const cachedIds = useMemo(() => new Set(props.caches.map((cache) => cache.profileId)), [props.caches]);
-  const profiles = useMemo(() => props.profiles
-    .filter((profile) => profile.id === props.activeProfile.id
-      || props.presenceByProfile[profile.id] !== "offline"
-      || cachedIds.has(profile.id))
-    .sort((left, right) => {
-      const current = Number(right.id === props.activeProfile.id) - Number(left.id === props.activeProfile.id);
-      return current || left.name.localeCompare(right.name, undefined, { sensitivity: "base" }) || left.id.localeCompare(right.id);
-    }), [cachedIds, props.activeProfile.id, props.presenceByProfile, props.profiles]);
+  const profiles = useMemo(() => visibleMachineProfiles(props), [props.caches, props.activeProfile.id, props.presenceByProfile, props.profiles]);
   const selected = props.selection === "all" ? new Set(profiles.map((profile) => profile.id)) : new Set(props.selection);
   const unavailableProfile = profiles.find((profile) => profile.id === unavailableProfileId);
   const unavailablePresence = unavailableProfile === undefined ? undefined : props.presenceByProfile[unavailableProfile.id];
@@ -129,6 +128,42 @@ export function MachineSwitcherMenu(props: MachineSwitcherMenuProps): JSX.Elemen
       </div>}
     </div>
   </details>;
+}
+
+export function MachineDeviceStrip(props: Pick<MachineSwitcherMenuProps, "profiles" | "caches" | "activeProfile" | "presenceByProfile" | "selection" | "t" | "onSelectionChange">): JSX.Element | null {
+  const overflow = useRef<HTMLDetailsElement>(null);
+  const profiles = visibleMachineProfiles(props);
+  if (profiles.length < 2) return null;
+  const presence = (profile: ConnectionProfile) => props.presenceByProfile[profile.id] ?? (profile.id === props.activeProfile.id ? "current" : "checking");
+  const selectable = profiles.filter(profile => !["accessDenied", "identityMismatch"].includes(presence(profile)));
+  const selected = (profile: ConnectionProfile) => selectable.includes(profile) && (props.selection === "all" || props.selection.includes(profile.id));
+  const inline = new Set((profiles.length <= 5 ? profiles : [...profiles.filter(selected), ...profiles.filter(profile => !selected(profile))].slice(0, 4)));
+  const more = profiles.filter(profile => !inline.has(profile));
+  const choose = (profile: ConnectionProfile, additive: boolean) => {
+    if (!selectable.includes(profile)) return;
+    if (overflow.current?.open) {
+      overflow.current.open = false;
+      overflow.current.querySelector("summary")?.focus();
+    }
+    props.onSelectionChange(additive ? toggleMachineProfile(props.selection, profile.id, selectable) : [profile.id]);
+  };
+  const render = (profile: ConnectionProfile) => <button key={profile.id} type="button" className="machine-device-strip__chip"
+    disabled={!selectable.includes(profile)} aria-pressed={selected(profile)} title={machinePresenceLabel(presence(profile), props.t)}
+    onClick={event => choose(profile, event.metaKey || event.ctrlKey)}
+    onKeyDown={event => {
+      if (event.key !== "Enter" || (!event.metaKey && !event.ctrlKey)) return;
+      event.preventDefault(); choose(profile, true);
+    }}>
+    <StatusDot state={machinePresenceTone(presence(profile))} label={machinePresenceLabel(presence(profile), props.t)} />
+    <span>{profile.name}</span>
+  </button>;
+  return <div className="machine-device-strip" role="group" aria-label={props.t("nav.deviceStrip")}>
+    {profiles.filter(profile => inline.has(profile)).map(render)}
+    {more.length > 0 && <details ref={overflow} className="machine-device-strip__overflow">
+      <summary className="machine-device-strip__chip" aria-label={props.t("nav.moreDevices", { count: more.length })}>+{more.length}<ChevronDown aria-hidden="true" /></summary>
+      <div>{more.map(render)}</div>
+    </details>}
+  </div>;
 }
 
 function machinePresenceTone(presence: MachinePresenceView): string {

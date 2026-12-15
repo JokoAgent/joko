@@ -785,6 +785,16 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 @media (any-hover: hover) { .machine-switcher__profile:hover { background: var(--surface-hover); } }
 .machine-switcher__profile.is-denied { background: color-mix(in srgb, var(--red-soft) 28%, transparent); }
 .machine-switcher__profile.is-denied .machine-switcher__profile-main { color: var(--text-soft); }
+.machine-device-strip { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 2px 6px 6px; }
+.machine-device-strip__chip { display: inline-flex; min-width: 0; max-width: 100%; min-height: 28px; align-items: center; gap: 5px; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text-soft); background: var(--surface); font-size: var(--text-11); }
+.machine-device-strip__chip[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }
+.machine-device-strip__chip > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.machine-device-strip__chip:disabled { opacity: .5; }
+.machine-device-strip__overflow > summary { cursor: pointer; list-style: none; }
+.machine-device-strip__overflow > summary::-webkit-details-marker { display: none; }
+.machine-device-strip__overflow > summary svg { width: 12px; height: 12px; }
+.machine-device-strip__overflow > div { position: absolute; z-index: 4; left: 6px; right: 6px; top: 100%; display: grid; gap: 4px; max-height: 260px; overflow: auto; padding: 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-raised); box-shadow: var(--shadow-float); }
+@media (any-hover: hover) { .machine-device-strip__chip:not(:disabled):hover { background: var(--surface-hover); } }
 .machine-switcher__profile-check:disabled { cursor: not-allowed; opacity: .45; }
 .machine-switcher__profile-main { min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 5px 6px; text-align: left; }
 .machine-switcher__profile-main > span:nth-child(2) { min-width: 0; flex: 1; display: flex; flex-direction: column; }

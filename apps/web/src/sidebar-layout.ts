@@ -22,6 +22,7 @@ export interface SidebarDisplayPreferences {
   readonly groupBy: SidebarGroupBy;
   readonly groupDialogue: boolean;
   readonly groupDevice: boolean;
+  readonly showDeviceStrip: boolean;
   readonly sortBy: SidebarTaskSort;
   readonly projectOrder: SidebarProjectOrder;
   readonly mainViewMode: SidebarMainViewMode;
@@ -96,6 +97,7 @@ export const DEFAULT_SIDEBAR_DISPLAY_PREFERENCES: SidebarDisplayPreferences = {
   groupBy: "project",
   groupDialogue: true,
   groupDevice: true,
+  showDeviceStrip: false,
   sortBy: "recency",
   projectOrder: "activity",
   mainViewMode: "list",
@@ -288,6 +290,7 @@ export function normalizeSidebarDisplayPreferences(value: unknown): SidebarDispl
     groupBy: record["groupBy"] === "flat" ? "flat" : "project",
     groupDialogue: record["groupDialogue"] !== false,
     groupDevice: record["groupDevice"] !== false,
+    showDeviceStrip: record["showDeviceStrip"] === true,
     sortBy: record["sortBy"] === "created" || record["sortBy"] === "priority"
       ? record["sortBy"]
       : "recency",

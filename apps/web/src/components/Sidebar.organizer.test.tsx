@@ -30,6 +30,37 @@ afterEach(async () => {
 });
 
 describe("Sidebar organizer display controls", () => {
+  it("shows the optional device filter without switching the active pairing or grouping the list", async () => {
+    const local = activeProfileMachineControl("local");
+    const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const revoked = { ...peer, id: "revoked", name: "Revoked", deviceId: "revoked-device", serverId: "revoked-node" };
+    const onSelectionChange = vi.fn(), onSwitch = vi.fn(), onPreferencesChange = vi.fn();
+    const peerTask = { ...session(), id: "remote-original", name: "Original remote task" };
+    const machineControl = { ...local, profiles: [...local.profiles, peer, revoked], presenceByProfile: { local: "current", peer: "online", revoked: "accessDenied" } as const,
+      caches: [machineCacheFromSnapshot(peer, { ...emptySnapshot(), sessions: [peerTask] }, 1_000)], onSelectionChange, onSwitch };
+    const preferences = { ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, groupDevice: false };
+    const view = await renderSidebar(preferences, onPreferencesChange, { machineControl });
+    const strip = () => view.container.querySelector<HTMLElement>('.machine-device-strip');
+    expect(strip()).toBeNull();
+    const menu = await openOrganizer(view.container);
+    await act(async () => buttonWithText(menu, "nav.deviceStrip").click());
+    expect(onPreferencesChange).toHaveBeenLastCalledWith({ showDeviceStrip: true });
+    await view.rerender({ ...preferences, showDeviceStrip: true });
+    expect(buttonWithText(required(strip()), "Revoked").disabled).toBe(true);
+    await act(async () => buttonWithText(required(strip()), "Studio").click());
+    expect(onSelectionChange).toHaveBeenLastCalledWith([peer.id]);
+    expect(onSwitch).not.toHaveBeenCalled();
+    await view.rerenderMachineControl({ ...machineControl, selection: [peer.id] });
+    expect(buttonWithText(required(strip()), "Studio").getAttribute("aria-pressed")).toBe("true");
+    expect(view.container.querySelector('[data-session-id="remote-original"]')).not.toBeNull();
+    expect(view.container.querySelector(`[data-session-id="${session().id}"]`)).toBeNull();
+    expect(view.container.querySelector(".sidebar-device-section")).toBeNull();
+    const localButton = required([...required(strip()).querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes(local.activeProfile.name)) ?? null);
+    await act(async () => localButton.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })));
+    expect(onSelectionChange).toHaveBeenLastCalledWith("all");
+    expect(onSwitch).not.toHaveBeenCalled();
+  });
+
   it("shows the original Worker computer and keeps its literal name after collaboration ends", async () => {
     const snapshot = (released: boolean) => ({ ...emptySnapshot(), revision: 1n,
       targets: [{ id: "target", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n, workspaceName: "Project", trusted: true, pinned: false, archived: false }],

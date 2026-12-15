@@ -153,7 +153,7 @@ import { Button, IconButton, Modal, TipSummary, cx, formatRelativeTime, Checkbox
 import "./sidebar-organizer.css";
 import { SESSION_SPLIT_DRAG_TYPE } from "./SessionSplitView.js";
 import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
-import { MachineSwitcherMenu } from "./MachineSwitcherMenu.js";
+import { MachineDeviceStrip, MachineSwitcherMenu } from "./MachineSwitcherMenu.js";
 import { scheduleDisplayStatus } from "./scheduler-list.js";
 
 function ExtensionShortcutIcon({ extension }: { readonly extension: ExtensionCatalogEntryView }): JSX.Element {
@@ -2340,6 +2340,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           sessions={navigationSessions}
           activeContentFilterCount={activeContentFilterCount}
           deviceGroupingAvailable={remoteMachineCaches.length > 0}
+          deviceStripAvailable={(props.machineControl?.profiles.length ?? 0) > 1}
           foldAction={foldAction}
           contextMenuRequest={listSettingsContextMenuRequest}
           t={t}
@@ -2348,6 +2349,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           onGroupByChange={(groupBy) => props.onSidebarDisplayPreferencesChange({ groupBy })}
           onGroupDialogueChange={(groupDialogue) => props.onSidebarDisplayPreferencesChange({ groupDialogue })}
           onGroupDeviceChange={(groupDevice) => props.onSidebarDisplayPreferencesChange({ groupDevice })}
+          onShowDeviceStripChange={(showDeviceStrip) => props.onSidebarDisplayPreferencesChange({ showDeviceStrip })}
           onSortByChange={(sortBy) => props.onSidebarDisplayPreferencesChange({ sortBy })}
           onProjectOrderChange={setProjectOrder}
           onMainViewModeChange={(mainViewMode) => props.onSidebarDisplayPreferencesChange({ mainViewMode })}
@@ -2368,6 +2370,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             sessionInfoFields: toggleSidebarSessionInfoField(sidebarLayout.sessionInfoFields, field)
           })}
         />}
+        {!searchPopupOpen && sidebarLayout.showDeviceStrip && props.machineControl && <MachineDeviceStrip {...props.machineControl} t={t} />}
         {searchPopupOpen && !railPopoverActive && renderSearchPopup(true, false)}
           <div hidden={searchPopupOpen}>
             {pinnedEntries.length > 0 && <PinnedSessionSection
@@ -4446,7 +4449,7 @@ interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly y: number;
 }
 
-function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, activeContentFilterCount, deviceGroupingAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideScheduledTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
+function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideScheduledTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
   readonly layout: SidebarLayout;
   readonly targets: readonly TargetView[];
   readonly hiddenProjectIds: ReadonlySet<string>;
@@ -4454,6 +4457,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   readonly sessions: readonly SessionView[];
   readonly activeContentFilterCount: number;
   readonly deviceGroupingAvailable: boolean;
+  readonly deviceStripAvailable: boolean;
   readonly foldAction?: "collapseGroups" | "collapseDevices" | "expandAll";
   readonly contextMenuRequest?: SidebarListContextMenuRequest;
   readonly t: Translator;
@@ -4462,6 +4466,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   readonly onGroupByChange: (groupBy: SidebarLayout["groupBy"]) => void;
   readonly onGroupDialogueChange: (groupDialogue: boolean) => void;
   readonly onGroupDeviceChange: (groupDevice: boolean) => void;
+  readonly onShowDeviceStripChange: (visible: boolean) => void;
   readonly onSortByChange: (sortBy: SidebarLayout["sortBy"]) => void;
   readonly onProjectOrderChange: (projectOrder: SidebarLayout["projectOrder"]) => void;
   readonly onMainViewModeChange: (viewMode: SidebarLayout["mainViewMode"]) => void;
@@ -4762,6 +4767,9 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
         {SIDEBAR_MAIN_VIEW_OPTIONS.map(({ value, label, Icon }) => <button type="button" role="menuitemradio" aria-checked={layout.mainViewMode === value} key={value} onClick={() => selectAndClose(() => onMainViewModeChange(value))}>
           <Icon className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t(label)}</span>{layout.mainViewMode === value && <Check aria-hidden="true" />}
         </button>)}
+        {deviceStripAvailable && <button type="button" role="menuitemcheckbox" aria-checked={layout.showDeviceStrip} onClick={() => onShowDeviceStripChange(!layout.showDeviceStrip)}>
+          <Laptop className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.deviceStrip")}</span>{layout.showDeviceStrip && <Check aria-hidden="true" />}
+        </button>}
         <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu?.kind === "taskInfo"} onClick={(event) => openSubmenu("taskInfo", event.currentTarget)} onKeyDown={(event) => {
           if (event.key !== "ArrowRight") return;
           event.preventDefault();
