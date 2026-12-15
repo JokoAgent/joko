@@ -35,6 +35,7 @@ async function observePdfTask(): Promise<void> {
   const externalImport = nativeMobileImportFixture();
   let openedForSimulator = false;
   const fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
+    distinctBackendWorkspaceIds: true,
     serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new PdfTaskAdapter(entry),
     observeIdentityTransport: (effect, status) => {
@@ -80,7 +81,7 @@ async function observePdfTask(): Promise<void> {
       });
     };
     setupStep("manager-paired");
-    const index = await manager.clients.workspace.listWorkspaceFiles({ workspaceId: "workspace-main" });
+    const index = await manager.clients.workspace.listWorkspaceFiles({ workspaceId: targetId });
     if (!index.relativePaths.includes("docs/manual.pdf")) throw new Error("The paired Workspace index did not include the original PDF.");
     setupStep("workspace-index-ready");
     const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,

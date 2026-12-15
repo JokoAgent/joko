@@ -301,6 +301,7 @@ async function runNativeScenario(): Promise<void> {
   ]);
   const externalImport = nativeMobileImportFixture();
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
+    distinctBackendWorkspaceIds: true,
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
@@ -325,9 +326,10 @@ async function runNativeScenario(): Promise<void> {
     listSessionArtifacts(credential: { origin: string; authKey: string }, sessionId: string): Promise<{ artifacts: readonly unknown[] }>;
   } }>("../../mobile/src/network.js");
   const fixtureCredential = { origin: current.baseUrl, authKey: manager.authKey };
+  const workspaceId = current.targetId(profile.id);
   for (const [phase, read] of [
-    ["workspace-directory", async () => (await mobileNetwork.listWorkspaceDirectory(fixtureCredential, "workspace-main", "")).entries.length],
-    ["workspace-index", async () => (await mobileNetwork.listWorkspaceFileIndex(fixtureCredential, "workspace-main")).paths.length],
+    ["workspace-directory", async () => (await mobileNetwork.listWorkspaceDirectory(fixtureCredential, workspaceId, "")).entries.length],
+    ["workspace-index", async () => (await mobileNetwork.listWorkspaceFileIndex(fixtureCredential, workspaceId)).paths.length],
     ["session-artifacts", async () => (await mobileNetwork.listSessionArtifacts(fixtureCredential, sessionId)).artifacts.length]
   ] as const) {
     let count: number;

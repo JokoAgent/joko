@@ -28,6 +28,8 @@ import type { AdapterContext, AudioArtifactMetadata as CoreAudioArtifactMetadata
 import { VoiceInputCoordinator, type VoiceInputProviderFactory } from "@joko/orchestrator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { NativeMobileModelAdapter, nativeMobileModelProfile } from "./native-mobile-model-fixture.js";
 import {
   archiveMutation, cancelQueuedInputMutation, createSessionMutation, deleteMutation, deleteSessionMessageMutation,
   compactMutation, editQueuedInputMutation, pauseQueueMutation, pinMutation, queueItemFrom, queueRunIdFrom, renameMutation,
@@ -2395,6 +2397,35 @@ describe("native mobile device through the durable product chain", () => {
       expect.objectContaining({ entryId: "native-current", active: false }),
       expect.objectContaining({ entryId: "native-alternate", active: true })
     ]));
+  });
+
+  it("keeps mobile workspace file authority valid when native handoff profiles use distinct backend workspaces", async () => {
+    const profile = nativeMobileModelProfile([{ key: capabilityNames.workspaceFiles, supported: true }]);
+    const fixture = await OrchestratorE2eFixture.start({
+      profiles: nativeHandoffProfiles(profile),
+      distinctBackendWorkspaceIds: true,
+      collaborationGoals: true,
+      createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new NativeMobileModelAdapter(entry)
+    });
+    try {
+      const manager = await fixture.pair("Workspace authority check", DeviceKind.MOBILE);
+      const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+        createSessionMutation({ backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Distinct workspace task" })));
+      const owner = (await manager.clients.event.getSnapshot({ scope: { kind: { case: "owner", value: {} } } })).snapshot!;
+      const detail = (await manager.clients.event.getSnapshot({ scope: { kind: { case: "session", value: { sessionId, recentTimelineItems: 20 } } } })).snapshot!;
+      const { resolveMobileWorkspaceAuthority } = await vi.importActual<{
+        resolveMobileWorkspaceAuthority(owner: Snapshot | undefined, detail: Snapshot | undefined, selectedId: string | undefined): {
+          readonly workspace: { readonly workspaceId: string; readonly targetId: string };
+        } | undefined;
+      }>("../../mobile/src/workspace-files.js");
+      const authority = resolveMobileWorkspaceAuthority(owner, detail, sessionId);
+      expect(authority?.workspace.workspaceId).toBe(fixture.targetId(profile.id));
+      expect(authority?.workspace.targetId).toBe(fixture.targetId(profile.id));
+      const handoff = await provisionNativeHandoff(fixture, manager, profile.id);
+      expect(handoff.sessionId).toBeTruthy();
+    } finally {
+      await fixture.close();
+    }
   });
 });
 
