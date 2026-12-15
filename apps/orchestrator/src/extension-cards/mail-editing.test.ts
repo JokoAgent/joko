@@ -600,3 +600,181 @@ it("only scans and supersedes older session cards on new card creation, not on r
   expect(listSpy).toHaveBeenCalledTimes(2);
   expect(readMailCard(rows.get("call-1")!.html)?.supersededBy).toBe("call-2");
 });
+
+it("handles mail send transitions across syncing, sync failure, cancelable countdown, send-now, and expiry with ack receipts", async () => {
+  const f = await fixture();
+  const manager = f.makeManager();
+  const callId = manager.registerCall(f.extensionId, f.authority.key, "task", "tool-send-flow");
+  const account = { ok: true, accountId: "acct-1", accountEmail: "owner@example.test" };
+
+  let serverSnapshot = {
+    status: "read_back",
+    draftId: "draft-flow-1",
+    fingerprint: "fp-1",
+    locator: { id: "draft-flow-1" },
+    headers: { from: "owner@example.test", to: "dest@example.test", cc: "", bcc: "", subject: "Flow" },
+    editor: { editable: true, format: "text", body: "Initial", quote: "" },
+    attachments: [],
+  };
+
+  let releaseSync!: (result: Record<string, unknown>) => void;
+  let syncCalls = 0;
+  let sendCalls = 0;
+  const acks: Array<Record<string, unknown>> = [];
+
+  const locks = new Map<string, Promise<unknown>>();
+  const navigator = {
+    locks: {
+      request<T>(name: string, fn: () => Promise<T>): Promise<T> {
+        const prev = locks.get(name) ?? Promise.resolve();
+        const run = prev.catch(() => undefined).then(() => fn());
+        locks.set(name, run);
+        return run;
+      },
+    },
+  };
+  const joko = {
+    send: async (payload: Record<string, unknown>) => {
+      if (payload.type === "mail-draft-records") return manager.mail.handleRecords(f.extensionId, payload, () => true);
+      if (payload.type === "mail-draft-update") return manager.mail.handle(f.extensionId, f.authority.key, payload, () => true);
+      if (payload.type === "mail-draft-read") return manager.mail.restore(f.extensionId, f.authority.key, payload, () => true);
+      if (payload.type === "card-action-ack") {
+        acks.push(payload);
+        return { ok: manager.acknowledgeAction(f.extensionId, payload) };
+      }
+      return { ok: false };
+    },
+    onHostMessage: () => {},
+  };
+  const fetchStub = async () => ({ ok: true, json: async () => ({ ok: true, context: { locale: "en" } }) });
+  const DOMParser = createDomParserShim();
+  const factory = new Function(
+    "joko",
+    "navigator",
+    "fetch",
+    "crypto",
+    "DOMParser",
+    `${MAIL_COMPOSE_RUNTIME_SOURCE}\nreturn jokoMail;`,
+  ) as (j: unknown, n: unknown, f: unknown, c: unknown, d: unknown) => {
+    register(adapter: Record<string, unknown>): {
+      present(message: { callId: string }, account: Record<string, unknown>, snapshot: Record<string, unknown>): Promise<boolean>;
+      handleCard(message: Record<string, unknown>): Promise<unknown>;
+    };
+  };
+
+  let holdNextSync = true;
+  const compose = factory(joko, navigator, fetchStub, globalThis.crypto, DOMParser).register({
+    providerName: "FixtureMail",
+    draftStorage: "server",
+    selectAccount: async () => account,
+    readDraft: async () => ({ ok: true, data: { readBack: structuredClone(serverSnapshot) } }),
+    writeDraft: async (req: { fields: Record<string, string>; send?: boolean }) => {
+      if (req.send) {
+        sendCalls += 1;
+        return { ok: true, data: { sent: true, receipt: { id: "sent-flow-1" } } };
+      }
+      syncCalls += 1;
+      if (holdNextSync) {
+        holdNextSync = false;
+        return new Promise(resolve => { releaseSync = resolve; });
+      }
+      serverSnapshot = {
+        ...serverSnapshot,
+        fingerprint: `fp-${syncCalls + 1}`,
+        editor: { ...serverSnapshot.editor, body: req.fields.body ?? "" },
+      };
+      return { ok: true, data: { readBack: structuredClone(serverSnapshot) } };
+    },
+  });
+
+  expect(await compose.present({ callId }, account, structuredClone(serverSnapshot))).toBe(true);
+  await manager.finalizeCall(callId);
+
+  const initialHtml = manager.get("task", callId).card.html;
+  const initialCard = readMailCard(initialHtml)!;
+  expect(initialCard.sendingLabel).toBe("Sending…");
+  expect(initialHtml).toContain('data-joko-pending-label="Sending…"');
+
+  const reopen = () => manager.cards.reopenForAction(callId, {
+    extensionId: f.extensionId,
+    authorityKey: f.authority.key,
+    sessionId: "task",
+    sessionCreatedAt: 1,
+    targetId: "target",
+    toolUseId: "tool-send-flow",
+  });
+
+  // Phase 1: Click Send with an unsaved edit while sync is in flight -> shows cancelable preparingSend, then cancel aborts send.
+  reopen();
+  const editedValues = { ...Object.fromEntries(initialCard.fields.map(field => [field.name, field.value])), body: "Updated before send" };
+  const firstSend = compose.handleCard({
+    actionId: `mail:send:${initialCard.key}`,
+    clickId: "click_send_cancel_1",
+    callId,
+    formValues: editedValues,
+    change: false,
+  });
+  await vi.waitFor(() => {
+    const view = readMailCard(manager.get("task", callId).card.html);
+    expect(view?.state).toBe("sending");
+    expect(view?.pendingSend).toBeUndefined();
+    expect(view?.cancelLabel).toBe("Undo");
+  });
+  expect(manager.get("task", callId).card.html).toContain(`data-joko-action="mail:cancel:${initialCard.key}"`);
+
+  // Cancel while syncing-before-send is still in flight.
+  await compose.handleCard({ actionId: `mail:cancel:${initialCard.key}`, callId, formValues: editedValues, change: false });
+  releaseSync({ ok: true, data: { readBack: { ...serverSnapshot, fingerprint: "fp-2", editor: { ...serverSnapshot.editor, body: "Updated before send" } } } });
+  await firstSend;
+  expect(sendCalls).toBe(0);
+  expect(acks.at(-1)).toMatchObject({ clickId: "click_send_cancel_1", status: "done" });
+
+  // Phase 2: Sync failure during send transitions to error state and emits rejected ack.
+  reopen();
+  holdNextSync = true;
+  const editedAgain = { ...editedValues, body: "Will fail sync" };
+  const failingSend = compose.handleCard({
+    actionId: `mail:send:${initialCard.key}`,
+    clickId: "click_send_fail_2",
+    callId,
+    formValues: editedAgain,
+    change: false,
+  });
+  await vi.waitFor(() => expect(syncCalls).toBe(2));
+  releaseSync({ ok: false, execution: "not_executed", message: "Provider temporary error" });
+  await failingSend;
+  expect(sendCalls).toBe(0);
+  expect(readMailCard(manager.get("task", callId).card.html)).toMatchObject({ state: "error", status: "Provider temporary error" });
+  expect(acks.at(-1)).toMatchObject({ clickId: "click_send_fail_2", status: "rejected", note: "Provider temporary error" });
+
+  // Phase 3 & 4: Retry Send -> syncs cleanly -> enters 10s countdown -> Send Now settles once with done ack.
+  reopen();
+  const thirdSend = compose.handleCard({
+    actionId: `mail:send:${initialCard.key}`,
+    clickId: "click_send_ok_3",
+    callId,
+    formValues: editedAgain,
+    change: false,
+  });
+  await vi.waitFor(() => {
+    const view = readMailCard(manager.get("task", callId).card.html);
+    expect(view?.state).toBe("sending");
+    expect(view?.pendingSend?.sendNowLabel).toBe("Send now");
+    expect(view?.pendingSend?.cancelLabel).toBe("Undo");
+  });
+  expect(manager.get("task", callId).card.html).toContain('data-joko-pending-label="Sending…"');
+  expect(sendCalls).toBe(0);
+
+  await compose.handleCard({
+    actionId: `mail:now:${initialCard.key}`,
+    clickId: "click_now_4",
+    callId,
+    formValues: editedAgain,
+    change: false,
+  });
+  await thirdSend;
+  expect(sendCalls).toBe(1);
+  expect(readMailCard(manager.get("task", callId).card.html)?.state).toBe("sent");
+  expect(acks).toContainEqual(expect.objectContaining({ clickId: "click_now_4", status: "done" }));
+  expect(acks).toContainEqual(expect.objectContaining({ clickId: "click_send_ok_3", status: "done" }));
+});

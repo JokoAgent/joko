@@ -301,3 +301,55 @@ it.each([
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   );
 });
+
+it("continuously updates the mail send countdown label and progress bar against the card deadline", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+  const deadline = Date.now() + 10_000;
+  const f = mount(), api = apiFixture();
+  const fields = ["to", "cc", "bcc", "subject", "body"].map(name => ({ name, label: name, value: name === "body" ? "Hello" : "" }));
+  const mail = {
+    accountId: "account",
+    draftId: "draft",
+    key: "11111111-1111-4111-8111-111111111111",
+    from: "owner@example.test",
+    fields,
+    attachments: [],
+    state: "sending",
+    status: "Sending in 10s",
+    sendLabel: "Send",
+    sendingLabel: "Sending…",
+    fromLabel: "From",
+    pendingSend: { deadline, label: "Sending in {seconds}s", cancelLabel: "Undo", sendNowLabel: "Send now" },
+  };
+  const countdownHtml =
+    `<div data-joko-mail="${escape(mail)}"></div>` +
+    `<div data-joko-form="${escape(fields)}"></div>` +
+    `<div><div>From: owner@example.test</div><div><span>Sending in 10s</span><div>` +
+    `<button data-joko-action="mail:cancel:${mail.key}"><span>Undo</span></button>` +
+    `<button data-joko-action="mail:now:${mail.key}" data-joko-pending-label="Sending…"><span data-mail-progress="true"><span style="transform:scaleX(0)"></span></span><span>Send now</span></button>` +
+    `</div></div></div>`;
+  const snapshot = create(ExtensionCardSchema, { ...card(), html: countdownHtml });
+  api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: snapshot, interactive: true, working: true }));
+  await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={controller(api)}><ExtensionCard card={snapshot} t={t} /></ExtensionCardTimelineProvider>));
+
+  const frame = f.element.querySelector("iframe")!, poster = frame.contentDocument!;
+  poster.open(); poster.write(frame.getAttribute("srcdoc")!); poster.close();
+  await act(async () => frame.dispatchEvent(new Event("load")));
+
+  const statusSpan = () => poster.querySelector("body > div:last-child > div:last-child > span");
+  const fill = () => poster.querySelector<HTMLElement>("[data-mail-progress] > span");
+  const nowButton = () => poster.querySelector<HTMLButtonElement>(`[data-joko-action="mail:now:${mail.key}"]`);
+
+  expect(statusSpan()?.textContent).toBe("Sending in 10s");
+  expect(nowButton()?.getAttribute("aria-label")).toBe("Send now, Sending in 10s");
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(statusSpan()?.textContent).toBe("Sending in 6s");
+  expect(fill()?.style.transform).toBe("scaleX(0.4)");
+  expect(nowButton()?.getAttribute("aria-label")).toBe("Send now, Sending in 6s");
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(statusSpan()?.textContent).toBe("Sending in 0s");
+  expect(fill()?.style.transform).toBe("scaleX(1)");
+});

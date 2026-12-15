@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensionCardForm, readExtensionCardFormChange, extensionCardFormValuesToEntries,
-  readMailCard, trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard as Card } from "@joko/contracts";
+  mailCardStatus, mailSendRemainingFraction, readMailCard, trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard as Card, type MailCardData } from "@joko/contracts";
 import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION, encodeModelSpeed, readExtensionCardModelPickers, selectableTaskModelGroupConfig,
   type AppDefaultModelRouteValue, type ExtensionCardModelPicker, type TaskModelGroupConfig } from "@joko/contracts";
 import {
@@ -277,7 +277,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     {snapshot?.hostAuthorization ? <div className="extension-card__host-authorization"><p>{t(snapshot.authorizationClientConfigured ? "extensions.oauth.waitingBody" : "extensions.oauth.clientRequired")}</p>
       {snapshot.authorizationPhase !== ExtensionAuthorizationPhase.COMPLETE && <Button tone="primary" disabled={!canAct || locked || !snapshot.authorizationClientConfigured} onClick={() => { void act(EXTENSION_OAUTH_CARD_ACTION); }}>{t("extensions.oauth.connect")}</Button>}
     </div> : <Poster html={extensionCardPosterMedia(snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} form={fields.length > 0} height={card.height}
-      title={card.extensionName} disabled={!canAct || locked} busyState={busyState} onClick={click} api={api} card={card} t={t} onMedia={(uri, gallery, imageIndex) => {
+      title={card.extensionName} disabled={!canAct || locked} busyState={busyState} mail={mail} onClick={click} api={api} card={card} t={t} onMedia={(uri, gallery, imageIndex) => {
         const registered = actions.gallery?.().filter(image => image.sessionId === card.sessionId) ?? [];
         const index = uri.endsWith(".glb") ? -1 : registered.findIndex(image => image.cardId === card.cardId && image.imageIndex === imageIndex);
         setPreview({ uri, gallery: index < 0 ? gallery.map(uri => ({ cardId: card.cardId, uri })) : registered, index: index < 0 ? Math.max(0, imageIndex) : index });
@@ -336,7 +336,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
 }
 const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:var(--text-14,14px)/1.5 var(--app-font-ui,system-ui,sans-serif);overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-bottom:2px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent-edge);outline-offset:1px}[data-joko-action],[data-joko-link]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
 
-function Poster({ html, form, height, title, disabled, busyState, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; onClick(element: HTMLElement): void;
+function Poster({ html, form, height, title, disabled, busyState, mail, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; mail: MailCardData | null; onClick(element: HTMLElement): void;
   api?: ExtensionCardApi; card: Card; t: Translator; onMedia(uri: string, gallery: string[], imageIndex: number): void }) {
   const frame = useRef<HTMLIFrameElement>(null), current = useRef({ disabled, onClick, onMedia }); current.current = { disabled, onClick, onMedia };
   const [document, setDocument] = useState<Document>();
@@ -357,6 +357,36 @@ function Poster({ html, form, height, title, disabled, busyState, onClick, api, 
   useLayoutEffect(() => {
     document?.querySelectorAll<HTMLButtonElement>("button").forEach(button => { if (disabled) button.setAttribute("data-host-disabled", "true"); else button.removeAttribute("data-host-disabled"); });
   }, [document, content, disabled, audioSlots]);
+  useEffect(() => {
+    const ownerWindow = frame.current?.ownerDocument.defaultView;
+    if (!document || !ownerWindow || !mail?.pendingSend || busyState?.actionId === `mail:now:${mail.key}`) return;
+    let animatedFill: HTMLElement | null = null;
+    let animation: Animation | undefined;
+    const update = () => {
+      const status = document.querySelector("body > div:last-child > div:last-child > span");
+      const label = mailCardStatus(mail);
+      if (status) status.textContent = label;
+      const track = document.querySelector("[data-mail-progress]");
+      const fill = track?.firstElementChild as HTMLElement | null;
+      if (!track || !fill) return;
+      const progress = 1 - mailSendRemainingFraction(mail);
+      track.closest("button")?.setAttribute("aria-label", `${mail.pendingSend!.sendNowLabel}, ${label}`);
+      fill.style.transform = `scaleX(${progress})`;
+      const reducedMotion = ownerWindow.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+      if (reducedMotion || typeof fill.animate !== "function") {
+        animation?.cancel();
+        animatedFill = null;
+      } else if (animatedFill !== fill) {
+        animation?.cancel();
+        animatedFill = fill;
+        animation = fill.animate([{ transform: `scaleX(${progress})` }, { transform: "scaleX(1)" }],
+          { duration: Math.max(0, mail.pendingSend!.deadline - Date.now()), fill: "forwards" });
+      }
+    };
+    update();
+    const timer = ownerWindow.setInterval(update, 250);
+    return () => { ownerWindow.clearInterval(timer); animation?.cancel(); };
+  }, [document, mail, busyState?.actionId]);
   useLayoutEffect(() => {
     const element = frame.current;
     const hostRoot = element?.ownerDocument.documentElement;

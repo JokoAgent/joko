@@ -1,5 +1,14 @@
 import { Buffer } from 'node:buffer';
-import { parseMailCard, readMailCard, mailCardStatus, mailSendRemainingFraction, MAIL_CARD_MAX_BYTES, type MailCardData } from '@joko/contracts';
+import {
+  EXTENSION_CARD_PENDING_LABEL_ATTR,
+  normalizeExtensionCardPendingLabel,
+  parseMailCard,
+  readMailCard,
+  mailCardStatus,
+  mailSendRemainingFraction,
+  MAIL_CARD_MAX_BYTES,
+  type MailCardData,
+} from '@joko/contracts';
 import type { ExtensionCardService, ExtensionCardPush, ExtensionCardRow } from './service.js';
 import {
   cloneMailDraftRecords,
@@ -28,8 +37,10 @@ export function renderMailCard(mail: MailCardData): string {
   const form = active && mail.addQuoteLabel
     ? mail.fields.map(f => f.name === 'quote' ? { ...f, kind: 'hidden' as const } : f)
     : mail.fields;
+  const sending = normalizeExtensionCardPendingLabel(mail.sendingLabel);
   const button = (action: string, label: string, submit = false) =>
-    `<button data-joko-action="mail:${action}:${escape(mail.key)}"${submit ? ' data-joko-submit="true"' : ''} style="position:relative;overflow:hidden;min-height:36px;padding:7px 16px;border:1px solid var(--line);border-radius:var(--radius-sm,2px);font:inherit;cursor:pointer;background:${action === 'cancel' || action === 'delete' ? 'transparent' : action === 'now' ? 'var(--surface)' : 'var(--accent)'};color:${action === 'cancel' || action === 'delete' || action === 'now' ? 'var(--text)' : 'var(--accent-ink)'}">` +
+    `<button data-joko-action="mail:${action}:${escape(mail.key)}"${submit ? ' data-joko-submit="true"' : ''}` +
+    `${sending && (action === 'send' || action === 'now') ? ` ${EXTENSION_CARD_PENDING_LABEL_ATTR}="${escape(sending)}"` : ''} style="position:relative;overflow:hidden;min-height:36px;padding:7px 16px;border:1px solid var(--line);border-radius:var(--radius-sm,2px);font:inherit;cursor:pointer;background:${action === 'cancel' || action === 'delete' ? 'transparent' : action === 'now' ? 'var(--surface)' : 'var(--accent)'};color:${action === 'cancel' || action === 'delete' || action === 'now' ? 'var(--text)' : 'var(--accent-ink)'}">` +
     (action === 'now' ? `<span data-mail-progress="true" aria-hidden="true" style="position:absolute;inset:0;pointer-events:none"><span style="display:block;height:100%;background:var(--text);opacity:0.14;transform-origin:left;transform:scaleX(${1 - mailSendRemainingFraction(mail)})"></span></span>` : '') +
     `<span style="position:relative">${escape(label)}</span></button>`;
   return `<div data-joko-mail="${escape(JSON.stringify(mail))}"></div>` +
@@ -44,6 +55,7 @@ export function renderMailCard(mail: MailCardData): string {
     (active && mail.deleteLabel ? button('delete', mail.deleteLabel) : '') +
     (active ? button('send', mail.sendLabel, true) : '') +
     (!mail.supersededBy && mail.pendingSend ? button('cancel', mail.pendingSend.cancelLabel) + button('now', mail.pendingSend.sendNowLabel) : '') +
+    (!mail.supersededBy && !mail.pendingSend && mail.state === 'sending' && mail.cancelLabel ? button('cancel', mail.cancelLabel) : '') +
     (!mail.supersededBy && mail.state === 'sent' && mail.continueLabel ? button('continue', mail.continueLabel) : '') + '</div></div></div>';
 }
 
@@ -133,7 +145,7 @@ export class MailCardService {
     if (!mail && priorMail && p.statusOnly && typeof p.statusOnly === 'object') {
       const status = p.statusOnly as Record<string, unknown>;
       mail = parseMailCard({ ...priorMail, status: status.status, state: status.state,
-        continueLabel: status.continueLabel, pendingSend: status.pendingSend });
+        continueLabel: status.continueLabel, pendingSend: status.pendingSend, cancelLabel: status.cancelLabel });
     }
     if (!mail) return reject('invalid-mail-card', { callId: p.callId });
     if (mail.supersededBy) return reject('superseded-payload', { callId: p.callId });
