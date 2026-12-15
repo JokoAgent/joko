@@ -388,6 +388,7 @@ export interface RunMappingContext {
 
 export interface SessionMappingContext {
   readonly taskSource?: { readonly extensionId: string; readonly installationId: string };
+  readonly messagingOrigin?: boolean;
   readonly pairedWorkerOrigin?: { readonly source?: import("./paired-worker-binding.js").WorkerSourceLabels; readonly released: boolean };
   readonly collaborationWorker?: boolean;
   readonly sideChatSourceAllowed?: boolean;
@@ -707,6 +708,7 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
   );
   return message<ProtoSession>("joko.v1.Session", {
     taskSource: context.taskSource && message<contract.SessionTaskSource>("joko.v1.SessionTaskSource", context.taskSource),
+    messagingOrigin: context.messagingOrigin,
     sideChatSourceAllowed: context.sideChatSourceAllowed,
     historyForkSourceAllowed: context.historyForkSourceAllowed,
     historyRewindAllowed: context.historyRewindAllowed,

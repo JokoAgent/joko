@@ -57,6 +57,8 @@ import { ArtifactStore } from "./artifact-store.js";
 import { ContactManager } from "./contact-manager.js";
 import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
+import { toProtoSession } from "./proto-mapper.js";
+import { sessionProjectionContext } from "./snapshot-projector.js";
 import {
   DEFAULT_DISCORD_MESSAGING_CONFIGURATION,
   DEFAULT_FEISHU_MESSAGING_CONFIGURATION,
@@ -435,6 +437,11 @@ describe("MessagingManager", () => {
     await vi.waitFor(() => expect(notice("1")).toMatchObject([{ text: "A new conversation is ready." }]), { timeout: 5_000 });
     const original = fixture.store.listMessagingConversations({ connectionId: connection.id })[0]!;
     const originalSession = original.sessionId!;
+    const projection = (sessionId: string) => {
+      const session = fixture.store.getSession(sessionId);
+      return toProtoSession(session, sessionProjectionContext(fixture.store, session));
+    };
+    expect(projection(originalSession).messagingOrigin).toBe(true);
     expect(send).not.toHaveBeenCalled();
 
     gates[1]!.release();
@@ -447,6 +454,8 @@ describe("MessagingManager", () => {
     const freshSession = fixture.store.getMessagingConversation(original.id).sessionId!;
     expect(freshSession).not.toBe(originalSession);
     expect(fixture.store.getSession(originalSession).descriptor.archived).toBe(true);
+    expect(projection(originalSession).messagingOrigin).toBe(true);
+    expect(projection(freshSession).messagingOrigin).toBe(true);
     expect(fixture.store.getQueueItem(requestFor("2")!.queueItemId!)).toMatchObject({ sessionId: originalSession, state: "cancelled" });
     expect(fixture.store.getQueueItem(requestFor("3")!.queueItemId!)).toMatchObject({ sessionId: originalSession, state: "cancelled" });
     expect(fixture.store.listEvents({ sessionId: originalSession }).map(({ payload }) => payload))

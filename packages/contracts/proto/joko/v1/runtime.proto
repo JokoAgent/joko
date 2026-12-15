@@ -452,6 +452,8 @@ message Session {
   optional bool ordinary_viewed_attention = 45;
   // The host currently treats this as an ordinary task whose admitted input may remain visible locally.
   optional bool ordinary_input_recovery = 46;
+  // The host admitted this task through its messaging service.
+  optional bool messaging_origin = 47;
 }
 
 enum LocalAppToolPolicy {

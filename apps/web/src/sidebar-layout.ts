@@ -10,6 +10,11 @@ export type SidebarMainViewMode = "text" | "list";
 export type SidebarPinnedViewMode = "text" | "list" | "card";
 export type SidebarSessionInfoField = "time" | "pr" | "worktree" | "tokens" | "cost";
 export type SidebarProjectFilter = "all" | readonly string[];
+export interface SidebarPluginInstance {
+  readonly profileScope: string;
+  readonly installationId: string;
+}
+export type SidebarTaskSource = "ordinary" | "plugins" | readonly SidebarPluginInstance[];
 
 export const SIDEBAR_DIALOGUE_FILTER_ID = "$dialogue";
 
@@ -36,8 +41,9 @@ export interface SidebarDisplayPreferences {
 export interface SidebarOwnerLayout {
   readonly projectFilter: SidebarProjectFilter;
   /** Omitted for all sources, including legacy sessions without a source projection. */
-  readonly taskSource?: "ordinary" | "plugins" | undefined;
+  readonly taskSource?: SidebarTaskSource | undefined;
   readonly hideScheduledTasks?: boolean;
+  readonly hideMessagingTasks?: boolean;
   readonly manualProjectOrder: readonly string[];
   readonly manualPinnedOrder: readonly string[];
   readonly collapsedProjectIds: readonly string[];
@@ -265,15 +271,34 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
   const record = value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+  const taskSource = normalizeSidebarTaskSource(record["taskSource"]);
   return {
     projectFilter: normalizeSidebarProjectFilter(record["projectFilter"]),
-    ...(record["taskSource"] === "ordinary" || record["taskSource"] === "plugins" ? { taskSource: record["taskSource"] } : {}),
+    ...(taskSource === undefined ? {} : { taskSource }),
     ...(record["hideScheduledTasks"] === true ? { hideScheduledTasks: true } : {}),
+    ...(record["hideMessagingTasks"] === true ? { hideMessagingTasks: true } : {}),
     manualProjectOrder: normalizeIdentityList(record["manualProjectOrder"]),
     manualPinnedOrder: normalizeIdentityList(record["manualPinnedOrder"]),
     collapsedProjectIds: normalizeIdentityList(record["collapsedProjectIds"]),
     collapsedDialogue: record["collapsedDialogue"] === true
   };
+}
+
+function normalizeSidebarTaskSource(value: unknown): SidebarTaskSource | undefined {
+  if (value === "ordinary" || value === "plugins") return value;
+  if (!Array.isArray(value)) return;
+  const selected: SidebarPluginInstance[] = [], seen = new Set<string>();
+  for (const entry of value as unknown[]) {
+    if (!entry || typeof entry !== "object") continue;
+    const candidate = entry as Partial<SidebarPluginInstance>;
+    if (!validIdentity(candidate.profileScope) || !validIdentity(candidate.installationId)) continue;
+    const key = JSON.stringify([candidate.profileScope, candidate.installationId]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    selected.push({ profileScope: candidate.profileScope, installationId: candidate.installationId });
+    if (selected.length >= MAXIMUM_ORDERED_IDENTITIES) break;
+  }
+  return selected.length > 0 ? selected : undefined;
 }
 
 export function normalizeSidebarDisplayPreferences(value: unknown): SidebarDisplayPreferences {
@@ -340,14 +365,15 @@ export function toggleSidebarProjectFilter(
 
 export function sidebarContentFilterCount(layout: Pick<
   SidebarLayout,
-  "status" | "backendId" | "lastActivity" | "projectFilter" | "taskSource" | "hideScheduledTasks"
+  "status" | "backendId" | "lastActivity" | "projectFilter" | "taskSource" | "hideScheduledTasks" | "hideMessagingTasks"
 >): number {
   return Number(layout.status !== "active")
     + Number(layout.backendId !== "all")
     + Number(layout.lastActivity !== "all")
     + Number(layout.projectFilter !== "all")
     + Number(layout.taskSource !== undefined)
-    + Number(layout.hideScheduledTasks === true);
+    + Number(layout.hideScheduledTasks === true)
+    + Number(layout.hideMessagingTasks === true);
 }
 
 export function filterSidebarSessions(

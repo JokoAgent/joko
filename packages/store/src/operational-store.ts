@@ -116,7 +116,7 @@ import {
 import { parseCurrentResourceUsageEventPayload } from "./resource-usage-shape.js";
 import { parseCurrentTaskTagEventPayload } from "./task-tag-shape.js";
 import { learningIdentity, learningReceipt, learningReceipts, learningSource, mergeLearningReceipts, type PartnerLearningTurnRecord } from "./partner-learning-shape.js";
-import { acquireOperationalWriterLease, configureDatabase, initializeDatabase, SCHEMA_VERSION } from "./schema.js";
+import { acquireOperationalWriterLease, configureDatabase, initializeDatabase, SCHEMA_VERSION, SESSION_CREATION_RECEIPTS } from "./schema.js";
 import {
   projectResourceUsageStream,
   readResourceUsageReport,
@@ -8728,9 +8728,7 @@ export class OperationalStore {
   sessionCreationServiceKind(sessionId: string): "partner" | "collaboration" | "messaging" | "learning" | undefined {
     this.assertOpen();
     const row = this.database.prepare(`SELECT kind FROM operations
-      WHERE status = 'completed' AND json_extract(response_json, '$.sessionId') = ?
-        AND (kind IN ('create_partner_session', 'create_collaboration_worker_session', 'create_messaging_session', 'create_learning_session')
-          OR (kind = 'import_portable_session' AND json_extract(body_json, '$.taskCopy.kind') = 'worker'))
+      WHERE json_extract(response_json, '$.sessionId') = ? AND ${SESSION_CREATION_RECEIPTS}
       ORDER BY created_at LIMIT 1`).get(nonBlank(sessionId, "Session ID")) as Row | undefined;
     return row === undefined ? undefined : row["kind"] === "create_partner_session" ? "partner"
       : row["kind"] === "create_collaboration_worker_session" || row["kind"] === "import_portable_session"

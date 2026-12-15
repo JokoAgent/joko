@@ -3235,7 +3235,16 @@ CREATE INDEX messaging_notification_replies_run_idx
 CREATE INDEX messaging_notification_replies_thread_idx
   ON messaging_notification_replies(connection_id, channel_generation, provider_conversation_id, provider_thread_id, created_at DESC);
 `;
-export const BASELINE_SCHEMA = schemaBeforeMessagingNotificationOrigins + messagingNotificationOriginsSchema;
+const schemaBeforeSessionCreationLookup = schemaBeforeMessagingNotificationOrigins + messagingNotificationOriginsSchema;
+export const SESSION_CREATION_RECEIPTS = `status = 'completed'
+  AND (kind IN ('create_partner_session', 'create_collaboration_worker_session', 'create_messaging_session', 'create_learning_session')
+    OR (kind = 'import_portable_session' AND json_extract(body_json, '$.taskCopy.kind') = 'worker'))`;
+const sessionCreationLookupSchema = `
+CREATE INDEX operations_session_creation_idx
+  ON operations(json_extract(response_json, '$.sessionId'), created_at)
+  WHERE ${SESSION_CREATION_RECEIPTS};
+`;
+export const BASELINE_SCHEMA = schemaBeforeSessionCreationLookup + sessionCreationLookupSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3246,7 +3255,8 @@ export const additiveSchemaBaselines = Object.freeze({
   beforeComposerDrafts: baselineId(schemaBeforeComposerDrafts),
   beforeMemoryRepositories: baselineId(schemaBeforeMemoryRepositories),
   beforeNewComposer: baselineId(schemaBeforeNewComposer),
-  beforeMessagingNotificationOrigins: baselineId(schemaBeforeMessagingNotificationOrigins)
+  beforeMessagingNotificationOrigins: baselineId(schemaBeforeMessagingNotificationOrigins),
+  beforeSessionCreationLookup: baselineId(schemaBeforeSessionCreationLookup)
 });
 
 let expectedSchemaCatalogId: string | undefined;
@@ -3382,11 +3392,11 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
           ? newComposerSchema + messagingNotificationOriginsSchema
           : previous === additiveSchemaBaselines.beforeMessagingNotificationOrigins
             ? messagingNotificationOriginsSchema
-            : undefined;
+            : previous === additiveSchemaBaselines.beforeSessionCreationLookup ? "" : undefined;
     if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
       database.exec("BEGIN IMMEDIATE");
       try {
-        database.exec(upgrade);
+        database.exec(upgrade + sessionCreationLookupSchema);
         assertExactSchemaCatalog(database);
         database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
         database.exec("COMMIT");

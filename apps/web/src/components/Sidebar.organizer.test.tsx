@@ -7,7 +7,7 @@ import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "
 
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
-import { machineCacheFromSnapshot } from "../machine-federation.js";
+import { machineCacheFromSnapshot, remoteMachineProfileKey } from "../machine-federation.js";
 import { emptySnapshot, type ExtensionCatalogEntryView, type ScheduleView, type SessionTitleSuggestionView, type SessionView } from "../model.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, SIDEBAR_DIALOGUE_FILTER_ID, type SidebarDisplayPreferences } from "../sidebar-layout.js";
 import { CONVERSATION_KEYWORD_DEBOUNCE_MS, Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
@@ -1045,6 +1045,8 @@ describe("Sidebar organizer display controls", () => {
     const plugins = buttonWithText(source, "nav.searchSourcePlugins");
     await act(async () => {
       key(source, "End");
+      expect(document.activeElement).toBe(buttonWithText(source, "extension · install"));
+      key(source, "ArrowUp");
       expect(document.activeElement).toBe(plugins);
       plugins.click();
     });
@@ -1079,6 +1081,48 @@ describe("Sidebar organizer display controls", () => {
     await act(async () => setNativeValue(required(view.container.querySelector<HTMLInputElement>("#conversation-search-input")), "QuartzPlugin"));
     await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
     expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("QuartzPlugin");
+  });
+
+  it("scopes plugin installations to their original nodes and hides proven messaging tasks", async () => {
+    const local = activeProfileMachineControl("local");
+    const remote = { id: "remote", serverId: "server-remote", deviceId: "device-remote", origin: "https://remote.example", name: "Studio" };
+    const task = { ...session(), id: "same-task", taskSource: { extensionId: "extension", installationId: "installation" } };
+    const channelTask = { ...session(), id: "messaging", messagingOrigin: true };
+    const pairedSnapshot = { ...emptySnapshot(), generation: 1n, revision: 1n, sessions: [task, channelTask] };
+    const machineControl = { ...local, profiles: [...local.profiles, remote], caches: [machineCacheFromSnapshot(remote, pairedSnapshot)],
+      presenceByProfile: { local: "current", remote: "online" } as const, liveProjectSources: [{ profile: remote, snapshot: pairedSnapshot, epoch: 1 }] };
+    const onSidebarOwnerLayoutChange = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: scheduleSnapshot([task, channelTask]), machineControl, onSidebarOwnerLayoutChange
+    });
+    const localRow = (id: string) => view.container.querySelector(`.sidebar-main-view [data-session-id="${id}"]`);
+    const remoteRow = (id: string) => view.container.querySelector(`.remote-machine-session-sections [data-session-id="${id}"]`);
+    expect(localRow(task.id)).not.toBeNull();
+    expect(remoteRow(task.id)).not.toBeNull();
+    const organizer = await openOrganizer(view.container);
+    await act(async () => buttonWithText(organizer, "nav.filters").click());
+    const filters = required(document.body.querySelector<HTMLElement>('.sidebar-list-settings__submenu[aria-label="nav.filters"]'));
+    await act(async () => buttonWithText(filters, "nav.searchSource").click());
+    const sources = required(document.body.querySelector<HTMLElement>('.sidebar-list-settings__submenu[aria-label="nav.searchSource"]'));
+    const remoteOption = buttonWithText(sources, "extension · Studio · installa");
+    await act(async () => remoteOption.click());
+    const original = { profileScope: JSON.stringify(remoteMachineProfileKey(remote)), installationId: "installation" };
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ taskSource: [original] });
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: [original] } });
+    expect(remoteOption.getAttribute("aria-checked")).toBe("true");
+    expect(localRow(task.id)).toBeNull();
+    expect(remoteRow(task.id)).not.toBeNull();
+    await view.rerenderMachineControl({ ...machineControl, liveProjectSources: [] });
+    expect(remoteRow(task.id)).toBeNull();
+    await view.rerenderMachineControl(machineControl);
+    await act(async () => buttonWithText(filters, "nav.hideMessagingTasks").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ hideMessagingTasks: true });
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, hideMessagingTasks: true } });
+    expect(localRow(channelTask.id)).toBeNull();
+    expect(remoteRow(channelTask.id)).toBeNull();
+    expect(remoteRow(task.id)).not.toBeNull();
+    await view.rerenderMachineControl({ ...machineControl, liveProjectSources: [] });
+    expect(remoteRow(channelTask.id)).not.toBeNull();
   });
 
   it("hides only proven schedule-created tasks from the list, composes with plugin source and resets both", async () => {

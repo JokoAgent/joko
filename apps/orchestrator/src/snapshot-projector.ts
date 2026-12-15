@@ -205,12 +205,14 @@ export function sessionProjectionContext(
       };
   const lastUserInputAt = store.findLatestVisibleUserMessageAt(session.descriptor.id);
   const localWorkspace = readWorkerWorkspaceBinding(store, session.descriptor.id);
+  const messagingOrigin = store.sessionCreationServiceKind(session.descriptor.id) === "messaging";
   return {
     ...(options.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: options.sideChatSourceAllowed }),
     historyForkSourceAllowed: options.historyForkSourceAllowed,
     historyRewindAllowed: options.historyRewindAllowed,
     ...(options.localAppToolPolicy === undefined ? {} : { localAppToolPolicy: options.localAppToolPolicy }),
     taskSource: readSessionTaskSource(store, session.descriptor.id),
+    ...(messagingOrigin ? { messagingOrigin: true } : {}),
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     ...(isCollaborationWorkerSession(store, session.descriptor.id) ? { collaborationWorker: true } : {}),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,

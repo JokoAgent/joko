@@ -87,6 +87,15 @@ describe("owner-scoped sidebar layout", () => {
     expect(sidebarOwnerLayoutFor(both, "missing")).toBe(DEFAULT_SIDEBAR_OWNER_LAYOUT);
   });
 
+  it("retains separate plugin installations with the same ID in owner-scoped source settings", () => {
+    const one = { profileScope: '"profile-one\\u0000authority-one"', installationId: "same" };
+    const two = { profileScope: '"profile-two\\u0000authority-two"', installationId: "same" };
+    const restored = normalizeSidebarOwnerLayouts({ first: { taskSource: [one, one, two, { ...one, profileScope: "bad\nprofile" }], hideMessagingTasks: true },
+      second: { taskSource: [{ installationId: "unscoped" }], hideMessagingTasks: "true" } });
+    expect(sidebarOwnerLayoutFor(restored, "first")).toMatchObject({ taskSource: [one, two], hideMessagingTasks: true });
+    expect(sidebarOwnerLayoutFor(restored, "second")).toEqual(DEFAULT_SIDEBAR_OWNER_LAYOUT);
+  });
+
   it("rejects malformed persisted values and bounds opaque identity arrays", () => {
     const restored = normalizeSidebarOwnerLayouts({
       owner: {

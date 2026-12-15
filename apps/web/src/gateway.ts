@@ -17680,6 +17680,7 @@ function mapSession(
     ...(session.taskSource === undefined ? {} : { taskSource: {
       extensionId: session.taskSource.extensionId, installationId: session.taskSource.installationId
     } }),
+    ...(session.messagingOrigin === true ? { messagingOrigin: true } : {}),
     ...(session.historyForkSourceAllowed === undefined ? {} : { historyForkSourceAllowed: session.historyForkSourceAllowed }),
     ...(session.historyRewindAllowed === undefined ? {} : { historyRewindAllowed: session.historyRewindAllowed }),
     ...(session.localAppToolPolicy === LocalAppToolPolicy.NATIVE

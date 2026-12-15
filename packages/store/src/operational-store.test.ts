@@ -50,11 +50,12 @@ afterEach(() => {
 
 describe("OperationalStore", () => {
   it.each([
-    ["before composer drafts", additiveSchemaBaselines.beforeComposerDrafts, false, false, false],
-    ["with composer drafts", additiveSchemaBaselines.beforeMemoryRepositories, true, false, false],
-    ["with repository memory", additiveSchemaBaselines.beforeNewComposer, true, true, false],
-    ["with new composer drafts", additiveSchemaBaselines.beforeMessagingNotificationOrigins, true, true, true]
-  ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories, hasNewComposer) => {
+    ["before composer drafts", additiveSchemaBaselines.beforeComposerDrafts, false, false, false, false],
+    ["with composer drafts", additiveSchemaBaselines.beforeMemoryRepositories, true, false, false, false],
+    ["with repository memory", additiveSchemaBaselines.beforeNewComposer, true, true, false, false],
+    ["with new composer drafts", additiveSchemaBaselines.beforeMessagingNotificationOrigins, true, true, true, false],
+    ["with messaging receipts", additiveSchemaBaselines.beforeSessionCreationLookup, true, true, true, true]
+  ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories, hasNewComposer, hasMessagingReceipts) => {
     const f = createFixture(), file = f.store.filePath;
     const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
     const repositoryKey = "sha256:" + "1".repeat(64);
@@ -62,7 +63,8 @@ describe("OperationalStore", () => {
     const draft = hasDrafts ? f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42)) : undefined;
     f.store.close();
     const old = new DatabaseSync(file);
-    old.exec("DROP TABLE messaging_notification_replies; DROP TABLE messaging_notification_origins");
+    old.exec("DROP INDEX operations_session_creation_idx");
+    if (!hasMessagingReceipts) old.exec("DROP TABLE messaging_notification_replies; DROP TABLE messaging_notification_origins");
     if (!hasNewComposer) old.exec("DROP TABLE new_composer_drafts");
     if (!hasRepositories) old.exec("DROP TABLE maker_memory_repository_entries");
     if (!hasDrafts) old.exec("DROP TRIGGER retire_composer_draft; DROP TABLE composer_drafts");
