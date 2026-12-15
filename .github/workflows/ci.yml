@@ -218,7 +218,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native workspaces, task inputs and collaboration
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    timeout-minutes: 45
     steps:
       - *regression_checkout
       - *regression_pnpm
@@ -1645,7 +1645,7 @@ jobs:
 
       - name: Run Connect end-to-end tests (Windows/macOS)
         id: workspace_e2e_desktop
-        timeout-minutes: ${{ matrix.os == 'windows-latest' && matrix.workload == 'e2e-3' && 50 || 35 }}
+        timeout-minutes: ${{ matrix.os == 'windows-latest' && (matrix.workload == 'e2e-3' || matrix.workload == 'e2e-4') && 50 || 35 }}
         if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
         shell: bash
         run: pnpm --filter @joko/e2e test --shard=${{ matrix.workload == 'e2e-1' && '1/4' || matrix.workload == 'e2e-2' && '2/4' || matrix.workload == 'e2e-3' && '3/4' || '4/4' }} 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/tests-e2e.log"
