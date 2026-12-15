@@ -369,7 +369,7 @@ jobs:
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts -t 'searches a selected remote project|retries a failed sidebar search'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts -t 'searches a selected remote project|retries a failed sidebar search|announces the original project and device'
       - name: Check Partner task status and workbench observation authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

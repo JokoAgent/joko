@@ -7,12 +7,14 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import {
   CompactSessionOutcome,
   CompletePairingResponseSchema,
+  CreateTargetMutationSchema,
   DeviceKind,
   EntityKind,
   EventCursorSchema,
   GetSnapshotRequestSchema,
   InteractionState,
   NativeNavigationTargetSchema,
+  NativeSessionPlacement,
   OperationMutationSchema,
   OperationState,
   OwnerSnapshotScopeSchema,
@@ -27,6 +29,8 @@ import {
   SnapshotScopeSchema,
   SubmitOperationRequestSchema,
   SubmitOperationResponseSchema,
+  TargetWorkspaceInputSchema,
+  WorkspaceKind,
   type Event, type EventCursor,
   type SubmitOperationRequest,
   nativeSessionTreeRoots
@@ -36,7 +40,7 @@ import type { AdapterContext, NativeHistoryEventContext, NativeSessionBinding, P
 import { chromium, type Browser, type Page, type Request } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
 import {
   abortRunMutation,
   archiveMutation,
@@ -1117,6 +1121,99 @@ describe("session host, durable events, and reconnect semantics", () => {
         await page.waitForURL(url => url.hash.includes(lastSessionId));
       }
     }
+  });
+
+  mountedTimelineIt("announces the original project and device of identical pinned task titles in Chromium", { timeout: 100_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ serverId: "pinned-task-home", webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const home = fixture;
+    const remote = await OrchestratorE2eFixture.start({ serverId: "pinned-task-studio", corsOrigins: [home.baseUrl],
+      createAdapter: profile => new PromptRecordingFakeAdapter(profile) });
+    try {
+      const [owner, remoteOwner] = await Promise.all([home.pair("Pinned task owner"), remote.pair("Pinned studio owner")]);
+      const registerProject = async (node: OrchestratorE2eFixture, id: string) => {
+        const path = join(node.rootDirectory, id), name = "Roadmap";
+        await mkdir(path);
+        await node.application.workspaces.register({ id, root: path, displayName: name, trusted: true });
+        await node.application.sessionHost.registerTarget({ id, backendId: node.adapter().id, displayName: name,
+          workspaceRoot: path, managed: false, trusted: true }, { workspaceId: id });
+        return { id, path: node.application.store.getTarget(id).descriptor.workspaceRoot };
+      };
+      const [north, south, studio] = await Promise.all([registerProject(home, "north"), registerProject(home, "south"), registerProject(remote, "studio")]);
+      const dialogue = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+        payload: { case: "createTarget", value: create(CreateTargetMutationSchema, {
+          backendId: home.adapter().id, displayName: "Dialogue workspace",
+          workspace: create(TargetWorkspaceInputSchema, { kind: WorkspaceKind.MANAGED_DIALOGUE, createIfMissing: true })
+        }) }
+      }));
+      if (dialogue.result?.payload.case !== "target") throw new Error("The original Dialogue target was not created.");
+      const dialogueTarget = dialogue.result.payload.value.targetId;
+      const title = "Release task";
+      const sharedOperation = randomUUID();
+      const pinned = async (node: OrchestratorE2eFixture, manager: typeof owner, targetId: string, operationId?: string) => {
+        const mutation = createSessionMutation({ backendId: node.adapter().id, targetId, displayName: title });
+        if (targetId === dialogueTarget && mutation.payload.case === "createSession") {
+          mutation.payload.value.initialPlacement = NativeSessionPlacement.DIALOGUE;
+        }
+        const id = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, mutation, operationId));
+        expect((await submit(manager.clients.operation, manager.connectionId, pinMutation(id, true))).state).toBe(OperationState.SUCCEEDED);
+        return id;
+      };
+      const northTask = await pinned(home, owner, north.id, sharedOperation);
+      const southTask = await pinned(home, owner, south.id);
+      const dialogueTask = await pinned(home, owner, dialogueTarget);
+      const remoteTask = await pinned(remote, remoteOwner, studio.id, sharedOperation);
+      expect(remoteTask).toBe(northTask);
+      const remoteText = "Read the original pinned task from Studio";
+      const generation = BigInt(remote.application.store.getSession(remoteTask).descriptor.binding.generation);
+      const runId = queueRunIdFrom(await submit(remoteOwner.clients.operation, remoteOwner.connectionId, sendInputMutation(remoteTask, generation, remoteText)));
+      await waitFor(() => remoteOwner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "the original remote pinned reply");
+      const studioName = "Pinned tasks Studio Web";
+
+      browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: "en-US" });
+      await page.goto(home.baseUrl);
+      await pairMountedNode(page, remote, studioName);
+      await page.locator(`.session-section--pinned button[data-session-id="${remoteTask}"]`).waitFor({ state: "visible" });
+      await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await pairMountedNode(page, home, "Pinned tasks Home Web");
+      const switcher = page.locator(".machine-switcher");
+      await switcher.locator("summary").click();
+      await switcher.getByRole("checkbox", { name: /All machines/u }).click();
+      await switcher.locator("summary").click();
+
+      const identities = [
+        { id: northTask, location: `Roadmap (${north.path})` }, { id: southTask, location: `Roadmap (${south.path})` },
+        { id: dialogueTask, location: "Dialogue" }, { id: remoteTask, location: `Roadmap · ${studioName}`, remote: true }
+      ];
+      const accessibility = await page.context().newCDPSession(page);
+      const verifyLayout = async (container: string) => {
+        const { root } = await accessibility.send("DOM.getDocument");
+        for (const { id, location, remote } of identities) {
+          const selector = `${container} button[data-session-id="${id}"]${remote ? "[data-machine-profile]" : ":not([data-machine-profile])"}`;
+          const row = page.locator(selector);
+          await row.waitFor({ state: "visible" });
+          const { nodeId } = await accessibility.send("DOM.querySelector", { nodeId: root.nodeId, selector });
+          const { nodes: [node] } = await accessibility.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+          expect(node?.ignored).toBe(false);
+          expect(node?.role?.value).toBe("button");
+          expect(node?.name?.value).toContain(`${title} · ${location} · `);
+          expect(await row.evaluate(element => (element as HTMLButtonElement).tabIndex)).toBe(0);
+        }
+      };
+      await verifyLayout(".session-section--pinned");
+      await page.getByRole("button", { name: "Collapse navigation", exact: true }).click();
+      await verifyLayout(".sidebar__rail-pinned");
+      const remoteTile = page.locator(`.sidebar__rail-pinned button[data-session-id="${remoteTask}"][data-machine-profile]`);
+      await remoteTile.focus();
+      await page.locator(".sidebar-rail-preview").getByText(`Roadmap · ${studioName}`, { exact: false }).waitFor();
+      await page.keyboard.press("Enter");
+      const completed = remote.application.store.findVisibleSessionMessageOrigin({ sessionId: remoteTask, role: "assistant", includeRetainedContext: false });
+      expect(completed?.messageId).toBeDefined();
+      const timeline = page.locator(`.timeline[data-timeline-session-id="${remoteTask}"]`);
+      await timeline.locator(`article[data-message-client-id="${completed!.messageId}"]`)
+        .getByText(`Reply from ${remote.adapter().id}: ${remoteText}`, { exact: true }).waitFor();
+      expect(home.application.store.listRuns({ sessionId: northTask })).toEqual([]);
+    } finally { await remote.close({ removeRoot: true }); }
   });
 
   mountedTimelineIt("searches a selected remote project through its original node while Web keeps its current connection", { timeout: 100_000 }, async () => {
