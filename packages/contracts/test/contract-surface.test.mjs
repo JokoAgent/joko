@@ -1032,7 +1032,8 @@ test("Collaboration exposes exact Goal, worker, lifecycle, and Queue CAS authori
     "access", "dispatch_receipts"
   ]);
   assert.deepEqual(fields(contract.WorkerDispatchReceiptSchema).map(candidate => candidate.name), [
-    "lead_session_id", "lead_generation", "run_id", "attempt_id", "goal_id", "worker_id", "worker_session_id", "label", "device_id"
+    "lead_session_id", "lead_generation", "run_id", "attempt_id", "goal_id", "worker_id", "worker_session_id", "label", "device_id",
+    "reply_access_block", "delivered"
   ]);
   assert.equal(field(contract.WorkerDispatchReceiptSchema, "device_id").proto.proto3Optional, true);
   assert.deepEqual(fields(contract.GetCollaborationGoalRequestSchema).map((candidate) => candidate.name), [
