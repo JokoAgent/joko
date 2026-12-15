@@ -97,7 +97,7 @@ export class ProvisionalDraftTask {
     if (!discard) return false;
     const deleting = { ...receipt, discardOperationId: receipt.discardOperationId ?? randomUuid() };
     await this.options.save(deleting); this.#assertCurrent();
-    await discard(receipt.sessionId, receipt.draftId, deleting.discardOperationId); this.#assertCurrent();
+    await discard.call(this.options.api, receipt.sessionId, receipt.draftId, deleting.discardOperationId); this.#assertCurrent();
     await this.options.save(undefined); return true;
   }
   #assertCurrent(): void { if (!this.options.isCurrent()) throw new Error("The draft preparation owner changed."); }

@@ -17,7 +17,7 @@ const makeRow = (n: number): QueuedTaskCreation => ({ operationId: `00000000-000
 const form = (text: string): NewSessionLocalDraft => ({ ...options, selection: { kind: "target", targetId: "project" }, text,
   editorDocument: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, mentions: [], attachments: [] });
 const mutation = (draft: NewSessionDraft) => create(OperationMutationSchema, {
-  payload: { case: "createSession", value: { targetId: draft.targetId, backendId: "backend", displayName: draft.name } },
+  payload: { case: "createSession", value: { targetId: draft.targetId, backendId: "backend", displayName: draft.name, taskModelGroup: draft.taskModelGroup } },
   preconditions: [{ entity: { kind: EntityKind.TARGET, id: draft.targetId }, expectedRevision: { value: draft.expectedTargetRevision } }]
 });
 
@@ -85,6 +85,48 @@ it("requires the original creation mutation, paired connection and typed nonprov
   expect(queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, { ...result, state: OperationState.CANCELLED, result: undefined,
     error: create(ErrorInfoSchema, { nativeSessionImpact: StateImpact.UNCHANGED, queueImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED }) })))
     .toEqual({ state: "rejected" });
+});
+
+it("retires an existing unsent task through its Gateway before replaying the grouped first input", async () => {
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  const preparation = { draftId: "original-unsent-draft", operationId: "original-creation", sessionId: "prepared", configurationKey: "original" };
+  const taskModelGroup = { groupId: "work", expectedRevision: 7n, hasImages: false };
+  const first = makeRow(1);
+  const row: QueuedTaskCreation = { ...first, draft: { ...first.draft, taskModelGroup }, preparation };
+  const original = { ...form("Send the prepared draft through Work"), preparation };
+  await local.saveNewSessionDraft(`${profile.serverId}\u0000${profile.id}`, original);
+  await local.queueTaskCreation(profile, row, { ...original, taskModelGroupId: taskModelGroup.groupId }, original);
+
+  const operations: string[] = [];
+  class PreparationGateway {
+    #originalDraftId = preparation.draftId;
+    createSession = vi.fn();
+    async discardProvisionalSession(sessionId: string, draftId: string, operationId: string): Promise<void> {
+      expect(draftId).toBe(this.#originalDraftId);
+      expect(sessionId).toBe(preparation.sessionId);
+      expect((await local.listQueuedTaskCreations(profile))[0]?.record.preparation?.discardOperationId).toBe(operationId);
+      operations.push("discard");
+    }
+  }
+  const submit = vi.fn(async (queued: QueuedTaskCreation): Promise<TaskCreationObservation> => {
+    operations.push("create");
+    expect(queued.mutation?.payload).toMatchObject({ case: "createSession", value: { taskModelGroup } });
+    expect(queued.preparation).toBeUndefined();
+    return { state: "created", sessionId: "grouped-task", backendId: row.backendId, generation: 1n };
+  });
+  const preparationApi = new PreparationGateway();
+  const access = { current: () => true, targetCurrent: () => true, firstInputKey: () => "grouped-task-binding", preparationApi,
+    prepare: async (resolved: NewSessionDraft) => mutation(resolved), read: vi.fn(), submit, cancel: vi.fn() };
+  const signal = new AbortController().signal;
+  const retry = await replayQueuedTaskCreations(local, profile, signal, access);
+  expect(operations).toEqual(["discard", "create"]);
+  expect(retry).toBe(false);
+  expect(preparationApi.createSession).not.toHaveBeenCalled();
+  expect(await local.listQueuedTaskCreations(profile)).toHaveLength(0);
+  const pending = await local.listOfflineTaskInputs(profile);
+  expect(pending).toHaveLength(1);
+  expect(pending[0]).toMatchObject({ record: { operationId: row.firstInputOperationId, sessionId: "grouped-task" }, draft: { text: original.text } });
 });
 
 it("reconciles the same managed Dialogue workspace before submitting its original task operation", async () => {
