@@ -120,9 +120,9 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
     await photo.click();
     const preview = page.locator('.workspace-image-lightbox[role="dialog"]');
     await preview.waitFor();
-    await preview.getByRole("button", { name: "File actions", exact: true }).click();
-    const more = preview.locator(".native-file-actions__open-with > summary");
-    if (await more.count()) await more.click();
+    await preview.locator('summary[aria-label="File actions"]').click();
+    const openWith = preview.getByRole("menuitem", { name: "Open with", exact: true });
+    if (await openWith.isVisible()) await openWith.click();
     await preview.getByRole("menuitem", { name: "Open with default app", exact: true }).click();
     // The preview closes only on the real shell.openPath success reply. The main process may retain a file even on an unknown reply.
     await preview.waitFor({ state: "hidden", timeout: 25_000 });
