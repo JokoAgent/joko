@@ -162,6 +162,8 @@ describe("ModelPicker", () => {
 
   it("uses a single touch tap to open configuration without treating the contact as mouse hover", async () => {
     const onSelect = vi.fn();
+    let hasHover = false;
+    vi.stubGlobal("matchMedia", (media: string) => ({ media, matches: hasHover && media === "(any-hover: hover)" }));
     setModelPickerLayout("classic");
     await renderPicker(onSelect);
     await openPicker();
@@ -183,6 +185,9 @@ describe("ModelPicker", () => {
 
     await act(async () => configure.click());
     expect(flyout()).toBeNull();
+    await act(async () => enter(row, "mouse"));
+    expect(flyout()).toBeNull();
+    hasHover = true;
     await act(async () => enter(row, "mouse"));
     expect(flyout()?.textContent).toContain("Small");
     expect(onSelect).not.toHaveBeenCalled();
