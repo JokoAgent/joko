@@ -15,7 +15,7 @@
 .partner-group-avatars { display: flex; padding-left: 5px; flex-shrink: 0; }
 .partner-group-avatars .partner-avatar { width: 28px; height: 28px; margin-left: -5px; border: 2px solid var(--surface); }
 .partner-group-avatar-slot { display: inline-flex; align-items: center; flex-shrink: 0; }
-.partner-group-photo { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }
+.partner-group-photo { width: 32px; height: 32px; border-radius: var(--radius-full); object-fit: cover; }
 .partner-group-avatar-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .partner-group-unread { margin-left: auto; width: 8px; height: 8px; border-radius: var(--radius-pip); background: var(--accent); }
 .partner-group-page { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--surface); }
