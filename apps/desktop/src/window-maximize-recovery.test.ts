@@ -157,7 +157,7 @@ it("keeps the macOS compact width through the original Dock restore and honors a
   let bounds = original;
   let area = { x: 0, y: 24, width: 1_280, height: 900 };
   const setBounds = vi.fn((next: Rectangle) => { bounds = next; });
-  const window = Object.assign(native, { getBounds: () => bounds, getNormalBounds: () => original,
+  const window = Object.assign(native, { getBounds: () => bounds, getNormalBounds: () => bounds,
     getMinimumSize: () => [360, 600], setBounds });
   installMacMainWindowWidthRecovery(window as unknown as BrowserWindow, () => area);
   const minimize = () => { native.minimized = true; native.emit("minimize"); };
@@ -175,6 +175,65 @@ it("keeps the macOS compact width through the original Dock restore and honors a
   native.maximized = false;
   restore();
   expect(setBounds).toHaveBeenCalledTimes(1);
+});
+
+it("recovers the macOS compact width when AppKit widens normal bounds before minimize finishes, while honoring user resizes", () => {
+  const native = new NativeWindowFixture();
+  native.maximized = false;
+  let bounds: Rectangle = { x: 0, y: 25, width: 1_024, height: 740 };
+  const area = { x: 0, y: 25, width: 1_024, height: 743 };
+  const setBounds = vi.fn((next: Rectangle) => { bounds = next; });
+  const window = Object.assign(native, { getBounds: () => bounds, getNormalBounds: () => bounds,
+    getMinimumSize: () => [360, 600], setBounds });
+  installMacMainWindowWidthRecovery(window as unknown as BrowserWindow, () => area);
+
+  // Shrink to 360, then AppKit silently widens frame to 666 before emitting minimize (no resize event).
+  bounds = { x: 0, y: 25, width: 360, height: 660 };
+  native.emit("resize");
+  bounds = { x: 0, y: 25, width: 666, height: 660 };
+  native.minimized = true;
+  native.emit("minimize");
+  native.minimized = false;
+  native.emit("restore");
+  expect(setBounds).toHaveBeenLastCalledWith({ x: 0, y: 25, width: 360, height: 660 });
+
+  // AppKit emits a non-user resize + move to 666 immediately before minimize.
+  vi.advanceTimersByTime(2_000);
+  bounds = { x: 0, y: 25, width: 666, height: 660 };
+  native.emit("resize");
+  native.emit("move");
+  vi.advanceTimersByTime(200);
+  native.minimized = true;
+  native.emit("minimize");
+  native.minimized = false;
+  native.emit("restore");
+  expect(setBounds).toHaveBeenCalledTimes(2);
+  expect(setBounds).toHaveBeenLastCalledWith({ x: 0, y: 25, width: 360, height: 660 });
+
+  // A user drag via will-resize to 666 before minimize must preserve 666.
+  vi.advanceTimersByTime(2_000);
+  native.emit("will-resize");
+  bounds = { x: 0, y: 25, width: 666, height: 660 };
+  native.emit("resize");
+  native.minimized = true;
+  native.emit("minimize");
+  native.minimized = false;
+  native.emit("restore");
+  expect(setBounds).toHaveBeenCalledTimes(2);
+  expect(bounds.width).toBe(666);
+
+  // A settled programmatic widening beyond the minimize animation window must also be preserved.
+  bounds = { x: 0, y: 25, width: 360, height: 660 };
+  native.emit("resize");
+  bounds = { x: 0, y: 25, width: 700, height: 660 };
+  native.emit("resize");
+  vi.advanceTimersByTime(2_000);
+  native.minimized = true;
+  native.emit("minimize");
+  native.minimized = false;
+  native.emit("restore");
+  expect(setBounds).toHaveBeenCalledTimes(2);
+  expect(bounds.width).toBe(700);
 });
 
 it("repairs a Windows main window startup on the matched display through the real Inspector persistence view", () => {

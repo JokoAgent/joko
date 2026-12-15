@@ -71,18 +71,76 @@ export function planMainWindowStartup(
   };
 }
 
-/** AppKit can widen an ordinary compact window while restoring it from the Dock. */
+const macMinimizeWideningWindowMs = 1_500;
+const macUserResizeWindowMs = 500;
+
+/** AppKit can widen an ordinary compact window while minimizing or restoring it from the Dock. */
 export function installMacMainWindowWidthRecovery(window: BrowserWindow, workArea: (bounds: Rectangle) => Rectangle): void {
   let compact: { readonly width: number; readonly area: Rectangle } | undefined;
+  let observed: { readonly width: number; readonly area: Rectangle } | undefined;
+  let beforeAutoWiden: { readonly width: number; readonly area: Rectangle; readonly widenedWidth: number; readonly at: number } | undefined;
+  let lastUserResizeAt = -Infinity;
   const isOrdinary = () => !window.isDestroyed() && !window.isMaximized() && !window.isFullScreen() && !window.isSimpleFullScreen();
+  const sameWorkArea = (left: Rectangle, right: Rectangle): boolean =>
+    left.x === right.x && left.y === right.y && left.width === right.width && left.height === right.height;
+  const isCompactWidth = (width: number): boolean => {
+    const [minimumWidth] = window.getMinimumSize();
+    return minimumWidth !== undefined && width >= minimumWidth && width < windowsMainMinimum.minWidth;
+  };
+  const observeOrdinaryBounds = (fromResize: boolean): void => {
+    if (!isOrdinary() || window.isMinimized()) return;
+    const bounds = window.getBounds();
+    if (!validBounds(bounds)) return;
+    const area = workArea(bounds);
+    if (!validBounds(area)) return;
+    const now = performance.now();
+    if (fromResize && observed && sameWorkArea(observed.area, area) && isCompactWidth(observed.width)
+      && bounds.width > observed.width && now - lastUserResizeAt > macUserResizeWindowMs) {
+      beforeAutoWiden = { width: observed.width, area: observed.area, widenedWidth: bounds.width, at: now };
+    } else if (beforeAutoWiden && !fromResize && now - beforeAutoWiden.at <= macMinimizeWideningWindowMs
+      && bounds.width === beforeAutoWiden.widenedWidth && sameWorkArea(area, beforeAutoWiden.area)) {
+      // Preserve pre-widening compact width across a paired move/show event emitted during miniaturize.
+    } else {
+      beforeAutoWiden = undefined;
+    }
+    observed = { width: bounds.width, area };
+  };
+  const clearObserved = (): void => {
+    compact = undefined;
+    observed = undefined;
+    beforeAutoWiden = undefined;
+  };
+
+  observeOrdinaryBounds(false);
+  window.on("ready-to-show", () => observeOrdinaryBounds(false));
+  window.on("show", () => observeOrdinaryBounds(false));
+  window.on("will-resize", () => {
+    lastUserResizeAt = performance.now();
+    beforeAutoWiden = undefined;
+  });
+  window.on("resize", () => observeOrdinaryBounds(true));
+  window.on("resized", () => observeOrdinaryBounds(false));
+  window.on("move", () => observeOrdinaryBounds(false));
+  window.on("moved", () => observeOrdinaryBounds(false));
+  window.on("maximize", clearObserved);
+  window.on("enter-full-screen", clearObserved);
+
   window.on("minimize", () => {
     compact = undefined;
     if (!isOrdinary()) return;
+    const now = performance.now();
+    const candidate = beforeAutoWiden && now - beforeAutoWiden.at <= macMinimizeWideningWindowMs
+      ? { width: beforeAutoWiden.width, area: beforeAutoWiden.area }
+      : observed;
+    beforeAutoWiden = undefined;
+    if (candidate && isCompactWidth(candidate.width)) {
+      compact = candidate;
+      return;
+    }
     const bounds = window.getNormalBounds();
-    const [minimumWidth] = window.getMinimumSize();
-    if (validBounds(bounds) && minimumWidth !== undefined && bounds.width >= minimumWidth
-      && bounds.width < windowsMainMinimum.minWidth) {
-      compact = { width: bounds.width, area: workArea(bounds) };
+    if (validBounds(bounds) && isCompactWidth(bounds.width)) {
+      const area = workArea(bounds);
+      if (validBounds(area)) compact = { width: bounds.width, area };
     }
   });
   window.on("restore", () => {
@@ -90,12 +148,21 @@ export function installMacMainWindowWidthRecovery(window: BrowserWindow, workAre
     compact = undefined;
     if (!before || !isOrdinary() || window.isMinimized()) return;
     const bounds = window.getBounds();
-    if (bounds.width <= before.width || !validBounds(bounds)) return;
+    if (bounds.width <= before.width || !validBounds(bounds)) {
+      observeOrdinaryBounds(false);
+      return;
+    }
     const area = workArea(bounds);
-    if (area.x !== before.area.x || area.y !== before.area.y || area.width !== before.area.width || area.height !== before.area.height
-      || bounds.x < area.x || bounds.x + before.width > area.x + area.width) return;
+    if (!validBounds(area) || !sameWorkArea(area, before.area)
+      || bounds.x < area.x || bounds.x + before.width > area.x + area.width) {
+      observeOrdinaryBounds(false);
+      return;
+    }
     const [minimumWidth] = window.getMinimumSize();
-    if (minimumWidth !== undefined && before.width >= minimumWidth) window.setBounds({ ...bounds, width: before.width });
+    if (minimumWidth !== undefined && before.width >= minimumWidth) {
+      window.setBounds({ ...bounds, width: before.width });
+      observeOrdinaryBounds(false);
+    }
   });
 }
 

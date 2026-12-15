@@ -214,6 +214,7 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
   const narrowWidths = async () => ({ nativeWidth: await native.evaluate(window => window.getSize()[0]),
     viewportWidth: await page.evaluate(() => window.innerWidth) });
   await expect.poll(narrowWidths).toEqual({ nativeWidth: 360, viewportWidth: 360 });
+  const beforeMinimize = await native.evaluate(window => ({ bounds: window.getBounds(), normal: window.getNormalBounds() }));
   await native.evaluate(window => { window.minimize(); });
   await expect.poll(() => native.evaluate(window => window.isMinimized())).toBe(true);
   const minimized = await native.evaluate(window => ({ normal: window.getNormalBounds(), maximized: window.isMaximized() }));
@@ -222,7 +223,7 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
   try { await expect.poll(narrowWidths).toEqual({ nativeWidth: 360, viewportWidth: 360 }); }
   catch (error) {
     const restored = await native.evaluate(window => ({ bounds: window.getBounds(), maximized: window.isMaximized() }));
-    console.info("Packaged narrow window native geometry", JSON.stringify({ minimized, restored }));
+    console.info("Packaged narrow window native geometry", JSON.stringify({ beforeMinimize, minimized, restored }));
     throw error;
   }
 
