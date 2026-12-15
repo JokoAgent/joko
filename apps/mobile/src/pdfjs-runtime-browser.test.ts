@@ -73,7 +73,7 @@ describe("bundled mobile pdf.js browser runtime", () => {
       await context.grantPermissions(["clipboard-read"], { origin });
       await page.goto(origin);
 
-      const bytes = protectedFile ? readFileSync(new URL("../fixtures/protected-reading.pdf", import.meta.url)) : textPdf();
+      const bytes = protectedFile ? readFileSync(resolve(mobileRoot, "fixtures/protected-reading.pdf")) : textPdf();
       await page.evaluate((commands) => {
         for (const data of commands) window.dispatchEvent(new MessageEvent("message", { data }));
       }, [buildMobilePdfViewerCommand(instanceId, { command: "begin", byteSize: bytes.byteLength,
