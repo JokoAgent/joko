@@ -215,6 +215,7 @@ export class OrchestratorE2eFixture {
   readonly anonymous: E2eClients;
   readonly #server: Awaited<ReturnType<typeof createPublicServer>>;
   readonly #publicRequests = new Set<IncomingMessage>();
+  readonly #publicConnectionSuspensions: Set<(request: IncomingMessage) => boolean>;
   readonly #secureServer?: Awaited<ReturnType<typeof createPublicServer>>;
   readonly #webRtcRequests: { count: number; responses: { path: string; status: number }[] };
   readonly #linkspan: ReturnType<typeof createLinkspanIngress>;
@@ -233,6 +234,7 @@ export class OrchestratorE2eFixture {
     adapters: ReadonlyMap<string, InstrumentedFakeAdapter>;
     targets: ReadonlyMap<string, string>;
     server: Awaited<ReturnType<typeof createPublicServer>>;
+    publicConnectionSuspensions: Set<(request: IncomingMessage) => boolean>;
     secureServer?: Awaited<ReturnType<typeof createPublicServer>>;
     webRtcRequests: { count: number; responses: { path: string; status: number }[] };
     linkspan: ReturnType<typeof createLinkspanIngress>;
@@ -249,6 +251,7 @@ export class OrchestratorE2eFixture {
     this.adapters = input.adapters;
     this.targets = input.targets;
     this.#server = input.server;
+    this.#publicConnectionSuspensions = input.publicConnectionSuspensions;
     this.#server.server.on("request", (request, response) => {
       if (request.socket.destroyed) return;
       this.#publicRequests.add(request);
@@ -682,6 +685,16 @@ export class OrchestratorE2eFixture {
     };
     const server = await createPublicServer(application);
     server.log.level = "silent";
+    const publicConnectionSuspensions = new Set<(request: IncomingMessage) => boolean>();
+    server.addHook("onRequest", (request, reply, done) => {
+      for (const suspend of publicConnectionSuspensions) {
+        if (!suspend(request.raw)) continue;
+        reply.hijack();
+        request.raw.socket.destroy();
+        return;
+      }
+      done();
+    });
     if (options.observeIdentityTransport) {
       const observe = options.observeIdentityTransport;
       server.server.on("upgrade", (request) => {
@@ -726,6 +739,7 @@ export class OrchestratorE2eFixture {
       adapters,
       targets,
       server,
+      publicConnectionSuspensions,
       secureServer,
       webRtcRequests,
       linkspan,
@@ -808,15 +822,16 @@ export class OrchestratorE2eFixture {
         return this.#connections.authenticate(request.headers.authorization).id === connectionId;
       } catch { return false; }
     };
-    const rejectClient = (request: IncomingMessage): void => {
-      if (!matchesClient(request)) return;
-      blockedRequests++; request.socket.destroy();
+    const rejectClient = (request: IncomingMessage): boolean => {
+      if (!matchesClient(request)) return false;
+      blockedRequests++;
+      return true;
     };
-    this.#server.server.prependListener("request", rejectClient);
+    this.#publicConnectionSuspensions.add(rejectClient);
     for (const request of this.#publicRequests) {
       if (matchesClient(request)) request.socket.destroy();
     }
-    return Object.defineProperty(() => { this.#server.server.removeListener("request", rejectClient); }, "blockedRequests", { get: () => blockedRequests }) as (() => void) & { readonly blockedRequests: number };
+    return Object.defineProperty(() => { this.#publicConnectionSuspensions.delete(rejectClient); }, "blockedRequests", { get: () => blockedRequests }) as (() => void) & { readonly blockedRequests: number };
   }
 
   async close(options: { readonly removeRoot?: boolean } = {}): Promise<void> {
