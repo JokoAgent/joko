@@ -1,4 +1,6 @@
+import { ReplyAccessBlockReason } from "@joko/contracts";
 import { TaskShareStore, isTargetDeleted, type OperationalStore } from "@joko/store";
+import { deviceInboundReplyBlockReason, toProtoReplyAccessBlockReason } from "./device-peer-owner.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { confirmedPairedDispatch } from "./paired-worker-controller.js";
 import type { SessionHost } from "./session-host.js";
@@ -15,12 +17,14 @@ interface Proof {
   readonly deviceId?: string;
 }
 
-function destination(store: OperationalStore, proof: Proof, leadSessionId: string) {
+function destination(store: OperationalStore, proof: Proof, leadSessionId: string): { readonly label: string; readonly controllerDeviceId?: string } | undefined {
   const { operationId, workerId, workerSessionId, goalId } = proof;
   if (proof.kind === "paired-create" || proof.kind === "paired-send") {
     const worker = confirmedPairedDispatch(store, operationId, proof.kind === "paired-send");
     if (worker?.workerId === workerId && worker.sessionId === workerSessionId && worker.leadSessionId === leadSessionId
-      && worker.goalId === goalId && proof.deviceId && worker.deviceId === proof.deviceId) return worker.label;
+      && worker.goalId === goalId && proof.deviceId && worker.deviceId === proof.deviceId) {
+      return { label: worker.label, controllerDeviceId: worker.controllerDeviceId };
+    }
     return;
   }
   const worker = store.getCollaborationWorker(workerId);
@@ -31,7 +35,7 @@ function destination(store: OperationalStore, proof: Proof, leadSessionId: strin
   const operation = store.getOperation(operationId);
   if (operation.status !== "completed") return;
   if (proof.kind === "create") {
-    if (operation.kind === "create_collaboration_worker" && worker.createOperationId === operationId) return worker.label;
+    if (operation.kind === "create_collaboration_worker" && worker.createOperationId === operationId) return { label: worker.label };
     return;
   }
   const dispatch = store.findCollaborationDispatchByOperation(operationId);
@@ -39,7 +43,7 @@ function destination(store: OperationalStore, proof: Proof, leadSessionId: strin
     || dispatch.goalId !== goalId || dispatch.callerLeadSessionId !== leadSessionId || operation.kind !== "service_send_input") return;
   const item = store.getQueueItem(dispatch.queueItemId);
   if (item.sessionId === workerSessionId && item.operationId === operationId
-    && (item.backendAcceptedAt !== undefined || ["accepted", "dispatching", "backend_accepted", "completed"].includes(item.state))) return worker.label;
+    && (item.backendAcceptedAt !== undefined || ["accepted", "dispatching", "backend_accepted", "completed"].includes(item.state))) return { label: worker.label };
 }
 
 // Only the bridge sees both the live device-owned Attempt and the typed
@@ -95,11 +99,16 @@ export function readWorkerDispatches(store: OperationalStore, leadSessionId: str
         if (goal.leadSessionId !== leadSessionId || goal.sessionGeneration !== lead.binding.generation || goal.status === "archived"
           || queue.sessionId !== leadSessionId || queue.runId !== runId || queue.attemptId !== attempt.id
           || run.sessionId !== leadSessionId || run.source !== "user" || attempt.runId !== runId || attempt.generation !== lead.binding.generation) return [];
-        const label = destination(store, proof, leadSessionId);
-        if (!label) return [];
+        const resolved = destination(store, proof, leadSessionId);
+        if (!resolved) return [];
+        const replyAccessBlock = proof.deviceId && resolved.controllerDeviceId
+          ? toProtoReplyAccessBlockReason(deviceInboundReplyBlockReason(store, resolved.controllerDeviceId, proof.deviceId))
+          : ReplyAccessBlockReason.UNSPECIFIED;
         seen.add(proof.workerId);
         return [{ leadSessionId, leadGeneration: generation, runId, attemptId: proof.attemptId, goalId: proof.goalId,
-          workerId: proof.workerId, workerSessionId: proof.workerSessionId, label, ...(proof.deviceId ? { deviceId: proof.deviceId } : {}) }];
+          workerId: proof.workerId, workerSessionId: proof.workerSessionId, label: resolved.label,
+          ...(proof.deviceId ? { deviceId: proof.deviceId } : {}),
+          replyAccessBlock, delivered: true }];
       } catch { return []; }
     });
   });

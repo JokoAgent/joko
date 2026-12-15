@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { clone, create, isMessage, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { DevicePeerAcknowledgementSchema, DevicePeerCommandSchema, DevicePeerCloseRemoteDesktopCredentialsActionSchema, DevicePeerStopRemoteDesktopActionSchema,
   DevicePeerCapabilityKind, DevicePeerFailureSchema, RemoteDesktopCredentialResultSchema, RemoteDesktopFailureReason, RemoteDesktopLeaseSchema,
-  DevicePeerEffectKind as ContractDevicePeerEffectKind, type DevicePeerCommand,
+  DevicePeerEffectKind as ContractDevicePeerEffectKind, ReplyAccessBlockReason, type DevicePeerCommand,
   CloseHostedAgentRequestSchema, CloseHostedAgentResponseSchema, HostedAgentPeerMethod, DevicePeerHostedAgentResultSchema,
   HostedAgentGuestRelayScopeSchema, HostedAgentGuestRelayRequestSchema } from "@joko/contracts";
 import {
@@ -634,6 +634,33 @@ function requireAgentDevice(device: DeviceRecord): void {
       "A Device peer route requires one active Desktop or service Device."
     );
   }
+}
+
+export type DeviceInboundReplyBlockReason = "remote_control" | "controller_revoked";
+
+/** Checks whether the peer device is currently blocked from initiating inbound replies to the controller device. */
+export function deviceInboundReplyBlockReason(
+  store: OperationalStore,
+  controllerDeviceId: string,
+  peerDeviceId: string
+): DeviceInboundReplyBlockReason | undefined {
+  if (controllerDeviceId === peerDeviceId) return undefined;
+  try {
+    const controller = store.getDevice(controllerDeviceId);
+    if (controller.state !== "active") return undefined;
+    if (!controller.remoteControlEnabled) return "remote_control";
+    const reverse = store.getDeviceControlRelation(peerDeviceId, controllerDeviceId);
+    if (!reverse.inboundAllowed) return "controller_revoked";
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function toProtoReplyAccessBlockReason(reason: DeviceInboundReplyBlockReason | undefined): ReplyAccessBlockReason {
+  if (reason === "remote_control") return ReplyAccessBlockReason.REMOTE_CONTROL;
+  if (reason === "controller_revoked") return ReplyAccessBlockReason.CONTROLLER_REVOKED;
+  return ReplyAccessBlockReason.UNSPECIFIED;
 }
 
 export function hasEffectiveDeviceControlRelation(

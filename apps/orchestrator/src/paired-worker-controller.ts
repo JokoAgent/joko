@@ -7,7 +7,13 @@ import type { SessionHost } from "./session-host.js";
 import { CollaborationGoalManagerError, type CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import { fromProtoRouteIdentity } from "./device-peer-connect-service.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
-import { DevicePeerAuthorityError, originalDeviceControlRelation, type DevicePeerOwner } from "./device-peer-owner.js";
+import {
+  deviceInboundReplyBlockReason,
+  DevicePeerAuthorityError,
+  originalDeviceControlRelation,
+  toProtoReplyAccessBlockReason,
+  type DevicePeerOwner,
+} from "./device-peer-owner.js";
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
 import type { WorkerSourceLabels } from "./paired-worker-binding.js";
 import { listCollaborationExecutionTargets } from "./collaboration-peer-catalog.js";
@@ -117,6 +123,9 @@ export function publicPairedWorker(store: OperationalStore, { worker, revision }
   const { permissionMode, fastMode, ...project } = worker.project;
   const opened = reachable === undefined ? undefined : worker.openedProfile
     ?? store.findSetting<PairedWorkerOpenedProfile>("service", worker.workerId, recoveredProfileKey)?.value;
+  const replyAccessBlock = reachable === undefined
+    ? contract.ReplyAccessBlockReason.UNSPECIFIED
+    : toProtoReplyAccessBlockReason(deviceInboundReplyBlockReason(store, worker.controllerDeviceId, worker.deviceId));
   return create(contract.PairedWorkerSchema, { workerId: worker.workerId, deviceId: worker.deviceId, deviceName: worker.deviceName,
     project: { ...project, targetRevision: { value: BigInt(project.targetRevision) }, backendGeneration: BigInt(project.backendGeneration),
       ...contract.encodeModelSpeed(fastMode ?? false), permissionMode: permissionMode && contract.pairedWorkerPermissionModes[permissionMode] },
@@ -124,7 +133,8 @@ export function publicPairedWorker(store: OperationalStore, { worker, revision }
     lastQueueItemId: worker.lastQueueItemId ?? "", executionDeviceReachable: reachable, openingRejected: worker.openingRejected,
     lastInterrupt: reachable !== undefined && worker.lastInterrupt ? publicInterrupt(worker.lastInterrupt) : undefined,
     openedProfile: opened && { workingDirectory: opened.workingDirectory, effort: opened.effort,
-      ...contract.encodeModelSpeed(opened.fastMode), permissionMode: contract.pairedWorkerPermissionModes[opened.permissionMode] } });
+      ...contract.encodeModelSpeed(opened.fastMode), permissionMode: contract.pairedWorkerPermissionModes[opened.permissionMode] },
+    replyAccessBlock });
 }
 
 export class PairedWorkerController {
@@ -318,9 +328,11 @@ export class PairedWorkerController {
     }
     assertCurrent();
     const latest = row(), interrupt = originalReceipt()?.interrupt;
-    return create(contract.ManagePairedWorkerResponseSchema, { worker: publicPairedWorker(this.store,
-      { worker: latest.value, revision: latest.revision }, this.reachable(actor.deviceId, latest.value)),
-      ...(interrupt && { interruptReceipt: publicInterrupt(interrupt) }) });
+    const workerView = publicPairedWorker(this.store,
+      { worker: latest.value, revision: latest.revision }, this.reachable(actor.deviceId, latest.value));
+    return create(contract.ManagePairedWorkerResponseSchema, { worker: workerView,
+      ...(interrupt && { interruptReceipt: publicInterrupt(interrupt) }),
+      replyAccessBlock: workerView.replyAccessBlock });
   }
 
   operationQueueItemId(operationId: string): string | undefined {

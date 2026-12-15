@@ -90,6 +90,12 @@ message ManagePairedWorkerRequest {
   }
 }
 
+enum ReplyAccessBlockReason {
+  REPLY_ACCESS_BLOCK_REASON_UNSPECIFIED = 0;
+  REPLY_ACCESS_BLOCK_REASON_REMOTE_CONTROL = 1;
+  REPLY_ACCESS_BLOCK_REASON_CONTROLLER_REVOKED = 2;
+}
+
 message PairedWorker {
   string worker_id = 1;
   string device_id = 2;
@@ -111,6 +117,9 @@ message PairedWorker {
   // Live native turn on the authorized executing Session. Absent when unknown.
   optional bool execution_turn_running = 14;
   PairedWorkerInterruptReceipt last_interrupt = 15;
+  // Present when inbound replies from the executing device back to the
+  // controller device are currently blocked by the controller's own access policy.
+  ReplyAccessBlockReason reply_access_block = 16;
 }
 
 // Recorded by the execution host when the original native Session was admitted.
@@ -130,6 +139,7 @@ message PairedWorkerInterruptReceipt {
 message ManagePairedWorkerResponse {
   PairedWorker worker = 1;
   PairedWorkerInterruptReceipt interrupt_receipt = 2;
+  ReplyAccessBlockReason reply_access_block = 3;
 }
 
 message GetPairedWorkerOperationRequest {
@@ -394,6 +404,11 @@ message WorkerDispatchReceipt {
   string worker_session_id = 7;
   string label = 8;
   optional string device_id = 9;
+  // Present when inbound replies from the executing device back to the
+  // controller device are currently blocked.
+  ReplyAccessBlockReason reply_access_block = 10;
+  // True when the paired assignment was delivered to the executing device.
+  bool delivered = 11;
 }
 
 message GetCollaborationGoalRequest {

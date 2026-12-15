@@ -23,3 +23,42 @@
 }
 .worker-dispatches button:hover { color: var(--text); }
 .worker-dispatches [role="status"] { flex-basis: 100%; }
+.worker-dispatches__reply-access {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm, 2px);
+  background: var(--surface-raised);
+  color: var(--text-soft);
+}
+.worker-dispatches__reply-access-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.worker-dispatches__reply-access .worker-dispatches__reply-access-cta {
+  padding: 3px 10px;
+  min-height: 26px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm, 2px);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 500;
+}
+.worker-dispatches__reply-access .worker-dispatches__reply-access-cta:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.worker-dispatches__reply-access .worker-dispatches__reply-access-cta:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.worker-dispatches__reply-access-error {
+  flex-basis: 100%;
+  color: var(--red);
+}

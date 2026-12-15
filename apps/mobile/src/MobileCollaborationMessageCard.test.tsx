@@ -23,7 +23,7 @@ vi.mock("react-native", () => {
 });
 import { MobileCollaborationMessageCard, type MobileCollaborationMessageCardProps } from "./MobileCollaborationMessageCard";
 import { create } from "@bufbuild/protobuf";
-import { WorkerDispatchReceiptSchema, type WorkerDispatchApi } from "@joko/contracts";
+import { ReplyAccessBlockReason, WorkerDispatchReceiptSchema, type WorkerDispatchApi } from "@joko/contracts";
 import { MobileWorkerDispatchFooter } from "./MobileWorkerDispatchFooter";
 
 const colors = { background: "#fff", surface: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#ff9800", negative: "#b00", brandBackground: "#fff4df" };
@@ -42,6 +42,15 @@ it("opens local dispatch shortcuts without releasing a Worker and never routes a
   expect(onOpen).not.toHaveBeenCalled();
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Writer"]')!.click());
   expect(onOpen).toHaveBeenCalledWith("session");
+});
+it("projects inbound reply access block notices on paired mobile dispatch receipts", async () => {
+  const rows = [
+    create(WorkerDispatchReceiptSchema, { workerId: "r1", label: "Builder", workerSessionId: "s1", deviceId: "dev-a", replyAccessBlock: ReplyAccessBlockReason.REMOTE_CONTROL, delivered: true }),
+    create(WorkerDispatchReceiptSchema, { workerId: "r2", label: "Tester", workerSessionId: "s2", deviceId: "dev-b", replyAccessBlock: ReplyAccessBlockReason.REMOTE_CONTROL, delivered: true })
+  ];
+  const api: WorkerDispatchApi = { ownerKey: "lead-mobile", dispatches: async () => rows, resolveDispatch: async () => ({ deviceName: "Studio", role: "build", reachable: true }) };
+  await act(async () => root.render(createElement(MobileWorkerDispatchFooter, { api, rows, colors, zh: false, disabled: false, onOpen: vi.fn() })));
+  expect(host.textContent).toContain("Message sent, but this computer doesn't allow control from paired devices");
 });
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active";

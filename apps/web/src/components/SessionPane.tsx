@@ -112,7 +112,8 @@ import {
 } from "./backend-control-capabilities.js";
 import { sessionDerivationOriginRoute } from "./session-derivation-origin.js";
 import { CollaborationGoalPanel } from "./CollaborationGoalPanel.js";
-import { verifyWorkerDispatch, type WorkerDispatchApi } from "@joko/contracts";
+import { verifyWorkerDispatch, type ReplyAccessBlockKind, type WorkerDispatchApi } from "@joko/contracts";
+import { deviceControlRelation } from "./DeviceControlSettings.js";
 import { PairedWorkerOriginMark } from "./PairedWorkerOriginMark.js";
 import { PortableReplacementCleanupNotice } from "./PortableReplacementCleanupNotice.js";
 import {
@@ -418,6 +419,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   ]);
   useEffect(() => setCollaborationOpen(false), [collaborationOwnerKey]);
   const dispatchReader = controller.listWorkerDispatches;
+  const activeDeviceId = controller.state.activeProfile?.deviceId;
+  const activeDevice = activeDeviceId ? controller.state.snapshot.devices.find(device => device.id === activeDeviceId) : undefined;
+  const canRecoverReplyAccess = Boolean(activeDevice && !activeDevice.revoked && (activeDevice.kind === "desktop" || activeDevice.kind === "service"));
   const workerDispatch: WorkerDispatchApi | undefined = !guest && !reviewReadOnly && !session.archived && !session.pairedWorkerOrigin
     && controller.state.connectionState === "connected" && dispatchReader ? {
       ownerKey: JSON.stringify([collaborationOwnerKey, controller.state.connectionGeneration]),
@@ -434,7 +438,40 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           throw new Error("The paired Worker is unavailable.");
         }
         return { deviceName: worker.deviceName, role: worker.role, reachable: !!worker.executionDeviceReachable };
-      }
+      },
+      ...(activeDeviceId ? {
+        replyAccess: {
+          canRecover: canRecoverReplyAccess,
+          currentBlock: (peerDeviceId: string): ReplyAccessBlockKind | null | undefined => {
+            const current = controllerRef.current.state;
+            const self = current.snapshot.devices.find(device => device.id === activeDeviceId);
+            if (!self || self.revoked) return undefined;
+            if (!self.remoteControlEnabled) return "remote-control";
+            const reverse = deviceControlRelation(current.snapshot.deviceControlRelations, peerDeviceId, activeDeviceId);
+            return reverse.inboundAllowed ? null : "controller-revoked";
+          },
+          deviceName: (peerDeviceId: string): string | undefined =>
+            controllerRef.current.state.snapshot.devices.find(device => device.id === peerDeviceId)?.name,
+          allowRemoteControl: async () => {
+            const current = controllerRef.current;
+            if (current.state.connectionGeneration !== controller.state.connectionGeneration
+              || current.state.connectionState !== "connected"
+              || current.state.activeProfile?.deviceId !== activeDeviceId) {
+              throw new Error("Connection changed.");
+            }
+            await current.setDeviceRemoteControlEnabled(true);
+          },
+          restoreController: async (peerDeviceId: string) => {
+            const current = controllerRef.current;
+            if (current.state.connectionGeneration !== controller.state.connectionGeneration
+              || current.state.connectionState !== "connected"
+              || current.state.activeProfile?.deviceId !== activeDeviceId) {
+              throw new Error("Connection changed.");
+            }
+            await current.setDeviceControllerAllowed(peerDeviceId, true);
+          },
+        },
+      } : {}),
     } : undefined;
   const timelineSubagentEpochRef = useRef(0);
   const stoppingRunIdsRef = useRef(new Set<string>());

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { DISPATCH_LABEL_LIMIT, dispatchLabel, workerDispatchCopy, workerDispatchRows,
-  type WorkerDispatchApi, type WorkerDispatchMessage, type WorkerDispatchReceipt } from "@joko/contracts";
+import { DISPATCH_LABEL_LIMIT, dispatchLabel, replyAccessBlockKind, replyAccessCopy, workerDispatchCopy, workerDispatchRows,
+  type ReplyAccessBlockKind, type WorkerDispatchApi, type WorkerDispatchMessage, type WorkerDispatchReceipt } from "@joko/contracts";
 import type { MobileMarkdownColors } from "./mobile-markdown-rich-html";
 import type { TimelineRow } from "./timeline";
 
@@ -50,9 +50,43 @@ export function MobileWorkerDispatchFooter({ api, rows, zh, colors, disabled, on
       onPress={() => setExpanded(!expanded)}><Text style={{ color: colors.muted }}>
         {expanded ? copy.less : copy.more + " (" + rows.length + ")"}</Text></Pressable>}
     {detail && <Text accessibilityLiveRegion="polite" style={{ width: "100%", color: colors.muted }}>{detail}</Text>}
+    <MobileReplyAccessNotices rows={rows} zh={zh} colors={colors} />
   </View>;
+}
+
+function MobileReplyAccessNotices({ rows, zh, colors }: {
+  readonly rows: readonly WorkerDispatchReceipt[];
+  readonly zh: boolean;
+  readonly colors: MobileMarkdownColors;
+}) {
+  const copy = replyAccessCopy(zh);
+  const byDevice = new Map<string, { readonly deviceId: string; readonly delivered: boolean; readonly block: ReplyAccessBlockKind }>();
+  for (const row of rows) {
+    if (!row.deviceId) continue;
+    const block = replyAccessBlockKind(row.replyAccessBlock);
+    if (!block) continue;
+    const existing = byDevice.get(row.deviceId);
+    if (!existing || (!row.delivered && existing.delivered)) {
+      byDevice.set(row.deviceId, { deviceId: row.deviceId, delivered: row.delivered, block });
+    }
+  }
+  const prompts = [...byDevice.values()];
+  if (prompts.length === 0) return null;
+  const globalOff = prompts.some(prompt => prompt.block === "remote-control");
+  const visible = globalOff ? [prompts.find(prompt => !prompt.delivered) ?? prompts[0]!] : prompts;
+  return <>
+    {visible.map(prompt => {
+      const message = prompt.block === "remote-control"
+        ? (prompt.delivered ? copy.offSent : copy.offNotSent)
+        : (prompt.delivered ? copy.revokedSent : copy.revokedNotSent);
+      return <View key={prompt.deviceId} style={[styles.replyNotice, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.ink, fontSize: 12 }}>{message}</Text>
+      </View>;
+    })}
+  </>;
 }
 const styles = StyleSheet.create({
   group: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 8 },
-  button: { minHeight: 36, maxWidth: "100%", justifyContent: "center" }
+  button: { minHeight: 36, maxWidth: "100%", justifyContent: "center" },
+  replyNotice: { width: "100%", marginTop: 4, paddingHorizontal: 8, paddingVertical: 6, borderWidth: 1, borderRadius: 2 }
 });

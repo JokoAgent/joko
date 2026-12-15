@@ -127,6 +127,7 @@ export class PairedWorkerLeadTools {
         ?? result.interruptReceipt?.queueItemId
         ?? (result.worker?.lastQueueItemId || undefined))
       : undefined;
+    const replyAccessBlock = contract.replyAccessBlockKind(result.replyAccessBlock);
     return {
       ...(dispatched && result.worker ? {
         worker_id: result.worker.workerId,
@@ -136,6 +137,9 @@ export class PairedWorkerLeadTools {
         ...(queuedMessageId ? { queued_message_id: queuedMessageId } : {})
       } : {}),
       worker: toJson(contract.PairedWorkerSchema, result.worker!, { alwaysEmitImplicit: true }),
+      ...((dispatched || name === "create_paired_worker") && replyAccessBlock ? {
+        reply_access_block: replyAccessBlock
+      } : {}),
       ...(managedAction === "release" ? {
         remote_runtime_retained: true,
         notice: "Only the Lead binding was released; the remote Worker session and runtime on the execution computer were not stopped or archived."
