@@ -426,10 +426,10 @@ final class JokoConnectionUITests: XCTestCase {
         XCTFail("The second native identity request did not reach the owned local server.")
     }
 
-    private func pdfFixtureInput(_ path: String, waitForCode: Bool = false, method: String = "GET") throws -> [String: String]? {
+    private func pdfFixtureInput(_ path: String, waitForCode: Bool = false, method: String = "GET", timeout: TimeInterval = 20) throws -> [String: String]? {
         let port = try XCTUnwrap(ProcessInfo.processInfo.environment["JOKO_CI_PROBE_PORT"])
         let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(path)"))
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = Date().addingTimeInterval(timeout)
         repeat {
             let completed = XCTestExpectation(description: "Read the owned paired task fixture")
             var input: [String: String]?
@@ -657,8 +657,8 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedDraftRevisions(composer, title: title)
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
-        try checkImportedWallpaper()
         try checkOriginalRuntimeHandoff()
+        try checkImportedWallpaper()
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {
@@ -807,9 +807,11 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func checkImportedWallpaper() throws {
+        let photo = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-photo", method: "POST", timeout: 165))
+        XCTAssertEqual(photo["result"], "passed", "The original photo must reach the owned Simulator library.")
         let task = app.buttons["Open task Original workspace PDF task"].firstMatch
         let back = app.buttons["Back to Tasks"].firstMatch
-        tapModelControl(back, "Back to Tasks from the imported history")
+        tapModelControl(back, "Back to Tasks from the handoff task")
         tapModelControl(task, "the already paired workspace task")
         let composer = app.webViews.textViews["Task message"].firstMatch
         wait(composer, "exists == true AND enabled == true", timeout: 25)
@@ -887,6 +889,7 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(hide, "Hide handoff on the original timeline")
         wait(view, "exists == true AND hittable == true")
         XCTAssertFalse(previewText.exists)
+        screenshot("original-runtime-handoff-closed")
     }
 
     private func captureWallpaperFrame(_ name: String, checkReading: Bool) throws {

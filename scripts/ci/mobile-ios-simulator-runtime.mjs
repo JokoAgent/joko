@@ -652,12 +652,14 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result", "17-cross-project-original-task-opened"];
   const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-cleared"];
   const runtimeHandoffScreenshot = "original-runtime-handoff";
+  const runtimeHandoffClosedScreenshot = "original-runtime-handoff-closed";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
-    ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots, runtimeHandoffScreenshot] : []),
+    ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
+      runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
   const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
@@ -672,6 +674,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   // It never supplies a node identity, challenge, credential or successful pair.
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;
   let testAttempt = 0, testStartedAt;
+  let photoImport, photoImportFinished;
   const progress = [];
   const probe = createHttpServer((request, response) => {
     const modelPhase = request.url?.startsWith("/ci-model-picker/") ? request.url.slice("/ci-model-picker/".length) : undefined;
@@ -706,6 +709,24 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify(receipt));
+      return;
+    }
+    if (request.method === "POST" && request.url === "/ci-wallpaper-photo" && workspacePdf !== undefined && testStartedAt !== undefined) {
+      request.resume();
+      if (photoImportFinished === undefined) {
+        // The original Photos operation belongs to the wallpaper test. Earlier native UI receipts can settle first.
+        photoImportFinished = (async () => {
+          const image = join(evidence, "wallpaper-source.png");
+          await writeWallpaperTestImage(image);
+          const sha256 = await hashFile(image);
+          await command("xcrun", ["simctl", "addmedia", owner.udid, image],
+            { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
+          photoImport = { result: "passed", sha256 };
+        })().catch(() => { photoImport = { result: "failed" }; });
+      }
+      if (!photoImport) { response.writeHead(202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(photoImport));
       return;
     }
     if (request.method === "GET" && (request.url === "/ci-pdf-fixture" || request.url === "/ci-pdf-pairing-code")) {
@@ -827,7 +848,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const pairedDraft = pairedDraftObservations === undefined ? undefined : { observations: pairedDraftObservations,
       passed: pairedDraftPhases.every(phase => pairedDraftObservations[phase]?.verified === true)
         && pairedDraftScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
-    const wallpaper = verifyWorkspacePdf ? { observations: await Promise.all(wallpaperScreenshots.map(async name => {
+    const wallpaper = verifyWorkspacePdf ? { photoImport, observations: await Promise.all(wallpaperScreenshots.map(async name => {
       const step = steps.find(item => item.name === name);
       if (!step?.screenshotExported) return { name, passed: false };
       const [, theme, value] = name.split("-");
@@ -837,11 +858,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         ? JSON.parse(await command(join(evidence, "screen-text"), [frame, "--wallpaper-words"], { timeout: 10_000 })).words : [];
       return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, visibility, theme === "dark", words) };
     })) } : undefined;
-    if (wallpaper) wallpaper.passed = wallpaper.observations.every(observed => observed.passed);
+    if (wallpaper) wallpaper.passed = photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed);
     const handoffReceipt = workspacePdf?.runtimeHandoffReceipt;
     const handoffFrame = steps.find(step => step.name === runtimeHandoffScreenshot && step.screenshotExported);
+    const handoffClosedFrame = steps.find(step => step.name === runtimeHandoffClosedScreenshot && step.screenshotExported);
     const runtimeHandoff = verifyWorkspacePdf ? { eventId: handoffReceipt?.eventId, sessionId: handoffReceipt?.sessionId,
-      screenshotSha256: handoffFrame?.sha256, passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined } : undefined;
+      screenshotSha256: handoffFrame?.sha256, closedScreenshotSha256: handoffClosedFrame?.sha256,
+      passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined && handoffClosedFrame !== undefined } : undefined;
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
       steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
@@ -880,7 +903,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       probe.close(error => error ? reject(error) : resolve());
       probe.closeAllConnections();
     });
-    const [probeResult] = await Promise.allSettled([closed]);
+    const [probeResult] = await Promise.allSettled([closed, photoImportFinished]);
     uiProbeClosed = probeResult.status === "fulfilled";
     if (!uiFailed && probeResult.status === "rejected") {
       stage = "UI-test loopback cleanup";
@@ -1119,11 +1142,6 @@ async function main() {
       // The paired task is needed by XCTest. Finish the cold launches before starting its service and native model process.
       stage = "owned workspace PDF task preparation";
       workspacePdf = startWorkspacePdfFixture();
-      const wallpaperPhoto = join(evidence, "wallpaper-source.png");
-      await writeWallpaperTestImage(wallpaperPhoto);
-      stage = "owned wallpaper photo import";
-      await command("xcrun", ["simctl", "addmedia", udid, wallpaperPhoto],
-        { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
       await workspacePdf.ready();
     }
     const identity = JSON.parse(readFileSync(join(evidence, "identity.json"), "utf8"));
