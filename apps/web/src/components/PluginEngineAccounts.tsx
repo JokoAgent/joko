@@ -22,37 +22,50 @@ export function PluginEngineAccounts({ controller, runtime, t, sessionId, taskPr
 }
 
 interface ViewProps { api: PluginEngineAccountsApi; backendId: string; providerId: string; locale: string; t: Translator; openLink: (url: string) => void }
+type AccountReadKind = "status" | "usage";
+type AccountRetry = { accountId: string; kind: AccountReadKind; pending: boolean };
+
+function hasCurrentUsage(account: PluginEngineAccount): boolean {
+  return !!account.quota?.balances.length || account.quota?.windows.some(window => !window.resetsAt
+    || Number(window.resetsAt.seconds) * 1000 + window.resetsAt.nanos / 1e6 > Date.now()) === true;
+}
 
 function useAccountView(api: PluginEngineAccountsApi, backendId: string, providerId: string, enabled: boolean, sessionId?: string) {
   const [pool, setPool] = useState<PluginEngineAccountPool>(), [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState<{ accountId: string; pending: boolean }>();
+  const [retry, setRetry] = useState<AccountRetry>();
   const apiRef = useRef(api); apiRef.current = api;
-  const refresh = useRef<(accountId?: string) => void>(undefined), verifying = useRef<string>(undefined);
+  const refresh = useRef<(accountId?: string, kind?: AccountReadKind) => void>(undefined), verifying = useRef<string>(undefined);
   useEffect(() => {
     setPool(undefined); setFailed(false); setRetry(undefined);
     if (!enabled) return;
     const lifetime = new AbortController();
     let active: AbortController | undefined, accountRetry: AbortController | undefined;
     let streaming = false, unsupported = false, delivered = 0;
-    const read = (force: boolean, accountId?: string, explicitRetry = false): void => {
+    const read = (force: boolean, accountId?: string, kind?: AccountReadKind): void => {
       if (accountRetry || active && !force && !accountId) return;
+      const api = apiRef.current;
+      if (kind === "usage" && !api.refreshUsage) return;
       active?.abort();
       const request = new AbortController(), before = delivered; active = request;
-      const retryAccountId = explicitRetry ? accountId : undefined;
-      if (retryAccountId) {
+      const manual = accountId !== undefined && kind !== undefined ? { accountId, kind } : undefined;
+      if (manual) {
         accountRetry = request;
-        setRetry({ accountId: retryAccountId, pending: true });
+        setRetry({ ...manual, pending: true });
       }
-      void apiRef.current.read(backendId, force, request.signal, sessionId, providerId, accountId).then(result => {
+      const operation = manual?.kind === "usage" && api.refreshUsage
+        ? api.refreshUsage(backendId, manual.accountId, request.signal, sessionId, providerId)
+        : api.read(backendId, force, request.signal, sessionId, providerId, accountId);
+      void operation.then(result => {
         if (request.signal.aborted) return;
         if (before === delivered) { setPool(result); setFailed(false); }
-        if (retryAccountId) {
-          const stillUnavailable = result.accounts.some(row => row.id === retryAccountId && row.statusUnavailable);
-          setRetry(stillUnavailable ? { accountId: retryAccountId, pending: false } : undefined);
+        if (manual) {
+          const row = result.accounts.find(candidate => candidate.id === manual.accountId);
+          const stillUnavailable = row !== undefined && (manual.kind === "status" ? row.statusUnavailable : !hasCurrentUsage(row));
+          setRetry(stillUnavailable ? { ...manual, pending: false } : undefined);
         }
       }).catch(() => {
         if (request.signal.aborted) return;
-        if (retryAccountId) { setRetry({ accountId: retryAccountId, pending: false }); return; }
+        if (manual) { setRetry({ ...manual, pending: false }); return; }
         if (before !== delivered) return;
         if (accountId) { active = undefined; read(false); }
         else { setPool(undefined); setFailed(true); }
@@ -88,7 +101,7 @@ function useAccountView(api: PluginEngineAccountsApi, backendId: string, provide
       }
       void watch();
     };
-    refresh.current = accountId => accountId ? read(false, accountId, true) : read(true);
+    refresh.current = (accountId, kind) => accountId ? read(false, accountId, kind ?? "status") : read(true);
     read(!!sessionId); void watch();
     window.addEventListener('focus', focus);
     const timer = window.setInterval(() => { read(false); void watch(); }, 60_000);
@@ -97,7 +110,7 @@ function useAccountView(api: PluginEngineAccountsApi, backendId: string, provide
       lifetime.abort(); active?.abort(); refresh.current = undefined; verifying.current = undefined;
     };
   }, [enabled, backendId, providerId, sessionId, api.ownerKey]);
-  return { pool, failed, refresh: (accountId?: string) => refresh.current?.(accountId), retry, verifying };
+  return { pool, failed, refresh: (accountId?: string, kind?: AccountReadKind) => refresh.current?.(accountId, kind), retry, verifying };
 }
 
 function TaskAccount({ api, backendId, providerId, sessionId, locale, t, openLink }: ViewProps & { sessionId: string }) {
@@ -109,18 +122,27 @@ function TaskAccount({ api, backendId, providerId, sessionId, locale, t, openLin
       {!pool && !failed ? <Spinner label={t("common.loading")} /> : account ? <>
         <h3>{account.identity || t(account.original ? "engineAccounts.original" : "engineAccounts.task")}</h3>
         <AccountFacts row={account} locale={locale} t={t} openLink={url => { verifying.current = account.id; openLink(url); }} />
-        {account.statusUnavailable && <AccountStatusRetry accountId={account.id} retry={retry} refresh={refresh} t={t} />}
+        <AccountReadActions row={account} canRefreshUsage={pool?.canRefreshUsage === true && api.refreshUsage !== undefined}
+          retry={retry} refresh={refresh} t={t} />
       </> : <p>{t(!pool ? "engineAccounts.readFailed" : pool.boundAccountId ? "engineAccounts.taskUnavailable" : "engineAccounts.unassigned")}</p>}
     </Modal></>;
 }
 
-function AccountStatusRetry({ accountId, retry, refresh, t }: {
-  accountId: string; retry: { accountId: string; pending: boolean } | undefined;
-  refresh(accountId: string): void; t: Translator;
+function AccountReadActions({ row, canRefreshUsage, retry, refresh, t }: {
+  row: PluginEngineAccount; canRefreshUsage: boolean; retry: AccountRetry | undefined;
+  refresh(accountId: string, kind: AccountReadKind): void; t: Translator;
 }) {
+  const status = retry?.accountId === row.id && retry.kind === "status" ? retry : undefined;
+  const usage = retry?.accountId === row.id && retry.kind === "usage" ? retry : undefined;
   return <>
-    <Button disabled={retry?.pending} onClick={() => refresh(accountId)}>{t(retry?.accountId === accountId && retry.pending ? "common.working" : "common.retry")}</Button>
-    {retry?.accountId === accountId && !retry.pending && <p role="alert">{t("engineAccounts.statusUnavailable")}</p>}
+    {row.statusUnavailable && <>
+      <Button disabled={retry?.pending} onClick={() => refresh(row.id, "status")}>{t(status?.pending ? "common.working" : "common.retry")}</Button>
+      {status && !status.pending && <p role="alert">{t("engineAccounts.statusUnavailable")}</p>}
+    </>}
+    {canRefreshUsage && !hasCurrentUsage(row) && row.state !== "signed-out" && row.state !== "verification-required" && row.state !== "identity-mismatch" && <>
+      <Button disabled={retry?.pending} onClick={() => refresh(row.id, "usage")}>{t(usage?.pending ? "common.working" : "engineAccounts.refreshUsage")}</Button>
+      {usage && !usage.pending && <p role="alert">{t("engineAccounts.usageUnavailable")}</p>}
+    </>}
   </>;
 }
 
@@ -248,7 +270,8 @@ function AccountControls({ api, backendId, providerId, locale, t, openLink }: Vi
     {pool?.accounts.map((row, index) => <fieldset key={row.id} disabled={busy}>
       <legend>{name(row, index)}</legend>
       <AccountFacts row={row} locale={locale} t={t} openLink={url => { verifying.current = row.id; openLink(url); }} />
-      {row.statusUnavailable && <AccountStatusRetry accountId={row.id} retry={retry} refresh={refresh} t={t} />}
+      <AccountReadActions row={row} canRefreshUsage={pool.canRefreshUsage && api.refreshUsage !== undefined}
+        retry={retry} refresh={refresh} t={t} />
       {!!pool.methods.length && <>
         {pool.strategy === "weighted" && pool.accounts.length > 1 && <label>{t("engineAccounts.weight")} <select value={row.weight}
           onChange={event => void send({ case: "configure", value: { accountId: row.id, paused: row.paused,

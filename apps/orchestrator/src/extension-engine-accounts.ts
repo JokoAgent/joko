@@ -27,6 +27,8 @@ const storedPool = z.strictObject({ format: z.literal(1), accounts: z.array(stor
 const ORIGINAL: AccountConfig = { id: "default", paused: false };
 interface Observation { readonly status?: EngineStatus; readonly quota?: EngineQuota; readonly expires: number }
 interface QuotaRead { readonly quota?: EngineQuota; readonly failed?: true }
+type AccountViewRead = { readonly kind: "cached" } | { readonly kind: "refreshUsage"; readonly accountId: string };
+type AccountChange = "observe" | "usage";
 const selectionProbeMs = 2_000;
 export class EngineAccountUnavailable extends Error {
   constructor() { super("The requested engine account is unavailable or at capacity."); }
@@ -85,21 +87,21 @@ export class ExtensionEngineAccountPool {
     readonly login: EngineLoginFlight | undefined }>();
   private readonly active = new Map<string, Set<symbol>>();
   private readonly routing = new EngineAccountRouting();
-  private readonly changeListeners = new Set<() => void>();
+  private readonly changeListeners = new Set<(change: AccountChange) => void>();
 
   constructor(readonly options: AccountOptions) { this.identities = new EngineAccountIdentities(options.store, options.backendId); }
 
   assertCurrent(): void { this.lifetime.signal.throwIfAborted(); this.options.assertCurrent(); }
 
-  onChanged(listener: () => void): () => void {
+  onChanged(listener: (change: AccountChange) => void): () => void {
     this.assertCurrent();
     this.changeListeners.add(listener);
     return () => { this.changeListeners.delete(listener); };
   }
 
-  private changed(): void {
+  private changed(change: AccountChange = "observe"): void {
     for (const listener of this.changeListeners) {
-      try { listener(); } catch { /* An observer cannot invalidate a native account operation. */ }
+      try { listener(change); } catch { /* An observer cannot invalidate a native account operation. */ }
     }
   }
 
@@ -229,6 +231,23 @@ export class ExtensionEngineAccountPool {
     this.changed();
   }
 
+  private readQuota(id: string, login: EngineLoginFlight | undefined, params: { harnessId: string; accountDir?: string },
+    redact: (text: string) => string): Promise<QuotaRead> {
+    if (!this.options.declaration.reportsUsage) return Promise.resolve({});
+    const previous = this.quotaReads.get(id);
+    if (previous !== undefined && previous.login === login) return previous.result;
+    previous?.controller.abort();
+    const controller = new AbortController();
+    const lifetime = login ? AbortSignal.any([this.lifetime.signal, login.controller.signal]) : this.lifetime.signal;
+    const signal = AbortSignal.any([lifetime, controller.signal]);
+    const guard = () => { this.assertCurrent(); signal.throwIfAborted(); };
+    const result = this.options.worker.request("usage", params, signal, guard)
+      .then(value => ({ quota: readEngineQuota(value, redact) })).catch(() => ({ failed: true as const }))
+      .finally(() => { if (this.quotaReads.get(id)?.result === result) this.quotaReads.delete(id); });
+    this.quotaReads.set(id, { result, controller, login });
+    return result;
+  }
+
   async observe(id: string, refresh = false, secret?: string, caller?: AbortSignal): Promise<Observation> {
     this.assertCurrent();
     if (id !== "default" && !this.options.declaration.methods?.length) throw new EngineAccountUnavailable();
@@ -254,20 +273,7 @@ export class ExtensionEngineAccountPool {
       const redact = (value: string) => secret && value.includes(secret) ? "[REDACTED]" : this.options.credentials.redactText(value);
       const readStatus = () => this.options.declaration.methods && this.options.worker.request("accountStatus", params, signal, guard)
         .then(value => readEngineStatus(value, redact)).catch(() => undefined);
-      const readQuota = (): Promise<QuotaRead> => {
-        if (!this.options.declaration.reportsUsage) return Promise.resolve({});
-        const previous = this.quotaReads.get(id);
-        if (previous !== undefined && previous.login === login) return previous.result;
-        previous?.controller.abort();
-        const controller = new AbortController();
-        const quotaSignal = AbortSignal.any([lifetime, controller.signal]);
-        const assertQuota = () => { this.assertCurrent(); quotaSignal.throwIfAborted(); };
-        const result = this.options.worker.request("usage", params, quotaSignal, assertQuota)
-          .then(value => ({ quota: readEngineQuota(value, redact) })).catch(() => ({ failed: true as const }))
-          .finally(() => { if (this.quotaReads.get(id)?.result === result) this.quotaReads.delete(id); });
-        this.quotaReads.set(id, { result, controller, login });
-        return result;
-      };
+      const readQuota = () => this.readQuota(id, login, params, redact);
       let [status, usage] = await Promise.all([readStatus(), readQuota()]);
       guard();
       if (this.reads.get(id)?.result !== read) throw new EngineAccountUnavailable();
@@ -323,7 +329,35 @@ export class ExtensionEngineAccountPool {
     return status.verificationUrl ? "verification-required" : "signed-in";
   }
 
-  async view(refresh: boolean, sessionId: string | undefined, signal: AbortSignal, requestedProvider?: string, refreshAccountId?: string) {
+  private async refreshVisibleUsage(account: AccountConfig, signal: AbortSignal, assertSelection: () => void): Promise<void> {
+    const id = account.id;
+    const before = this.observations.get(id), identity = this.identities.read(id);
+    const state = this.state(account, before);
+    if (!this.options.declaration.reportsUsage || (state !== "signed-in" && (state !== "unknown" || identity.relogin !== undefined))) {
+      throw new EngineAccountUnavailable();
+    }
+    const assertAccount = () => {
+      assertSelection();
+      if ([...this.logins.values()].some(login => login.accountId === id)
+        || !isDeepStrictEqual(this.identities.read(id), identity)
+        || !isDeepStrictEqual(this.observations.get(id)?.status, before?.status)) throw new EngineAccountUnavailable();
+    };
+    assertAccount();
+    const directory = await this.directory(id);
+    assertAccount();
+    const usage = await waitForObservation(this.readQuota(id, undefined, { harnessId: this.options.harnessId,
+      ...(directory ? { accountDir: directory } : {}) }, text => this.options.credentials.redactText(text)), signal);
+    assertAccount();
+    if (usage.failed) throw new EngineAccountUnavailable();
+    const current = this.observations.get(id);
+    if (isDeepStrictEqual(current?.quota, usage.quota)
+      || (current?.quota && usage.quota && current.quota.updatedAt > usage.quota.updatedAt)) return;
+    this.observations.set(id, { expires: 0, ...current, quota: usage.quota });
+    this.changed("usage");
+  }
+
+  async view(refresh: boolean, sessionId: string | undefined, signal: AbortSignal, requestedProvider?: string, refreshAccountId?: string,
+    read?: AccountViewRead) {
     this.assertCurrent();
     const { store, backendId, authority, declaration } = this.options;
     const session = sessionId ? store.getSession(sessionId).descriptor : undefined;
@@ -338,8 +372,29 @@ export class ExtensionEngineAccountPool {
     if (!declaration.methods?.length && boundAccountId && boundAccountId !== "default") throw new EngineAccountUnavailable();
     const selected = original.accounts.filter(account => session ? account.id === boundAccountId : (account.providerId ?? backendId) === providerId);
     if (refreshAccountId !== undefined && !selected.some(account => account.id === refreshAccountId)) throw new Error("The selected engine account changed.");
-    const accounts = await Promise.all(selected.map(async account => {
-      const observation = await this.observe(account.id, refreshAccountId === undefined ? refresh : account.id === refreshAccountId, undefined, signal).catch(() => undefined);
+    const assertSelection = () => {
+      this.assertCurrent(); signal.throwIfAborted();
+      if (session) {
+        const current = store.getSession(session.id).descriptor;
+        if (current.backendId !== backendId || current.binding.generation !== session.binding.generation
+          || current.binding.opaqueRef !== session.binding.opaqueRef || current.binding.nativeSessionId !== session.binding.nativeSessionId
+          || store.findSetting("session", session.id, bindingKey)?.revision !== binding?.revision) {
+          throw new Error("The task's engine account changed while reading it.");
+        }
+      }
+      if (this.settings().revision !== original.revision) throw new Error("The engine accounts changed while reading them.");
+    };
+    if (read?.kind === "refreshUsage") {
+      const account = selected.find(item => item.id === read.accountId);
+      if (!account) throw new EngineAccountUnavailable();
+      await this.refreshVisibleUsage(account, signal, assertSelection);
+    }
+    const observations = read === undefined ? await Promise.all(selected.map(account => this.observe(account.id,
+      refreshAccountId === undefined ? refresh : account.id === refreshAccountId, undefined, signal).catch(() => undefined)))
+      : selected.map(account => this.observations.get(account.id));
+    assertSelection();
+    const accounts = selected.map((account, index) => {
+      const observation = observations[index];
       const { status, quota } = observation ?? {};
       const state = this.state(account, observation);
       const limited = this.cooling(account.id, Date.now()).some(row => !row.model) || quota?.windows?.some(window =>
@@ -354,20 +409,10 @@ export class ExtensionEngineAccountPool {
           windows: quota.windows?.map(window => ({ label: window.label, remainingPercent: window.remainingPercent,
             resetsAt: window.resetsAt === undefined ? undefined : toProtoTimestamp(window.resetsAt),
             windowMinutes: window.windowMinutes, models: window.models && { ids: window.models } })), balances: quota.balances } };
-    }));
-    this.assertCurrent(); signal.throwIfAborted();
-    if (session) {
-      const current = store.getSession(session.id).descriptor;
-      if (current.backendId !== backendId || current.binding.generation !== session.binding.generation
-        || current.binding.opaqueRef !== session.binding.opaqueRef || current.binding.nativeSessionId !== session.binding.nativeSessionId
-        || store.findSetting("session", session.id, bindingKey)?.revision !== binding?.revision) {
-        throw new Error("The task's engine account changed while reading it.");
-      }
-    }
-    if (this.settings().revision !== original.revision) throw new Error("The engine accounts changed while reading them.");
+    });
     return { backendId, providerId, strategy, providers: sessionId ? [] : this.providers(), authority, revision: original.revision, methods: declaration.methods?.map(method => ({
       id: method.id, label: method.label, secret: method.kind === "secret", secretLabel: method.secretLabel })), accounts,
-      boundAccountId };
+      boundAccountId, canRefreshUsage: declaration.reportsUsage === true };
   }
 
   async shareableQuotas(providerId: string, signal: AbortSignal): Promise<readonly (EngineQuota | undefined)[]> {
@@ -586,7 +631,7 @@ export function addedEngineAccountId(backendId: string, connectionId: string, op
   return `account-${createHash("sha256").update(JSON.stringify([backendId, connectionId, operationId])).digest("hex").slice(0, 32)}`;
 }
 
-async function waitForObservation(result: Promise<Observation>, caller?: AbortSignal): Promise<Observation> {
+async function waitForObservation<Result>(result: Promise<Result>, caller?: AbortSignal): Promise<Result> {
   if (caller === undefined) return result;
   let cancel!: () => void;
   const cancelled = new Promise<never>((_resolve, reject) => {

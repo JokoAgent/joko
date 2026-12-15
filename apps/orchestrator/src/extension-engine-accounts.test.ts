@@ -93,6 +93,62 @@ function probeFixture() {
   return { pool, request, store, backendId, close: async () => { await pool.close(); store.close(); } };
 }
 
+it("refreshes only the original account's usage and keeps the selected provider and status intact", async () => {
+  const { pool, request, backendId, close } = probeFixture();
+  const chosen = "account-" + "a".repeat(32), outside = "account-" + "b".repeat(32), separate = `${backendId}-abcdef01`;
+  const signal = new AbortController().signal;
+  const onChanged = vi.fn();
+  const stop = pool.onChanged(onChanged);
+  try {
+    pool.save([{ id: "default", paused: false }, { id: chosen, paused: false }, { id: outside, paused: false, providerId: separate }],
+      { strategy: "order", providers: [{ id: separate, strategy: "order" }] });
+    request.mockImplementation(async (method, params) => {
+      const directory = typeof params === "object" && params !== null && "accountDir" in params ? params.accountDir : undefined;
+      if (method === "usage") return directory === undefined ? quota : null;
+      return status(directory === chosen ? "Chosen identity" : "Original identity");
+    });
+    const before = await pool.view(false, undefined, signal, backendId);
+    expect(before.canRefreshUsage).toBe(true);
+    expect(before.accounts[1]).toMatchObject({ id: chosen, identity: "Chosen identity", state: "signed-in", quota: undefined });
+    request.mockClear().mockResolvedValueOnce({ ...quota, windows: [{ label: "Plan", remainingPercent: 71 }] });
+    onChanged.mockClear();
+
+    const after = await pool.view(false, undefined, signal, backendId, undefined, { kind: "refreshUsage", accountId: chosen });
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([["usage", { harnessId: "engine", accountDir: chosen }]]);
+    expect(after.revision).toBe(before.revision);
+    expect(after.accounts[0]).toEqual(before.accounts[0]);
+    expect(after.accounts[1]).toMatchObject({ id: chosen, identity: "Chosen identity", state: "signed-in", quota: { windows: [{ remainingPercent: 71 }] } });
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith("usage");
+    expect(await pool.view(false, undefined, signal, backendId, undefined, { kind: "cached" })).toEqual(after);
+    await expect(pool.view(false, undefined, signal, backendId, undefined, { kind: "refreshUsage", accountId: outside })).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    expect(request).toHaveBeenCalledOnce();
+  } finally { stop(); await close(); }
+});
+
+it("rejects original-account usage after its visible assignment changes during the worker read", async () => {
+  const { pool, request, backendId, close } = probeFixture();
+  const chosen = "account-" + "a".repeat(32), separate = `${backendId}-abcdef01`;
+  const signal = new AbortController().signal;
+  let release!: () => void;
+  const reading = new Promise<void>(resolve => { release = resolve; });
+  try {
+    pool.save([{ id: "default", paused: false }, { id: chosen, paused: false }]);
+    request.mockImplementation(async method => method === "usage" ? null : status("Current account"));
+    await pool.view(false, undefined, signal, backendId);
+    request.mockClear().mockImplementationOnce(async () => { await reading; return quota; });
+    const pending = pool.view(false, undefined, signal, backendId, undefined, { kind: "refreshUsage", accountId: chosen });
+    const rejected = expect(pending).rejects.toThrow("The engine accounts changed while reading them.");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    pool.save([{ id: "default", paused: false }, { id: chosen, paused: false, providerId: separate }],
+      { strategy: "order", providers: [{ id: separate, strategy: "order" }] });
+    release();
+    await rejected;
+    const changed = await pool.view(false, undefined, signal, separate, undefined, { kind: "cached" });
+    expect(changed.accounts).toEqual([expect.objectContaining({ id: chosen, quota: undefined })]);
+    expect(request).toHaveBeenCalledOnce();
+  } finally { release(); await close(); }
+});
+
 it("keeps a shared account probe running when either observer cancels", async () => {
   const { pool, request, close } = probeFixture();
   const original = new AbortController(), second = new AbortController(), surviving = new AbortController();

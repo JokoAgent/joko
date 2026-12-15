@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
-import { PluginEngineAccountPoolSchema, PluginEngineAccountReceiptSchema, PluginEngineAccountSchema, type PluginEngineAccountsApi } from "@joko/contracts";
+import { PluginEngineAccountPoolSchema, PluginEngineAccountReceiptSchema, PluginEngineAccountSchema, PluginEngineQuotaSchema, type PluginEngineAccountsApi } from "@joko/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -72,6 +72,34 @@ it.each([undefined, "task-one"])("refreshes only the account sent to browser ver
   await act(async () => root.render(null)); const count = f.read.mock.calls.length;
   await act(async () => { window.dispatchEvent(new Event("focus")); await vi.advanceTimersByTimeAsync(60_000); });
   expect(f.read).toHaveBeenCalledTimes(count); expect(f.manage).not.toHaveBeenCalled();
+});
+
+it.each([undefined, "task-one"])("refreshes only the account with missing usage from %s settings and retains identity on failure", async sessionId => {
+  const f = fixture(), row = f.pool.accounts[1]!;
+  const expired = create(PluginEngineQuotaSchema, { windows: [{ label: "Expired", resetsAt: { seconds: 1n } }] });
+  const current = create(PluginEngineAccountPoolSchema, { ...f.pool, canRefreshUsage: true,
+    accounts: [{ ...f.pool.accounts[0]!, state: "signed-out" }, { ...row, quota: expired }] });
+  const refreshed = create(PluginEngineAccountPoolSchema, { ...current, accounts: [current.accounts[0]!, row] });
+  const refreshUsage = vi.fn<NonNullable<PluginEngineAccountsApi["refreshUsage"]>>()
+    .mockRejectedValueOnce(new Error("Original update unavailable")).mockResolvedValueOnce(refreshed);
+  Object.assign(f.api, { refreshUsage });
+  f.read.mockResolvedValue(current);
+  await f.render(f.runtime, sessionId);
+  if (sessionId) await click(t("engineAccounts.task"));
+  f.read.mockClear();
+  const usageLabel = t("engineAccounts.refreshUsage");
+  expect([...document.querySelectorAll("button")].filter(button => button.textContent === usageLabel)).toHaveLength(1);
+  await click(usageLabel);
+  expect(refreshUsage).toHaveBeenCalledExactlyOnceWith("engine", row.id, expect.any(AbortSignal), sessionId, "engine");
+  expect(document.body.textContent).toContain(t("engineAccounts.usageUnavailable"));
+  expect(document.body.textContent).toContain("Bound user");
+
+  await click(usageLabel);
+  expect(document.body.textContent).toContain("63.5");
+  expect(document.body.textContent).not.toContain(t("engineAccounts.usageUnavailable"));
+  expect(document.body.textContent).not.toContain(usageLabel);
+  expect(f.read).not.toHaveBeenCalled();
+  expect(f.manage).not.toHaveBeenCalled();
 });
 
 it("shows only the current historical assignment strategy with its translated label", async () => {

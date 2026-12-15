@@ -68,6 +68,7 @@ message PluginEngineAccountPool {
   string provider_id = 7;
   string strategy = 8;
   repeated PluginEngineAccountProvider providers = 9;
+  bool can_refresh_usage = 10;
 }
 
 message PluginEngineAccountReceipt {
@@ -87,6 +88,8 @@ message GetPluginEngineAccountsRequest {
   // Recheck this account after browser verification or when its status is unavailable.
   // Other accounts in the same selection use their usual cached observations.
   optional string refresh_account_id = 6;
+  // Read usage only for the selected account. Status and other accounts use cached observations.
+  optional string refresh_usage_account_id = 7;
 }
 
 message GetPluginEngineAccountsResponse {

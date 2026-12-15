@@ -1920,14 +1920,20 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (!pool || pool.backendId !== backendId || providerId && pool.providerId !== providerId || !pool.authority) throw new GatewayError("The engine account pool is unavailable.");
       return pool;
     };
+    const readPool = async (backendId: string, signal: AbortSignal, sessionId: string | undefined, providerId: string | undefined,
+      action: { refresh?: boolean; refreshAccountId?: string; refreshUsageAccountId?: string }) => {
+      current(backendId, signal, true, sessionId ? undefined : providerId);
+      const { pool } = await client.getPluginEngineAccounts({ backendId, sessionId, providerId, ...action },
+        { signal: AbortSignal.any([signal, lifetime.signal]) });
+      current(backendId, signal, true, sessionId ? undefined : providerId);
+      return checked(pool, backendId, providerId);
+    };
     return {
       ownerKey: JSON.stringify([profile.id, profile.serverId, profile.origin]),
-      read: async (backendId, refresh, signal, sessionId, providerId, refreshAccountId) => {
-        current(backendId, signal, true, sessionId ? undefined : providerId);
-        const { pool } = await client.getPluginEngineAccounts({ backendId, refresh, sessionId, providerId, refreshAccountId }, { signal: AbortSignal.any([signal, lifetime.signal]) });
-        current(backendId, signal, true, sessionId ? undefined : providerId);
-        return checked(pool, backendId, providerId);
-      },
+      read: (backendId, refresh, signal, sessionId, providerId, refreshAccountId) =>
+        readPool(backendId, signal, sessionId, providerId, { refresh, refreshAccountId }),
+      refreshUsage: (backendId, accountId, signal, sessionId, providerId) =>
+        readPool(backendId, signal, sessionId, providerId, { refreshUsageAccountId: accountId }),
       watch: async function* (backendId, signal, sessionId, providerId) {
         current(backendId, signal, true, sessionId ? undefined : providerId);
         const options = { signal: AbortSignal.any([signal, lifetime.signal]) };

@@ -25,12 +25,13 @@ createInterface({ input: process.stdin }).on("line", line => {
   const observed = browserState && existsSync(browserState) ? readFileSync(browserState, "utf8") : "";
   if (method === "accountStatus") {
     if (observed === "status-unavailable") return respond(id, null);
+    if (observed === "quota-only") return respond(id, { state: "signed-out" });
     const name = file && existsSync(file) ? readFileSync(file, "utf8") : file ? undefined : "Original";
     return respond(id, { state: name && observed !== "signed-out" ? "signed-in" : "signed-out", identity: { name, token: "never-public" }, plan: "Plan", models: ["alpha", "beta", "gamma", "delta"],
       ...(observed === "verify" ? { verification: { url: "https://verify.example/identity" } } : {}),
       fingerprint: "never-return-this-" + name });
   }
-  if (method === "usage" && (observed === "verify" || observed === "signed-out")) return respond(id, null);
+  if (method === "usage" && (observed === "verify" || observed === "signed-out" || observed === "usage-unavailable")) return respond(id, null);
   if (method === "usage") return respond(id, { updatedAt: Date.now(), windows: [
     { label: "All models", remainingPercent: file ? 63.5 : 0, resetsAt: Date.now() + 120000, windowMinutes: 60 },
     { label: "Restricted model", models: ["restricted"], remainingPercent: 0 }
@@ -88,7 +89,10 @@ export async function exerciseEngineAccounts(fixture: RealPiSystemFixture, owner
   })[Symbol.asyncIterator]();
   try {
     expect((await changes.next()).value?.pool).toEqual(pool);
-    for (const [nativeState, expectedState] of [["verify", "verification-required"], ["signed-out", "signed-out"], ["ready", "signed-in"]] as const) {
+    expect(pool.canRefreshUsage).toBe(true);
+    for (const [nativeState, expectedState] of [
+      ["verify", "verification-required"], ["signed-out", "signed-out"], ["ready", "signed-in"], ["usage-unavailable", "signed-in"]
+    ] as const) {
       await writeFile(browserState, nativeState);
       const refreshed = (await api.getPluginEngineAccounts({ backendId, refreshAccountId: done!.accountId })).pool!;
       expect(refreshed.accounts[0]?.quota?.observedAt).toEqual(pool.accounts[0]?.quota?.observedAt);
@@ -97,7 +101,17 @@ export async function exerciseEngineAccounts(fixture: RealPiSystemFixture, owner
       expect(checked.verificationUrl).toBe(nativeState === "verify" ? "https://verify.example/identity" : "");
       expect(checked.quota?.windows[0]?.remainingPercent).toBe(nativeState === "ready" ? 63.5 : undefined);
       expect((await changes.next()).value?.pool).toEqual(refreshed);
+      if (expectedState !== "signed-in") {
+        await expect(api.getPluginEngineAccounts({ backendId, refreshUsageAccountId: done!.accountId })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      }
     }
+    await writeFile(browserState, "quota-only");
+    const refreshedUsage = (await api.getPluginEngineAccounts({ backendId, refreshUsageAccountId: done!.accountId })).pool!;
+    expect(refreshedUsage.accounts[0]).toEqual(pool.accounts[0]);
+    expect(refreshedUsage.accounts[1]).toMatchObject({ id: done!.accountId, state: "signed-in", identity: "Independent identity",
+      quota: { windows: [{ remainingPercent: 63.5 }, { remainingPercent: 0 }] } });
+    expect((await changes.next()).value?.pool).toEqual(refreshedUsage);
+    await writeFile(browserState, "ready");
     const observedConnection = (await clients.connection.getConnection({ connectionId: other.connectionId })).connection!;
     const loggedOut = await submit(clients.operation, connectionId, create(OperationMutationSchema, {
       preconditions: [{ entity: { kind: EntityKind.CONNECTION, id: other.connectionId }, expectedRevision: observedConnection.version?.revision }],
@@ -123,6 +137,11 @@ export async function exerciseEngineAccounts(fixture: RealPiSystemFixture, owner
   const bound = (await api.getPluginEngineAccounts({ backendId, sessionId })).pool!;
   expect(bound.boundAccountId).toBe(done!.accountId);
   expect(bound.accounts).toMatchObject([{ id: done!.accountId, running: 0, concurrencyLimit: 1 }]);
+  await expect(api.getPluginEngineAccounts({ backendId, sessionId, refreshUsageAccountId: "default" }))
+    .rejects.toMatchObject({ code: Code.FailedPrecondition });
+  const taskUsage = await api.getPluginEngineAccounts({ backendId, sessionId, refreshUsageAccountId: done!.accountId });
+  expect(taskUsage.pool?.accounts).toMatchObject([{ id: done!.accountId, identity: "Independent identity",
+    quota: { windows: [{ remainingPercent: 63.5 }, { remainingPercent: 0 }] } }]);
   expect(await readFile(join(fixture.workspaceDirectory, "engine-identities"), "utf8")).toBe("Independent identity\n");
   const prompt = async (target: E2eClients, input: string, id = sessionId) => {
     const { session } = await target.session.getSession({ sessionId: id });

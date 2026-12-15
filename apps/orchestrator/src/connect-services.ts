@@ -2781,9 +2781,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
       };
     }),
     getPluginEngineAccounts: (request, context) => readAuthorized(context, async (owner, signal) => {
+      const { refreshUsageAccountId } = request;
+      if (refreshUsageAccountId !== undefined && (request.refresh || request.refreshAccountId !== undefined || request.operationId !== undefined)) {
+        throw invalidArgument("Choose a single account read action.");
+      }
       const receipt = request.operationId === undefined ? undefined : readEngineAccountReceipt(dependencies.store, owner, request.backendId, request.operationId, request.providerId);
       if (request.operationId !== undefined) return { receipt };
-      try { return { pool: await engineAccounts(request.backendId).view(request.refresh, request.sessionId, signal, request.providerId, request.refreshAccountId) }; }
+      try {
+        return { pool: await engineAccounts(request.backendId).view(request.refresh, request.sessionId, signal, request.providerId,
+          request.refreshAccountId, refreshUsageAccountId === undefined ? undefined : { kind: "refreshUsage", accountId: refreshUsageAccountId }) };
+      }
       catch (error) {
         signal.throwIfAborted();
         if (error instanceof ConnectError) throw error;
@@ -2798,14 +2805,17 @@ export function createConnectServices(application: OrchestratorApplication, proj
         : AbortSignal.any([owner.signal, context.signal]);
       const changes = new AsyncEventQueue<true>(signal, 1);
       let revision = 0, previous: contract.PluginEngineAccountPool | undefined;
-      const stop = pool.onChanged(() => { revision++; changes.push(true); });
+      let observe = true;
+      const stop = pool.onChanged(change => { observe ||= change === "observe"; revision++; changes.push(true); });
       changes.push(true);
       try {
         while (await changes.next()) {
           const before = revision;
+          const cached = !observe;
+          observe = false;
           let next: contract.PluginEngineAccountPool;
           try {
-            const view = await pool.view(false, request.sessionId, signal, request.providerId);
+            const view = await pool.view(false, request.sessionId, signal, request.providerId, undefined, cached ? { kind: "cached" } : undefined);
             next = createProtoMessage(contract.PluginEngineAccountPoolSchema, view);
           } catch {
             dependencies.connections.fence(connection); signal.throwIfAborted();
