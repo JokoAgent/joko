@@ -43,6 +43,18 @@ describe("Inspector workspace production integration", () => {
     expect(h.setInspectorWidth).not.toHaveBeenCalled();
   });
 
+  it("keeps the compact right Inspector overlay inside the existing native window", async () => {
+    const styles = document.createElement("style");
+    styles.textContent = '.inspector-dock-group[data-edge="right"] { position: fixed; }';
+    document.body.append(styles);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(54, 48, 306, 612));
+    const h = await fixture([], ["layout.inspectorWidth"]);
+    expect(h.host.querySelector('.inspector-dock-group[data-edge="right"]')).not.toBeNull();
+    expect(h.setInspectorWidth).not.toHaveBeenCalled();
+    await h.render("one", false);
+    expect(h.setInspectorWidth).not.toHaveBeenCalled();
+  });
+
   it("opens a plugin page in each task and ignores opens from a retired viewer", async () => {
     const extension: ExtensionCatalogEntryView = {
       id: `extension_${"a".repeat(32)}`, revision: 1n, owner: { kind: "resource", resourceId: "resource", discoveredRevision: `sha256:${"a".repeat(64)}`, resourceRevision: 1n },

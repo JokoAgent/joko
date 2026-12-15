@@ -502,8 +502,11 @@ function DockGroup({ dock, place, tabs, edge, entry, t, activate, drop, canDetac
   useEffect(() => {
     const desktop = window.jokoDesktop;
     if (edge !== "right" || entry !== undefined || !desktop?.capabilities?.includes("layout.inspectorWidth")) return;
+    const panel = root.current;
+    // The compact overlay already shares the conversation's width. Only a dock in the grid needs more space.
+    if (!panel || panel.ownerDocument.defaultView?.getComputedStyle(panel).position === "fixed") return;
     const resize = desktop.layout?.setInspectorWidth;
-    const width = Math.ceil(root.current?.getBoundingClientRect().width ?? 0);
+    const width = Math.ceil(panel.getBoundingClientRect().width);
     if (!resize || width <= 0) return;
     void resize(Math.min(width, 2_048)).catch(() => undefined);
     return () => { void resize(0).catch(() => undefined); };

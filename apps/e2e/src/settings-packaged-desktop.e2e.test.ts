@@ -207,7 +207,10 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
     backendId: PI_LIKE_PROFILE.id, targetId: active.targetId(), displayName: title, providerId: "vision", modelId: "multimodal"
   })));
   const { application } = await launchSettingsDesktop(), page = await application.firstWindow();
+  // Open the conversation from an already compact window so the Inspector mounts in its overlay layout.
+  await page.evaluate(() => { location.hash = "/tasks/new"; });
   await pairSettingsDesktop(page, active);
+  await page.locator(".new-task-composer").waitFor();
   const native = await application.browserWindow(page);
   const nativeId = await native.evaluate(window => window.id);
   const observeGeometry = () => application.evaluate(({ BrowserWindow, screen }, id) => {
@@ -228,8 +231,21 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
   const narrowWidths = async () => ({ nativeWidth: await native.evaluate(window => window.getSize()[0]),
     viewportWidth: await page.evaluate(() => window.innerWidth) });
   const geometry: Record<string, Awaited<ReturnType<typeof observeGeometry>>> = {};
+  const sidebar = page.locator(".sidebar");
+  const pane = page.getByRole("main", { name: title, exact: true });
+  const inspector = page.locator('.inspector-dock-group[data-edge="right"]');
   try {
     expect(resize.minimumSize).toEqual([360, 600]);
+    await expect.poll(narrowWidths).toEqual({ nativeWidth: 360, viewportWidth: 360 });
+    if (!await sidebar.evaluate(element => element.classList.contains("is-open"))) {
+      await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+    }
+    await sidebar.locator(`button[data-session-id="${sessionId}"]`).click();
+    await expect.poll(() => pane.getAttribute("data-input-session-id")).toBe(sessionId);
+    if (await sidebar.evaluate(element => element.classList.contains("is-open"))) await page.keyboard.press("Escape");
+    await expect.poll(() => sidebar.evaluate(element => element.classList.contains("is-open"))).toBe(false);
+    await inspector.waitFor({ state: "visible" });
+    expect(await inspector.evaluate(element => getComputedStyle(element).position)).toBe("fixed");
     await expect.poll(narrowWidths).toEqual({ nativeWidth: 360, viewportWidth: 360 });
     geometry["beforeMinimize"] = await observeGeometry();
     await native.evaluate(window => { window.minimize(); });
@@ -242,16 +258,9 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
     console.info("Packaged narrow window native geometry", JSON.stringify({ initial, resize, ...geometry, failed: await observeGeometry() }));
     throw error;
   }
-
-  const sidebar = page.locator(".sidebar");
-  if (!await sidebar.evaluate(element => element.classList.contains("is-open"))) {
-    await page.getByRole("button", { name: "Open navigation", exact: true }).click();
-  }
-  await sidebar.locator(`button[data-session-id="${sessionId}"]`).click();
-  const pane = page.getByRole("main", { name: title, exact: true });
-  await expect.poll(() => pane.getAttribute("data-input-session-id")).toBe(sessionId);
-  if (await sidebar.evaluate(element => element.classList.contains("is-open"))) await page.keyboard.press("Escape");
-  await expect.poll(() => sidebar.evaluate(element => element.classList.contains("is-open"))).toBe(false);
+  await inspector.getByRole("button", { name: "Close details", exact: true }).click();
+  await inspector.waitFor({ state: "detached" });
+  await expect.poll(narrowWidths).toEqual({ nativeWidth: 360, viewportWidth: 360 });
   await expect.poll(() => page.locator(".app__main").evaluate(element => ({
     platform: document.documentElement.dataset.desktopPlatform,
     viewportWidth: window.innerWidth,
