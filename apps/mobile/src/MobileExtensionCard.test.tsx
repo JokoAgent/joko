@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { runInNewContext } from "node:vm";
 import { act, createElement, StrictMode, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
@@ -110,6 +111,47 @@ async function render(api: ReturnType<typeof apiFixture>, ownerKey = "owner", va
 }
 function poster() { const props = [...native.documents.values()].filter(props => props.injectedJavaScript?.includes("var id=" )).at(-1)!; return { props, id: Number(/var id=(\d+)/u.exec(props.injectedJavaScript)![1]) }; }
 async function message(props: Record<string, any>, id: number, input: object) { await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ id, ...input }) } })); }
+it("updates the mail countdown in the mobile poster and dispatches Undo from the original card", async () => {
+  const key = "11111111-1111-4111-8111-111111111111";
+  let now = Date.UTC(2026, 11, 15, 12);
+  const fields = ["to", "cc", "bcc", "subject", "body"].map(name => ({ name, label: name, value: name === "body" ? "Draft text" : "" }));
+  const mail = { accountId: "mail-account", draftId: "mail-draft", key, from: "owner@example.test", fields,
+    attachments: [], state: "sending", status: "Sending in 10s", sendLabel: "Send", fromLabel: "From",
+    pendingSend: { deadline: now + 10_000, label: "Sending in {seconds}s", cancelLabel: "Undo", sendNowLabel: "Send now" } };
+  const cancel = `mail:cancel:${key}`;
+  const value = create(ExtensionCardSchema, { ...card(), extensionName: "Mail", html: `<div data-joko-mail="${escape(mail)}"></div>`
+    + `<div data-joko-form="${escape(fields)}"></div>`
+    + '<div><div>From: owner@example.test</div><div><span>Sending in 10s</span><div>'
+    + `<button data-joko-action="${cancel}">Undo</button>`
+    + `<button data-joko-action="mail:now:${key}"><span data-mail-progress><span></span></span>Send now</button>`
+    + '</div></div></div>' });
+  const api = apiFixture(value);
+  await render(api, "owner", value);
+
+  const { props, id } = poster();
+  const document = new DOMParser().parseFromString(props.source.html, "text/html");
+  const interval = vi.fn<(tick: () => void, delay: number) => void>();
+  runInNewContext(props.injectedJavaScript, {
+    document, Date: { now: () => now }, setInterval: interval, window: { ReactNativeWebView: { postMessage: vi.fn() } }
+  });
+  expect(interval).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 250);
+  const tick = interval.mock.calls[0]![0];
+  const sendNow = document.querySelector(`[data-joko-action="mail:now:${key}"]`)!;
+  const fill = sendNow.querySelector<HTMLElement>("[data-mail-progress] > span")!;
+  expect(sendNow.getAttribute("aria-label")).toBe("Send now, Sending in 10s");
+  now += 4_000;
+  tick();
+  expect(document.body.textContent).toContain("Sending in 6s");
+  expect(fill.style.transform).toBe("scaleX(0.4)");
+  expect(sendNow.getAttribute("aria-label")).toBe("Send now, Sending in 6s");
+  await message(props, id, { type: "action", action: cancel });
+  expect(api.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "task", cardId: "one", actionId: cancel }), expect.anything());
+  now += 7_000;
+  tick();
+  expect(document.body.textContent).toContain("Sending in 0s");
+  expect(fill.style.transform).toBe("scaleX(1)");
+});
+
 it("fences stale native documents and background actions while preserving the active task's form", async () => {
   const api = apiFixture(); await render(api); const old = poster();
   await message(old.props, old.id, { type: "action", action: "run" }); expect(api.dispatch).toHaveBeenCalledOnce();
