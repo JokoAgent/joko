@@ -37,7 +37,8 @@ mountedIt("keeps a touch model choice under the same point during the fade and a
       await closeDetails.tap();
       await closeDetails.waitFor({ state: "hidden" });
     }
-    expect(await page.evaluate(() => [window.innerWidth, matchMedia("(any-pointer: coarse)").matches])).toEqual([360, true]);
+    expect(await page.evaluate(() => [window.innerWidth, matchMedia("(any-pointer: coarse)").matches,
+      matchMedia("(any-hover: none)").matches])).toEqual([360, true, true]);
 
     const trigger = page.getByRole("button", { name: "Model", exact: true });
     const panel = page.getByRole("dialog", { name: "Choose a model", exact: true });
@@ -89,7 +90,10 @@ mountedIt("keeps a touch model choice under the same point during the fade and a
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(360);
 
     const configure = row.getByRole("button", { name: "Configure model", exact: true });
+    await page.mouse.move(bounds.x + 45, bounds.y + bounds.height / 2);
+    expect(await configure.getAttribute("aria-expanded")).toBe("false");
     await configure.tap();
+    expect(await configure.getAttribute("aria-expanded")).toBe("true");
     await configuration.getByRole("button", { name: "high", exact: true }).tap();
     await expect.poll(() => configuration.getByRole("button", { name: "high", exact: true }).getAttribute("aria-pressed")).toBe("true");
     await configure.tap();

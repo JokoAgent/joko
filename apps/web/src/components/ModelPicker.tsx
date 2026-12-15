@@ -886,9 +886,10 @@ function ModelRows({
         onPointerMove={() => onActivate(row.key)}
         onPointerEnter={(event) => {
           onActivate(row.key);
-          // Touch dispatches pointer enter before a tap. Opening here would
-          // make the same tap on Configure close the flyout instead.
-          if (event.pointerType === "mouse" && row.model.available && layout !== "original") onConfigure(row.key);
+          // A touch browser can also dispatch mouse boundary events as the panel appears.
+          // Keep the first tap on Configure independent of those events.
+          const canHover = event.currentTarget.ownerDocument.defaultView?.matchMedia?.("(any-hover: hover)").matches;
+          if (event.pointerType === "mouse" && canHover && row.model.available && layout !== "original") onConfigure(row.key);
         }}
         onClick={() => onSelect(row)}
         onKeyDown={(event) => {
