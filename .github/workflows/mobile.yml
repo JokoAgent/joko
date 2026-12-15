@@ -543,6 +543,13 @@ jobs:
             apps/mobile/scripts/fixtures/partner-credential-access.swift -o "$RUNNER_TEMP/partner-credential-access"
           "$RUNNER_TEMP/partner-credential-access"
 
+      - name: Check phone scene state and notification ownership
+        run: |
+          xcrun --sdk macosx swiftc -parse-as-library \
+            apps/mobile/modules/joko-carplay/ios/JokoCarPlayPhoneState.swift \
+            apps/mobile/scripts/fixtures/carplay-phone-state.swift -o "$RUNNER_TEMP/carplay-phone-state"
+          "$RUNNER_TEMP/carplay-phone-state"
+
       - name: Verify Apple Watch binary codec and session state machine in Swift
         run: swift test --package-path apps/mobile/modules/joko-watch-voice
 

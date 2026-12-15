@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { useMobileExpandedBlock } from "./mobile-expanded-block-memory";

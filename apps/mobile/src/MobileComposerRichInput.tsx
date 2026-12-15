@@ -9,7 +9,8 @@ import {
   type ForwardRefExoticComponent,
   type RefAttributes
 } from "react";
-import { AppState, Platform, StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { WebView, type WebViewMessageEvent, type WebViewProps } from "react-native-webview";
 import {
   mobileComposerDraftsEqual,

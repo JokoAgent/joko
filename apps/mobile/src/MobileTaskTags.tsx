@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  AppState,
   Modal,
   Pressable,
   ScrollView,
@@ -11,6 +10,7 @@ import {
   TextInput,
   View
 } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { TaskTagColor, type Session, type TaskTag, type TaskTagCatalog } from "@joko/contracts";
 import type { MobileClient } from "./mobile-client";

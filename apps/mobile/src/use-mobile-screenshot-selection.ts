@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { AppState, Platform } from "react-native";
+import { Platform } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { MobileScreenshotSelectionController, subscribeMobileScreenshots } from "./mobile-screenshot-selection";
 
 export function useMobileScreenshotSelection(input: {

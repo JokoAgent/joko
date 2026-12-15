@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { TaskTag } from "@joko/contracts";
 import type { MobileTaskTagColors } from "./MobileTaskTags";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";

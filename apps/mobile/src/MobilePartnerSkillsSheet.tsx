@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Alert, AppState, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { partnerSkillsMessages, type PartnerSkillsEditor } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";

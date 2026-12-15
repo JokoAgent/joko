@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { FileChangeKind, RewindSafety } from "@joko/contracts";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";

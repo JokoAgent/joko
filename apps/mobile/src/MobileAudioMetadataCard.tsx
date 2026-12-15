@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { AppState, Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileAudioMetadataDuration, mobileAudioMetadataSourceKey, type MobileAudioMetadataView } from "./mobile-audio-metadata";

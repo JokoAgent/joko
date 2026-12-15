@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import {
   buildMobileDelegatedConversation, currentMobileDelegatedChildren, mobileDelegatedChildIdentities,
   mobileDelegatedResultIsInTranscript, mobileSubagentState, projectMobileDelegated,

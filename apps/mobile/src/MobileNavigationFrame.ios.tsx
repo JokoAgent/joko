@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppState, StyleSheet } from "react-native";
+import { StyleSheet } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { ScreenStack, Screen, ScreenContentWrapper, ScreenStackHeaderConfig, ScreenStackHeaderLeftView, ScreenStackHeaderCenterView,
   ScreenStackHeaderRightView, type HeaderBarButtonItem } from "react-native-screens";
 import { MobileNavigationHeaderContext, type MobileNavigationButton, type MobileNavigationHeader } from "./mobile-navigation-header";

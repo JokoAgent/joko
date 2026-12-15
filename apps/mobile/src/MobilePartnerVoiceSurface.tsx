@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AppState, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { GLM_REALTIME_VOICES } from "@joko/contracts";
 import type { MobileClient } from "./mobile-client";

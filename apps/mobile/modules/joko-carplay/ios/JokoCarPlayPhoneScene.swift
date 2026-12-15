@@ -5,7 +5,8 @@ public final class JokoCarPlayPhoneSceneDelegate: UIResponder, UIWindowSceneDele
   public var window: UIWindow?
 
   public func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-    guard let phone = scene as? UIWindowScene else { return }
+    guard let phone = scene as? UIWindowScene, session.role == .windowApplication else { return }
+    JokoCarPlayPhoneState.shared.update(.background, for: session.persistentIdentifier)
     let next = UIWindow(windowScene: phone)
     window = next
     if JokoCarPlayBootstrap.adopt(next) { next.makeKeyAndVisible() }
@@ -16,6 +17,27 @@ public final class JokoCarPlayPhoneSceneDelegate: UIResponder, UIWindowSceneDele
       for activity in options.userActivities { self.scene(scene, continue: activity) }
       if let shortcut = options.shortcutItem { self.windowScene(phone, performActionFor: shortcut) { _ in } }
     }
+  }
+
+  public func sceneDidBecomeActive(_ scene: UIScene) {
+    updatePhoneState(.active, scene)
+  }
+
+  public func sceneWillResignActive(_ scene: UIScene) {
+    updatePhoneState(.inactive, scene)
+  }
+
+  public func sceneDidEnterBackground(_ scene: UIScene) {
+    updatePhoneState(.background, scene)
+  }
+
+  public func sceneDidDisconnect(_ scene: UIScene) {
+    updatePhoneState(nil, scene)
+  }
+
+  private func updatePhoneState(_ state: JokoCarPlayPhoneState.State?, _ scene: UIScene) {
+    guard scene.session.role == .windowApplication else { return }
+    JokoCarPlayPhoneState.shared.update(state, for: scene.session.persistentIdentifier)
   }
 
   public func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {

@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { mobileRadius } from "./mobile-surface-style";
-import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { CollaborationReportOrigin } from "@joko/contracts";
 import type { MobileCollaborationMessage } from "./mobile-collaboration-timeline";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";

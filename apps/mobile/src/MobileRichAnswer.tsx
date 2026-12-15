@@ -30,7 +30,6 @@ import {
 } from "react";
 import {
   View,
-  AppState,
   Pressable,
   Switch,
   StyleSheet,
@@ -39,6 +38,7 @@ import {
   type TextStyle,
   type StyleProp,
 } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { Text, TextInput } from "react-native";
 import Svg, {
   Path,

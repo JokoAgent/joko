@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { Session } from "@joko/contracts";
 import type { MobileInputHandoffTask, MobileInputHandoffTasksApi } from "./mobile-input-handoff";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";

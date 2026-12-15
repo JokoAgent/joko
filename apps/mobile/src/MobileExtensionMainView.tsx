@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
 import { base64Encode } from "@bufbuild/protobuf/wire";
 import { extensionLibraryVideoPath } from "@joko/connection-transport";

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
 import { applyMailInlineEdits, mailInlineBindingScript, mailInlineDocument, mailInlineRefreshScript, mailPreviewImages,
   visibleMailAttachments, canInsertMailImage, insertMailImage, removeMailAttachment, extensionCardFieldMaxValue, type ExtensionCardFormField } from "@joko/contracts";

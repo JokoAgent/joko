@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { AppState } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { BackgroundTask, Event, SubagentRun, SubagentRunDetail, SubagentTranscriptEntry } from "@joko/contracts";
 import {
   mergeMobileDelegatedTranscript, mobileDelegatedEventKey, mobileDelegatedEventRecords, mobileDelegatedRunIsCurrent,

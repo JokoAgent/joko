@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { PartnerImportCategory, PartnerImportStatus, PartnerImportCheckStatus, PartnerImportSourceKind, areImportEntriesSelected, partnerImportMessages, importCategoryLabel, importCheckLabel, importReasonLabel, importSourceLabel,
   type PartnerImportEditor, type PartnerImportResult } from "@joko/contracts";

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ForwardRefExoticComponent, type RefAttributes } from "react";
-import { Alert, AppState, Platform, StyleSheet, Text } from "react-native";
+import { Alert, Platform, StyleSheet, Text } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent, type WebViewProps } from "react-native-webview";
 import type { MobileClient, MobileState } from "./mobile-client";

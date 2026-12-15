@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState } from "./mobile-app-state";
 import {
   createMobilePreviewResourceLifecycle,
   type MobilePreviewRecoveryDecision

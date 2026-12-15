@@ -1,7 +1,8 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { randomUUID } from "expo-crypto";
 import * as WebBrowser from "expo-web-browser";
-import { AppState, Platform } from "react-native";
+import { Platform } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { ExtensionOAuthAuthorization } from "@joko/contracts";
 
 interface NativeReceiver {

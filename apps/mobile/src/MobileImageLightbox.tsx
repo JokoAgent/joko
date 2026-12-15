@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType }
 import {
   ActivityIndicator,
   Animated,
-  AppState,
   Modal,
   PanResponder,
   Platform,
@@ -14,6 +13,7 @@ import {
   type GestureResponderEvent,
   type LayoutChangeEvent
 } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { Image as ExpoImage, type ImageLoadEventData, type ImageProps as ExpoImageProps } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { SvgXml } from "react-native-svg";

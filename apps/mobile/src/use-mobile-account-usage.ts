@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { mobileProviderUsageSupported, mobileUsageProviderKey, type MobileProviderUsageTransport } from "./mobile-account-usage";
 

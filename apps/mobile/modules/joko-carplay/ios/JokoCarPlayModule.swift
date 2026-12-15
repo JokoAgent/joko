@@ -20,6 +20,7 @@ private struct CarPlayTranscriptPayloadRecord: Record {
 public class JokoCarPlayModule: Module {
   private var ownedScope: String?
   private var protectedDataObserver: NSObjectProtocol?
+  private var phoneStateObserver: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
     Name("JokoCarPlay")
@@ -28,9 +29,10 @@ public class JokoCarPlayModule: Module {
       let scenes = manifest?["UISceneConfigurations"] as? [String: Any]
       return ["enabled": scenes?["CPTemplateApplicationSceneSessionRoleApplication"] != nil]
     }
-    Events("command", "connection", "protectedData")
+    Events("command", "connection", "protectedData", "phoneAppState")
     OnDestroy { [weak self] in
       if let observer = self?.protectedDataObserver { NotificationCenter.default.removeObserver(observer) }
+      if let observer = self?.phoneStateObserver { NotificationCenter.default.removeObserver(observer) }
       let scope = self?.ownedScope
       Task { @MainActor in
         if #available(iOS 26.4, *), let scope, CarPlayVoiceController.shared.owner == scope {
@@ -45,6 +47,12 @@ public class JokoCarPlayModule: Module {
       self?.protectedDataObserver = NotificationCenter.default.addObserver(
         forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
       ) { [weak self] _ in self?.sendEvent("protectedData", [:]) }
+      self?.phoneStateObserver = NotificationCenter.default.addObserver(
+        forName: JokoCarPlayPhoneState.didChange, object: JokoCarPlayPhoneState.shared, queue: .main
+      ) { [weak self] notification in
+        guard let state = notification.userInfo?["state"] as? String else { return }
+        self?.sendEvent("phoneAppState", ["state": state])
+      }
       Task { @MainActor [weak self] in
         JokoCarPlayBootstrap.markReloading()
         if #available(iOS 26.4, *) {
@@ -54,6 +62,7 @@ public class JokoCarPlayModule: Module {
         }
       }
     }
+    Function("getPhoneAppState") { JokoCarPlayPhoneState.shared.current.rawValue }
     AsyncFunction("prepareConnectionCredentials") { () -> Bool in
       let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
       let scenes = manifest?["UISceneConfigurations"] as? [String: Any]

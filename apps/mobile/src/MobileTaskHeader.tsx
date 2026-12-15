@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileTaskOptionsSheet } from "./MobileTaskOptionsSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";

@@ -1,7 +1,8 @@
 import { requireOptionalNativeModule } from "expo";
 import { requireNativeViewManager } from "expo-modules-core";
 import { useEffect, useRef, useState } from "react";
-import { AppState, processColor, StyleSheet, type ViewProps } from "react-native";
+import { processColor, StyleSheet, type ViewProps } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { settleMobileHoldToTalk, type MobileHoldToTalkProps } from "./mobile-hold-to-talk";
 import { detectMobileSystemLanguageTag } from "./mobile-locale-preference";
 import { mobileAccentInk } from "./mobile-surface-style";

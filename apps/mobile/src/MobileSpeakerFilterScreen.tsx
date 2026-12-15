@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, AppState, Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { MobileSettingsColors } from "./MobileSettingsScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";

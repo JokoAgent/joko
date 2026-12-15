@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, Switch, Text, TextInput, View } from 'react-native';
+import { AppState } from './mobile-app-state';
 import { randomUUID } from 'expo-crypto';
 import { SERVER_ACCESS_PROVIDERS, serverAccessDefaults, serverAccessFields, serverAccessGuidance, serverAccessIssue, serverAccessText, serverAccessModes, serverAccessProvider, type ServerAccessField } from '@joko/contracts/server-access';
 import type { GetServerAccessSettingsResponse, ServerAccessEntry } from '@joko/contracts';

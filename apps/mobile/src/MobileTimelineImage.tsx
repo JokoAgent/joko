@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { Image, type ImageLoadEventData } from "expo-image";
 import type { MobileClient } from "./mobile-client";
 import type { MobileImageGalleryPageSummary } from "./mobile-image-gallery";

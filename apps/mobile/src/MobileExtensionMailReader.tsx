@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, AppState, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mailMessageFields, mailPreviewImages, parseMailMessage, resolveExtensionCardMedia, extensionCardInlineImages, type ExtensionMailReaderChoice, type MailMessage } from "@joko/contracts";
 import type { MobileExtensionCardApi } from "./mobile-extension-card-api";

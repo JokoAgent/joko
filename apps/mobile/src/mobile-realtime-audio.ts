@@ -1,5 +1,6 @@
 import { requireNativeModule } from "expo-modules-core";
-import { AppState, Platform } from "react-native";
+import { Platform } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type {
   MobileVoiceCaptureRuntime,
   MobileVoicePcmChunk,

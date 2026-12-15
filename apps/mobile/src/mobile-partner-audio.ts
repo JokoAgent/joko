@@ -1,5 +1,5 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
-import { AppState } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { mobileCarPlay } from "./mobile-carplay-native";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
 import { decodeBase64Pcm } from "./mobile-pcm";

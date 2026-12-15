@@ -1,6 +1,6 @@
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { useCallback, useEffect, useState } from "react";
-import { AppState } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { MobileTaskHeaderRole } from "./mobile-task-header-role";
 
 const HEADER_ROLE_RETRY_DELAYS_MS = [900, 2_500] as const;

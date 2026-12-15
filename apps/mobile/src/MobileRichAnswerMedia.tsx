@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { AppState, Linking, Pressable, Text, View } from "react-native";
+import { Linking, Pressable, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { Image } from "expo-image";
 import { randomUUID } from "expo-crypto";
 import { WebView } from "react-native-webview";

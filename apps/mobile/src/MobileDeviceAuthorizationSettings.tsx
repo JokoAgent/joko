@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { AppState, Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
+import { AppState } from './mobile-app-state';
 import Svg, { Rect } from 'react-native-svg';
 import qrcode from 'qrcode-generator';
 import { randomUUID } from 'expo-crypto';

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { FileKind } from "@joko/contracts";
-import { AppState, FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, type TextLayoutEvent } from "react-native";
+import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, type TextLayoutEvent } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
 import { isMobileWorkspaceDrawio, isMobileWorkspaceMermaid, workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-files";
 import type { MobileClient } from "./mobile-client";

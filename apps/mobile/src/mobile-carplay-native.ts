@@ -1,5 +1,5 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
-import { Platform } from "react-native";
+import { Platform, type AppStateStatus } from "react-native";
 type Sub = { remove(): void };
 export interface CarRow { id: string; name: string; avatarText?: string; hostName?: string; hostOnline?: string }
 export interface CarPlayCaptions {
@@ -12,6 +12,7 @@ export interface CarPlayBinding {
   prepareConnectionCredentials(): Promise<boolean>;
   markReady(): Promise<void>;
   microphoneGranted(): Promise<boolean>;
+  getPhoneAppState?(): AppStateStatus;
   getConnection(): Promise<{ connected: boolean; active: boolean }>;
   attach(scope: string): Promise<void>; detach(scope: string): Promise<void>;
   configure(scope: string, rows: CarRow[], selected: string, reason: string): Promise<void>;
@@ -20,6 +21,7 @@ export interface CarPlayBinding {
   addListener(name: "connection", listener: (event: { connected: boolean; active: boolean }) => void): Sub;
   addListener(name: "command", listener: (event: { scope: string; action: string }) => void): Sub;
   addListener(name: "protectedData", listener: () => void): Sub;
+  addListener(name: "phoneAppState", listener: (event: { state: AppStateStatus }) => void): Sub;
 }
 function nativeModule(): CarPlayBinding | undefined {
   if (Platform.OS !== "ios") return;

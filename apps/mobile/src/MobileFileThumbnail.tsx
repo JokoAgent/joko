@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AppState, Platform, StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { Image, type ImageLoadEventData } from "expo-image";
 import { mobileFilesThumbnailKind, type MobileFilesThumbnailAccess, type MobileFilesThumbnailPreview } from "./mobile-files-thumbnails";
 import { mobileRadius } from "./mobile-surface-style";

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { mobileExtensionKey, type MobileExtension, type MobileExtensionCatalog, type MobileExtensionTransport } from "./mobile-extensions";
 import type { MobileExtensionPackagePreview } from "./mobile-extension-packages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";

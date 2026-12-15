@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppState, Linking, Platform, StyleSheet, View } from "react-native";
+import { Linking, Platform, StyleSheet, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
 import { requireNativeViewManager } from "expo-modules-core";
 import { mcpAppFrameUrlAllowed } from "@joko/contracts";

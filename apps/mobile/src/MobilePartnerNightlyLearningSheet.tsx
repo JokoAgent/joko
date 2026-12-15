@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, AppState, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { NightlyLearningCandidateDecisionSchema, NightlyLearningChangeDecisionSchema, NightlyLearningChangeKind, NightlyLearningFrequency,
   NightlyLearningScheduleSchema, nightlyLearningMessages, routineMessages, routineTime, type PartnerNightlyLearningEditor } from "@joko/contracts";

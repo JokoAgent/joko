@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import type { MobileClient } from "./mobile-client";

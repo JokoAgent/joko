@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
-import { AppState, PanResponder, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { PanResponder, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { AppState } from "./mobile-app-state";
 
 export function MobileReorderHandle(props: {
   readonly label: string;

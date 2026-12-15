@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, AppState, Image, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, StyleSheet, Text, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { MobilePendingSendProgress } from "./mobile-pending-send";
 import { mobilePendingSendText } from "./mobile-pending-send";
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";

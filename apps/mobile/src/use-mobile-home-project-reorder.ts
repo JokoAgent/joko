@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, type View } from "react-native";
+import { type View } from "react-native";
+import { AppState } from "./mobile-app-state";
 
 type Measurable = Pick<View, "measureInWindow">;
 type Drop = { readonly key: string; readonly after: boolean };

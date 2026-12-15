@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ForwardRefExoticComponent, type RefAttributes } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
+import { AppState } from './mobile-app-state';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 import { mobileLinkspanRuntime, type MobileLinkspanBackend, type MobileLinkspanSurface } from './mobile-linkspan-runtime';
 import { resumeMobileIrohNative, suspendMobileIrohNative } from './mobile-iroh-native';

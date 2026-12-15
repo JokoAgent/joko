@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { MobileClient } from "./mobile-client";
 import type { MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { subscribeMobileResourcePressure } from "./mobile-resource-pressure";

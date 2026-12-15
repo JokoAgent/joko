@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { AppState } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { Host } from "@expo/ui";
 import { BottomSheet, Button, Circle, Form, Group, HStack, RNHostView, Section, Text, ZStack } from "@expo/ui/swift-ui";
 import { accessibilityAddTraits, accessibilityLabel, buttonStyle, disabled, foregroundStyle, frame, presentationDragIndicator, strokeBorder } from "@expo/ui/swift-ui/modifiers";

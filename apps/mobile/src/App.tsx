@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type RefObject } from "react";
 import {
-  AccessibilityInfo, ActivityIndicator, Alert, Animated, Appearance, AppState, BackHandler, FlatList, Keyboard, Linking, Modal, PanResponder, Platform,
+  AccessibilityInfo, ActivityIndicator, Alert, Animated, Appearance, BackHandler, FlatList, Keyboard, Linking, Modal, PanResponder, Platform,
   Image, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, findNodeHandle, useColorScheme,
   useWindowDimensions, View, type NativeScrollEvent
 } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";

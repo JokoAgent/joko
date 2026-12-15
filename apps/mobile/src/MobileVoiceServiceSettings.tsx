@@ -1,6 +1,7 @@
 import { clone, create } from "@bufbuild/protobuf";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
-import { AppState, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { VoiceInputServiceSettingsSchema, VoiceInputServiceSettingsPatchSchema, VoiceInputTranscriptionProtocol,
   defaultVoiceInputSaucSettings, projectVoiceInputSaucSettings, protoVoiceInputSaucSettings, voiceInputSaucEndpoint, ModelRouteRefSchema,
   type VoiceInputServiceSettings, type VoiceInputSaucSettingsView } from "@joko/contracts";

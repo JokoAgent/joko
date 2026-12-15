@@ -1,4 +1,5 @@
-import { Alert, AppState } from "react-native";
+import { Alert } from "react-native";
+import { AppState } from "./mobile-app-state";
 import type { ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";

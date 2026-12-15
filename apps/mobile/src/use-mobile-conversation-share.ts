@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AppState, BackHandler, Keyboard, type GestureResponderEvent, type ViewProps } from "react-native";
+import { BackHandler, Keyboard, type GestureResponderEvent, type ViewProps } from "react-native";
+import { AppState } from "./mobile-app-state";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { MobileClient } from "./mobile-client";
