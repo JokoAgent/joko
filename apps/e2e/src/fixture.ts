@@ -214,6 +214,7 @@ export class OrchestratorE2eFixture {
   readonly targets: ReadonlyMap<string, string>;
   readonly anonymous: E2eClients;
   readonly #server: Awaited<ReturnType<typeof createPublicServer>>;
+  readonly #publicRequests = new Set<IncomingMessage>();
   readonly #secureServer?: Awaited<ReturnType<typeof createPublicServer>>;
   readonly #webRtcRequests: { count: number; responses: { path: string; status: number }[] };
   readonly #linkspan: ReturnType<typeof createLinkspanIngress>;
@@ -248,6 +249,11 @@ export class OrchestratorE2eFixture {
     this.adapters = input.adapters;
     this.targets = input.targets;
     this.#server = input.server;
+    this.#server.server.on("request", (request, response) => {
+      if (request.socket.destroyed) return;
+      this.#publicRequests.add(request);
+      response.once("close", () => { this.#publicRequests.delete(request); });
+    });
     this.#secureServer = input.secureServer;
     this.#webRtcRequests = input.webRtcRequests;
     this.#linkspan = input.linkspan;
@@ -796,15 +802,20 @@ export class OrchestratorE2eFixture {
   suspendPublicClientConnection(connectionId: string, rpcPath?: string): (() => void) & { readonly blockedRequests: number } {
     this.application.store.getConnection(connectionId);
     let blockedRequests = 0;
-    const rejectClient = (request: IncomingMessage): void => {
-      if (rpcPath !== undefined && request.url?.split("?", 1)[0] !== rpcPath) return;
+    const matchesClient = (request: IncomingMessage): boolean => {
+      if (rpcPath !== undefined && request.url?.split("?", 1)[0] !== rpcPath) return false;
       try {
-        if (this.#connections.authenticate(request.headers.authorization).id !== connectionId) return;
-      } catch { return; }
+        return this.#connections.authenticate(request.headers.authorization).id === connectionId;
+      } catch { return false; }
+    };
+    const rejectClient = (request: IncomingMessage): void => {
+      if (!matchesClient(request)) return;
       blockedRequests++; request.socket.destroy();
     };
     this.#server.server.prependListener("request", rejectClient);
-    if (rpcPath === undefined) this.dropPublicConnections();
+    for (const request of this.#publicRequests) {
+      if (matchesClient(request)) request.socket.destroy();
+    }
     return Object.defineProperty(() => { this.#server.server.removeListener("request", rejectClient); }, "blockedRequests", { get: () => blockedRequests }) as (() => void) & { readonly blockedRequests: number };
   }
 
