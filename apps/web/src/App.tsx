@@ -3330,6 +3330,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         onCopyTargetLink={copyTargetLink}
         onArchive={requestArchiveSession}
         onSnooze={requestSessionSnooze}
+        {...(offlineInbox.offline ? { projectedInboxSessions: state.snapshot.sessions.map(offlineInbox.project), inboxOffline: {
+          entries: offlineInbox.entries, cancel: (id: string) => runAction(`inbox-cancel:${id}`, () => offlineInbox.cancel(id))
+        } } : {})}
+        {...(inboxOwner === undefined ? {} : { onCompleteInboxTask: completeInboxTask })}
         onPrefetchRemoval={prefetchRemoval}
         onDelete={(session) => requestDeleteSessions([session])}
         onBulkArchive={requestArchiveSessions}

@@ -30,6 +30,57 @@ afterEach(async () => {
 });
 
 describe("Sidebar organizer display controls", () => {
+  it("keeps Inbox filters separate and opens or completes the exact task from its section", async () => {
+    const local = activeProfileMachineControl("local");
+    const remote = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const message = { ...session(), id: "same-task", name: "Local message", generation: 1n, messagingOrigin: true, inboxSnoozeAllowed: true };
+    const archive = { ...message, id: "archived", name: "Archived original", messagingOrigin: false, archived: true };
+    const working = { ...message, id: "working", name: "Working original", messagingOrigin: false, state: "running" as const };
+    const snoozed = { ...message, id: "snoozed", name: "Snoozed original", messagingOrigin: false, snooze: { setAt: Date.now() } };
+    const remoteTask = { ...message, name: "Remote original", messagingOrigin: false };
+    const peerSnapshot = { ...scheduleSnapshot([remoteTask]), generation: 1n };
+    const machineControl = { ...local, profiles: [...local.profiles, remote], caches: [machineCacheFromSnapshot(remote, peerSnapshot)],
+      presenceByProfile: { local: "current", peer: "online" } as const, liveProjectSources: [{ profile: remote, snapshot: peerSnapshot, epoch: 1 }] };
+    const onCompleteInboxTask = vi.fn(), onSidebarOwnerLayoutChange = vi.fn(), onPreferencesChange = vi.fn();
+    const preferences = { ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, backendId: "backend" };
+    const owner = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, hideMessagingTasks: true };
+    const view = await renderSidebar(preferences, onPreferencesChange, { snapshot: scheduleSnapshot([message, archive, working, snoozed]),
+      sidebarOwnerLayouts: { owner }, machineControl, onSidebarOwnerLayoutChange, onCompleteInboxTask });
+    expect(view.container.textContent).not.toContain(message.name);
+    const settings = await openOrganizer(view.container);
+    await act(async () => buttonWithExactText(settings, "inbox.title").click());
+    expect(onPreferencesChange).toHaveBeenLastCalledWith({ listMode: "inbox" });
+    await view.rerender({ ...preferences, listMode: "inbox" });
+
+    const section = (name: string) => required([...view.container.querySelectorAll<HTMLElement>(".sidebar-inbox-section")]
+      .find(element => element.querySelector("h2")?.textContent?.includes(`inbox.section.${name}`)) ?? null);
+    expect(section("inbox").querySelectorAll('[data-session-id="same-task"]')).toHaveLength(2);
+    expect(section("working").textContent).toContain(working.name);
+    expect(section("snoozed").textContent).toContain(snoozed.name);
+    expect(section("archived").textContent).toContain(archive.name);
+    await act(async () => required(section("inbox").querySelector<HTMLButtonElement>('[data-machine-profile="peer"]')).click());
+    expect(machineControl.onOpenCachedSession).toHaveBeenCalledWith(remote.id, remoteTask.id);
+    await act(async () => required(section("inbox").querySelector<HTMLButtonElement>('button[aria-label="inbox.done"]')).click());
+    expect(onCompleteInboxTask).toHaveBeenCalledWith(message, false, message.updatedAt);
+    await act(async () => buttonWithText(section("working"), "inbox.section.working").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ collapsedInboxSections: ["working"] });
+
+    const menu = await openOrganizer(view.container);
+    await act(async () => buttonWithText(menu, "nav.filters").click());
+    const filters = required(document.querySelector<HTMLElement>('.sidebar-list-settings__submenu[aria-label="nav.filters"]'));
+    await act(async () => buttonWithText(filters, "nav.hideMessagingTasks").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ inboxSourceFilters: { hideMessagingTasks: true } });
+    await view.rerenderOwnerLayouts({ owner: { ...owner, inboxSourceFilters: { hideMessagingTasks: true }, collapsedInboxSections: ["working"] } });
+    expect(section("inbox").textContent).not.toContain(message.name);
+    expect(section("inbox").textContent).toContain(remoteTask.name);
+    expect(section("working").textContent).not.toContain(working.name);
+    await view.rerenderMachineControl({ ...machineControl, presenceByProfile: { local: "current", peer: "identityMismatch" } });
+    expect(section("inbox").textContent).not.toContain(remoteTask.name);
+    await view.rerender(preferences);
+    expect(view.container.querySelector(".sidebar-inbox-section")).toBeNull();
+    expect(view.container.textContent).not.toContain(message.name);
+  });
+
   it("shows the optional device filter without switching the active pairing or grouping the list", async () => {
     const local = activeProfileMachineControl("local");
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
@@ -2355,6 +2406,7 @@ interface SidebarRenderOptions {
   readonly onCopyTargetLink?: SidebarProps["onCopyTargetLink"];
   readonly onArchive?: SidebarProps["onArchive"];
   readonly onSnooze?: SidebarProps["onSnooze"];
+  readonly onCompleteInboxTask?: SidebarProps["onCompleteInboxTask"];
   readonly onBulkArchive?: SidebarProps["onBulkArchive"];
   readonly onSidebarOwnerLayoutChange?: SidebarProps["onSidebarOwnerLayoutChange"];
   readonly onRunSchedule?: SidebarProps["onRunSchedule"];
@@ -2461,6 +2513,7 @@ async function renderSidebar(
       onCopyTargetLink={options.onCopyTargetLink}
       onArchive={options.onArchive ?? noop}
       onSnooze={options.onSnooze}
+      {...(options.onCompleteInboxTask === undefined ? {} : { onCompleteInboxTask: options.onCompleteInboxTask })}
       onDelete={noop}
       onBulkArchive={options.onBulkArchive}
       onRunSchedule={options.onRunSchedule}

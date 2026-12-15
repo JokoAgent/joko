@@ -1,4 +1,5 @@
 import { Code } from "@connectrpc/connect";
+import { taskInboxSections, type TaskInboxSection } from "@joko/contracts";
 import type { InteractionView, SessionView, TargetView, TimelineHistoryCursorView } from "./model.js";
 
 export type SidebarGroupBy = "project" | "flat";
@@ -8,6 +9,7 @@ export type SidebarStatus = "active" | "archived" | "all";
 export type SidebarLastActivity = "all" | "1d" | "3d" | "7d" | "30d";
 export type SidebarMainViewMode = "text" | "list";
 export type SidebarPinnedViewMode = "text" | "list" | "card";
+export type SidebarListMode = "tasks" | "inbox";
 export type SidebarSessionInfoField = "time" | "pr" | "worktree" | "tokens" | "cost";
 export type SidebarProjectFilter = "all" | readonly string[];
 export interface SidebarPluginInstance {
@@ -18,12 +20,17 @@ export type SidebarTaskSource = "ordinary" | "plugins" | readonly SidebarPluginI
 
 export const SIDEBAR_DIALOGUE_FILTER_ID = "$dialogue";
 
-/** Keep display strategy local to the application, independent of the
- * connected data owner. */
-export interface SidebarDisplayPreferences {
-  readonly status: SidebarStatus;
+export interface SidebarListDisplayFilters {
   readonly backendId: "all" | string;
   readonly lastActivity: SidebarLastActivity;
+}
+
+/** Keep display strategy local to the application, independent of the
+ * connected data owner. */
+export interface SidebarDisplayPreferences extends SidebarListDisplayFilters {
+  readonly status: SidebarStatus;
+  readonly listMode: SidebarListMode;
+  readonly inboxDisplayFilters?: Partial<SidebarListDisplayFilters>;
   readonly groupBy: SidebarGroupBy;
   readonly groupDialogue: boolean;
   readonly groupDevice: boolean;
@@ -36,14 +43,19 @@ export interface SidebarDisplayPreferences {
   readonly sessionInfoFields: readonly SidebarSessionInfoField[];
 }
 
-/** Orders and collapse state are data-owner scoped. IDs are opaque service
- * identities; names and paths never enter this browser-owned record. */
-export interface SidebarOwnerLayout {
+export interface SidebarListSourceFilters {
   readonly projectFilter: SidebarProjectFilter;
   /** Omitted for all sources, including legacy sessions without a source projection. */
   readonly taskSource?: SidebarTaskSource | undefined;
   readonly hideScheduledTasks?: boolean;
   readonly hideMessagingTasks?: boolean;
+}
+
+/** Orders and collapse state are data-owner scoped. IDs are opaque service
+ * identities; names and paths never enter this browser-owned record. */
+export interface SidebarOwnerLayout extends SidebarListSourceFilters {
+  readonly inboxSourceFilters?: Partial<SidebarListSourceFilters>;
+  readonly collapsedInboxSections?: readonly TaskInboxSection[];
   readonly manualProjectOrder: readonly string[];
   readonly manualPinnedOrder: readonly string[];
   readonly collapsedProjectIds: readonly string[];
@@ -98,6 +110,7 @@ export type SidebarRightStatus = "error" | "awaiting" | "running" | "done";
 
 export const DEFAULT_SIDEBAR_DISPLAY_PREFERENCES: SidebarDisplayPreferences = {
   status: "active",
+  listMode: "tasks",
   backendId: "all",
   lastActivity: "all",
   groupBy: "project",
@@ -271,16 +284,27 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
   const record = value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+  const inbox = record["inboxSourceFilters"];
+  const collapsed = record["collapsedInboxSections"];
+  return {
+    ...normalizeSidebarListSourceFilters(record),
+    ...(inbox !== null && typeof inbox === "object" && !Array.isArray(inbox)
+      ? { inboxSourceFilters: normalizeSidebarListSourceFilters(inbox as Record<string, unknown>) } : {}),
+    ...(Array.isArray(collapsed) ? { collapsedInboxSections: taskInboxSections.filter(section => collapsed.includes(section)) } : {}),
+    manualProjectOrder: normalizeIdentityList(record["manualProjectOrder"]),
+    manualPinnedOrder: normalizeIdentityList(record["manualPinnedOrder"]),
+    collapsedProjectIds: normalizeIdentityList(record["collapsedProjectIds"]),
+    collapsedDialogue: record["collapsedDialogue"] === true
+  };
+}
+
+function normalizeSidebarListSourceFilters(record: Record<string, unknown>): SidebarListSourceFilters {
   const taskSource = normalizeSidebarTaskSource(record["taskSource"]);
   return {
     projectFilter: normalizeSidebarProjectFilter(record["projectFilter"]),
     ...(taskSource === undefined ? {} : { taskSource }),
     ...(record["hideScheduledTasks"] === true ? { hideScheduledTasks: true } : {}),
-    ...(record["hideMessagingTasks"] === true ? { hideMessagingTasks: true } : {}),
-    manualProjectOrder: normalizeIdentityList(record["manualProjectOrder"]),
-    manualPinnedOrder: normalizeIdentityList(record["manualPinnedOrder"]),
-    collapsedProjectIds: normalizeIdentityList(record["collapsedProjectIds"]),
-    collapsedDialogue: record["collapsedDialogue"] === true
+    ...(record["hideMessagingTasks"] === true ? { hideMessagingTasks: true } : {})
   };
 }
 
@@ -305,13 +329,13 @@ export function normalizeSidebarDisplayPreferences(value: unknown): SidebarDispl
   const record = value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+  const inbox = record["inboxDisplayFilters"];
   return {
+    ...normalizeSidebarListDisplayFilters(record),
     status: record["status"] === "archived" || record["status"] === "all" ? record["status"] : "active",
-    backendId: validIdentity(record["backendId"]) ? record["backendId"] : "all",
-    lastActivity: record["lastActivity"] === "1d" || record["lastActivity"] === "3d"
-      || record["lastActivity"] === "7d" || record["lastActivity"] === "30d"
-      ? record["lastActivity"]
-      : "all",
+    listMode: record["listMode"] === "inbox" ? "inbox" : "tasks",
+    ...(inbox !== null && typeof inbox === "object" && !Array.isArray(inbox)
+      ? { inboxDisplayFilters: normalizeSidebarListDisplayFilters(inbox as Record<string, unknown>) } : {}),
     groupBy: record["groupBy"] === "flat" ? "flat" : "project",
     groupDialogue: record["groupDialogue"] !== false,
     groupDevice: record["groupDevice"] !== false,
@@ -325,6 +349,14 @@ export function normalizeSidebarDisplayPreferences(value: unknown): SidebarDispl
       ? record["pinnedViewMode"]
       : "text",
     sessionInfoFields: normalizeSidebarSessionInfoFields(record["sessionInfoFields"])
+  };
+}
+
+function normalizeSidebarListDisplayFilters(record: Record<string, unknown>): SidebarListDisplayFilters {
+  const lastActivity = record["lastActivity"];
+  return {
+    backendId: validIdentity(record["backendId"]) ? record["backendId"] : "all",
+    lastActivity: lastActivity === "1d" || lastActivity === "3d" || lastActivity === "7d" || lastActivity === "30d" ? lastActivity : "all"
   };
 }
 
@@ -425,7 +457,9 @@ export function withSidebarDisplayPreferences(
   preferences: SidebarDisplayPreferences,
   patch: Partial<SidebarDisplayPreferences>
 ): SidebarDisplayPreferences {
-  return normalizeSidebarDisplayPreferences({ ...preferences, ...patch });
+  return normalizeSidebarDisplayPreferences({ ...preferences, ...patch,
+    ...(patch.inboxDisplayFilters === undefined ? {} : { inboxDisplayFilters: { ...preferences.inboxDisplayFilters, ...patch.inboxDisplayFilters } })
+  });
 }
 
 export function sidebarOwnerLayoutFor(layouts: SidebarOwnerLayouts, ownerId: string | undefined): SidebarOwnerLayout {
@@ -440,9 +474,11 @@ export function withSidebarOwnerLayout(
 ): SidebarOwnerLayouts {
   if (!validIdentity(ownerId)) return layouts;
   const previous = sidebarOwnerLayoutFor(layouts, ownerId);
+  const patch = typeof update === "function" ? update(previous) : update;
   const nextLayout = normalizeSidebarOwnerLayout({
     ...previous,
-    ...(typeof update === "function" ? update(previous) : update)
+    ...patch,
+    ...(patch.inboxSourceFilters === undefined ? {} : { inboxSourceFilters: { ...previous.inboxSourceFilters, ...patch.inboxSourceFilters } })
   });
   const entries = Object.entries(layouts).filter(([candidate]) => candidate !== ownerId);
   // Keep the active owner even when malformed IndexedDB data was already over

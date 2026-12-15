@@ -4,8 +4,8 @@ import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout
 import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { classifyTaskInbox, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskSnoozeDeadline, type GetProjectArchivePreviewResponse } from "@joko/contracts";
-import { liveInboxSources } from "../task-inbox-sources.js";
+import { matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
+import { cachedInboxSources, inboxSectionForSource, liveInboxSources } from "../task-inbox-sources.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import {
   AlignJustify,
@@ -63,7 +63,7 @@ import {
   X
 } from "lucide-react";
 import type { AppRoute, RemoteSessionMessageSearchProject } from "../controller.js";
-import type { AppSnapshot, ConnectionProfile, ExtensionCatalogEntryView, FederatedSessionMessageSearchMatchView, FederatedSessionMessageSearchOutcome, FederatedSessionMessageSearchPage, MachineCacheView, MachinePresenceView, MachineSessionCacheView, ScheduleView, SessionMessageSearchFiltersView, SessionMessageSearchMatchView, SessionTitleSuggestionView, SessionView, TargetView } from "../model.js";
+import type { AppSnapshot, ConnectionProfile, ExtensionCatalogEntryView, FederatedSessionMessageSearchMatchView, FederatedSessionMessageSearchOutcome, FederatedSessionMessageSearchPage, InboxTaskSource, MachineCacheView, MachinePresenceView, MachineSessionCacheView, ScheduleView, SessionMessageSearchFiltersView, SessionMessageSearchMatchView, SessionTitleSuggestionView, SessionView, TargetView } from "../model.js";
 import { navigationProjectSessionIds, pinnedNavigationSessionIds, remoteMachineProfileKey, selectedRemoteMachineCaches, type MachineSelection } from "../machine-federation.js";
 import type { NativeTaskStatusLiveSource } from "../native-task-status-sources.js";
 import type { NavigationMode } from "../navigation-layout.js";
@@ -116,6 +116,9 @@ import {
   visibleSidebarAttention,
   type SidebarDisplayPreferences,
   type SidebarLayout,
+  type SidebarListDisplayFilters,
+  type SidebarListMode,
+  type SidebarListSourceFilters,
   type SidebarOwnerLayout,
   type SidebarOwnerLayouts,
   type SidebarPluginInstance,
@@ -269,6 +272,10 @@ interface SidebarRemoteTaskEntry {
   readonly session: MachineSessionCacheView;
 }
 
+type SidebarInboxEntry =
+  | { readonly kind: "local"; readonly source: InboxTaskSource<SessionView> }
+  | { readonly kind: "remote"; readonly source: InboxTaskSource; readonly row: SidebarRemoteTaskEntry };
+
 interface RemoteScheduleShortcut {
   readonly name: string;
   readonly open: () => void;
@@ -415,6 +422,9 @@ export interface SidebarProps {
   readonly onMessageSearchSortChange: (sort: ConversationSearchSort) => void;
   readonly onSidebarDisplayPreferencesChange: (patch: Partial<SidebarDisplayPreferences>) => void;
   readonly onSidebarOwnerLayoutChange: (patch: Partial<SidebarOwnerLayout>) => void;
+  readonly projectedInboxSessions?: readonly SessionView[];
+  readonly onCompleteInboxTask?: (session: SessionView, subscribed: boolean, observedAt: number) => void;
+  readonly inboxOffline?: { readonly entries: readonly OfflineInboxEntry[]; cancel(operationId: string): void };
   readonly onOpenMessageMatch: (match: SessionMessageSearchMatchView) => void;
   readonly onClose: () => void;
   readonly onHide: () => void;
@@ -488,12 +498,9 @@ export function Sidebar(props: SidebarProps): JSX.Element {
 
 function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecovery; readonly createTask: () => void }): JSX.Element {
   const { snapshot, route, activeSessionId, t } = props;
-  const inboxNow = useTaskSnoozeClock(snapshot.sessions);
-  const unreadInbox = useMemo(() => liveInboxSources(snapshot).some(({ session, unread, awaiting, subscribed, teammate }) =>
-    unread && !awaiting && !teammate && session.state !== "running" && session.state !== "retrying"
-    && classifyTaskInbox({ archived: session.archived, pinned: session.pinned, snooze: session.snooze, unread, awaiting,
-      subscribed, teammate, running: false }, inboxNow) === "inbox"),
-  [snapshot.sessions, snapshot.schedules, snapshot.interactions, snapshot.inputHandoffs, inboxNow]);
+  const inboxSessions = props.projectedInboxSessions ?? snapshot.sessions;
+  const localInboxSources = useMemo(() => liveInboxSources({ ...snapshot, sessions: inboxSessions }),
+    [inboxSessions, snapshot.schedules, snapshot.interactions, snapshot.inputHandoffs]);
   const activeCollaborationLeadSessionIds = useActiveCollaborationLeads();
   const visibleTargets = useMemo(() => snapshot.targets.filter((target) => !target.archived), [snapshot.targets]);
   const sidebarExtensions = useMemo(() => snapshot.extensions.filter((extension) => extension.installed
@@ -539,6 +546,16 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     ...props.sidebarDisplayPreferences,
     ...ownerLayout
   }), [ownerLayout, props.sidebarDisplayPreferences]);
+  const inboxMode = sidebarLayout.listMode === "inbox";
+  const listLayout: SidebarLayout = inboxMode ? { ...sidebarLayout, status: "active",
+    backendId: "all", lastActivity: "all", projectFilter: "all", taskSource: undefined, hideScheduledTasks: false, hideMessagingTasks: false,
+    ...sidebarLayout.inboxDisplayFilters, ...sidebarLayout.inboxSourceFilters } : sidebarLayout;
+  const updateListDisplayFilters = (patch: Partial<SidebarListDisplayFilters>): void => {
+    props.onSidebarDisplayPreferencesChange(inboxMode ? { inboxDisplayFilters: patch } : patch);
+  };
+  const updateListSourceFilters = (patch: Partial<SidebarListSourceFilters>): void => {
+    props.onSidebarOwnerLayoutChange(inboxMode ? { inboxSourceFilters: patch } : patch);
+  };
   const showArchived = sidebarLayout.status === "archived";
   const [messageMatches, setMessageMatches] = useState<readonly SessionMessageSearchMatchView[]>([]);
   const [localPoolCapped, setLocalPoolCapped] = useState(false);
@@ -764,6 +781,41 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         && (remoteLastActivityCutoff === undefined || session.lastActivityAt >= remoteLastActivityCutoff))
       .map((session) => ({ cache, session }));
   }), [remoteMachineCaches, remoteSearchScopes, remoteLastActivityCutoff, sidebarLayout.backendId, sidebarLayout.projectFilter, sidebarLayout.status, sourceFiltered, sourceFilters]);
+  const inboxRemoteEntries = inboxMode && listLayout.projectFilter === "all" ? remoteMachineCaches.flatMap(cache => {
+    const profile = selectedRemoteProfiles.find(item => item.id === cache.profileId);
+    const presence = props.machineControl?.presenceByProfile[cache.profileId];
+    if (!profile || presence === "accessDenied" || presence === "identityMismatch") return [];
+    const ownsSource = remoteListSourceMatcher(cache, remoteSearchScopes.find(scope => scope.profileId === cache.profileId)?.liveForList, listLayout);
+    const rows = new Map(cache.sessions.map(session => [session.id, session]));
+    const cutoff = sidebarLastActivityCutoff(listLayout.lastActivity, Date.now());
+    return (cachedInboxSources(profile, [cache]) ?? []).flatMap<SidebarInboxEntry>(source => {
+      const session = rows.get(source.session.id);
+      return session && ownsSource(session) && (listLayout.backendId === "all" || listLayout.backendId === session.backendId)
+        && (cutoff === undefined || session.lastActivityAt >= cutoff)
+        ? [{ kind: "remote", source, row: { cache, session } }] : [];
+    });
+  }) : [];
+  const inboxNow = useTaskSnoozeClock([...inboxSessions, ...inboxRemoteEntries.map(entry => entry.source.session)]);
+  const unreadInbox = localInboxSources.some(source => source.unread && !source.awaiting && !source.teammate
+    && inboxSectionForSource(source, inboxNow) === "inbox");
+  const inboxGroups = new Map<TaskInboxSection, SidebarInboxEntry[]>(taskInboxSections.map(section => [section, []]));
+  if (inboxMode) {
+    const filteredLocal = new Set(currentMachineIncluded ? filterSidebarSessions(inboxSessions, listLayout, Date.now(), hiddenProjectIds)
+      .filter(session => matchesListSource(session, listLayout, JSON.stringify(localSearchProfileKey))).map(session => session.id) : []);
+    const inboxEntries: readonly SidebarInboxEntry[] = [
+      ...localInboxSources.filter(source => filteredLocal.has(source.session.id)).map(source => ({ kind: "local" as const, source })),
+      ...inboxRemoteEntries
+    ];
+    for (const entry of inboxEntries) {
+      const section = inboxSectionForSource(entry.source, inboxNow);
+      if (section !== undefined) inboxGroups.get(section)!.push(entry);
+    }
+    for (const [section, entries] of inboxGroups) entries.sort((left, right) => {
+      const a = left.source.session, b = right.source.session;
+      return (section === "snoozed" ? taskSnoozeDeadline(a.snooze) - taskSnoozeDeadline(b.snooze) : 0)
+        || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+    });
+  }
   const remoteMessageSearchScopeKey = JSON.stringify([currentSearchProfileId, selectedRemoteProfiles.map((profile) => [
     profile.id, profile.serverId, profile.origin, profile.endpointPublicKey, profile.transportKind,
     props.machineControl?.presenceByProfile[profile.id] ?? "offline"
@@ -1039,7 +1091,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     hiddenProjectIds
   ), sidebarLayout.sortBy, priorityContext);
   const railPinnedEntries = pinnedEntries.filter((entry): entry is SidebarPinnedSessionEntry => entry.kind !== "project");
-  const activeContentFilterCount = sidebarContentFilterCount(sidebarLayout);
+  const activeContentFilterCount = sidebarContentFilterCount(listLayout);
   const allTargetsInBaselineOrder = sortSidebarTargets(
     snapshot.targets,
     navigationSessions,
@@ -2057,6 +2109,45 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     />
   </div>;
 
+  const inboxMainContent = inboxMode ? <div className={cx("sidebar-main-view", `sidebar-view--${sidebarLayout.mainViewMode}`)}>
+    {taskInboxSections.map(section => {
+      const entries = inboxGroups.get(section)!;
+      const collapsed = sidebarLayout.collapsedInboxSections ?? [];
+      return <SidebarInboxSection key={JSON.stringify([props.sidebarOwnerId, section])} title={t(`inbox.section.${section}`)} collapsed={collapsed.includes(section)}
+        onToggle={() => props.onSidebarOwnerLayoutChange({ collapsedInboxSections: collapsed.includes(section)
+          ? collapsed.filter(item => item !== section) : [...collapsed, section] })}
+        empty={section === "inbox" ? t("inbox.empty") : undefined} t={t}>
+        {entries.map(entry => {
+          if (entry.kind === "remote") {
+            const { cache, session } = entry.row;
+            const presence = props.machineControl?.presenceByProfile[cache.profileId] ?? "offline";
+            return <RemoteMachineSessionRow key={JSON.stringify([cache.profileId, session.id])} cache={cache} session={session}
+              showPinnedIdentity presence={presence} locale={props.locale} t={t} scheduleShortcut={remoteScheduleFor(cache, session)}
+              onOpen={(profileId, sessionId) => { props.machineControl?.onOpenCachedSession(profileId, sessionId); props.onClose(); }}
+              onOpenNewWindow={props.onOpenSessionWindow === undefined ? undefined : openRemoteSessionInNewWindow} />;
+          }
+          const { session, subscribed, unread, unreadActivityAt } = entry.source;
+          const done = props.onCompleteInboxTask;
+          const pending = props.inboxOffline?.entries.find(row => row.sessionId === session.id && row.generation === session.generation.toString()
+            && row.targetId === session.targetId && row.backendId === session.backendId);
+          const deadline = section !== "snoozed" ? undefined : session.snooze?.until === undefined ? t("inbox.indefinitely")
+            : new Intl.DateTimeFormat(props.locale, { dateStyle: "medium", timeStyle: "short" }).format(session.snooze.until);
+          const running = session.state === "running" || session.state === "retrying";
+          const canComplete = done !== undefined && !pending && section !== "working" && (session.archived ? !session.collaborationWorker && !props.inboxOffline
+            : session.inboxSnoozeAllowed && !running && (!(session.pinned || subscribed) || unread));
+          return <SessionRow key={session.id} session={session} active={activeSessionId === session.id} locale={props.locale} t={t}
+            targetName={projectNameFor(session)} priorityContext={priorityContext} sessionInfoFields={listLayout.sessionInfoFields}
+            sessionProfileId={props.machineControl?.activeProfile.id} pairedDraftSessionIds={props.pairedDraftSessionIds}
+            projectNameFor={projectNameFor} environmentNameFor={environmentNameFor}
+            inboxDetail={[deadline, pending ? t("inbox.offlinePending") : undefined].filter(Boolean).join(" · ") || undefined}
+            inboxCancel={pending && !pending.sent ? () => props.inboxOffline?.cancel(pending.operationId) : undefined}
+            inboxMode inboxComplete={canComplete ? () => done(session, subscribed, Math.max(session.updatedAt, unreadActivityAt ?? 0)) : undefined}
+            {...callbacks} />;
+        })}
+      </SidebarInboxSection>;
+    })}
+  </div> : null;
+
   const railPopoverActive = props.open && props.mode === "rail" && railSearchOpen;
 
   const renderSearchBar = (
@@ -2334,7 +2425,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           <IconButton label={t("common.dismiss")} onClick={clearSessionSelection}><X aria-hidden="true" /></IconButton>
         </div>}
         {!searchPopupOpen && <SidebarListSettings
-          layout={sidebarLayout}
+          layout={listLayout}
           targets={visibleTargets}
           hiddenProjectIds={hiddenProjectIds}
           backends={snapshot.backends}
@@ -2343,10 +2434,11 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           activeContentFilterCount={activeContentFilterCount}
           deviceGroupingAvailable={remoteMachineCaches.length > 0}
           deviceStripAvailable={(props.machineControl?.profiles.length ?? 0) > 1}
-          foldAction={foldAction}
+          foldAction={inboxMode ? undefined : foldAction}
           contextMenuRequest={listSettingsContextMenuRequest}
           t={t}
           onContextMenuRequestHandled={() => setListSettingsContextMenuRequest(undefined)}
+          onListModeChange={(listMode) => props.onSidebarDisplayPreferencesChange({ listMode })}
           onStatusChange={(status) => props.onSidebarDisplayPreferencesChange({ status })}
           onGroupByChange={(groupBy) => props.onSidebarDisplayPreferencesChange({ groupBy })}
           onGroupDialogueChange={(groupDialogue) => props.onSidebarDisplayPreferencesChange({ groupDialogue })}
@@ -2355,19 +2447,21 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           onSortByChange={(sortBy) => props.onSidebarDisplayPreferencesChange({ sortBy })}
           onProjectOrderChange={setProjectOrder}
           onMainViewModeChange={(mainViewMode) => props.onSidebarDisplayPreferencesChange({ mainViewMode })}
-          onProjectFilterToggle={(projectId) => props.onSidebarOwnerLayoutChange({
-            projectFilter: toggleSidebarProjectFilter(sidebarLayout.projectFilter, projectId)
+          onProjectFilterToggle={(projectId) => updateListSourceFilters({
+            projectFilter: toggleSidebarProjectFilter(listLayout.projectFilter, projectId)
           })}
-          onProjectFilterReset={() => props.onSidebarOwnerLayoutChange({ projectFilter: "all" })}
-          onSourceChange={(taskSource) => props.onSidebarOwnerLayoutChange({ taskSource })}
-          onHideScheduledTasksChange={(hideScheduledTasks) => props.onSidebarOwnerLayoutChange({ hideScheduledTasks })}
-          onHideMessagingTasksChange={(hideMessagingTasks) => props.onSidebarOwnerLayoutChange({ hideMessagingTasks })}
-          onBackendChange={(backendId) => props.onSidebarDisplayPreferencesChange({ backendId })}
-          onLastActivityChange={(lastActivity) => props.onSidebarDisplayPreferencesChange({ lastActivity })}
+          onProjectFilterReset={() => updateListSourceFilters({ projectFilter: "all" })}
+          onSourceChange={(taskSource) => updateListSourceFilters({ taskSource })}
+          onHideScheduledTasksChange={(hideScheduledTasks) => updateListSourceFilters({ hideScheduledTasks })}
+          onHideMessagingTasksChange={(hideMessagingTasks) => updateListSourceFilters({ hideMessagingTasks })}
+          onBackendChange={(backendId) => updateListDisplayFilters({ backendId })}
+          onLastActivityChange={(lastActivity) => updateListDisplayFilters({ lastActivity })}
           onResetContentFilters={() => {
-            props.onSidebarDisplayPreferencesChange({ status: "active", backendId: "all", lastActivity: "all" });
-            props.onSidebarOwnerLayoutChange({ projectFilter: "all", taskSource: undefined,
-              ...(hideScheduledTasks ? { hideScheduledTasks: false } : {}), ...(hideMessagingTasks ? { hideMessagingTasks: false } : {}) });
+            if (inboxMode) updateListDisplayFilters({ backendId: "all", lastActivity: "all" });
+            else props.onSidebarDisplayPreferencesChange({ status: "active", backendId: "all", lastActivity: "all" });
+            updateListSourceFilters({ projectFilter: "all", taskSource: undefined,
+              ...(listLayout.hideScheduledTasks ? { hideScheduledTasks: false } : {}),
+              ...(listLayout.hideMessagingTasks ? { hideMessagingTasks: false } : {}) });
           }}
           onToggleAllGroups={toggleAllVisibleGroups}
           onSessionInfoFieldToggle={(field) => props.onSidebarDisplayPreferencesChange({
@@ -2417,7 +2511,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               sessionProfileId={props.machineControl?.activeProfile.id}
               {...callbacks}
             />}
-            {deviceLayerActive && recent.length > 0 && localDeviceId !== undefined
+            {inboxMode ? inboxMainContent : deviceLayerActive && recent.length > 0 && localDeviceId !== undefined
               ? <SidebarDeviceSection
                   profileId={localDeviceId}
                   name={props.machineControl?.activeProfile.name ?? t("machine.current")}
@@ -2428,7 +2522,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
                 >{localMainContent}</SidebarDeviceSection>
               : localMainContent}
           </div>
-        {!searchPopupOpen && props.machineControl !== undefined && remoteMachineCaches.length > 0 && <RemoteMachineSessionSections
+        {!searchPopupOpen && !inboxMode && props.machineControl !== undefined && remoteMachineCaches.length > 0 && <RemoteMachineSessionSections
           caches={remoteMachineCaches}
           entries={remoteMachineTaskEntries}
           presenceByProfile={props.machineControl.presenceByProfile}
@@ -2457,7 +2551,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           ><ExtensionShortcutIcon extension={extension} /><span><strong>{extension.mainView?.title ?? extension.name}</strong><small>{extension.description}</small></span></button>)}
         </section>}
         {!searchPopupOpen && props.groupNavigation}
-        {!searchPopupOpen && pinnedEntries.length === 0 && recent.length === 0 && remoteMachineTaskEntries.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
+        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && recent.length === 0 && remoteMachineTaskEntries.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>
         </nav>
 
@@ -4459,7 +4553,7 @@ interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly y: number;
 }
 
-function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
+function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onListModeChange, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
   readonly layout: SidebarLayout;
   readonly targets: readonly TargetView[];
   readonly hiddenProjectIds: ReadonlySet<string>;
@@ -4473,6 +4567,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   readonly contextMenuRequest?: SidebarListContextMenuRequest;
   readonly t: Translator;
   readonly onContextMenuRequestHandled: () => void;
+  readonly onListModeChange: (mode: SidebarListMode) => void;
   readonly onStatusChange: (status: SidebarLayout["status"]) => void;
   readonly onGroupByChange: (groupBy: SidebarLayout["groupBy"]) => void;
   readonly onGroupDialogueChange: (groupDialogue: boolean) => void;
@@ -4705,8 +4800,9 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
     display: t(layout.mainViewMode === "text" ? "nav.viewText" : "nav.viewList"),
     info: taskInfoSummary
   });
+  const inboxMode = layout.listMode === "inbox";
   return <div className="sidebar-list-scope">
-    <span>{t(layout.status === "archived" ? "nav.archived" : layout.status === "all" ? "nav.searchScopeAll" : "nav.searchStatusActive")}{activeContentFilterCount > 0 && <small> · {t("nav.filtersActive", { count: activeContentFilterCount })}</small>}</span>
+    <span>{t(inboxMode ? "inbox.title" : layout.status === "archived" ? "nav.archived" : layout.status === "all" ? "nav.searchScopeAll" : "nav.searchStatusActive")}{activeContentFilterCount > 0 && <small> · {t("nav.filtersActive", { count: activeContentFilterCount })}</small>}</span>
     <div className="sidebar-list-settings">
       {foldAction !== undefined && <IconButton
         className="sidebar-list-settings__fold"
@@ -4744,6 +4840,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
         style={{ left: menu.x, top: menu.y }}
         onKeyDown={onMenuKeyDown}
       >
+        {!inboxMode && <>
         <strong>{t("nav.grouping")}</strong>
         <button type="button" role="menuitemcheckbox" aria-checked={layout.groupBy === "project"} onClick={() => onGroupByChange(layout.groupBy === "project" ? "flat" : "project")}>
           <span>{t("nav.groupByProject")}</span>{layout.groupBy === "project" && <Check aria-hidden="true" />}
@@ -4776,6 +4873,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
           </button>
         </>}
         <hr />
+        </>}
         <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu?.kind === "filters"} onClick={(event) => openSubmenu("filters", event.currentTarget)} onKeyDown={(event) => {
           if (event.key !== "ArrowRight") return;
           event.preventDefault();
@@ -4788,6 +4886,15 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
         </button>
         <hr />
         <strong>{t("nav.mainDisplay")}</strong>
+        {(["tasks", "inbox"] as const).map(mode => {
+          const Icon = mode === "tasks" ? LayoutList : Inbox;
+          return <button type="button" role="menuitemradio" aria-checked={layout.listMode === mode} key={mode}
+            onClick={() => selectAndClose(() => onListModeChange(mode))}>
+            <Icon className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t(mode === "tasks" ? "nav.taskListModeTasks" : "inbox.title")}</span>
+            {layout.listMode === mode && <Check aria-hidden="true" />}
+          </button>;
+        })}
+        <hr />
         {SIDEBAR_MAIN_VIEW_OPTIONS.map(({ value, label, Icon }) => <button type="button" role="menuitemradio" aria-checked={layout.mainViewMode === value} key={value} onClick={() => selectAndClose(() => onMainViewModeChange(value))}>
           <Icon className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t(label)}</span>{layout.mainViewMode === value && <Check aria-hidden="true" />}
         </button>)}
@@ -4819,13 +4926,13 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
         onKeyDown={onSubmenuKeyDown}
       >
         {submenu.kind === "filters" ? <>
-          <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={filterMenu?.kind === "status"} onClick={(event) => openFilterMenu("status", event.currentTarget)} onKeyDown={(event) => {
+          {!inboxMode && <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={filterMenu?.kind === "status"} onClick={(event) => openFilterMenu("status", event.currentTarget)} onKeyDown={(event) => {
             if (event.key !== "ArrowRight") return;
             event.preventDefault();
             openFilterMenu("status", event.currentTarget);
           }}>
             <CircleDot className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.searchStatus")}</span><small>{statusSummary}</small><ChevronRight aria-hidden="true" />
-          </button>
+          </button>}
           <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={filterMenu?.kind === "projects"} onClick={(event) => openFilterMenu("projects", event.currentTarget)} onKeyDown={(event) => {
             if (event.key !== "ArrowRight") return;
             event.preventDefault();
@@ -5178,6 +5285,31 @@ function SidebarDeviceSection({ profileId, name, presence, collapsed, t, onToggl
       {presence !== "current" && presence !== "online" && <><i aria-hidden="true" /><small>{presenceLabel}</small></>}
     </button>
     {!collapsed && <div className="sidebar-device-section__content">{children}</div>}
+  </section>;
+}
+
+function SidebarInboxSection({ title, collapsed, onToggle, empty, t, children }: {
+  readonly title: string;
+  readonly collapsed: boolean;
+  readonly onToggle: () => void;
+  readonly empty: string | undefined;
+  readonly t: Translator;
+  readonly children: readonly ReactNode[];
+}): JSX.Element {
+  const headingId = useId();
+  const rowsId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const rows = expanded ? children : children.slice(0, 20);
+  return <section className="session-section session-section--flat sidebar-inbox-section" aria-labelledby={headingId}>
+    <h2 id={headingId}><button className="sidebar-device-section__header" type="button" aria-expanded={!collapsed}
+      aria-controls={rowsId} onClick={onToggle}>
+      {collapsed ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}<span>{title}</span><small>{children.length}</small>
+    </button></h2>
+    <div id={rowsId} hidden={collapsed}>{!collapsed && <>
+      {rows.length > 0 ? <ul>{rows}</ul> : empty && <p className="sidebar__empty">{empty}</p>}
+      {rows.length < children.length && <button className="session-list-show-all" type="button"
+        onClick={() => setExpanded(true)}>{t("nav.showAllTasks", { count: children.length })}</button>}
+    </>}</div>
   </section>;
 }
 
@@ -6131,13 +6263,17 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   );
 }
 
-function SessionRow({ session, active, locale, targetName, showPinnedIdentity, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: {
+function SessionRow({ session, active, locale, targetName, showPinnedIdentity, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, inboxMode, inboxComplete, inboxDetail, inboxCancel, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: {
   readonly session: SessionView;
   readonly active: boolean;
   readonly locale: string;
   readonly targetName?: string;
   readonly showPinnedIdentity?: boolean;
   readonly match?: SidebarFuzzyMatch;
+  readonly inboxMode?: boolean;
+  readonly inboxComplete?: (() => void) | undefined;
+  readonly inboxDetail?: string | undefined;
+  readonly inboxCancel?: (() => void) | undefined;
   readonly t: Translator;
 } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
   const RowIcon = showPinnedIdentity && session.projectId !== undefined ? FolderOpen : MessageSquare;
@@ -6389,7 +6525,7 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
         draggable={!session.archived}
         aria-current={active ? "page" : undefined}
         aria-describedby={hover["aria-describedby"]}
-        aria-label={`${session.name}${pinnedLocation} · ${stateLabel} · ${formatRelativeTime(session.updatedAt, locale)}${hasPairedDraft ? ` · ${t("session.draftBadge")}` : ""}${codeHostTooltip === "" ? "" : `\n${codeHostTooltip}`}`}
+        aria-label={`${session.name}${pinnedLocation} · ${stateLabel} · ${formatRelativeTime(session.updatedAt, locale)}${inboxDetail ? ` · ${inboxDetail}` : ""}${hasPairedDraft ? ` · ${t("session.draftBadge")}` : ""}${codeHostTooltip === "" ? "" : `\n${codeHostTooltip}`}`}
         onPointerEnter={hover.onPointerEnter}
         onPointerLeave={hover.onPointerLeave}
         onPointerDown={hover.onPointerDown}
@@ -6447,7 +6583,7 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
         }}
       >
         <RowIcon className="session-row__agent" aria-hidden="true" />
-        <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}><HighlightedText value={session.name} ranges={match?.nameRanges ?? []} /></SidebarTitleMarquee>{hasPairedDraft && <span className="session-row__draft-badge" data-testid="session-draft-badge">{t("session.draftBadge")}</span>}<TaskTagDots tags={session.taskTags} t={t} /><PairedWorkerOriginMark origin={session.pairedWorkerOrigin} compact t={t} /></span>{sidebarTaskPinned(session) && session.summary !== undefined && <span className="session-row__summary">{session.summary}</span>}<small>{targetName !== undefined && <><HighlightedText value={targetName} ranges={match?.targetRanges ?? []} /> · </>}{stateLabel}</small></span>
+        <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}><HighlightedText value={session.name} ranges={match?.nameRanges ?? []} /></SidebarTitleMarquee>{hasPairedDraft && <span className="session-row__draft-badge" data-testid="session-draft-badge">{t("session.draftBadge")}</span>}<TaskTagDots tags={session.taskTags} t={t} /><PairedWorkerOriginMark origin={session.pairedWorkerOrigin} compact t={t} /></span>{sidebarTaskPinned(session) && session.summary !== undefined && <span className="session-row__summary">{session.summary}</span>}<small>{targetName !== undefined && <><HighlightedText value={targetName} ranges={match?.targetRanges ?? []} /> · </>}{inboxDetail ?? stateLabel}</small></span>
         {sidebarTaskPinned(session) && <Pin className="session-row__pin" aria-label={t("session.pin")} />}
         <span className="session-row__right-slot">{indicator === undefined
           ? infoPieces.map((piece) => <span className={cx("session-row__metadata", `session-row__metadata--${piece.field}`)} key={piece.field}>{piece.field === "pr"
@@ -6500,7 +6636,10 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
         contextMenuRequest={contextMenuRequest}
         onContextMenuRequestHandled={() => setContextMenuRequest(undefined)}
       />
-      <IconButton
+      {inboxMode ? inboxComplete && <IconButton
+        className="session-row__quick-archive" label={t(session.archived ? "session.unarchive" : "inbox.done")}
+        onClick={inboxComplete}
+      >{session.archived ? <Undo2 aria-hidden="true" /> : <Check aria-hidden="true" />}</IconButton> : <IconButton
         className="session-row__quick-archive"
         label={session.archived ? t("session.unarchive") : t("session.archive")}
         disabled={archiveBlocker !== undefined}
@@ -6508,7 +6647,8 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
         onPointerEnter={() => onPrefetchRemoval(session)}
         onFocus={() => onPrefetchRemoval(session)}
         onClick={() => onArchive(session)}
-      >{session.archived ? <Undo2 aria-hidden="true" /> : <Archive aria-hidden="true" />}</IconButton>
+      >{session.archived ? <Undo2 aria-hidden="true" /> : <Archive aria-hidden="true" />}</IconButton>}
+      {inboxCancel && <IconButton className="session-row__quick-archive" label={t("common.cancel")} onClick={inboxCancel}><X aria-hidden="true" /></IconButton>}
       </div>}
     </li>
   );

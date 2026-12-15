@@ -37,10 +37,30 @@ import {
   visibleSidebarAttention,
   viewerAttentionCursor,
   viewerAttentionCursorWhenHistoryReady,
+  withSidebarDisplayPreferences,
   withSidebarOwnerLayout
 } from "./sidebar-layout.js";
 
 describe("owner-scoped sidebar layout", () => {
+  it("restores legacy task filters and merges Inbox changes in their original mode and owner", () => {
+    let display = normalizeSidebarDisplayPreferences({ status: "archived", backendId: "pi", lastActivity: "1d" });
+    expect(display.listMode).toBe("tasks");
+    display = withSidebarDisplayPreferences(display, { listMode: "inbox", inboxDisplayFilters: { backendId: "codex" } });
+    display = withSidebarDisplayPreferences(display, { inboxDisplayFilters: { lastActivity: "7d" } });
+    expect(normalizeSidebarDisplayPreferences(display)).toMatchObject({ listMode: "inbox", status: "archived", backendId: "pi", lastActivity: "1d",
+      inboxDisplayFilters: { backendId: "codex", lastActivity: "7d" } });
+
+    let layouts = withSidebarOwnerLayout({}, "first", { projectFilter: ["task-project"], hideMessagingTasks: true });
+    layouts = withSidebarOwnerLayout(layouts, "first", { inboxSourceFilters: { projectFilter: ["inbox-project"], taskSource: "plugins" } });
+    layouts = withSidebarOwnerLayout(layouts, "first", { inboxSourceFilters: { hideScheduledTasks: true }, collapsedInboxSections: ["working"] });
+    layouts = withSidebarOwnerLayout(layouts, "first", { inboxSourceFilters: { taskSource: undefined } });
+    const restored = normalizeSidebarOwnerLayouts(layouts);
+    expect(sidebarOwnerLayoutFor(restored, "first")).toMatchObject({ projectFilter: ["task-project"], hideMessagingTasks: true,
+      inboxSourceFilters: { projectFilter: ["inbox-project"], hideScheduledTasks: true }, collapsedInboxSections: ["working"] });
+    expect(sidebarOwnerLayoutFor(restored, "first").inboxSourceFilters?.taskSource).toBeUndefined();
+    expect(sidebarOwnerLayoutFor(restored, "second")).toEqual(DEFAULT_SIDEBAR_OWNER_LAYOUT);
+  });
+
   it("persists only task-list source categories for the current owner and counts them independently", () => {
     const saved = withSidebarOwnerLayout({}, "owner-a", { taskSource: "plugins", projectFilter: ["target"] });
     const restored = normalizeSidebarOwnerLayouts({ ...saved, "owner-b": { taskSource: { installationId: "foreign" } } });
@@ -131,6 +151,7 @@ describe("owner-scoped sidebar layout", () => {
       sessionInfoFields: ["cost", "time", "cost", "pr", "worktree", "unknown"]
     })).toEqual({
       status: "all",
+      listMode: "tasks",
       backendId: "backend-a",
       lastActivity: "7d",
       groupBy: "flat",

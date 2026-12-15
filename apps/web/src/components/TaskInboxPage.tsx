@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type JSX } from "react";
 import { Menu } from "lucide-react";
-import { classifyTaskInbox, parseLocalTaskSnoozeTime, taskInboxSections, taskSnoozeChoices, taskSnoozeDeadline,
+import { parseLocalTaskSnoozeTime, taskInboxSections, taskSnoozeChoices, taskSnoozeDeadline,
   type TaskInboxSection, type TaskSnoozeChoice } from "@joko/contracts";
 import type { AppSnapshot, InboxTaskSource, InboxTaskView, SessionView } from "../model.js";
-import { liveInboxSources } from "../task-inbox-sources.js";
+import { inboxSectionForSource, liveInboxSources } from "../task-inbox-sources.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal } from "./ui.js";
@@ -57,9 +57,7 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
   const heldAction = useRef<HTMLButtonElement | null>(null);
 
   const rows = sources.flatMap((source): InboxRow<T>[] => {
-    const { session, subscribed, awaiting, unread, teammate } = source;
-    const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, snooze: session.snooze, subscribed, awaiting,
-      running: session.state === "running" || session.state === "retrying", unread, teammate }, now);
+    const section = inboxSectionForSource(source, now);
     return section === undefined ? [] : [{ ...source, section }];
   }).sort((left, right) => {
     const deadline = left.section === "snoozed" && right.section === "snoozed"
