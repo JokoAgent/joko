@@ -71,6 +71,34 @@ export function planMainWindowStartup(
   };
 }
 
+/** AppKit can widen an ordinary compact window while restoring it from the Dock. */
+export function installMacMainWindowWidthRecovery(window: BrowserWindow, workArea: (bounds: Rectangle) => Rectangle): void {
+  let compact: { readonly width: number; readonly area: Rectangle } | undefined;
+  const isOrdinary = () => !window.isDestroyed() && !window.isMaximized() && !window.isFullScreen() && !window.isSimpleFullScreen();
+  window.on("minimize", () => {
+    compact = undefined;
+    if (!isOrdinary()) return;
+    const bounds = window.getNormalBounds();
+    const [minimumWidth] = window.getMinimumSize();
+    if (validBounds(bounds) && minimumWidth !== undefined && bounds.width >= minimumWidth
+      && bounds.width < windowsMainMinimum.minWidth) {
+      compact = { width: bounds.width, area: workArea(bounds) };
+    }
+  });
+  window.on("restore", () => {
+    const before = compact;
+    compact = undefined;
+    if (!before || !isOrdinary() || window.isMinimized()) return;
+    const bounds = window.getBounds();
+    if (bounds.width <= before.width || !validBounds(bounds)) return;
+    const area = workArea(bounds);
+    if (area.x !== before.area.x || area.y !== before.area.y || area.width !== before.area.width || area.height !== before.area.height
+      || bounds.x < area.x || bounds.x + before.width > area.x + area.width) return;
+    const [minimumWidth] = window.getMinimumSize();
+    if (minimumWidth !== undefined && before.width >= minimumWidth) window.setBounds({ ...bounds, width: before.width });
+  });
+}
+
 const displaySettleMs = 300;
 const displayTransitionMs = 2_000;
 const restoreGestureMs = 500;

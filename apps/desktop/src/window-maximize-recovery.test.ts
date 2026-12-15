@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { BrowserWindow, Rectangle } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MainInspectorGeometry } from "./main-inspector-geometry.js";
-import { installWindowsMainWindowMaximizeRecovery, planMainWindowStartup } from "./window-maximize-recovery.js";
+import { installMacMainWindowWidthRecovery, installWindowsMainWindowMaximizeRecovery, planMainWindowStartup } from "./window-maximize-recovery.js";
 
 class NativeWindowFixture extends EventEmitter {
   readonly webContents = new EventEmitter();
@@ -16,6 +16,7 @@ class NativeWindowFixture extends EventEmitter {
   isVisible = () => this.visible;
   isMinimized = () => this.minimized;
   isFullScreen = () => this.fullscreen;
+  isSimpleFullScreen = () => false;
   isDestroyed = () => this.destroyed;
   isMaximized = () => this.maximized;
   maximize = vi.fn(() => {
@@ -146,6 +147,34 @@ function startupFixture(options: {
 
 it.each([["darwin", 360], ["linux", 800], ["win32", 800]] as const)("sets the %s main window minimum width to %i", (platform, minWidth) => {
   expect(startupFixture({ platform, saved: { width: 900 } }).startup.bounds).toMatchObject({ minWidth, minHeight: 600 });
+});
+
+it("keeps the macOS compact width through the original Dock restore and honors a changed work area", () => {
+  const native = new NativeWindowFixture();
+  native.maximized = false;
+  const original = { x: 120, y: 120, width: 360, height: 660 };
+  const restored = { x: 130, y: 135, width: 666, height: 662 };
+  let bounds = original;
+  let area = { x: 0, y: 24, width: 1_280, height: 900 };
+  const setBounds = vi.fn((next: Rectangle) => { bounds = next; });
+  const window = Object.assign(native, { getBounds: () => bounds, getNormalBounds: () => original,
+    getMinimumSize: () => [360, 600], setBounds });
+  installMacMainWindowWidthRecovery(window as unknown as BrowserWindow, () => area);
+  const minimize = () => { native.minimized = true; native.emit("minimize"); };
+  const restore = () => { bounds = restored; native.minimized = false; native.emit("restore"); };
+
+  minimize();
+  restore();
+  expect(setBounds).toHaveBeenCalledExactlyOnceWith({ ...restored, width: original.width });
+  native.emit("restore");
+  minimize();
+  area = { ...area, width: 1_200 };
+  restore();
+  native.maximized = true;
+  minimize();
+  native.maximized = false;
+  restore();
+  expect(setBounds).toHaveBeenCalledTimes(1);
 });
 
 it("repairs a Windows main window startup on the matched display through the real Inspector persistence view", () => {

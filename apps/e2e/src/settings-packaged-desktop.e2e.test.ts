@@ -211,13 +211,20 @@ macPackagedIt("navigates and sends from the packaged macOS main window at its na
   const native = await application.browserWindow(page);
   expect(await native.evaluate(window => window.getMinimumSize())).toEqual([360, 600]);
   await native.evaluate(window => { window.setSize(360, 660); });
-  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(360);
+  const narrowWidths = async () => ({ nativeWidth: await native.evaluate(window => window.getSize()[0]),
+    viewportWidth: await page.evaluate(() => window.innerWidth) });
+  await expect.poll(narrowWidths).toEqual({ nativeWidth: 360, viewportWidth: 360 });
   await native.evaluate(window => { window.minimize(); });
   await expect.poll(() => native.evaluate(window => window.isMinimized())).toBe(true);
+  const minimized = await native.evaluate(window => ({ normal: window.getNormalBounds(), maximized: window.isMaximized() }));
   await native.evaluate(window => { window.restore(); window.focus(); });
   await expect.poll(() => native.evaluate(window => window.isMinimized())).toBe(false);
-  await expect.poll(async () => ({ nativeWidth: await native.evaluate(window => window.getSize()[0]),
-    viewportWidth: await page.evaluate(() => window.innerWidth) })).toEqual({ nativeWidth: 360, viewportWidth: 360 });
+  try { await expect.poll(narrowWidths).toEqual({ nativeWidth: 360, viewportWidth: 360 }); }
+  catch (error) {
+    const restored = await native.evaluate(window => ({ bounds: window.getBounds(), maximized: window.isMaximized() }));
+    console.info("Packaged narrow window native geometry", JSON.stringify({ minimized, restored }));
+    throw error;
+  }
 
   const sidebar = page.locator(".sidebar");
   if (!await sidebar.evaluate(element => element.classList.contains("is-open"))) {

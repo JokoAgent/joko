@@ -512,7 +512,7 @@ import {
   showWindowFromTray,
   type DesktopMainWindowCloseController
 } from "./window-lifecycle.js";
-import { installWindowsMainWindowMaximizeRecovery, planMainWindowStartup } from "./window-maximize-recovery.js";
+import { installMacMainWindowWidthRecovery, installWindowsMainWindowMaximizeRecovery, planMainWindowStartup } from "./window-maximize-recovery.js";
 import {
   loadDesktopWindowWithRecovery,
   recoverDesktopWindowAfterFailure,
@@ -1594,6 +1594,7 @@ function createWindow(): void {
   window.on("restore", () => refreshDedicatedHardwarePrimaryVisibility(window, true));
   window.on("hide", () => refreshDedicatedHardwarePrimaryVisibility(window));
   window.on("minimize", () => refreshDedicatedHardwarePrimaryVisibility(window));
+  if (process.platform === "darwin") installMacMainWindowWidthRecovery(window, bounds => screen.getDisplayMatching(bounds).workArea);
   const geometry = new MainInspectorGeometry(window, bounds => screen.getDisplayMatching(bounds).workArea);
   inspectorGeometry.set(window, geometry);
   startup.manage(geometry.persistenceView);
