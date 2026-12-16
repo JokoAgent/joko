@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema } from "@joko/contracts";
 import { rememberEndpointTransport, trustedEndpointPublicKey, trustedEndpointTransport } from "@joko/connection-transport/trust";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
@@ -28,6 +30,30 @@ it("rejects a canonical relationship that changes after node adoption without ro
   const view = await mount(true);
   await act(async () => { await expect(view.app()!.openSourcePartner!(partnerSourceKey(second), "same-partner", "session")).rejects.toThrow("canonical task or home changed"); });
   expect(view.app()!.state.route.kind).toBe("partners"); expect(window.location.hash).toBe("#/partners");
+});
+it("opens an independent Partner task only on its original paired source after adopting the node", async () => {
+  const view = await mount();
+  const row = independentTask(second);
+  const signal = new AbortController().signal;
+  await act(async () => {
+    const observed = await view.app()!.readSourcePartnerTasks!(partnerSourceKey(second), "same-partner", 1n, signal);
+    expect(observed.rows).toEqual([row]);
+    await view.app()!.openSourcePartnerTask!(partnerSourceKey(second), "same-partner", 1n, row, signal);
+    await settle();
+  });
+  await vi.waitFor(() => expect(view.app()!.state.route).toMatchObject({ kind: "session", profileId: second.id, sessionId: row.sessionId }));
+  expect(view.app()!.state.activeProfile?.id).toBe(second.id);
+  expect(view.taskReads).toEqual(["source:node-b", "source:node-b", "active:node-b"]);
+});
+it("rejects a Partner task whose original Partner revision advances during remote adoption", async () => {
+  const view = await mount(true);
+  const signal = new AbortController().signal;
+  await act(async () => {
+    await expect(view.app()!.openSourcePartnerTask!(partnerSourceKey(second), "same-partner", 1n, independentTask(second), signal))
+      .rejects.toThrow("observed task changed");
+  });
+  expect(view.app()!.state.route.kind).toBe("partners");
+  expect(view.taskReads).toEqual(["source:node-b", "active:node-b"]);
 });
 it.each(["pending", "error"] as const)("adopts an original %s Partner without a canonical task and opens only its initialization card", async state => {
   const view = await mount(false, state);
@@ -94,6 +120,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   read(profile: ConnectionProfile): void;
 }) {
   const reads: string[] = [];
+  const taskReads: string[] = [];
   const linkReads = vi.fn();
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => {
     if (origin === remote.origin) observe?.probe();
@@ -112,6 +139,11 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
     return { connect: async () => { callbacks.onSnapshot?.(snapshot); callbacks.onState?.("connected"); }, disconnect: () => undefined,
       taskSharingApi: () => undefined,
       inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
+      partnerAutonomyApi: (ownerKey: string) => ({ ownerKey, glance: async () => {
+        taskReads.push((active ? "active:" : "source:") + value.serverId);
+        const revision = drift && active && value.id === second.id ? 2n : 1n;
+        return create(GetPartnerGlanceResponseSchema, { partnerId: "same-partner", partnerRevision: { value: revision }, rows: [independentTask(value)] });
+      } }),
       refresh: async () => callbacks.onSnapshot?.(snapshot), listPartners: async () => ({ partners: [currentProfile()], directory: { revision: 1n, templates: [], avatarPresets: ["orbit"], activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),
       getPartner: async () => { reads.push((active ? "active:" : "source:") + value.serverId); return { ...currentProfile(), ...(drift && active && value.id === second.id ? preparing ? { homeTargetId: "changed-home" } : { canonicalSessionId: "changed" } : {}) }; },
       listPartnerSessions: async () => { linkReads(); return [{ partnerId: "same-partner", sessionId: "session-" + value.serverId, role: "canonical", profileVersion: 1n, available: true, readOnly: false, archived: false, deleted: false, displayName: "Task", createdAt: 1 }]; }
@@ -123,7 +155,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   await vi.waitFor(() => expect(app?.state.ready).toBe(true));
   await act(async () => { await app!.connect(first); await settle(); });
   await vi.waitFor(() => expect(app?.state.connectionState).toBe("connected"));
-  return { app: () => app, reads, linkReads };
+  return { app: () => app, reads, linkReads, taskReads };
 }
 function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "orbit", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,
@@ -133,5 +165,9 @@ function ownerSnapshot(owner: ConnectionProfile): AppSnapshot { return { ...empt
   devices: [{ id: owner.deviceId, name: "Device", defaultDisplayName: "Device", revision: 1n, kind: "web", platform: "web", appVersion: "1", revoked: false, remoteControlEnabled: false, presence: "online" }],
   backends: [{ id: "backend", name: "Backend", version: "1", health: "healthy", capabilities: new Map() }],
   targets: [{ id: "home-" + owner.serverId, revision: 1n, backendId: "backend", name: "Home", workspaceId: "workspace", workspaceName: "Home", trusted: true, archived: false, pinned: false }],
-  sessions: [{ id: "session-" + owner.serverId, targetId: "home-" + owner.serverId, backendId: "backend", name: "Task", state: "idle", pinned: false, archived: false, generation: 1n, fastMode: false, planMode: false, permissionMode: "ask", updatedAt: 1 }] }; }
+  sessions: ["session-" + owner.serverId, "same-independent"].map(id => ({ id, targetId: "home-" + owner.serverId, backendId: "backend", name: "Task", state: "idle", pinned: false, archived: false, generation: 1n, fastMode: false, planMode: false, permissionMode: "ask", updatedAt: 1 })) }; }
+function independentTask(owner: ConnectionProfile) {
+  return create(PartnerGlanceRowSchema, { sessionId: "same-independent", targetId: "home-" + owner.serverId, generation: 1n,
+    creatorPartnerId: "same-partner", title: "Independent task", online: true });
+}
 async function settle() { for (let index = 0; index < 16; index += 1) await Promise.resolve(); }

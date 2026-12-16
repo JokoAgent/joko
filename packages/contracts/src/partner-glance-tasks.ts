@@ -73,11 +73,16 @@ export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerI
   const tasks = page.rows.filter(task => task.sessionId === row.sessionId);
   const current = tasks[0];
   if (expectedPartnerRevision !== undefined && (page.partnerId !== partnerId || page.partnerRevision?.value !== expectedPartnerRevision)
-    || !row.online || !current?.online || tasks.length !== 1 || current.targetId !== row.targetId || current.generation !== row.generation
-    || current.deviceId !== row.deviceId || current.creatorPartnerId !== row.creatorPartnerId || current.readOnly !== row.readOnly) {
+    || tasks.length !== 1 || !current || !samePartnerGlanceTask(row, current)) {
     throw new Error("The observed task changed. Refresh the Partner activity.");
   }
   return current.sessionId;
+}
+
+export function samePartnerGlanceTask(left: PartnerGlanceRow, right: PartnerGlanceRow): boolean {
+  return left.online && right.online && left.sessionId === right.sessionId && left.targetId === right.targetId
+    && left.generation === right.generation && left.deviceId === right.deviceId
+    && left.creatorPartnerId === right.creatorPartnerId && left.readOnly === right.readOnly;
 }
 
 export type PartnerGlanceOwner = Pick<PartnerWorkbenchOwner, "partnerId" | "profileVersion" | "sessionId" | "sessionGeneration" | "targetId">;

@@ -37,7 +37,7 @@ import {
   type SetupBuiltinCredentialProgress, type SetupPluginCredentialProgress
 } from "./setup-credential-migration.js";
 import { resourceKindsForBackend } from "./resource-capabilities.js";
-import { encodeRendererPreferences } from "@joko/contracts";
+import { confirmPartnerGlanceTask, encodeRendererPreferences, samePartnerGlanceTask, type PartnerGlanceRow } from "@joko/contracts";
 import { memoryTidyReceipt, type MemoryTidyApi } from "./memory-tidy.js";
 import { firstPortablePreview } from "./setup-first-preview.js";
 import { installSetupAppearanceHost } from "./setup-appearance-host.js";
@@ -195,7 +195,8 @@ import {
   selectedMachineProfileIds,
   type MachineSelection
 } from "./machine-federation.js";
-import { PartnerSourceDirectory, partnerSourceKey, resolvePartnerSourceProfile, resolvePartnerSourceSession, validatePartnerSourceOwner, type PartnerSourceView } from "./partner-sources.js";
+import { matchesPartnerSourceTask, PartnerSourceDirectory, partnerSourceKey, resolvePartnerSourceProfile, resolvePartnerSourceSession, validatePartnerSourceOwner,
+  type PartnerSourceTaskView, type PartnerSourceView } from "./partner-sources.js";
 import { requestPartnerNavigationLeave } from "./partner-navigation-leave.js";
 import { requestCatalogNavigationLeave } from "./catalog-navigation-leave.js";
 
@@ -226,6 +227,7 @@ interface MachineSessionMessageTarget {
   readonly expectedGeneration?: bigint;
   readonly isCurrent?: () => boolean;
   readonly partnerId?: string;
+  readonly partnerTask?: { readonly partnerId: string; readonly revision: bigint; readonly row: PartnerGlanceRow };
   readonly messageId?: string;
   readonly messageEventId?: string;
 }
@@ -425,6 +427,8 @@ export interface AppController extends OperationApi {
   readonly memoryTidy?: MemoryTidyApi;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: "session" | "settings" | "preparation"): Promise<void>;
+  readSourcePartnerTasks?(sourceKey: string, partnerId: string, revision: bigint, signal: AbortSignal): Promise<PartnerSourceTaskView>;
+  openSourcePartnerTask?(sourceKey: string, partnerId: string, revision: bigint, row: PartnerGlanceRow, signal: AbortSignal): Promise<void>;
   readSourcePartnerAvatar?(sourceKey: string, partnerId: string, revision: bigint, image: import("./partner-avatar.js").PartnerAvatarImageView, signal: AbortSignal): Promise<string>;
   searchRemoteSessionMessages(query: string, options?: RemoteSessionMessageSearchOptions): Promise<readonly FederatedSessionMessageSearchOutcome[]>;
   retryManagedOrchestrator(): Promise<void>;
@@ -2830,10 +2834,13 @@ export function useAppController(): AppController {
       const profileKey = remoteMachineProfileKey(profile);
       const snapshot = await loadMachineSnapshot(profile, true);
       if (!isCurrentOwner()) return;
+      const partnerTask = messageTarget?.partnerTask;
       const original = snapshot.sessions.find(session => session.id === sessionId
-        && (messageTarget?.expectedGeneration === undefined || session.generation === messageTarget.expectedGeneration));
+        && (messageTarget?.expectedGeneration === undefined || session.generation === messageTarget.expectedGeneration)
+        && (partnerTask === undefined || matchesPartnerSourceTask(session, partnerTask.row)));
       if (!original) throw new Error("This cached task no longer exists on the selected machine.");
-      const matches = (session: SessionView): boolean => session.id === original.id && session.generation === original.generation;
+      const matches = (session: SessionView): boolean => session.id === original.id && session.generation === original.generation
+        && (partnerTask === undefined || matchesPartnerSourceTask(session, partnerTask.row));
       const active = activeProfileRef.current;
       if (!active || remoteMachineProfileKey(active) !== profileKey || connectionStateRef.current !== "connected") {
         // The selected live stream retires during our own authorized connection change.
@@ -2853,6 +2860,13 @@ export function useAppController(): AppController {
           throw new Error("The Partner canonical task changed while connecting. Refresh before opening it.");
         }
       }
+      if (partnerTask !== undefined) {
+        const owner = gatewayRef.current, generation = gatewayGenerationRef.current;
+        const api = owner?.partnerAutonomyApi?.(JSON.stringify([profileKey, generation]));
+        if (!api) throw new Error("The original Partner task source is unavailable.");
+        await confirmPartnerGlanceTask(api, partnerTask.partnerId, partnerTask.row, AbortSignal.timeout(30_000), partnerTask.revision);
+        if (!isCurrentOwner() || gatewayRef.current !== owner || gatewayGenerationRef.current !== generation) return;
+      }
       const destination: AppRoute = {
         kind: "session",
         profileId,
@@ -2870,6 +2884,21 @@ export function useAppController(): AppController {
       handoff.release();
     }
   }, [beginMachineRouteHandoff, connectProfile, loadMachineSnapshot, systemLocale]);
+
+  const openSourcePartnerTask = useCallback(async (sourceKey: string, partnerId: string, revision: bigint,
+    row: PartnerGlanceRow, signal: AbortSignal): Promise<void> => {
+    const directory = partnerDirectoryRef.current!;
+    const profile = directory.getProfile(sourceKey);
+    const request = navigationRequestRef.current, location = window.location.hash;
+    const current = () => !signal.aborted && navigationRequestRef.current === request && window.location.hash === location
+      && profilesRef.current.some(candidate => partnerSourceKey(candidate) === sourceKey);
+    if (!profile || !current() || row.creatorPartnerId !== partnerId) return;
+    const verified = await directory.readTasks(sourceKey, partnerId, revision, signal);
+    if (!current()) return;
+    if (!verified.rows.some(candidate => samePartnerGlanceTask(row, candidate))) throw new Error("The original Partner task changed.");
+    await openMachineSession(profile.id, row.sessionId, { serverId: profile.serverId, expectedGeneration: row.generation,
+      partnerTask: { partnerId, revision, row }, isCurrent: current });
+  }, [openMachineSession]);
 
   const searchRemoteSessionMessages = useCallback(async (
     query: string,
@@ -5513,6 +5542,8 @@ export function useAppController(): AppController {
     openMachineSchedules,
     multiDeviceSchedules,
     openMachineSession,
+    openSourcePartnerTask,
+    readSourcePartnerTasks: (sourceKey, partnerId, revision, signal) => partnerDirectoryRef.current!.readTasks(sourceKey, partnerId, revision, signal),
     readRemoteSession,
     renameRemoteSession,
     pinRemoteSession,
@@ -6438,7 +6469,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, applyRemoteInboxChoice, remoteInboxOperation, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, openSourcePartnerTask, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, applyRemoteInboxChoice, remoteInboxOperation, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

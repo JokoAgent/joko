@@ -85,6 +85,41 @@ describe("Sidebar organizer display controls", () => {
     expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
   });
 
+  it("keeps a second node's displayed Partner task and duplicate suppression bound to its original profile", async () => {
+    const active = activeProfileMachineControl("local");
+    const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const localTask = { ...session(), id: "same-task", generation: 7n, name: "First node task", inboxSnoozeAllowed: true };
+    const peerTask = { ...localTask, name: "Second node task" };
+    const snapshot = { ...scheduleSnapshot([localTask]), generation: 1n };
+    const peerSnapshot = { ...scheduleSnapshot([peerTask]), generation: 1n };
+    const machineControl = { ...active, profiles: [...active.profiles, peer], caches: [machineCacheFromSnapshot(peer, peerSnapshot)],
+      presenceByProfile: { local: "current", peer: "online" } as const };
+    const partner = { id: "same-partner", revision: 3n, displayName: "Partner", description: "",
+      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
+    const row = create(PartnerGlanceRowSchema, { sessionId: peerTask.id, generation: peerTask.generation, title: peerTask.name,
+      targetId: peerTask.targetId, deviceId: peer.deviceId, creatorPartnerId: partner.id, online: true });
+    const readSourcePartnerTasks = vi.fn(async () => ({ snapshot: peerSnapshot, rows: [row] }));
+    const openSourcePartnerTask = vi.fn(async () => undefined), onNavigate = vi.fn();
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile: active.activeProfile,
+      profiles: machineControl.profiles, route: { kind: "session" }, snapshot, partnerSources: machineControl.profiles.map(profile => ({
+        key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 1, status: "online", rows: [partner]
+      })) }, readSourcePartnerTasks, openSourcePartnerTask } as unknown as AppController;
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl,
+      partnerController: controller, onNavigate });
+    const remoteRows = () => view.container.querySelectorAll('.remote-machine-session-sections [data-session-id="same-task"]');
+    expect(remoteRows()).toHaveLength(1);
+    const toggle = required(view.container.querySelector<HTMLButtonElement>('button[aria-label="Partner · Studio · projects.tasks"]'));
+    await act(async () => toggle.click());
+    expect(readSourcePartnerTasks).toHaveBeenCalledExactlyOnceWith(partnerSourceKey(peer), partner.id, 3n, expect.any(AbortSignal));
+    expect(remoteRows()).toHaveLength(0);
+    expect(view.container.querySelector('[data-session-id="same-task"]')?.textContent).toContain(localTask.name);
+    await act(async () => required(view.container.querySelector<HTMLButtonElement>('[data-partner-task-id="same-task"]')).click());
+    expect(openSourcePartnerTask).toHaveBeenCalledExactlyOnceWith(partnerSourceKey(peer), partner.id, 3n, row, expect.any(AbortSignal));
+    expect(onNavigate).not.toHaveBeenCalled();
+    await act(async () => toggle.click());
+    expect(remoteRows()).toHaveLength(1);
+  });
+
   it("keeps Inbox filters separate and opens or completes the exact task from its section", async () => {
     const local = activeProfileMachineControl("local");
     const remote = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };

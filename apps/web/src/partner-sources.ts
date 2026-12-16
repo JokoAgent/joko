@@ -1,4 +1,5 @@
 import { isEndpointTrustError } from "@joko/connection-transport";
+import { readPartnerGlance, type PartnerGlanceRow } from "@joko/contracts";
 import type { AppSnapshot, ConnectionProfile, PartnerListView, PartnerProfileView, PartnerSessionView, SessionView } from "./model.js";
 import type { OrchestratorGateway, GatewayCallbacks } from "./gateway.js";
 import type { PartnerAvatarView } from "./partner-avatar.js";
@@ -27,6 +28,15 @@ export interface PartnerSourceResolution {
   readonly partner: PartnerProfileView;
   readonly link: PartnerSessionView;
   readonly session: SessionView;
+}
+export interface PartnerSourceTaskView {
+  readonly rows: readonly PartnerGlanceRow[];
+  readonly snapshot: AppSnapshot;
+}
+
+export function matchesPartnerSourceTask(session: SessionView, row: PartnerGlanceRow): boolean {
+  return session.id === row.sessionId && session.targetId === row.targetId && session.generation === row.generation
+    && !session.archived && !session.hidden && !session.provisionalDraftId && !session.derivationOrigin?.sideChat && !session.collaborationWorker;
 }
 export interface PartnerSourceDependencies {
   readonly probe: (profile: ConnectionProfile, signal: AbortSignal) => Promise<{ readonly serverId: string }>;
@@ -237,6 +247,29 @@ export class PartnerSourceDirectory {
       if (!this.#foreground || this.#sources.get(key) !== source || source.epoch !== epoch || source.status !== "online") throw new Error("The Partner source changed while opening preparation.");
       validatePartnerSourceOwner(source.profile, source.snapshot!);
       return partner;
+    } finally { finish(); }
+  }
+  async readTasks(key: string, partnerId: string, revision: bigint, signal: AbortSignal): Promise<PartnerSourceTaskView> {
+    await this.#sources.get(key)?.flight;
+    signal.throwIfAborted();
+    const source = this.#sources.get(key);
+    if (!this.#foreground || source?.status !== "online" || !source.gateway || !source.abort) throw new Error("The Partner task source is unavailable.");
+    const finish = this.#beginRead(source);
+    try {
+      const { gateway, epoch } = source;
+      const request = AbortSignal.any([signal, source.abort.signal]);
+      const partner = await resolvePartnerSourceProfile(gateway, partnerId, request, () => this.#assertOwner(source, epoch));
+      const api = gateway.partnerAutonomyApi?.(JSON.stringify([key, epoch]));
+      if (!api || partner.revision !== revision || partner.lifecycle !== "active" || partner.initializationState !== "ready") {
+        throw new Error("The Partner profile changed on its original source.");
+      }
+      const page = await readPartnerGlance(api, partnerId, request, false);
+      this.#assertOwner(source, epoch);
+      if (page.partnerId !== partnerId || page.partnerRevision?.value !== revision) throw new Error("The Partner task observation changed.");
+      const snapshot = source.snapshot!;
+      return { snapshot, rows: page.rows.filter(row => row.creatorPartnerId === partnerId && row.online
+        && snapshot.sessions.filter(session => session.id === row.sessionId).length === 1
+        && snapshot.sessions.some(session => matchesPartnerSourceTask(session, row))) };
     } finally { finish(); }
   }
   async readAvatar(key: string, partnerId: string, revision: bigint, image: Exclude<PartnerAvatarView, string>, signal: AbortSignal): Promise<string> {

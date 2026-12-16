@@ -1143,9 +1143,20 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     return [...entries, ...projects].sort((left, right) =>
       (pinnedRank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (pinnedRank.get(right.id) ?? Number.MAX_SAFE_INTEGER));
   }, [allPinnedSessionEntries, currentMachineIncluded, navigationSessions, pinnedProjectTargets, pinnedRank, priorityContext, remoteMachineCaches, sidebarLayout.sortBy]);
-  const partnerNavigation = useSidebarPartners(props.partnerController, props.open && props.mode === "expanded" && currentMachineIncluded
-    && !inboxMode && !normalizedQuery && !showArchived, navigationSessions);
-  const nestedPartnerIds = new Set(partnerNavigation.displayed.map(({ session }) => session.id));
+  const partnerNavigation = useSidebarPartners(props.partnerController, props.open && props.mode === "expanded"
+    && !inboxMode && !normalizedQuery && !showArchived, navigationSessions, machineSelection);
+  const nestedPartnerIds = new Set(partnerNavigation.selected?.local ? partnerNavigation.displayed.map(({ session }) => session.id) : []);
+  const remotePartnerProfile = partnerNavigation.selected?.local === false ? partnerNavigation.selected.profile : undefined;
+  const remotePartnerGeneration = partnerNavigation.remoteGeneration?.toString();
+  const remotePartnerById = new Map(partnerNavigation.displayed.map(({ row }) => [row.sessionId, row]));
+  const expandedRemoteMachineTasks = remotePartnerProfile === undefined || remotePartnerGeneration === undefined ? remoteMachineTaskEntries
+    : remoteMachineTaskEntries.filter(({ cache, session }) => {
+      const observed = remotePartnerById.get(session.id);
+      return !observed || cache.profileId !== remotePartnerProfile.id || cache.serverId !== remotePartnerProfile.serverId
+        || cache.deviceId !== remotePartnerProfile.deviceId || cache.origin !== remotePartnerProfile.origin
+        || cache.cursor?.generation !== remotePartnerGeneration
+        || session.inbox?.targetId !== observed.targetId || session.inbox.generation !== observed.generation.toString();
+    });
   const recent = sortSidebarSessions(filterSidebarSessions(
     listSessions.filter((session) => !nestedPartnerIds.has(session.id) && !sidebarTaskPinned(session)
       && (session.archived || session.projectId === undefined || !pinnedProjectIds.has(session.projectId))),
@@ -2606,7 +2617,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           </div>
         {!searchPopupOpen && !inboxMode && props.machineControl !== undefined && remoteMachineCaches.length > 0 && <RemoteMachineSessionSections
           caches={remoteMachineCaches}
-          entries={remoteMachineTaskEntries}
+          entries={expandedRemoteMachineTasks}
           presenceByProfile={props.machineControl.presenceByProfile}
           grouped={sidebarLayout.groupDevice}
           collapsedProfileIds={collapsedDeviceSections}
@@ -2641,8 +2652,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             onSelect={(session, modifiers) => { void partnerNavigation.confirm(session.id, current => callbacks.onSelect(current, modifiers)); }}
             onOpenSessionWindow={session => { void partnerNavigation.confirm(session.id, current => callbacks.onOpenSessionWindow(current)); }} />} />}
         {!searchPopupOpen && props.groupNavigation}
-        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && recent.length === 0 && nestedPartnerIds.size === 0
-          && remoteMachineTaskEntries.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
+        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && recent.length === 0 && partnerNavigation.displayed.length === 0
+          && expandedRemoteMachineTasks.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>
         </nav>
 
