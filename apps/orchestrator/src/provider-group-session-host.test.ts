@@ -184,13 +184,20 @@ it("keeps a bound OpenAI subscription on a full plan until another subscription 
   expect(firstSend).toHaveBeenCalledOnce(); expect(keySend).not.toHaveBeenCalled();
 });
 
-it("keeps private OpenAI pool accounts selectable and dissolves a pool without both account kinds", async () => {
+it("keeps private OpenAI pool accounts selectable, preserves multi-subscription pools without an API key, and dissolves key-only remainders", async () => {
   const third = { backendId: "group-spare-subscription", providerId: "test" };
   const f = await fixture(false, (backend, provider, model) => provider === "test" && model === "text"
     ? { kind: backend === "group-second" ? "key" : "subscription", generation: backend } : undefined, third.backendId);
   const keyConnection = { backendId: f.second.id, providerId: "test" };
-  const pair = f.groups.localOpenAiPools.set(f.key, keyConnection, true, 0n);
-  const mixed = f.groups.localOpenAiPools.set(f.key, third, true, pair.revision);
+
+  // Pure multi-subscription pool without any API key is directly listed and admitted.
+  const initialPool = f.groups.localOpenAiPools.get(f.key);
+  expect(initialPool.accounts.some(account => account.key?.backendId === third.backendId && account.subscription)).toBe(true);
+  const subOnly = f.groups.localOpenAiPools.set(f.key, third, true, initialPool.revision);
+  expect(subOnly.accounts.filter(account => account.included).map(account => account.key?.backendId)).toEqual([f.key.backendId, third.backendId]);
+
+  // Adding an official API key and later removing it keeps the two-subscription pool intact.
+  const mixed = f.groups.localOpenAiPools.set(f.key, keyConnection, true, subOnly.revision);
   const dependencies = { store: f.store, providerGroups: f.groups };
   for (const { backendId, providerId } of [f.key, keyConnection, third]) {
     const model = f.store.getBackend(backendId).descriptor.models.find(row => row.providerId === providerId && row.modelId === "text")!;
@@ -198,8 +205,48 @@ it("keeps private OpenAI pool accounts selectable and dissolves a pool without b
     expect(projected).toMatchObject({ available: true, source: { kind: contract.ModelSourceKind.LOCAL, grouped: false } });
     expect(modelSourceFavoriteUnavailableReason(dependencies, backendId, providerId, model.modelId)).toBeUndefined();
   }
-  f.groups.localOpenAiPools.set(f.key, keyConnection, false, mixed.revision);
+  const afterKeyRemoval = f.groups.localOpenAiPools.set(f.key, keyConnection, false, mixed.revision);
+  expect(f.groups.store.snapshot(localOpenAiPoolKey(f.key)).config?.members.map(member => member.backendId)).toEqual([f.key.backendId, third.backendId]);
+
+  // Removing the second subscription leaves a single account and dissolves the pool.
+  f.groups.localOpenAiPools.set(f.key, third, false, afterKeyRemoval.revision);
   expect(f.groups.store.snapshot(localOpenAiPoolKey(f.key)).config).toBeUndefined();
+
+  // Key-only pools still require a subscription and dissolve if the last subscription is removed.
+  const keyOnlyFixture = await fixture(false, (backend, provider, model) => provider === "test" && model === "text"
+    ? { kind: backend === "group-spare-subscription" ? "subscription" : "key", generation: backend } : undefined, third.backendId);
+  const keyTarget = keyOnlyFixture.key;
+  const secondKey = { backendId: keyOnlyFixture.second.id, providerId: "test" };
+  expect(() => keyOnlyFixture.groups.localOpenAiPools.set(keyTarget, secondKey, true, 0n)).toThrow(/subscription/i);
+  const keyWithSub = keyOnlyFixture.groups.localOpenAiPools.set(keyTarget, third, true, 0n);
+  const twoKeysAndSub = keyOnlyFixture.groups.localOpenAiPools.set(keyTarget, secondKey, true, keyWithSub.revision);
+  keyOnlyFixture.groups.localOpenAiPools.set(keyTarget, third, false, twoKeysAndSub.revision);
+  expect(keyOnlyFixture.groups.store.snapshot(localOpenAiPoolKey(keyTarget)).config).toBeUndefined();
+});
+
+it("routes and fails over across a pure multi-subscription OpenAI pool without requiring an API key", async () => {
+  let firstUsed = 15, secondUsed = 20;
+  const f = await fixture(false, (backend, provider, model) => provider === "test" && model === "text"
+    ? { kind: "subscription", generation: backend } : undefined, undefined,
+    async (backendId, providerId) => ({
+      providerId, observedAt: Date.now(),
+      primaryWindow: { usedPercent: backendId === "group-first" ? firstUsed : secondUsed, windowMinutes: 300, resetAt: Date.now() + 60_000 }
+    }));
+  const secondSub = { backendId: f.second.id, providerId: "test" };
+  f.groups.localOpenAiPools.set(f.key, secondSub, true, 0n);
+
+  const sessionId = (await f.create("pure-sub-pool")).value.sessionId;
+  expect(f.groups.store.binding(sessionId)?.backendId).toBe(f.first.id);
+  const originalBinding = f.store.getSession(sessionId).descriptor.binding;
+
+  // Exhaust subscription 1 quota -> seamlessly switches to subscription 2 without an API key.
+  firstUsed = 100;
+  const secondSend = vi.spyOn(f.second, "send");
+  const queued = f.send(sessionId, "sub-pool-switch", "continue on second subscription");
+  await until(() => f.store.getQueueItem(queued.queueItemId).state === "completed");
+  expect(secondSend).toHaveBeenCalledOnce();
+  expect(f.groups.store.binding(sessionId)?.backendId).toBe(f.second.id);
+  expect(f.store.getSession(sessionId).descriptor.binding.opaqueRef).not.toBe(originalBinding.opaqueRef);
 });
 
 it("keeps account priority, settings and task bindings when the owner confirms the same local pool membership again", async () => {

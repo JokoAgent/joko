@@ -49,8 +49,11 @@ export class LocalOpenAiPools {
     const { anchor, rows } = this.#sources(target);
     const members = group.config?.members ?? [];
     const anchorKind = rows.find(row => row.source === anchor)?.type;
+    const hasSubscription = anchorKind === "subscription"
+      || members.some(member => rows.some(row => row.type === "subscription" && row.source.key === member.key));
     const listed = anchor && anchorKind ? rows.filter(({ source, type }) => source === anchor || members.some(row => row.key === source.key)
-      || (type !== anchorKind || members.length > 1) && anchor.models.some(model => anchor.openAiAccount?.(model.modelId) && source.openAiAccount?.(model.modelId))) : [];
+      || (type === "subscription" || hasSubscription)
+        && anchor.models.some(model => anchor.openAiAccount?.(model.modelId) && source.openAiAccount?.(model.modelId))) : [];
     return create(contract.GetLocalOpenAiPoolResponseSchema, { revision: group.revision,
       accounts: [...listed.map(({ source, type }) => {
         const keyAccount = type === "key" ? source.models.map(model => source.openAiAccount?.(model.modelId)).find(item => item?.kind === "key") : undefined;
@@ -86,7 +89,9 @@ export class LocalOpenAiPools {
       if (!to || !from || !to.source.models.some(model => to.source.openAiAccount?.(model.modelId) && from.source.openAiAccount?.(model.modelId))) {
         throw new Error("The local OpenAI connections do not serve a common supported model.");
       }
-      if (from.type === to.type && !members.some(member => rows.some(row => row.type !== to.type && row.source.key === member.key))) {
+      const willHaveSubscription = to.type === "subscription" || from.type === "subscription"
+        || members.some(member => rows.some(row => row.type === "subscription" && row.source.key === member.key));
+      if (!willHaveSubscription) {
         throw new Error("Select a subscription and an official API Key.");
       }
       if (this.store.snapshot(localOpenAiPoolKey(source)).config || this.store.list().some(other => isLocalOpenAiPool(other)
@@ -102,8 +107,8 @@ export class LocalOpenAiPools {
       if (next.length === members.length) return this.get(target);
       if (next.length > 1) {
         const { rows } = this.#sources(target);
-        const remainingKinds = new Set(rows.filter(row => next.some(member => member.key === row.source.key)).map(row => row.type));
-        if (remainingKinds.size < 2) next = [];
+        const remainingHasSubscription = rows.some(row => row.type === "subscription" && next.some(member => member.key === row.source.key));
+        if (!remainingHasSubscription) next = [];
       }
     }
     const updated = this.store.update(key, next.length > 1 ? {

@@ -10,3 +10,4 @@ export * from "./external-auth.js";
 export type { CodexHostedAuthenticationAuthority } from "./hosted-authentication.js";
 export type { CodexInputResolvers, ResolvedBlob } from "./translator.js";
 export { readCodexPortableRollout } from "./portable-rollout.js";
+export * from "./thread-locations.js";
