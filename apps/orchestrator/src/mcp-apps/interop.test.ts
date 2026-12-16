@@ -253,12 +253,12 @@ it("reopens the original plugin App and keeps its app-only tools on the authoriz
   asset.mockResolvedValue({ body: large, mimeType: "text/css" });
   for (let i = 0; i < 7; i++) expect((await readAsset()).body.length).toBe(large.length);
   await expect(readAsset()).rejects.toThrow("MCP_APP_RESOURCE_TOO_LARGE");
-  const late = Promise.withResolvers<{ body: Buffer; mimeType: string }>();
-  asset.mockReturnValueOnce(late.promise);
+  let finishAsset!: (value: { body: Buffer; mimeType: string }) => void;
+  asset.mockReturnValueOnce(new Promise(resolve => { finishAsset = resolve; }));
   const pending = readAsset();
   await vi.waitFor(() => expect(asset).toHaveBeenCalledTimes(10));
   current = { ...config, revision: "replacement" };
-  late.resolve({ body: Buffer.from("stale"), mimeType: "text/css" });
+  finishAsset({ body: Buffer.from("stale"), mimeType: "text/css" });
   await expect(pending).rejects.toThrow("MCP_APP_SERVER_CHANGED");
   await expect(host.open("viewer", "task", "card", {})).rejects.toThrow("MCP_APP_SERVER_CHANGED");
   expect(read).toHaveBeenCalledTimes(3);
