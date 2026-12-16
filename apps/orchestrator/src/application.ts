@@ -1453,6 +1453,32 @@ export async function createOrchestratorApplication(
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
     githubRead: () => githubReadService,
+    terminals: () => terminals,
+    approveTerminalAction: async (request, signal) => {
+      const host = sessionHostForHelperTools;
+      const queueScope = request.context.inputQueueItem;
+      if (host === undefined || queueScope === undefined) return false;
+      const queue = store.getQueueItem(queueScope.id);
+      const operation = store.findOperation(queue.operationId);
+      const connectionId = operation?.connectionId;
+      if (connectionId === undefined) return false;
+      const revoked = new AbortController();
+      const unlisten = connections.onRevoked(connectionId, () => revoked.abort());
+      try {
+        return await host.requestOwnerToolApproval({
+          id: `helper-terminal-permission-${randomUUID()}`,
+          queueId: queueScope.id,
+          connectionId,
+          generation: request.context.generation,
+          tool: request.tool,
+          title: request.tool === "terminal_start" ? "Start local terminal?" : "Send input to local terminal?",
+          summary: credentials.redactText(request.summary).slice(0, 2_000),
+          assertCurrent: request.assertCurrent
+        }, signal === undefined ? revoked.signal : AbortSignal.any([signal, revoked.signal]));
+      } finally {
+        unlisten();
+      }
+    },
     canSendTaskMessage: (caller, targetSessionId) => canSendFollowUpTaskMessage(partnerStore, caller, targetSessionId),
     isPartnerCanonicalTask: sessionId => partnerStore.findPartnerByCanonicalSession(sessionId) !== undefined,
     taskSenderPartner: sessionId => {

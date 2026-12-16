@@ -842,6 +842,93 @@ describe("TerminalProvider", () => {
       await fixture.dispose();
     }
   });
+
+  test("spawns direct programs without shell interpolation and rejects direct programs on remote scopes", async () => {
+    const fixture = await setup();
+    try {
+      const created = await fixture.provider.create({
+        ...fixture.scope,
+        id: "direct-prog",
+        program: { command: "node", args: ["-e", "console.log('hi; $(not-shell)')"] }
+      });
+      expect(created.shellId).toBe("program");
+      expect(fixture.spawn).toHaveBeenCalledWith(
+        "node",
+        ["-e", "console.log('hi; $(not-shell)')"],
+        expect.objectContaining({ cwd: fixture.scope.workspaceRoot }),
+        expect.any(AbortSignal)
+      );
+      expect(fixture.shells).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+
+    const remote = remoteSetup();
+    try {
+      await expect(remote.provider.create({
+        ...remote.scope,
+        id: "remote-prog",
+        program: { command: "node", args: ["-v"] }
+      })).rejects.toMatchObject({ code: "REMOTE_TERMINAL_UNSUPPORTED" });
+    } finally {
+      await remote.provider.dispose();
+    }
+  });
+
+  test("reads bounded output non-destructively by cursor, signals reset on eviction or generation change, and retains output after kill", async () => {
+    const fixture = await setup({ maximumOutputFrames: 4 });
+    try {
+      const created = await fixture.provider.create({ ...fixture.scope, id: "cursor-job" });
+      fixture.ptys[0]!.output("line-1\r\n");
+      fixture.ptys[0]!.output("line-2\r\n");
+      const first = await fixture.provider.readOutput(fixture.scope, "cursor-job");
+      expect(first.resetRequired).toBe(false);
+      expect(first.hasMore).toBe(false);
+      expect(first.data).toContain("line-1");
+      expect(first.data).toContain("line-2");
+
+      // A second reader from cursor=0 reads the exact same non-destructive data.
+      const independent = await fixture.provider.readOutput(fixture.scope, "cursor-job", { cursor: 0, expectedGeneration: created.generation });
+      expect(independent.data).toBe(first.data);
+      expect(independent.resetRequired).toBe(false);
+
+      // Next chunk continues cleanly from nextCursor.
+      fixture.ptys[0]!.output("line-3\r\n");
+      const second = await fixture.provider.readOutput(fixture.scope, "cursor-job", {
+        cursor: first.nextCursor,
+        expectedGeneration: created.generation
+      });
+      expect(second.resetRequired).toBe(false);
+      expect(second.data).toContain("line-3");
+      expect(second.data).not.toContain("line-1");
+
+      // Overrunning maximumOutputFrames marks old cursors as resetRequired.
+      for (let i = 4; i <= 10; i += 1) {
+        fixture.ptys[0]!.output(`line-${i}\r\n`);
+      }
+      const evicted = await fixture.provider.readOutput(fixture.scope, "cursor-job", {
+        cursor: first.nextCursor,
+        expectedGeneration: created.generation
+      });
+      expect(evicted.resetRequired).toBe(true);
+      expect(evicted.data).toContain("line-10");
+
+      // Mismatched generation also signals resetRequired.
+      const wrongGen = await fixture.provider.readOutput(fixture.scope, "cursor-job", {
+        cursor: evicted.nextCursor,
+        expectedGeneration: created.generation + 99
+      });
+      expect(wrongGen.resetRequired).toBe(true);
+
+      // Killing keeps settled output readable until close().
+      await fixture.provider.kill(ref(fixture.scope, created));
+      const afterStop = await fixture.provider.readOutput(fixture.scope, "cursor-job");
+      expect(afterStop.terminal.status).toBe("closed");
+      expect(afterStop.data).toContain("line-10");
+    } finally {
+      await fixture.dispose();
+    }
+  });
 });
 
 class FakePty implements TerminalPty {

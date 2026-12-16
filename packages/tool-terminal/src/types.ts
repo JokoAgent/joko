@@ -13,12 +13,19 @@ export interface TerminalReference extends TerminalScope {
   readonly generation: number;
 }
 
+export interface TerminalProgramInput {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
 export interface TerminalCreateInput extends TerminalScope {
   readonly id: string;
   readonly initialPalette: TerminalPalette;
   /** A relative directory beneath the registered canonical workspace. */
   readonly cwd?: string;
   readonly shellId?: string;
+  /** Direct program execution without shell interpolation (local scopes only). */
+  readonly program?: TerminalProgramInput;
   /** Creation-only preference recovery; restart always requires the original shell. */
   readonly fallbackToDefaultShell?: boolean;
   readonly cols?: number;
@@ -81,6 +88,25 @@ export interface TerminalSnapshot {
   readonly serialized: string;
   readonly activeColorOverrides: string;
   readonly appearanceRevision: number;
+}
+
+export interface TerminalReadOutputOptions {
+  /** Exclusive sequence cursor from a prior read; omit to start from the oldest retained frame. */
+  readonly cursor?: number;
+  /** Generation string or number observed on a prior read; mismatch sets resetRequired=true. */
+  readonly expectedGeneration?: number;
+  /** Maximum UTF-8 output bytes returned in one page (1 KiB..256 KiB, default 64 KiB). */
+  readonly maxBytes?: number;
+}
+
+export interface TerminalReadOutputResult {
+  readonly terminal: TerminalDescriptor;
+  readonly generation: string;
+  readonly cursor: number;
+  readonly nextCursor: number;
+  readonly data: string;
+  readonly resetRequired: boolean;
+  readonly hasMore: boolean;
 }
 
 interface TerminalFrameIdentity {

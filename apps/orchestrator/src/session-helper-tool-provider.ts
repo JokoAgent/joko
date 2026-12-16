@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { resolve as resolvePath } from "node:path";
+import { realpath } from "node:fs/promises";
+import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
 import { isInternalContinuation, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
@@ -30,6 +31,14 @@ import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 import type { GithubReadService } from "./github-read-service.js";
+import {
+  DEFAULT_HELPER_TERMINAL_PALETTE,
+  TERMINAL_LIMITS,
+  TerminalError,
+  type TerminalDescriptor,
+  type TerminalProvider,
+  type TerminalScope
+} from "@joko/tool-terminal";
 import {
   HISTORY_PEER_RESPONSE_SOFT_BYTES,
   type HistoryDevice,
@@ -71,7 +80,7 @@ const HISTORY_ROLES = [
 ] as const;
 const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] as const;
 
-type HelperCategory = "product" | "control" | "history" | "handoff" | "github";
+type HelperCategory = "product" | "control" | "history" | "handoff" | "github" | "terminal";
 type HistoryRole = typeof HISTORY_ROLES[number];
 
 interface NestedToolDescriptor {
@@ -217,9 +226,109 @@ const GITHUB_READ_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
   )
 ]);
 
+const TERMINAL_HELPER_SHELLS = ["auto", "zsh", "bash", "fish", "sh", "pwsh", "powershell", "cmd", "gitbash", "wsl"] as const;
+const TERMINAL_ID_SCHEMA = {
+  type: "string",
+  minLength: 1,
+  maxLength: 128,
+  description: "A local host terminal job identifier returned by terminal_start or terminal_list."
+} as const;
+const TERMINAL_SIZE_COLS_SCHEMA = {
+  type: "integer",
+  minimum: 2,
+  maximum: TERMINAL_LIMITS.maximumColumns
+} as const;
+const TERMINAL_SIZE_ROWS_SCHEMA = {
+  type: "integer",
+  minimum: 1,
+  maximum: TERMINAL_LIMITS.maximumRows
+} as const;
+
+const TERMINAL_HELPER_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
+  nestedTool(
+    "terminal_start",
+    "terminal",
+    "Start a host-managed local interactive PTY terminal or direct program within the task workspace and return its job id immediately. Program command and args are passed directly without shell interpolation; omit program to launch an interactive shell. Does not run remote SSH commands.",
+    objectSchema({
+      cwd: { type: "string", minLength: 1, maxLength: 4_096 },
+      cols: TERMINAL_SIZE_COLS_SCHEMA,
+      rows: TERMINAL_SIZE_ROWS_SCHEMA,
+      shell: { type: "string", enum: TERMINAL_HELPER_SHELLS },
+      program: {
+        type: "object",
+        additionalProperties: false,
+        required: ["command", "args"],
+        properties: {
+          command: { type: "string", minLength: 1, maxLength: 4_096 },
+          args: {
+            type: "array",
+            maxItems: 256,
+            items: { type: "string", maxLength: 16_384 }
+          }
+        }
+      }
+    }),
+    false
+  ),
+  nestedTool(
+    "terminal_list",
+    "terminal",
+    "List local host-managed terminals and background PTY jobs owned by this task, including exit status. Read-only.",
+    objectSchema({}),
+    true
+  ),
+  nestedTool(
+    "terminal_read",
+    "terminal",
+    "Read bounded output from a local terminal job by cursor without consuming the buffer. Omit cursor/generation on the first call, then pass nextCursor/generation on subsequent calls. resetRequired indicates generation change or ring-buffer eviction; continue reading while hasMore is true.",
+    objectSchema({
+      id: TERMINAL_ID_SCHEMA,
+      cursor: { type: "integer", minimum: 0 },
+      generation: { type: "string", minLength: 1, maxLength: 128 }
+    }, ["id"]),
+    true
+  ),
+  nestedTool(
+    "terminal_write",
+    "terminal",
+    "Write text or control sequences (including explicit newlines) to a running local terminal owned by this task. Subject to task command permissions.",
+    objectSchema({
+      id: TERMINAL_ID_SCHEMA,
+      data: { type: "string", minLength: 1, maxLength: TERMINAL_LIMITS.maximumInputBytes }
+    }, ["id", "data"]),
+    false
+  ),
+  nestedTool(
+    "terminal_resize",
+    "terminal",
+    "Resize columns and rows of a running local terminal owned by this task.",
+    objectSchema({
+      id: TERMINAL_ID_SCHEMA,
+      cols: TERMINAL_SIZE_COLS_SCHEMA,
+      rows: TERMINAL_SIZE_ROWS_SCHEMA
+    }, ["id", "cols", "rows"]),
+    false
+  ),
+  nestedTool(
+    "terminal_stop",
+    "terminal",
+    "Stop a running local terminal job owned by this task while retaining its buffered output and exit status for subsequent terminal_read calls.",
+    objectSchema({ id: TERMINAL_ID_SCHEMA }, ["id"]),
+    false
+  ),
+  nestedTool(
+    "terminal_forget",
+    "terminal",
+    "Remove a stopped/exited local terminal job record and buffered output owned by this task. Running jobs must be stopped first.",
+    objectSchema({ id: TERMINAL_ID_SCHEMA }, ["id"]),
+    false
+  )
+]);
+
 export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
   ...EXTERNAL_SESSION_IMPORT_TOOLS,
   ...GITHUB_READ_TOOLS,
+  ...TERMINAL_HELPER_TOOLS,
   nestedTool(
     "get_capabilities",
     "product",
@@ -622,6 +731,17 @@ export interface SessionHelperToolProviderOptions {
   readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
+  readonly terminals?: () => TerminalProvider | undefined;
+  readonly approveTerminalAction?: (
+    request: {
+      readonly session: SessionDescriptor;
+      readonly context: BridgeToolCallContext;
+      readonly tool: "terminal_start" | "terminal_write";
+      readonly summary: string;
+      readonly assertCurrent: () => void;
+    },
+    signal?: AbortSignal
+  ) => Promise<boolean>;
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
   readonly canSendTaskMessage?: (caller: SessionDescriptor, targetSessionId: string | undefined) => boolean;
@@ -682,6 +802,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #externalSessionImport: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
+  readonly #terminals: () => TerminalProvider | undefined;
+  readonly #approveTerminalAction: SessionHelperToolProviderOptions["approveTerminalAction"];
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
@@ -695,12 +817,14 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#externalSessionImport = options.externalSessionImport ?? (() => undefined);
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#githubRead = options.githubRead ?? (() => undefined);
+    this.#terminals = options.terminals ?? (() => undefined);
+    this.#approveTerminalAction = options.approveTerminalAction;
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
-    if (SESSION_HELPER_NESTED_TOOLS.length !== 34) {
-      throw new Error("The task helper catalog must expose exactly thirty-four applicable nested tools.");
+    if (SESSION_HELPER_NESTED_TOOLS.length !== 41) {
+      throw new Error("The task helper catalog must expose exactly forty-one applicable nested tools.");
     }
   }
 
@@ -1117,7 +1241,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     assertKeys(arguments_, ["category"]);
     const categoryValue = arguments_["category"];
     if (categoryValue === undefined) {
-      const categories = (["product", "control", "history", "handoff", "github"] as const).map((category) => ({
+      const categories = (["product", "control", "history", "handoff", "github", "terminal"] as const).map((category) => ({
         name: category,
         tool_count: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).length
       }));
@@ -1127,7 +1251,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       });
     }
     if (!isHelperCategory(categoryValue)) {
-      throw new SessionHelperError("INVALID_ARGS", "category must be product, control, history, handoff, or github.");
+      throw new SessionHelperError("INVALID_ARGS", "category must be product, control, history, handoff, github, or terminal.");
     }
     return toolResult({
       category: categoryValue,
@@ -1186,6 +1310,14 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "get_pr_details":
       case "get_pr_changes":
         return this.#readGithubPullRequest(name, input, caller, context, signal);
+      case "terminal_start":
+      case "terminal_list":
+      case "terminal_read":
+      case "terminal_write":
+      case "terminal_resize":
+      case "terminal_stop":
+      case "terminal_forget":
+        return this.#callTerminalTool(name, input, caller, context, signal);
       default: throw new SessionHelperError("UNKNOWN_TOOL", "The requested nested task helper is unavailable.");
     }
   }
@@ -1219,6 +1351,287 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         ? error.message
         : "The GitHub pull request query could not be completed.";
       throw new SessionHelperError(code, message);
+    }
+  }
+
+  async #callTerminalTool(
+    method: "terminal_start" | "terminal_list" | "terminal_read" | "terminal_write" | "terminal_resize" | "terminal_stop" | "terminal_forget",
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    const mutating = method !== "terminal_list" && method !== "terminal_read";
+    const { provider, scope, workspaceRoot, assertCurrent } = await this.#captureTerminalAuthority(caller, context, mutating, signal);
+
+    const mapError = (error: unknown): never => {
+      if (error instanceof SessionHelperError) throw error;
+      if (error instanceof TerminalError) {
+        if (error.code === "TERMINAL_LIMIT") throw new SessionHelperError("TERMINAL_JOB_LIMIT", error.message);
+        if (error.code === "TERMINAL_EXITED") throw new SessionHelperError("TERMINAL_NOT_RUNNING", error.message);
+        if (error.code === "INPUT_LIMIT") throw new SessionHelperError("TERMINAL_INPUT_TOO_LARGE", error.message);
+        if (error.code === "TERMINAL_SCOPE_MISMATCH" || error.code === "TERMINAL_NOT_FOUND") {
+          throw new SessionHelperError("TERMINAL_NOT_FOUND", "The requested terminal job was not found in this task.");
+        }
+        if (error.code === "INVALID_ARGUMENT") throw new SessionHelperError("INVALID_ARGS", error.message);
+        throw new SessionHelperError(error.code, error.message);
+      }
+      throw new SessionHelperError("TERMINAL_OPERATION_FAILED", error instanceof Error ? error.message : "The terminal operation could not be completed.");
+    };
+
+    const requireOwnedJob = (id: string): TerminalDescriptor => {
+      const existing = provider.list(scope).find((item) => item.id === id);
+      if (existing === undefined) {
+        throw new SessionHelperError("TERMINAL_NOT_FOUND", "The requested terminal job was not found in this task.");
+      }
+      return existing;
+    };
+
+    try {
+      switch (method) {
+        case "terminal_list": {
+          assertKeys(input, []);
+          const jobs = provider.list(scope).map(projectHelperTerminalJob);
+          assertCurrent();
+          return { scope: "local", jobs };
+        }
+        case "terminal_read": {
+          assertKeys(input, ["id", "cursor", "generation"]);
+          const id = requiredText(input, "id", 128);
+          const cursor = optionalInteger(input["cursor"], "cursor", 0, Number.MAX_SAFE_INTEGER);
+          const rawGeneration = optionalText(input["generation"], "generation", 128);
+          let expectedGeneration: number | undefined;
+          if (rawGeneration !== undefined) {
+            if (!/^[0-9]+$/u.test(rawGeneration)) {
+              throw new SessionHelperError("INVALID_ARGS", "generation must be a non-negative integer string.");
+            }
+            const parsed = Number(rawGeneration);
+            if (!Number.isSafeInteger(parsed)) {
+              throw new SessionHelperError("INVALID_ARGS", "generation is out of range.");
+            }
+            expectedGeneration = parsed;
+          }
+          const result = await provider.readOutput(scope, id, {
+            ...(cursor === undefined ? {} : { cursor }),
+            ...(expectedGeneration === undefined ? {} : { expectedGeneration })
+          });
+          assertCurrent();
+          return {
+            scope: "local",
+            job: projectHelperTerminalJob(result.terminal),
+            generation: result.generation,
+            cursor: result.cursor,
+            nextCursor: result.nextCursor,
+            data: result.data,
+            resetRequired: result.resetRequired,
+            hasMore: result.hasMore
+          };
+        }
+        case "terminal_start": {
+          assertKeys(input, ["cwd", "cols", "rows", "shell", "program"]);
+          const rawCwd = optionalText(input["cwd"], "cwd", 4_096);
+          const cols = optionalInteger(input["cols"], "cols", 2, TERMINAL_LIMITS.maximumColumns);
+          const rows = optionalInteger(input["rows"], "rows", 1, TERMINAL_LIMITS.maximumRows);
+          const rawShell = optionalText(input["shell"], "shell", 32);
+          if (rawShell !== undefined && !(TERMINAL_HELPER_SHELLS as readonly string[]).includes(rawShell)) {
+            throw new SessionHelperError("INVALID_ARGS", `shell must be one of: ${TERMINAL_HELPER_SHELLS.join(", ")}.`);
+          }
+          const rawProgram = input["program"];
+          let program: { readonly command: string; readonly args: readonly string[] } | undefined;
+          if (rawProgram !== undefined) {
+            const record = coerceRecord(rawProgram);
+            if (record === undefined) throw new SessionHelperError("INVALID_ARGS", "program must be an object with command and args.");
+            assertKeys(record, ["command", "args"]);
+            const command = requiredText(record, "command", 4_096);
+            if (!Array.isArray(record["args"]) || record["args"].length > 256) {
+              throw new SessionHelperError("INVALID_ARGS", "program.args must be an array of at most 256 strings.");
+            }
+            const args = record["args"].map((item) => {
+              if (typeof item !== "string" || item.length > 16_384 || item.includes("\0")) {
+                throw new SessionHelperError("INVALID_ARGS", "Each program argument must be a valid string.");
+              }
+              return item;
+            });
+            program = { command, args };
+          }
+          const relativeCwd = resolveTerminalRelativeCwd(workspaceRoot, rawCwd);
+          const summary = program !== undefined
+            ? `Start program in workspace (${relativeCwd}): ${program.command}${program.args.length ? " " + program.args.join(" ") : ""}`
+            : `Start interactive shell (${rawShell ?? "auto"}) in workspace (${relativeCwd})`;
+          await this.#enforceTerminalCommandPermission(caller, context, "terminal_start", summary, assertCurrent, signal);
+          const created = await provider.create(
+            {
+              ...scope,
+              id: randomUUID(),
+              initialPalette: DEFAULT_HELPER_TERMINAL_PALETTE,
+              cwd: relativeCwd,
+              ...(cols === undefined ? {} : { cols }),
+              ...(rows === undefined ? {} : { rows }),
+              ...(program !== undefined ? { program } : rawShell !== undefined ? { shellId: rawShell } : {})
+            },
+            signal,
+            assertCurrent
+          );
+          assertCurrent();
+          return { scope: "local", job: projectHelperTerminalJob(created) };
+        }
+        case "terminal_write": {
+          assertKeys(input, ["id", "data"]);
+          const id = requiredText(input, "id", 128);
+          const data = input["data"];
+          if (typeof data !== "string" || data.length === 0) {
+            throw new SessionHelperError("INVALID_ARGS", "data must be a non-empty string.");
+          }
+          if (Buffer.byteLength(data) > TERMINAL_LIMITS.maximumInputBytes) {
+            throw new SessionHelperError("TERMINAL_INPUT_TOO_LARGE", "Terminal input exceeds the 64 KiB limit.");
+          }
+          const job = requireOwnedJob(id);
+          if (job.status !== "running") {
+            throw new SessionHelperError("TERMINAL_NOT_RUNNING", "This terminal is not running.");
+          }
+          const preview = data.replace(/[\r\n]+/g, "\\n").slice(0, 200);
+          await this.#enforceTerminalCommandPermission(
+            caller,
+            context,
+            "terminal_write",
+            `Write to terminal ${id}: ${preview}`,
+            assertCurrent,
+            signal
+          );
+          await provider.input({ ...scope, id: job.id, generation: job.generation, data }, signal, assertCurrent);
+          assertCurrent();
+          return { scope: "local", requested: true };
+        }
+        case "terminal_resize": {
+          assertKeys(input, ["id", "cols", "rows"]);
+          const id = requiredText(input, "id", 128);
+          const cols = optionalInteger(input["cols"], "cols", 2, TERMINAL_LIMITS.maximumColumns);
+          const rows = optionalInteger(input["rows"], "rows", 1, TERMINAL_LIMITS.maximumRows);
+          if (cols === undefined || rows === undefined) {
+            throw new SessionHelperError("INVALID_ARGS", "cols and rows are required integers.");
+          }
+          const job = requireOwnedJob(id);
+          if (job.status !== "running") {
+            throw new SessionHelperError("TERMINAL_NOT_RUNNING", "This terminal is not running.");
+          }
+          const resized = await provider.resize({ ...scope, id: job.id, generation: job.generation, cols, rows }, signal, assertCurrent);
+          assertCurrent();
+          return { scope: "local", requested: true, job: projectHelperTerminalJob(resized) };
+        }
+        case "terminal_stop": {
+          assertKeys(input, ["id"]);
+          const id = requiredText(input, "id", 128);
+          const job = requireOwnedJob(id);
+          const stopped = await provider.kill({ ...scope, id: job.id, generation: job.generation });
+          assertCurrent();
+          return { scope: "local", requested: true, job: projectHelperTerminalJob(stopped) };
+        }
+        case "terminal_forget": {
+          assertKeys(input, ["id"]);
+          const id = requiredText(input, "id", 128);
+          const job = requireOwnedJob(id);
+          if (job.status === "running") {
+            throw new SessionHelperError("TERMINAL_STILL_RUNNING", "Stop the terminal and wait for exit before forgetting it.");
+          }
+          await provider.close({ ...scope, id: job.id, generation: job.generation });
+          assertCurrent();
+          return { scope: "local", requested: true };
+        }
+      }
+    } catch (error) {
+      mapError(error);
+    }
+  }
+
+  async #captureTerminalAuthority(
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    mutating: boolean,
+    signal: AbortSignal | undefined
+  ): Promise<{
+    readonly provider: TerminalProvider;
+    readonly scope: TerminalScope;
+    readonly workspaceRoot: string;
+    readonly assertCurrent: () => void;
+  }> {
+    signal?.throwIfAborted();
+    const provider = this.#terminals();
+    if (provider === undefined) {
+      throw new SessionHelperError("TERMINAL_UNAVAILABLE", "Host terminals are unavailable on this node.");
+    }
+    const target = this.#store.getTarget(caller.targetId).descriptor;
+    if (caller.remoteWorkspace !== undefined || target.remoteWorkspace !== undefined) {
+      throw new SessionHelperError(
+        "REMOTE_TERMINAL_UNSUPPORTED",
+        "Interactive helper terminals only run on the local computer and do not proxy SSH or remote workspaces."
+      );
+    }
+    const rawRoot = effectiveWorkdir(this.#store, caller);
+    let workspaceRoot: string;
+    try {
+      workspaceRoot = await realpath(rawRoot);
+    } catch {
+      throw new SessionHelperError("WORKSPACE_PATH_DENIED", "The task workspace directory is unavailable.");
+    }
+    const assertCurrent = (): void => {
+      signal?.throwIfAborted();
+      context.assertCurrent?.();
+      const latest = this.#requireCaller(context);
+      const latestTarget = this.#store.getTarget(latest.targetId).descriptor;
+      if (latest.remoteWorkspace !== undefined || latestTarget.remoteWorkspace !== undefined) {
+        throw new SessionHelperError("REMOTE_TERMINAL_UNSUPPORTED", "The task workspace moved to a remote host.");
+      }
+      if (!context.localProductScope || latest.hidden || latest.archived || latest.deletedAt !== undefined
+        || !latestTarget.trusted
+        || this.#store.hasAdmittedTaskGuestInput(latest.id)
+        || isExtensionTaskControlled(this.#store, latest.id)
+        || isActiveIncomingPairedWorker(this.#store, latest.id)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Interactive helper terminals require an ordinary trusted local owner task.");
+      }
+      if (mutating && (
+        latest.planMode
+        || this.#store.findSessionRuntimePolicy(latest.id)?.policy === "review_read_only"
+      )) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Read-only or plan-mode tasks cannot mutate interactive terminals.");
+      }
+      if (latest.targetId !== caller.targetId || effectiveWorkdir(this.#store, latest) !== rawRoot) {
+        throw new SessionHelperError("TERMINAL_SCOPE_CHANGED", "The task workspace changed during the terminal request.");
+      }
+    };
+    assertCurrent();
+    const scope: TerminalScope = {
+      sessionId: caller.id,
+      targetId: caller.targetId,
+      workspaceRoot
+    };
+    return { provider, scope, workspaceRoot, assertCurrent };
+  }
+
+  async #enforceTerminalCommandPermission(
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    tool: "terminal_start" | "terminal_write",
+    summary: string,
+    assertCurrent: () => void,
+    signal: AbortSignal | undefined
+  ): Promise<void> {
+    assertCurrent();
+    if (caller.permissionMode === "auto" || caller.permissionMode === "bypassPermissions") {
+      return;
+    }
+    if (this.#approveTerminalAction === undefined) {
+      throw new SessionHelperError(
+        "PERMISSION_DENIED",
+        "This task's permission mode requires interactive command approval before running terminal commands."
+      );
+    }
+    const approved = await this.#approveTerminalAction(
+      { session: caller, context, tool, summary, assertCurrent },
+      signal
+    );
+    assertCurrent();
+    if (!approved) {
+      throw new SessionHelperError("PERMISSION_DENIED", "Terminal command execution was denied.");
     }
   }
 
@@ -1357,7 +1770,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         return {
           capability: {
             ...index[1],
-            detail: (["product", "control", "history", "handoff", "github"] as const).map((category) => ({
+            detail: (["product", "control", "history", "handoff", "github", "terminal"] as const).map((category) => ({
               category,
               tools: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).map((tool) => tool.name)
             }))
@@ -2908,7 +3321,40 @@ function coerceRecord(value: unknown): Readonly<Record<string, unknown>> | undef
 }
 
 function isHelperCategory(value: unknown): value is HelperCategory {
-  return value === "product" || value === "control" || value === "history" || value === "handoff" || value === "github";
+  return value === "product" || value === "control" || value === "history" || value === "handoff" || value === "github" || value === "terminal";
+}
+
+function projectHelperTerminalJob(job: TerminalDescriptor): Readonly<Record<string, unknown>> {
+  return {
+    id: job.id,
+    generation: String(job.generation),
+    status: job.status,
+    exitConfirmed: job.exitConfirmed,
+    shellId: job.shellId,
+    shellLabel: job.shellLabel,
+    cwd: job.cwd,
+    cols: job.cols,
+    rows: job.rows,
+    ...(job.pid === undefined ? {} : { pid: job.pid }),
+    ...(job.exitCode === undefined ? {} : { exitCode: job.exitCode }),
+    ...(job.exitSignal === undefined ? {} : { exitSignal: job.exitSignal }),
+    ...(job.failureCode === undefined ? {} : { failureCode: job.failureCode }),
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt
+  };
+}
+
+function resolveTerminalRelativeCwd(canonicalWorkspaceRoot: string, rawCwd: string | undefined): string {
+  if (rawCwd === undefined) return ".";
+  if (rawCwd.includes("\0") || /[\u0000-\u001f\u007f]/u.test(rawCwd)) {
+    throw new SessionHelperError("WORKSPACE_PATH_DENIED", "The requested terminal directory is invalid.");
+  }
+  const candidate = isAbsolutePath(rawCwd) ? resolvePath(rawCwd) : resolvePath(canonicalWorkspaceRoot, rawCwd);
+  const rel = relativePath(canonicalWorkspaceRoot, candidate);
+  if (rel === ".." || rel.startsWith(`..${pathSep}`) || isAbsolutePath(rel)) {
+    throw new SessionHelperError("WORKSPACE_PATH_DENIED", "The terminal directory must stay inside the task workspace.");
+  }
+  return rel === "" ? "." : rel;
 }
 
 function isAbortError(error: unknown): boolean {

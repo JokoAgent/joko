@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
-import { isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
+import { basename, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import Xterm from "@xterm/headless";
 import XtermSerialize from "@xterm/addon-serialize";
 import type { IPtyForkOptions, IWindowsPtyForkOptions } from "node-pty";
@@ -12,6 +12,9 @@ import { serializeTerminalScreen } from "./terminal-snapshot-links.js";
 import {
   TerminalError,
   type TerminalPalette,
+  type TerminalProgramInput,
+  type TerminalReadOutputOptions,
+  type TerminalReadOutputResult,
   type TerminalViewAppearance,
   type TerminalAppearanceResult,
   type TerminalCreateInput,
@@ -23,6 +26,16 @@ import {
   type TerminalSnapshot,
   type TerminalStreamInput
 } from "./types.js";
+
+export const DEFAULT_HELPER_TERMINAL_PALETTE: TerminalPalette = Object.freeze({
+  ansiRgb: Object.freeze([
+    0x1e1e1e, 0xd9534f, 0x5cb85c, 0xff9800, 0x4a90d9, 0xa876c9, 0x39b5b8, 0xd3d7cf,
+    0x6b7075, 0xef5350, 0x81c784, 0xffb74d, 0x64b5f6, 0xba68c8, 0x4dd0e1, 0xf5f5f5
+  ]),
+  foregroundRgb: 0xeeeeec,
+  backgroundRgb: 0x17120a,
+  cursorRgb: 0xff9800
+});
 
 const { Terminal } = Xterm;
 const { SerializeAddon } = XtermSerialize;
@@ -236,9 +249,14 @@ export class TerminalProvider {
     if (typeof cwd !== "string" || cwd.includes("\0") || cwd.length > 8192 || paths.isAbsolute(cwd)) {
       throw new TerminalError("WORKSPACE_PATH_DENIED", "The initial directory must be relative to the workspace.");
     }
-    const requestedShell = input.shellId === undefined || input.shellId === "" ? "auto" : input.shellId;
+    const program = input.program === undefined ? undefined : validateProgramInput(input.program, input);
+    const requestedShell = program !== undefined
+      ? "program"
+      : input.shellId === undefined || input.shellId === ""
+        ? "auto"
+        : input.shellId;
     identity(requestedShell, "Shell identity");
-    const key = JSON.stringify([input.sessionId, input.targetId, input.remoteWorkspace ?? null, paths.resolve(input.workspaceRoot), paths.resolve(input.workspaceRoot, cwd), requestedShell, input.fallbackToDefaultShell === true, cols, rows, initialPalette]);
+    const key = JSON.stringify([input.sessionId, input.targetId, input.remoteWorkspace ?? null, paths.resolve(input.workspaceRoot), paths.resolve(input.workspaceRoot, cwd), requestedShell, program ?? null, input.fallbackToDefaultShell === true, cols, rows, initialPalette]);
     const existing = this.#records.get(input.id);
     if (existing !== undefined) {
       this.#assertScope(existing, input);
@@ -261,7 +279,7 @@ export class TerminalProvider {
     const combined = signal === undefined ? abort.signal : AbortSignal.any([signal, abort.signal]);
     const scope: TerminalScope = { sessionId: input.sessionId, targetId: input.targetId, workspaceRoot: paths.resolve(input.workspaceRoot),
       ...(input.remoteWorkspace === undefined ? {} : { remoteWorkspace: input.remoteWorkspace }) };
-    const result = this.#create(scope, input.id, key, cwd, requestedShell, input.fallbackToDefaultShell === true, cols, rows, initialPalette, combined, beforeSpawn);
+    const result = this.#create(scope, input.id, key, cwd, requestedShell, program, input.fallbackToDefaultShell === true, cols, rows, initialPalette, combined, beforeSpawn);
     this.#creating.set(input.id, { key, scope, abort, result });
     this.#activity();
     try { return { ...await result }; }
@@ -284,6 +302,74 @@ export class TerminalProvider {
   async snapshot(reference: TerminalReference): Promise<TerminalSnapshot> {
     const record = this.#require(reference);
     return this.#enqueue(record, () => this.#snapshot(record));
+  }
+
+  /** Non-destructive bounded cursor read over retained terminal output frames. */
+  async readOutput(scope: TerminalScope, id: string, options: TerminalReadOutputOptions = {}): Promise<TerminalReadOutputResult> {
+    this.#assertOpen();
+    validateScope(scope);
+    identity(id, "Terminal identity");
+    const initial = this.#records.get(id);
+    if (initial === undefined) throw new TerminalError("TERMINAL_NOT_FOUND", "The terminal no longer exists.");
+    this.#assertScope(initial, scope);
+    if (options.cursor !== undefined) {
+      integer(options.cursor, 0, Number.MAX_SAFE_INTEGER, "Output cursor");
+    }
+    if (options.expectedGeneration !== undefined) {
+      integer(options.expectedGeneration, 0, Number.MAX_SAFE_INTEGER, "Terminal generation");
+    }
+    const maxBytes = integer(options.maxBytes ?? 64 * 1024, 1024, 256 * 1024, "Output byte limit");
+    await initial.queue;
+    this.#assertOpen();
+    const record = this.#records.get(id);
+    if (record === undefined) throw new TerminalError("TERMINAL_NOT_FOUND", "The terminal no longer exists.");
+    this.#assertScope(record, scope);
+    const generationChanged = options.expectedGeneration !== undefined
+      && options.expectedGeneration !== record.descriptor.generation;
+    const oldest = record.frames[0]?.frame.sequence ?? record.sequence + 1;
+    const cursorEvicted = options.cursor !== undefined
+      && (options.cursor < oldest - 1 || options.cursor > record.sequence);
+    const resetRequired = generationChanged || cursorEvicted;
+    const startCursor = options.cursor === undefined || resetRequired
+      ? Math.max(0, oldest - 1)
+      : options.cursor;
+
+    const chunks: string[] = [];
+    let collectedBytes = 0;
+    let nextCursor = startCursor;
+    let hasMore = false;
+
+    for (let index = 0; index < record.frames.length; index += 1) {
+      const entry = record.frames[index]!;
+      const frame = entry.frame;
+      if (frame.sequence <= startCursor) continue;
+      if (frame.kind === "output") {
+        const chunkBytes = Buffer.byteLength(frame.data);
+        if (chunks.length > 0 && collectedBytes + chunkBytes > maxBytes) {
+          hasMore = true;
+          break;
+        }
+        chunks.push(frame.data);
+        collectedBytes += chunkBytes;
+        nextCursor = frame.sequence;
+      } else {
+        nextCursor = frame.sequence;
+      }
+    }
+
+    if (!hasMore && nextCursor < record.sequence) {
+      nextCursor = record.sequence;
+    }
+
+    return {
+      terminal: { ...record.descriptor },
+      generation: String(record.descriptor.generation),
+      cursor: startCursor,
+      nextCursor,
+      data: chunks.join(""),
+      resetRequired,
+      hasMore
+    };
   }
 
   stream(input: TerminalStreamInput, signal?: AbortSignal, beforeCommit?: () => void): AsyncIterableIterator<TerminalFrame> {
@@ -493,10 +579,12 @@ export class TerminalProvider {
     if (outcomes.some((outcome) => outcome.status === "rejected") || pendingOutcomes.some(unknownCleanup) || this.#uncertainScopes.size > 0) throw new TerminalError("CLEANUP_UNKNOWN", "Some terminal processes could not be stopped during shutdown.", true);
   }
 
-  async #create(scope: TerminalScope, id: string, key: string, cwd: string, shellId: string, fallbackToDefaultShell: boolean, cols: number, rows: number, initialPalette: TerminalPalette, signal: AbortSignal, beforeSpawn?: () => void): Promise<TerminalDescriptor> {
+  async #create(scope: TerminalScope, id: string, key: string, cwd: string, shellId: string, program: TerminalProgramInput | undefined, fallbackToDefaultShell: boolean, cols: number, rows: number, initialPalette: TerminalPalette, signal: AbortSignal, beforeSpawn?: () => void): Promise<TerminalDescriptor> {
     signal.throwIfAborted();
     const runtime = await this.#runtime(scope, signal);
-    const shell = await this.#selectShell(runtime, shellId, signal, fallbackToDefaultShell);
+    const shell: TerminalShell = program !== undefined
+      ? { id: "program", label: basename(program.command) || program.command, executable: program.command, args: [...program.args], isDefault: false }
+      : await this.#selectShell(runtime, shellId, signal, fallbackToDefaultShell);
     const directory = await abortable(runtime.canonicalDirectory(scope.workspaceRoot, cwd), signal);
     signal.throwIfAborted();
     this.#assertOpen();
@@ -876,6 +964,29 @@ function validatedAppearance(value: TerminalViewAppearance): TerminalViewAppeara
   identity(value.viewId, "View identity");
   integer(value.viewRevision, 1, Number.MAX_SAFE_INTEGER, "View revision");
   return { viewId: value.viewId, viewRevision: value.viewRevision, palette: copyTerminalPalette(value.palette) };
+}
+
+function validateProgramInput(program: TerminalProgramInput, scope: TerminalScope): TerminalProgramInput {
+  if (scope.remoteWorkspace !== undefined) {
+    throw new TerminalError("REMOTE_TERMINAL_UNSUPPORTED", "Direct program execution is only supported for local terminals.");
+  }
+  if (!program || typeof program !== "object" || typeof program.command !== "string") {
+    throw new TerminalError("INVALID_ARGUMENT", "Program command must be a non-empty string.");
+  }
+  const command = program.command.trim();
+  if (command.length === 0 || command.length > 4096 || /[\u0000-\u001f\u007f]/u.test(command)) {
+    throw new TerminalError("INVALID_ARGUMENT", "Program command is invalid.");
+  }
+  if (!Array.isArray(program.args) || program.args.length > 256) {
+    throw new TerminalError("INVALID_ARGUMENT", "Program arguments must be an array of at most 256 strings.");
+  }
+  const args = program.args.map((arg) => {
+    if (typeof arg !== "string" || arg.length > 16_384 || arg.includes("\0")) {
+      throw new TerminalError("INVALID_ARGUMENT", "Each program argument must be a valid string.");
+    }
+    return arg;
+  });
+  return { command, args };
 }
 
 function identity(value: string, label: string): void {
