@@ -24,6 +24,9 @@ mountedIt("keeps a touch model choice under the same point during the fade and a
     await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`);
     await pairMountedNode(page, fixture, "Touch model editor");
     await page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`).waitFor();
+    // Apply touch emulation to the loaded target after the pairing navigation.
+    const emulation = await page.context().newCDPSession(page);
+    await emulation.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     const details = page.locator(".inspector-dock-layout");
     await details.waitFor({ state: "attached" });
     const navigationScrim = page.locator("button.panel-scrim--navigation");
@@ -37,8 +40,11 @@ mountedIt("keeps a touch model choice under the same point during the fade and a
       await closeDetails.tap();
       await closeDetails.waitFor({ state: "hidden" });
     }
-    expect(await page.evaluate(() => [window.innerWidth, matchMedia("(any-pointer: coarse)").matches,
-      matchMedia("(any-hover: none)").matches])).toEqual([360, true, true]);
+    await expect.poll(() => page.evaluate(() => ({
+      width: window.innerWidth, touchPoints: navigator.maxTouchPoints,
+      coarsePointer: matchMedia("(any-pointer: coarse)").matches,
+      noHover: matchMedia("(any-hover: none)").matches
+    }))).toEqual({ width: 360, touchPoints: 1, coarsePointer: true, noHover: true });
 
     const trigger = page.getByRole("button", { name: "Model", exact: true });
     const panel = page.getByRole("dialog", { name: "Choose a model", exact: true });
