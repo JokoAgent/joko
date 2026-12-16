@@ -1926,3 +1926,171 @@ it("wires managed and global skills on local ACP adapters and uses materialized 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot, falling back to first-turn briefing on legacy engines", async () => {
+  const root = mkdtempSync(join(tmpdir(), "joko-acp-d2d3-"));
+  const skillDir = join(root, ".agents", "skills", "inspect-code");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), "---\nname: inspect-code\ndescription: Inspect code\n---\nBody\n");
+  const target: TargetDescriptor = { id: "target-d2d3", backendId: "ext:d2d3", displayName: "D2D3", workspaceRoot: root, managed: false, trusted: true };
+
+  async function runScenario(opts: {
+    readonly initResult: Record<string, unknown>;
+    readonly sessionNewMeta?: Record<string, unknown>;
+    readonly snapshotText?: string;
+    readonly systemPromptText?: string;
+    readonly onApplied?: (id: string) => void;
+    readonly hostToolsOnly?: boolean;
+  }) {
+    const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let peer!: JsonRpcRecordChannelHandlers;
+    let running = false;
+    const open = vi.fn(async () => ({
+      transport: new StdioJsonRpcTransport({
+        channelFactory: () => ({
+          get running() { return running; },
+          async start(handlers) { peer = handlers; running = true; },
+          async close() { running = false; },
+          async write(bytes, admission) {
+            if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+            const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: Record<string, unknown> };
+            requests.push({ method, params });
+            if (method === "initialize") {
+              peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, ...opts.initResult } }) + "\n");
+            } else if (method === "session/new") {
+              peer.onData(JSON.stringify({
+                jsonrpc: "2.0",
+                id,
+                result: { sessionId: "sess-native-1", ...(opts.sessionNewMeta ? { _meta: opts.sessionNewMeta } : {}) }
+              }) + "\n");
+            } else if (method === "session/prompt") {
+              peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }) + "\n");
+            }
+          }
+        })
+      }),
+      assertCurrent() {},
+      release: async () => {}
+    }));
+    const hostedExecution: HostedExecution | undefined = opts.hostToolsOnly ? {
+      trust: "guest", guestHome: root, providerId: "ext:d2d3", modelIds: ["default"],
+      workspace: { root, platform: "linux", shell: "bash", isGitRepository: false, additionalRoots: [] },
+      source: { sessionId: "src", targetId: "target-d2d3", generation: 1 },
+      channel: { endpoint: "http://127.0.0.1:1/hosted", bearer: "k".repeat(48) }, assertCurrent() {}
+    } : undefined;
+    const adapter = new ExtensionAcpAdapter({
+      id: "ext:d2d3", name: "D2D3", generation: 1, approved: () => true,
+      globalSkillDirs: [],
+      ...(opts.systemPromptText !== undefined ? { resolveSessionSystemPrompt: () => opts.systemPromptText } : {}),
+      ...(opts.snapshotText !== undefined ? {
+        resolveContextSnapshot: () => ({ snapshotId: "snap-1", text: opts.snapshotText!, onApplied: opts.onApplied })
+      } : {}),
+      ...(hostedExecution ? {
+        remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true, hostToolsOnly: true }),
+        hosted: {
+          execution: hostedExecution,
+          servers: [{ type: "http", name: "app", url: "http://127.0.0.1:999/mcp", headers: [] }],
+          assertModelAllowed() {},
+          release: async () => {},
+          hostToolsOnly: { storageDirectory: root }
+        }
+      } : {}),
+      open, readBlob: async () => new Uint8Array(), catalogChanged() {}, sessionCatalogChanged() {}, emitBackground: async () => {}
+    });
+    const sessionTarget = hostedExecution ? { ...target, managed: true, trusted: false } : target;
+    let context: AdapterContext = {
+      sessionId: "task-d2d3", target: sessionTarget, generation: 1, signal: new AbortController().signal,
+      ...(hostedExecution ? { hostedExecution } : {}),
+      emit: async () => {}, requestInteraction: async () => ({ kind: "cancelled" }),
+      artifactCapacityBytes: 1024, storeArtifact: async () => { throw new Error("unused"); }
+    };
+    try {
+      const binding = await adapter.createSession({
+        target: sessionTarget, providerId: "ext:d2d3", modelId: "default", permissionMode: "ask", fastMode: false
+      }, context);
+      context = { ...context, binding };
+      await adapter.send({ text: "hello", disposition: "prompt", images: [], files: [], mentions: [] }, context);
+      await vi.waitFor(() => expect(requests.some(req => req.method === "session/prompt")).toBe(true));
+      return requests;
+    } finally {
+      await adapter.dispose();
+    }
+  }
+
+  try {
+    // 1. Explicit object `sessionCapabilities.systemPrompt` negotiates append system prompt and avoids duplicate first-turn briefing.
+    const negotiated = await runScenario({
+      initResult: { agentCapabilities: { sessionCapabilities: { systemPrompt: {} } } },
+      systemPromptText: "Session policy: be concise."
+    });
+    const newReq = negotiated.find(req => req.method === "session/new")!;
+    expect(newReq.params["systemPrompt"]).toEqual({
+      mode: "append",
+      content: [{ type: "text", text: expect.stringContaining("Session policy: be concise.") }]
+    });
+    expect((newReq.params["systemPrompt"] as { content: [{ text: string }] }).content[0].text).toContain("inspect-code");
+    const promptReq = negotiated.find(req => req.method === "session/prompt")!;
+    expect(promptReq.params["prompt"]).toEqual([{ type: "text", text: "hello" }]);
+
+    // 2. Non-object `systemPrompt: true` does NOT negotiate systemPrompt — falls back to first-turn prefix injection.
+    const legacy = await runScenario({
+      initResult: { agentCapabilities: { sessionCapabilities: { systemPrompt: true } } },
+      systemPromptText: "Session policy: legacy fallback."
+    });
+    expect(legacy.find(req => req.method === "session/new")!.params["systemPrompt"]).toBeUndefined();
+    const legacyPromptTexts = (legacy.find(req => req.method === "session/prompt")!.params["prompt"] as Array<{ text: string }>).map(b => b.text);
+    expect(legacyPromptTexts[0]).toBe("Session policy: legacy fallback.");
+    expect(legacyPromptTexts.some(t => t.includes("inspect-code"))).toBe(true);
+    expect(legacyPromptTexts.at(-1)).toBe("hello");
+
+    // 3. Confirmed `_meta.joko.contextSnapshot` succeeds and calls onApplied; unconfirmed snapshot fails closed.
+    const onApplied = vi.fn();
+    const snapOk = await runScenario({
+      initResult: { _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 4096 } } } },
+      sessionNewMeta: { joko: { contextSnapshot: { snapshotId: "snap-1" } } },
+      snapshotText: "Confirmed snapshot body",
+      systemPromptText: "Should not send when snapshot applies",
+      onApplied
+    });
+    expect(snapOk.find(req => req.method === "session/new")!.params["_meta"]).toEqual({
+      joko: { contextSnapshot: { version: 1, snapshotId: "snap-1", text: "Confirmed snapshot body" } }
+    });
+    expect(snapOk.find(req => req.method === "session/new")!.params["systemPrompt"]).toBeUndefined();
+    expect(snapOk.find(req => req.method === "session/prompt")!.params["prompt"]).toEqual([{ type: "text", text: "hello" }]);
+    expect(onApplied).toHaveBeenCalledWith("sess-native-1");
+
+    await expect(runScenario({
+      initResult: { _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 4096 } } } },
+      sessionNewMeta: { joko: { contextSnapshot: { snapshotId: "wrong-id" } } },
+      snapshotText: "Must fail closed when unconfirmed"
+    })).rejects.toThrow(/context snapshot/i);
+
+    // 4. Oversized snapshot falls back to append systemPrompt.
+    const oversized = await runScenario({
+      initResult: {
+        agentCapabilities: { sessionCapabilities: { systemPrompt: {} } },
+        _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 8 } } }
+      },
+      snapshotText: "This snapshot exceeds 8 UTF-8 bytes",
+      systemPromptText: "Fallback append prompt"
+    });
+    expect(oversized.find(req => req.method === "session/new")!.params["_meta"]).toBeUndefined();
+    expect(oversized.find(req => req.method === "session/new")!.params["systemPrompt"]).toMatchObject({ mode: "append" });
+
+    // 5. hostToolsOnly never sends systemPrompt or contextSnapshot even when advertised.
+    const isolated = await runScenario({
+      initResult: {
+        agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { systemPrompt: {} } },
+        _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 4096 } } }
+      },
+      snapshotText: "Must never leak in hostToolsOnly",
+      systemPromptText: "Must never leak in hostToolsOnly",
+      hostToolsOnly: true
+    });
+    const isolatedNew = isolated.find(req => req.method === "session/new")!;
+    expect(isolatedNew.params["systemPrompt"]).toBeUndefined();
+    expect(isolatedNew.params["_meta"]).toEqual({ joko: { hostToolsOnly: true, storageDirectory: root } });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
