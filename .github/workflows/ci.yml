@@ -1889,6 +1889,27 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/orchestrator exec vitest run src/remote-pi-broker-source.test.ts -t "keeps the exact child and replay alive across manager crash, then rotates relay authority" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/remote-pi-broker-regression.log"
 
+      - name: Verify the original window and trajectory path grants with the Windows driver
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
+        timeout-minutes: 7
+        shell: pwsh
+        env:
+          JOKO_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'joko-window-driver-0.23.2'
+          $zip = "$root.zip"
+          Invoke-WebRequest -Uri 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.23.2/cua-driver-rs-0.23.2-windows-x86_64.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'acb0e44ba75ccc2669186665182a01b9517a71a82e81625b4f9f555b455e7a05') {
+            throw 'Unexpected Computer driver archive digest'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          $driver = @(Get-ChildItem -LiteralPath $root -File -Recurse -Filter 'cua-driver.exe')
+          if ($driver.Count -ne 1) { throw 'Expected a single Computer driver' }
+          $env:JOKO_CI_WINDOW_DRIVER = $driver[0].FullName
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t 'captures the original Windows fixture'
+          exit $LASTEXITCODE
+
       - name: Run the affected Windows Desktop checks
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 5

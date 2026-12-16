@@ -1,3 +1,7 @@
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,7 +9,7 @@ import { join } from "node:path";
 import { COMPUTER_TOOL_PROVIDER_ID, type AdapterContext, type PromptInput } from "@joko/core";
 import { PermissionDecisionKind, ToolFileAction, readDocumentOutput } from "@joko/contracts";
 import { CredentialManager, CredentialVault, DocumentToolBridgeProvider, McpRouter, createInternalServer, createOrchestratorApplication, type OrchestratorConfig } from "@joko/orchestrator";
-import { ComputerToolBridgeProvider } from "@joko/orchestrator/testing";
+import { ComputerToolBridgeProvider, ComputerToolProvider } from "@joko/orchestrator/testing";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
@@ -183,7 +187,40 @@ it("delivers exact Word replacements through the authenticated task Tool bridge 
   }
 });
 
-it("binds external document and Computer paths to the authenticated owner input and current directory approvals", async () => {
+it("binds external document and Computer paths to the authenticated owner input and current directory approvals", () => verifyExternalPaths());
+
+interface WindowProbe {
+  readonly executablePath: string;
+  readonly pid: number;
+  readonly windowId: number;
+  verify(file: string): Promise<void>;
+}
+
+const executablePath = process.env.JOKO_CI_WINDOW_DRIVER;
+if (executablePath) it("captures the original Windows fixture through the released Computer driver and reauthorizes replay output", async () => {
+  expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);
+  const script = fileURLToPath(new URL("./computer-path-window.ps1", import.meta.url));
+  const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", script];
+  const target = spawn("powershell.exe", args, { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    const [handle] = await once(target.stdout, "data", { signal: AbortSignal.timeout(20_000) });
+    const windowId = Number(String(handle).trim());
+    expect(Number.isSafeInteger(windowId) && windowId > 0).toBe(true);
+    await verifyExternalPaths({ executablePath, pid: target.pid!, windowId, async verify(file) {
+      expect(target.exitCode).toBeNull();
+      const { stdout } = await promisify(execFile)("powershell.exe", [...args, "-VerifyImage", file], { windowsHide: true, timeout: 15_000 });
+      expect(stdout.trim()).toBe("verified");
+    } });
+  } finally {
+    if (target.exitCode === null && target.pid) {
+      const exited = once(target, "exit");
+      target.kill();
+      await exited;
+    }
+  }
+}, 150_000);
+
+async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
   let fixture: OrchestratorE2eFixture | undefined;
   try {
     fixture = await OrchestratorE2eFixture.start({
@@ -215,7 +252,9 @@ it("binds external document and Computer paths to the authenticated owner input 
           closeProductSession: async () => undefined,
           closeAll: async () => undefined
         };
-        const computer = new ComputerToolBridgeProvider({ provider: simulatedDriver as unknown as Provider, store, artifacts,
+        const provider = probe ? new ComputerToolProvider({ executablePath: probe.executablePath, allowedPids: [probe.pid], decorateCursor: false })
+          : simulatedDriver as unknown as Provider;
+        const computer = new ComputerToolBridgeProvider({ provider, store, artifacts,
           enabledForNewSessions: () => true });
         await computer.prepare();
         mcpRouter.registerBridgeToolProvider(computer);
@@ -240,11 +279,14 @@ it("binds external document and Computer paths to the authenticated owner input 
       authorization: `Bearer ${bridge.mcpBridge.token}`, requestId, sessionId, targetId, generation,
       serverId: "joko-document-tools", toolName, arguments: arguments_
     });
-    const screenshot = (path: string) => router.executeBridgeCall({
+    const computerCall = (name: string, args: Record<string, unknown>) => router.executeBridgeCall({
       authorization: `Bearer ${bridge.mcpBridge.token}`, requestId: randomUUID(), sessionId, targetId, generation,
       serverId: COMPUTER_TOOL_PROVIDER_ID, toolName: "call_tool",
-      arguments: { name: "get_window_state", args: { pid: 7, window_id: 2, screenshot_out_file: path } }
+      arguments: { name, args }
     });
+    const windowState = (path: string) => ({ pid: probe?.pid ?? 7, window_id: probe?.windowId ?? 2,
+      capture_mode: "vision", include_screenshot: true, screenshot_out_file: path });
+    const screenshot = (path: string) => computerCall("get_window_state", windowState(path));
     const failure = { isError: true, details: { mcpStructuredContent: { errorCode: "PATH_NOT_ALLOWED" } } };
     const screenshotPath = join(directory, "window.png");
     await expect(call("read_sheet", { path: oneShotInput })).resolves.toMatchObject(failure);
@@ -297,7 +339,27 @@ it("binds external document and Computer paths to the authenticated owner input 
     const approvedScreenshot = screenshot(screenshotPath);
     await answer(`Write\n${screenshotPath}`, PermissionDecisionKind.ALLOW_ONCE);
     await expect(approvedScreenshot).resolves.toMatchObject({ isError: false });
-    expect(await readFile(screenshotPath, "utf8")).toBe("window fixture bytes");
+    if (!probe) expect(await readFile(screenshotPath, "utf8")).toBe("window fixture bytes");
+    else {
+      await probe.verify(screenshotPath);
+      const recording = join(directory, "external-recording");
+      const turn = join(recording, "turn-001");
+      const replayed = join(directory, "second-capture.png");
+      await mkdir(turn, { recursive: true });
+      await writeFile(join(turn, "action.json"), JSON.stringify({ tool: "get_window_state", arguments: windowState(replayed) }));
+      const replay = () => computerCall("replay_trajectory", { dir: recording, delay_ms: 0 });
+      const refused = replay();
+      await answer(`Read\n${recording}`, PermissionDecisionKind.ALLOW_ONCE);
+      await answer(`Write\n${replayed}`, PermissionDecisionKind.DENY_ONCE);
+      await expect(refused).resolves.toMatchObject({ isError: true });
+      await expect(readFile(replayed)).rejects.toMatchObject({ code: "ENOENT" });
+      const allowed = replay();
+      await answer(`Read\n${recording}`, PermissionDecisionKind.ALLOW_ONCE);
+      await answer(`Write\n${replayed}`, PermissionDecisionKind.ALLOW_ONCE);
+      await expect(allowed).resolves.toMatchObject({ isError: false });
+      await probe.verify(replayed);
+      expect(open()).toHaveLength(0);
+    }
     const output = join(directory, "manual.docx");
     const writeArgs = { outPath: output, markdown: "# Approved document" };
     const writeId = randomUUID();
@@ -316,7 +378,7 @@ it("binds external document and Computer paths to the authenticated owner input 
   } finally {
     await fixture?.close();
   }
-});
+}
 
 it("advertises the document tool from the production application composition", async (context) => {
   const startedAt = performance.now();
