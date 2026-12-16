@@ -415,8 +415,23 @@ export interface RemoteHostStatusSnapshot {
   };
 }
 
+export type RemoteHostAgentProxy =
+  | {
+      readonly enabled: true;
+      readonly mode: "tunnel";
+      readonly localHost: "127.0.0.1" | "::1" | "localhost";
+      readonly localPort: number;
+      readonly remotePort: number;
+    }
+  | {
+      readonly enabled: true;
+      readonly mode: "env";
+      readonly proxyUrl: string;
+    };
+
 export interface RemoteHostRecord extends RemoteHostScope {
   readonly id: string;
+  readonly displayName?: string;
   readonly hostname: string;
   readonly port: number;
   readonly user: string;
@@ -427,6 +442,7 @@ export interface RemoteHostRecord extends RemoteHostScope {
   /** Opaque identifier only; credential material belongs in the credential channel. */
   readonly credentialReferenceId?: string;
   readonly nodeKey?: RemoteHostNodeKey;
+  readonly agentProxy?: RemoteHostAgentProxy;
   readonly trust?: RemoteHostTrustPin;
   readonly status: RemoteHostStatusSnapshot;
   readonly createdAt: UnixMillis;
@@ -436,6 +452,7 @@ export interface RemoteHostRecord extends RemoteHostScope {
 
 export interface CreateRemoteHostInput extends RemoteHostScope {
   readonly id: string;
+  readonly displayName?: string;
   readonly hostname: string;
   readonly port?: number;
   readonly user: string;
@@ -444,12 +461,15 @@ export interface CreateRemoteHostInput extends RemoteHostScope {
   readonly authenticationMode?: RemoteHostAuthenticationMode;
   readonly credentialReferenceId?: string;
   readonly nodeKey?: RemoteHostNodeKey;
+  readonly agentProxy?: RemoteHostAgentProxy;
   readonly createdAt?: UnixMillis;
 }
 
 export interface UpdateRemoteHostInput extends RemoteHostScope {
   readonly id: string;
   readonly expectedRevision: bigint;
+  /** Null or empty clears custom display name; undefined keeps it unchanged. */
+  readonly displayName?: string | null;
   readonly hostname?: string;
   readonly port?: number;
   readonly user?: string;
@@ -459,6 +479,8 @@ export interface UpdateRemoteHostInput extends RemoteHostScope {
   readonly credentialReferenceId?: string | null;
   /** Null explicitly clears the node identity; undefined keeps it unchanged. */
   readonly nodeKey?: RemoteHostNodeKey | null;
+  /** Null explicitly clears the agent proxy; undefined keeps it unchanged. */
+  readonly agentProxy?: RemoteHostAgentProxy | null;
   readonly updatedAt?: UnixMillis;
 }
 

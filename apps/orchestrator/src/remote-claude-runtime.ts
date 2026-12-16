@@ -331,6 +331,7 @@ export class RemoteClaudeRuntimeResolver implements ClaudeRemoteRuntimePort {
       workspaceAuthority,
       authorizedWorkspaceRoot: effectiveWorkspaceRoot,
       ...(directoryAuthority === undefined ? {} : { verifyWorkspace: directoryAuthority.verifyExact }),
+      ...(authority.agentProxyEnv === undefined ? {} : { agentProxyEnv: authority.agentProxyEnv }),
       assertCurrent,
       assertRetirementCurrent,
       assertForwardingCurrent: authority.assertForwardingCurrent
@@ -446,6 +447,7 @@ interface RemoteClaudeSdkRuntimeOptions {
   readonly workspaceAuthority: string;
   readonly authorizedWorkspaceRoot: string;
   readonly verifyWorkspace?: (signal?: AbortSignal) => Promise<void>;
+  readonly agentProxyEnv?: Readonly<Record<string, string>>;
   readonly assertCurrent: () => void;
   readonly assertRetirementCurrent: () => void;
   readonly assertForwardingCurrent: () => void;
@@ -1019,13 +1021,22 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
     readonly params: ClaudeSdkQueryParams;
     readonly forward?: RemoteReverseForwardHandle;
   }> {
-    const raw = params.options.env["ANTHROPIC_BASE_URL"];
-    if (raw === undefined) return { params };
+    const withProxyParams: ClaudeSdkQueryParams = this.#options.agentProxyEnv === undefined
+      ? params
+      : {
+          ...params,
+          options: {
+            ...params.options,
+            env: { ...this.#options.agentProxyEnv, ...params.options.env }
+          }
+        };
+    const raw = withProxyParams.options.env["ANTHROPIC_BASE_URL"];
+    if (raw === undefined) return { params: withProxyParams };
     let url: URL;
     try { url = new URL(raw); }
     catch { throw runtimeFault("provider_route_invalid", false); }
     const localDestinationHost = url.hostname === "[::1]" ? "::1" : url.hostname;
-    if (localDestinationHost !== "127.0.0.1" && localDestinationHost !== "::1" && localDestinationHost !== "localhost") return { params };
+    if (localDestinationHost !== "127.0.0.1" && localDestinationHost !== "::1" && localDestinationHost !== "localhost") return { params: withProxyParams };
     const forwarding = this.#options.forwarding;
     if (forwarding === undefined) {
       throw runtimeFault("provider_forwarding_unavailable", false);
@@ -1046,10 +1057,10 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
       remoteUrl.port = String(forward.remotePort);
       return {
         params: {
-          ...params,
+          ...withProxyParams,
           options: {
-            ...params.options,
-            env: { ...params.options.env, ANTHROPIC_BASE_URL: remoteUrl.toString().replace(/\/$/u, url.pathname === "/" ? "" : "/") }
+            ...withProxyParams.options,
+            env: { ...withProxyParams.options.env, ANTHROPIC_BASE_URL: remoteUrl.toString().replace(/\/$/u, url.pathname === "/" ? "" : "/") }
           }
         },
         forward

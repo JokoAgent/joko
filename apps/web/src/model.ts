@@ -537,12 +537,14 @@ export interface RemoteHostView {
   readonly targetId: string;
   readonly id: string;
   readonly hostname: string;
+  readonly displayName?: string;
   readonly port: number;
   readonly user: string;
   readonly source: "manual" | "sshConfig";
   readonly authentication: RemoteHostAuthenticationView;
   readonly credentialReferenceId?: string;
   readonly nodeKey?: { readonly id: string; readonly expectedFingerprint: string };
+  readonly agentProxy?: RemoteHostAgentProxyView;
   readonly trust?: {
     readonly algorithm: string;
     readonly sha256Fingerprint: string;
@@ -618,14 +620,30 @@ export interface SshKeyInstallCommandDraft {
   readonly shell: "posix" | "powershell";
 }
 
+export type RemoteHostAgentProxyView =
+  | {
+      readonly enabled: true;
+      readonly mode: "tunnel";
+      readonly localHost: "127.0.0.1" | "::1" | "localhost";
+      readonly localPort: number;
+      readonly remotePort: number;
+    }
+  | {
+      readonly enabled: true;
+      readonly mode: "env";
+      readonly proxyUrl: string;
+    };
+
 export interface RemoteHostDraft {
   readonly id: string;
+  readonly displayName?: string;
   readonly hostname: string;
   readonly port: number;
   readonly user: string;
   readonly authentication: RemoteHostAuthenticationView;
   readonly credentialReferenceId?: string;
   readonly nodeKey?: { readonly id: string; readonly expectedFingerprint: string };
+  readonly agentProxy?: RemoteHostAgentProxyView | null;
   readonly reviewedTrust?: RemoteHostKeyIdentityView & { readonly expectedTargetRevision: bigint; readonly requestId: string };
 }
 

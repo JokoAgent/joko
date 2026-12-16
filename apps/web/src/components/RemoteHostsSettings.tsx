@@ -253,8 +253,8 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
         <div className="remote-host-row__identity">
           <Server aria-hidden="true" />
           <span>
-            <strong>{host.id}</strong>
-            <small>{host.user}@{host.hostname}:{host.port} · {t(`settings.remoteHosts.${host.authentication}`)}</small>
+            <strong>{host.displayName ?? host.id}</strong>
+            <small>{host.displayName && host.displayName !== host.id ? `${host.id} · ` : ""}{host.user}@{host.hostname}:{host.port} · {t(`settings.remoteHosts.${host.authentication}`)}{host.agentProxy ? ` · ${host.agentProxy.mode === "tunnel" ? t("settings.remoteHosts.agentProxyTunnelBadge", { port: host.agentProxy.remotePort }) : t("settings.remoteHosts.agentProxyEnvBadge")}` : ""}</small>
             {host.trust !== undefined && <small className="remote-host-fingerprint"><Fingerprint aria-hidden="true" />{host.trust.algorithm} · {host.trust.sha256Fingerprint}</small>}
             {host.status.failure !== undefined && <small className="remote-host-failure">{host.status.failure.code === "nodeKeyChanged" || host.status.failure.code === "nodeKeyUnavailable" ? t(`settings.remoteHosts.failure.${host.status.failure.code}`) : t("settings.remoteHosts.failure", { code: host.status.failure.code })}</small>}
           </span>
@@ -621,7 +621,7 @@ function RemoteWorkspaceBinding({ api, target, sourceTargetName, hosts, capabili
       {sshBinding !== undefined && <Button disabled={!ready || busy || conflict} onClick={() => submit({ kind: "serviceNode" })}>{t("settings.remoteHosts.useServiceNode")}</Button>}
     </div>
     <div className="remote-workspace-binding__fields">
-      <label className="field"><span>{t("settings.remoteHosts.host")}</span><SelectControl disabled={busy} value={hostId} onChange={(event) => updateDraft({ ...draft, hostId: event.target.value, dirty: true, submitted: undefined })}><option value="">{t("settings.remoteHosts.selectHost")}</option>{hostId !== "" && !selectedReady && <option value={hostId} disabled>{hostId} · {t("settings.remoteHosts.hostUnavailable")}</option>}{bindable.map((host) => <option key={host.id} value={host.id}>{host.id}</option>)}</SelectControl></label>
+      <label className="field"><span>{t("settings.remoteHosts.host")}</span><SelectControl disabled={busy} value={hostId} onChange={(event) => updateDraft({ ...draft, hostId: event.target.value, dirty: true, submitted: undefined })}><option value="">{t("settings.remoteHosts.selectHost")}</option>{hostId !== "" && !selectedReady && <option value={hostId} disabled>{hostId} · {t("settings.remoteHosts.hostUnavailable")}</option>}{bindable.map((host) => <option key={host.id} value={host.id}>{host.displayName ? `${host.displayName} (${host.id})` : host.id}</option>)}</SelectControl></label>
       <label className="field"><span>{t("settings.remoteHosts.workspaceRoot")}</span><input disabled={busy} value={workspaceRoot} onChange={(event) => updateDraft({ ...draft, workspaceRoot: event.target.value, dirty: true, submitted: undefined })} placeholder="/home/user/project" /></label>
       <Button disabled={!ready || busy || conflict || !transportsReady || !selectedReady} onClick={() => {
         const path = workspaceRoot.trim();
@@ -669,6 +669,26 @@ function RemoteHostEditor({ instance, isCurrent, available, credentials, onSaved
   const { host, targetId, api } = instance;
   const [draft, setDraft] = useState<RemoteHostDraft>(() => instance.initial ?? hostDraft(host));
   const [privateKey, setPrivateKey] = useState("");
+  const [proxyMode, setProxyMode] = useState<"disabled" | "tunnel" | "env">(() =>
+    (instance.initial ?? hostDraft(host)).agentProxy?.mode ?? "disabled"
+  );
+  const [proxyLocalHost, setProxyLocalHost] = useState<"127.0.0.1" | "::1" | "localhost">(() => {
+    const existing = (instance.initial ?? hostDraft(host)).agentProxy;
+    return existing?.mode === "tunnel" ? existing.localHost : "127.0.0.1";
+  });
+  const [proxyLocalPort, setProxyLocalPort] = useState<number>(() => {
+    const existing = (instance.initial ?? hostDraft(host)).agentProxy;
+    return existing?.mode === "tunnel" ? existing.localPort : 7890;
+  });
+  const [proxyRemotePort, setProxyRemotePort] = useState<number>(() => {
+    const existing = (instance.initial ?? hostDraft(host)).agentProxy;
+    return existing?.mode === "tunnel" ? existing.remotePort : 17893;
+  });
+  const [proxyUrl, setProxyUrl] = useState<string>(() => {
+    const existing = (instance.initial ?? hostDraft(host)).agentProxy;
+    return existing?.mode === "env" ? existing.proxyUrl : "";
+  });
+  const [proxyDirty, setProxyDirty] = useState(false);
   const [nodeKeyReady, setNodeKeyReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [retired, setRetired] = useState(false);
@@ -685,8 +705,13 @@ function RemoteHostEditor({ instance, isCurrent, available, credentials, onSaved
     else instance.scope.abort.signal.addEventListener("abort", retire, { once: true });
     return () => { attemptRef.current?.abort(); instance.scope.abort.signal.removeEventListener("abort", retire); };
   }, [instance]);
+  const proxyValid = proxyMode === "disabled"
+    || (proxyMode === "tunnel"
+      && Number.isInteger(proxyLocalPort) && proxyLocalPort >= 1 && proxyLocalPort <= 65_535
+      && Number.isInteger(proxyRemotePort) && proxyRemotePort >= 1_024 && proxyRemotePort <= 65_535)
+    || (proxyMode === "env" && isValidAgentProxyUrlInput(proxyUrl));
   const valid = draft.id.trim() !== "" && draft.hostname.trim() !== "" && draft.user.trim() !== "" &&
-    Number.isInteger(draft.port) && draft.port > 0 && draft.port <= 65_535 &&
+    Number.isInteger(draft.port) && draft.port > 0 && draft.port <= 65_535 && proxyValid &&
     (draft.authentication === "systemAgent" || draft.authentication === "nodeKey" && nodeKeyReady || draft.authentication === "privateKey" && (privateKey.trim() !== "" || draft.credentialReferenceId !== undefined));
   const close = (): void => {
     attemptRef.current?.abort();
@@ -699,7 +724,18 @@ function RemoteHostEditor({ instance, isCurrent, available, credentials, onSaved
     const attempt = new AbortController(); attemptRef.current = attempt;
     const current = (): boolean => !attempt.signal.aborted && attemptRef.current === attempt && isCurrent();
     setSaving(true); setError(undefined);
-    void saveRemoteHostDraft({ controller: api, targetId, host, draft, privateKey, context: {
+    const nextAgentProxy = !proxyDirty && host !== undefined
+      ? draft.agentProxy
+      : proxyMode === "disabled"
+        ? (host?.agentProxy !== undefined ? null : undefined)
+        : proxyMode === "env"
+          ? { enabled: true as const, mode: "env" as const, proxyUrl: proxyUrl.trim() }
+          : { enabled: true as const, mode: "tunnel" as const, localHost: proxyLocalHost, localPort: proxyLocalPort, remotePort: proxyRemotePort };
+    const submissionDraft: RemoteHostDraft = {
+      ...draft,
+      ...(nextAgentProxy === undefined ? {} : { agentProxy: nextAgentProxy })
+    };
+    void saveRemoteHostDraft({ controller: api, targetId, host, draft: submissionDraft, privateKey, context: {
       signal: attempt.signal, isCurrent: current,
       onCredentialSaved: credentialReferenceId => {
         if (current()) { setDraft(value => ({ ...value, credentialReferenceId })); setPrivateKey(""); }
@@ -719,6 +755,7 @@ function RemoteHostEditor({ instance, isCurrent, available, credentials, onSaved
       <fieldset disabled={disabled} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
       <div className="settings-form__grid">
         <label className="field"><span>{t("settings.remoteHosts.alias")}</span><input required disabled={host !== undefined} readOnly={draft.reviewedTrust !== undefined} value={draft.id} maxLength={128} onChange={(event) => setDraft((current) => ({ ...current, id: event.target.value }))} /></label>
+        <label className="field"><span>{t("settings.remoteHosts.displayName")}</span><input value={draft.displayName ?? ""} maxLength={128} placeholder={t("settings.remoteHosts.displayNamePlaceholder")} onChange={(event) => setDraft((current) => ({ ...current, displayName: event.target.value }))} /></label>
         <label className="field"><span>{t("settings.remoteHosts.hostname")}</span><input required readOnly={draft.reviewedTrust !== undefined} value={draft.hostname} maxLength={253} onChange={(event) => setDraft((current) => ({ ...current, hostname: event.target.value }))} /></label>
         <label className="field"><span>{t("settings.remoteHosts.port")}</span><input required readOnly={draft.reviewedTrust !== undefined} type="number" min={1} max={65535} value={draft.port} onChange={(event) => setDraft((current) => ({ ...current, port: Number(event.target.value) }))} /></label>
         <label className="field"><span>{t("settings.remoteHosts.user")}</span><input required readOnly={draft.reviewedTrust !== undefined} value={draft.user} maxLength={128} onChange={(event) => setDraft((current) => ({ ...current, user: event.target.value }))} /></label>
@@ -730,6 +767,13 @@ function RemoteHostEditor({ instance, isCurrent, available, credentials, onSaved
           <label className="field settings-form__wide"><span>{t("settings.remoteHosts.savedKey")}</span><SelectControl value={draft.credentialReferenceId ?? ""} onChange={(event) => setDraft((current) => ({ ...current, credentialReferenceId: event.target.value || undefined }))}><option value="">{t("settings.remoteHosts.newKey")}</option>{draft.credentialReferenceId !== undefined && !credentials.some(credential => credential.id === draft.credentialReferenceId) && <option value={draft.credentialReferenceId}>{t("settings.remoteHosts.selectedKey")}</option>}{credentials.map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}</SelectControl></label>
           <label className="field settings-form__wide"><span>{t("settings.remoteHosts.privateKeyValue")}</span><textarea value={privateKey} autoComplete="off" spellCheck={false} rows={6} onChange={(event) => setPrivateKey(event.target.value)} placeholder={draft.credentialReferenceId === undefined ? t("settings.remoteHosts.privateKeyRequired") : t("settings.remoteHosts.privateKeyOptional")} /></label>
         </>}
+        <label className="field settings-form__wide"><span>{t("settings.remoteHosts.agentProxy")}</span><SelectControl value={proxyMode} onChange={(event) => { setProxyDirty(true); setProxyMode(event.target.value as "disabled" | "tunnel" | "env"); }}><option value="disabled">{t("settings.remoteHosts.agentProxyDisabled")}</option><option value="tunnel">{t("settings.remoteHosts.agentProxyTunnel")}</option><option value="env">{t("settings.remoteHosts.agentProxyEnv")}</option></SelectControl></label>
+        {proxyMode === "tunnel" && <>
+          <label className="field"><span>{t("settings.remoteHosts.agentProxyLocalHost")}</span><SelectControl value={proxyLocalHost} onChange={(event) => { setProxyDirty(true); setProxyLocalHost(event.target.value as "127.0.0.1" | "::1" | "localhost"); }}><option value="127.0.0.1">127.0.0.1</option><option value="localhost">localhost</option><option value="::1">::1</option></SelectControl></label>
+          <label className="field"><span>{t("settings.remoteHosts.agentProxyLocalPort")}</span><input type="number" min={1} max={65535} value={proxyLocalPort} onChange={(event) => { setProxyDirty(true); setProxyLocalPort(Number(event.target.value)); }} /></label>
+          <label className="field"><span>{t("settings.remoteHosts.agentProxyRemotePort")}</span><input type="number" min={1024} max={65535} value={proxyRemotePort} onChange={(event) => { setProxyDirty(true); setProxyRemotePort(Number(event.target.value)); }} /></label>
+        </>}
+        {proxyMode === "env" && <label className="field settings-form__wide"><span>{t("settings.remoteHosts.agentProxyUrl")}</span><input value={proxyUrl} maxLength={2048} placeholder={t("settings.remoteHosts.agentProxyUrlPlaceholder")} onChange={(event) => { setProxyDirty(true); setProxyUrl(event.target.value); }} /></label>}
       </div>
       </fieldset>
       <div className="modal__actions"><Button type="submit" tone="primary" disabled={disabled || !valid}>{t(draft.reviewedTrust ? "settings.setupSsh.confirmTrust" : "common.save")}</Button></div>
@@ -779,17 +823,33 @@ export async function saveRemoteHostDraft(input: {
     : input.controller.updateRemoteHost(input.targetId, input.host.id, input.host.revision, draft);
 }
 
+function isValidAgentProxyUrlInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/u.test(trimmed) || trimmed.includes("'") || trimmed.includes('"')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "socks5:" || parsed.protocol === "socks5h:")
+      && parsed.hostname.length > 0
+      && !parsed.username
+      && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
 function hostDraft(host: RemoteHostView | undefined): RemoteHostDraft {
   return host === undefined
     ? { id: "", hostname: "", port: 22, user: "", authentication: "systemAgent" }
     : {
         id: host.id,
+        ...(host.displayName === undefined ? {} : { displayName: host.displayName }),
         hostname: host.hostname,
         port: host.port,
         user: host.user,
         authentication: host.authentication,
         ...(host.nodeKey === undefined ? {} : { nodeKey: host.nodeKey }),
-        ...(host.credentialReferenceId === undefined ? {} : { credentialReferenceId: host.credentialReferenceId })
+        ...(host.credentialReferenceId === undefined ? {} : { credentialReferenceId: host.credentialReferenceId }),
+        ...(host.agentProxy === undefined ? {} : { agentProxy: host.agentProxy })
       };
 }
 

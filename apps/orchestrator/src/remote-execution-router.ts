@@ -37,6 +37,7 @@ export interface RemoteProcessAuthority {
   readonly pathStyle: "posix" | "win32";
   readonly processes: RemoteProcessTransportPort;
   readonly forwarding?: RemoteForwardingTransportPort;
+  readonly agentProxyEnv?: Readonly<Record<string, string>>;
   assertCurrent(): void;
   assertForwardingCurrent(): void;
 }
@@ -64,6 +65,7 @@ export interface RemoteWorkspaceAuthority {
   readonly files: RemoteFileTransportPort;
   readonly processes: RemoteProcessTransportPort;
   readonly forwarding?: RemoteForwardingTransportPort;
+  readonly agentProxyEnv?: Readonly<Record<string, string>>;
   assertCurrent(): void;
   assertFilesCurrent(): void;
   assertForwardingCurrent(): void;
@@ -143,6 +145,7 @@ export class RemoteExecutionRouter {
         ...(captured.lease.capabilities.tcpForwarding && captured.lease.forwarding !== undefined
           ? { forwarding: captured.lease.forwarding }
           : {}),
+        ...(captured.agentProxyEnv === undefined ? {} : { agentProxyEnv: captured.agentProxyEnv }),
         assertCurrent: () => { captured.assertCurrent(); captured.assertFilesCurrent(); },
         assertFilesCurrent: captured.assertFilesCurrent,
         assertForwardingCurrent: captured.assertForwardingCurrent
@@ -194,6 +197,7 @@ export class RemoteExecutionRouter {
         ...(captured.lease.capabilities.tcpForwarding && captured.lease.forwarding !== undefined
           ? { forwarding: captured.lease.forwarding }
           : {}),
+        ...(captured.agentProxyEnv === undefined ? {} : { agentProxyEnv: captured.agentProxyEnv }),
         assertCurrent: captured.assertCurrent,
         assertForwardingCurrent: captured.assertForwardingCurrent
       });

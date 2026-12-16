@@ -59,10 +59,29 @@ export class VisualRemoteHostFixture {
   refreshRemoteHostCatalog = async (targetId: string): Promise<readonly RemoteHostView[]> => { this.publish(targetId); return this.listRemoteHosts(targetId); };
   createRemoteHost = async (targetId: string, draft: RemoteHostDraft): Promise<RemoteHostView> => {
     if (this.catalog(targetId).has(draft.id)) throw new Error("The host alias already exists.");
-    const host: RemoteHostView = { ...draft, targetId, source: "manual", autoConnect: false, autoConnectRevision: 1n, revision: 1n, status: { state: "disconnected", changedAt: 1 } };
+    const { agentProxy, ...rest } = draft;
+    const host: RemoteHostView = {
+      ...rest,
+      ...(agentProxy ? { agentProxy } : {}),
+      targetId,
+      source: "manual",
+      autoConnect: false,
+      autoConnectRevision: 1n,
+      revision: 1n,
+      status: { state: "disconnected", changedAt: 1 }
+    };
     this.catalog(targetId).set(host.id, host); this.publish(targetId); return host;
   };
-  updateRemoteHost = async (targetId: string, hostId: string, revision: bigint, draft: RemoteHostDraft): Promise<RemoteHostView> => this.change(targetId, hostId, revision, host => ({ ...host, ...draft, id: hostId }));
+  updateRemoteHost = async (targetId: string, hostId: string, revision: bigint, draft: RemoteHostDraft): Promise<RemoteHostView> =>
+    this.change(targetId, hostId, revision, host => {
+      const { agentProxy, ...rest } = draft;
+      const next: RemoteHostView = { ...host, ...rest, id: hostId };
+      if (agentProxy === null) {
+        const { agentProxy: _cleared, ...withoutProxy } = next;
+        return withoutProxy;
+      }
+      return agentProxy === undefined ? next : { ...next, agentProxy };
+    });
   deleteRemoteHost = async (targetId: string, hostId: string, revision: bigint): Promise<void> => { this.requireHost(targetId, hostId, revision); this.catalog(targetId).delete(hostId); this.publish(targetId); };
   setRemoteHostAutoConnect: AppController["setRemoteHostAutoConnect"] = async (targetId, hostId, expectedHostRevision, expectedAutoConnectRevision, enabled) => {
     const host = this.requireHost(targetId, hostId, expectedHostRevision);

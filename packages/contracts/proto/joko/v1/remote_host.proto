@@ -293,6 +293,21 @@ message RemoteHostStatusSnapshot {
   RemoteHostFailure failure = 3;
 }
 
+enum RemoteHostAgentProxyMode {
+  REMOTE_HOST_AGENT_PROXY_MODE_UNSPECIFIED = 0;
+  REMOTE_HOST_AGENT_PROXY_MODE_TUNNEL = 1;
+  REMOTE_HOST_AGENT_PROXY_MODE_ENV = 2;
+}
+
+message RemoteHostAgentProxy {
+  bool enabled = 1;
+  RemoteHostAgentProxyMode mode = 2;
+  string local_host = 3;
+  uint32 local_port = 4;
+  uint32 remote_port = 5;
+  string proxy_url = 6;
+}
+
 message RemoteHost {
   string target_id = 1;
   string host_id = 2;
@@ -311,6 +326,8 @@ message RemoteHost {
   SshKeyReference node_key = 14;
   optional bool auto_connect = 15;
   Revision auto_connect_revision = 16;
+  optional string display_name = 17;
+  RemoteHostAgentProxy agent_proxy = 18;
 }
 
 message GetRemoteHostCapabilitiesRequest {
@@ -450,6 +467,8 @@ message CreateRemoteHostRequest {
   // An explicitly reviewed pin from a paired source or the receiving owner.
   // A new node-owned key and receiving Target revision are required.
   ReviewedRemoteHostTrust reviewed_trust = 10;
+  optional string display_name = 11;
+  RemoteHostAgentProxy agent_proxy = 12;
 }
 
 message ReviewedRemoteHostTrust {
@@ -473,6 +492,9 @@ message UpdateRemoteHostRequest {
   Revision expected_revision = 7;
   RemoteHostAuthenticationMode authentication_mode = 8;
   SshKeyReference node_key = 9;
+  optional string display_name = 10;
+  optional bool update_agent_proxy = 11;
+  RemoteHostAgentProxy agent_proxy = 12;
 }
 
 message UpdateRemoteHostResponse {

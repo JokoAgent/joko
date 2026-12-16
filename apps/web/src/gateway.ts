@@ -375,6 +375,7 @@ import {
   ReviewFailureCode,
   ReviewRunState,
   ReviewTargetKind,
+  RemoteHostAgentProxyMode,
   RemoteHostAuthenticationMode,
   RemoteBackendRuntimeFailureCode,
   RemoteBackendRuntimeInstallPhase,
@@ -12687,6 +12688,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       requestId: draft.reviewedTrust?.requestId ?? randomUuid(),
       targetId,
       hostId: draft.id.trim() || randomUuid(),
+      ...(draft.displayName !== undefined && draft.displayName.trim() !== ""
+        ? { displayName: draft.displayName.trim() }
+        : {}),
       hostname: draft.hostname.trim(),
       port: draft.port,
       user: draft.user.trim(),
@@ -12698,7 +12702,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       } } : {}),
       ...(draft.authentication === "privateKey"
         ? { credentialReferenceId: draft.credentialReferenceId?.trim() ?? "" }
-        : {})
+        : {}),
+      ...(draft.agentProxy ? { agentProxy: protoRemoteHostAgentProxy(draft.agentProxy) } : {})
     }, remoteHostRpcOptions(this.#abort?.signal));
     return requireRemoteHost(response.host);
   }
@@ -12735,6 +12740,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const response = await client.updateRemoteHost({
       targetId,
       hostId,
+      ...(draft.displayName !== undefined ? { displayName: draft.displayName.trim() } : {}),
       hostname: draft.hostname.trim(),
       port: draft.port,
       user: draft.user.trim(),
@@ -12742,6 +12748,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(draft.authentication === "nodeKey" ? { nodeKey: draft.nodeKey } : {}),
       ...(draft.authentication === "privateKey"
         ? { credentialReferenceId: draft.credentialReferenceId?.trim() ?? "" }
+        : {}),
+      ...(draft.agentProxy !== undefined
+        ? {
+            updateAgentProxy: true,
+            ...(draft.agentProxy ? { agentProxy: protoRemoteHostAgentProxy(draft.agentProxy) } : {})
+          }
         : {}),
       expectedRevision: { value: expectedRevision }
     }, remoteHostRpcOptions(this.#abort?.signal));
@@ -23511,12 +23523,16 @@ function mapRemoteHost(host: ProtoRemoteHost): RemoteHostView {
   )) {
     throw new GatewayError("Orchestrator returned an incomplete Remote Host trust pin.");
   }
+  const displayName = host.displayName?.trim();
+  const agentProxy = mapRemoteHostAgentProxy(host.agentProxy);
   return {
     targetId: host.targetId,
     id: host.hostId,
+    ...(displayName && displayName !== host.hostId ? { displayName } : {}),
     hostname: host.hostname,
     port: host.port,
     user: host.user,
+    ...(agentProxy === undefined ? {} : { agentProxy }),
     source: host.source === RemoteHostSource.MANUAL
       ? "manual"
       : host.source === RemoteHostSource.SSH_CONFIG
@@ -23574,6 +23590,50 @@ function remoteHostFailureCode(value: RemoteHostFailureCode): string {
     case RemoteHostFailureCode.HOST_KEY_STORE_WRITE_FAILED: return "hostKeyStoreWriteFailed";
     default: throw new GatewayError("Orchestrator returned an unknown Remote Host failure code.");
   }
+}
+
+function mapRemoteHostAgentProxy(
+  value: ProtoRemoteHost["agentProxy"]
+): RemoteHostView["agentProxy"] | undefined {
+  if (value === undefined || !value.enabled) return undefined;
+  if (value.mode === RemoteHostAgentProxyMode.ENV) {
+    const proxyUrl = value.proxyUrl.trim();
+    if (proxyUrl === "") return undefined;
+    return { enabled: true, mode: "env", proxyUrl };
+  }
+  if (value.mode === RemoteHostAgentProxyMode.TUNNEL) {
+    const localHost = value.localHost.trim();
+    if ((localHost !== "127.0.0.1" && localHost !== "::1" && localHost !== "localhost")
+      || value.localPort < 1 || value.localPort > 65_535
+      || value.remotePort < 1_024 || value.remotePort > 65_535) {
+      return undefined;
+    }
+    return {
+      enabled: true,
+      mode: "tunnel",
+      localHost,
+      localPort: value.localPort,
+      remotePort: value.remotePort
+    };
+  }
+  return undefined;
+}
+
+function protoRemoteHostAgentProxy(value: NonNullable<RemoteHostDraft["agentProxy"]>) {
+  if (value.mode === "env") {
+    return {
+      enabled: true,
+      mode: RemoteHostAgentProxyMode.ENV,
+      proxyUrl: value.proxyUrl.trim()
+    };
+  }
+  return {
+    enabled: true,
+    mode: RemoteHostAgentProxyMode.TUNNEL,
+    localHost: value.localHost,
+    localPort: value.localPort,
+    remotePort: value.remotePort
+  };
 }
 
 function protoRemoteHostAuthentication(value: RemoteHostDraft["authentication"]): RemoteHostAuthenticationMode {

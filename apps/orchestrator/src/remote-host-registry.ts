@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { RemoteAgentProxyManager, wrapRemoteProcessesWithProxyEnv } from "./remote-agent-proxy.js";
 
 import {
   AgentAuthConnectorFailure,
@@ -118,6 +119,7 @@ export class RemoteHostRegistry {
   readonly #sshConfig: SshConfigFilePort | undefined;
   readonly #defaultSshUser: string | undefined;
   readonly #controllers = new Map<string, ManagedController>();
+  readonly #agentProxy = new RemoteAgentProxyManager();
   #reconnects: Map<string, AbortController> | undefined = new Map();
   readonly #trustReviews = new Map<string, {
     readonly connectionId: string;
@@ -509,14 +511,16 @@ export class RemoteHostRegistry {
     readonly hostRevision: bigint;
     readonly leaseGeneration: number;
     readonly lease: RemoteSshTransportLease;
+    readonly agentProxyEnv?: Readonly<Record<string, string>>;
     readonly assertCurrent: () => void;
     readonly assertFilesCurrent: () => void;
     readonly assertForwardingCurrent: () => void;
   }> {
-    const { host, lease } = await this.transports(targetId, id, signal);
+    const { host, lease: rawLease } = await this.transports(targetId, id, signal);
     const managed = this.#controllers.get(controllerKey(targetId, id));
     if (managed === undefined) throw new RemoteSshError("CONNECTION_FAILED", "The SSH process authority is unavailable.", false);
     const leaseGeneration = managed.controller.transportGeneration(managed.scope);
+    const rawProcesses = rawLease.processes;
     const assertCurrent = (): void => {
       this.assertOpen();
       if (this.get(targetId, id).revision !== host.revision || this.#controllers.get(controllerKey(targetId, id)) !== managed
@@ -524,26 +528,43 @@ export class RemoteHostRegistry {
         throw new RemoteSshError("CONNECTION_FAILED", "The SSH process authority changed. Reopen the remote runtime.", false);
       }
       const current = managed.controller.transports(managed.scope);
-      if (!current.capabilities.processStreaming || current.processes === undefined || current.processes !== lease.processes) {
+      if (!current.capabilities.processStreaming || current.processes === undefined || current.processes !== rawProcesses) {
         throw new RemoteSshError("CONNECTION_FAILED", "The SSH process-stream capability is no longer active.", false);
       }
     };
     const assertFilesCurrent = (): void => {
       assertCurrent();
       const current = managed.controller.transports(managed.scope);
-      if (!current.capabilities.fileTransfer || current.files === undefined || current.files !== lease.files) {
+      if (!current.capabilities.fileTransfer || current.files === undefined || current.files !== rawLease.files) {
         throw new RemoteSshError("CONNECTION_FAILED", "The SSH file capability is no longer active.", false);
       }
     };
     const assertForwardingCurrent = (): void => {
       assertCurrent();
       const current = managed.controller.transports(managed.scope);
-      if (!current.capabilities.tcpForwarding || current.forwarding === undefined || current.forwarding !== lease.forwarding) {
+      if (!current.capabilities.tcpForwarding || current.forwarding === undefined || current.forwarding !== rawLease.forwarding) {
         throw new RemoteSshError("CONNECTION_FAILED", "The SSH reverse-forwarding capability is no longer active.", false);
       }
     };
     assertCurrent();
-    return Object.freeze({ host, hostRevision: host.revision, leaseGeneration, lease, assertCurrent, assertFilesCurrent, assertForwardingCurrent });
+    const agentProxyEnv = await this.#agentProxy.ensureProxyEnv(host, rawLease, leaseGeneration, signal);
+    assertCurrent();
+    const lease: RemoteSshTransportLease = agentProxyEnv !== undefined && rawProcesses !== undefined
+      ? Object.freeze({
+          ...rawLease,
+          processes: wrapRemoteProcessesWithProxyEnv(rawProcesses, agentProxyEnv)
+        })
+      : rawLease;
+    return Object.freeze({
+      host,
+      hostRevision: host.revision,
+      leaseGeneration,
+      lease,
+      ...(agentProxyEnv === undefined ? {} : { agentProxyEnv }),
+      assertCurrent,
+      assertFilesCurrent,
+      assertForwardingCurrent
+    });
   }
 
   async disconnect(targetId: string, id: string, expectedRevision: bigint): Promise<RemoteHostRecord> {
@@ -552,6 +573,7 @@ export class RemoteHostRegistry {
     assertRevision(current, expectedRevision);
     const key = controllerKey(targetId, id);
     this.#reconnects?.get(key)?.abort();
+    await this.#agentProxy.closeHost(targetId, id);
     const managed = this.#controllers.get(key);
     if (managed !== undefined) {
       await managed.controller.disconnect(scopeOf(current));
@@ -572,6 +594,7 @@ export class RemoteHostRegistry {
     this.#reconnects = undefined;
     for (const recovery of reconnects?.values() ?? []) recovery.abort();
     const autoConnectFlight = this.#autoConnectFlight;
+    await this.#agentProxy.closeAll();
     const controllers = [...this.#controllers.values()];
     this.#controllers.clear();
     await Promise.all(controllers.map(async managed => {
@@ -895,6 +918,7 @@ export class RemoteHostRegistry {
   private retireController(targetId: string, id: string): void {
     const key = controllerKey(targetId, id);
     this.#reconnects?.get(key)?.abort();
+    void this.#agentProxy.closeHost(targetId, id);
     const managed = this.#controllers.get(key);
     managed?.unsubscribe();
     this.#controllers.delete(key);

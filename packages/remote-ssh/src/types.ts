@@ -321,6 +321,8 @@ export interface RemoteReverseForwardRequest {
   readonly localDestinationHost: "127.0.0.1" | "::1" | "localhost";
   readonly localDestinationPort: number;
   readonly remoteListenHost?: "127.0.0.1" | "::1" | "localhost";
+  /** Ephemeral when omitted or 0; otherwise an explicit non-privileged port in 1024..65535. */
+  readonly remoteListenPort?: number;
   readonly signal?: AbortSignal;
 }
 

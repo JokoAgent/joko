@@ -278,6 +278,7 @@ import type {
   RevokedDeviceResult,
   ReorderTaskTagsInput,
   RemoteHostFailureCode,
+  RemoteHostAgentProxy,
   RemoteHostAuthenticationMode,
   RemoteHostRecord,
   RemoteHostSource,
@@ -3491,6 +3492,8 @@ export class OperationalStore {
         : remoteHostAuthenticationMode(input.authenticationMode);
       const nodeKey = input.nodeKey === undefined ? undefined : remoteHostNodeKey(input.nodeKey);
       assertRemoteHostAuthentication(authenticationMode, credentialReferenceId, nodeKey);
+      const displayName = remoteHostDisplayName(input.displayName, id);
+      const agentProxy = input.agentProxy === undefined ? undefined : remoteHostAgentProxy(input.agentProxy);
       const createdAt = remoteHostTimestamp(input.createdAt ?? this.now(), "creation time");
       this.database.prepare(`
         INSERT INTO remote_hosts(
@@ -3518,6 +3521,7 @@ export class OperationalStore {
         createdAt,
         asSqlInteger(this.requireActiveRevision())
       );
+      this.writeRemoteHostMetadata(ownerId, targetId, id, { displayName, agentProxy });
       return this.getRemoteHost(ownerId, targetId, id);
     });
   }
@@ -3536,7 +3540,7 @@ export class OperationalStore {
     const row = this.database.prepare(`
       SELECT * FROM remote_hosts WHERE owner_id = ? AND target_id = ? AND host_id = ?
     `).get(owner, target, host) as Row | undefined;
-    return row === undefined ? undefined : remoteHostFromRow(row);
+    return row === undefined ? undefined : this.hydrateRemoteHostRow(row);
   }
 
   listRemoteHosts(ownerId: string, targetId?: string): RemoteHostRecord[] {
@@ -3545,12 +3549,12 @@ export class OperationalStore {
     if (targetId === undefined) {
       return (this.database.prepare(`
         SELECT * FROM remote_hosts WHERE owner_id = ? ORDER BY target_id, host_id
-      `).all(owner) as Row[]).map(remoteHostFromRow);
+      `).all(owner) as Row[]).map(row => this.hydrateRemoteHostRow(row));
     }
     const target = remoteHostIdentity(targetId, "target id", 256);
     return (this.database.prepare(`
       SELECT * FROM remote_hosts WHERE owner_id = ? AND target_id = ? ORDER BY host_id
-    `).all(owner, target) as Row[]).map(remoteHostFromRow);
+    `).all(owner, target) as Row[]).map(row => this.hydrateRemoteHostRow(row));
   }
 
   /** Hydrates only one authenticated owner/target scope after process restart. */
@@ -3582,6 +3586,16 @@ export class OperationalStore {
       const nodeKey = input.nodeKey === undefined ? current.nodeKey
         : input.nodeKey === null ? undefined : remoteHostNodeKey(input.nodeKey);
       assertRemoteHostAuthentication(authenticationMode, credentialReferenceId, nodeKey);
+      const displayName = input.displayName === undefined
+        ? current.displayName
+        : input.displayName === null
+          ? undefined
+          : remoteHostDisplayName(input.displayName, current.id);
+      const agentProxy = input.agentProxy === undefined
+        ? current.agentProxy
+        : input.agentProxy === null
+          ? undefined
+          : remoteHostAgentProxy(input.agentProxy);
       if (current.trust !== undefined && (hostname !== current.hostname || port !== current.port)) {
         throw new StoreError("Clear the Remote Host trust pin before changing its endpoint.");
       }
@@ -3617,6 +3631,7 @@ export class OperationalStore {
           this.findRemoteHost(current.ownerId, current.targetId, current.id)?.revision ?? 0n
         );
       }
+      this.writeRemoteHostMetadata(current.ownerId, current.targetId, current.id, { displayName, agentProxy });
       return this.getRemoteHost(current.ownerId, current.targetId, current.id);
     });
   }
@@ -3831,7 +3846,68 @@ export class OperationalStore {
           this.findRemoteHost(current.ownerId, current.targetId, current.id)?.revision ?? 0n
         );
       }
+      this.writeRemoteHostMetadata(current.ownerId, current.targetId, current.id, {});
       return current;
+    });
+  }
+
+  private hydrateRemoteHostRow(row: Row): RemoteHostRecord {
+    const base = remoteHostFromRow(row);
+    const meta = this.readRemoteHostMetadata(base.ownerId, base.targetId, base.id);
+    if (meta === undefined) return base;
+    return {
+      ...base,
+      ...(meta.displayName === undefined ? {} : { displayName: meta.displayName }),
+      ...(meta.agentProxy === undefined ? {} : { agentProxy: meta.agentProxy })
+    };
+  }
+
+  private readRemoteHostMetadata(
+    ownerId: string,
+    targetId: string,
+    hostId: string
+  ): { readonly displayName?: string; readonly agentProxy?: RemoteHostAgentProxy } | undefined {
+    const key = remoteHostMetadataKey(ownerId, targetId, hostId);
+    const saved = this.findSetting<unknown>("service", REMOTE_HOST_METADATA_OWNER, key)?.value;
+    if (saved === null || typeof saved !== "object" || Array.isArray(saved)) return undefined;
+    const raw = saved as Record<string, unknown>;
+    let displayName: string | undefined;
+    let agentProxy: RemoteHostAgentProxy | undefined;
+    try {
+      displayName = typeof raw["displayName"] === "string"
+        ? remoteHostDisplayName(raw["displayName"], hostId)
+        : undefined;
+    } catch {
+      displayName = undefined;
+    }
+    try {
+      agentProxy = raw["agentProxy"] !== undefined
+        ? remoteHostAgentProxy(raw["agentProxy"] as RemoteHostAgentProxy)
+        : undefined;
+    } catch {
+      agentProxy = undefined;
+    }
+    if (displayName === undefined && agentProxy === undefined) return undefined;
+    return {
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(agentProxy === undefined ? {} : { agentProxy })
+    };
+  }
+
+  private writeRemoteHostMetadata(
+    ownerId: string,
+    targetId: string,
+    hostId: string,
+    metadata: { readonly displayName?: string; readonly agentProxy?: RemoteHostAgentProxy }
+  ): void {
+    const key = remoteHostMetadataKey(ownerId, targetId, hostId);
+    if (metadata.displayName === undefined && metadata.agentProxy === undefined) {
+      this.deleteSetting("service", REMOTE_HOST_METADATA_OWNER, key);
+      return;
+    }
+    this.setSetting("service", REMOTE_HOST_METADATA_OWNER, key, {
+      ...(metadata.displayName === undefined ? {} : { displayName: metadata.displayName }),
+      ...(metadata.agentProxy === undefined ? {} : { agentProxy: metadata.agentProxy })
     });
   }
 
@@ -23685,6 +23761,69 @@ function deviceControlRelationFromRow(row: Row): DeviceControlRelationRecord {
     updatedAt: numberValue(row["updated_at"]),
     revision: toBigInt(row["revision"])
   };
+}
+
+const REMOTE_HOST_METADATA_OWNER = "remote-host.prefs";
+const REMOTE_HOST_AGENT_PROXY_SCHEMES = new Set(["http:", "https:", "socks5:", "socks5h:"]);
+const REMOTE_HOST_LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+
+function remoteHostMetadataKey(ownerId: string, targetId: string, hostId: string): string {
+  return JSON.stringify([ownerId, targetId, hostId]);
+}
+
+function remoteHostDisplayName(value: string | undefined, hostId: string): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed === hostId) return undefined;
+  if (trimmed.length > 128 || /[\u0000-\u001f\u007f]/u.test(trimmed)) {
+    throw new StoreError("Remote Host displayName must be at most 128 printable characters.");
+  }
+  return trimmed;
+}
+
+function remoteHostAgentProxy(value: RemoteHostAgentProxy): RemoteHostAgentProxy {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new StoreError("Remote Host agentProxy must be an object.");
+  }
+  if (value.enabled !== true) {
+    throw new StoreError("Remote Host agentProxy must be enabled when persisted.");
+  }
+  if (value.mode === "env") {
+    const rawUrl = typeof value.proxyUrl === "string" ? value.proxyUrl.trim() : "";
+    if (!rawUrl || rawUrl.length > 2_048 || /\s/.test(rawUrl) || rawUrl.includes("'") || rawUrl.includes('"')) {
+      throw new StoreError("Remote Host agentProxy.proxyUrl must be a valid http(s)/socks5 URL without whitespace or quotes.");
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new StoreError("Remote Host agentProxy.proxyUrl must be a valid http(s)/socks5 URL.");
+    }
+    if (!REMOTE_HOST_AGENT_PROXY_SCHEMES.has(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) {
+      throw new StoreError("Remote Host agentProxy.proxyUrl must use http(s)/socks5(h) without embedded credentials.");
+    }
+    return { enabled: true, mode: "env", proxyUrl: rawUrl };
+  }
+  if (value.mode === "tunnel") {
+    const localHost = typeof value.localHost === "string" ? value.localHost.trim() : "";
+    if (!REMOTE_HOST_LOOPBACK_HOSTS.has(localHost)) {
+      throw new StoreError("Remote Host agentProxy.localHost must be a loopback host (127.0.0.1, localhost, or ::1).");
+    }
+    if (typeof value.localPort !== "number" || !Number.isInteger(value.localPort) || value.localPort < 1 || value.localPort > 65_535) {
+      throw new StoreError("Remote Host agentProxy.localPort must be an integer in 1..65535.");
+    }
+    if (typeof value.remotePort !== "number" || !Number.isInteger(value.remotePort) || value.remotePort < 1_024 || value.remotePort > 65_535) {
+      throw new StoreError("Remote Host agentProxy.remotePort must be an integer in 1024..65535.");
+    }
+    return {
+      enabled: true,
+      mode: "tunnel",
+      localHost: localHost as "127.0.0.1" | "::1" | "localhost",
+      localPort: value.localPort,
+      remotePort: value.remotePort
+    };
+  }
+  throw new StoreError("Remote Host agentProxy.mode must be tunnel or env.");
 }
 
 function remoteHostFromRow(row: Row): RemoteHostRecord {

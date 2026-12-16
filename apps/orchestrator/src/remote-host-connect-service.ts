@@ -10,6 +10,7 @@ import {
   RevisionConflictError,
   StoreClosedError,
   StoreError,
+  type RemoteHostAgentProxy,
   type RemoteHostFailureCode as StoredFailureCode,
   type RemoteHostRecord
 } from "@joko/store";
@@ -27,6 +28,7 @@ import {
   type RemoteHostRegistryChange
 } from "./remote-host-registry.js";
 import { inspectRemoteHostDirectory, listRemoteHostDirectories, validateRemoteHostDirectoryPath } from "./remote-host-directory-browser.js";
+import { LEGACY_AGENT_PROXY_REMOTE_PORT, normalizeAgentProxyUrl } from "./remote-agent-proxy.js";
 import type { SetupSshEnrollmentOwner, SetupSshRequester } from "./setup-ssh-enrollment.js";
 
 const DEFAULT_PAGE_SIZE = 100;
@@ -368,9 +370,12 @@ export function createRemoteHostConnectService(
         ? undefined
         : publicCredentialReference(request.credentialReferenceId);
       assertPublicAuthentication(authenticationMode, credentialReferenceId, request.nodeKey);
+      const displayName = publicOptionalDisplayName(request.displayName);
+      const agentProxy = publicAgentProxy(request.agentProxy);
       const input = {
         targetId: publicIdentity(request.targetId, "target_id"),
         id: publicHostAlias(request.hostId),
+        ...(displayName === undefined ? {} : { displayName }),
         hostname: publicHostname(request.hostname),
         ...(request.port === 0 ? {} : { port: publicPort(request.port) }),
         user: publicUser(request.user),
@@ -380,6 +385,7 @@ export function createRemoteHostConnectService(
         ...(credentialReferenceId === undefined
           ? {}
           : { credentialReferenceId }),
+        ...(agentProxy === undefined ? {} : { agentProxy }),
         createdAt: now()
       };
       const reviewed = request.reviewedTrust;
@@ -403,15 +409,23 @@ export function createRemoteHostConnectService(
         ? undefined
         : publicCredentialReference(request.credentialReferenceId);
       assertPublicAuthentication(authenticationMode, credentialReferenceId, request.nodeKey);
+      const displayNameUpdate = request.displayName === undefined
+        ? undefined
+        : (publicOptionalDisplayName(request.displayName) ?? null);
+      const agentProxyUpdate = request.updateAgentProxy === true || request.agentProxy !== undefined
+        ? (publicAgentProxy(request.agentProxy) ?? null)
+        : undefined;
       const host = requireRegistry(registry).update({
         targetId: publicIdentity(request.targetId, "target_id"),
         id: publicHostAlias(request.hostId),
+        ...(displayNameUpdate === undefined ? {} : { displayName: displayNameUpdate }),
         hostname: publicHostname(request.hostname),
         port: publicPort(request.port),
         user: publicUser(request.user),
         authenticationMode,
         credentialReferenceId: credentialReferenceId ?? null,
         nodeKey: request.nodeKey === undefined ? null : { id: request.nodeKey.id, expectedFingerprint: request.nodeKey.expectedFingerprint },
+        ...(agentProxyUpdate === undefined ? {} : { agentProxy: agentProxyUpdate }),
         expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"),
         updatedAt: now()
       });
@@ -625,8 +639,63 @@ function toProtoRemoteHost(value: RemoteHostRecord): contract.RemoteHost {
     updatedAt: toProtoTimestamp(value.updatedAt),
     revision: toProtoRevision(value.revision),
     autoConnect: value.autoConnect,
-    autoConnectRevision: toProtoRevision(value.autoConnectRevision)
+    autoConnectRevision: toProtoRevision(value.autoConnectRevision),
+    ...(value.displayName === undefined ? {} : { displayName: value.displayName }),
+    ...(value.agentProxy === undefined ? {} : { agentProxy: toProtoAgentProxy(value.agentProxy) })
   });
+}
+
+function toProtoAgentProxy(value: RemoteHostAgentProxy): contract.RemoteHostAgentProxy {
+  if (value.mode === "env") {
+    return create(contract.RemoteHostAgentProxySchema, {
+      enabled: true,
+      mode: contract.RemoteHostAgentProxyMode.ENV,
+      proxyUrl: value.proxyUrl
+    });
+  }
+  return create(contract.RemoteHostAgentProxySchema, {
+    enabled: true,
+    mode: contract.RemoteHostAgentProxyMode.TUNNEL,
+    localHost: value.localHost,
+    localPort: value.localPort,
+    remotePort: value.remotePort
+  });
+}
+
+function publicOptionalDisplayName(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length > 128 || /[\p{Cc}\u2028\u2029]/u.test(trimmed)) {
+    throw new ConnectError("Remote Host display_name is invalid.", Code.InvalidArgument);
+  }
+  return trimmed;
+}
+
+function publicAgentProxy(value: contract.RemoteHostAgentProxy | undefined): RemoteHostAgentProxy | undefined {
+  if (value === undefined || !value.enabled) return undefined;
+  if (value.mode === contract.RemoteHostAgentProxyMode.ENV) {
+    const proxyUrl = normalizeAgentProxyUrl(value.proxyUrl);
+    if (proxyUrl === undefined) {
+      throw new ConnectError("Remote Host agent_proxy.proxy_url must be a valid http(s)/socks5 URL without credentials.", Code.InvalidArgument);
+    }
+    return { enabled: true, mode: "env", proxyUrl };
+  }
+  if (value.mode === contract.RemoteHostAgentProxyMode.TUNNEL) {
+    const localHost = value.localHost.trim();
+    if (localHost !== "127.0.0.1" && localHost !== "::1" && localHost !== "localhost") {
+      throw new ConnectError("Remote Host agent_proxy.local_host must be 127.0.0.1, localhost, or ::1.", Code.InvalidArgument);
+    }
+    if (!Number.isSafeInteger(value.localPort) || value.localPort < 1 || value.localPort > 65_535) {
+      throw new ConnectError("Remote Host agent_proxy.local_port must be between 1 and 65535.", Code.InvalidArgument);
+    }
+    const remotePort = value.remotePort === 0 ? LEGACY_AGENT_PROXY_REMOTE_PORT : value.remotePort;
+    if (!Number.isSafeInteger(remotePort) || remotePort < 1_024 || remotePort > 65_535) {
+      throw new ConnectError("Remote Host agent_proxy.remote_port must be between 1024 and 65535.", Code.InvalidArgument);
+    }
+    return { enabled: true, mode: "tunnel", localHost, localPort: value.localPort, remotePort };
+  }
+  throw new ConnectError("Remote Host agent_proxy.mode must be tunnel or env.", Code.InvalidArgument);
 }
 
 function toProtoStatus(value: RemoteHostRecord["status"]["state"]): contract.RemoteHostStatus {

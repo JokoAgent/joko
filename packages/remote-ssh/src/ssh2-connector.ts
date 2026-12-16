@@ -594,6 +594,9 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
     const localHost = loopbackHost(request.localDestinationHost, "local destination");
     const localPort = boundedInteger(request.localDestinationPort, "local destination port", 1, 65_535);
     const remoteHost = loopbackHost(request.remoteListenHost ?? "127.0.0.1", "remote listen");
+    const requestedRemotePort = request.remoteListenPort === undefined || request.remoteListenPort === 0
+      ? 0
+      : boundedInteger(request.remoteListenPort, "remote listen port", 1_024, 65_535);
     if (request.signal?.aborted === true) throw abortedError();
     const remotePort = await new Promise<number>((resolve, reject) => {
       let settled = false;
@@ -606,7 +609,7 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
       };
       request.signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        this.#client.forwardIn(remoteHost, 0, (error, assignedPort) => {
+        this.#client.forwardIn(remoteHost, requestedRemotePort, (error, assignedPort) => {
           if (settled) {
             if (!error && assignedPort !== undefined && !this.closed.aborted) {
               try { this.#client.unforwardIn(remoteHost, assignedPort, () => undefined); } catch {}

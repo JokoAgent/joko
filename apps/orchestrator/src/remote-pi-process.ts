@@ -737,7 +737,10 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
       });
     }
 
-    const remoteEnvironment = rewriteRemoteEnvironment(spec.env, pathMap);
+    const remoteEnvironment = {
+      ...(initialAuthority.agentProxyEnv ?? {}),
+      ...rewriteRemoteEnvironment(spec.env, pathMap)
+    };
     if (spec.env["JOKO_PI_SUBAGENT_RUN_ROOT"] !== undefined && trustedRunnerScriptSha256 === undefined) {
       throw new Error("Remote Pi managed runner source is unavailable.");
     }
