@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import { inspectDivergence, rebaseCheckout } from "./branch-rebase.js";
 import { GitCommandError, runGit } from "./git.js";
 import { WorktreeServiceError } from "./errors.js";
@@ -31,6 +32,18 @@ export interface WorktreeBranchSyncResult {
   readonly updated: number;
   readonly errorCode?: "busy" | "rebase-conflict";
 }
+export type AutoFastForwardResult =
+  | { readonly status: "updated"; readonly branch: string; readonly updated: number }
+  | { readonly status: "skipped"; readonly reason: string };
+const GIT_IN_PROGRESS_MARKERS = [
+  "MERGE_HEAD",
+  "REBASE_HEAD",
+  "rebase-merge",
+  "rebase-apply",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "BISECT_LOG"
+] as const;
 interface Inspection {
   readonly detection: WorktreeCwdDetection;
   readonly repositoryIdentity: string;
@@ -149,6 +162,186 @@ export async function syncWorktreeBranch(input: {
       || (input.rebase ? completed.status.behind !== 0 || !completed.localCommit : completed.localCommit !== fetched.remoteCommit)) return changed(completed);
     return { status: completed.status, updated: fetched.status.behind };
   } finally { mutations.delete(key); }
+}
+
+/** Read origin's default remote-tracking branch ref without mutating the repo. */
+export async function readOriginDefaultBranch(
+  cwd: string,
+  options?: WorktreeCallOptions
+): Promise<string | undefined> {
+  const control = new WorktreeOperationControl(options, 15_000);
+  try {
+    await assertReadOnlyGitReady(cwd, control);
+  } catch (error) {
+    if (error instanceof ReadOnlyGitUnavailableError) throw new WorktreeServiceError("REPOSITORY_UNSAFE", error.message);
+    throw error;
+  }
+  const symbolic = await optional(cwd, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], control);
+  for (const candidate of [symbolic, "refs/remotes/origin/main", "refs/remotes/origin/master"]) {
+    if (
+      candidate !== undefined
+      && candidate.startsWith("refs/remotes/origin/")
+      && !candidate.endsWith("/HEAD")
+      && await optional(cwd, ["rev-parse", "--verify", `${candidate}^{commit}`], control) !== undefined
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/** Non-destructive post-merge fast-forward of the local repository's origin default branch.
+ * Never mutates dirty, diverged, ahead, busy, or mid-operation checkouts. */
+export async function tryFastForwardDefaultBranchAfterMerge(
+  baseRepo: string,
+  options?: WorktreeCallOptions & {
+    readonly hasRunningTaskInCheckout?: (checkoutPath: string) => Promise<boolean>;
+  }
+): Promise<AutoFastForwardResult> {
+  if (!isAbsolute(baseRepo)) {
+    return { status: "skipped", reason: "invalid-path" };
+  }
+  const hasRunningTaskInCheckout = options?.hasRunningTaskInCheckout ?? (async () => false);
+  const control = new WorktreeOperationControl(options, 6 * 60_000);
+  let originDefault: string | undefined;
+  try {
+    originDefault = await readOriginDefaultBranch(baseRepo, {
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      timeoutMs: Math.min(options?.timeoutMs ?? 15_000, 15_000)
+    });
+  } catch (error) {
+    if (error instanceof WorktreeServiceError) {
+      return { status: "skipped", reason: "unsafe" };
+    }
+    return { status: "skipped", reason: "error" };
+  }
+  if (!originDefault) {
+    return { status: "skipped", reason: "no-origin-default" };
+  }
+  const branch = originDefault.slice("refs/remotes/origin/".length);
+  const sourceRef = `refs/heads/${branch}`;
+  let before: Inspection;
+  try {
+    before = await inspect(baseRepo, sourceRef, control);
+  } catch (error) {
+    if (error instanceof WorktreeServiceError) {
+      return { status: "skipped", reason: error.code === "INVALID_ARGUMENT" ? "invalid-branch" : "unsafe" };
+    }
+    return { status: "skipped", reason: "error" };
+  }
+  const key = before.detection.gitCommonDirectory;
+  if (mutations.has(key)) {
+    return { status: "skipped", reason: "busy" };
+  }
+  mutations.add(key);
+  try {
+    const locked = await inspect(baseRepo, sourceRef, control);
+    control.check();
+    if (locked.status.blocked || locked.status.remoteOnly) {
+      return { status: "skipped", reason: locked.status.blocked ?? "remote-only" };
+    }
+    if (locked.status.ahead > 0) {
+      return { status: "skipped", reason: "ahead" };
+    }
+    if (locked.checkout) {
+      if (await hasRunningTaskInCheckout(locked.checkout)) {
+        return { status: "skipped", reason: "busy" };
+      }
+      if (locked.status.dirtyFiles > 0) {
+        return { status: "skipped", reason: "dirty" };
+      }
+      if (await hasGitOperationInProgress(locked.checkout, control)) {
+        return { status: "skipped", reason: "in-progress" };
+      }
+    }
+    const remote = locked.status.remote!;
+    const remoteBranch = locked.status.remoteBranch!;
+    const remoteRef = locked.remoteRef!;
+    try {
+      await runGit(
+        ["-c", "fetch.unpackLimit=1", "fetch", "--no-tags", "--recurse-submodules=no", "--",
+          remote, `+refs/heads/${remoteBranch}:${remoteRef}`],
+        locked.detection.repositoryRoot,
+        control,
+        { environment, timeoutCapMs: 6 * 60_000, idleTimeoutMs: 60_000 }
+      );
+    } catch (error) {
+      if (error instanceof GitCommandError && /could(?:n.t| not) find remote ref/iu.test(error.stderr)) {
+        return { status: "skipped", reason: "missing-remote" };
+      }
+      return { status: "skipped", reason: "error" };
+    }
+    control.check();
+    const fetched = await inspect(baseRepo, sourceRef, control);
+    control.check();
+    if (!sameSource(locked, fetched)) {
+      return { status: "skipped", reason: "changed" };
+    }
+    if (fetched.status.blocked || fetched.status.remoteOnly) {
+      return { status: "skipped", reason: fetched.status.blocked ?? "remote-only" };
+    }
+    if (fetched.status.ahead > 0) {
+      return { status: "skipped", reason: "ahead" };
+    }
+    if (!fetched.status.behind) {
+      return { status: "skipped", reason: "up-to-date" };
+    }
+    if (fetched.checkout) {
+      if (await hasRunningTaskInCheckout(fetched.checkout)) {
+        return { status: "skipped", reason: "busy" };
+      }
+      if (fetched.status.dirtyFiles > 0) {
+        return { status: "skipped", reason: "dirty" };
+      }
+      if (await hasGitOperationInProgress(fetched.checkout, control)) {
+        return { status: "skipped", reason: "in-progress" };
+      }
+      const checkedOutRef = await optional(fetched.checkout, ["symbolic-ref", "--quiet", "HEAD"], control);
+      if (checkedOutRef !== fetched.localRef) {
+        return { status: "skipped", reason: "changed" };
+      }
+    }
+    await git(fetched.detection.repositoryRoot, ["merge-base", "--is-ancestor", fetched.localCommit!, fetched.remoteCommit!], control);
+    control.check();
+    if (fetched.checkout) {
+      if (await hasRunningTaskInCheckout(fetched.checkout)) {
+        return { status: "skipped", reason: "busy" };
+      }
+      await runGit(
+        ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched.remoteCommit!],
+        fetched.checkout,
+        control,
+        { environment, timeoutCapMs: 6 * 60_000 }
+      );
+    } else {
+      await runGit(
+        ["fetch", "--no-tags", "--recurse-submodules=no", ".", `${fetched.remoteCommit}:${fetched.localRef}`],
+        fetched.detection.repositoryRoot,
+        control,
+        { environment, timeoutCapMs: 6 * 60_000 }
+      );
+    }
+    return { status: "updated", branch, updated: fetched.status.behind };
+  } catch {
+    return { status: "skipped", reason: "error" };
+  } finally {
+    mutations.delete(key);
+  }
+}
+
+async function hasGitOperationInProgress(checkoutPath: string, control: WorktreeOperationControl): Promise<boolean> {
+  const gitDirRaw = await optional(checkoutPath, ["rev-parse", "--git-dir"], control);
+  if (!gitDirRaw) return false;
+  const gitDir = isAbsolute(gitDirRaw) ? gitDirRaw : resolve(checkoutPath, gitDirRaw);
+  for (const marker of GIT_IN_PROGRESS_MARKERS) {
+    try {
+      await access(join(gitDir, marker));
+      return true;
+    } catch {
+      // Marker absent.
+    }
+  }
+  return false;
 }
 
 async function inspect(cwd: string, sourceRef: string, control: WorktreeOperationControl): Promise<Inspection> {

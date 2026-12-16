@@ -1649,7 +1649,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
   const sessionCodeHostContext = installSessionCodeHostContextRuntime({
     store: dependencies.store,
     providers: application.codeHostProviders ?? [],
-    now
+    now,
+    ...(application.prMergedAutoSync === undefined
+      ? {}
+      : { onPullRequestObserved: (observation) => application.prMergedAutoSync?.observePullRequest(observation) })
   });
   const sessionCodeHostLogin = new SessionCodeHostLogin(dependencies.store, sessionCodeHostContext, application.codeHostCredentials);
   if (dependencies.scheduleCoordinator) {

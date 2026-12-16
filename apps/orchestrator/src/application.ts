@@ -369,6 +369,8 @@ import { SetupSilentStopAutoResume } from "./setup-silent-stop-auto-resume.js";
 import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
+import { GithubReadService } from "./github-read-service.js";
+import { createStorePrMergedAutoSync, type PrMergedAutoSync } from "./pr-merged-auto-sync.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { ScheduleScriptGithub } from "./schedule-script-github.js";
 import { ScheduleScriptJira } from "./schedule-script-jira.js";
@@ -682,6 +684,8 @@ export interface OrchestratorApplication {
   readonly codeHostProviders?: readonly CodeHostProvider[];
   readonly codeHostAssociationProviders?: (scope: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
   readonly codeHostCredentials?: GhCliTokenSource;
+  readonly prMergedAutoSync?: PrMergedAutoSync;
+  readonly githubReadService?: GithubReadService;
   /** Publishes a fresh immutable generation for new runtimes without interrupting active ones. */
   readonly refreshPiGeneration?: () => Promise<void>;
   /** Adapter-composition policy used only as a fallback when live native state omits context defaults. */
@@ -1382,12 +1386,48 @@ export async function createOrchestratorApplication(
     isBackendEnabled: (backendId) => backendRoutingEnabled(store, backendId)
   });
   const historyRemote = createDevicePeerHistoryRemote({ store, peers: devicePeers });
+  const githubReadService = new GithubReadService({
+    store,
+    vault: credentialVault,
+    host: () => sessionHostForHelperTools,
+    authorization: new OperationalCodeHostSessionAuthorization(store),
+    providers: codeHostProviders,
+    publicProviders: composeCodeHostProviders(dependencies.codeHostProviders),
+    now: Date.now
+  });
+  const prMergedAutoSync = createStorePrMergedAutoSync({
+    store,
+    isSessionActive: (sessionId) => sessionHostForHelperTools?.isSessionActive(sessionId) === true,
+    onEvent: (event) => {
+      if (closed) return;
+      try {
+        store.appendDiagnostic({
+          severity: "info",
+          component: "worktree",
+          code: "PR_MERGED_AUTO_SYNC",
+          message: event.result.status === "updated"
+            ? "Fast-forwarded clean default branch after pull request merge."
+            : "Skipped automatic post-merge default branch fast-forward.",
+          details: {
+            referenceKey: event.referenceKey,
+            status: event.result.status,
+            ...(event.result.status === "updated"
+              ? { branch: event.result.branch, updated: event.result.updated }
+              : { reason: event.result.reason })
+          }
+        });
+      } catch {
+        // Best-effort diagnostics during shutdown.
+      }
+    }
+  });
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     store,
     host: () => sessionHostForHelperTools,
     messageSearch: () => messageSearchForHelperTools,
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
+    githubRead: () => githubReadService,
     canSendTaskMessage: (caller, targetSessionId) => canSendFollowUpTaskMessage(partnerStore, caller, targetSessionId),
     isPartnerCanonicalTask: sessionId => partnerStore.findPartnerByCanonicalSession(sessionId) !== undefined,
     taskSenderPartner: sessionId => {
@@ -3197,15 +3237,13 @@ export async function createOrchestratorApplication(
       callTool: (input) => mcpRouter.callTool(input)
     }),
     scriptMessaging: messaging,
-    scriptGithub: new ScheduleScriptGithub({
-      store, vault: credentialVault, host: sessionHost, authorization: new OperationalCodeHostSessionAuthorization(store),
-      providers: codeHostProviders, publicProviders: composeCodeHostProviders(dependencies.codeHostProviders), now: Date.now
-    }),
+    scriptGithub: new ScheduleScriptGithub({ service: githubReadService }),
     hookResources: piResources,
     maxConcurrentRuns: hostScheduleExecutionLimit,
     onActivityTransition: runtimeActivity.markBlockingActivity,
     isPairedPiBackend: (backendId) => hostedAgentSources?.isReadyPairedPiBackend(backendId) === true,
     pullRequestProviders: authority => composeCodeHostProviders(dependencies.codeHostProviders, authority, codeHostCredentials),
+    onPullRequestObserved: (observation) => prMergedAutoSync.observePullRequest(observation),
     onConcurrencyGateHolding: diagnostic => {
       if (!closed) store.appendDiagnostic({
         severity: "info",
@@ -4491,6 +4529,8 @@ export async function createOrchestratorApplication(
     codeHostAssociationProviders: (scope: CodeHostSessionAuthorizationPort) =>
       composeCodeHostProviders(dependencies.codeHostProviders, scope, codeHostCredentials),
     ...(codeHostCredentials === undefined ? {} : { codeHostCredentials }),
+    prMergedAutoSync,
+    githubReadService,
     refreshPiGeneration,
     resolveSessionContextDefaults,
     piSettingsDefaults: {

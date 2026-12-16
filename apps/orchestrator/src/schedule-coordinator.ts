@@ -92,6 +92,11 @@ export interface ScheduleCoordinatorOptions {
   readonly staleAbortGraceMs?: number;
   readonly suspendGapMs?: number;
   readonly pullRequestProviders?: (authority: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
+  readonly onPullRequestObserved?: (observation: {
+    readonly reference: import("@joko/code-host").CodeHostPullRequestReference;
+    readonly previousState?: import("@joko/code-host").CodeHostPullRequestState;
+    readonly state: import("@joko/code-host").CodeHostPullRequestState;
+  }) => void;
 }
 
 export interface ScheduleDispatchResult {
@@ -268,6 +273,7 @@ export class ScheduleCoordinator {
         onDegraded: (urls) => {
           this.rearmDeferredPullRequestSchedules(urls);
         },
+        ...(options.onPullRequestObserved === undefined ? {} : { onPullRequestObserved: options.onPullRequestObserved }),
         dispatch: (schedule, wakeup, isCurrent) => this.dispatchPullRequestWakeup(schedule, wakeup, isCurrent)
       });
     }

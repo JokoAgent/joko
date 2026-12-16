@@ -1,19 +1,22 @@
 import { isInternalContinuation } from "@joko/core";
+import type {
+  CodeHostPullRequestReference,
+  CodeHostPullRequestState,
+  CodeHostNegativeObservation,
+  CodeHostProjectionRepository,
+  CodeHostProvider,
+  CodeHostSessionAuthorization,
+  CodeHostSessionAuthorizationPort,
+  CodeHostSessionProjection,
+  CodeHostSessionReferenceProjection
+} from "@joko/code-host";
 import {
   CodeHostProjectionCoordinator,
   CodeHostPullRequestNotFoundError,
   CodeHostProviderUnavailableError,
   extractCodeHostPullRequestReferences,
   materializeCodeHostSessionProjection,
-  parseCodeHostPullRequestReference,
-  type CodeHostPullRequestReference,
-  type CodeHostNegativeObservation,
-  type CodeHostProjectionRepository,
-  type CodeHostProvider,
-  type CodeHostSessionAuthorization,
-  type CodeHostSessionAuthorizationPort,
-  type CodeHostSessionProjection,
-  type CodeHostSessionReferenceProjection
+  parseCodeHostPullRequestReference
 } from "@joko/code-host";
 import { operationBodyHash, type OperationalStore, type PersistedEvent, type StoredSession } from "@joko/store";
 import { cardPullRequestUrls } from "./extension-cards/pull-requests.js";
@@ -32,13 +35,25 @@ interface SessionCodeHostRefresh {
   readonly result: Promise<CodeHostSessionProjection>;
 }
 
+export interface SessionCodeHostObservedPullRequest {
+  readonly reference: CodeHostPullRequestReference;
+  readonly previousState?: CodeHostPullRequestState;
+  readonly state: CodeHostPullRequestState;
+}
+
 export function installSessionCodeHostContextRuntime(options: {
   readonly store: OperationalStore;
   readonly providers?: readonly CodeHostProvider[];
   readonly now?: () => number;
+  readonly onPullRequestObserved?: (observation: SessionCodeHostObservedPullRequest) => void;
 }): SessionCodeHostContextRuntime {
   const existing = installedRuntimes.get(options.store);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    if (options.onPullRequestObserved !== undefined) {
+      existing.setPullRequestObservedListener(options.onPullRequestObserved);
+    }
+    return existing;
+  }
   const runtime = new SessionCodeHostContextRuntime(options);
   installedRuntimes.set(options.store, runtime);
   runtime.install();
@@ -118,19 +133,28 @@ export class SessionCodeHostContextRuntime {
   private readonly pendingBackgroundSessions = new Set<string>();
   private backgroundRefreshScheduled = false;
   private installed = false;
+  private onPullRequestObserved?: (observation: SessionCodeHostObservedPullRequest) => void;
 
   constructor(options: {
     readonly store: OperationalStore;
     readonly providers?: readonly CodeHostProvider[];
     readonly now?: () => number;
+    readonly onPullRequestObserved?: (observation: SessionCodeHostObservedPullRequest) => void;
   }) {
     this.store = options.store;
+    this.onPullRequestObserved = options.onPullRequestObserved;
     this.authorization = new OperationalCodeHostSessionAuthorization(this.store);
     this.coordinator = new CodeHostProjectionCoordinator({
       repository: new OperationalCodeHostProjectionRepository(options.store),
       providers: options.providers ?? [],
       ...(options.now === undefined ? {} : { now: options.now })
     });
+  }
+
+  setPullRequestObservedListener(
+    listener: ((observation: SessionCodeHostObservedPullRequest) => void) | undefined
+  ): void {
+    this.onPullRequestObserved = listener;
   }
 
   install(): void {
@@ -185,6 +209,12 @@ export class SessionCodeHostContextRuntime {
         // Finish reconciling the latest local references before resolving any joined caller.
         for (;;) {
           const current = flight.references;
+          const previousStates = new Map<string, CodeHostPullRequestState>();
+          for (const existing of readSessionCodeHostReferences(this.store, sessionId)) {
+            if (existing.projection?.state !== undefined) {
+              previousStates.set(existing.reference.key, existing.projection.state);
+            }
+          }
           const associationRevision = associationSetting(this.store, sessionId)?.revision;
           const refreshed = await this.coordinator.refreshSession(sessionId, current, (reference) => {
             signIn?.assertCurrent();
@@ -201,7 +231,21 @@ export class SessionCodeHostContextRuntime {
             if (flight.references === current) throw error;
             return undefined;
           });
-          if (refreshed !== undefined && flight.references === current) return refreshed.projection;
+          if (refreshed !== undefined && flight.references === current) {
+            if (this.onPullRequestObserved !== undefined) {
+              for (const entry of refreshed.projection.references) {
+                const state = entry.projection?.state;
+                if (state === undefined) continue;
+                const previousState = previousStates.get(entry.reference.key);
+                this.onPullRequestObserved({
+                  reference: entry.reference,
+                  ...(previousState === undefined ? {} : { previousState }),
+                  state
+                });
+              }
+            }
+            return refreshed.projection;
+          }
         }
       }).finally(() => { this.refreshes.delete(sessionId); })
     };

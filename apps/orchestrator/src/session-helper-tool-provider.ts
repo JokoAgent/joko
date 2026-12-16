@@ -29,6 +29,7 @@ import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
+import type { GithubReadService } from "./github-read-service.js";
 import {
   HISTORY_PEER_RESPONSE_SOFT_BYTES,
   type HistoryDevice,
@@ -70,7 +71,7 @@ const HISTORY_ROLES = [
 ] as const;
 const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] as const;
 
-type HelperCategory = "product" | "control" | "history" | "handoff";
+type HelperCategory = "product" | "control" | "history" | "handoff" | "github";
 type HistoryRole = typeof HISTORY_ROLES[number];
 
 interface NestedToolDescriptor {
@@ -164,8 +165,61 @@ const EXTERNAL_SESSION_IMPORT_TOOLS: readonly NestedToolDescriptor[] = Object.fr
   )
 ]);
 
+const GITHUB_PR_REF_SCHEMA = {
+  oneOf: [
+    objectSchema({ url: { type: "string", minLength: 1, maxLength: 2_048 } }, ["url"]),
+    objectSchema({
+      repo: { type: "string", minLength: 3, maxLength: 256 },
+      number: { type: "integer", minimum: 1 }
+    }, ["repo", "number"])
+  ]
+} as const;
+
+const GITHUB_READ_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
+  nestedTool(
+    "get_pr_status",
+    "github",
+    "Read a GitHub pull request's current state, head commit checks, review summary, observed time, and revision. Does not associate the PR with the task or start polling watches.",
+    objectSchema({
+      pr: GITHUB_PR_REF_SCHEMA,
+      device: { type: "string", enum: ["local"] },
+      freshness: { type: "string", enum: ["cached_or_refresh", "refresh"] }
+    }, ["pr"]),
+    true
+  ),
+  nestedTool(
+    "get_pr_details",
+    "github",
+    "Read cursor-paginated checks, review threads (with replies), comments, reviews, or target branch rules for a GitHub pull request.",
+    objectSchema({
+      pr: GITHUB_PR_REF_SCHEMA,
+      kind: { type: "string", enum: ["checks", "threads", "comments", "reviews", "rules"] },
+      item: { type: "string", minLength: 1, maxLength: 512 },
+      after: { type: "string", minLength: 1, maxLength: 2_048 },
+      limit: { type: "integer", minimum: 1, maximum: 100 },
+      freshness: { type: "string", enum: ["cached_or_refresh", "refresh"] },
+      device: { type: "string", enum: ["local"] }
+    }, ["pr", "kind"]),
+    true
+  ),
+  nestedTool(
+    "get_pr_changes",
+    "github",
+    "Read observed PR, commit, check, review, comment, and thread changes after a cursor. Omit after to establish a baseline; pass next_cursor on subsequent reads. Reads do not acknowledge changes.",
+    objectSchema({
+      pr: GITHUB_PR_REF_SCHEMA,
+      after: { type: "string", minLength: 1, maxLength: 2_048 },
+      limit: { type: "integer", minimum: 1, maximum: 100 },
+      freshness: { type: "string", enum: ["cached_or_refresh", "refresh"] },
+      device: { type: "string", enum: ["local"] }
+    }, ["pr"]),
+    true
+  )
+]);
+
 export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
   ...EXTERNAL_SESSION_IMPORT_TOOLS,
+  ...GITHUB_READ_TOOLS,
   nestedTool(
     "get_capabilities",
     "product",
@@ -464,9 +518,9 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: LIST_TOOLS_NAME,
-    description: "Discover owner-scoped product, task control, history, and handoff tools by category.",
+    description: "Discover owner-scoped product, task control, history, handoff, and GitHub tools by category.",
     inputSchema: objectSchema({
-      category: { type: "string", enum: ["product", "control", "history", "handoff"] }
+      category: { type: "string", enum: ["product", "control", "history", "handoff", "github"] }
     }),
     requiresPermission: false
   },
@@ -567,6 +621,7 @@ export interface SessionHelperToolProviderOptions {
   readonly messageSearch?: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
+  readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
   readonly canSendTaskMessage?: (caller: SessionDescriptor, targetSessionId: string | undefined) => boolean;
@@ -626,6 +681,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #messageSearch: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly #externalSessionImport: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
+  readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
@@ -638,12 +694,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#messageSearch = options.messageSearch ?? (() => undefined);
     this.#externalSessionImport = options.externalSessionImport ?? (() => undefined);
     this.#historyRemote = options.historyRemote ?? (() => undefined);
+    this.#githubRead = options.githubRead ?? (() => undefined);
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
-    if (SESSION_HELPER_NESTED_TOOLS.length !== 31) {
-      throw new Error("The task helper catalog must expose exactly thirty-one applicable nested tools.");
+    if (SESSION_HELPER_NESTED_TOOLS.length !== 34) {
+      throw new Error("The task helper catalog must expose exactly thirty-four applicable nested tools.");
     }
   }
 
@@ -1060,7 +1117,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     assertKeys(arguments_, ["category"]);
     const categoryValue = arguments_["category"];
     if (categoryValue === undefined) {
-      const categories = (["product", "control", "history", "handoff"] as const).map((category) => ({
+      const categories = (["product", "control", "history", "handoff", "github"] as const).map((category) => ({
         name: category,
         tool_count: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).length
       }));
@@ -1070,7 +1127,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       });
     }
     if (!isHelperCategory(categoryValue)) {
-      throw new SessionHelperError("INVALID_ARGS", "category must be product, control, history, or handoff.");
+      throw new SessionHelperError("INVALID_ARGS", "category must be product, control, history, handoff, or github.");
     }
     return toolResult({
       category: categoryValue,
@@ -1125,7 +1182,43 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "get_chat_history": return this.#getChatHistory(input, caller, context, signal);
       case "search_chat_history": return this.#searchChatHistory(input, caller, context, signal);
       case "send_to_session": return this.#sendToSession(input, caller, context);
+      case "get_pr_status":
+      case "get_pr_details":
+      case "get_pr_changes":
+        return this.#readGithubPullRequest(name, input, caller, context, signal);
       default: throw new SessionHelperError("UNKNOWN_TOOL", "The requested nested task helper is unavailable.");
+    }
+  }
+
+  async #readGithubPullRequest(
+    method: "get_pr_status" | "get_pr_details" | "get_pr_changes",
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    context.assertCurrent?.();
+    const reader = this.#githubRead();
+    if (reader === undefined) {
+      throw new SessionHelperError("GITHUB_UNAVAILABLE", "GitHub read service is unavailable on this node.");
+    }
+    try {
+      const result = await reader.readForSession(method, input, {
+        session: caller,
+        ...(signal === undefined ? {} : { signal }),
+        ...(context.assertCurrent === undefined ? {} : { assertCurrent: context.assertCurrent })
+      });
+      context.assertCurrent?.();
+      return result;
+    } catch (error) {
+      if (error instanceof SessionHelperError) throw error;
+      const code = typeof (error as { code?: unknown })?.code === "string"
+        ? (error as { code: string }).code
+        : "GITHUB_UNAVAILABLE";
+      const message = error instanceof Error && error.message
+        ? error.message
+        : "The GitHub pull request query could not be completed.";
+      throw new SessionHelperError(code, message);
     }
   }
 
@@ -1264,7 +1357,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         return {
           capability: {
             ...index[1],
-            detail: (["product", "control", "history", "handoff"] as const).map((category) => ({
+            detail: (["product", "control", "history", "handoff", "github"] as const).map((category) => ({
               category,
               tools: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).map((tool) => tool.name)
             }))
@@ -2815,7 +2908,7 @@ function coerceRecord(value: unknown): Readonly<Record<string, unknown>> | undef
 }
 
 function isHelperCategory(value: unknown): value is HelperCategory {
-  return value === "product" || value === "control" || value === "history" || value === "handoff";
+  return value === "product" || value === "control" || value === "history" || value === "handoff" || value === "github";
 }
 
 function isAbortError(error: unknown): boolean {

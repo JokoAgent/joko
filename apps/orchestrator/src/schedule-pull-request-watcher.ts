@@ -116,6 +116,11 @@ interface WatcherOptions {
   readonly ownsScheduler: () => boolean;
   readonly endMergedFollow?: (schedule: ScheduleRecord, rule: SchedulePullRequestRule, mergedAt: number) => void;
   readonly onDegraded?: (urls: readonly string[]) => void;
+  readonly onPullRequestObserved?: (observation: {
+    readonly reference: CodeHostPullRequestReference;
+    readonly previousState?: CodeHostProviderResult["state"];
+    readonly state: CodeHostProviderResult["state"];
+  }) => void;
   readonly dispatch: (schedule: ScheduleRecord, wakeup: SchedulePullRequestWakeup, isCurrent: () => boolean) => Promise<boolean | ScheduleCapacityDeferral>;
 }
 
@@ -211,6 +216,11 @@ export class SchedulePullRequestWatcher {
         const github = watched.reference.host === "github.com";
         const current = observe(read.result, github);
         const previous: Observation | undefined = state?.baseline;
+        this.options.onPullRequestObserved?.({
+          reference: watched.reference,
+          ...(previous === undefined ? {} : { previousState: previous.state }),
+          state: current.state
+        });
         const baseline = { ...previous, ...current };
         // A missing GitHub summary is not a change. Never carry it across a push.
         const githubPush = github && !!previous?.headSha && !!current.headSha && previous.headSha !== current.headSha;

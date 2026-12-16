@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { readWorktreeBranchStatus, syncWorktreeBranch } from "./branch-sync.js";
+import { readOriginDefaultBranch, readWorktreeBranchStatus, syncWorktreeBranch, tryFastForwardDefaultBranchAfterMerge } from "./branch-sync.js";
 import * as gitRunner from "./git.js";
 import { WorktreeOperationControl } from "./operation.js";
 
@@ -246,4 +246,57 @@ it("isolates read-only branch status from configured filter, fsmonitor and merge
   const objectsAfter = await git(f.local, "-c", "core.fsmonitor=false", "count-objects", "-v");
   expect(objectsAfter).toBe(objectsBefore);
   await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("auto fast-forwards a clean checked-out or unchecked default branch after merge and skips dirty, busy, ahead, or mid-op checkouts", { timeout: 60_000 }, async () => {
+  const f = await fixture();
+  expect(await readOriginDefaultBranch(f.local)).toBe("refs/remotes/origin/main");
+
+  // 1. Clean checked-out main behind origin/main -> updates cleanly.
+  const first = await f.advance("tracked.txt", "merged-1\n");
+  expect(await tryFastForwardDefaultBranchAfterMerge(f.local)).toEqual({ status: "updated", branch: "main", updated: 1 });
+  expect(await git(f.local, "rev-parse", "HEAD")).toBe(first);
+
+  // 2. Already up to date -> skips with up-to-date.
+  expect(await tryFastForwardDefaultBranchAfterMerge(f.local)).toEqual({ status: "skipped", reason: "up-to-date" });
+
+  // 3. Active task in checkout -> skips with busy and does not advance HEAD.
+  const second = await f.advance("tracked.txt", "merged-2\n");
+  expect(await tryFastForwardDefaultBranchAfterMerge(f.local, {
+    hasRunningTaskInCheckout: async () => true
+  })).toEqual({ status: "skipped", reason: "busy" });
+  expect(await git(f.local, "rev-parse", "HEAD")).toBe(first);
+
+  // 4. Dirty checked-out tree -> skips with dirty and leaves local changes untouched.
+  await writeFile(join(f.local, "other.txt"), "dirty edit\n");
+  expect(await tryFastForwardDefaultBranchAfterMerge(f.local)).toEqual({ status: "skipped", reason: "dirty" });
+  expect(await git(f.local, "rev-parse", "HEAD")).toBe(first);
+  await git(f.local, "checkout", "--", "other.txt");
+
+  // 5. Git operation in progress (MERGE_HEAD marker) -> skips with in-progress.
+  const gitDir = await git(f.local, "rev-parse", "--git-dir");
+  const mergeHead = join(f.local, gitDir, "MERGE_HEAD");
+  await writeFile(mergeHead, `${first}\n`);
+  try {
+    expect(await tryFastForwardDefaultBranchAfterMerge(f.local)).toEqual({ status: "skipped", reason: "in-progress" });
+    expect(await git(f.local, "rev-parse", "HEAD")).toBe(first);
+  } finally {
+    await rm(mergeHead, { force: true });
+  }
+
+  // 6. Unchecked local main (on feature branch) -> advances refs/heads/main without switching HEAD.
+  await git(f.local, "checkout", "-b", "feature/work");
+  expect(await tryFastForwardDefaultBranchAfterMerge(f.local)).toEqual({ status: "updated", branch: "main", updated: 1 });
+  expect(await git(f.local, "rev-parse", "refs/heads/main")).toBe(second);
+  expect(await git(f.local, "rev-parse", "HEAD")).toBe(first);
+
+  // 7. Local main ahead of origin/main -> skips with ahead and never rewrites history.
+  await git(f.local, "checkout", "main");
+  await writeFile(join(f.local, "local-only.txt"), "ahead\n");
+  await git(f.local, "add", "local-only.txt");
+  await git(f.local, "commit", "-m", "local ahead");
+  const localAhead = await git(f.local, "rev-parse", "HEAD");
+  await f.advance("tracked.txt", "merged-3\n");
+  expect(await tryFastForwardDefaultBranchAfterMerge(f.local)).toEqual({ status: "skipped", reason: "ahead" });
+  expect(await git(f.local, "rev-parse", "HEAD")).toBe(localAhead);
 });
