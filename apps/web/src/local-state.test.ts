@@ -35,12 +35,15 @@ describe("durable UI preferences", () => {
         "search-in-project": null
       },
       sidebarDisplayPreferences: {
+        ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences,
         status: "all" as const,
+        listMode: "inbox" as const,
         backendId: "backend-a" as const,
         lastActivity: "7d" as const,
         groupBy: "flat" as const,
         groupDialogue: false,
         groupDevice: false,
+        showDeviceStrip: true,
         sortBy: "priority" as const,
         projectOrder: "custom" as const,
         mainViewMode: "text" as const,
@@ -58,6 +61,18 @@ describe("durable UI preferences", () => {
       }
     };
     expect(normalizeUiPreferences(current)).toEqual(current);
+  });
+
+  it("preserves saved preferences from before the Inbox view and device strip", () => {
+    const defaults = DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences;
+    const { listMode: _listMode, showDeviceStrip: _showDeviceStrip, ...legacySidebar } = defaults;
+    const savedSidebar = { ...legacySidebar, status: "all", sortBy: "priority" };
+    expect(normalizeUiPreferences({ theme: "dark", navigationWidth: 480, sidebarDisplayPreferences: savedSidebar })).toEqual({
+      ...DEFAULT_UI_PREFERENCES,
+      theme: "dark",
+      navigationWidth: 480,
+      sidebarDisplayPreferences: { ...defaults, ...savedSidebar }
+    });
   });
 
   it("keeps existing code and interface preferences with the terminal following code by default", () => {

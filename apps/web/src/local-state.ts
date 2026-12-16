@@ -275,6 +275,15 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
   // overrides. Rehydrate omitted fields before validating the exact current
   // schema so one restored default never discards unrelated saved choices.
   const record: Record<string, unknown> = { ...DEFAULT_UI_PREFERENCES, ...persisted };
+  const savedSidebarDisplay = record["sidebarDisplayPreferences"];
+  // Existing v1 records predate the separate Inbox view and device strip.
+  if (savedSidebarDisplay !== null && typeof savedSidebarDisplay === "object" && !Array.isArray(savedSidebarDisplay)) {
+    record["sidebarDisplayPreferences"] = {
+      listMode: DEFAULT_SIDEBAR_DISPLAY_PREFERENCES.listMode,
+      showDeviceStrip: DEFAULT_SIDEBAR_DISPLAY_PREFERENCES.showDeviceStrip,
+      ...savedSidebarDisplay
+    };
+  }
 
   const appearance = normalizeAppearancePreferences(record);
   const personalizationPrompts = normalizePersonalizationPrompts(record["personalizationPrompts"]);
