@@ -51,14 +51,16 @@ describe("remote browser takeover gateway", () => {
 
     await expect(gateway.updateBrowserSettings("browser-1", {
       automationTarget: "automatic" as "sidebar"
-    })).rejects.toThrow("must be sidebar or external");
+    })).rejects.toThrow("must be sidebar, external, or user-browser");
     expect(submitted).toEqual([]);
 
     await gateway.updateBrowserSettings("browser-1", { automationTarget: "sidebar" });
     await gateway.updateBrowserSettings("browser-1", { automationTarget: "external" });
+    await gateway.updateBrowserSettings("browser-1", { automationTarget: "user-browser" });
     expect(submitted).toMatchObject([
       { case: "updateBrowserSettings", value: { patch: { automationTarget: BrowserAutomationTarget.SIDEBAR } } },
-      { case: "updateBrowserSettings", value: { patch: { automationTarget: BrowserAutomationTarget.EXTERNAL } } }
+      { case: "updateBrowserSettings", value: { patch: { automationTarget: BrowserAutomationTarget.EXTERNAL } } },
+      { case: "updateBrowserSettings", value: { patch: { automationTarget: BrowserAutomationTarget.USER_BROWSER } } }
     ]);
     gateway.disconnect();
   });
