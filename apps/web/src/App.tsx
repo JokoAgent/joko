@@ -68,7 +68,10 @@ import { requestWorkspaceDocumentLeave } from "./workspace-document-lifecycle.js
 import { useNewSessionSubmission, type NewSessionAcceptanceOwner } from "./use-new-session-submission.js";
 import { ordinaryViewedTask, useViewedTaskAttention } from "./use-viewed-task-attention.js";
 import type { FirstInputAcceptance, RegionCaptureTaskAttachment } from "./new-session-flow.js";
-import { comboToElectronAccelerator, currentAppShortcutPlatform, effectiveAppShortcutCombos, type AppShortcutId, type AppShortcutOverrides } from "./app-shortcuts.js";
+import {
+  comboToElectronAccelerator, currentAppShortcutPlatform, effectiveAppShortcutCombos, isPartnerShortcutId,
+  matchesAppShortcutEvent, partnerIdFromShortcut, type AppShortcutId, type AppShortcutOverrides
+} from "./app-shortcuts.js";
 import { useAwayGuardShortcut } from "./use-away-guard-shortcut.js";
 import {
   createDesktopApplicationMenuCommandQueue,
@@ -82,7 +85,7 @@ import { shortcutAvailableInWindow } from "./components/AppShortcutsSettings.js"
 import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
 import { captureTaskCommandFocus, focusedCommandTask, paletteTasks, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
-import { dispatchAppInputComposerAction } from "./app-input-owners.js";
+import { dispatchAppInputComposerAction, dispatchAppInputOwnedCommand } from "./app-input-owners.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import { useSessionHistoryInput } from "./use-session-history-input.js";
 import { windowZoomAfterIntent, type WindowZoomIntent } from "./appearance-settings.js";
@@ -355,7 +358,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   }, [auxiliaryApplicationWindow]);
   const remoteControlledProfile = state.activeProfile !== undefined
     && state.activeProfile.managedLocal !== true
-    && state.profiles.some(profile => profile.managedLocal === true);
+    && state.profiles?.some(profile => profile.managedLocal === true) === true;
   useAppDefaultModelBridge(controller, !auxiliaryApplicationWindow && !remoteControlledProfile);
   useDesktopMenuBar(controller, !auxiliaryApplicationWindow);
   const dedicatedHardwareBridge = typeof window !== "undefined"
@@ -750,6 +753,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       windowFocused: document.hasFocus()
     }) || desktop === undefined) return;
     for (const notification of notifications) {
+      if (notification.sessionId !== undefined && isSessionNotificationMuted(notificationOwnerId, notification.sessionId)) continue;
       const title = projectDesktopNotificationTitle(notification.title, t("session.unnamed"));
       const body = notification.kind === "done"
         ? t("desktop.sessionNotification.done")
@@ -2260,6 +2264,174 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     toggleTaskInspector();
     return true;
   }, { enabled: toggleTaskInspector !== undefined });
+  const requestSessionSnoozeRef = useRef<((session: SessionView) => void) | undefined>(undefined);
+  const focusSidebarTaskSearch = (): boolean => {
+    if (state.route.kind === "settings" || formalFilesMode) return false;
+    if (!effectiveNavigationOpen) setWindowNavigationOpen(true);
+    window.dispatchEvent(new Event("joko:search-tasks"));
+    window.requestAnimationFrame(() => searchInputRef.current?.focus({ preventScroll: true }));
+    return true;
+  };
+  const toggleTaskInboxView = (): boolean => {
+    if (auxiliaryApplicationWindow || state.route.kind === "sharedTask") return false;
+    if (state.route.kind === "taskInbox") navigateFromShortcut({ kind: "session" });
+    else navigateFromShortcut({ kind: "taskInbox" });
+    return true;
+  };
+  const jumpNextAttentionTask = (): boolean => {
+    if (state.connectionState !== "connected" || auxiliaryApplicationWindow) return false;
+    const candidates = state.snapshot.sessions.filter(candidate =>
+      !candidate.archived && !candidate.hidden && candidate.derivationOrigin?.sideChat !== true
+      && (candidate.ordinaryViewedAttention === true || candidate.state === "waiting" || candidate.state === "error")
+    );
+    if (candidates.length === 0) return false;
+    const currentId = state.route.kind === "session" ? state.route.sessionId : undefined;
+    const currentIndex = currentId === undefined ? -1 : candidates.findIndex(item => item.id === currentId);
+    const next = candidates[(currentIndex + 1) % candidates.length];
+    if (next === undefined || next.id === currentId) return false;
+    navigateFromShortcut({ kind: "session", sessionId: next.id });
+    return true;
+  };
+  const cycleSplitPaneFocus = (): boolean => {
+    const panes = sessionSplitPanes(sessionSplitLayout.root);
+    if (panes.length < 2) return false;
+    const currentId = focusedSplitSessionId ?? activeSession?.id;
+    const index = currentId === undefined ? -1 : panes.findIndex(pane => pane.sessionId === currentId);
+    const next = panes[(index + 1) % panes.length];
+    if (next === undefined || next.sessionId === currentId) return false;
+    setFocusedSplitSessionId(next.sessionId);
+    if (state.route.kind !== "session" || state.route.sessionId !== next.sessionId) {
+      controller.navigate({ kind: "session", sessionId: next.sessionId });
+    }
+    return true;
+  };
+  const openFocusedTaskFileBrowser = (): boolean => {
+    const task = focusedCommandTask(state, captureTaskCommandFocus(document)) ?? (state.route.kind === "session" ? activeSession : undefined);
+    if (!task || task.archived || task.hidden) return false;
+    const target = state.snapshot.targets.find(candidate => candidate.id === task.targetId);
+    if (!target || target.archived) return false;
+    navigateFromShortcut({ kind: "files", sessionId: task.id });
+    return true;
+  };
+  const toggleFocusedTaskMute = (): boolean => {
+    const owner = state.activeProfile?.serverId;
+    const task = focusedCommandTask(state, captureTaskCommandFocus(document));
+    if (!owner || !task) return false;
+    toggleSessionNotificationMuted(owner, task.id);
+    return true;
+  };
+  const triggerFocusedTaskSnooze = (): boolean => {
+    const task = focusedCommandTask(state, captureTaskCommandFocus(document));
+    if (!task || requestSessionSnoozeRef.current === undefined) return false;
+    requestSessionSnoozeRef.current(task);
+    return true;
+  };
+  useAppShortcut("search-tasks", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event)) return false;
+    return focusSidebarTaskSearch();
+  });
+  useAppShortcut("toggle-inbox", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event) || !canOpenShortcutDialog(event)) return false;
+    return toggleTaskInboxView();
+  });
+  useAppShortcut("session-prev", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event) || !canOpenShortcutDialog(event)) return false;
+    dispatchApplicationInputCommand("previous-task");
+    return true;
+  });
+  useAppShortcut("session-next", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event) || !canOpenShortcutDialog(event)) return false;
+    dispatchApplicationInputCommand("next-task");
+    return true;
+  });
+  useAppShortcut("session-next-attention", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event) || !canOpenShortcutDialog(event)) return false;
+    return jumpNextAttentionTask();
+  });
+  useAppShortcut("open-model-picker", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event) || !canOpenShortcutDialog(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "open-model-picker");
+  });
+  useAppShortcut("toggle-plan-mode", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "toggle-plan");
+  });
+  useAppShortcut("toggle-fast-mode", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "toggle-fast");
+  });
+  useAppShortcut("increase-reasoning-effort", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "effort-increase");
+  });
+  useAppShortcut("decrease-reasoning-effort", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "effort-decrease");
+  });
+  useAppShortcut("archive-or-complete-task", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "archive-task");
+  });
+  useAppShortcut("snooze-task", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return triggerFocusedTaskSnooze();
+  });
+  useAppShortcut("edit-task-tags", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "edit-task-tags");
+  });
+  useAppShortcut("delete-task", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "delete-task");
+  });
+  useAppShortcut("toggle-task-pin", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "toggle-pin");
+  });
+  useAppShortcut("toggle-task-mute", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return toggleFocusedTaskMute();
+  });
+  useAppShortcut("fork-task", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    return dispatchAppInputOwnedCommand(document, "fork-task");
+  });
+  useAppShortcut("toggle-review-tab", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    dispatchApplicationInputCommand("toggle-review-tab");
+    return true;
+  });
+  useAppShortcut("open-file-browser", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event) || !canOpenShortcutDialog(event)) return false;
+    return openFocusedTaskFileBrowser();
+  });
+  useAppShortcut("switch-split-pane", shortcutOverrides, (event) => {
+    if (shortcutBlocked(event) || !canOpenShortcutDialog(event)) return false;
+    return cycleSplitPaneFocus();
+  });
+  useAppShortcut("open-browser-tab", shortcutOverrides, (event) => {
+    if (!ownsTaskShortcut(event)) return false;
+    dispatchApplicationInputCommand("open-browser-tab");
+    return true;
+  });
+  useEffect(() => {
+    if (auxiliaryApplicationWindow || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || isStartupUpdateInteractionBlocked()
+        || document.body.dataset.appShortcutRecording === "1" || !canOpenShortcutDialog(event)) return;
+      for (const [id, override] of Object.entries(shortcutOverrides)) {
+        if (!isPartnerShortcutId(id) || override === undefined || override === null) continue;
+        if (!matchesAppShortcutEvent(event, override)) continue;
+        const partnerId = partnerIdFromShortcut(id);
+        event.preventDefault();
+        event.stopPropagation();
+        navigateFromShortcut({ kind: "session", partnerId });
+        return;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [auxiliaryApplicationWindow, shortcutOverrides]);
   useAppShortcut("open-settings", shortcutOverrides, (event) => {
     if (shortcutBlocked(event)) return false;
     navigateFromShortcut({ kind: "settings" });
@@ -2871,6 +3043,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (taskSnoozeDeadline(offlineInbox.project(current).snooze) > Date.now()) applySnooze(current.id, current.generation, "wake", inboxOwner);
     else setSnoozeRequest({ owner: inboxOwner, sessionId: current.id, generation: current.generation });
   };
+  requestSessionSnoozeRef.current = requestSessionSnooze;
   const snoozeSession = snoozeRequest?.owner === inboxOwner
     && state.snapshot.sessions.find(task => task.id === snoozeRequest?.sessionId && task.generation === snoozeRequest?.generation
       && (task.inboxSnoozeAllowed || task.partnerSnoozeAllowed && !offlineInbox.offline));
@@ -3993,6 +4166,34 @@ function interactionPriority(kind: InteractionView["kind"]): number {
 
 function shortcutBlocked(event: KeyboardEvent): boolean {
   return document.body.classList.contains("modal-open") || event.target instanceof Element && event.target.closest("[inert]") !== null;
+}
+
+const MUTED_SESSIONS_KEY_PREFIX = "joko:muted-sessions:v1:";
+
+function readMutedSessions(ownerId: string | undefined): Set<string> {
+  if (!ownerId || typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${MUTED_SESSIONS_KEY_PREFIX}${encodeURIComponent(ownerId)}`);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((item): item is string => typeof item === "string")) : new Set();
+  } catch { return new Set(); }
+}
+
+export function isSessionNotificationMuted(ownerId: string | undefined, sessionId: string): boolean {
+  return readMutedSessions(ownerId).has(sessionId);
+}
+
+export function toggleSessionNotificationMuted(ownerId: string | undefined, sessionId: string): boolean {
+  if (!ownerId || typeof window === "undefined") return false;
+  const muted = readMutedSessions(ownerId);
+  const nextMuted = !muted.has(sessionId);
+  if (nextMuted) muted.add(sessionId);
+  else muted.delete(sessionId);
+  try {
+    window.localStorage.setItem(`${MUTED_SESSIONS_KEY_PREFIX}${encodeURIComponent(ownerId)}`, JSON.stringify([...muted].slice(-512)));
+  } catch { /* ignore storage errors */ }
+  return nextMuted;
 }
 
 function zoomShortcutBlockedTarget(target: EventTarget | null): boolean {

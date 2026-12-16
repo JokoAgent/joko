@@ -12,7 +12,9 @@ import {
   formatAppShortcutCombo,
   getAppShortcutDefinition,
   isAppShortcutAvailableOnPlatform,
+  isPartnerShortcutId,
   matchesAppShortcutSearch,
+  partnerShortcutId,
   tokenizeAppShortcutCombo,
   validateAppShortcutCombo,
   visibleAppShortcutDefinitions,
@@ -24,6 +26,7 @@ import {
   type AppShortcutPlatform,
   type AppShortcutValidationIssue
 } from "../app-shortcuts.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import { isExtensionApplicationWindow } from "../extension-window-navigation.js";
 import { partnerApplicationWindowIdentity } from "../partner-window-navigation.js";
@@ -37,6 +40,8 @@ interface RecordingError {
   readonly id: AppShortcutId;
   readonly message: string;
 }
+
+const EMPTY_PARTNERS: readonly { readonly id: string; readonly displayName: string }[] = [];
 
 export type AppShortcutFilterMode = "all" | "customized" | "unset";
 
@@ -111,6 +116,8 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
 
   const [recordingId, setRecordingId] = useState<AppShortcutId | null>(null);
   const [awayGuardRegistrationFailed, setAwayGuardRegistrationFailed] = useState(false);
+  const [captureRegionRegistrationFailed, setCaptureRegionRegistrationFailed] = useState(false);
+  const [partners, setPartners] = useState<readonly { readonly id: string; readonly displayName: string }[]>(EMPTY_PARTNERS);
   const [savingId, setSavingId] = useState<AppShortcutId | "all" | null>(null);
   const [error, setError] = useState<RecordingError | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -144,6 +151,42 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
     });
     return () => { cancelled = true; };
   }, [awayGuard, awayGuardAccelerator, recordingId]);
+
+  const connectionOwner = controller.state?.snapshot !== undefined ? authenticatedConnectionKey(controller.state) : undefined;
+  const captureRegionCombo = effectiveAppShortcutCombos("capture-region", overrides, platform)[0];
+  const captureRegionAccelerator = captureRegionCombo === undefined ? null : comboToElectronAccelerator(captureRegionCombo, platform);
+  useEffect(() => {
+    if (!capture || recordingId !== null) return;
+    let cancelled = false;
+    void capture.configure(connectionOwner ?? null, captureRegionAccelerator).then((ok) => {
+      if (!cancelled) setCaptureRegionRegistrationFailed(captureRegionAccelerator !== null && !ok);
+    }).catch(() => {
+      if (!cancelled) setCaptureRegionRegistrationFailed(captureRegionAccelerator !== null);
+    });
+    return () => { cancelled = true; };
+  }, [capture, connectionOwner, captureRegionAccelerator, recordingId]);
+
+  const connectedForPartners = controller.state?.connectionState === "connected";
+  const partnerProfileId = controller.state?.activeProfile?.id;
+  const partnerConnectionGeneration = controller.state?.connectionGeneration;
+  useEffect(() => {
+    const listPartners = latest.current.controller.listPartners;
+    if (!connectedForPartners || typeof listPartners !== "function") {
+      setPartners((current) => current.length === 0 ? current : EMPTY_PARTNERS);
+      return;
+    }
+    let cancelled = false;
+    void listPartners("active").then((result) => {
+      if (cancelled) return;
+      const next = result.partners
+        .filter(item => item.lifecycle === "active")
+        .map(item => ({ id: item.id, displayName: item.displayName }));
+      setPartners(next.length === 0 ? EMPTY_PARTNERS : next);
+    }).catch(() => {
+      if (!cancelled) setPartners((current) => current.length === 0 ? current : EMPTY_PARTNERS);
+    });
+    return () => { cancelled = true; };
+  }, [connectedForPartners, partnerProfileId, partnerConnectionGeneration]);
 
   const beginShortcutAction = useCallback((): number => {
     const requestId = ++mutationRequestIdRef.current;
@@ -269,6 +312,21 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   };
 
   const filteredDefinitions = definitions.filter(matchesDefinitionFilter);
+  const filteredPartners = partners.filter((partner) => {
+    const id = partnerShortcutId(partner.id);
+    const customized = Object.prototype.hasOwnProperty.call(overrides, id);
+    const combos = effectiveAppShortcutCombos(id, overrides, platform);
+    if (filterMode === "customized" && !customized) return false;
+    if (filterMode === "unset" && combos.length > 0) return false;
+    if (normalizedQuery.length === 0) return true;
+    return matchesAppShortcutSearch({
+      label: partner.displayName,
+      description: t("settings.shortcuts.partnerDescription"),
+      combos,
+      platform,
+      query: searchQuery
+    });
+  });
   const matchedQuickSwitchDefs = quickSwitchDefinitions.filter(matchesDefinitionFilter);
   const quickSwitchRangeLabel = t("settings.shortcuts.quickSwitchRange.label");
   const quickSwitchRangeDescription = t("settings.shortcuts.quickSwitchRange.description");
@@ -426,7 +484,8 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
           const combos = definition.id === "away-guard" ? awayGuardCombos : effectiveAppShortcutCombos(definition.id, overrides, platform);
           const rowError = error?.id === definition.id
             ? error.message
-            : definition.id === "away-guard" && awayGuardRegistrationFailed
+            : (definition.id === "away-guard" && awayGuardRegistrationFailed)
+              || (definition.id === "capture-region" && captureRegionRegistrationFailed)
               ? t("settings.shortcuts.errors.globalRegistrationFailed")
               : null;
           return (
@@ -500,7 +559,70 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
             )}
           </div>
         )}
-        {filteredDefinitions.length === 0 && !showQuickSwitchRow && (
+        {filteredPartners.map((partner) => {
+          const id = partnerShortcutId(partner.id);
+          const isRecording = recordingId === id;
+          const customized = Object.prototype.hasOwnProperty.call(overrides, id);
+          const combos = effectiveAppShortcutCombos(id, overrides, platform);
+          const rowError = error?.id === id ? error.message : null;
+          return (
+            <div className="shortcut-settings__row" key={id} id={`settings-shortcut-${id}`} data-shortcut-id={id}>
+              <div className="shortcut-settings__copy">
+                <div className="shortcut-settings__title-line">
+                  <strong>{partner.displayName}</strong>
+                  {customized && <span className="shortcut-settings__customized-badge">{t("settings.shortcuts.customizedBadge")}</span>}
+                </div>
+                <span>{t("settings.shortcuts.partnerDescription")}</span>
+                {rowError !== null && !isRecording && <small className="shortcut-settings__error" role="alert">{rowError}</small>}
+              </div>
+              {renderBindingDisplay(isRecording, combos)}
+              {isRecording ? (
+                <button type="button" className="shortcut-settings__cancel" onClick={() => stopRecording(true)}>
+                  {t("settings.shortcuts.cancel")}
+                </button>
+              ) : (
+                <div className="shortcut-settings__actions">
+                  <IconButton
+                    className="shortcut-settings__icon"
+                    buttonRef={(element) => {
+                      if (element === null) editButtonsRef.current.delete(id);
+                      else editButtonsRef.current.set(id, element);
+                    }}
+                    label={t("settings.shortcuts.editAria", { name: partner.displayName })}
+                    tip={t("settings.shortcuts.edit")}
+                    onClick={() => {
+                      beginShortcutAction();
+                      setRecordingId(id);
+                    }}
+                  >
+                    <Pencil aria-hidden="true" />
+                  </IconButton>
+                  {combos.length > 0 && (
+                    <IconButton
+                      className="shortcut-settings__icon"
+                      label={t("settings.shortcuts.deleteAria", { name: partner.displayName })}
+                      tip={t("settings.shortcuts.delete")}
+                      onClick={() => persistOverride(id, null)}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {customized && (
+                    <IconButton
+                      className="shortcut-settings__icon"
+                      label={t("settings.shortcuts.resetAria", { name: partner.displayName })}
+                      tip={t("settings.shortcuts.reset")}
+                      onClick={() => persistOverride(id, undefined)}
+                    >
+                      <RotateCcw aria-hidden="true" />
+                    </IconButton>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {filteredDefinitions.length === 0 && !showQuickSwitchRow && filteredPartners.length === 0 && (
           <div className="shortcut-settings__empty" role="status">
             <span>{t("settings.shortcuts.emptyFilter")}</span>
             {isFiltering && (
@@ -525,7 +647,9 @@ export function appShortcutValidationMessage(issue: AppShortcutRecordingIssue, t
     return t("settings.shortcuts.errors.conflict", { name: t("settings.voiceInput") });
   }
   return t("settings.shortcuts.errors.conflict", {
-    name: t(getAppShortcutDefinition(issue.conflictingId).labelKey)
+    name: isPartnerShortcutId(issue.conflictingId)
+      ? t("settings.shortcuts.partnerConflictLabel")
+      : t(getAppShortcutDefinition(issue.conflictingId).labelKey)
   });
 }
 

@@ -14,7 +14,11 @@ import {
   formatAppShortcutCombo,
   isAppShortcutComboBindable,
   isAppShortcutAvailableOnPlatform,
+  isAppShortcutId,
+  isPartnerShortcutId,
   normalizeAppShortcutOverrides,
+  partnerIdFromShortcut,
+  partnerShortcutId,
   validateAppShortcutCombo,
   visibleAppShortcutDefinitions,
   withAppShortcutOverride,
@@ -28,14 +32,40 @@ const ctrlF: AppShortcutCombo = { code: "KeyF", meta: false, ctrl: true, alt: fa
 const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: false, shift: false };
 
 describe("application shortcut registry", () => {
-  it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(40);
+  it("registers every executable action including the interactive terminal, model/task actions, and region capture", () => {
+    expect(APP_SHORTCUT_IDS).toHaveLength(61);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("away-guard");
+    for (const id of [
+      "search-tasks", "toggle-inbox", "session-prev", "session-next", "session-next-attention",
+      "archive-or-complete-task", "snooze-task", "edit-task-tags", "delete-task", "toggle-task-pin",
+      "toggle-task-mute", "fork-task", "open-model-picker", "toggle-plan-mode", "toggle-fast-mode",
+      "increase-reasoning-effort", "decrease-reasoning-effort", "toggle-review-tab",
+      "open-file-browser", "switch-split-pane", "open-browser-tab"
+    ] as const) {
+      expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain(id);
+    }
     expect(effectiveAppShortcutCombos("copy-conversation-markdown", {}, "win32")).toEqual([]);
     expect(SWITCH_SESSION_SHORTCUT_IDS).toHaveLength(9);
+  });
+
+  it("supports dynamic open-partner shortcuts with conflict detection and override normalization", () => {
+    const partnerA = partnerShortcutId("partner-alpha");
+    const partnerB = partnerShortcutId("partner-beta");
+    expect(isPartnerShortcutId(partnerA)).toBe(true);
+    expect(isPartnerShortcutId("open-partner:")).toBe(false);
+    expect(isAppShortcutId(partnerA)).toBe(true);
+    expect(partnerIdFromShortcut(partnerA)).toBe("partner-alpha");
+    expect(effectiveAppShortcutCombos(partnerA, {}, "darwin")).toEqual([]);
+    const saved = withAppShortcutOverride({}, partnerA, ctrlG, "win32");
+    expect(effectiveAppShortcutCombos(partnerA, saved, "win32")).toEqual([ctrlG]);
+    expect(findAppShortcutConflict(partnerB, ctrlG, saved, "win32")).toBe(partnerA);
+    expect(findAppShortcutConflict("open-model-picker", ctrlG, saved, "win32")).toBe(partnerA);
+    const normalized = normalizeAppShortcutOverrides({ [partnerA]: ctrlG, "open-partner:../bad": ctrlG }, "win32");
+    expect(normalized[partnerA]).toEqual(ctrlG);
+    expect(Object.keys(normalized)).toEqual([partnerA]);
   });
 
   it.each([
@@ -252,16 +282,37 @@ describe("application shortcut registry", () => {
     const visible = visibleAppShortcutDefinitions("linux");
     expect(visible.map((definition) => definition.id)).toEqual([
       "new-maker",
+      "search-tasks",
+      "toggle-inbox",
+      "session-prev",
+      "session-next",
+      "session-next-attention",
       "toggle-sidebar",
       "toggle-right-sidebar",
       "cycle-permission-mode",
+      "open-model-picker",
+      "toggle-plan-mode",
+      "toggle-fast-mode",
+      "increase-reasoning-effort",
+      "decrease-reasoning-effort",
       "session-history-back",
       "session-history-forward",
       "right-tab-prev",
       "right-tab-next",
       "open-terminal",
+      "toggle-review-tab",
+      "open-file-browser",
+      "switch-split-pane",
+      "open-browser-tab",
+      "archive-or-complete-task",
+      "snooze-task",
+      "edit-task-tags",
+      "delete-task",
+      "toggle-task-pin",
       "rename-task",
+      "toggle-task-mute",
       "copy-session-link",
+      "fork-task",
       "copy-conversation-markdown",
       "open-task-new-window",
       "focus-composer",
@@ -280,16 +331,37 @@ describe("application shortcut registry", () => {
     ]);
     expect(visibleAppShortcutDefinitions("darwin").map((definition) => definition.id)).toEqual([
       "new-maker",
+      "search-tasks",
+      "toggle-inbox",
+      "session-prev",
+      "session-next",
+      "session-next-attention",
       "toggle-sidebar",
       "toggle-right-sidebar",
       "cycle-permission-mode",
+      "open-model-picker",
+      "toggle-plan-mode",
+      "toggle-fast-mode",
+      "increase-reasoning-effort",
+      "decrease-reasoning-effort",
       "session-history-back",
       "session-history-forward",
       "right-tab-prev",
       "right-tab-next",
       "open-terminal",
+      "toggle-review-tab",
+      "open-file-browser",
+      "switch-split-pane",
+      "open-browser-tab",
+      "archive-or-complete-task",
+      "snooze-task",
+      "edit-task-tags",
+      "delete-task",
+      "toggle-task-pin",
       "rename-task",
+      "toggle-task-mute",
       "copy-session-link",
+      "fork-task",
       "copy-conversation-markdown",
       "open-task-new-window",
       "focus-composer",

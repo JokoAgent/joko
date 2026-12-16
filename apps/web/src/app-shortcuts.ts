@@ -11,17 +11,38 @@ import { isSystemReservedShortcut } from "./keyboard-reserved.js";
  */
 export const APP_SHORTCUT_IDS = [
   "new-maker",
+  "search-tasks",
+  "toggle-inbox",
+  "session-prev",
+  "session-next",
+  "session-next-attention",
   "toggle-sidebar",
   "toggle-right-sidebar",
   "cycle-permission-mode",
+  "open-model-picker",
+  "toggle-plan-mode",
+  "toggle-fast-mode",
+  "increase-reasoning-effort",
+  "decrease-reasoning-effort",
   "close-tab-or-window",
   "session-history-back",
   "session-history-forward",
   "right-tab-prev",
   "right-tab-next",
   "open-terminal",
+  "toggle-review-tab",
+  "open-file-browser",
+  "switch-split-pane",
+  "open-browser-tab",
+  "archive-or-complete-task",
+  "snooze-task",
+  "edit-task-tags",
+  "delete-task",
+  "toggle-task-pin",
   "rename-task",
+  "toggle-task-mute",
   "copy-session-link",
+  "fork-task",
   "copy-conversation-markdown",
   "open-task-new-window",
   "focus-composer",
@@ -52,6 +73,25 @@ export const APP_SHORTCUT_IDS = [
   "switch-session-9"
 ] as const;
 
+export const PARTNER_SHORTCUT_PREFIX = "open-partner:" as const;
+export type BuiltInAppShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+export type PartnerShortcutId = `${typeof PARTNER_SHORTCUT_PREFIX}${string}`;
+const PARTNER_SHORTCUT_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/u;
+
+export function partnerShortcutId(partnerId: string): PartnerShortcutId {
+  return `${PARTNER_SHORTCUT_PREFIX}${partnerId}`;
+}
+
+export function isPartnerShortcutId(value: unknown): value is PartnerShortcutId {
+  return typeof value === "string"
+    && value.startsWith(PARTNER_SHORTCUT_PREFIX)
+    && PARTNER_SHORTCUT_ID_PATTERN.test(value.slice(PARTNER_SHORTCUT_PREFIX.length));
+}
+
+export function partnerIdFromShortcut(id: PartnerShortcutId): string {
+  return id.slice(PARTNER_SHORTCUT_PREFIX.length);
+}
+
 export const SWITCH_SESSION_SHORTCUT_IDS = [
   "switch-session-1",
   "switch-session-2",
@@ -62,9 +102,9 @@ export const SWITCH_SESSION_SHORTCUT_IDS = [
   "switch-session-7",
   "switch-session-8",
   "switch-session-9"
-] as const satisfies readonly AppShortcutId[];
+] as const satisfies readonly BuiltInAppShortcutId[];
 
-export type AppShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+export type AppShortcutId = BuiltInAppShortcutId | PartnerShortcutId;
 export type AppShortcutPlatform = "darwin" | "win32" | "linux";
 export type AppShortcutScope = "app" | "workdir-doc" | "browser" | "composer";
 
@@ -81,10 +121,10 @@ export type AppShortcutOverrideValue = AppShortcutCombo | null;
 export type AppShortcutOverrides = Partial<Record<AppShortcutId, AppShortcutOverrideValue>>;
 
 export interface AppShortcutDefinition {
-  readonly id: AppShortcutId;
+  readonly id: BuiltInAppShortcutId;
   readonly scope: AppShortcutScope;
-  readonly labelKey: `settings.shortcuts.items.${AppShortcutId}.label`;
-  readonly descriptionKey: `settings.shortcuts.items.${AppShortcutId}.description`;
+  readonly labelKey: `settings.shortcuts.items.${BuiltInAppShortcutId}.label`;
+  readonly descriptionKey: `settings.shortcuts.items.${BuiltInAppShortcutId}.description`;
   readonly rebindable: boolean;
   readonly hiddenInSettings?: boolean;
   readonly menuBacked?: boolean;
@@ -111,9 +151,19 @@ const MODIFIER_CODES = new Set([
 
 const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   definition("new-maker", "app", (platform) => [modCombo("KeyN", platform)], { menuBacked: true }),
+  definition("search-tasks", "app", () => []),
+  definition("toggle-inbox", "app", (platform) => [modCombo("KeyI", platform)], { yieldsToUserBindings: true }),
+  definition("session-prev", "app", () => [combo("ArrowUp", { alt: true })], { yieldsToUserBindings: true }),
+  definition("session-next", "app", () => [combo("ArrowDown", { alt: true })], { yieldsToUserBindings: true }),
+  definition("session-next-attention", "app", (platform) => [modCombo("KeyU", platform)], { yieldsToUserBindings: true }),
   definition("toggle-sidebar", "app", (platform) => [modCombo("KeyB", platform)]),
   definition("toggle-right-sidebar", "app", platform => [modCombo("KeyB", platform, { shift: true })], { yieldsToUserBindings: true }),
   definition("cycle-permission-mode", "composer", () => [combo("Tab", { shift: true })]),
+  definition("open-model-picker", "app", (platform) => [modCombo("Period", platform)], { yieldsToUserBindings: true }),
+  definition("toggle-plan-mode", "app", () => []),
+  definition("toggle-fast-mode", "app", () => []),
+  definition("increase-reasoning-effort", "app", () => []),
+  definition("decrease-reasoning-effort", "app", () => []),
   definition("close-tab-or-window", "app", (platform) => [modCombo("KeyW", platform)], {
     rebindable: false,
     hiddenInSettings: true
@@ -127,8 +177,19 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
     ? [combo("BracketRight", { meta: true, shift: true }), combo("Tab", { ctrl: true })]
     : [combo("PageDown", { ctrl: true }), combo("Tab", { ctrl: true })]),
   definition("open-terminal", "app", () => [combo("Backquote", { ctrl: true })]),
+  definition("toggle-review-tab", "app", (platform) => [modCombo("KeyD", platform)], { yieldsToUserBindings: true }),
+  definition("open-file-browser", "app", (platform) => [modCombo("KeyO", platform)], { yieldsToUserBindings: true }),
+  definition("switch-split-pane", "app", () => []),
+  definition("open-browser-tab", "app", () => []),
+  definition("archive-or-complete-task", "app", (platform) => [modCombo("KeyE", platform)], { yieldsToUserBindings: true }),
+  definition("snooze-task", "app", (platform) => [modCombo("KeyH", platform, { shift: true })], { yieldsToUserBindings: true }),
+  definition("edit-task-tags", "app", (platform) => [modCombo("KeyT", platform)], { yieldsToUserBindings: true }),
+  definition("delete-task", "app", (platform) => [modCombo("Backspace", platform, { shift: true })], { yieldsToUserBindings: true }),
+  definition("toggle-task-pin", "app", () => []),
   definition("rename-task", "app", () => []),
+  definition("toggle-task-mute", "app", () => []),
   definition("copy-session-link", "app", () => []),
+  definition("fork-task", "app", () => []),
   definition("copy-conversation-markdown", "app", () => []),
   definition("open-task-new-window", "app", () => []),
   definition("focus-composer", "app", platform => [modCombo("KeyJ", platform)], { yieldsToUserBindings: true }),
@@ -185,9 +246,9 @@ export const APP_SHORTCUT_DEFINITION_LIST: readonly AppShortcutDefinition[] = [
   ...SESSION_SHORTCUT_DEFINITIONS
 ];
 
-export const APP_SHORTCUT_DEFINITIONS: Readonly<Record<AppShortcutId, AppShortcutDefinition>> = Object.fromEntries(
+export const APP_SHORTCUT_DEFINITIONS: Readonly<Record<BuiltInAppShortcutId, AppShortcutDefinition>> = Object.fromEntries(
   APP_SHORTCUT_DEFINITION_LIST.map((definitionValue) => [definitionValue.id, definitionValue])
-) as Readonly<Record<AppShortcutId, AppShortcutDefinition>>;
+) as Readonly<Record<BuiltInAppShortcutId, AppShortcutDefinition>>;
 
 export function visibleAppShortcutDefinitions(
   platform: AppShortcutPlatform = currentAppShortcutPlatform()
@@ -197,10 +258,11 @@ export function visibleAppShortcutDefinitions(
 }
 
 export function isAppShortcutId(value: unknown): value is AppShortcutId {
-  return typeof value === "string" && APP_SHORTCUT_ID_SET.has(value);
+  return typeof value === "string" && (APP_SHORTCUT_ID_SET.has(value) || isPartnerShortcutId(value));
 }
 
 export function isAppShortcutAvailableOnPlatform(id: AppShortcutId, platform: AppShortcutPlatform): boolean {
+  if (isPartnerShortcutId(id)) return true;
   const platforms = APP_SHORTCUT_DEFINITIONS[id].platforms;
   return platforms === undefined || platforms.includes(platform);
 }
@@ -230,8 +292,10 @@ export function normalizeAppShortcutOverrides(
   const normalized: AppShortcutOverrides = {};
   for (const [id, override] of Object.entries(value as Record<string, unknown>)) {
     if (!isAppShortcutId(id)) continue;
-    const definitionValue = APP_SHORTCUT_DEFINITIONS[id];
-    if (!definitionValue.rebindable || !isAppShortcutAvailableOnPlatform(id, platform)) continue;
+    if (!isPartnerShortcutId(id)) {
+      const definitionValue = APP_SHORTCUT_DEFINITIONS[id];
+      if (!definitionValue.rebindable || !isAppShortcutAvailableOnPlatform(id, platform)) continue;
+    }
     if (override === null) {
       normalized[id] = null;
       continue;
@@ -251,8 +315,9 @@ export function withAppShortcutOverride(
   value: AppShortcutOverrideValue | undefined,
   platform: AppShortcutPlatform = currentAppShortcutPlatform()
 ): AppShortcutOverrides {
-  const definitionValue = APP_SHORTCUT_DEFINITIONS[id];
-  if (!definitionValue.rebindable || !isAppShortcutAvailableOnPlatform(id, platform)) {
+  const isPartner = isPartnerShortcutId(id);
+  const definitionValue = isPartner ? undefined : APP_SHORTCUT_DEFINITIONS[id];
+  if ((!isPartner && !definitionValue!.rebindable) || !isAppShortcutAvailableOnPlatform(id, platform)) {
     throw new Error("The application shortcut cannot be changed on this platform.");
   }
   const next = { ...overrides };
@@ -270,7 +335,7 @@ export function withAppShortcutOverride(
     || collidesWithNonRebindableDefault(normalized, platform)) {
     throw new Error("The application shortcut combination is invalid.");
   }
-  if (definitionValue.menuBacked === true && platform === "darwin"
+  if (definitionValue?.menuBacked === true && platform === "darwin"
     && comboToElectronAccelerator(normalized, platform) === null) {
     throw new Error("The application shortcut cannot be expressed as a macOS menu accelerator.");
   }
@@ -290,17 +355,27 @@ export function effectiveAppShortcutCombos(
   const override = overrides?.[id];
   if (override === null) return [];
   if (override !== undefined) return [override];
+  if (isPartnerShortcutId(id)) return [];
   const definitionValue = APP_SHORTCUT_DEFINITIONS[id];
   const defaults = definitionValue.defaultCombos(platform);
   if (definitionValue.yieldsToUserBindings !== true) return defaults;
-  return defaults.filter((defaultCombo) => !APP_SHORTCUT_DEFINITION_LIST.some((otherDefinition) => {
-    if (otherDefinition.id === id || !appShortcutScopesOverlap(definitionValue.scope, otherDefinition.scope)) return false;
-    const otherOverride = overrides?.[otherDefinition.id];
-    return otherOverride !== undefined && otherOverride !== null && appShortcutCombosEqual(defaultCombo, otherOverride);
-  }));
+  return defaults.filter((defaultCombo) => {
+    for (const otherDefinition of APP_SHORTCUT_DEFINITION_LIST) {
+      if (otherDefinition.id === id || !appShortcutScopesOverlap(definitionValue.scope, otherDefinition.scope)) continue;
+      const otherOverride = overrides?.[otherDefinition.id];
+      if (otherOverride !== undefined && otherOverride !== null && appShortcutCombosEqual(defaultCombo, otherOverride)) return false;
+    }
+    if (overrides !== undefined && appShortcutScopesOverlap(definitionValue.scope, "app")) {
+      for (const [otherId, otherOverride] of Object.entries(overrides)) {
+        if (!isPartnerShortcutId(otherId) || otherOverride === undefined || otherOverride === null) continue;
+        if (appShortcutCombosEqual(defaultCombo, otherOverride)) return false;
+      }
+    }
+    return true;
+  });
 }
 
-export function getAppShortcutDefinition(id: AppShortcutId): AppShortcutDefinition {
+export function getAppShortcutDefinition(id: BuiltInAppShortcutId): AppShortcutDefinition {
   return APP_SHORTCUT_DEFINITIONS[id];
 }
 
@@ -339,7 +414,7 @@ function desktopOrNavigatorPlatform(): string {
 }
 
 function definition(
-  id: AppShortcutId,
+  id: BuiltInAppShortcutId,
   scope: AppShortcutScope,
   defaultCombos: AppShortcutDefinition["defaultCombos"],
   options: Partial<Pick<AppShortcutDefinition, "rebindable" | "hiddenInSettings" | "menuBacked" | "yieldsToUserBindings" | "platforms">> = {}
@@ -607,13 +682,19 @@ export function findAppShortcutConflict(
   overrides: AppShortcutOverrides,
   platform: AppShortcutPlatform
 ): AppShortcutId | null {
-  const selfDefinition = APP_SHORTCUT_DEFINITIONS[id];
+  const selfScope: AppShortcutScope = isPartnerShortcutId(id) ? "app" : APP_SHORTCUT_DEFINITIONS[id].scope;
   for (const otherDefinition of APP_SHORTCUT_DEFINITION_LIST) {
     if (otherDefinition.id === id || !isAppShortcutAvailableOnPlatform(otherDefinition.id, platform)) continue;
-    if (!appShortcutScopesOverlap(selfDefinition.scope, otherDefinition.scope)) continue;
+    if (!appShortcutScopesOverlap(selfScope, otherDefinition.scope)) continue;
     if (otherDefinition.yieldsToUserBindings === true && overrides[otherDefinition.id] === undefined) continue;
     if (effectiveAppShortcutCombos(otherDefinition.id, overrides, platform).some((candidate) => appShortcutCombosEqual(candidate, comboValue))) {
       return otherDefinition.id;
+    }
+  }
+  if (appShortcutScopesOverlap(selfScope, "app")) {
+    for (const [otherId, otherOverride] of Object.entries(overrides)) {
+      if (otherId === id || !isPartnerShortcutId(otherId) || otherOverride === undefined || otherOverride === null) continue;
+      if (appShortcutCombosEqual(otherOverride, comboValue)) return otherId;
     }
   }
   return null;
@@ -635,7 +716,7 @@ export function validateAppShortcutCombo(
   if (!isAppShortcutComboBindable(comboValue)) return { kind: "not-bindable" };
   if (isSystemReservedShortcut(comboValue, platform)) return { kind: "system-reserved" };
   if (collidesWithNonRebindableDefault(comboValue, platform)) return { kind: "system-reserved" };
-  if (APP_SHORTCUT_DEFINITIONS[id].menuBacked === true && platform === "darwin"
+  if (!isPartnerShortcutId(id) && APP_SHORTCUT_DEFINITIONS[id].menuBacked === true && platform === "darwin"
     && comboToElectronAccelerator(comboValue, platform) === null) return { kind: "menu-inexpressible" };
   const conflictingId = findAppShortcutConflict(id, comboValue, overrides, platform);
   return conflictingId === null ? null : { kind: "conflict", conflictingId };

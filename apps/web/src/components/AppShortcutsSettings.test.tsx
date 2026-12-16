@@ -140,7 +140,7 @@ describe("application shortcut settings", () => {
 
     expect(container.querySelector("h2")?.textContent).toBe("Keyboard shortcuts");
     expect(container.querySelector('[role="status"][aria-live="polite"]')).not.toBeNull();
-    expect(container.querySelectorAll('[aria-label^="Edit shortcut for "]')).toHaveLength(19);
+    expect(container.querySelectorAll('[aria-label^="Edit shortcut for "]')).toHaveLength(40);
     expect(container.querySelector('[aria-label="Edit shortcut for Show tasks and commands"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Show commands"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Show keyboard shortcuts"]')).not.toBeNull();
@@ -337,8 +337,51 @@ describe("application shortcut settings", () => {
       .find((button) => button.textContent === "Unset"));
     await act(async () => unsetRadio.click());
     expect([...container.querySelectorAll<HTMLElement>(".shortcut-settings__row")].map((row) => row.dataset.shortcutId))
-      .toEqual(["copy-conversation-markdown"]);
+      .toEqual([
+        "search-tasks",
+        "toggle-plan-mode",
+        "toggle-fast-mode",
+        "increase-reasoning-effort",
+        "decrease-reasoning-effort",
+        "switch-split-pane",
+        "open-browser-tab",
+        "toggle-task-pin",
+        "toggle-task-mute",
+        "fork-task",
+        "copy-conversation-markdown"
+      ]);
     expect(container.querySelector("[data-shortcut-quick-switch-range]")).toBeNull();
+  });
+
+  it("reports capture-region system registration failures and lists active Partner direct-open shortcuts", async () => {
+    const configureCapture = vi.fn(async () => false);
+    vi.stubGlobal("jokoDesktop", {
+      applicationMenu: { configure: vi.fn(async () => undefined) },
+      regionCapture: { configure: configureCapture, start: vi.fn(async () => undefined), onAttachment: () => () => undefined }
+    });
+    const setOverride = vi.fn(async () => undefined);
+    const controller = {
+      state: { ready: true, connectionState: "connected", connectionGeneration: 1, snapshot: { generation: 1n }, activeProfile: { id: "p1", serverId: "s1", origin: "http://127.0.0.1:1", deviceId: "d1" } },
+      setAppShortcutOverride: setOverride,
+      listPartners: vi.fn(async () => ({
+        partners: [{ id: "partner-nova", displayName: "Nova", lifecycle: "active" }, { id: "partner-old", displayName: "Old", lifecycle: "archived" }],
+        directory: { revision: 1n, activeCount: 1, archivedCount: 1, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] }
+      }))
+    } as unknown as AppController;
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    try {
+      await act(async () => root.render(<AppShortcutsSettings controller={controller} overrides={{}} platform="win32"
+        t={(name, params) => translate("en", name, params)} />));
+      await vi.waitFor(() => expect(configureCapture).toHaveBeenCalled());
+      await vi.waitFor(() => expect(container.querySelector('[data-shortcut-id="capture-region"] [role="alert"]')?.textContent)
+        .toContain("global shortcut"));
+      await vi.waitFor(() => expect(container.querySelector('[data-shortcut-id="open-partner:partner-nova"]')).not.toBeNull());
+      expect(container.querySelector('[data-shortcut-id="open-partner:partner-old"]')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

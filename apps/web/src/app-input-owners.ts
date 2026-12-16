@@ -6,7 +6,7 @@ export type AppInputInspectorCommand = (typeof APP_INPUT_INSPECTOR_COMMANDS)[num
 export const APP_INPUT_OWNED_COMMANDS = [
   "approve", "reject", "submit", "stop", "toggle-plan", "toggle-fast", "effort-increase", "effort-decrease",
   "toggle-pin", "archive-task", "fork-task", "copy-task-link", "copy-conversation-markdown", "add-photos", "add-files",
-  "open-commands", "scroll-bottom"
+  "open-commands", "scroll-bottom", "open-model-picker", "delete-task", "snooze-task", "edit-task-tags", "toggle-task-mute"
 ] as const;
 export type AppInputOwnedCommand = (typeof APP_INPUT_OWNED_COMMANDS)[number];
 export type AppInputOwnerKind = "composer" | "session" | "interaction";

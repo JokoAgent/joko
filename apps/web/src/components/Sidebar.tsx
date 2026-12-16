@@ -150,6 +150,7 @@ import {
   type ConversationSearchStatusFilter
 } from "./conversation-search.js";
 import type { Translator } from "./types.js";
+import { eventMatchesAppShortcut, currentAppShortcutPlatform } from "../app-shortcuts.js";
 import type { PaletteTaskScope } from "./command-palette-tasks.js";
 import { SidebarErrorBoundary, type SidebarRecovery } from "./SidebarErrorBoundary.js";
 import { SidebarFrameBody, SidebarFrameShell, type SidebarFrameProps } from "./SidebarFrame.js";
@@ -1517,11 +1518,25 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   }, []);
 
   useEffect(() => {
-    if (!props.open || props.mode !== "rail") return;
     const ownerWindow = railSearchButtonRef.current?.ownerDocument.defaultView ?? window;
+    const focusSearch = (): void => {
+      if (props.mode === "rail") {
+        setRailPanel(undefined);
+        setRailSearchOpen(true);
+        ownerWindow.requestAnimationFrame(() => railSearchInputRef.current?.focus({ preventScroll: true }));
+      } else {
+        if (!props.open) props.onExpand();
+        ownerWindow.requestAnimationFrame(() => props.searchInputRef.current?.focus({ preventScroll: true }));
+      }
+    };
+    const onSearchEvent = (): void => focusSearch();
     const onShortcut = (event: globalThis.KeyboardEvent): void => {
+      if (!props.open || props.mode !== "rail") return;
       if (event.isComposing || event.defaultPrevented || event.repeat) return;
-      if ((event.code !== "KeyK" && event.key.toLowerCase() !== "k") || !isSidebarPrimaryModifier(event)) return;
+      const explicitMatch = eventMatchesAppShortcut("search-tasks", event, props.appShortcutOverrides, currentAppShortcutPlatform());
+      const defaultRailMatch = props.appShortcutOverrides?.["search-tasks"] === undefined
+        && (event.code === "KeyK" || event.key.toLowerCase() === "k") && isSidebarPrimaryModifier(event);
+      if (!explicitMatch && !defaultRailMatch) return;
       const ownerDocument = ownerWindow.document;
       if (ownerDocument.body.classList.contains("modal-open")
         || ownerDocument.body.dataset.appShortcutRecording === "1"
@@ -1529,13 +1544,15 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         return;
       }
       event.preventDefault();
-      setRailPanel(undefined);
-      setRailSearchOpen(true);
-      ownerWindow.requestAnimationFrame(() => railSearchInputRef.current?.focus({ preventScroll: true }));
+      focusSearch();
     };
+    ownerWindow.addEventListener("joko:search-tasks", onSearchEvent);
     ownerWindow.addEventListener("keydown", onShortcut);
-    return () => ownerWindow.removeEventListener("keydown", onShortcut);
-  }, [props.mode, props.open]);
+    return () => {
+      ownerWindow.removeEventListener("joko:search-tasks", onSearchEvent);
+      ownerWindow.removeEventListener("keydown", onShortcut);
+    };
+  }, [props.appShortcutOverrides, props.mode, props.onExpand, props.open, props.searchInputRef]);
 
   const applyReconciledSidebarOrder = useEffectEvent(props.onSidebarOwnerLayoutChange);
   useEffect(() => {

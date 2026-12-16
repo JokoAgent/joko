@@ -31,10 +31,16 @@ export function subscribeAppShortcutPreferencesChange(onChange: () => void): () 
 }
 
 export function sameAppShortcutProjection(left: UiPreferences, right: UiPreferences): boolean {
-  return APP_SHORTCUT_IDS.every((id) => sameOverride(
-    left.appShortcutOverrides[id],
-    right.appShortcutOverrides[id]
-  ));
+  const keys = new Set<string>([
+    ...APP_SHORTCUT_IDS,
+    ...Object.keys(left.appShortcutOverrides),
+    ...Object.keys(right.appShortcutOverrides)
+  ]);
+  for (const id of keys) {
+    const key = id as keyof UiPreferences["appShortcutOverrides"];
+    if (!sameOverride(left.appShortcutOverrides[key], right.appShortcutOverrides[key])) return false;
+  }
+  return true;
 }
 
 export function withAppShortcutProjection(current: UiPreferences, source: UiPreferences): UiPreferences {

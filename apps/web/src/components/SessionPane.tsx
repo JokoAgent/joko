@@ -2750,6 +2750,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         "effort-decrease": () => changeGamepadModelSetting("decrease"),
         "toggle-pin": onPin ?? (() => runAction(`pin:${session.id}`, () => controller.pinSession(session.id, !session.pinned))),
         ...(onArchive === undefined ? {} : { "archive-task": onArchive }),
+        ...(onDelete === undefined ? {} : { "delete-task": onDelete }),
+        ...(onManageTaskTags === undefined ? {} : { "edit-task-tags": onManageTaskTags }),
+        "open-model-picker": () => {
+          paneRef.current?.querySelector<HTMLButtonElement>(".model-picker-trigger")?.click();
+        },
         "fork-task": () => {
           const source = [...visibleTimeline].reverse().find(canForkTimelineItem);
           if (source !== undefined) forkFromMessage(source);

@@ -38,7 +38,7 @@ export function gamepadInspectorRequestOwned(doc: Document, request: GamepadInsp
 }
 
 export const GAMEPAD_OWNED_ACTIONS = APP_INPUT_OWNED_COMMANDS;
-export type GamepadOwnedAction = AppInputOwnedCommand;
+export type GamepadOwnedAction = Extract<AppInputOwnedCommand, GamepadAction>;
 export type GamepadActionHandlers = AppInputCommandHandlers;
 
 export const currentGamepadTaskRoot = currentAppInputTaskRoot;

@@ -2437,7 +2437,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   };
   useGamepadActions(voiceRoot, submissionScope, "composer", {
     "add-photos": () => openAttachmentPicker("images", true),
-    "add-files": () => openAttachmentPicker("files", true)
+    "add-files": () => openAttachmentPicker("files", true),
+    "open-model-picker": () => {
+      pageRef.current?.querySelector<HTMLButtonElement>(".model-picker-trigger")?.click();
+    }
   });
 
   const updateInternalDrop = (dataTransfer: DataTransfer, clientX: number, clientY: number): boolean => {
