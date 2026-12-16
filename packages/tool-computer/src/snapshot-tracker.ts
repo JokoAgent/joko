@@ -55,6 +55,7 @@ export interface DesktopCaptureRecord {
   readonly captureId: string;
   readonly displayId: "primary";
   readonly capturedAt: number;
+  readonly captureStartedAt?: number;
   readonly frameWidth: number;
   readonly frameHeight: number;
   readonly coordinateWidth: number;
@@ -396,6 +397,7 @@ export class DesktopCaptureTracker {
     readonly captureId?: string;
     readonly driverCaptureId?: string;
     readonly displayId?: "primary";
+    readonly captureStartedAt?: number;
     readonly frameWidth: number;
     readonly frameHeight: number;
     readonly coordinateWidth: number;
@@ -423,6 +425,7 @@ export class DesktopCaptureTracker {
       captureId,
       displayId,
       capturedAt: this.#now(),
+      ...(input.captureStartedAt === undefined ? {} : { captureStartedAt: input.captureStartedAt }),
       frameWidth: input.frameWidth,
       frameHeight: input.frameHeight,
       coordinateWidth: input.coordinateWidth,

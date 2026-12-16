@@ -6,5 +6,6 @@ export * from "./provider.js";
 export * from "./runtime.js";
 export * from "./snapshot-tracker.js";
 export * from "./linux-x11-fallback.js";
+export * from "./output-validation.js";
 export * from "./recovery.js";
 export * from "./windows-fallback.js";

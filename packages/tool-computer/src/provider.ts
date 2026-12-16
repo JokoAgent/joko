@@ -21,6 +21,7 @@ import {
 } from "./catalog.js";
 import { safeComputerEnvironment } from "./process-runner.js";
 import { LINUX_X11_EWMH_FALLBACK_SOURCE } from "./linux-x11-fallback.js";
+import { ComputerOutputSchemaError, validateComputerDriverOutput } from "./output-validation.js";
 import {
   APP_CONTROL_DENIED_HINT,
   SCREEN_LOCKED_HINT,
@@ -62,6 +63,7 @@ export type ComputerToolErrorCode =
   | "POSTCHECK_UNAVAILABLE"
   | "ACTION_OUTCOME_UNKNOWN"
   | "COMPUTER_DRIVER_INCOMPATIBLE"
+  | "DRIVER_OUTPUT_SCHEMA_MISMATCH"
   | "COMPUTER_DRIVER_ERROR"
   | "TRAJECTORY_VALIDATION_FAILED"
   | "REPLAY_BUDGET_EXCEEDED"
@@ -618,7 +620,7 @@ export class ComputerToolProvider {
       return await operation(entry.connection, operationSignal);
     } catch (error) {
       if (isAbortError(error)) throw error;
-      if (error instanceof ComputerToolProviderError) throw error;
+      if (error instanceof ComputerToolProviderError || error instanceof ComputerOutputSchemaError) throw error;
       const stale = isStaleComputerTransportError(error);
       const timedOut = isComputerTimeoutError(error);
       if (options.mutation === true) {
@@ -651,7 +653,7 @@ export class ComputerToolProvider {
       return await operation(replacement, operationSignal);
     } catch (error) {
       if (isAbortError(error)) throw error;
-      if (error instanceof ComputerToolProviderError) throw error;
+      if (error instanceof ComputerToolProviderError || error instanceof ComputerOutputSchemaError) throw error;
       throw new ComputerToolProviderError("transport_failed", undefined, error);
     }
   }
@@ -732,7 +734,8 @@ export class ComputerToolProvider {
     name: ComputerPublicToolName,
     arguments_: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
-    assertInputCurrent?: () => void
+    assertInputCurrent?: () => void,
+    validatedDesktopRecord?: DesktopCaptureRecord
   ): Promise<ComputerToolCallResult | undefined> {
     const readOnly = computerPublicTool(name)?.annotations?.["readOnlyHint"] === true;
     if (
@@ -769,15 +772,33 @@ export class ComputerToolProvider {
     }
     assertCurrent();
     if (idleMs === undefined) return undefined;
-    if (Number.isFinite(idleMs) && idleMs >= USER_INPUT_ACTIVE_WINDOW_MS) return undefined;
-    return errorToolResult("USER_INPUT_ACTIVE", {
-      tool: name,
-      action: name,
-      idle_ms: Number.isFinite(idleMs) ? idleMs : null,
-      required_idle_ms: USER_INPUT_ACTIVE_WINDOW_MS,
-      message: "Physical keyboard or pointer input was active within the last 3 seconds; foreground input was not sent.",
-      hint: "Physical keyboard or pointer input was active within the last 3 seconds. Wait for the user to finish or use background window-targeted actions."
-    });
+    if (!Number.isFinite(idleMs) || idleMs < USER_INPUT_ACTIVE_WINDOW_MS) {
+      return errorToolResult("USER_INPUT_ACTIVE", {
+        tool: name,
+        action: name,
+        idle_ms: Number.isFinite(idleMs) ? idleMs : null,
+        required_idle_ms: USER_INPUT_ACTIVE_WINDOW_MS,
+        message: "Physical keyboard or pointer input was active within the last 3 seconds; foreground input was not sent.",
+        hint: "Physical keyboard or pointer input was active within the last 3 seconds. Wait for the user to finish or use background window-targeted actions."
+      });
+    }
+    if (isDesktopComputerTarget(arguments_) && validatedDesktopRecord !== undefined) {
+      const captureStartedAt = validatedDesktopRecord.captureStartedAt ?? validatedDesktopRecord.capturedAt;
+      const now = this.#now();
+      const inputOccurredSinceCapture = !(idleMs >= 0 && now >= captureStartedAt && (now - idleMs) < captureStartedAt);
+      if (inputOccurredSinceCapture) {
+        entry.desktopCaptures.invalidate("primary");
+        return errorToolResult("STALE_DESKTOP_CAPTURE", {
+          tool: name,
+          action: name,
+          reason: "physical_input_since_capture",
+          idle_ms: idleMs,
+          message: "System input may have occurred since this desktop capture. Call get_desktop_state again after input settles; no pointer input was sent.",
+          hint: "Call get_desktop_state for a fresh capture_id after physical input settles."
+        });
+      }
+    }
+    return undefined;
   }
 
   async #callPublicTool(
@@ -978,7 +999,14 @@ export class ComputerToolProvider {
       };
     }
 
-    const userInputActive = await this.#checkUserInputActive(entry, name, arguments_, signal, assertInputCurrent);
+    const userInputActive = await this.#checkUserInputActive(
+      entry,
+      name,
+      arguments_,
+      signal,
+      assertInputCurrent,
+      validatedDesktopRecord
+    );
     if (userInputActive !== undefined) return userInputActive;
 
     if (name === "verify_state") invalidateWindowObservation(entry, name, arguments_);
@@ -1032,6 +1060,7 @@ export class ComputerToolProvider {
       && typeof arguments_["screenshot_out_file"] !== "string";
     const managedDesktopScreenshot = name === "get_desktop_state"
       && typeof arguments_["screenshot_out_file"] !== "string";
+    const desktopCaptureStartedAt = name === "get_desktop_state" ? this.#now() : undefined;
 
     let result: ComputerToolCallResult;
     try {
@@ -1090,10 +1119,12 @@ export class ComputerToolProvider {
           }
           if (this.#decorateCursor) await initializeCursorDecoration(entry, connection, name, operationSignal);
           dispatched = true;
-          return callDriverTool(connection, name, prepared, operationSignal);
+          const outputSchema = entry.driverTools?.find((tool) => tool.name === name)?.outputSchema;
+          return callDriverTool(connection, name, prepared, operationSignal, outputSchema, readOnly);
         };
+        const platform = this.#runtime.platformSummary().platform;
         if (chunks === undefined || chunks.length === 1) {
-          const prepared = prepareDriverArguments(entry, name, arguments_, validatedDesktopRecord);
+          const prepared = prepareDriverArguments(entry, name, arguments_, validatedDesktopRecord, platform);
           const response = await dispatch(prepared);
           const stale = staleToolResult(response);
           if (stale !== undefined) throw new StaleTransportError(stale);
@@ -1109,7 +1140,7 @@ export class ComputerToolProvider {
           const prepared = prepareDriverArguments(entry, name, {
             ...arguments_,
             text: chunk
-          }, validatedDesktopRecord);
+          }, validatedDesktopRecord, platform);
           const response = await dispatch(prepared);
           const stale = staleToolResult(response);
           if (stale !== undefined) throw new StaleTransportError(stale);
@@ -1151,6 +1182,24 @@ export class ComputerToolProvider {
           reason: "missing_driver_snapshot",
           hint: "Element actions require a fresh snapshot_id or element_token. Call get_window_state first."
         });
+      }
+      if (error instanceof ComputerOutputSchemaError) {
+        if (!error.outcomeUnknown) {
+          return errorToolResult("DRIVER_OUTPUT_SCHEMA_MISMATCH", {
+            tool: name,
+            message: error.message
+          });
+        }
+        const unknown = errorToolResult("DRIVER_OUTPUT_SCHEMA_MISMATCH", {
+          tool: name,
+          message: error.message,
+          outcome: { status: "unknown", next_step: "fresh_state" }
+        });
+        if (executionOptions?.suppressAutoPostcheck === true) return unknown;
+        if (observationArgs !== undefined && dispatched) {
+          return this.#observeAfterAction(entry, observationArgs, unknown, signal, context, false);
+        }
+        return this.#postcheck(entry, name, arguments_, expected, unknown, signal);
       }
       if (error instanceof ComputerToolProviderError && error.code === "driver_incompatible") {
         return errorToolResult("COMPUTER_DRIVER_INCOMPATIBLE", {
@@ -1336,7 +1385,7 @@ export class ComputerToolProvider {
       recordDiscoveredPids(entry, name, driverResultPayload(result));
     }
     if (name === "get_desktop_state") {
-      return this.#finalizeDesktopObservation(entry, result);
+      return this.#finalizeDesktopObservation(entry, result, desktopCaptureStartedAt);
     }
     if (name !== "get_window_state") {
       if (executionOptions?.suppressAutoPostcheck === true) return result;
@@ -1464,7 +1513,14 @@ export class ComputerToolProvider {
       signal.throwIfAborted();
       this.#assertCurrent(entry);
       context.assertInputCurrent?.();
-      const original = await callDriverTool(connection, "get_window_state", prepared, signal);
+      const original = await callDriverTool(
+        connection,
+        "get_window_state",
+        prepared,
+        signal,
+        entry.driverTools?.find((tool) => tool.name === "get_window_state")?.outputSchema,
+        true
+      );
       const stale = staleToolResult(original);
       if (stale !== undefined) throw new StaleTransportError(stale);
       const payload = driverResultPayload(original);
@@ -1524,7 +1580,14 @@ export class ComputerToolProvider {
       signal.throwIfAborted();
       this.#assertCurrent(entry);
       context.assertInputCurrent?.();
-      const original = await callDriverTool(connection, "get_desktop_state", prepared, signal);
+      const original = await callDriverTool(
+        connection,
+        "get_desktop_state",
+        prepared,
+        signal,
+        entry.driverTools?.find((tool) => tool.name === "get_desktop_state")?.outputSchema,
+        true
+      );
       const stale = staleToolResult(original);
       if (stale !== undefined) throw new StaleTransportError(stale);
       const payload = driverResultPayload(original);
@@ -1554,7 +1617,11 @@ export class ComputerToolProvider {
     }
   }
 
-  #finalizeDesktopObservation(entry: SessionEntry, result: ComputerToolCallResult): ComputerToolCallResult {
+  #finalizeDesktopObservation(
+    entry: SessionEntry,
+    result: ComputerToolCallResult,
+    captureStartedAt?: number
+  ): ComputerToolCallResult {
     const payload = driverResultPayload(result);
     if (
       payload === undefined
@@ -1575,6 +1642,7 @@ export class ComputerToolProvider {
     const record = entry.desktopCaptures.record({
       driverCaptureId,
       displayId: "primary",
+      ...(captureStartedAt === undefined ? {} : { captureStartedAt }),
       frameWidth: dimensions.frameWidth,
       frameHeight: dimensions.frameHeight,
       coordinateWidth: dimensions.coordinateWidth,
@@ -2887,16 +2955,20 @@ function computerFailureText(value: unknown, seen = new Set<unknown>()): string 
   return value instanceof Error ? value.message : typeof value === "string" ? value : "";
 }
 
-function callDriverTool(
+async function callDriverTool(
   connection: ComputerMcpConnection,
   name: ComputerPublicToolName,
   arguments_: Readonly<Record<string, unknown>>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  outputSchema?: Readonly<Record<string, unknown>>,
+  readOnly = true
 ): Promise<ComputerToolCallResult> {
   const call = connection.callTool(name, arguments_, signal);
-  return LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS.has(name)
+  const response = await (LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS.has(name)
     ? controlledPromise(call, LIGHTWEIGHT_REQUEST_TIMEOUT_MS, signal)
-    : call;
+    : call);
+  validateComputerDriverOutput(name, outputSchema, response, readOnly);
+  return response;
 }
 
 class SdkComputerMcpConnection implements ComputerMcpConnection {
@@ -3392,7 +3464,8 @@ function prepareDriverArguments(
   entry: SessionEntry,
   name: ComputerPublicToolName,
   input: Readonly<Record<string, unknown>>,
-  desktopCapture?: DesktopCaptureRecord
+  desktopCapture?: DesktopCaptureRecord,
+  platform?: string
 ): Record<string, unknown> {
   const schema = entry.driverTools?.find((tool) => tool.name === name)?.inputSchema;
   if (schema === undefined || !isRecord(schema["properties"])) {
@@ -3400,6 +3473,14 @@ function prepareDriverArguments(
   }
   const properties = schema["properties"];
   const prepared = driverDispatchArguments(name, input);
+  if (
+    name === "drag"
+    && platform === "darwin"
+    && prepared["delivery_mode"] === undefined
+    && Object.hasOwn(properties, "delivery_mode")
+  ) {
+    prepared["delivery_mode"] = "background";
+  }
   // These are host-owned lifecycle identifiers, never caller-selected scopes.
   delete prepared["session"];
   delete prepared["cursor_id"];

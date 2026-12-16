@@ -67,6 +67,8 @@ export interface ComputerPermissionSummary {
   readonly accessibility: ComputerPermissionGrant;
   readonly screenRecording: ComputerPermissionGrant;
   readonly liveScreenCapture: ComputerPermissionGrant;
+  readonly source?: string;
+  readonly reason?: string;
   readonly canGrant: boolean;
   readonly passiveProbe: "not_required" | "supported" | "unsupported_version" | "daemon_unavailable" | "failed";
 }
@@ -957,18 +959,31 @@ function parseMacPermissionSummary(stdout: string): ComputerPermissionSummary {
   if (!isRecord(value) || value["ok"] === false || typeof value["error"] === "string") {
     return unknownMacPermissionSummary("failed");
   }
+  const sourceObject = isRecord(value["source"]) ? value["source"] : undefined;
+  const sourceAttribution = typeof sourceObject?.["attribution"] === "string"
+    ? sourceObject["attribution"]
+    : undefined;
+  const grantsBelongToDriver = !sourceAttribution || sourceAttribution === "driver-daemon";
   const accessibility = booleanGrant(value["accessibility"]);
   const screenRecording = booleanGrant(value["screen_recording"]);
   const liveScreenCapture = booleanGrant(value["screen_recording_capturable"]);
   const screenReady = liveScreenCapture === "granted"
     || (liveScreenCapture === "unknown" && screenRecording === "granted");
-  const status = accessibility === "granted" && screenReady ? "granted" : "missing";
+  const staleScreenRecordingGrant = screenRecording === "granted" && liveScreenCapture === "missing";
+  const status = accessibility === "granted" && screenReady && grantsBelongToDriver ? "granted" : "missing";
+  const reason = !grantsBelongToDriver
+    ? "Permission status belongs to the launching app, not CuaDriver."
+    : staleScreenRecordingGrant
+      ? "macOS still lists a Screen Recording grant but live capture is denied (stale grant, typically after a driver update). Re-enable CuaDriver in System Settings > Privacy & Security > Screen Recording."
+      : undefined;
   return {
     required: true,
     status,
     accessibility,
     screenRecording,
     liveScreenCapture,
+    ...(sourceAttribution === undefined ? {} : { source: sourceAttribution }),
+    ...(reason === undefined ? {} : { reason }),
     canGrant: true,
     passiveProbe: "supported"
   };
