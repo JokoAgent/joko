@@ -10,12 +10,13 @@ import { MobilePartnerDirectoryRow } from "./MobilePartnerDirectoryScreen";
 import { MobileActionSheet } from "./MobileActionSheet";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
-import type { MobilePartnerRoster, MobilePartnerRosterShard } from "./mobile-partner-roster";
+import { observedMobilePartnerTask, type MobilePartnerRoster, type MobilePartnerRosterShard } from "./mobile-partner-roster";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupDisplay } from "./mobile-partner-group-roster";
 import { mobileRadius } from "./mobile-surface-style";
 
 export type MobileHomePartnerEntry = { readonly kind: "create" } | { readonly kind: "create-group" }
   | { readonly kind: "partner"; readonly sourceKey: string; readonly id: string }
+  | { readonly kind: "partner-task"; readonly sourceKey: string; readonly id: string; readonly revision: bigint; readonly task: PartnerGlanceRow }
   | { readonly kind: "group"; readonly sourceKey: string; readonly id: string };
 interface HomeEntry {
   readonly key: string; readonly source: MobilePartnerRosterShard; readonly id: string;
@@ -25,6 +26,7 @@ interface HomeEntry {
   readonly groupAvatarSha256?: string;
 }
 const PREFERENCE_KEY = "joko.mobile.home-partners.v1";
+const NO_VISIBLE_TASKS: readonly PartnerGlanceRow[] = [];
 
 /** All saved sources share the home section; cached rows never grant an action. */
 export function MobileHomePartners({ roster, groups, storage, active, visible, query, colors, locale, canCreate, onOpen,
@@ -111,10 +113,11 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     const next = !collapsed; changed.current = true; setCollapsed(next); setShowAll(false); setPreferenceError(false);
     saveCollapsed(next);
   };
-  const expanded = active && visible && !folded && !search && onOpenTask
-    ? shown.find(entry => entry.key === expandedPartner && entry.source.source.current)?.partner : undefined;
-  const expandedSource = expanded && shown.find(entry => entry.key === expandedPartner)?.source.source.key;
-  const transport = expandedSource ? roster.transport(expandedSource) : undefined;
+  const expandedEntry = active && visible && !folded && !search && onOpenTask
+    ? shown.find(entry => entry.key === expandedPartner) : undefined;
+  const expanded = expandedEntry?.partner;
+  const expandedSource = expandedEntry?.source.source;
+  const transport = expandedSource ? roster.transport(expandedSource.key) : undefined;
   const tasks = transport?.tasks, taskOwner = transport?.ownerKey;
   useEffect(() => { setShowAllTasks(false); }, [expandedPartner]);
   useEffect(() => {
@@ -136,22 +139,21 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     const timer = setInterval(pull, 30_000);
     return () => { clearInterval(timer); request.abort(); taskOpen.current?.abort(); };
   }, [expanded, tasks, taskOwner, taskRetry]);
+  const ownerSnapshot = expandedSource?.current ? snapshot : transport?.observation()?.snapshot;
   const reachable = useMemo(() => {
-    if (!snapshot || !taskPage || taskPage.owner !== taskOwner || taskPage.partner !== expanded) return [];
-    const rows = taskPage.rows.filter(row => {
-      if (!row.online || row.creatorPartnerId !== expanded.partnerId) return false;
-      const matches = snapshot.sessions.filter(session => session.sessionId === row.sessionId);
-      const session = matches.length === 1 ? matches[0] : undefined;
-      return !!session && session.targetId === row.targetId && session.nativeBinding?.runtimeGeneration === row.generation
-        && !session.archived && !session.hidden && !session.provisionalDraftId && !session.derivationOrigin?.sideChat && !session.collaborationWorker;
-    });
-    return rows;
-  }, [expanded, snapshot, taskOwner, taskPage]);
+    if (!expanded || !taskPage || taskPage.owner !== taskOwner || taskPage.partner !== expanded) return NO_VISIBLE_TASKS;
+    return taskPage.rows.filter(row => observedMobilePartnerTask(ownerSnapshot, expanded.partnerId, row));
+  }, [expanded, ownerSnapshot, taskOwner, taskPage]);
   const displayed = useMemo(() => reachable.slice(0, showAllTasks ? 20 : 5), [reachable, showAllTasks]);
-  useLayoutEffect(() => { onVisibleTasks?.(displayed); }, [displayed, onVisibleTasks]);
-  useLayoutEffect(() => () => { onVisibleTasks?.([]); }, [onVisibleTasks]);
+  const currentTasks = expandedSource?.current ? displayed : NO_VISIBLE_TASKS;
+  useLayoutEffect(() => { onVisibleTasks?.(currentTasks); }, [currentTasks, onVisibleTasks]);
+  useLayoutEffect(() => () => { onVisibleTasks?.(NO_VISIBLE_TASKS); }, [onVisibleTasks]);
   const openTask = async (row: PartnerGlanceRow) => {
-    if (!tasks || !expanded || !onOpenTask) return;
+    if (!tasks || !expanded || !expandedSource || !onOpenTask || !transport?.isCurrent()) return;
+    if (!expandedSource.current) {
+      open({ kind: "partner-task", sourceKey: expandedSource.key, id: expanded.partnerId, revision: expanded.revision, task: row });
+      return;
+    }
     const request = new AbortController(); taskOpen.current?.abort(); taskOpen.current = request;
     try {
       const sessionId = await tasks.confirm(expanded, row, request.signal);
@@ -207,9 +209,10 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
             recoverable={active && entry.online && entry.partner.initializationState !== "ready"} observation={roster.transport(entry.source.source.key)?.observation()}
             deviceName={duplicateNames.has(entry.name) ? entry.source.source.profile.displayName : undefined}
             last={index === shown.length - 1} onOpen={() => open({ kind: "partner", sourceKey: entry.source.source.key, id: entry.id })} /></View>
-          {active && !search && onOpenTask && entry.source.source.current && entry.partner.lifecycle === "active"
+          {active && !search && onOpenTask && entry.partner.lifecycle === "active"
             && entry.partner.initializationState === "ready" && roster.transport(entry.source.source.key)?.tasks && <Pressable accessibilityRole="button"
-              accessibilityLabel={entry.name + " · " + mobileMessage(locale, "common.tasks")} accessibilityState={{ expanded: expandedPartner === entry.key }}
+              accessibilityLabel={[entry.name, ...(!entry.source.source.current ? [entry.source.source.profile.displayName] : []),
+                mobileMessage(locale, "common.tasks")].join(" · ")} accessibilityState={{ expanded: expandedPartner === entry.key }}
               style={styles.action} onPress={() => setExpandedPartner(expandedPartner === entry.key ? undefined : entry.key)}>
               <Text style={{ color: colors.muted }}>{expandedPartner === entry.key ? "▾" : "▸"}</Text>
             </Pressable>}

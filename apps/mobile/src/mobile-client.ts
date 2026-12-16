@@ -30,7 +30,7 @@ import { MobileTaskOutboxStore, mobileTaskOutboxHistoryDeleted, mobileTaskOutbox
   mobileTaskOutboxOwnerMatches, mobileTaskOutboxQueueMatches, mobileTaskOutboxSessionMatches,
   type MobileTaskOutboxRecord, type MobileTaskOutboxTimelineAnchor } from "./mobile-task-outbox";
 import { captureMobileTaskOutboxTimelineAnchor } from "./mobile-pending-send";
-import { confirmPartnerGlanceTask, projectPartnerSessionTask, readPartnerGlance, type PartnerAutonomyApi } from "@joko/contracts";
+import { confirmPartnerGlanceTask, projectPartnerSessionTask, readPartnerGlance, type PartnerAutonomyApi, type PartnerGlanceRow } from "@joko/contracts";
 import { TaskShareMethod, SetSessionRuntimeMutationSchema, type JoinedTaskShare, type TaskSharingApi, type TaskShareRuntimeControl } from "@joko/contracts";
 import { mobileTaskSharingApi, mobileJoinedTaskNetwork, assertMobileSharedTaskSnapshot,
   assertMobileSharedTaskOperation, mobileSharedTaskAuthorMatches, mobileTaskSharingDelay,
@@ -59,7 +59,7 @@ import { waitForMobileAttachmentAuthority } from "./mobile-attachment-authority"
 import { createMobileGroupImageTools } from "./mobile-partner-group-images";
 import { createMobileGroupMedia } from "./mobile-partner-group-media";
 import type { MobilePartnerAvatarTransport } from "./mobile-partner-avatar";
-import { mobilePartnerRosterSourceKey, type MobilePartnerRosterSource, type MobilePartnerRosterSourceTransport } from "./mobile-partner-roster";
+import { mobilePartnerRosterSourceKey, observedMobilePartnerTask, type MobilePartnerRosterSource, type MobilePartnerRosterSourceTransport } from "./mobile-partner-roster";
 import { readMobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
 import type { MobilePartnerGroupSourceTransport, MobilePartnerGroupSelection } from "./mobile-partner-group-roster";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -1684,7 +1684,7 @@ export class MobileClient {
           .rows.filter(row => row.creatorPartnerId === partner.partnerId)),
         confirm: (partner, row, caller) => readTasks(partner, caller, async (api, request) => {
           if (row.creatorPartnerId !== partner.partnerId) throw new Error("The task belongs to another Partner.");
-          return confirmPartnerGlanceTask(api, partner.partnerId, row, request);
+          return confirmPartnerGlanceTask(api, partner.partnerId, row, request, partner.revision);
         })
       } : undefined,
       observation: () => isCurrent() ? { ownerKey, online: true, snapshot: snapshot! } : undefined,
@@ -1822,6 +1822,41 @@ export class MobileClient {
     this.#partnerRosterNavigation = { sourceKey: source.sourceKey, profileId, sessionId: result.sessionId,
       partnerId: selected.partnerId, homeTargetId: selected.homeTargetId };
     return result;
+  }
+
+  async openPartnerRosterTaskSource(selection: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile,
+    row: PartnerGlanceRow, signal: AbortSignal): Promise<void> {
+    const profileId = selection.profile.profileId;
+    if (!this.partnerRosterSources().some(source => source.key === selection.key && source.profile.profileId === profileId)) {
+      throw new Error("The saved Partner task source changed.");
+    }
+    const source = await this.partnerRosterSourceTransport(profileId, signal);
+    const tasks = source.tasks;
+    if (!tasks || source.sourceKey !== selection.key) throw new Error("The original Partner task source is unavailable.");
+    const verify = async () => {
+      const sessionId = await tasks.confirm(partner, row, signal);
+      signal.throwIfAborted();
+      if (!source.isCurrent() || sessionId !== row.sessionId || !observedMobilePartnerTask(source.observation()?.snapshot, partner.partnerId, row)) {
+        throw new Error("The original Partner task changed.");
+      }
+    };
+    await verify();
+    await this.composerDrafts?.flush(); await this.newTaskDrafts?.flush();
+    signal.throwIfAborted();
+    if (!source.isCurrent()) throw new Error("The Partner task source retired before navigation.");
+    await this.#connectSavedWithAttempt(profileId, { caller: signal });
+    const requireOwner = () => {
+      signal.throwIfAborted();
+      if (!source.isCurrent() || this.#activeProfileId !== profileId || this.#state.status !== "connected"
+        || !this.#credential || mobilePartnerRosterSourceKey(this.#credential) !== selection.key
+        || !observedMobilePartnerTask(this.#state.owner, partner.partnerId, row)) {
+        throw new Error("The original Partner task was not adopted by this node.");
+      }
+    };
+    requireOwner();
+    await verify(); requireOwner();
+    await this.select(row.sessionId, signal); requireOwner();
+    if (this.#state.selectedId !== row.sessionId) throw new Error("The original Partner task is no longer selected.");
   }
 
   async openPartnerRosterInitializationSource(profileId: string, selected: MobilePartnerDirectoryProfile,

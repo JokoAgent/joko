@@ -28,7 +28,7 @@ import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionO
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
 import { createPartnerConnectionsApi, GetPartnerConnectionsResponseSchema, UpdatePartnerConnectionsResponseSchema, PartnerConnectionMode } from "@joko/contracts";
 import { createPartnerSkillsApi, ListPartnerSkillsResponseSchema, ReadPartnerSkillResponseSchema, UpdatePartnerSkillResponseSchema, DeletePartnerSkillResponseSchema } from "@joko/contracts";
-import { PartnerImportResultSchema, PartnerImportStatus } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerImportResultSchema, PartnerImportStatus } from "@joko/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import {
@@ -3270,6 +3270,43 @@ describe("paired Partner source roster", () => {
     partner = { ...partner, canonicalSessionId: "elsewhere" };
     await expect(app.partnerConversationTransport()!.resolve(new AbortController().signal)).rejects.toThrow(/source relationship/u);
     await expect(app.openPartnerRosterSource(credential.profileId, profilePartner, new AbortController().signal)).rejects.toThrow(/changed/u);
+  });
+  it("opens a saved source's observed Partner task on that node even when the current node has the same task id", async () => {
+    const network = fakeNetwork();
+    const remote = { ...otherCredential, origin: "http://192.168.1.21:4318", serverId: "node-2" };
+    const saved = memoryStorage([credential, remote], credential.profileId);
+    const sessionId = "same-independent-task";
+    const remoteTask = create(SessionSchema, { ...snapshot.sessions[0]!, sessionId, displayName: "Second node task",
+      nativeBinding: create(NativeSessionBindingSchema, { runtimeGeneration: 12n }) });
+    const localTask = create(SessionSchema, { ...remoteTask, displayName: "First node task" });
+    const local = create(SnapshotSchema, { ...snapshot, sessions: [...snapshot.sessions, localTask] });
+    const peer = create(SnapshotSchema, { ...snapshot, server: { ...snapshot.server!, serverId: remote.serverId },
+      connections: [otherConnection], devices: [otherDevice], sessions: [...snapshot.sessions, remoteTask] });
+    vi.mocked(network.inspect).mockImplementation(async origin => origin === remote.origin ? { ...node, serverId: remote.serverId } : node);
+    vi.mocked(network.readOwner).mockImplementation(async owner => owner.profileId === remote.profileId
+      ? { connection: otherConnection, device: otherDevice, snapshot: peer } : { connection, device, snapshot: local });
+    vi.mocked(network.readSession).mockImplementation(async owner => owner.profileId === remote.profileId
+      ? create(SnapshotSchema, { ...peer, sessions: [remoteTask] }) : create(SnapshotSchema, { ...local, sessions: [localTask] }));
+    network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1_000 },
+      partners: [profilePartner] }));
+    const row = create(PartnerGlanceRowSchema, { sessionId, targetId: remoteTask.targetId, generation: 12n,
+      title: remoteTask.displayName, creatorPartnerId: profilePartner.partnerId, online: true });
+    const gaze = create(GetPartnerGlanceResponseSchema, { partnerId: profilePartner.partnerId, partnerRevision: { value: profilePartner.revision }, rows: [row] });
+    network.partnerAutonomyApi = vi.fn((_owner, ownerKey) => ({ ownerKey, glance: async () => gaze, outputs: async () => [] }));
+    const app = client(network, saved.storage);
+    await app.start();
+    const source = app.partnerRosterSources().find(item => item.profile.profileId === remote.profileId)!;
+    const signal = new AbortController().signal;
+    await expect(app.openPartnerRosterTaskSource(source, profilePartner, create(PartnerGlanceRowSchema, { ...row, generation: 11n }), signal)).rejects.toThrow();
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+
+    vi.mocked(network.readSession).mockClear();
+    await app.openPartnerRosterTaskSource(source, profilePartner, row, signal);
+    expect(app.state).toMatchObject({ activeProfileId: remote.profileId, selectedId: sessionId, detail: { sessions: [{ displayName: "Second node task" }] } });
+    const taskReads = vi.mocked(network.readSession).mock.calls.filter(([, id]) => id === sessionId);
+    expect(taskReads.length).toBeGreaterThan(0);
+    expect(taskReads.every(([owner]) => owner.profileId === remote.profileId)).toBe(true);
+    expect(vi.mocked(network.partnerAutonomyApi).mock.calls.every(([owner]) => owner.profileId === remote.profileId)).toBe(true);
   });
   it("keeps a source profile save alive through its owned projection invalidation and rechecks fresh canonical detail", async () => {
     const network = fakeNetwork(); let partner = profilePartner, revision = 4n, session = runtimeSession;

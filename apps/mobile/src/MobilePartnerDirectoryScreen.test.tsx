@@ -279,7 +279,8 @@ function groupFixture(empty = false) {
   return { api, group, plan, message, props: { groupApi: api, groupReceiptScope: "node-profile-device", groupCreationStorage: {
     getItem: async (key: string) => receipts.get(key) ?? null, setItem: async (key: string, value: string) => { receipts.set(key, value); }, removeItem: async (key: string) => { receipts.delete(key); } } }, receipts };
 }
-function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartnerRosterSourceTransport["tasks"]) {
+function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartnerRosterSourceTransport["tasks"],
+  observe?: (profileId: string) => MobilePartnerDirectoryObservation | undefined) {
   const profiles = ["first", "second"].map(id => ({ profileId: id, origin: `https://${id}.test`, serverId: `server-${id}`,
     connectionId: `connection-${id}`, deviceId: `device-${id}`, displayName: "Same node name" }));
   let sources = profiles.map((profile, index) => ({ key: mobilePartnerRosterSourceKey(profile), profile, current: index === 0 }));
@@ -293,7 +294,7 @@ function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartne
   const roster = new MobilePartnerRoster(storage, async (id, signal) => {
     const source = sources.find(item => item.profile.profileId === id)!;
     return { sourceKey: source.key, ownerKey: id, profile: source.profile, isCurrent: () => !signal.aborted, list: async () => catalog,
-      tasks: taskTransport?.(id), observation: () => undefined, canonical: async partner => ({ partner, sessionId: partner.canonicalSessionId! }) };
+      tasks: taskTransport?.(id), observation: () => observe?.(id), canonical: async partner => ({ partner, sessionId: partner.canonicalSessionId! }) };
   });
   let secondOffline = false;
   const groupRoster = new MobilePartnerGroupRoster(storage, async (id, signal) => {
@@ -394,6 +395,36 @@ it("only claims displayed, generation-matched tasks from the active Partner's or
   await show(4n);
   expect(container.textContent).not.toContain("Original follow-up");
   expect(onVisibleTasks).toHaveBeenLastCalledWith([]);
+});
+
+it("keeps a second node's Partner task separate from the current home list and hands off its exact source", async () => {
+  const task = create(groupWire.PartnerGlanceRowSchema, { sessionId: "same-task", targetId: "original-project", generation: 3n,
+    creatorPartnerId: ada.partnerId, title: "Second node follow-up", online: true });
+  const local = create(SnapshotSchema, { sessions: [{ sessionId: task.sessionId, targetId: task.targetId, nativeBinding: { runtimeGeneration: 3n } }] });
+  const remote = create(SnapshotSchema, local);
+  const list = vi.fn(async () => [task]), confirm = vi.fn();
+  const f = pairedGroupsFixture(id => id === "second" ? { list, confirm } : undefined,
+    id => id === "second" ? { ownerKey: id, online: true, snapshot: remote } : undefined);
+  const onVisibleTasks = vi.fn(), onOpen = vi.fn(), onOpenTask = vi.fn(), onOpenSourceTask = vi.fn(async () => undefined);
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  await act(async () => root.render(createElement(MobileHomePartners, { roster: f.roster, groups: f.groupRoster,
+    storage: { getItem: async () => null, setItem: async () => undefined }, colors, locale: "en", query: "", active: true, visible: true,
+    canCreate: false, snapshot: local, onVisibleTasks, onOpen, onOpenTask })));
+  await act(async () => { await vi.waitFor(() => expect(f.roster.snapshot.every(item => item.status === "online")
+    && f.groupRoster.snapshot.every(item => item.status === "online")).toBe(true)); });
+  await press("Show all");
+  await press("Ada · Same node name · Tasks");
+  expect(container.textContent).toContain(task.title);
+  expect(onVisibleTasks.mock.calls.every(([rows]) => rows.length === 0)).toBe(true);
+  await press(task.title);
+  const source = f.sources()[1]!;
+  const entry: MobileHomePartnerEntry = { kind: "partner-task", sourceKey: source.key, id: ada.partnerId, revision: ada.revision, task };
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(entry);
+  expect(onOpenTask).not.toHaveBeenCalled();
+
+  await render(transport("directory-0"), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { ...f.props(), initialHomeEntry: entry, onOpenSourceTask });
+  await act(async () => { await vi.waitFor(() => expect(onOpenSourceTask).toHaveBeenCalledExactlyOnceWith(source, ada, task, expect.any(AbortSignal))); });
 });
 
 it("opens a home group selection once after refreshing its source and rejects a forgotten source", async () => {

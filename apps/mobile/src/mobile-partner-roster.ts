@@ -2,11 +2,20 @@ import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connec
 import type { MobilePartnerAvatarTransport, MobilePartnerAvatarValue } from "./mobile-partner-avatar";
 import type { MobilePartnerCatalog, MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnerDirectoryObservation } from "./mobile-partner-activity";
-import type { PartnerGlanceRow, PartnerGroupApi } from "@joko/contracts";
+import type { PartnerGlanceRow, PartnerGroupApi, Snapshot } from "@joko/contracts";
 import { createMobileDirectoryReadRecovery, isRecoverableMobileDirectoryRead, readMobileDirectory } from "./mobile-directory-read-recovery";
 
 export function mobilePartnerRosterSourceKey(profile: MobileConnectionProfile): string {
   return JSON.stringify([profile.profileId, profile.origin, profile.serverId, profile.connectionId, profile.deviceId]);
+}
+
+export function observedMobilePartnerTask(snapshot: Snapshot | undefined, partnerId: string, row: PartnerGlanceRow) {
+  if (!row.online || row.creatorPartnerId !== partnerId || row.generation < 1n) return undefined;
+  const matches = snapshot?.sessions.filter(session => session.sessionId === row.sessionId);
+  const session = matches?.length === 1 ? matches[0] : undefined;
+  if (!session || session.targetId !== row.targetId || session.nativeBinding?.runtimeGeneration !== row.generation
+    || session.archived || session.hidden || session.provisionalDraftId || session.derivationOrigin?.sideChat || session.collaborationWorker) return undefined;
+  return session;
 }
 export interface MobilePartnerRosterSource {
   readonly key: string;

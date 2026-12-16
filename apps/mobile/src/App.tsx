@@ -1315,6 +1315,12 @@ export function App() {
                   onOpenGroupSource={(source, groupId, signal) => client.openPartnerGroupRosterSource(source.profile.profileId, groupId, signal, source.key)}
                   readOfflineConversation={(source, row, signal) => client.readPartnerOfflineConversation(source, row, signal)}
                   onOpenSourceInitialization={(source, partner, signal) => client.openPartnerRosterInitializationSource(source.profile.profileId, partner, signal)}
+                  onOpenSourceTask={async (source, partner, task, signal) => {
+                    await client.openPartnerRosterTaskSource(source, partner, task, signal);
+                    signal.throwIfAborted();
+                    setPartnerSettingsEntry(undefined);
+                    setPage("task");
+                  }}
                   onOpenSource={async (source, partner, mode, signal) => {
                     const result = await client.openPartnerRosterSource(source.profile.profileId, partner, signal, mode);
                     signal.throwIfAborted();

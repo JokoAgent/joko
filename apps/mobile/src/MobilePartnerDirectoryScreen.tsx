@@ -28,7 +28,7 @@ import type { MobilePartnerInitializationTransport } from "./mobile-partner-init
 import type { MobilePartnerCreationTransport } from "./mobile-partner-creation";
 import { MobilePartnerCreateSheet } from "./MobilePartnerCreateSheet";
 import { MobilePartnerImportSheet } from "./MobilePartnerImportSheet";
-import { partnerImportMessages, partnerIdentityMessages, type PartnerImportEditor } from "@joko/contracts";
+import { partnerImportMessages, partnerIdentityMessages, type PartnerGlanceRow, type PartnerImportEditor } from "@joko/contracts";
 import { MobilePartnerPresenceRing } from "./MobilePartnerPresenceRing";
 import { mobilePartnerActivityState, mobilePartnerDirectoryPreview, type MobilePartnerDirectoryObservation } from "./mobile-partner-activity";
 import { mobilePartnerDirectoryWorkingStatus, type MobilePartnerWorkingTransport } from "./mobile-partner-working";
@@ -94,6 +94,8 @@ export interface MobilePartnerDirectoryScreenProps {
     signal: AbortSignal) => Promise<MobilePartnerOfflineConversation>;
   readonly onOpenSource?: (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile,
     mode: "conversation" | "settings", signal: AbortSignal) => Promise<void>;
+  readonly onOpenSourceTask?: (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile,
+    task: PartnerGlanceRow, signal: AbortSignal) => Promise<void>;
   readonly onOpenSourceInitialization?: (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile,
     signal: AbortSignal) => Promise<{ readonly ownerKey: string; readonly partnerId: string }>;
 }
@@ -214,7 +216,7 @@ const PartnerRow = MobilePartnerDirectoryRow;
 
 export function MobilePartnerDirectoryScreen({ colors, locale, transport, observation, workingTransport, initializationTransport, creationTransport, importFactory, deletionTransport, restartTransport, resumeFactory, memoryFactory,
   groupApi, groupAttachments, incomingDraftStore, groupCreationStorage, groupReceiptScope, groupSourceKey, initialGroupSelection, groupRoster, groupSourceClaimCurrent, groupSourceClaimRetained, onOpenGroupSource, onGroupOpened, onOpenConversations, onOpenIdentities, onBack, onOpenTask,
-  roster, rosterActive = true, onOpenSource, onOpenSourceInitialization, readOfflineConversation, initialHomeEntry, onHomeEntryConsumed }:
+  roster, rosterActive = true, onOpenSource, onOpenSourceTask, onOpenSourceInitialization, readOfflineConversation, initialHomeEntry, onHomeEntryConsumed }:
   MobilePartnerDirectoryScreenProps) {
   const shards = useSyncExternalStore(roster?.subscribe ?? noSubscription, () => roster?.snapshot ?? NO_SHARDS);
   const groupShards = useSyncExternalStore(groupRoster?.subscribe ?? noSubscription, () => groupRoster?.snapshot ?? NO_GROUP_SHARDS);
@@ -403,11 +405,15 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     }).catch((error: unknown) => { if (!abort.signal.aborted) setActionError(error instanceof Error ? error.message : String(error)); })
       .finally(() => { if (!abort.signal.aborted) setSourceOpening(undefined); });
   };
-  const openSource = (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile, mode: "conversation" | "settings"): void => {
-    if (!onOpenSource || sourceOpening || !rosterActive || !roster?.transport(source.key)) return;
+  const openSource = (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile, mode: "conversation" | "settings",
+    task?: PartnerGlanceRow): void => {
+    if (sourceOpening || !rosterActive || !roster?.transport(source.key)) return;
+    const invoke = task && onOpenSourceTask ? (signal: AbortSignal) => onOpenSourceTask(source, partner, task, signal)
+      : !task && onOpenSource ? (signal: AbortSignal) => onOpenSource(source, partner, mode, signal) : undefined;
+    if (!invoke) return;
     const abort = new AbortController(); sourceOpenRef.current = abort;
     setSourceOpening(`${source.key}:${partner.partnerId}`); setActionError(undefined);
-    void onOpenSource(source, partner, mode, abort.signal).catch((error: unknown) => {
+    void invoke(abort.signal).catch((error: unknown) => {
       if (!abort.signal.aborted) setActionError(error instanceof Error ? error.message : String(error));
     }).finally(() => { if (!abort.signal.aborted) setSourceOpening(undefined); });
   };
@@ -452,6 +458,10 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       openGroupSource(shard.source, entry.id); return;
     }
     const partner = shard?.catalog?.partners.find(item => item.partnerId === entry.id && item.lifecycle !== "archived");
+    if (shard && entry.kind === "partner-task" && partner?.revision === entry.revision && partner.lifecycle === "active"
+      && partner.initializationState === "ready" && onOpenSourceTask && roster?.transport(entry.sourceKey)) {
+      openSource(shard.source, partner, "conversation", entry.task); return;
+    }
     if (shard && entry.kind === "partner" && partner && roster?.transport(entry.sourceKey)) {
       if (partner.lifecycle === "active" && partner.initializationState !== "ready") openSourceInitialization(shard.source, partner);
       else openSource(shard.source, partner, "conversation");
