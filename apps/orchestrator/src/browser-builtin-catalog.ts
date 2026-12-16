@@ -787,6 +787,230 @@ export const BUILTIN_BROWSER_RECIPES: readonly unknown[] = [{
     }
   ],
   "output": "{{items}}"
+},{
+  "id": "crossref-search",
+  "match": [
+    "api.crossref.org"
+  ],
+  "description": "Search Crossref papers and publications by bibliographic query or DOI, returning DOI, title, authors, journal, publication date, and official URL.",
+  "access": "read",
+  "inputs": {
+    "query": {
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "https://api.crossref.org/works?query.bibliographic={{query|url}}&rows=20"
+    },
+    {
+      "action": "wait",
+      "loadState": "load"
+    },
+    {
+      "action": "evaluate",
+      "as": "result",
+      "timeoutMs": 30000,
+      "fn": "async () => { const query = '{{query|js}}'.trim().replace(/^https?:\\/\\/(?:dx\\.)?doi\\.org\\//i, ''); let data; if (/^10\\.\\d{4,9}\\/\\S+$/i.test(query)) { const response = await fetch('/works/' + encodeURIComponent(query), { credentials: 'omit', signal: AbortSignal.timeout(20000) }); if (!response.ok) throw new Error('Crossref DOI lookup returned HTTP ' + response.status); const record = await response.json(); if (record.status !== 'ok' || record.message?.DOI?.toLowerCase() !== query.toLowerCase()) throw new Error('Crossref DOI response did not match the requested DOI.'); data = { status: 'ok', message: { 'total-results': 1, items: [record.message] } }; } else { data = JSON.parse(document.body.innerText); } if (data.status !== 'ok' || !Array.isArray(data.message?.items)) throw new Error('Crossref did not return valid publications; inspect the current page.'); return { total: data.message['total-results'], works: data.message.items.map(w => ({ doi: w.DOI, title: w.title?.[0] || '', authors: (w.author || []).map(a => [a.given, a.family].filter(Boolean).join(' ') || a.name || ''), publisher: w.publisher, journal: w['container-title']?.[0] || '', published: w.published?.['date-parts']?.[0], type: w.type, url: w.URL })) }; }"
+    }
+  ],
+  "output": "{{result}}"
+},{
+  "id": "app-store-search",
+  "match": [
+    "apps.apple.com"
+  ],
+  "description": "Search Apple App Store applications by keyword and two-letter country code, returning developer, rating, price, version, update time, and official URL.",
+  "access": "read",
+  "inputs": {
+    "query": {
+      "required": true
+    },
+    "country": {
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "https://apps.apple.com/us/charts/iphone"
+    },
+    {
+      "action": "wait",
+      "loadState": "load"
+    },
+    {
+      "action": "evaluate",
+      "as": "result",
+      "timeoutMs": 30000,
+      "fn": "async () => { const country = '{{country|js}}'; if (!/^[a-z]{2}$/i.test(country)) throw new Error('country must be a two-letter region code.'); const params = new URLSearchParams({ term: '{{query|js}}', entity: 'software', country, limit: '20' }); const response = await fetch('https://itunes.apple.com/search?' + params, { credentials: 'omit', signal: AbortSignal.timeout(20000) }); if (!response.ok) throw new Error('Apple search returned HTTP ' + response.status); const data = await response.json(); if (!Array.isArray(data.results)) throw new Error('Apple search response format changed.'); return { country, results: data.results.map(app => ({ id: String(app.trackId), name: app.trackName, developer: app.artistName, rating: app.averageUserRating, ratingCount: app.userRatingCount, price: app.price, currency: app.currency, version: app.version, updatedAt: app.currentVersionReleaseDate, url: app.trackViewUrl })) }; }"
+    }
+  ],
+  "output": "{{result}}"
+},{
+  "id": "itch-search",
+  "match": [
+    "itch.io"
+  ],
+  "description": "Search itch.io games and projects, returning title, author, and URL with verified empty-result detection.",
+  "access": "read",
+  "inputs": {
+    "query": {
+      "required": true
+    },
+    "limit": {
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "https://itch.io/search?q={{query|url}}"
+    },
+    {
+      "action": "wait",
+      "fn": "() => Boolean(document.querySelector('.search_header') && (document.querySelector('.game_cell_data') || document.body.innerText.includes('No results found')))",
+      "timeoutMs": 10000
+    },
+    {
+      "action": "evaluate",
+      "guard": {
+        "url": "https://itch.io/search?q={{query|url}}",
+        "selector": ".search_header"
+      },
+      "as": "result",
+      "expect": {
+        "equals": {
+          "matched": true
+        }
+      },
+      "fn": "() => { const query = '{{query|js}}', limit = Number('{{limit|js}}'); if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error('limit must be an integer from 1 to 20'); const rows = [...document.querySelectorAll('.game_cell_data')].slice(0, limit).map(c => ({ title: c.querySelector('.game_title > a.title')?.textContent?.trim(), url: c.querySelector('.game_title > a.title')?.href, author: c.querySelector('.game_author')?.textContent?.trim() })); const empty = rows.length === 0 && document.body.innerText.includes('No results found'); return { query, rows, count: rows.length, empty, matched: new URL(location.href).searchParams.get('q') === query && document.querySelector('.search_header h2')?.textContent === \"Search results for '\" + query + \"'\" && (empty || (rows.length > 0 && rows.every(r => r.title && r.url && r.author))) }; }"
+    }
+  ],
+  "output": "{{result}}"
+},{
+  "id": "open-library-search",
+  "match": [
+    "openlibrary.org"
+  ],
+  "description": "Search Open Library works by title, author, or ISBN, returning authors, first publish year, edition count, ISBN samples, and work URL.",
+  "access": "read",
+  "inputs": {
+    "query": {
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "https://openlibrary.org/search.json?q={{query|url}}&limit=20&fields=key,title,author_name,first_publish_year,edition_count,isbn"
+    },
+    {
+      "action": "wait",
+      "loadState": "load"
+    },
+    {
+      "action": "evaluate",
+      "as": "result",
+      "timeoutMs": 30000,
+      "fn": "() => { const data = JSON.parse(document.body.innerText); if (!Array.isArray(data.docs)) throw new Error('Open Library did not return valid catalog entries; inspect the current page.'); return { total: data.numFound, books: data.docs.map(b => ({ title: b.title, authors: b.author_name || [], firstPublishYear: b.first_publish_year, editionCount: b.edition_count, isbn: (b.isbn || []).slice(0, 5), url: 'https://openlibrary.org' + b.key })) }; }"
+    }
+  ],
+  "output": "{{result}}"
+},{
+  "id": "google-play-search",
+  "match": [
+    "play.google.com"
+  ],
+  "description": "Search Google Play applications by keyword and two-letter country code, returning app ID, name, visible listing text, rating label, and official URL.",
+  "access": "read",
+  "inputs": {
+    "query": {
+      "required": true
+    },
+    "country": {
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "https://play.google.com/store/search?q={{query|url}}&c=apps&hl=en&gl={{country|url}}"
+    },
+    {
+      "action": "wait",
+      "selector": "a[href*=\"/store/apps/details?id=\"]"
+    },
+    {
+      "action": "evaluate",
+      "as": "result",
+      "timeoutMs": 30000,
+      "fn": "() => { if (location.hostname !== 'play.google.com' || !location.pathname.startsWith('/store/search')) throw new Error('Google Play search redirected unexpectedly; inspect the current page.'); const items = new Map(); for (const a of document.querySelectorAll('a[href*=\"/store/apps/details?id=\"]')) { const url = new URL(a.href); const id = url.searchParams.get('id'); const lines = a.innerText.split('\\n').map(s => s.trim()).filter(Boolean); const name = a.getAttribute('aria-label') || lines[0]; if (!id || !name || items.has(id)) continue; items.set(id, { id, name, listingText: lines.join(' · '), ratingLabel: a.querySelector('[role=\"img\"][aria-label]')?.getAttribute('aria-label') || null, url: url.href }); } if (!items.size) throw new Error('No Google Play app results found; check for empty matches, verification, or layout changes.'); return [...items.values()].slice(0, 20); }"
+    }
+  ],
+  "output": "{{result}}"
+},{
+  "id": "steam-reviews",
+  "match": [
+    "store.steampowered.com"
+  ],
+  "description": "Read recent Steam player reviews, recommendations, playtime, summary metrics, and pagination cursor for a numeric Steam AppID.",
+  "access": "read",
+  "inputs": {
+    "appId": {
+      "required": true
+    },
+    "language": {
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "https://store.steampowered.com/appreviews/{{appId|url}}?json=1&filter=recent&language={{language|url}}&num_per_page=20&purchase_type=all"
+    },
+    {
+      "action": "wait",
+      "loadState": "load"
+    },
+    {
+      "action": "evaluate",
+      "as": "result",
+      "timeoutMs": 30000,
+      "fn": "() => { const data = JSON.parse(document.body.innerText); if (data.success !== 1 || !Array.isArray(data.reviews)) throw new Error('Steam did not return valid reviews; verify the AppID or inspect the current page.'); return { summary: data.query_summary, cursor: data.cursor, reviews: data.reviews.map(r => ({ id: r.recommendationid, text: r.review, language: r.language, recommended: r.voted_up, playtimeMinutes: r.author?.playtime_forever, createdAt: r.timestamp_created, updatedAt: r.timestamp_updated, helpfulVotes: r.votes_up, steamPurchase: r.steam_purchase, receivedForFree: r.received_for_free })) }; }"
+    }
+  ],
+  "output": "{{result}}"
+},{
+  "id": "taptap-game",
+  "match": [
+    "www.taptap.cn"
+  ],
+  "description": "Read structured TapTap China game details, rating, review counts, publisher, and official URL from a numeric /app/<id> page.",
+  "access": "read",
+  "inputs": {
+    "appId": {
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "https://www.taptap.cn/app/{{appId|url}}"
+    },
+    {
+      "action": "wait",
+      "fn": "() => Boolean(document.querySelector('h1')) && Array.from(document.querySelectorAll('script[type=\"application/ld+json\"]')).some(element => { try { return JSON.parse(element.textContent)['@type'] === 'VideoGame'; } catch { return false; } })",
+      "timeoutMs": 30000
+    },
+    {
+      "action": "evaluate",
+      "as": "game",
+      "fn": "() => { const id = '{{appId|js}}'; if (!/^\\d+$/.test(id) || location.hostname !== 'www.taptap.cn' || location.pathname !== '/app/' + id) throw new Error('Current page does not match the requested TapTap game page.'); let game; for (const element of document.querySelectorAll('script[type=\"application/ld+json\"]')) { try { const data = JSON.parse(element.textContent); if (data['@type'] === 'VideoGame') game = data; } catch {} } if (!game) throw new Error('TapTap did not expose VideoGame structured metadata; check for verification or layout changes.'); return { id, name: document.querySelector('h1').textContent.trim(), description: game.description, rating: game.aggregateRating?.ratingValue, ratingCount: game.aggregateRating?.ratingCount, reviewCount: game.aggregateRating?.reviewCount, ratingScale: game.aggregateRating?.bestRating, publisher: game.publisher, updatedAt: game.dateModified, url: location.href }; }"
+    }
+  ],
+  "output": "{{game}}"
 }];
 
 export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
@@ -898,7 +1122,7 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
   "site": "coingecko.com",
   "auth": "Read-only access does not require sign-in.",
   "entry": { "api": "https://api.coingecko.com/api/v3/search?query={query}" },
-  "recipes": ["coingecko-search"],
+  "recipes": ["coingecko-search", "opencli:coingecko/search"],
   "notes": "The public search endpoint returns {coins:[{id,name,symbol,market_cap_rank,thumb,...}],exchanges:[...],categories:[...],nfts:[...]}. No key is required; the public demo API has rate limits."
 },{
   "site": "crates.io",
@@ -907,7 +1131,7 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
     "home": "https://crates.io/",
     "searchApi": "https://crates.io/api/v1/crates?q="
   },
-  "recipes": ["crates-search"],
+  "recipes": ["crates-search", "opencli:crates/search"],
   "notes": "Search the public API at crates.io/api/v1/crates?q=&per_page=20. Navigate to the URL and read the body as JSON: {crates:[{name,description,max_version,downloads,homepage,repository,...}],meta:{total,...}}."
 },{
   "site": "ctrip.com",
@@ -1113,7 +1337,7 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
   "pages": [
     { "type": "front", "url": "https://news.ycombinator.com/", "container": ".athing", "notes": "Titles are in .titleline a." }
   ],
-  "recipes": ["hn-search"],
+  "recipes": ["hn-search", "opencli:hackernews/top"],
   "notes": "Search the public Algolia API at hn.algolia.com/api/v1/search?tags=story&query=. Navigate there and read the body as {hits:[{title,url,author,points,objectID,created_at,...}]}. The front-page DOM uses .athing rows."
 },{
   "site": "npmjs.com",
@@ -1122,7 +1346,7 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
     "home": "https://www.npmjs.com/",
     "searchApi": "https://registry.npmjs.org/-/v1/search?text="
   },
-  "recipes": ["npm-search"],
+  "recipes": ["npm-search", "opencli:npm/search"],
   "notes": "Search the public npm registry API at registry.npmjs.org/-/v1/search?text=&size=20. Navigate there and read the body as {objects:[{package:{name,version,description,date,links,publisher,...}}],total,time}."
 },{
   "site": "pixiv.net",
@@ -1217,7 +1441,7 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
     "search": "https://store.steampowered.com/api/storesearch/?cc=us&l=english&term=<keyword>",
     "featured": "https://store.steampowered.com/api/featuredcategories/?cc=us&l=english"
   },
-  "recipes": ["steam-search"],
+  "recipes": ["steam-search", "steam-reviews"],
   "notes": "Two public endpoints are available. /api/storesearch/?cc=<country-code>&l=english&term=<query> returns {total,items:[{id,type,name,price:{currency,initial,final},metascore,platforms:{windows,mac,linux},tiny_image,controller_support}]}; id is the AppID and price.final is an integer in the currency's smallest unit (999 is $9.99 for USD). /api/featuredcategories/?cc=&l= returns featured content; top_sellers.items[{id,name,final_price,original_price,discount_percent,currency,header_image}] contains bestsellers. cc selects regional pricing (us/cn/jp, for example), and l selects the language. Both return JSON anonymously. The recipe first navigates to store.steampowered.com, then uses same-origin evaluate fetch to handle occasional region or access gates. Product pages use https://store.steampowered.com/app/<AppID>."
 },{
   "site": "substack.com",
@@ -1297,7 +1521,7 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
   "entry": {
     "searchApi": "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=&srlimit=20&format=json&utf8=1"
   },
-  "recipes": ["wikipedia-search"],
+  "recipes": ["wikipedia-search", "opencli:wikipedia/search"],
   "notes": "Navigate to the public MediaWiki API at /w/api.php?action=query&list=search&srsearch=&srlimit=20&format=json&utf8=1 and read {query:{search:[{title,snippet,pageid,size,wordcount,timestamp,...}]}} from the body. srlimit controls the result count (default 10, maximum 50); utf8=1 preserves non-ASCII output. snippet contains HTML highlighting. Article URLs use https://<lang>.wikipedia.org/wiki/<title>, with spaces replaced by underscores. Replace en. with another language subdomain as needed."
 },{
   "site": "www.coupang.com",
@@ -1400,4 +1624,75 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
   },
   "recipes": ["zhihu-search"],
   "notes": "Navigate to https://www.zhihu.com, then evaluate fetch with the full API URL and {credentials:'include'} within the page. Direct API navigation may receive SPA HTML or an access challenge. zhihu-search calls /api/v4/search_v3?t=general&offset=0&limit=<n>&q=<encodeURIComponent(keyword)> and reads {data:[{type:'search_result',object:{type,title,excerpt,voteup_count,author:{name},id,question:{id,name}}}]}. Keep only type==='search_result'. Build URLs by object.type: answer → /question/<qid>/answer/<id>; article → zhuanlan.zhihu.com/p/<id>; otherwise → /question/<id>. The separate hot-list endpoint /api/v3/feed/topstory/hot-lists/total?limit=50 returns data[].target.{title,answer_count,follower_count} and popularity text in detail_text. Hot-list question IDs have 16 or more digits; JSON.parse can lose precision. Convert numeric \"id\":<digits> values to strings before parsing. The search recipe does not read this hot list. Use the authenticated persistent browser."
+},{
+  "site": "api.crossref.org",
+  "auth": "Public metadata; no sign-in required.",
+  "recipes": [
+    "crossref-search",
+    "opencli:crossref/search"
+  ],
+  "notes": "Public Crossref bibliographic metadata (up to 20 results). Passing a DOI or doi.org URL fetches the exact work; plain text performs bibliographic search. Treat entries as catalog metadata rather than full text.",
+  "aliases": [
+    "crossref",
+    "crossref.org"
+  ]
+},{
+  "site": "apps.apple.com",
+  "auth": "Public catalog; no sign-in required.",
+  "recipes": [
+    "app-store-search"
+  ],
+  "notes": "Searches regional Apple App Store listings by two-letter country code (up to 20 results) by invoking Apple's public Search API inside the page to avoid direct API download prompts.",
+  "aliases": [
+    "app-store",
+    "appstore"
+  ]
+},{
+  "site": "chatgpt.com",
+  "auth": "Use the ChatGPT account already signed into the browser; when multiple accounts exist, confirm the active email on the account settings page first.",
+  "entry": {
+    "home": "https://chatgpt.com/",
+    "settings": "https://chatgpt.com/settings/account",
+    "billing": "https://chatgpt.com/settings/billing"
+  },
+  "notes": "Settings use standalone routes (/settings/<section>) rather than a modal dialog, so navigate directly instead of opening the profile menu. Legacy #settings/Account or billing links may redirect to home; use the direct URLs above. If clicking the bottom-left profile button does not expand the menu, focus it and press Enter."
+},{
+  "site": "itch.io",
+  "auth": "Public search; no sign-in required.",
+  "recipes": [
+    "itch-search"
+  ],
+  "notes": "Returns up to 1-20 results from the current search page without pagination; empty results are explicitly confirmed from page text."
+},{
+  "site": "openlibrary.org",
+  "auth": "Public catalog; no sign-in required.",
+  "recipes": [
+    "open-library-search",
+    "opencli:openlibrary/search"
+  ],
+  "notes": "Queries public bibliographic metadata only (up to 20 entries, up to 5 edition ISBNs per work) without downloading books.",
+  "aliases": [
+    "open-library"
+  ]
+},{
+  "site": "play.google.com",
+  "auth": "Public store search requires no sign-in. Google Play Console (/console) requires an authenticated developer account.",
+  "recipes": [
+    "google-play-search"
+  ],
+  "notes": "Public store search preserves visible listing fields without guessing missing ratings or developers (up to 20 results per region). Google Play Console distinguishes Google accounts via /console/u/<n>/ and developer accounts via /developers/<id>/app-list; reuse an already-open console URL when available and use snapshot/extract because the console enforces strict CSP.",
+  "aliases": [
+    "google-play"
+  ]
+},{
+  "site": "www.taptap.cn",
+  "auth": "Public game details; no sign-in required.",
+  "recipes": [
+    "taptap-game"
+  ],
+  "notes": "Reads structured VideoGame JSON-LD metadata from /app/<id> on TapTap China without initiating downloads or purchases.",
+  "aliases": [
+    "taptap",
+    "taptap.cn"
+  ]
 }];

@@ -171,3 +171,37 @@ function sample(value: unknown, depth: number, budget: { remaining: number }): u
   }
   return value;
 }
+
+export type BrowserOutputAdvisoryCode = "duplicate_records" | "empty_fields" | "markup";
+
+/** Inspect structured extraction/recipe rows for duplicate, empty, or raw-HTML output. */
+export function lintBrowserOutput(value: unknown): BrowserOutputAdvisoryCode[] {
+  const object =
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? value as Readonly<Record<string, unknown>>
+      : undefined;
+  const rows = Array.isArray(value)
+    ? value
+    : (["rows", "records", "items", "results"] as const)
+        .map((key) => object?.[key])
+        .find(Array.isArray);
+  if (!rows || rows.length === 0) return [];
+  const warnings = new Set<BrowserOutputAdvisoryCode>();
+  const seen = new Set<string>();
+  for (const row of rows.slice(0, 200)) {
+    let key: string;
+    try {
+      key = JSON.stringify(row);
+    } catch {
+      continue;
+    }
+    if (seen.has(key)) warnings.add("duplicate_records");
+    seen.add(key);
+    if (row === null || typeof row !== "object") continue;
+    for (const item of Object.values(row as Readonly<Record<string, unknown>>)) {
+      if (item === "" || item === null) warnings.add("empty_fields");
+      if (typeof item === "string" && /<\/?[a-z][^>]*>/iu.test(item)) warnings.add("markup");
+    }
+  }
+  return [...warnings];
+}

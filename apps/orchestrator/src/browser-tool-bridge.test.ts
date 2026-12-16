@@ -925,8 +925,8 @@ describe("BrowserToolBridgeProvider", () => {
   });
 
   it("validates and exposes the built-in recipe and site-guide catalog", async () => {
-    expect(BUILTIN_BROWSER_RECIPES).toHaveLength(56);
-    expect(BUILTIN_BROWSER_SITE_GUIDES).toHaveLength(56);
+    expect(BUILTIN_BROWSER_RECIPES).toHaveLength(63);
+    expect(BUILTIN_BROWSER_SITE_GUIDES).toHaveLength(63);
     const { bridge, actions, browser } = fixture();
     const discovery = await bridge.callTool("browser", { action: "siteguide" });
     const digest = discovery.structuredContent?.["data"] as { truncated: boolean; fullResult: { read: Readonly<Record<string, unknown>> } };
@@ -939,7 +939,7 @@ describe("BrowserToolBridgeProvider", () => {
       retained += data.text; offset = data.nextOffset;
     }
     expect(offset).toBeNull();
-    expect(JSON.parse(retained).data.sites).toHaveLength(56);
+    expect(JSON.parse(retained).data.sites).toHaveLength(63);
     expect(retained).toContain("arxiv-search");
     const guide = await bridge.callTool("browser", { action: "siteguide", site: "arxiv.org" });
     expect(guide.structuredContent).toMatchObject({
