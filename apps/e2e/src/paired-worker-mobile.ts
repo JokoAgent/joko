@@ -1,6 +1,8 @@
+import { createHash, randomUUID } from "node:crypto";
 import { vi } from "vitest";
 import type { CollaborationDraftLead, CollaborationGoal, DevicePeerDescriptor, DevicePeerRouteIdentity, GetPairedWorkerOperationRequest,
-  GetPairedWorkerOperationResponse, ListCollaborationExecutionTargetsResponse, ManagePairedWorkerRequest, ManagePairedWorkerResponse } from "@joko/contracts";
+  GetPairedWorkerOperationResponse, ListCollaborationExecutionTargetsResponse, ManagePairedWorkerRequest, ManagePairedWorkerResponse,
+  WorkerDispatchApi } from "@joko/contracts";
 import type { PairedClient } from "./connect-clients.js";
 import type { RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -28,4 +30,42 @@ export async function pairWorkerPhone(fixture: RealPiSystemFixture) {
   const { credential } = await mobileNetwork.completePairing(fixture.baseUrl, challenge.challengeId, fixture.pairingCode(challenge.challengeId), name, "android", source);
   const owner: PairedClient = { connectionId: credential.connectionId, deviceId: credential.deviceId, authKey: credential.authKey, clients: fixture.clients(credential.authKey) };
   return { owner, network: mobileNetwork, credential, originalOperation: (request: ManagePairedWorkerRequest) => mobilePairedOperation(request, credential) };
+}
+
+vi.mock("../../mobile/node_modules/expo-crypto", () => ({
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  digest: async (_algorithm: string, bytes: Uint8Array) => Uint8Array.from(createHash("sha256").update(bytes).digest()).buffer
+}));
+
+interface DispatchPhone {
+  readonly state: { readonly status: string; readonly activeProfileId?: string; readonly selectedId?: string; readonly node?: { readonly serverId: string } };
+  start(): Promise<void>;
+  requestPairing(origin: string, name: string): Promise<string>;
+  pair(origin: string, code: string, name: string): Promise<void>;
+  connectSaved(profileId: string): Promise<void>;
+  select(sessionId: string): Promise<void>;
+  send(input: unknown, options: { operationId: string }): Promise<boolean>;
+  taskCollaborationApi(): { readonly workerDispatch?: WorkerDispatchApi } | undefined;
+  dispose(): void;
+}
+
+export async function createDispatchPhone() {
+  const memoryDriver = () => {
+    const values = new Map<string, string>();
+    return { getItem: async (key: string) => values.get(key) ?? null,
+      setItem: async (key: string, value: string) => { values.set(key, value); },
+      removeItem: async (key: string) => { values.delete(key); }, getAllKeys: async () => [...values.keys()] };
+  };
+  type Driver = ReturnType<typeof memoryDriver>;
+  const [{ mobileNetwork }, { MobileClient }, { createMobileStorage }, { plainTextMobileComposerDraft }, { MobileComposerDraftStore }] = await Promise.all([
+    vi.importActual<{ mobileNetwork: unknown }>("../../mobile/src/network.js"),
+    vi.importActual<{ MobileClient: new (...args: unknown[]) => DispatchPhone }>("../../mobile/src/mobile-client.js"),
+    vi.importActual<{ createMobileStorage(plain: Driver, secure: Driver & { isAvailable(): Promise<boolean> }): unknown }>("../../mobile/src/connection-storage.js"),
+    vi.importActual<{ plainTextMobileComposerDraft(text: string): unknown }>("../../mobile/src/mobile-composer-document.js"),
+    vi.importActual<{ MobileComposerDraftStore: new (driver: Driver) => unknown }>("../../mobile/src/composer-draft-store.js")
+  ]);
+  const plain = memoryDriver();
+  const phone = new MobileClient(mobileNetwork, createMobileStorage(plain, { ...memoryDriver(), isAvailable: async () => true }),
+    { scan: async () => [] }, randomUUID, "android", Date.now, undefined, undefined, new MobileComposerDraftStore(plain));
+  return { phone, send: (text: string) => phone.send(plainTextMobileComposerDraft(text), { operationId: randomUUID() }) };
 }

@@ -8,13 +8,14 @@ import { operationBodyHash } from "@joko/store";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
 import { startServiceDevicePeerAgent } from "@joko/orchestrator";
 import { makeWindowsDirectoryPrivate, writePrivateFixture } from "@joko/testkit";
+import { chromium, type Browser } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
-import { waitFor } from "./fixture.js";
+import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resolvePermissionMutation, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, REAL_PI_RESPONSE_TEXT, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { startPairedWorkerService } from "./paired-worker-service-process.js";
-import { pairWorkerPhone } from "./paired-worker-mobile.js";
+import { createDispatchPhone, pairWorkerPhone } from "./paired-worker-mobile.js";
 
 async function mutate(actor: PairedClient, payload: MessageInitShape<typeof contract.OperationMutationSchema>["payload"]) {
   const operation = await submit(actor.clients.operation, actor.connectionId, create(contract.OperationMutationSchema, { payload }));
@@ -44,6 +45,156 @@ async function allowWorkerModel(operator: PairedClient) {
   revision = (await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "provider", value: { ...model, enabled: true } } })).settings!.revision;
   await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
 }
+
+it("opens the original paired Worker directly from its dispatch receipt", { timeout: 180_000 }, async () => {
+  const phoneLabel = "Phone reviewer", browserLabel = "Browser reviewer", answer = "The review Worker is ready.";
+  let assignment: { prompt: string; args: Record<string, unknown>; callId: string } | undefined;
+  const browserPath = process.env.JOKO_BROWSER_EXECUTABLE, webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
+  const lead = await RealPiSystemFixture.start({ enableInternalServer: true, workspaceTrusted: true, webDirectory,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as Array<{ role: string }>).at(-1);
+      return assignment && last?.role === "user" && JSON.stringify(last).includes(assignment.prompt)
+        ? { kind: "tool", name: "mcp__joko_collaboration__create_paired_worker", arguments: assignment.args, callId: assignment.callId }
+        : { kind: "text", text: answer };
+    } });
+  let execution: RealPiSystemFixture | undefined, agent: Awaited<ReturnType<typeof startServiceDevicePeerAgent>> | undefined;
+  let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined, browser: Browser | undefined;
+  try {
+    execution = await RealPiSystemFixture.start({ enableInternalServer: true, workspaceTrusted: true, corsOrigins: [lead.baseUrl] });
+    const owner = await lead.pair("Dispatch Lead owner", contract.DeviceKind.DESKTOP);
+    const peer = await lead.pair("Review computer", contract.DeviceKind.SERVICE);
+    const operator = await execution.pair("Execution owner", contract.DeviceKind.DESKTOP);
+    await allowPeer(owner, peer);
+    await allowWorkerModel(operator);
+    const directory = join(await realpath(execution.rootDirectory), "dispatch-peer");
+    await mkdir(directory, { mode: 0o700 });
+    if (process.platform === "win32") await makeWindowsDirectoryPrivate(directory);
+    const credentialPath = join(directory, "credential");
+    await writePrivateFixture(credentialPath, peer.authKey);
+    agent = await startServiceDevicePeerAgent(execution.application, { controllerOrigin: lead.baseUrl, controllerServerId: lead.application.serverId,
+      connectionId: peer.connectionId, deviceId: peer.deviceId, stateDirectory: directory, credentialPath });
+    const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+      ...model, targetId, modelId: REAL_PI_MODEL_ID, displayName: "Lead for original dispatch", permissionMode: contract.PermissionMode.BYPASS_PERMISSIONS
+    })));
+    const generation = (await owner.clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
+    const api = owner.clients.collaboration;
+    const goal = (await api.createCollaborationGoal({ operationId: "footer-goal", leadSessionId: sessionId, expectedSessionGeneration: generation,
+      title: "Standby review", objective: "Prepare one Worker for later review." })).tree!.goal!;
+    const scope = { callerLeadSessionId: sessionId, goalId: goal.goalId };
+    const devices = await waitFor(() => api.listCollaborationExecutionTargets(scope), value => value.devices.some(row => row.route?.targetDeviceId === peer.deviceId),
+      "the original trusted execution device", 35_000);
+    const device = devices.devices.find(row => row.route?.targetDeviceId === peer.deviceId)!.route!;
+    const catalog = (await api.listCollaborationExecutionTargets({ ...scope, device })).catalog!;
+    const target = catalog.targets.find(row => row.backendId === model.backendId && row.targetId === targetId)!;
+    const serverId = execution.application.serverId;
+    expect(catalog.serverId).toBe(serverId);
+    const store = lead.application.store;
+    const dispatchFrom = async (viewer: string, label: string, send: (prompt: string) => Promise<void>) => {
+      const controller = store.listDevices().find(row => row.name === viewer)!;
+      // Grant the fixture's original sending Device access to the actual paired route.
+      store.setDeviceControlRelation({ controllerDeviceId: controller.id, targetDeviceId: peer.deviceId, outboundEnabled: true, inboundAllowed: true });
+      const route = lead.application.devicePeers!.captureBinding(controller.id, peer.deviceId).identity;
+      const current = (await api.getCollaborationGoal({ goalId: goal.goalId, viewerSessionId: sessionId })).tree!.goal!;
+      const prompt = `Create a standby review Worker for ${viewer}.`;
+      assignment = { prompt, callId: `create-footer-worker-${controller.kind}`, args: {
+        device: { ...route, targetDeviceRevision: { value: route.targetDeviceRevision.toString() },
+          relationRevision: { value: route.relationRevision.toString() }, routeGeneration: route.routeGeneration.toString() },
+        label, role: "review", expected_goal_revision: current.revision!.value.toString(), project: {
+          ...model, serverId, targetId, modelId: REAL_PI_MODEL_ID, targetRevision: { value: target.revision!.value.toString() },
+          backendGeneration: target.backendGeneration.toString()
+        }
+      } };
+      await send(prompt);
+      const queued = await waitFor(async () => store.listQueueItems({ sessionId }).find(row => row.body.text === prompt && row.runId),
+        Boolean, "the original client input on the Lead");
+      const runId = queued!.runId!;
+      await waitFor(async () => store.getRun(runId).descriptor, run => run.endedAt !== undefined, "the Lead's original reply", 35_000);
+      const { dispatchReceipts } = await api.listCollaborationGoals({ sessionId, expectedLeadGeneration: generation, dispatchRunIds: [runId] });
+      expect(dispatchReceipts).toMatchObject([{ runId, leadSessionId: sessionId, leadGeneration: generation, goalId: goal.goalId, deviceId: peer.deviceId, label, delivered: true }]);
+      const receipt = dispatchReceipts[0]!;
+      expect((await operator.clients.session.getSession({ sessionId: receipt.workerSessionId })).session)
+        .toMatchObject({ sessionId: receipt.workerSessionId, displayName: label });
+      expect(store.listSessions().some(row => row.descriptor.id === receipt.workerSessionId)).toBe(false);
+      return receipt;
+    };
+
+    const mobile = await createDispatchPhone();
+    phone = mobile.phone;
+    await phone.start();
+    const pair = async (fixture: RealPiSystemFixture, name: string) => {
+      const challenge = await phone!.requestPairing(fixture.baseUrl, name);
+      await phone!.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
+      expect(phone!.state).toMatchObject({ status: "connected", node: { serverId: fixture.application.serverId } });
+      return phone!.state.activeProfileId!;
+    };
+    const leadProfileId = await pair(lead, "Lead phone");
+    await phone.select(sessionId);
+    const receipt = await dispatchFrom("Lead phone", phoneLabel, async prompt => { expect(await mobile.send(prompt)).toBe(true); });
+    const signal = new AbortController().signal;
+    const dispatch = phone.taskCollaborationApi()!.workerDispatch!;
+    expect(await dispatch.dispatches([receipt.runId], signal)).toEqual([receipt]);
+    const readOnly = await dispatch.resolveDispatch(receipt, signal);
+    expect(readOnly).toMatchObject({ deviceName: expect.any(String), role: "review", reachable: true });
+    expect(readOnly).not.toHaveProperty("jump");
+    expect(phone.state.selectedId).toBe(sessionId);
+    const workerProfileId = await pair(execution, "Execution phone");
+    await phone.connectSaved(leadProfileId);
+    await phone.select(sessionId);
+    const reopened = phone.taskCollaborationApi()!.workerDispatch!;
+    const destination = await reopened.resolveDispatch(receipt, signal);
+    const jump = { profileId: workerProfileId, serverId, sessionId: receipt.workerSessionId };
+    expect(destination).toMatchObject({ reachable: true, jump });
+    await reopened.openPaired!(jump, signal);
+    expect(phone.state).toMatchObject({ status: "connected", activeProfileId: workerProfileId, selectedId: receipt.workerSessionId, node: { serverId } });
+    expect(execution.application.store.listQueueItems({ sessionId: receipt.workerSessionId })).toEqual([]);
+
+    if (browserPath && webDirectory) {
+      browser = await chromium.launch({ executablePath: browserPath, headless: true });
+      const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+      await routeFixtureDiscovery(context, lead.baseUrl);
+      const page = await context.newPage();
+      const leadUrl = `${lead.baseUrl}/#/tasks/${sessionId}`;
+      const pane = (id: string) => page.locator(`.session-pane[data-input-session-id="${id}"]`);
+      await page.goto(leadUrl);
+      await pairMountedNode(page, lead, "Lead dispatch browser");
+      const webReceipt = await dispatchFrom("Lead dispatch browser", browserLabel, async prompt => {
+        await pane(sessionId).locator(".composer-rich-editor__content[contenteditable=true]").fill(prompt);
+        await pane(sessionId).locator(".composer__send").getByRole("button", { name: "Send", exact: true }).click();
+      });
+      const shortcut = page.getByRole("button", { name: browserLabel, exact: true });
+      const footer = pane(sessionId).locator(".worker-dispatches").filter({ has: shortcut });
+      await pane(sessionId).getByText(answer, { exact: true }).last().waitFor();
+      await footer.getByRole("button", { name: browserLabel, exact: true }).click();
+      await footer.getByRole("status").filter({ hasText: browserLabel + " · review" }).waitFor();
+      await pane(sessionId).waitFor();
+      await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await pairMountedNode(page, execution, "Execution dispatch browser");
+      await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await page.locator(".connection-card").waitFor();
+      await reconnectSavedMountedNode(page, lead.baseUrl);
+      await page.goto(leadUrl);
+      const foreign = pane(sessionId).locator(".worker-dispatches")
+        .filter({ has: page.getByRole("button", { name: phoneLabel, exact: true }) });
+      await foreign.getByRole("button", { name: phoneLabel, exact: true }).click();
+      await foreign.getByRole("status").filter({ hasText: contract.workerDispatchCopy(false).failed }).waitFor();
+      await pane(sessionId).waitFor();
+      await footer.getByRole("button", { name: browserLabel, exact: true }).click();
+      await pane(webReceipt.workerSessionId).waitFor();
+      await page.waitForFunction(id => location.hash.split("?")[0] === `#/tasks/${encodeURIComponent(id)}`, webReceipt.workerSessionId);
+      const selectedMachine = page.locator(".machine-switcher .machine-switcher__profile-main")
+        .filter({ has: page.getByText(execution.baseUrl, { exact: true }) });
+      await page.locator(".machine-switcher > summary").click();
+      await selectedMachine.getByText("Current", { exact: true }).waitFor();
+      expect(await pane(webReceipt.workerSessionId).getAttribute("data-input-session-generation")).toBe(
+        String(execution.application.store.getSession(webReceipt.workerSessionId).descriptor.binding.generation));
+      expect(execution.application.store.listQueueItems({ sessionId: webReceipt.workerSessionId })).toEqual([]);
+    }
+  } finally {
+    await browser?.close();
+    phone?.dispose();
+    try { await agent?.close(); } finally { try { await execution?.close({ removeRoot: true }); } finally { await lead.close({ removeRoot: true }); } }
+  }
+});
 
 it("forks visible history through a paired model and back onto the project computer after disconnect", { timeout: 150_000 }, async () => {
   const project = await RealPiSystemFixture.start({ enableInternalServer: true });
