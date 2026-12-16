@@ -21,6 +21,16 @@ import {
 } from "./catalog.js";
 import { safeComputerEnvironment } from "./process-runner.js";
 import { LINUX_X11_EWMH_FALLBACK_SOURCE } from "./linux-x11-fallback.js";
+import {
+  APP_CONTROL_DENIED_HINT,
+  SCREEN_LOCKED_HINT,
+  classifyUnavailableObservation,
+  compactWindowDiscovery,
+  isAppControlDenied,
+  isWindowIdentityFailure,
+  matchRediscoveryCandidates,
+  type ComputerWindowRediscovery
+} from "./recovery.js";
 import { ComputerRuntime } from "./runtime.js";
 import {
   ComputerWindowSnapshotTracker,
@@ -150,6 +160,7 @@ export interface ComputerToolProviderOptions {
   ) => Promise<boolean>;
   readonly getSystemIdleTimeMs?: (signal: AbortSignal, assertCurrent: () => void) => Promise<number | undefined>;
   readonly isPhysicalInputShielded?: () => boolean;
+  readonly isScreenLocked?: () => boolean | Promise<boolean>;
   readonly allowedPids?: Iterable<number>;
   readonly tempDirectory?: string;
   readonly now?: () => number;
@@ -315,6 +326,7 @@ export class ComputerToolProvider {
   readonly #checkSecureInputTarget: ComputerToolProviderOptions["checkSecureInputTarget"];
   readonly #getSystemIdleTimeMs: ComputerToolProviderOptions["getSystemIdleTimeMs"];
   readonly #isPhysicalInputShielded: ComputerToolProviderOptions["isPhysicalInputShielded"];
+  readonly #isScreenLocked: ComputerToolProviderOptions["isScreenLocked"];
   readonly #initialAllowedPids: readonly number[] | undefined;
   readonly #tempDirectory: string;
   readonly #now: () => number;
@@ -346,6 +358,7 @@ export class ComputerToolProvider {
       : undefined;
     this.#getSystemIdleTimeMs = options.getSystemIdleTimeMs;
     this.#isPhysicalInputShielded = options.isPhysicalInputShielded;
+    this.#isScreenLocked = options.isScreenLocked;
     this.#initialAllowedPids = options.allowedPids === undefined ? undefined : [...options.allowedPids];
     this.#tempDirectory = options.tempDirectory ?? tmpdir();
     this.#now = options.now ?? Date.now;
@@ -1145,6 +1158,46 @@ export class ComputerToolProvider {
           message: error.message
         });
       }
+      if (!isAbortError(error) && isAppControlDenied(error)) {
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {
+          tool: name,
+          reason: "app_control_not_allowed",
+          next_step: "check_permissions",
+          hint: APP_CONTROL_DENIED_HINT,
+          message: error instanceof Error ? error.message : String(error)
+        });
+      }
+      if (!isAbortError(error) && isWindowIdentityFailure(error) && followup === undefined) {
+        const screenLocked = await this.#readScreenLocked();
+        const recovery = screenLocked
+          ? undefined
+          : await this.#rediscoverWindow(entry, arguments_, signal);
+        const classified = classifyUnavailableObservation({
+          data: undefined,
+          recovery,
+          screenLocked,
+          appControlDenied: false
+        });
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {
+          tool: name,
+          reason: classified.reason,
+          next_step: name === "get_window_state" ? "get_window_state" : "list_windows",
+          hint: classified.hint,
+          message: error instanceof Error ? error.message : String(error),
+          ...(recovery === undefined ? {} : { recovery }),
+          ...(classified.reason === "window_not_on_screen" && typeof arguments_["pid"] === "number"
+            ? {
+                next_call: {
+                  tool: "bring_to_front",
+                  args: {
+                    pid: arguments_["pid"],
+                    ...(typeof arguments_["window_id"] === "number" ? { window_id: arguments_["window_id"] } : {})
+                  }
+                }
+              }
+            : {})
+        });
+      }
       if (!isAbortError(error) && isKnownSynchronousRefusalError(error)) {
         return buildThrownRefusalResult(name, arguments_, error);
       }
@@ -1186,6 +1239,55 @@ export class ComputerToolProvider {
       if (!refusedSecureInput || inserted > 0) invalidateWindowObservation(entry, name, arguments_);
       if (name === "get_window_state" && followup === undefined) {
         markWindowObservationFailed(entry, arguments_);
+      }
+      const failedPayload = driverResultPayload(result);
+      if (isAppControlDenied(failedPayload)) {
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {
+          tool: name,
+          reason: "app_control_not_allowed",
+          next_step: "check_permissions",
+          hint: APP_CONTROL_DENIED_HINT,
+          ...(failedPayload === undefined ? {} : { data: failedPayload })
+        });
+      }
+      if (followup === undefined && (name === "get_window_state" || isWindowIdentityFailure(failedPayload))) {
+        const screenLocked = await this.#readScreenLocked();
+        if (screenLocked) {
+          return errorToolResult("OBSERVATION_UNAVAILABLE", {
+            tool: name,
+            reason: "screen_locked",
+            hint: SCREEN_LOCKED_HINT,
+            ...(failedPayload === undefined ? {} : { data: failedPayload })
+          });
+        }
+        if (isWindowIdentityFailure(failedPayload)) {
+          const recovery = await this.#rediscoverWindow(entry, arguments_, signal);
+          const classified = classifyUnavailableObservation({
+            data: failedPayload,
+            recovery,
+            screenLocked: false,
+            appControlDenied: false
+          });
+          return errorToolResult("OBSERVATION_UNAVAILABLE", {
+            tool: name,
+            reason: classified.reason,
+            next_step: name === "get_window_state" ? "get_window_state" : "list_windows",
+            hint: classified.hint,
+            ...(failedPayload === undefined ? {} : { data: failedPayload }),
+            recovery,
+            ...(classified.reason === "window_not_on_screen" && typeof arguments_["pid"] === "number"
+              ? {
+                  next_call: {
+                    tool: "bring_to_front",
+                    args: {
+                      pid: arguments_["pid"],
+                      ...(typeof arguments_["window_id"] === "number" ? { window_id: arguments_["window_id"] } : {})
+                    }
+                  }
+                }
+              : {})
+          });
+        }
       }
       if (!readOnly && isAmbiguousAxResult(result)) {
         const unknown = {
@@ -1267,7 +1369,28 @@ export class ComputerToolProvider {
     if (payload === undefined || windowObservationMismatch(payload, processId, windowId)) {
       if (followup === undefined) markWindowObservationFailed(entry, { pid: processId, window_id: windowId });
       entry.snapshots.invalidate(processId, windowId);
-      return errorToolResult("OBSERVATION_UNAVAILABLE", {});
+      if (followup !== undefined) return errorToolResult("OBSERVATION_UNAVAILABLE", {});
+      const screenLocked = await this.#readScreenLocked();
+      const appControlDenied = isAppControlDenied(payload);
+      const recovery = !screenLocked && !appControlDenied
+        ? await this.#rediscoverWindow(entry, arguments_, signal)
+        : undefined;
+      const classified = classifyUnavailableObservation({
+        data: payload,
+        recovery,
+        screenLocked,
+        appControlDenied
+      });
+      return errorToolResult("OBSERVATION_UNAVAILABLE", {
+        tool: name,
+        reason: classified.reason,
+        hint: classified.hint,
+        ...(payload === undefined ? {} : { data: payload }),
+        ...(recovery === undefined ? {} : { recovery }),
+        ...(classified.reason === "window_not_on_screen"
+          ? { next_call: { tool: "bring_to_front", args: { pid: processId, window_id: windowId } } }
+          : {})
+      });
     }
     if (
       payload["degraded"] === true
@@ -1277,6 +1400,44 @@ export class ComputerToolProvider {
     ) {
       if (followup === undefined) markWindowObservationFailed(entry, { pid: processId, window_id: windowId });
       entry.snapshots.invalidate(processId, windowId);
+      const screenLocked = followup === undefined ? await this.#readScreenLocked() : false;
+      const appControlDenied = isAppControlDenied(payload);
+      if (screenLocked) {
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {
+          tool: name,
+          reason: "screen_locked",
+          hint: SCREEN_LOCKED_HINT,
+          data: payload
+        });
+      }
+      if (appControlDenied) {
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {
+          tool: name,
+          reason: "app_control_not_allowed",
+          next_step: "check_permissions",
+          hint: APP_CONTROL_DENIED_HINT,
+          data: payload
+        });
+      }
+      if (followup === undefined && isWindowIdentityFailure(payload)) {
+        const recovery = await this.#rediscoverWindow(entry, arguments_, signal);
+        const classified = classifyUnavailableObservation({
+          data: payload,
+          recovery,
+          screenLocked: false,
+          appControlDenied: false
+        });
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {
+          tool: name,
+          reason: classified.reason,
+          hint: classified.hint,
+          data: payload,
+          recovery,
+          ...(classified.reason === "window_not_on_screen"
+            ? { next_call: { tool: "bring_to_front", args: { pid: processId, window_id: windowId } } }
+            : {})
+        });
+      }
       return withReturnedFailureHints(entry, name, arguments_, { ...result, isError: true });
     }
     if (followup === "automatic") {
@@ -2058,6 +2219,99 @@ export class ComputerToolProvider {
       isError: true,
       ...(observationImage === undefined ? {} : { observationImage })
     };
+  }
+
+  async #readScreenLocked(): Promise<boolean> {
+    if (this.#isScreenLocked === undefined) return false;
+    try {
+      return (await this.#isScreenLocked()) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async #rediscoverWindow(
+    entry: SessionEntry,
+    arguments_: Readonly<Record<string, unknown>>,
+    signal: AbortSignal | undefined
+  ): Promise<ComputerWindowRediscovery> {
+    const pid = typeof arguments_["pid"] === "number" ? arguments_["pid"] : undefined;
+    const windowId = typeof arguments_["window_id"] === "number" ? arguments_["window_id"] : undefined;
+    const bundleId = typeof arguments_["bundle_id"] === "string" && arguments_["bundle_id"].trim().length > 0
+      ? arguments_["bundle_id"].trim()
+      : undefined;
+    const title = typeof arguments_["title"] === "string" && arguments_["title"].trim().length > 0
+      ? arguments_["title"].trim()
+      : undefined;
+    if (pid !== undefined && windowId !== undefined) {
+      entry.snapshots.invalidate(pid, windowId);
+    }
+    const requestedTarget: ComputerWindowRediscovery["requested_target"] = {
+      ...(pid === undefined ? {} : { pid }),
+      ...(windowId === undefined ? {} : { window_id: windowId }),
+      ...(bundleId === undefined ? {} : { bundle_id: bundleId }),
+      ...(title === undefined ? {} : { title })
+    };
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(new Error("Window rediscovery timed out.")), 5_000);
+    const onParentAbort = () => timeoutController.abort(signal?.reason);
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+    if (signal?.aborted) onParentAbort();
+    try {
+      const hasListWindows = entry.driverTools?.some((tool) => tool.name === "list_windows") === true;
+      if (!hasListWindows || entry.connection === undefined || entry.closed) {
+        const discovery = compactWindowDiscovery({
+          ok: false,
+          error: { code: "RECOVERY_UNAVAILABLE", message: "list_windows is unavailable for window rediscovery." }
+        });
+        return {
+          requested_target: requestedTarget,
+          discovery,
+          candidates: [],
+          target_selected: false,
+          next_step: "get_window_state"
+        };
+      }
+      const prepared = prepareDriverArguments(entry, "list_windows", {});
+      const raw = await callDriverTool(entry.connection, "list_windows", prepared, timeoutController.signal);
+      const payload = driverResultPayload(raw);
+      const ok = !driverResultFailed(raw) && payload !== undefined && Array.isArray(payload["windows"]);
+      const discovery = compactWindowDiscovery(
+        ok
+          ? { ok: true, data: payload }
+          : { ok: false, error: { code: "RECOVERY_FAILED", message: "list_windows did not return a valid window list." } }
+      );
+      const candidates = discovery.ok && discovery.data
+        ? matchRediscoveryCandidates(discovery.data.windows, requestedTarget)
+        : [];
+      return {
+        requested_target: requestedTarget,
+        discovery,
+        candidates,
+        target_selected: false,
+        next_step: "get_window_state"
+      };
+    } catch (error) {
+      const discovery = compactWindowDiscovery({
+        ok: false,
+        error: {
+          code: timeoutController.signal.aborted
+            ? (signal?.aborted ? "REQUEST_CANCELLED" : "RECOVERY_TIMEOUT")
+            : "RECOVERY_FAILED",
+          message: error instanceof Error ? error.message : String(error)
+        }
+      });
+      return {
+        requested_target: requestedTarget,
+        discovery,
+        candidates: [],
+        target_selected: false,
+        next_step: "get_window_state"
+      };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onParentAbort);
+    }
   }
 
   async #fallbackAfterFailure(

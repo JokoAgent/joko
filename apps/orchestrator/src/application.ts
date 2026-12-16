@@ -769,6 +769,7 @@ export interface OrchestratorApplicationDependencies {
   readonly messagingPollTimeoutSeconds?: number;
   readonly messagingRetryDelayMs?: number;
   readonly isDesktopFocused?: () => boolean;
+  readonly isDesktopScreenLocked?: () => boolean | Promise<boolean>;
   /** Test-only host seams; production uses the macOS environment, simctl and pinned driver. */
 }
 
@@ -3621,7 +3622,8 @@ export async function createOrchestratorApplication(
   const computerTools = new ComputerToolProvider({
     runtime: computerRuntime,
     checkSecureInputTarget: (target, signal, assertCurrent) => nativeInputHandoff!.checkSecureInputTarget(target, signal, assertCurrent),
-    getSystemIdleTimeMs: (signal) => nativeInputHandoff!.getSystemIdleTimeMs(signal)
+    getSystemIdleTimeMs: (signal) => nativeInputHandoff!.getSystemIdleTimeMs(signal),
+    ...(dependencies.isDesktopScreenLocked === undefined ? {} : { isScreenLocked: dependencies.isDesktopScreenLocked })
   });
   let androidAutomation: AndroidAutomationSettingsController | undefined;
   let androidBridge: AndroidToolBridgeProvider | undefined;
