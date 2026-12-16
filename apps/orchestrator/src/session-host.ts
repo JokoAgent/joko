@@ -439,6 +439,7 @@ interface PendingDispatchAcceptance {
 }
 
 export interface PartnerLearningHostPort {
+  captureNativeMemory?(source: PartnerLearningTurnSource): import("./partner-native-memory.js").NativeMemoryTurn | undefined;
   captureSource(source: PartnerLearningTurnSource): boolean;
   accepted(occurrenceId: string): void;
   sealed(occurrenceId: string, completionEventId: string): void;
@@ -448,6 +449,7 @@ export interface PartnerLearningHostPort {
 interface PartnerLearningTurnRecord {
   readonly source: PartnerLearningTurnSource;
   readonly handle: PartnerLearningTurnHandle;
+  readonly memoryFiles?: import("./partner-native-memory.js").NativeMemoryTurn;
   assistantEventId?: string;
   nativeBoundaryId?: string;
   settled: boolean;
@@ -19984,6 +19986,9 @@ export class SessionHost {
                 appendAndArmRecovery(store);
               });
             } else append(this.#store);
+            if (learningTurn && !learningTurn.settled && (payload.type === "tool_start" || payload.type === "tool_result")) {
+              learningTurn.memoryFiles?.observe(payload, metadata);
+            }
             if (runId !== undefined) {
               this.#noteSessionRuntimeRecoveryProgress(sessionId, runId, durablePayload);
             }
@@ -20215,8 +20220,12 @@ export class SessionHost {
     });
     if (!this.#partnerLearning.captureSource(source)) return undefined;
     let record: PartnerLearningTurnRecord;
+    const memoryFiles = this.#partnerLearning.captureNativeMemory?.(source);
     const handle: PartnerLearningTurnHandle = {
       source,
+      ...(memoryFiles && { confirmFileChange: (callId: string, paths: readonly string[]) => {
+        if (!record.settled) memoryFiles.confirmFileChange(callId, paths);
+      } }),
       emit: (payload, metadata) => {
         if (record.settled) return Promise.resolve();
         const ownedPayload = { ...payload };
@@ -20237,7 +20246,7 @@ export class SessionHost {
         record.nativeBoundaryId = nativeBoundaryId;
       }
     };
-    record = { source, handle, settled: false };
+    record = { source, handle, memoryFiles, settled: false };
     this.#partnerLearningTurns.set(source.occurrenceId, record);
     if (queue.state === "backend_accepted") this.#partnerLearning.accepted(source.occurrenceId);
     return handle;
@@ -20252,6 +20261,7 @@ export class SessionHost {
       : this.#store.findVisibleSessionMessageOrigin({ sessionId: turn.source.sessionId, nativeBoundaryId: turn.nativeBoundaryId });
     if (origin === undefined) return;
     this.#partnerLearning.sealed(turn.source.occurrenceId, origin.eventId);
+    if (outcome === "completed") turn.memoryFiles?.finish(origin.eventId);
     await this.#partnerLearning.settled(turn.source.occurrenceId, origin.eventId, outcome);
   }
 

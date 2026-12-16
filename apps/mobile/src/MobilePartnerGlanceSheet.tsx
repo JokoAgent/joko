@@ -280,6 +280,7 @@ function GlanceMemoryReader({ colors, locale, editor, manage }: GlanceMemoryProp
     </> : <>
       {action(m.back, () => { void editor.back(); })}
       {state.detail && <><Text accessibilityRole="header" style={{ color: colors.ink }}>{state.detail.title}</Text>
+        {state.detail.nativeFile && <Text style={{ color: colors.muted }}>{m.nativeFile}</Text>}
         <Text selectable style={{ color: colors.ink }}>{state.detail.body}</Text></>}
     </>}
     {state.busy && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{m.loading}</Text>}

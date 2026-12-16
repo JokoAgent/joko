@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PartnerLearningTurnSource, PromptInput } from "@joko/core";
@@ -10,6 +10,9 @@ import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import type { AuxiliaryTextPlan, AuxiliaryTextRunOptions, AuxiliaryTextRunResult } from "./auxiliary-text-routing.js";
 import { MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
+import { create } from "@bufbuild/protobuf";
+import { UpdatePartnerMemoryRequestSchema, DeletePartnerMemoryRequestSchema } from "@joko/contracts";
+import { PartnerMemoryManager } from "./partner-memory.js";
 import { PartnerLearningManager } from "./partner-learning.js";
 import { hasPartnerLearningEvidence, parsePartnerLearningReviewPlan, partnerLearningSnapshotBudget } from "./partner-learning-plan.js";
 import { PartnerManager } from "./partner-manager.js";
@@ -34,6 +37,75 @@ const skillProposal = (slug = "review-report") => ({ slug, title: "Review report
 const plan = (memories: readonly unknown[], skills: readonly unknown[]) => JSON.stringify({ memories, skills });
 
 describe("Partner learning review evidence", () => {
+  it.each(["pi", "claude-agent-sdk-stdio", "codex"])("confirms original %s file writes with actual bytes and rejects stale or linked content", async adapter => {
+    const f = await fixture();
+    const backend = f.store.getBackend(f.source.backendId);
+    vi.spyOn(f.store, "getBackend").mockReturnValue({ ...backend, descriptor: { ...backend.descriptor, adapterKind: adapter } });
+    const home = f.store.getTarget(f.source.targetId).descriptor.workspaceRoot;
+    const directory = join(home, ".joko", "memory");
+    mkdirSync(directory, { recursive: true });
+    const write = (name: string, text: string) => writeFileSync(join(directory, name + ".md"), text);
+    write("project_rules", "# Original title");
+    write("unchanged", "# Same");
+    const turn = f.learning.captureNativeMemory(f.source);
+    expect(turn).toBeDefined();
+    const pi = adapter === "pi", codex = adapter === "codex";
+    const tool = pi ? "edit" : codex ? "file_change" : "MultiEdit";
+    const namespace = pi ? "pi" : codex ? "codex.app_server" : "claude-code";
+    const put = (callId: string, text: string, failure = false) => {
+      const file = ".joko/memory/" + callId + ".md";
+      const input = JSON.stringify(pi ? { path: file } : codex ? { changes: [{ path: file, kind: { type: "update" } }] } : { file_path: join(directory, callId + ".md") });
+      turn!.observe({ type: "tool_start", callId, name: tool, input }, { namespace, fields: { rpcEventType: "tool_execution_start" } });
+      write(callId, text);
+      turn!.observe({ type: "tool_result", name: tool, callId, output: "", isError: failure }, { namespace, fields: { rpcEventType: "tool_execution_end" } });
+      if (codex) turn!.confirmFileChange(callId, [file]);
+    };
+    put("project_rules", "---\ntitle: Revised report\n---\n# Details\nUse original bytes");
+    put("MEMORY", "# Important");
+    put("unchanged", "# Same");
+    put("digest_weekly", "# Ignored");
+    put("README", "# Ignored");
+    put("failed", "# Failed effect", true);
+    put("replaced", "# In flight");
+    write("replaced", "# Replaced before reply");
+    write("unrelated", "# Unrelated");
+    const reply = f.reply("native-reply");
+    f.finish(reply.id);
+    turn!.finish(reply.id);
+    await f.learning.drain();
+    const receipts = f.store.getPartnerLearningFeedback(reply.id)?.receipts;
+    expect(receipts).toEqual([
+      { kind: "memory", action: "updated", entryId: expect.stringMatching(/^native-memory:/u), title: "Revised report" },
+      { kind: "memory", action: "created", entryId: expect.stringMatching(/^native-memory:/u), title: "Core Memory" }
+    ]);
+    const entries = new PartnerMemoryManager(f.partners, f.store, f.memory);
+    const id = receipts![0]!.entryId;
+    const catalog = entries.list(f.partner.id, "original bytes").groups.flatMap(group => group.entries);
+    expect(catalog).toMatchObject([{ entryId: id, title: "Revised report", nativeFile: true }]);
+    const opened = entries.read(f.partner.id, id);
+    expect(opened.entry?.body).toContain("Use original bytes");
+    expect(opened.owner?.readOnly).toBe(true);
+    const request = { partnerId: f.partner.id, entryId: id, expectedPartnerRevision: opened.owner!.revision, expectedRevision: opened.entry!.summary!.revision };
+    expect(() => entries.update(create(UpdatePartnerMemoryRequestSchema, { ...request, title: "Write", body: "Wrong target" }))).toThrow();
+    expect(() => entries.remove(create(DeletePartnerMemoryRequestSchema, request))).toThrow();
+    expect(f.memory.list(f.source.targetId).some(item => item.id === id)).toBe(false);
+    write("project_rules", "# Replaced after receipt");
+    expect(entries.read(f.partner.id, id).entry).toBeUndefined();
+    linkSync(join(directory, "MEMORY.md"), join(home, "alias.md"));
+    expect(entries.read(f.partner.id, receipts![1]!.entryId).entry).toBeUndefined();
+    expect(f.store.getPartnerLearningFeedback(reply.id)?.receipts).toEqual(receipts);
+  });
+
+  it("rejects a linked Partner memory directory before observing any native write", async () => {
+    const f = await fixture();
+    const backend = f.store.getBackend(f.source.backendId);
+    vi.spyOn(f.store, "getBackend").mockReturnValue({ ...backend, descriptor: { ...backend.descriptor, adapterKind: "pi" } });
+    const home = f.store.getTarget(f.source.targetId).descriptor.workspaceRoot;
+    mkdirSync(join(home, ".joko"), { recursive: true });
+    symlinkSync(f.directory, join(home, ".joko", "memory"), process.platform === "win32" ? "junction" : "dir");
+    expect(f.learning.captureNativeMemory(f.source)).toBeUndefined();
+  });
+
   it("accepts bounded plans and requires exact original user or successful tool evidence", () => {
     const parsed = parsePartnerLearningReviewPlan(plan([memoryProposal()], [skillProposal()]))!;
     const messages = [{ id: "accepted-user", role: "user" as const, text: userText },

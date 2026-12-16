@@ -77,7 +77,7 @@ export function MobilePartnerMemorySheet({ editor, colors, locale, onClose }: {
               <Text selectable accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{entry.title}</Text>
               <Text style={{ color: colors.muted }}>{m[entry.kind]} · {new Date(entry.updatedAt).toLocaleString(locale)}</Text>
               <Text selectable style={[styles.body, { color: colors.ink }]}>{entry.body}</Text>
-              {entry.owner.readOnly && <Text style={{ color: colors.muted }}>{m.readonly}</Text>}
+              {entry.owner.readOnly && <Text style={{ color: colors.muted }}>{entry.nativeFile ? m.nativeFile : m.readonly}</Text>}
               {action(m.edit, () => editor.edit(), locked)}
               {action(m.remove, () => Alert.alert(m.title, m.removeBody, [{ text: m.cancel, style: "cancel" }, { text: m.confirm, style: "destructive", onPress: () => { void editor.remove(); } }]), locked, true)}
             </> : state.view === "edit" && state.draft ? <>

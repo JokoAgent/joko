@@ -47,6 +47,8 @@ export interface PartnerLearningTurnHandle {
     readonly serverId: string;
     readonly toolName: string;
   }): PartnerLearningToolAuthority | undefined;
+  /** A completed native file-change item, private to this foreground turn. */
+  confirmFileChange?(callId: string, destinations: readonly string[]): void;
   /** An Adapter-observed persistence identity, never a guessed recent reply. */
   observeNativeReply(nativeBoundaryId: string): void;
 }

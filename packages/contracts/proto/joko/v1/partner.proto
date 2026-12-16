@@ -739,6 +739,8 @@ message PartnerMemorySummary {
   string preview = 4;
   google.protobuf.Timestamp updated_at = 5;
   Revision revision = 6;
+  // Content remains in the verified file owned by the original Partner Home.
+  bool native_file = 7;
 }
 
 message PartnerMemoryEntry {

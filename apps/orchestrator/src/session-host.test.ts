@@ -20528,6 +20528,12 @@ describe("original Partner learning turn authority", () => {
       override async send(_input: PromptInput, context: AdapterContext): Promise<void> {
         this.original = context;
         this.turn = context.capturePartnerLearningTurn!({ nativeOccurrence: "native-original" });
+        const tool = { callId: "native-write", name: "write" };
+        await context.emit({ type: "tool_start", callId: "unowned", name: "write", input: "{}" });
+        await this.turn!.emit({ type: "tool_start", ...tool, input: JSON.stringify({ path: ".joko/memory/project_note.md" }) },
+          { namespace: "pi", fields: { rpcEventType: "tool_execution_start" } });
+        await this.turn!.emit({ type: "tool_result", ...tool, output: "", isError: false },
+          { namespace: "pi", fields: { rpcEventType: "tool_execution_end" } });
         await this.turn!.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Saved reply" }] });
         await this.turn!.emit({ type: "done", outcome: "completed" });
       }
@@ -20536,7 +20542,9 @@ describe("original Partner learning turn authority", () => {
     const sealed = vi.fn((_occurrence: string, _eventId: string) => { phases.push("sealed"); });
     const settled = vi.fn((_occurrence: string, _eventId: string, _outcome: string) => { phases.push("settled"); });
     const adapter = new CaptureAdapter(PI_LIKE_PROFILE);
+    const files = { observe: vi.fn(), confirmFileChange: vi.fn(), finish: vi.fn() };
     const fixture = await createFixture(adapter, { partnerLearning: {
+      captureNativeMemory: source => { expect(source).toBe(sources[0]); return files; },
       captureSource: (source) => { sources.push(source); phases.push("captured"); return true; },
       accepted: () => { phases.push("accepted"); }, sealed, settled
     } });
@@ -20550,6 +20558,12 @@ describe("original Partner learning turn authority", () => {
     expect(sources[0]).toMatchObject({ sessionId, sourceRunId: item.runId, sourceAttemptId: item.attemptId,
       sourceQueueItemId: item.id, operationId: "learning-input", nativeOccurrence: "native-original" });
     expect(phases).toEqual(["captured", "accepted", "sealed", "settled"]);
+    expect(files.observe.mock.calls).toMatchObject([
+      [{ type: "tool_start", callId: "native-write" }, { namespace: "pi", fields: { rpcEventType: "tool_execution_start" } }],
+      [{ type: "tool_result", callId: "native-write" }, { namespace: "pi", fields: { rpcEventType: "tool_execution_end" } }]
+    ]);
+    expect(files.finish.mock.calls).toEqual([[sealed.mock.calls[0]![1]]]);
+    expect(files.finish.mock.invocationCallOrder[0]).toBeGreaterThan(sealed.mock.invocationCallOrder[0]!);
     const event = fixture.store.findEvent(sealed.mock.calls[0]![1])!;
     expect(event).toMatchObject({ runId: item.runId, attemptId: item.attemptId, payload: { type: "message_complete", role: "assistant" } });
     expect(adapter.turn!.captureToolRequest({ requestId: "after-terminal", serverId: "tools", toolName: "save" })).toBeUndefined();

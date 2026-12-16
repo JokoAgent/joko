@@ -12,5 +12,6 @@ const preferences = {
   ja: { settings: "記憶の設定", enabled: "私に関することを覚える", disabled: "記憶はオフです。保存した記憶は引き続き読んで編集できます。", userContext: "私についての記憶", largeContext: "内容が長すぎるため、ここでは編集できません。保存した全文を表示しています。", invalidPreferences: "内容は12,000文字以内で入力してください。" },
   ko: { settings: "기억 설정", enabled: "나에 관한 내용 기억하기", disabled: "기억 기능이 꺼져 있습니다. 저장된 기억은 계속 읽고 편집할 수 있습니다.", userContext: "나에 관한 기억", largeContext: "내용이 너무 길어 여기서 편집할 수 없습니다. 저장된 전체 내용을 표시합니다.", invalidPreferences: "내용은 12,000자 이내로 입력하세요." }
 } as const;
-export type PartnerMemoryMessages = { readonly [K in keyof typeof messages.en | keyof typeof preferences.en]: string };
-export function partnerMemoryMessages(locale: string): PartnerMemoryMessages { return { ...(messages[locale as keyof typeof messages] ?? messages.en), ...(preferences[locale as keyof typeof preferences] ?? preferences.en) }; }
+export type PartnerMemoryMessages = { readonly [K in keyof typeof messages.en | keyof typeof preferences.en | "nativeFile"]: string };
+export function partnerMemoryMessages(locale: string): PartnerMemoryMessages { return { ...(messages[locale as keyof typeof messages] ?? messages.en), ...(preferences[locale as keyof typeof preferences] ?? preferences.en),
+  nativeFile: locale === "zh-CN" ? "这条记忆来自伙伴主页中的文件，只能在此查看。" : "This memory is stored in a file in the partner’s home. It is read-only here." }; }

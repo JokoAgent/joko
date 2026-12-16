@@ -73,7 +73,7 @@ function WorkspaceMemories({ controller, partnerId, sessionId, homeTargetId, own
       </section>)}
     </> : <>
       <Button disabled={state.busy} onClick={() => { if (current()) void editor.back(); }}>{m.back}</Button>
-      {state.detail && <article><h4>{state.detail.title}</h4><p>{state.detail.body}</p></article>}
+      {state.detail && <article><h4>{state.detail.title}</h4>{state.detail.nativeFile && <p className="muted">{m.nativeFile}</p>}<p>{state.detail.body}</p></article>}
     </>}
     {state.busy && <p role="status">{m.loading}</p>}
     {state.error && <p role="alert">{m[state.error]}</p>}

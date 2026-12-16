@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PartnerMemoryEditor, validMemoryDraft } from "../dist/index.js";
+import { createPartnerMemoryApi, PartnerMemoryEditor, validMemoryDraft } from "../dist/index.js";
 const owner = { partnerId: "partner", homeTargetId: "home", canonicalSessionId: "canonical", revision: 2n, readOnly: false, memoryEnabled: true };
 function fixture() {
   let entry = { owner, id: "memory", kind: "user", title: "Preferences", preview: "Use plain words.", body: "Use plain words.", updatedAt: 1000, revision: 3n };
@@ -84,4 +84,27 @@ test("preserves edits made while saving and reads a lost acknowledgement before 
     if (lost) { assert.equal(f.writes(), 1); assert.equal(f.current().body, "First draft."); assert.equal(f.editor.state.pending, undefined); await f.editor.save(); }
     assert.equal(f.writes(), 2); assert.equal(f.current().body, "Latest draft."); assert.equal(f.editor.dirty, false); f.editor.dispose();
   }
+});
+
+test("verified native files are read-only and disappear when their original bytes stop matching", async () => {
+  const id = "native-memory:" + "1".repeat(64);
+  const proof = { ...owner, revision: { value: owner.revision }, readOnly: true };
+  const entry = { summary: { entryId: id, title: "Native file", kind: 3, preview: "Project memo", nativeFile: true,
+    revision: { value: 1n }, updatedAt: { seconds: 1n, nanos: 0 } }, body: "x".repeat(8193) };
+  let result = { owner: proof, entry };
+  const api = createPartnerMemoryApi({ ownerKey: "original", partnerId: owner.partnerId,
+    assertCurrent() {}, rpc: { readPartnerMemory: async () => result } });
+  const reader = new PartnerMemoryEditor(api, owner);
+  await reader.open(id);
+  assert.equal(reader.state.detail?.body, entry.body);
+  assert.equal(reader.writable, false);
+  reader.edit();
+  assert.equal(reader.state.view, "detail");
+  result = { owner: proof };
+  await reader.refresh();
+  assert.equal(reader.state.detail, undefined);
+  assert.equal(reader.state.error, "missing");
+  result = { owner: { ...proof, readOnly: false }, entry };
+  await assert.rejects(api.read(id, new AbortController().signal), /Invalid native memory/);
+  reader.dispose();
 });

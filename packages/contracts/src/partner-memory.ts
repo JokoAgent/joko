@@ -10,7 +10,7 @@ export type PartnerMemoryType = typeof PARTNER_MEMORY_KINDS[number];
 export interface MemoryOwner { readonly partnerId: string; readonly homeTargetId: string; readonly canonicalSessionId: string; readonly revision: bigint; readonly readOnly: boolean; readonly memoryEnabled: boolean; }
 export interface MemoryPreferencesDraft { readonly enabled: boolean; readonly userContext: string }
 export interface MemoryPreferencesDetail extends MemoryPreferencesDraft { readonly owner: MemoryOwner; readonly revision?: bigint }
-export interface MemorySummary { readonly id: string; readonly kind: PartnerMemoryType; readonly title: string; readonly preview: string; readonly updatedAt: number; readonly revision: bigint; }
+export interface MemorySummary { readonly nativeFile?: boolean; readonly id: string; readonly kind: PartnerMemoryType; readonly title: string; readonly preview: string; readonly updatedAt: number; readonly revision: bigint; }
 export interface MemoryDetail extends MemorySummary { readonly owner: MemoryOwner; readonly body: string; }
 export interface MemoryCatalog { readonly owner: MemoryOwner; readonly groups: readonly { readonly kind: PartnerMemoryType; readonly count: number; readonly entries: readonly MemorySummary[] }[]; readonly truncated: boolean; }
 export interface MemoryDraft { readonly title: string; readonly body: string; }
@@ -53,10 +53,14 @@ function summary(value: PartnerMemorySummary): MemorySummary {
   if (!kind || !identity(value.entryId) || !value.title || Array.from(value.title).length > 100
     || Array.from(value.preview).length > 241 || !value.revision || value.revision.value < 1n
     || !Number.isSafeInteger(updatedAt) || updatedAt < 0 || !time || time.nanos < 0 || time.nanos >= 1_000_000_000) throw new Error("Invalid memory entry.");
-  return { id: value.entryId, kind, title: value.title, preview: value.preview, revision: value.revision.value, updatedAt };
+  return { id: value.entryId, ...(value.nativeFile ? { nativeFile: true } : {}), kind, title: value.title, preview: value.preview, revision: value.revision.value, updatedAt };
 }
 function detail(value: PartnerMemoryEntry | undefined, current: MemoryOwner, id: string): MemoryDetail {
-  if (!value?.summary || !validMemoryDraft({ title: value.summary.title, body: value.body }) || value.summary.entryId !== id) throw new Error("Invalid memory content.");
+  if (!value?.summary || value.summary.entryId !== id) throw new Error("Invalid memory content.");
+  if (value.summary.nativeFile) {
+    if (!current.readOnly || !/^native-memory:[a-f0-9]{64}$/u.test(id) || !value.body.trim()
+      || value.body.includes("\0") || memoryUtf8Length(value.body) > 256 * 1024) throw new Error("Invalid native memory content.");
+  } else if (!validMemoryDraft({ title: value.summary.title, body: value.body })) throw new Error("Invalid memory content.");
   return { ...summary(value.summary), owner: current, body: value.body };
 }
 export function normalizedMemoryDraft(value: MemoryDraft): MemoryDraft { return { title: value.title.replace(/\s+/gu, " ").trim(), body: value.body.trim() }; }
@@ -185,6 +189,8 @@ export class PartnerMemoryEditor {
   async check(): Promise<void> {
     const id = this.state.selectedId;
     if (!id) { await this.refresh(); return; }
+    // A native file is only displayable while its original bytes verify.
+    if (this.state.detail?.nativeFile) this.#set({ detail: undefined });
     await this.#run(async request => {
       const response = await this.api.read(id, request.signal);
       if (!this.#current(request)) return; this.#owner(response.owner);

@@ -2,6 +2,7 @@ import { isInternalContinuation } from "@joko/core";
 import type { PartnerLearningReceipt, PartnerLearningTurnSource } from "@joko/core";
 import { TaskShareStore, type MakerMemoryEntry, type OperationalStore, type PartnerLearningTurnRecord, type PartnerStore, type PersistedEvent, type QueueItemRecord } from "@joko/store";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
+import { nativeMemoryScope, recordNativeMemory, startNativeMemoryTurn, type NativeMemoryTurn } from "./partner-native-memory.js";
 import type { MakerMemoryController } from "./maker-memory.js";
 import type { PartnerLearningSaveCapture } from "./mcp-router.js";
 import type { PartnerManager } from "./partner-manager.js";
@@ -76,6 +77,26 @@ export class PartnerLearningManager {
       this.options.store.registerPartnerLearningTurn(source, owner.profile.id);
       return true;
     } catch { return false; }
+  }
+
+  captureNativeMemory(source: PartnerLearningTurnSource): NativeMemoryTurn | undefined {
+    try {
+      const { store, partners, memory } = this.options;
+      const { profile } = this.#owner(source, undefined, true);
+      const scope = nativeMemoryScope(store, profile.id, source.targetId);
+      if (!scope || !memory.enabledForTarget(source.targetId) || partners.isHomeChanging(profile.id)) return undefined;
+      return startNativeMemoryTurn(scope, store.getBackend(source.backendId).descriptor.adapterKind, (completionId, proof, receipt) => {
+        const original = store.getPartnerLearningTurn(source.occurrenceId);
+        if (!original?.accepted || original.completionEventId !== completionId || !sameSource(original.source, source)
+          || store.getRun(source.sourceRunId).descriptor.state !== "completed"
+          || !store.findVisibleSessionMessageOrigin({ sessionId: source.sessionId, eventId: completionId })) return;
+        const current = this.#owner(original.source, original.partnerId, true);
+        if (current.profile.id !== profile.id || current.profile.profileVersion !== profile.profileVersion
+          || nativeMemoryScope(store, profile.id, source.targetId)?.root !== scope.root
+          || !memory.enabledForTarget(source.targetId) || partners.isHomeChanging(profile.id)) return;
+        recordNativeMemory(store, scope, proof, receipt, source.occurrenceId);
+      });
+    } catch { return undefined; }
   }
 
   captureSave(source: PartnerLearningTurnSource): PartnerLearningSaveCapture | undefined {

@@ -67,7 +67,7 @@ export function PartnerMemoryDialog({ controller, partner, ownerKey, onClose }: 
       </> : state.view === "detail" && entry ? <>
         <h3>{entry.title}</h3><p>{m[entry.kind]} · {new Date(entry.updatedAt).toLocaleString(controller.state.effectiveLocale)}</p>
         <div className="partner-memory__body markdown-body"><TimelineMarkdownDocument remarkPlugins={memoryMarkdownPlugins} urlTransform={memoryMarkdownUrl} skipHtml>{entry.body}</TimelineMarkdownDocument></div>
-        {entry.owner.readOnly && <p>{m.readonly}</p>}
+        {entry.owner.readOnly && <p>{entry.nativeFile ? m.nativeFile : m.readonly}</p>}
         <div className="partner-memory__actions"><Button disabled={locked} onClick={() => editor.edit()}>{m.edit}</Button>
           <Button tone="danger" disabled={locked} onClick={() => { if (window.confirm(m.removeBody)) void editor.remove(); }}>{m.remove}</Button></div>
       </> : state.view === "edit" && shownDraft ? <>

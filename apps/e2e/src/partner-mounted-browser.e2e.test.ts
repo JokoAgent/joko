@@ -1,6 +1,6 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { isExtensionUiRequest, PiAdapterError, PiRpcTransport } from "@joko/adapter-pi";
@@ -511,6 +511,52 @@ describe("mounted Partner collaboration product chain", () => {
     expect(mutations).toEqual([]);
     expect(fixture.application.store.listQueueItems({ sessionId: partner.canonicalSessionId })).toEqual([]);
     expect(fixture.providerRequests).toHaveLength(0);
+  });
+
+  mountedIt("opens the verified native Pi memory file from its original Partner reply after reload", { timeout: 120_000 }, async () => {
+    const prompt = "ORIGINAL_PARTNER_MEMORY_FIXTURE";
+    const path = ".joko/memory/project_harbor.md";
+    const title = "Harbor schedule", body = "# Harbor schedule\nThe ferry arrives at noon.\n";
+    const answer = "The original schedule was written.";
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true,
+      providerResponder: async ({ request }) => {
+        if (JSON.stringify(request.body).includes("You are a permission reviewer for one tool call")) {
+          return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "Write only the original fixture file in this Partner home." }) };
+        }
+        if (lastMessageRole(request) === "tool") return { kind: "text", text: answer };
+        if (latestUserText(request).includes(prompt)) return { kind: "tool", name: "write", arguments: { path, content: body }, callId: "harbor-file" };
+        return { kind: "text", text: "No further changes." };
+      }
+    });
+    const node = fixture, manager = await node.pair("File memory inspector");
+    const partner = await createPartner(node, manager, "Harper", "orbit");
+    const { store } = node.application;
+    const sessionId = partner.canonicalSessionId, targetId = store.getSession(sessionId).descriptor.targetId;
+    const home = store.getTarget(targetId).descriptor.workspaceRoot;
+    await mkdir(join(home, ".joko", "memory"), { recursive: true });
+    const runId = await sendPartnerPrompt(node, manager, sessionId, prompt);
+    expect(await readFile(join(home, path), "utf8")).toBe(body);
+    const reply = required(store.listEvents({ sessionId, activeNativeTimeline: true }).find(event => event.runId === runId
+      && event.payload.type === "message_complete" && event.payload.role === "assistant"
+      && event.payload.blocks.some(block => block.kind === "text" && block.text.includes(answer))), "original file reply");
+    const feedback = await waitFor(() => Promise.resolve(store.getPartnerLearningFeedback(reply.id)),
+      value => !!value?.receipts.some(entry => entry.kind === "memory" && entry.title === title), "verified native memory receipt");
+    expect(feedback?.receipts.filter(item => item.title === title)).toEqual([
+      { kind: "memory", action: "created", title, entryId: expect.stringMatching(/^native-memory:/u) }
+    ]);
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+    await pairPartnerBrowser(page, node, "File memory reader");
+    await page.locator(partnerCard(partner.partnerId)).waitFor({ state: "visible", timeout: 30_000 });
+    await page.goto(node.baseUrl + "/#/tasks/" + encodeURIComponent(sessionId));
+    const footer = page.locator("[data-timeline-item-ids]").filter({ hasText: answer }).locator("[data-partner-learning-footer] button").filter({ hasText: title });
+    await footer.waitFor({ state: "visible", timeout: 30_000 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await footer.click({ timeout: 30_000 });
+    await page.locator(".partner-memory__list").getByRole("button", { name: title, exact: true }).click();
+    await page.locator(".partner-memory__body").getByText("The ferry arrives at noon.", { exact: true }).waitFor();
+    await page.getByText("This memory is stored in a file in the partner’s home. It is read-only here.", { exact: true }).waitFor();
+    expect(store.listRuns({ sessionId }).filter(run => run.descriptor.source === "user").map(run => run.descriptor.id)).toEqual([runId]);
   });
 
   mountedIt("retains an independent Pi task result in the original Partner conversation after reload", async () => {

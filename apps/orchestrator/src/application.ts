@@ -2237,6 +2237,7 @@ export async function createOrchestratorApplication(
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
     partnerLearning: {
+      captureNativeMemory: source => partnerLearning?.captureNativeMemory(source),
       captureSource: source => partnerLearning?.captureSource(source) ?? false,
       accepted: occurrenceId => partnerLearning?.accepted(occurrenceId),
       sealed: (occurrenceId, completionEventId) => partnerLearning?.sealed(occurrenceId, completionEventId),

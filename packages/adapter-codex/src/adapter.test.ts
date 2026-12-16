@@ -3109,7 +3109,8 @@ describe("CodexBackendAdapter", () => {
       sourceRunId: "original-root", sourceAttemptId: "original-attempt", sourceQueueItemId: "original-queue", nativeOccurrence: "native-root" };
     const capture = vi.fn((request: { readonly requestId: string; readonly serverId: string; readonly toolName: string }): PartnerLearningToolAuthority =>
       ({ source, ...request, assertCurrent: () => undefined }));
-    const captureTurn = vi.fn(() => ({ source, emit: original.emit, captureToolRequest: capture, observeNativeReply: () => undefined }));
+    const confirmFileChange = vi.fn();
+    const captureTurn = vi.fn(() => ({ source, emit: original.emit, captureToolRequest: capture, confirmFileChange, observeNativeReply: () => undefined }));
     await setup.adapter.send(prompt("original"), { ...original, capturePartnerLearningTurn: captureTurn });
     const steerEvents: EventPayload[] = [];
     await setup.adapter.send({ ...prompt("steer"), disposition: "steer" }, { ...context(setup.target, steerEvents, {
@@ -3120,6 +3121,17 @@ describe("CodexBackendAdapter", () => {
     expect(call.partnerLearningAuthority?.source).toBe(source);
     expect(capture).toHaveBeenCalledWith(request);
     expect(captureTurn).toHaveBeenCalledOnce();
+    for (const status of ["failed", "declined", "completed"]) {
+      const file: JsonObject = { id: "patch-" + status, type: "fileChange", changes: [
+        { path: "old.md", kind: { type: "update", move_path: ".joko/memory/new.md" }, diff: "+moved" },
+        { path: ".joko/memory/added.md", kind: { type: "add" }, diff: "+added" },
+        { path: ".joko/memory/deleted.md", kind: { type: "delete" }, diff: "-old" }
+      ] };
+      const turn = { threadId: binding.nativeSessionId!, turnId: "turn-1" };
+      await setup.fake.transport!.emitNotification("item/started", { ...turn, item: { ...file, status: "inProgress" } });
+      await setup.fake.transport!.emitNotification("item/completed", { ...turn, item: { ...file, status } });
+    }
+    expect(confirmFileChange.mock.calls).toEqual([["patch-completed", [".joko/memory/new.md", ".joko/memory/added.md"]]]);
     await setup.fake.completeTurn(binding.nativeSessionId!);
     expect(events.some((event) => event.type === "message_complete" && event.role === "assistant")).toBe(true);
     expect(events.some((event) => event.type === "done")).toBe(true);

@@ -124,7 +124,7 @@ import {
   type CodexCatalogSource
 } from "./session-catalog.js";
 import { CODEX_MODEL_ESTIMATES_UPDATED_AT, codexModelEstimate } from "./model-estimates.js";
-import { projectCodexFileApproval } from "./file-change.js";
+import { projectCodexFileApproval, projectCodexFileChanges } from "./file-change.js";
 import {
   CodexNativeTaskProjection,
   type CodexNativeTaskEffects
@@ -5516,6 +5516,15 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
                 fields: { method, ...(event.type === "message_complete" && event.nativeHistory?.identity
                   ? { [NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD]: true } : {}) }
               });
+              if (learningTurn?.confirmFileChange && method === "item/completed" && event.type === "tool_result"
+                && event.name === "file_change" && !event.isError && !event.aborted && isJsonObject(params)
+                && params["threadId"] === runtime.threadId && isJsonObject(params["item"])
+                && params["item"]["id"] === event.callId && params["item"]["type"] === "fileChange"
+                && params["item"]["status"] === "completed") {
+                const changes = projectCodexFileChanges(params["item"]["changes"], safeText)?.changes;
+                if (changes) learningTurn.confirmFileChange(event.callId, changes.flatMap(change =>
+                  change.kind.type === "update" ? [change.kind.movePath ?? change.path] : change.kind.type === "add" ? [change.path] : []));
+              }
             }
             reconcileRuntimeSettings(runtime, method, params);
             if (events.some((event) => event.type === "done") && runtime.partnerLearningTurn === learningTurn) {

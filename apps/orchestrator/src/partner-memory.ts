@@ -5,6 +5,7 @@ import { NotFoundError, RevisionConflictError, StoreError, type MakerMemoryEntry
 import type { PartnerManager } from "./partner-manager.js";
 import type { MakerMemoryController } from "./maker-memory.js";
 import type { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
+import { nativeMemoryScope, verifiedNativeMemories } from "./partner-native-memory.js";
 import { fromProtoRevision, toProtoRevision, toProtoTimestamp } from "./proto-mapper.js";
 
 const kinds = ["user", "feedback", "project", "reference"] as const;
@@ -22,7 +23,7 @@ export function partnerMemoryDescription(body: string): string {
 function summary(entry: MakerMemoryEntry): contract.PartnerMemorySummary {
   if (entry.kind === "digest") throw new ConnectError("Memory not found.", Code.NotFound);
   const text = plainText(entry.body); const chars = Array.from(text);
-  return create(contract.PartnerMemorySummarySchema, { entryId: entry.id, kind: protoKind[entry.kind], title: entry.title,
+  return create(contract.PartnerMemorySummarySchema, { entryId: entry.id, nativeFile: entry.id.startsWith("native-memory:"), kind: protoKind[entry.kind], title: entry.title,
     preview: chars.length > 240 ? `${chars.slice(0, 240).join("")}…` : text,
     revision: toProtoRevision(entry.revision), updatedAt: toProtoTimestamp(entry.updatedAt) });
 }
@@ -57,6 +58,11 @@ export class PartnerMemoryManager {
       return entry;
     } catch (error) { if (error instanceof NotFoundError) return undefined; throw error; }
   }
+  #native(owner: contract.PartnerMemoryOwner, requested?: string): MakerMemoryEntry[] {
+    if (!owner.memoryEnabled || !this.memory.enabledForTarget(owner.homeTargetId) || this.partners.isHomeChanging(owner.partnerId)) return [];
+    const scope = nativeMemoryScope(this.store, owner.partnerId, owner.homeTargetId);
+    return scope ? verifiedNativeMemories(this.store, scope, requested) : [];
+  }
   list(partnerId: string, rawQuery: string): contract.ListPartnerMemoriesResponse {
     const owner = this.owner(partnerId);
     if (rawQuery.length > 200 || /[\u0000-\u001f\u007f]/u.test(rawQuery)) throw new ConnectError("Invalid memory search.", Code.InvalidArgument);
@@ -70,6 +76,10 @@ export class PartnerMemoryManager {
     if (substring !== undefined && !visible.includes(substring)) visible[visible.length - 1] = substring;
     const entries = query ? visible.map(hit => this.store.getMakerMemoryEntry(hit.id)) : this.memory.list(owner.homeTargetId)
       .filter(entry => entry.kind !== "digest").sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    const native = this.#native(owner).filter(item => !query || (item.title + "\n" + item.body).toLowerCase().includes(query.toLowerCase()))
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    entries.push(...native);
+    if (!query && native.length) entries.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     let used = 0; let truncated = false;
     const groups = kinds.map(kind => {
       const all = entries.filter(entry => entry.kind === kind);
@@ -86,8 +96,10 @@ export class PartnerMemoryManager {
     return create(contract.ListPartnerMemoriesResponseSchema, { owner, groups, truncated });
   }
   read(partnerId: string, entryId: string): contract.ReadPartnerMemoryResponse {
-    const owner = this.owner(partnerId); const entry = this.entry(owner, entryId);
-    return create(contract.ReadPartnerMemoryResponseSchema, { owner,
+    const owner = this.owner(partnerId);
+    const file = /^native-memory:[a-f0-9]{64}$/u.test(entryId);
+    const entry = file ? this.#native(owner, entryId)[0] : this.entry(owner, entryId);
+    return create(contract.ReadPartnerMemoryResponseSchema, { owner: file ? { ...owner, readOnly: true } : owner,
       ...(entry ? { entry: { summary: summary(entry), body: entry.body } } : {}) });
   }
   update(request: contract.UpdatePartnerMemoryRequest): contract.UpdatePartnerMemoryResponse {
