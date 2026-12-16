@@ -947,6 +947,35 @@ describe("Desktop system handoff App boundary", () => {
     }
   });
 
+  it("does not clobber a cross-machine handoff route when the mutable handoff ref clears before the stale render effect flushes", async () => {
+    const a = connectedState({ route: { kind: "session", profileId: "profile-a", sessionId: "original" }, sessions: [session("original")] });
+    const profile = { id: "profile-b", deviceId: "device-b", serverId: "handoff-server-b", name: "Remote", origin: "https://remote.example" };
+    const target = session("selected-remote");
+    const b = {
+      ...connectedState({ route: a.route, sessions: [target] }),
+      profiles: [...a.profiles, profile],
+      activeProfile: profile,
+      connectionGeneration: 2,
+      machineRouteHandoffPending: true,
+    };
+    const navigate = vi.fn<AppController["navigate"]>();
+    // Simulate hashchange finishing and clearing the mutable ref before the intermediate render's useEffect flushes.
+    const fixture = renderApp(a, { navigate, isMachineRouteHandoffPending: () => false });
+    try {
+      await fixture.render();
+      await fixture.render(b);
+      expect(navigate).not.toHaveBeenCalled();
+      await fixture.render({
+        ...b,
+        machineRouteHandoffPending: false,
+        route: { kind: "session", profileId: profile.id, serverId: profile.serverId, sessionId: target.id },
+      });
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it("renders exact-owner recovery when the linked task is missing after handoff", async () => {
     const fixture = renderApp({
       ...connectedState({

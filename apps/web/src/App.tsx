@@ -1285,7 +1285,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   }, [commitSessionSplitLayout, controller, sessionSplitLayout, splitMessageForks, state.snapshot.sessions]);
   useEffect(() => {
     if (splitOwnerId === undefined || state.connectionState !== "connected" || state.snapshot.revision === 0n
-      || controller.isMachineRouteHandoffPending?.()) return;
+      || state.machineRouteHandoffPending || controller.isMachineRouteHandoffPending?.()) return;
     const activeIds = new Set(state.snapshot.sessions.filter((session) => !session.archived).map((session) => session.id));
     const knownIds = new Set(state.snapshot.sessions.map((session) => session.id));
     const next = reconcileSessionSplit(sessionSplitLayout, activeIds);
@@ -1297,9 +1297,15 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     const replacement = sessionSplitPanes(sessionSplitLayout.root)
       .find((pane) => activeIds.has(pane.sessionId))?.sessionId;
     setFocusedSplitSessionId(replacement);
-    if (!routeExists) controller.navigate(replacement === undefined
-      ? { kind: "session" }
-      : { kind: "session", sessionId: replacement });
+    if (!routeExists) {
+      const expectedNavigationRevision = state.navigationRevision;
+      controller.navigate(replacement === undefined
+        ? { kind: "session" }
+        : { kind: "session", sessionId: replacement }, {
+        isCurrent: () => !controllerRef.current.isMachineRouteHandoffPending?.()
+          && controllerRef.current.state.navigationRevision === expectedNavigationRevision
+      });
+    }
   }, [
     backgroundTaskRoute,
     commitSessionSplitLayout,
@@ -1308,6 +1314,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     sessionSplitLayout,
     splitOwnerId,
     state.connectionState,
+    state.machineRouteHandoffPending,
+    state.navigationRevision,
     state.route,
     state.snapshot.revision,
     state.snapshot.sessions
