@@ -3362,6 +3362,10 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
     verifyPackagedSmokeTask(concurrentTaskOptions, concurrentTask)
   ]);
   recordPackagedSmokeProgress(`task_window_durable_recheck_completed:${Date.now()}`);
+  // Closing the crashed Task can leave the other Task in front of the main
+  // window. Return to the original document before driving its two routes.
+  await focusPackagedSmokeTaskDocument(owner, "main");
+  recordPackagedFullSmokeStage("task_window_main_refocused");
   const originalTaskVisible = await preparePackagedSmokeTaskOwner(owner, task);
   if (originalTaskVisible) recordPackagedSmokeProgress(`task_window_original_task_visible_in_main:${Date.now()}`);
   if (!originalTaskVisible || !await preparePackagedSmokeTaskOwner(owner, concurrentTask)) {
@@ -4650,6 +4654,18 @@ async function openPackagedSmokeTaskWindow(
   return window;
 }
 
+async function focusPackagedSmokeTaskDocument(window: BrowserWindow, purpose: "main" | "Task draft"): Promise<void> {
+  const contents = window.webContents;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  const focusDeadline = Date.now() + 5_000;
+  while (!window.isDestroyed() && !window.isFocused() && Date.now() < focusDeadline) await waitForPackagedSmokePoll();
+  if (window.isDestroyed() || contents.isDestroyed() || window.webContents !== contents || !window.isFocused()) {
+    throw new Error(`Packaged smoke ${purpose} window did not receive focus in the original document.`);
+  }
+}
+
 async function writePackagedSmokeTaskDraft(
   window: BrowserWindow,
   connection: DesktopManagedOrchestratorConnection,
@@ -4657,14 +4673,7 @@ async function writePackagedSmokeTaskDraft(
   text: string
 ): Promise<void> {
   assertPackagedSmokeTaskWindowOwner(window, { profileId: connection.profileId, sessionId });
-  // Opening the peer made it the key window. Edit each composer in its own
-  // foreground Document, just as a user switching between windows would.
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
-  const focusDeadline = Date.now() + 5_000;
-  while (!window.isFocused() && Date.now() < focusDeadline) await waitForPackagedSmokePoll();
-  if (!window.isFocused()) throw new Error("Packaged smoke Task draft window did not receive focus.");
+  await focusPackagedSmokeTaskDocument(window, "Task draft");
   const nativeOwner = await window.webContents.executeJavaScript(
     "window.jokoDesktop?.sessionWindows?.getOwner()",
     true
