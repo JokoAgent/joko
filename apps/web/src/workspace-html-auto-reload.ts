@@ -54,7 +54,7 @@ function workspaceHtmlPath(url: string): { readonly origin: string; readonly pat
     const path = decodeURIComponent(value.pathname.slice(1));
     if (value.protocol !== "http:" || value.port !== "" || value.username !== "" || value.password !== ""
       || !/^[a-z0-9-]{1,80}\.preview\.joko\.localhost$/u.test(value.hostname)
-      || path.length === 0 || path.length > 4_096 || !/\.html?$/iu.test(path) || /[\\:\x00-\x1f]/u.test(path)
+      || path.length === 0 || path.length > 4_096 || !/\.(?:html?|xhtml)$/iu.test(path) || /[\\:\x00-\x1f]/u.test(path)
       || path.split("/").some((part) => part === "" || part === "." || part === "..")) return undefined;
     return { origin: value.origin, path };
   } catch { return undefined; }

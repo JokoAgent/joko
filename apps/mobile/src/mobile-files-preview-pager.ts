@@ -1,4 +1,4 @@
-import { FileKind, isDrawioFilePath, type Artifact, type WorkspaceEntry } from "@joko/contracts";
+import { FileKind, isDrawioFilePath, isHtmlFilePath, isHtmlMediaType, type Artifact, type WorkspaceEntry } from "@joko/contracts";
 import { mobileImageGalleryMediaType } from "./mobile-image-gallery";
 import { artifactTitle, canonicalWorkspacePath, isMobileWorkspaceDrawio, isMobileWorkspaceMermaid, workspaceBasename, workspaceEntryRevisionKey, type MobileFilePreview, type MobileFilesComposerSource } from "./workspace-files";
 import { sortMobileGeneratedArtifacts, sortMobileWorkspaceEntries, type MobileFilesSortMode } from "./mobile-files-presentation";
@@ -12,8 +12,8 @@ export interface MobileFilesPreviewPager {
 }
 export function mobileFilesPreviewCanSwipe(preview: MobileFilePreview | undefined, sourceView: boolean): boolean {
   if (preview?.kind === "pdf" || preview?.kind === "model") return false;
-  const html = preview?.kind === "text" && (/\.html?$/iu.test(preview.fileName ?? preview.workspaceEntry?.relativePath ?? preview.sourceLabel)
-    || /^text\/html(?:;|$)/iu.test(preview.mediaType));
+  const html = preview?.kind === "text" && (isHtmlFilePath(preview.fileName ?? preview.workspaceEntry?.relativePath ?? preview.sourceLabel)
+    || isHtmlMediaType(preview.mediaType));
   return sourceView || (!html && !isMobileWorkspaceMermaid(preview) && !isMobileWorkspaceDrawio(preview));
 }
 export function mobileWorkspacePreviewPages(entries: readonly WorkspaceEntry[], sort: MobileFilesSortMode,

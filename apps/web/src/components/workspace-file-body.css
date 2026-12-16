@@ -462,8 +462,46 @@
   background: var(--surface-hover);
 }
 
-.workspace-file-body__svg-controls ~ .workspace-document-search-bar {
+.workspace-file-body__svg-controls ~ .workspace-document-search-bar,
+.workspace-file-body__html-controls ~ .workspace-document-search-bar {
   top: 56px;
+}
+
+.workspace-file-body__html-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.workspace-file-body__html-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+
+.workspace-file-body__html-notices {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--text-soft);
+  font-size: var(--text-11);
+}
+
+.workspace-file-body__html-frame {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  background: #ffffff;
 }
 
 .workspace-file-body__csv-table-stage {

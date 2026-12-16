@@ -2,6 +2,8 @@ import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import {
   delimitedSeparatorForPath,
   isDrawioFilePath,
+  isHtmlFilePath,
+  isHtmlMediaType,
   isXlsxSpreadsheetPath,
   WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES
 } from "@joko/contracts";
@@ -40,6 +42,8 @@ import {
   type WorkspaceFileEditorPaneHandle
 } from "./WorkspaceFileEditorPane.js";
 import { WorkspaceDrawioPreview } from "./WorkspaceDrawioPreview.js";
+import { WorkspaceHtmlPreview } from "./WorkspaceHtmlPreview.js";
+import { WORKSPACE_HTML_MAX_BYTES } from "./workspace-html-resources.js";
 import {
   WorkspaceDocumentSearchBar,
   type WorkspaceDocumentSearchBarLabels
@@ -80,6 +84,8 @@ type WorkspaceFileBodyController = Pick<
   "state" | "writeWorkspaceTextFile" | "readWorkspaceFile" | "getArtifactUrl" | "releaseArtifactUrl" | "downloadArtifact" | "downloadWorkspaceFile"
 > & {
   readonly readWorkspaceSpreadsheetPreview?: AppController["readWorkspaceSpreadsheetPreview"];
+  readonly readWorkspaceHtmlSnapshot?: AppController["readWorkspaceHtmlSnapshot"];
+  readonly openWorkspaceHtml?: AppController["openWorkspaceHtml"];
 };
 
 export interface WorkspaceFileBodyLabels {
@@ -261,6 +267,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const delimitedSeparator = path !== null && path !== undefined ? delimitedSeparatorForPath(path) : null;
   const hasJumpTarget = (jumpQuery !== null && jumpQuery !== undefined && jumpQuery !== "") || (jumpLine !== null && jumpLine !== undefined);
   const [svgSource, setSvgSource] = useState(hasJumpTarget);
+  const [htmlSource, setHtmlSource] = useState(hasJumpTarget);
+  const [htmlReloadToken, setHtmlReloadToken] = useState(0);
   const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">(() => (hasJumpTarget ? "raw" : "table"));
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
@@ -280,6 +288,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     setDocumentSearchState(EMPTY_DOCUMENT_SEARCH_STATE);
     setCsvViewMode(hasJumpTarget ? "raw" : "table");
     setSvgSource(hasJumpTarget);
+    setHtmlSource(hasJumpTarget);
+    setHtmlReloadToken(0);
   }, [path]);
 
   useEffect(() => () => onDirtyChangeRef.current?.(false), []);
@@ -305,6 +315,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const diskText = activePreview?.kind === "text" && !model ? activePreview : undefined;
   const drawio = diskText !== undefined && isDrawioPath(diskText.path);
   const svg = diskText !== undefined && isSvgPath(diskText.path);
+  const html = diskText !== undefined && !drawio && !svg && (isHtmlFilePath(diskText.path) || isHtmlMediaType(diskText.mediaType));
   const editorPreview = canWrite && !drawio && !model
     ? workspaceFileEditorPreview(activePreview, dirty || reconnectDraft?.current ? draftBuffer.current?.baseline : undefined)
     : undefined;
@@ -716,8 +727,12 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     const isZh = controller.state.effectiveLocale === "zh-CN";
     const svgCanRender = svg && !diskText.truncated && diskText.text !== undefined;
     const showSvgPreview = svgCanRender && !svgSource;
+    const htmlWithinLimit = html && !diskText.truncated && diskText.text !== undefined
+      && (diskText.byteSize === undefined || diskText.byteSize <= WORKSPACE_HTML_MAX_BYTES)
+      && new TextEncoder().encode(diskText.text).byteLength <= WORKSPACE_HTML_MAX_BYTES;
+    const showHtmlPreview = htmlWithinLimit && !htmlSource;
     const downloadWorkspaceFile = controller.downloadWorkspaceFile;
-    return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={delimitedSeparator !== null ? "spreadsheet" : markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true" data-outline-toggle={showOutline ? "true" : undefined}>
+    return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={delimitedSeparator !== null ? "spreadsheet" : markdown ? "markdown" : "text"} data-file-path={path} data-html-preview={showHtmlPreview ? "true" : undefined} data-local-page-search-owner="true" data-outline-toggle={showOutline ? "true" : undefined}>
       {svg && <div className="workspace-file-body__mode-bar workspace-file-body__svg-controls">
         {svgCanRender && <Button onClick={() => {
           if (documentSearchOpen) clearDocumentSearch();
@@ -736,6 +751,45 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
         />}
       </div>}
       {showSvgPreview && visible && <SvgFilePreview text={currentDraft?.editorText ?? diskText.text ?? ""} name={diskText.name} labels={labels} />}
+      {html && <div className="workspace-file-body__mode-bar workspace-file-body__html-controls">
+        <div className="workspace-file-body__html-controls-group">
+          {htmlWithinLimit && <Button onClick={() => {
+            if (documentSearchOpen) clearDocumentSearch();
+            setHtmlSource(!htmlSource);
+          }}>{translate(controller.state.effectiveLocale, htmlSource ? "workspace.showPreview" : "workspace.showSource")}</Button>}
+          {showHtmlPreview && <Button tone="secondary" onClick={() => {
+            setHtmlReloadToken((value) => value + 1);
+            void reloadDrawioPreview(diskText.path).catch(() => undefined);
+          }}>{translate(controller.state.effectiveLocale, "common.refresh")}</Button>}
+          {showHtmlPreview && !dirty && controller.openWorkspaceHtml !== undefined && <Button tone="secondary" onClick={() => {
+            void controller.openWorkspaceHtml?.(sessionId, workspaceId, diskText.path).catch(() => undefined);
+          }}>{translate(controller.state.effectiveLocale, "workspace.openInBrowser")}</Button>}
+          {showHtmlPreview && dirty && <span className="workspace-file-body__meta" role="status">{labels.unsaved}</span>}
+          {!htmlWithinLimit && <span className="workspace-file-body__meta" role="status">{translate(controller.state.effectiveLocale, "workspace.htmlPreviewTooLarge")}</span>}
+        </div>
+        {downloadWorkspaceFile !== undefined && <ArtifactDownloadButton
+          ownerKey={JSON.stringify([workspaceId, path, diskText.revision])}
+          connectionOwner={downloadWorkspaceFile}
+          tone="secondary"
+          className="workspace-file-body__download"
+          label={labels.download}
+          errorLabel={labels.downloadUnavailable}
+          disabled={!diskText.revision || diskText.byteSize === undefined}
+          action={(context) => downloadWorkspaceFile(workspaceId, diskText, context)}
+        />}
+      </div>}
+      {showHtmlPreview && visible && <WorkspaceHtmlPreview
+        controller={controller}
+        sessionId={sessionId}
+        workspaceId={workspaceId}
+        path={diskText.path}
+        name={diskText.name}
+        revision={diskText.revision}
+        text={currentDraft?.editorText ?? diskText.text ?? ""}
+        dirty={dirty}
+        reloadToken={htmlReloadToken}
+        loadingLabel={labels.loading}
+      />}
       {delimitedSeparator !== null && (
         <div className="workspace-file-body__mode-bar">
           <SpreadsheetViewModeToggle
@@ -772,7 +826,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
           />
         </div>
       )}
-      <div className="workspace-file-body__text-stage" hidden={showCsvTable || showSvgPreview}>
+      <div className="workspace-file-body__text-stage" hidden={showCsvTable || showSvgPreview || showHtmlPreview}>
         {showOutline && visible && <WorkspaceMarkdownOutlinePanel
           filePath={path}
           searchOpen={documentSearchOpen}
@@ -1193,7 +1247,7 @@ function BinaryFilePlaceholder({ controller, preview, labels, className, sourceA
 export function workspaceFilePlaceholderIconKind(path: string): "markdown" | "code" | "image" | "file" {
   if (isWorkspaceMarkdownPath(path)) return "markdown";
   if (/\.(?:png|jpe?g|gif|webp|bmp|ico|tga|tiff)$/iu.test(path)) return "image";
-  return /\.(?:ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|swift|c|h|cpp|cc|cxx|hpp|cs|php|dart|lua|sh|bash|zsh|ps1|ya?ml|toml|ini|jsonc?|xml|html?|svg|vue|svelte|css|scss|sass|less|sql|graphql|gql|diff|patch|csproj|sln|shader|unityproj|asmdef)$/iu.test(path)
+  return /\.(?:ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|swift|c|h|cpp|cc|cxx|hpp|cs|php|dart|lua|sh|bash|zsh|ps1|ya?ml|toml|ini|jsonc?|xml|html?|xhtml|svg|vue|svelte|css|scss|sass|less|sql|graphql|gql|diff|patch|csproj|sln|shader|unityproj|asmdef)$/iu.test(path)
     ? "code"
     : "file";
 }

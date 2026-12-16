@@ -27,7 +27,7 @@ export async function readWorkspaceHtmlSnapshot(input: {
   const metadata = target.metadata as { workspaceId?: unknown };
   const workerWorkspace = readWorkerWorkspaceBinding(store, session.id);
   const workspaceId = workerWorkspace?.workspaceId ?? session.worktree?.workspaceId ?? (typeof metadata.workspaceId === "string" ? metadata.workspaceId : target.descriptor.id);
-  if (source.workspaceId !== workspaceId || !/\.html?$/iu.test(source.relativePath)) {
+  if (source.workspaceId !== workspaceId || !/\.(?:html?|xhtml)$/iu.test(source.relativePath)) {
     throw new WorkspaceFilePreviewError("The HTML file does not belong to this task workspace.", "invalid");
   }
   let authority = input.authority;
@@ -54,7 +54,9 @@ export async function readWorkspaceHtmlSnapshot(input: {
   const preview = await reader.preview(source.relativePath, WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, readSignal);
   guard();
   readSignal?.throwIfAborted();
-  if (preview.text === undefined || preview.truncated || preview.mediaType !== "text/html"
+  const mediaType = preview.mediaType === "application/xhtml+xml" ? "application/xhtml+xml" as const
+    : preview.mediaType === "text/html" ? "text/html" as const : undefined;
+  if (preview.text === undefined || preview.truncated || mediaType === undefined
     || Buffer.byteLength(preview.text, "utf8") > WORKSPACE_TEXT_FILE_MAXIMUM_BYTES) {
     throw new WorkspaceFilePreviewError("HTML previews require a complete UTF-8 file of at most 2 MiB.", "unsupported");
   }
@@ -63,7 +65,7 @@ export async function readWorkspaceHtmlSnapshot(input: {
     throw new WorkspaceFilePreviewError("The HTML file changed. Open the file again.", "stale");
   }
   return {
-    file: { workspaceId, relativePath: preview.entry.path, expectedRevision: revision }, html: preview.text, assertCurrent: guard,
+    file: { workspaceId, relativePath: preview.entry.path, expectedRevision: revision }, html: preview.text, mediaType, assertCurrent: guard,
     reload: async (signal) => {
       guard(); signal.throwIfAborted();
       const next = await readWorkspaceHtmlSnapshot({ ...input, authority, readSignal: signal, source: { ...source, expectedRevision: "" } });
@@ -78,11 +80,13 @@ export async function readWorkspaceHtmlSnapshot(input: {
       }
       const document = await reader.preview(path, WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, currentSignal);
       guard(); currentSignal.throwIfAborted();
-      if (document.text === undefined || document.truncated || document.mediaType !== "text/html"
+      const documentMediaType = document.mediaType === "application/xhtml+xml" ? "application/xhtml+xml" as const
+        : document.mediaType === "text/html" ? "text/html" as const : undefined;
+      if (document.text === undefined || document.truncated || documentMediaType === undefined
         || Buffer.byteLength(document.text, "utf8") > WORKSPACE_TEXT_FILE_MAXIMUM_BYTES) {
         throw new WorkspaceFilePreviewError("HTML previews require a complete UTF-8 file of at most 2 MiB.", "unsupported");
       }
-      return { html: document.text, mediaType: "text/html" as const };
+      return { html: document.text, mediaType: documentMediaType };
     },
     readResource: async (path, signal) => {
       const currentSignal = input.signal === undefined ? signal : AbortSignal.any([input.signal, signal]);
@@ -107,9 +111,10 @@ export async function readWorkspaceHtmlSnapshot(input: {
 export interface WorkspaceHtmlSnapshot {
   readonly file: WorkspaceHtmlSource;
   readonly html: string;
+  readonly mediaType: "text/html" | "application/xhtml+xml";
   readonly assertCurrent: () => void;
   readonly reload: (signal: AbortSignal) => Promise<WorkspaceHtmlSnapshot>;
-  readonly readDocument: (path: string, signal: AbortSignal) => Promise<{ readonly html: string; readonly mediaType: "text/html" }>;
+  readonly readDocument: (path: string, signal: AbortSignal) => Promise<{ readonly html: string; readonly mediaType: "text/html" | "application/xhtml+xml" }>;
   readonly readResource: (path: string, signal: AbortSignal) => Promise<{ readonly body: Buffer; readonly mediaType: string }>;
 }
 
@@ -119,7 +124,7 @@ function validWorkspaceReadPath(path: string): boolean {
 }
 
 function validHtmlPath(path: string): boolean {
-  return validWorkspaceReadPath(path) && /\.html?$/iu.test(path);
+  return validWorkspaceReadPath(path) && /\.(?:html?|xhtml)$/iu.test(path);
 }
 
 const HTML_RESOURCE_MEDIA = new Map([
@@ -127,7 +132,7 @@ const HTML_RESOURCE_MEDIA = new Map([
   [".json", "application/json"], [".wasm", "application/wasm"],
   [".woff", "font/woff"], [".woff2", "font/woff2"], [".ttf", "font/ttf"], [".otf", "font/otf"],
   [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"], [".gif", "image/gif"],
-  [".webp", "image/webp"], [".bmp", "image/bmp"], [".ico", "image/x-icon"], [".svg", "image/svg+xml"],
+  [".webp", "image/webp"], [".avif", "image/avif"], [".bmp", "image/bmp"], [".ico", "image/x-icon"], [".svg", "image/svg+xml"],
   [".mp3", "audio/mpeg"], [".wav", "audio/wav"], [".ogg", "audio/ogg"], [".oga", "audio/ogg"],
   [".m4a", "audio/mp4"], [".aac", "audio/aac"], [".flac", "audio/flac"], [".opus", "audio/ogg"],
   [".mp4", "video/mp4"], [".m4v", "video/x-m4v"], [".mov", "video/quicktime"],

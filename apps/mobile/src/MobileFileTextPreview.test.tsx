@@ -525,4 +525,17 @@ describe("native file reading", () => {
     await act(async () => { root.render(createElement(MobileFileTextPreview, { preview: { ...base, text: "", totalLines: 0 }, colors, locale: "en" })); });
     expect(container.textContent).toContain("(empty file)"); await act(async () => { root.unmount(); });
   });
+
+  it("renders XHTML documents in the isolated HTML preview and strips leading XML declarations before CSP", async () => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const xhtml = '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Mobile XHTML</p></body></html>';
+    const size = BigInt(new TextEncoder().encode(xhtml).length);
+    const preview = { ...base, sourceLabel: "docs/report.xhtml", fileName: "report.xhtml", mediaType: "application/xhtml+xml", text: xhtml, byteSize: size, endByte: size };
+    await act(async () => { root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en" })); });
+    expect(native.web?.source.html).toMatch(/^<!doctype html><meta http-equiv="Content-Security-Policy"/u);
+    expect(native.web?.source.html).not.toContain("<?xml");
+    expect(native.web?.source.html).toContain("Mobile XHTML");
+    expect(container.querySelector('[aria-label="Source"]')).not.toBeNull();
+    await act(async () => { root.unmount(); });
+  });
 });

@@ -133,4 +133,31 @@ describe("workspace HTML snapshot authority", () => {
     finish({ entry: { path: "index.html", revision: "changed" }, text: "<p>Late</p>", mediaType: "text/html", truncated: false });
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  it("supports complete UTF-8 XHTML documents, child XHTML navigation and AVIF companion resources", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-xhtml-workspace-"));
+    try {
+      const workspaces = new WorkspaceService();
+      await workspaces.register({ id: "workspace", root, displayName: "Workspace", trusted: true });
+      const owner = authority();
+      const xhtml = '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>XHTML Snapshot</p></body></html>';
+      await writeFile(join(root, "report.xhtml"), xhtml);
+      await writeFile(join(root, "child.xhtml"), '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Child</p></body></html>');
+      await writeFile(join(root, "hero.avif"), Buffer.from([0, 1, 2, 3]));
+      const input = { store: owner.store, workspaces, sessionId: "session", source: { workspaceId: "workspace", relativePath: "report.xhtml", expectedRevision: "" }, assertConnection: () => undefined };
+      const snapshot = await readWorkspaceHtmlSnapshot(input);
+      expect(snapshot.mediaType).toBe("application/xhtml+xml");
+      expect(snapshot.html).toContain("XHTML Snapshot");
+      const signal = new AbortController().signal;
+      expect(await snapshot.readDocument("child.xhtml", signal)).toEqual({
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Child</p></body></html>',
+        mediaType: "application/xhtml+xml"
+      });
+      expect(await snapshot.readResource("hero.avif", signal)).toEqual({ body: Buffer.from([0, 1, 2, 3]), mediaType: "image/avif" });
+      await writeFile(join(root, "report.xhtml"), "x".repeat(2 * 1024 * 1024 + 1));
+      await expect(readWorkspaceHtmlSnapshot(input)).rejects.toMatchObject({ kind: "unsupported" });
+      owner.retire();
+      await expect(snapshot.readDocument("child.xhtml", signal)).rejects.toMatchObject({ kind: "stale" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });

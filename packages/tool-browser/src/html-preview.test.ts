@@ -69,6 +69,31 @@ describe("isolated HTML snapshots", () => {
     expect(readDocument).toHaveBeenCalledTimes(2);
   });
 
+  it("serves XHTML snapshots and child XHTML documents with application/xhtml+xml content type", async () => {
+    let route!: (value: any) => Promise<void>;
+    const frame = {};
+    const page = { once: vi.fn(), route: async (_: string, callback: typeof route) => { route = callback; }, routeWebSocket: vi.fn(async () => undefined), isClosed: () => false, mainFrame: () => frame };
+    const xhtmlRoot = '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Root XHTML</p></body></html>';
+    const xhtmlChild = '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Child XHTML</p></body></html>';
+    const url = workspaceHtmlPreviewUrl("xhtml-doc", "docs/index.xhtml");
+    await installHtmlSnapshot(page as unknown as import("playwright-core").Page, url, {
+      html: xhtmlRoot,
+      mediaType: "application/xhtml+xml",
+      assertCurrent: () => undefined,
+      readDocument: async (path) => ({ html: path === "docs/child.xhtml" ? xhtmlChild : "", mediaType: "application/xhtml+xml" })
+    });
+    const nav = (path: string) => ({
+      request: () => ({ url: () => new URL(path, url).href, method: () => "GET", isNavigationRequest: () => true, resourceType: () => "document", frame: () => frame }),
+      fulfill: vi.fn(async () => undefined), abort: vi.fn(async () => undefined)
+    });
+    const rootRequest = nav("index.xhtml");
+    await route(rootRequest);
+    expect(rootRequest.fulfill).toHaveBeenCalledWith(expect.objectContaining({ body: xhtmlRoot, contentType: "application/xhtml+xml; charset=utf-8" }));
+    const childRequest = nav("child.xhtml");
+    await route(childRequest);
+    expect(childRequest.fulfill).toHaveBeenCalledWith(expect.objectContaining({ body: xhtmlChild, contentType: "application/xhtml+xml; charset=utf-8" }));
+  });
+
   it("matches local static files to their exact Chromium request type and MIME while freezing each path", async () => {
     let route!: (value: any) => Promise<void>;
     const page = { once: vi.fn(), route: async (_: string, callback: typeof route) => { route = callback; }, routeWebSocket: vi.fn(async () => undefined), isClosed: () => false, mainFrame: vi.fn() };

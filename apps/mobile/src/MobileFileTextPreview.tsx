@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { FileKind } from "@joko/contracts";
+import { FileKind, isHtmlFilePath, isHtmlMediaType } from "@joko/contracts";
 import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, type TextLayoutEvent } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
@@ -37,7 +37,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const entry = preview.workspaceEntry;
   const name = preview.fileName ?? entry?.relativePath ?? preview.sourceLabel;
   const markdown = !mermaid && !drawio && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
-  const html = !mermaid && !drawio && (/\.html?$/iu.test(name) || /^text\/html(?:;|$)/iu.test(preview.mediaType));
+  const html = !mermaid && !drawio && (isHtmlFilePath(name) || isHtmlMediaType(preview.mediaType));
   const validWorkspaceDiagram = entry?.kind === FileKind.REGULAR && entry.revision?.opaqueRevision
     && entry.relativePath === preview.sourceLabel && entry.relativePath === preview.workspacePath
     && workspaceEntryRevisionKey(entry.revision) === preview.revisionKey && entry.revision.byteSize === preview.byteSize

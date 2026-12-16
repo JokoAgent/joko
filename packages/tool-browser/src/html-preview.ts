@@ -9,9 +9,11 @@ export const HTML_PREVIEW_MAXIMUM_RESOURCES = 128;
 export const HTML_PREVIEW_CSP = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' http: https:; style-src 'unsafe-inline' http: https:; img-src data: http: https:; media-src data: http: https:; font-src data: http: https:; connect-src http: https: ws: wss:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
 
 export interface BrowserHtmlResource { readonly body: Buffer; readonly mediaType: string }
-export interface BrowserHtmlDocument { readonly html: string; readonly mediaType: "text/html" }
+export type BrowserHtmlDocumentMediaType = "text/html" | "application/xhtml+xml";
+export interface BrowserHtmlDocument { readonly html: string; readonly mediaType: BrowserHtmlDocumentMediaType }
 export interface BrowserHtmlSnapshot {
   readonly html: string;
+  readonly mediaType?: BrowserHtmlDocumentMediaType;
   readonly assertCurrent: () => void;
   readonly readDocument?: (path: string, signal: AbortSignal) => Promise<BrowserHtmlDocument>;
   readonly readResource?: (path: string, signal: AbortSignal) => Promise<BrowserHtmlResource>;
@@ -44,7 +46,7 @@ function validPath(path: string): boolean {
 const RESOURCE_MEDIA_TYPES = new Map<string, ReadonlySet<string>>([
   ["script", new Set(["text/javascript"])],
   ["stylesheet", new Set(["text/css"])],
-  ["image", new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/svg+xml"])],
+  ["image", new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/svg+xml"])],
   ["font", new Set(["font/woff", "font/woff2", "font/ttf", "font/otf"])],
   ["media", new Set([
     "audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm",
@@ -182,6 +184,7 @@ export async function installHtmlSnapshot(page: Page, url: string, snapshot: Bro
         bytes = 0;
         const initialRoot = firstNavigation && path === sourcePath;
         firstNavigation = false;
+        let documentMediaType: BrowserHtmlDocumentMediaType = "text/html";
         if (path === sourcePath) {
           if (!initialRoot && current.reload !== undefined) {
             const source = current;
@@ -191,16 +194,20 @@ export async function installHtmlSnapshot(page: Page, url: string, snapshot: Bro
             current = next;
           }
           body = current.html;
+          documentMediaType = current.mediaType === "application/xhtml+xml" ? "application/xhtml+xml" : "text/html";
         } else {
           const source = current;
           const document = await readBounded(() => source.readDocument!(path, signal), signal);
           signal.throwIfAborted(); source.assertCurrent();
-          if (document.mediaType !== "text/html" || typeof document.html !== "string") throw new Error("HTML document type mismatch.");
+          if ((document.mediaType !== "text/html" && document.mediaType !== "application/xhtml+xml") || typeof document.html !== "string") {
+            throw new Error("HTML document type mismatch.");
+          }
           body = document.html;
+          documentMediaType = document.mediaType;
         }
         bytes = Buffer.byteLength(body, "utf8");
         if (bytes > HTML_PREVIEW_MAXIMUM_BYTES) throw new Error("HTML resource budget exhausted.");
-        mediaType = "text/html; charset=utf-8";
+        mediaType = `${documentMediaType}; charset=utf-8`;
       } else {
         const resourceType = request.resourceType();
         if (!RESOURCE_MEDIA_TYPES.has(resourceType)) throw new Error("Unsupported HTML resource.");

@@ -14,7 +14,7 @@ const mediaTypes: ReadonlyMap<string, string> = new Map([
   ...workspaceRasterMediaTypes,
   [".md", "text/markdown"], [".markdown", "text/markdown"],
   [".mdown", "text/markdown"], [".mkd", "text/markdown"], [".mdx", "text/markdown"],
-  [".html", "text/html"], [".htm", "text/html"],
+  [".html", "text/html"], [".htm", "text/html"], [".xhtml", "application/xhtml+xml"],
   [".json", "application/json"], [".jsonc", "application/json"],
   [".js", "text/javascript"], [".mjs", "text/javascript"], [".cjs", "text/javascript"],
   [".ts", "text/typescript"], [".tsx", "text/typescript"], [".css", "text/css"],
@@ -40,7 +40,7 @@ export function workspaceMediaTypeForPath(value: string): string {
 
 export function isWorkspaceTextMediaType(value: string): boolean {
   return value.startsWith("text/") || value === "application/json" || value === "application/xml"
-    || value === "application/yaml" || value === "image/svg+xml";
+    || value === "application/xhtml+xml" || value === "application/yaml" || value === "image/svg+xml";
 }
 
 export function decodeWorkspaceTextPreview(bytes: Uint8Array, truncated: boolean): string {

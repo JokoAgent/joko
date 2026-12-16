@@ -197,7 +197,7 @@ function TimelineReferenceLink({ target, actions, mention = false, anchorProps, 
   readonly children: ReactNode;
 }): JSX.Element {
   const external = target.kind === "external";
-  const html = target.kind === "workspace" && !target.directory && /\.html?$/iu.test(target.path);
+  const html = target.kind === "workspace" && !target.directory && /\.(?:html?|xhtml)$/iu.test(target.path);
   const canOpen = html ? actions.onOpenWorkspaceHtml !== undefined : actions.onOpenHttpLink !== undefined;
   const [trigger, setTrigger] = useState<HTMLAnchorElement | null>(null);
   const [menu, setMenu] = useState<{ readonly x: number; readonly y: number }>();

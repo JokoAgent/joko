@@ -74,6 +74,16 @@ export function isDrawioFilePath(value: string): boolean {
   return /\.(?:drawio(?:\.svg)?|dio)$/iu.test(fileBasename(value));
 }
 
+export function isHtmlFilePath(value: string): boolean {
+  const extension = filePreviewExtension(value);
+  return extension === ".html" || extension === ".htm" || extension === ".xhtml";
+}
+
+export function isHtmlMediaType(value: string | undefined): boolean {
+  const normalized = value?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return normalized === "text/html" || normalized === "application/xhtml+xml";
+}
+
 export function delimitedSeparatorForPath(value: string): "," | "\t" | null {
   const extension = filePreviewExtension(value);
   if (extension === ".csv") return ",";

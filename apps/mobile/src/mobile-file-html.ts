@@ -39,8 +39,9 @@ const DEVICE_SURFACE_GUARD = '<script>(function(){'
 const CSP_PROLOG = `<!doctype html>${CSP_META}${DEVICE_SURFACE_GUARD}`;
 export function withHtmlPreviewCsp(html: string, navigation?: { readonly token: string; readonly fragment: string }): string {
     const navigationScript = navigation ? htmlNavigationScript(navigation.token, navigation.fragment) : "";
-    // A decoded transport BOM must not precede our doctype in string-based HTML loaders.
-    return `${CSP_PROLOG}${navigationScript}${html.charCodeAt(0) === 0xfeff ? html.slice(1) : html}`;
+    // A decoded transport BOM or leading XML declaration must not precede our doctype in string-based HTML loaders.
+    const body = (html.charCodeAt(0) === 0xfeff ? html.slice(1) : html).replace(/^\s*<\?xml\b[\s\S]*?\?>\s*/iu, "");
+    return `${CSP_PROLOG}${navigationScript}${body}`;
 }
 
 function htmlNavigationScript(token: string, fragment: string): string {
@@ -89,7 +90,7 @@ export interface MobileHtmlDocumentLocation {
 export function isMobileHtmlDocumentPath(sourcePath: string, path: string): boolean {
     try {
         const directory = workspaceParentPath(sourcePath);
-        return path.length <= 4096 && canonicalWorkspacePath(path) === path && /\.html?$/iu.test(path)
+        return path.length <= 4096 && canonicalWorkspacePath(path) === path && /\.(?:html?|xhtml)$/iu.test(path)
             && (path === sourcePath || (!directory || path.startsWith(`${directory}/`))
                 && path.slice(directory ? directory.length + 1 : 0).split("/").every((name) => !name.startsWith(".") && !name.includes(":")));
     } catch { return false; }
