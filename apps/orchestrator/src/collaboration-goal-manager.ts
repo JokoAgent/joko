@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { assertExtensionWorkerPlan, isExtensionTaskControlled } from "./extension-tasks.js";
+import { assertExtensionWorkerPlan, isExtensionTaskControlled, resolveExtensionWorkerPermissionMode } from "./extension-tasks.js";
 import { activeIncomingWorkers, incomingPairedWorker } from "./paired-worker-execution.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
@@ -333,14 +333,16 @@ export class CollaborationGoalManager {
     readonly title: string;
     readonly objective: string;
     readonly maximumWorkers?: number;
+    readonly onCreated?: (store: OperationalStore, goal: CollaborationGoalRecord) => void;
   }): CollaborationGoalTreeView {
     this.#assertOpen();
     const goalId = collaborationId("goal", this.#idFactory());
+    const { onCreated, ...operationInput } = input;
     const execution = this.#store.runOperation(
       {
         id: input.operationId,
         kind: "create_collaboration_goal",
-        body: { ...input, maximumWorkers: input.maximumWorkers ?? null }
+        body: { ...operationInput, maximumWorkers: input.maximumWorkers ?? null }
       },
       (store) => {
         if (incomingPairedWorker(store, input.leadSessionId)) throw new AuthorizationError("An executing Worker cannot lead a nested Goal.");
@@ -357,6 +359,7 @@ export class CollaborationGoalManager {
           createdAt: this.#now()
         });
         if (partner) store.setSetting("service", goal.id, COLLABORATION_PARTNER_KEY, partnerSnapshot(partner));
+        onCreated?.(store, goal);
         return { goalId: goal.id };
       }
     );
@@ -456,7 +459,9 @@ export class CollaborationGoalManager {
   }
 
   resolveDefaultWorkerPermissionMode(targetId: string, fallback: PermissionMode, leadSessionId?: string): PermissionMode {
-    if (leadSessionId !== undefined && isExtensionTaskControlled(this.#store, leadSessionId)) return fallback;
+    if (leadSessionId !== undefined && isExtensionTaskControlled(this.#store, leadSessionId)) {
+      return resolveExtensionWorkerPermissionMode(this.#store, leadSessionId) ?? fallback;
+    }
     const saved = this.#readSettings().defaultWorkerPermissionMode;
     if (!saved) return fallback;
     const target = this.#store.findTarget(targetId);

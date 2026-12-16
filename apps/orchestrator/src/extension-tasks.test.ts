@@ -645,3 +645,99 @@ it("rejects another installation, invalid model tuning, stale settings and hidde
   await expect(f.tasks.request({ ...f.owner, installation: "another" }, { kind: "get", taskId: task.taskId })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
   f.removeHidden(); await expect(f.request({ kind: "create", requestKey: "two", title: "Hidden task", hidden: true })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
 });
+
+it("supports explicitly approved bypassPermissions write access, workerPermissionMode caps, and immediate tightening revocation", async () => {
+  const f = await fixture();
+  expect(await f.request({ kind: "capabilities" })).toMatchObject({
+    createPermissionMode: true,
+    teamWorkerPermissions: true,
+    fullAccessWriteRequest: true,
+    writeAccessModes: ["acceptEdits", "auto", "bypassPermissions"]
+  });
+
+  // Preferences cannot grant workers higher permission than plugin task permission.
+  expect(() => f.tasks.updatePreferences(f.extensionId, 0n, {
+    model: f.route, targetId: "workspace", permissionMode: "auto", workerPermissionMode: "bypassPermissions"
+  }, () => {})).toThrow(/cannot exceed/u);
+
+  // Explicit owner approval via requestWriteAccess(mode: "bypassPermissions").
+  const task = await f.request({ kind: "create", requestKey: "full-access-task", title: "Full access coordinator" }) as { taskId: string };
+  const elevate = f.request({ kind: "requestWriteAccess", taskId: task.taskId, mode: "bypassPermissions" });
+  await vi.waitFor(() => expect(f.store.listInteractions({ sessionId: task.taskId, status: "open" })).toHaveLength(1));
+  const prompt = f.store.listInteractions({ sessionId: task.taskId, status: "open" })[0]!;
+  expect(prompt.payload.kind === "permission" && prompt.payload.title).toContain("full access");
+  f.host.resolveInteraction(prompt.id, prompt.generation, { kind: "permission", decision: "allow_once" }, "approve-full-access");
+  await expect(elevate).resolves.toMatchObject({ granted: true });
+  expect(f.store.getSession(task.taskId).descriptor.permissionMode).toBe("bypassPermissions");
+  expect(f.tasks.preferences(f.extensionId).config.permissionMode).toBe("bypassPermissions");
+
+  // Capping workerPermissionMode at "auto" prevents full-access workers even on a full-access coordinator.
+  let prefs = f.tasks.updatePreferences(f.extensionId, f.tasks.preferences(f.extensionId).revision, {
+    model: f.route, targetId: "workspace", permissionMode: "bypassPermissions", workerPermissionMode: "auto"
+  }, () => {});
+  await expect(f.request({ kind: "startTeam", taskId: task.taskId, workerPermissionMode: "bypassPermissions" }))
+    .rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+
+  // A downscoped "auto" coordinator cannot request full-access workers even when preferences allow bypassPermissions workers.
+  prefs = f.tasks.updatePreferences(f.extensionId, prefs.revision, {
+    model: f.route, targetId: "workspace", permissionMode: "bypassPermissions", workerPermissionMode: "bypassPermissions"
+  }, () => {});
+  const autoCoordinator = await f.request({
+    kind: "create", requestKey: "auto-coordinator", title: "Auto coordinator", permissionMode: "auto"
+  }) as { taskId: string; permissionMode: string };
+  expect(autoCoordinator.permissionMode).toBe("auto");
+  await expect(f.request({ kind: "startTeam", taskId: autoCoordinator.taskId, workerPermissionMode: "bypassPermissions" }))
+    .rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+
+  // Full-access coordinator with approved bypassPermissions worker policy starts a full-access worker team.
+  await f.request({
+    kind: "setTeamPlan",
+    taskId: task.taskId,
+    plan: {
+      concurrency: 1,
+      task: "Run full-access team review",
+      items: [{ label: "Executor", workingDir: f.root, route: f.route, task: "Run the approved task." }]
+    }
+  });
+  const team = await f.request({ kind: "startTeam", taskId: task.taskId, workerPermissionMode: "bypassPermissions" }) as ReturnType<CollaborationGoalManager["getTree"]> & { workerPermissionMode: string };
+  expect(team.workerPermissionMode).toBe("bypassPermissions");
+  await expect(f.request({ kind: "startTeam", taskId: task.taskId, workerPermissionMode: "auto" }))
+    .rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  const target = f.store.listTargets().find(value => value.descriptor.id.startsWith("extension-team-target-"))!;
+  const { worker } = await f.teams.createWorker({
+    operationId: "full-access-plugin-worker",
+    goalId: team.goal.id,
+    callerLeadSessionId: task.taskId,
+    expectedGoalRevision: team.goal.revision,
+    label: "Executor",
+    role: "Execute",
+    assignment: "Run the approved task.",
+    route: { ...f.route, targetId: target.descriptor.id, planMode: false }
+  });
+  expect(worker.permissionMode).toBe("bypassPermissions");
+  expect(f.store.getSession(worker.sessionId!).descriptor.permissionMode).toBe("bypassPermissions");
+  await vi.waitFor(() => expect(f.store.listRuns({ sessionId: worker.sessionId! })[0]?.descriptor.state).toBe("completed"));
+
+  const authority = f.tasks.nativeToolAuthorization(worker.sessionId!)!;
+  const revision = authority.capture();
+  await expect(authority.review({
+    toolName: "Read",
+    input: { file_path: join(f.root, "README.md") },
+    signal: new AbortController().signal
+  })).resolves.toMatchObject({ verdict: "default", authorizationRevision: revision });
+
+  // Tightening workerPermissionMode back to "auto" immediately revokes full-access worker authority and dispatches.
+  f.tasks.updatePreferences(f.extensionId, prefs.revision, {
+    model: f.route, targetId: "workspace", permissionMode: "bypassPermissions", workerPermissionMode: "auto"
+  }, () => {});
+  expect(() => authority.assertCurrent(revision)).toThrow();
+  await expect(f.teams.sendMessage({
+    operationId: "post-tighten-worker-dispatch",
+    goalId: team.goal.id,
+    workerId: worker.id,
+    callerLeadSessionId: task.taskId,
+    expectedWorkerRevision: f.store.getCollaborationWorker(worker.id).revision,
+    expectedSessionGeneration: worker.sessionGeneration!,
+    message: "Continue with revoked full access"
+  })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+});

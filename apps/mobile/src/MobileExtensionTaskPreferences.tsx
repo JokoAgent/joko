@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { PermissionMode, encodeModelSpeed, decodeModelSpeed, type ExtensionTaskPreferences, type ExtensionTaskRoute } from "@joko/contracts";
 import { MobileInteractionSheet } from "./MobileInteractionSheet";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
@@ -14,7 +14,7 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
   readonly locale: MobileSupportedLocale; readonly disabled: boolean;
 }) {
   const [state, setState] = useState<ExtensionTaskPreferences>(), [model, setModel] = useState<ExtensionTaskRoute>();
-  const [permission, setPermission] = useState(PermissionMode.ASK), [expanded, setExpanded] = useState(false), [error, setError] = useState(false), [busy, setBusy] = useState(false);
+  const [permission, setPermission] = useState(PermissionMode.ASK), [workerPermission, setWorkerPermission] = useState<PermissionMode>(), [expanded, setExpanded] = useState(false), [error, setError] = useState(false), [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<MobileExtensionTaskWriteRetry>();
   const [approvalVisible, setApprovalVisible] = useState(false);
   const transportRef = useRef(transport);
@@ -24,15 +24,39 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
   useEffect(() => { if (lifetime.abort.signal.aborted) lifetime.abort = new AbortController(); return () => lifetime.abort.abort(); }, [lifetime]);
   useEffect(() => {
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, lifetime.abort.signal]);
-    void transportRef.current.getTaskPreferences?.(extension, signal).then(value => { if (!signal.aborted) { setState(value); setModel(value.model); setPermission(value.permissionMode); } }).catch(() => { if (!signal.aborted) setState(undefined); });
+    void transportRef.current.getTaskPreferences?.(extension, signal).then(value => { if (!signal.aborted) {
+      setState(value); setModel(value.model); setPermission(value.permissionMode);
+      setWorkerPermission(value.workerPermissionMode === PermissionMode.AUTO || value.workerPermissionMode === PermissionMode.BYPASS_PERMISSIONS ? value.workerPermissionMode : undefined);
+    } }).catch(() => { if (!signal.aborted) setState(undefined); });
     return () => abort.abort();
   }, [canReadPreferences, extension.extensionId, extension.revision, lifetime]);
   if (!state || !state.showPreferences && !state.writeRequests.length || state.extensionId !== extension.extensionId) return null;
   const zh = locale === "zh-CN", selected = state.models.find(value => value.route && model && key(value.route) === key(model));
   const approval = retry?.interaction();
   const label = (en: string, cn: string) => zh ? cn : en;
-  const action = (title: string, press: () => void, active = false) => <Pressable key={title} accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, selected: active }} disabled={disabled || busy}
+  const action = (title: string, press: () => void, active = false, keyId = title) => <Pressable key={keyId} accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, selected: active }} disabled={disabled || busy}
     onPress={press} style={[styles.action, { borderColor: colors.border, backgroundColor: colors.surface }]}><Text style={{ color: colors.ink }}>{active ? "✓ " : ""}{title}</Text></Pressable>;
+  const effectiveWorkerPermission = permission === PermissionMode.BYPASS_PERMISSIONS
+    ? (workerPermission === PermissionMode.AUTO || workerPermission === PermissionMode.BYPASS_PERMISSIONS ? workerPermission : undefined)
+    : permission === PermissionMode.AUTO
+      ? (workerPermission === PermissionMode.AUTO ? PermissionMode.AUTO : undefined)
+      : undefined;
+  const selectPermission = (next: PermissionMode) => {
+    setPermission(next);
+    if (next !== PermissionMode.AUTO && next !== PermissionMode.BYPASS_PERMISSIONS) setWorkerPermission(undefined);
+    else if (next === PermissionMode.AUTO && workerPermission === PermissionMode.BYPASS_PERMISSIONS) setWorkerPermission(PermissionMode.AUTO);
+  };
+  const submitPreferences = () => {
+    if (lifetime.busy || !transport.setTaskPreferences) return;
+    lifetime.busy = true; setBusy(true); setError(false);
+    const save = effectiveWorkerPermission === undefined
+      ? transport.setTaskPreferences(extension, state, model, permission, lifetime.abort.signal)
+      : transport.setTaskPreferences(extension, state, model, permission, lifetime.abort.signal, effectiveWorkerPermission);
+    void save.then(value => { if (!lifetime.abort.signal.aborted) setState(value); })
+      .catch(() => { if (!lifetime.abort.signal.aborted) setError(true); }).finally(() => { lifetime.busy = false; if (!lifetime.abort.signal.aborted) setBusy(false); });
+  };
+  const needsFullAccessConfirmation = (permission === PermissionMode.BYPASS_PERMISSIONS && state.permissionMode !== PermissionMode.BYPASS_PERMISSIONS)
+    || (effectiveWorkerPermission === PermissionMode.BYPASS_PERMISSIONS && state.workerPermissionMode !== PermissionMode.BYPASS_PERMISSIONS);
   return <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]} testID="extensions.task-preferences">
     {state.showPreferences && <><Text style={[styles.title, { color: colors.ink }]}>{label("Model & tasks", "模型与任务")}</Text>
     {action(model ? `${selected?.name ?? model.modelId} · ${model.providerId}` : label("Follow default", "跟随默认"), () => setExpanded(value => !value))}
@@ -46,13 +70,22 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
     {state.targetId !== undefined && mobileExtensionTaskTarget(state, model) === undefined && <Text style={{ color: colors.muted }}>
       {label("Saving this model will use the plugin’s private directory for new tasks.", "保存此模型后，新任务将使用插件的私有目录。")}</Text>}
     {state.tasksAvailable && <><Text style={{ color: colors.muted }}>{label("Task permissions", "任务权限")}</Text><View style={styles.row}>
-      {action(label("Ask before changes", "修改前询问"), () => setPermission(PermissionMode.ASK), permission === PermissionMode.ASK)}
-      {action(label("Accept file edits", "允许文件编辑"), () => setPermission(PermissionMode.ACCEPT_EDITS), permission === PermissionMode.ACCEPT_EDITS)}
-      {action(label("Automatic approval", "自动审批"), () => setPermission(PermissionMode.AUTO), permission === PermissionMode.AUTO)}</View></>}
+      {action(label("Ask before changes", "修改前询问"), () => selectPermission(PermissionMode.ASK), permission === PermissionMode.ASK, "task-ask")}
+      {action(label("Accept file edits", "允许文件编辑"), () => selectPermission(PermissionMode.ACCEPT_EDITS), permission === PermissionMode.ACCEPT_EDITS, "task-edits")}
+      {action(label("Automatic approval", "自动审批"), () => selectPermission(PermissionMode.AUTO), permission === PermissionMode.AUTO, "task-auto")}
+      {action(label("Full access", "完全访问"), () => selectPermission(PermissionMode.BYPASS_PERMISSIONS), permission === PermissionMode.BYPASS_PERMISSIONS, "task-full")}</View>
+      {(permission === PermissionMode.AUTO || permission === PermissionMode.BYPASS_PERMISSIONS) && <><Text style={{ color: colors.muted }}>{label("Team worker permissions", "团队 Worker 权限")}</Text><View style={styles.row}>
+        {action(label("Follow task permissions", "跟随任务权限"), () => setWorkerPermission(undefined), effectiveWorkerPermission === undefined, "worker-follow")}
+        {action(label("Automatic approval", "自动审批"), () => setWorkerPermission(PermissionMode.AUTO), effectiveWorkerPermission === PermissionMode.AUTO, "worker-auto")}
+        {permission === PermissionMode.BYPASS_PERMISSIONS && action(label("Full access", "完全访问"), () => setWorkerPermission(PermissionMode.BYPASS_PERMISSIONS), effectiveWorkerPermission === PermissionMode.BYPASS_PERMISSIONS, "worker-full")}</View></>}</>}
     {action(label("Save", "保存"), () => {
-      if (lifetime.busy || !transport.setTaskPreferences) return; lifetime.busy = true; setBusy(true); setError(false);
-      void transport.setTaskPreferences(extension, state, model, permission, lifetime.abort.signal).then(value => { if (!lifetime.abort.signal.aborted) setState(value); })
-        .catch(() => { if (!lifetime.abort.signal.aborted) setError(true); }).finally(() => { lifetime.busy = false; if (!lifetime.abort.signal.aborted) setBusy(false); });
+      if (needsFullAccessConfirmation) {
+        Alert.alert(label("Full access", "完全访问"),
+          label("This is not an OS sandbox. Commands, file changes, and tools will run without per-action confirmation.", "这不是 OS 沙箱。命令、文件修改与工具将在不逐项确认的情况下执行。"),
+          [{ text: label("Cancel", "取消"), style: "cancel" }, { text: label("Enable Full access", "启用完全访问"), style: "destructive", onPress: submitPreferences }]);
+        return;
+      }
+      submitPreferences();
     })}</>}
     {state.writeRequests.map(request => action(`${label("Retry permission", "重试权限请求")} · ${request.title}`, () => {
       if (lifetime.busy || !transport.retryTaskWriteAccess) return; lifetime.busy = true; setBusy(true); setError(false);

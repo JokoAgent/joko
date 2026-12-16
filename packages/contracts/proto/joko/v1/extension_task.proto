@@ -37,6 +37,7 @@ message ExtensionTaskPreferences {
   repeated ExtensionTaskModel models = 8;
   repeated ExtensionTaskDirectory directories = 9;
   repeated ExtensionTaskWriteRequest write_requests = 10;
+  optional PermissionMode worker_permission_mode = 11;
 }
 message ExtensionTaskWriteRequest {
   string task_id = 1;
@@ -65,6 +66,7 @@ message ExtensionTaskServiceUpdatePreferencesRequest {
   ExtensionTaskRoute model = 3;
   optional string target_id = 4;
   PermissionMode permission_mode = 5;
+  optional PermissionMode worker_permission_mode = 6;
 }
 message ExtensionTaskServiceUpdatePreferencesResponse { ExtensionTaskPreferences preferences = 1; }
 message ExtensionTaskServiceListBackgroundTasksRequest { string extension_id = 1; }

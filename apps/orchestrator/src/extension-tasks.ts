@@ -21,8 +21,13 @@ export interface ExtensionTaskRoute {
   readonly backendId: string; readonly providerId: string; readonly modelId: string;
   readonly effort?: string; readonly fastMode: boolean | "ultrafast";
 }
+export type ExtensionTaskPermissionMode = "ask" | "acceptEdits" | "auto" | "bypassPermissions";
+export type ExtensionTaskWorkerPermissionMode = "auto" | "bypassPermissions";
 export interface ExtensionTaskPreferences {
-  readonly model?: ExtensionTaskRoute; readonly targetId?: string; readonly permissionMode: "ask" | "acceptEdits" | "auto";
+  readonly model?: ExtensionTaskRoute;
+  readonly targetId?: string;
+  readonly permissionMode: ExtensionTaskPermissionMode;
+  readonly workerPermissionMode?: ExtensionTaskWorkerPermissionMode;
 }
 export interface ExtensionTaskOwner {
   readonly extensionId: string; readonly resourceId: string; readonly installation: string;
@@ -37,7 +42,8 @@ interface InputReceipt extends TaskReceipt {
   readonly sessionId: string; readonly runId: string; readonly queueItemId: string;
 }
 const INPUTS = "extension-task-inputs", PREFS = "extension-task-preferences", INSTALLATIONS = "extension-task-installations";
-const PLANS = "extension-task-plans";
+const PLANS = "extension-task-plans", TEAM_PERMISSIONS = "extension-task-team-permissions";
+interface TeamPermissionReceipt { readonly version: 1; readonly goalId: string; readonly workerPermissionMode: ExtensionTaskWorkerPermissionMode }
 interface DirectoryApproval { readonly targetId: string; readonly revision: string; readonly root: string }
 interface TeamPlan { readonly concurrency: number; readonly task: string; readonly scope: string; readonly preferences: string;
   readonly coordinatorRoute: ExtensionTaskRoute;
@@ -83,10 +89,51 @@ const withinTeamRoot = (root: string, directory: string): boolean => {
   return !isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`);
 };
 const directoryPreference = (preferences: ExtensionTaskPreferences | undefined): string => hash(preferences?.targetId ?? null);
+const isPermissionMode = (mode: unknown): mode is ExtensionTaskPermissionMode =>
+  mode === "ask" || mode === "acceptEdits" || mode === "auto" || mode === "bypassPermissions";
+const isWorkerPermissionMode = (mode: unknown): mode is ExtensionTaskWorkerPermissionMode =>
+  mode === "auto" || mode === "bypassPermissions";
+const isTeamPermissionMode = (mode: unknown): mode is ExtensionTaskWorkerPermissionMode =>
+  mode === "auto" || mode === "bypassPermissions";
 const permissionAllowed = (actual: string, configured: string): boolean => {
-  const rank = (mode: string) => mode === "ask" ? 1 : mode === "acceptEdits" ? 2 : mode === "auto" ? 3 : -1;
+  const rank = (mode: string) => mode === "ask" ? 1 : mode === "acceptEdits" ? 2 : mode === "auto" ? 3 : mode === "bypassPermissions" ? 4 : -1;
   return rank(actual) >= 0 && rank(actual) <= rank(configured);
 };
+function allowedExtensionWorkerPermissionCeiling(
+  leadPermissionMode: string,
+  preferences: ExtensionTaskPreferences | undefined
+): ExtensionTaskWorkerPermissionMode | undefined {
+  if (!preferences || !isTeamPermissionMode(leadPermissionMode) || !isTeamPermissionMode(preferences.permissionMode)
+    || !permissionAllowed(leadPermissionMode, preferences.permissionMode)) return undefined;
+  if (preferences.workerPermissionMode !== undefined) {
+    if (!isWorkerPermissionMode(preferences.workerPermissionMode)
+      || !permissionAllowed(preferences.workerPermissionMode, preferences.permissionMode)) return undefined;
+    return preferences.workerPermissionMode === "bypassPermissions" && leadPermissionMode === "bypassPermissions"
+      ? "bypassPermissions" : "auto";
+  }
+  return leadPermissionMode === "bypassPermissions" && preferences.permissionMode === "bypassPermissions"
+    ? "bypassPermissions" : "auto";
+}
+export function resolveExtensionWorkerPermissionMode(
+  store: OperationalStore,
+  leadSessionId: string
+): ExtensionTaskWorkerPermissionMode | undefined {
+  const receipt = store.findSetting<TaskReceipt>("service", TASKS, leadSessionId)?.value;
+  if (!receipt || receipt.revoked) return undefined;
+  const config = store.findSetting<ExtensionTaskPreferences>("service", PREFS, receipt.extensionId)?.value;
+  const lead = store.findSession(leadSessionId)?.descriptor;
+  if (!lead || lead.planMode || lead.archived || lead.deletedAt !== undefined) return undefined;
+  const ceiling = allowedExtensionWorkerPermissionCeiling(lead.permissionMode, config);
+  if (ceiling === undefined) return undefined;
+  const goal = store.findActiveCollaborationGoalByLeadSession(leadSessionId);
+  const teamPermission = store.findSetting<TeamPermissionReceipt>("service", TEAM_PERMISSIONS, leadSessionId)?.value;
+  if (goal && teamPermission?.version === 1 && teamPermission.goalId === goal.id) {
+    if (!isWorkerPermissionMode(teamPermission.workerPermissionMode)
+      || !permissionAllowed(teamPermission.workerPermissionMode, ceiling)) return undefined;
+    return teamPermission.workerPermissionMode;
+  }
+  return ceiling;
+}
 function inputReceipt(store: OperationalStore, runId: string): InputReceipt | undefined {
   const seen = new Set<string>();
   for (let current: string | undefined = runId; current && !seen.has(current);) {
@@ -105,7 +152,7 @@ function sessionRuns(store: OperationalStore, sessionId: string): StoredRun[] {
 export class ExtensionTasks {
   #tail: Promise<unknown> = Promise.resolve();
   readonly #writes = new Set<Promise<unknown>>();
-  readonly #writeAttempts = new Map<string, { readonly extensionId: string; readonly taskId: string; readonly installation: string; readonly mode: "acceptEdits" | "auto"; pending: boolean }>();
+  readonly #writeAttempts = new Map<string, { readonly extensionId: string; readonly taskId: string; readonly installation: string; readonly mode: "acceptEdits" | "auto" | "bypassPermissions"; pending: boolean }>();
   constructor(readonly options: { readonly store: OperationalStore; readonly host: SessionHost;
     readonly artifacts?: Pick<ArtifactStore, "ingestBytes">;
     readonly catalog: Pick<ExtensionCatalogManager, "get">; readonly defaults: Pick<AppDefaultModelCoordinator, "current">;
@@ -161,16 +208,24 @@ export class ExtensionTasks {
         return values;
       }).sort((a, b) => a.at - b.at).map(value => value.text);
       if (instructions.length > 64 || instructions.reduce((total, value) => total + value.length, 0) > 16_000) failure("PERMISSION_DENIED", "Complete owner instructions exceed the bounded authorization evidence budget.");
-      const revision = hash([receipt, taskScope(task), taskScope(lead), currentTarget.revision, preferences, planReceipt?.revision, instructions, ownerInputPending, approvedRoots, policy.generation,
+      const revision = hash([receipt, taskScope(task), taskScope(lead), currentTarget.revision, preferences, planReceipt?.revision,
+        this.options.store.findSetting("service", TEAM_PERMISSIONS, leadId)?.revision,
+        instructions, ownerInputPending, approvedRoots, policy.generation,
         extension.revision, extension.owner, extension.permissions, extension.setup, backend.instanceGeneration,
         this.options.store.findSetting("service", "orchestrator", `settings.model_access.${backend.id}`)?.revision,
         worker ? [worker.id, worker.label, worker.targetId, worker.providerId, worker.modelId, worker.effort, worker.fastMode, worker.permissionMode, worker.planMode, worker.runtimeReleased, worker.sessionGeneration] : null]);
+      if (worker) {
+        if (task.descriptor.planMode || lead.descriptor.planMode || worker.runtimeReleased || planReceipt?.value.settledLabels?.includes(worker.label)
+          || this.options.store.getCollaborationGoal(worker.goalId).status !== "active") {
+          failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing or changed.");
+        }
+        assertExtensionWorkerPlan(this.options.store, leadId, { ...worker, existingWorkerId: worker.id, route: task.descriptor });
+      }
       if (task.descriptor.permissionMode !== "auto") return { revision, policy };
       if (!plan) return failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing.");
-      if (task.descriptor.planMode || lead.descriptor.planMode || !plan.task.trim() || worker && (!item || worker.runtimeReleased || planReceipt?.value.settledLabels?.includes(worker.label)
-        || this.options.store.getCollaborationGoal(worker.goalId).status !== "active") || !worker && hash(route) !== hash(plan.coordinatorRoute)) failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing or changed.");
-      if (worker) assertExtensionWorkerPlan(this.options.store, leadId, { ...worker, existingWorkerId: worker.id, route: task.descriptor });
-      else if (teamScope(lead) !== plan.scope || directoryPreference(preferences) !== plan.preferences || plan.directories.some(directory => this.#target(directory.targetId).revision.toString() !== directory.revision)) failure("PERMISSION_DENIED", "The delegated task directory approval changed.");
+      if (task.descriptor.planMode || lead.descriptor.planMode || !plan.task.trim() || worker && !item
+        || !worker && hash(route) !== hash(plan.coordinatorRoute)) failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing or changed.");
+      if (!worker && (teamScope(lead) !== plan.scope || directoryPreference(preferences) !== plan.preferences || plan.directories.some(directory => this.#target(directory.targetId).revision.toString() !== directory.revision))) failure("PERMISSION_DENIED", "The delegated task directory approval changed.");
       return { revision, ownerInputPending, policy, scope: { extensionId: receipt.extensionId, role: worker ? "worker" : "coordinator", task: item?.task ?? plan.task,
         route, workingDirectory: root, userInstructions: instructions, authorizationRevision: revision, approvedRoots } };
     };
@@ -233,11 +288,21 @@ export class ExtensionTasks {
   updatePreferences(id: string, expected: bigint, config: ExtensionTaskPreferences, assertCurrent: () => void): ReturnType<ExtensionTasks["preferences"]> {
     assertCurrent(); const before = this.preferences(id);
     if (before.revision !== expected) failure("STALE_REVISION", "Plugin task preferences changed.");
-    const value = record(config); exact(value, ["model", "targetId", "permissionMode"]);
-    if (!["ask", "acceptEdits", "auto"].includes(String(config.permissionMode))) failure("INVALID_REQUEST", "Unsupported plugin task permission mode.");
-    if (config.model) this.#route(config.model);
-    if (config.targetId !== undefined) this.#target(text(config.targetId), config.model?.backendId);
-    assertCurrent(); this.options.store.setSetting("service", PREFS, id, config);
+    const value = record(config); exact(value, ["model", "targetId", "permissionMode", "workerPermissionMode"]);
+    if (!isPermissionMode(config.permissionMode)) failure("INVALID_REQUEST", "Unsupported plugin task permission mode.");
+    if (config.workerPermissionMode !== undefined) {
+      if (!isWorkerPermissionMode(config.workerPermissionMode)) failure("INVALID_REQUEST", "Unsupported plugin team worker permission mode.");
+      if (!permissionAllowed(config.workerPermissionMode, config.permissionMode)) {
+        failure("INVALID_REQUEST", "Worker permission mode cannot exceed the plugin's task permission mode.");
+      }
+    }
+    const normalized: ExtensionTaskPreferences = {
+      ...(config.model ? { model: this.#route(config.model) } : {}),
+      ...(config.targetId !== undefined ? { targetId: this.#target(text(config.targetId), config.model?.backendId).descriptor.id } : {}),
+      permissionMode: config.permissionMode,
+      ...(config.workerPermissionMode !== undefined ? { workerPermissionMode: config.workerPermissionMode } : {})
+    };
+    assertCurrent(); this.options.store.setSetting("service", PREFS, id, normalized);
     return this.preferences(id);
   }
   models() {
@@ -341,9 +406,17 @@ export class ExtensionTasks {
     const extension = this.options.catalog.get(receipt.extensionId), installation = this.options.store.findSetting<{ readonly active: boolean; readonly id: string }>("service", INSTALLATIONS, receipt.resourceId)?.value;
     const task = this.options.store.getSession(leadSessionId).descriptor;
     this.options.projects?.assertEnabledForSession(receipt.extensionId, leadSessionId);
+    const preferences = this.preferences(receipt.extensionId).config;
+    const ceiling = allowedExtensionWorkerPermissionCeiling(task.permissionMode, preferences);
+    const goal = this.options.store.findActiveCollaborationGoalByLeadSession(leadSessionId);
+    const teamPermission = this.options.store.findSetting<TeamPermissionReceipt>("service", TEAM_PERMISSIONS, leadSessionId)?.value;
     if (receipt.revoked || !installation?.active || installation.id !== receipt.installation || !extension.installed || !extension.enabled
       || !extension.runtime?.tasks || extension.permissions.some(value => value.required && !value.granted)
-      || this.preferences(receipt.extensionId).config.permissionMode !== "auto" || task.permissionMode !== "auto" || task.planMode || task.archived || task.deletedAt) failure("PERMISSION_DENIED", "Plugin team authority changed before worker admission.");
+      || ceiling === undefined || task.planMode || task.archived || task.deletedAt
+      || (goal && teamPermission?.version === 1 && teamPermission.goalId === goal.id
+        && (!isWorkerPermissionMode(teamPermission.workerPermissionMode) || !permissionAllowed(teamPermission.workerPermissionMode, ceiling)))) {
+      failure("PERMISSION_DENIED", "Plugin team authority changed before worker admission.");
+    }
   }
   backgroundTasks(id: string) {
     this.options.catalog.get(id);
@@ -415,12 +488,12 @@ export class ExtensionTasks {
   async #writeAccess(owner: ExtensionTaskOwner, request: Record<string, unknown>, explicit = false) {
     exact(request, ["type", "kind", "taskId", "mode"]); this.#assert(owner);
     const mode = request.mode === undefined ? "acceptEdits" : request.mode;
-    if (mode !== "auto" && mode !== "acceptEdits") return failure("UNSUPPORTED_PERMISSION_MODE", "Only edit approval or Auto may be requested.");
+    if (mode !== "auto" && mode !== "acceptEdits" && mode !== "bypassPermissions") return failure("UNSUPPORTED_PERMISSION_MODE", "Only edit approval, Auto, or Full access may be requested.");
     const task = this.#own(owner, text(request.taskId));
     if (task.descriptor.archived || task.descriptor.deletedAt !== undefined) failure("TASK_NOT_FOUND", "This plugin task no longer accepts permission changes.");
     const initial = this.preferences(owner.extensionId), stamp = hash(initial.config);
     if (permissionAllowed(task.descriptor.permissionMode, initial.config.permissionMode) && !task.descriptor.planMode
-      && (mode === "auto" ? task.descriptor.permissionMode === "auto" : ["acceptEdits", "auto"].includes(task.descriptor.permissionMode))) return { granted: true, task: this.#view(task) };
+      && permissionAllowed(mode, task.descriptor.permissionMode)) return { granted: true, task: this.#view(task) };
     const backend = this.options.store.getBackend(task.descriptor.backendId).descriptor;
     if (backend.capabilities.get("permission.change")?.supported !== true || !backend.capabilities.get("permission.modes")?.options?.includes(mode)) failure("UNSUPPORTED_PERMISSION_MODE", "The task's native backend does not support that permission mode.");
     this.options.host.assertSessionLifecycleIdle(task.descriptor.id);
@@ -436,7 +509,7 @@ export class ExtensionTasks {
         failure("STALE_REVISION", "Task configuration or plugin permission preferences changed.");
       }
     };
-    const attempt = { extensionId: owner.extensionId, taskId: task.descriptor.id, installation: owner.installation, mode: mode as "acceptEdits" | "auto", pending: true };
+    const attempt = { extensionId: owner.extensionId, taskId: task.descriptor.id, installation: owner.installation, mode: mode as "acceptEdits" | "auto" | "bypassPermissions", pending: true };
     this.#writeAttempts.set(key, attempt);
     try {
     try { await this.options.host.authorizeExtensionTaskWrite(task.descriptor.id, owner.signal, assertCurrent, mode); }
@@ -446,7 +519,8 @@ export class ExtensionTasks {
       assertCurrent(binding); const current = this.#own(owner, task.descriptor.id);
       if (current.descriptor.planMode) failure("PERMISSION_DENIED", "Plan mode changed during plugin permission approval.");
       store.updateSession(task.descriptor.id, { permissionMode: mode });
-      store.setSetting("service", PREFS, owner.extensionId, { ...initial.config, permissionMode: mode === "auto" || initial.config.permissionMode === "ask" ? mode : initial.config.permissionMode });
+      const nextPermissionMode = permissionAllowed(mode, initial.config.permissionMode) ? initial.config.permissionMode : mode;
+      store.setSetting("service", PREFS, owner.extensionId, { ...initial.config, permissionMode: nextPermissionMode });
     });
     this.#writeAttempts.delete(key); return { granted: true, task: this.#view(this.#own(owner, task.descriptor.id)) };
     } finally { attempt.pending = false; }
@@ -471,16 +545,19 @@ export class ExtensionTasks {
     }
     return this.#exclusive(async () => {
       const request = record(input), kind = text(request.kind, 32);
-      const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "route", "hidden", "isolatedWorkspace", "callId"], get: ["taskId"], list: ["after", "limit"],
+      const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "route", "permissionMode", "hidden", "isolatedWorkspace", "callId"], get: ["taskId"], list: ["after", "limit"],
         setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "attachments"], getRun: ["runId"], listRuns: ["taskId", "after", "limit"], readMessages: ["taskId", "after", "limit"], cancel: ["runId"], setHidden: ["taskId", "hidden"],
-        startTeam: ["taskId"], getTeam: ["taskId"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
+        startTeam: ["taskId", "workerPermissionMode"], getTeam: ["taskId"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
       if (!keys[kind]) failure("INVALID_REQUEST", "Unsupported plugin task operation.");
       exact(request, ["type", "kind", "callId", ...keys[kind]!]); this.#assert(owner);
-      if (kind === "capabilities") return { version: 1, operations: OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation)), scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, writeAccessModes: ["acceptEdits", "auto"], hiddenTasks: this.options.catalog.get(owner.extensionId).runtime?.tasks?.hidden === true };
+      if (kind === "capabilities") return { version: 1, operations: OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation)), scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, createPermissionMode: true, teamWorkerPermissions: true, fullAccessWriteRequest: true, writeAccessModes: ["acceptEdits", "auto", "bypassPermissions"], hiddenTasks: this.options.catalog.get(owner.extensionId).runtime?.tasks?.hidden === true };
       if (kind === "models") return { items: this.models() };
       if (kind === "create") {
         const title = text(request.title, 120), requestKey = text(request.requestKey), hidden = request.hidden === true;
         if (request.hidden !== undefined && typeof request.hidden !== "boolean" || request.isolatedWorkspace !== undefined && typeof request.isolatedWorkspace !== "boolean") failure("INVALID_REQUEST", "Task flags must be boolean.");
+        const requestedPermissionMode = request.permissionMode === undefined ? undefined
+          : isPermissionMode(request.permissionMode) ? request.permissionMode
+            : failure("INVALID_REQUEST", "Unsupported plugin task permission mode.");
         this.#assert(owner, hidden);
         const operationId = `extension-create-${hash([owner.extensionId, owner.installation, requestKey])}`, fingerprint = hash(target ? { ...request, targetId: target.targetId } : request);
         const previous = this.options.store.findSetting<TaskReceipt>("service", TASKS, operationId)?.value;
@@ -490,6 +567,14 @@ export class ExtensionTasks {
           return this.#view(this.#own(owner, previous.sessionId!));
         }
         const route = this.#resolve(owner, request.route), preferences = this.preferences(owner.extensionId), stamp = hash(preferences.config);
+        const permissionMode: ExtensionTaskPermissionMode = requestedPermissionMode ?? preferences.config.permissionMode;
+        if (!permissionAllowed(permissionMode, preferences.config.permissionMode)) {
+          failure("PERMISSION_DENIED", "The requested task permission exceeds the plugin's approved permission policy.");
+        }
+        const createBackendModes = this.options.store.getBackend(route.backendId).descriptor.capabilities.get("permission.modes");
+        if (createBackendModes !== undefined && (!createBackendModes.supported || createBackendModes.options && !createBackendModes.options.includes(permissionMode))) {
+          failure("UNSUPPORTED_PERMISSION_MODE", "The selected native backend does not support that permission mode.");
+        }
         let targetId = target?.targetId ?? preferences.config.targetId;
         const isolatedDirectory = request.isolatedWorkspace === true && targetId === undefined;
         let directoryIdentity: { readonly path: string; readonly dev: number; readonly ino: number } | undefined;
@@ -533,7 +618,7 @@ export class ExtensionTasks {
         const receipt: TaskReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint };
         this.options.store.setSetting("service", TASKS, operationId, receipt);
         const created = await this.options.host.createServiceSession({ operationId, serviceKind: "extension", targetId, title, ...route,
-          permissionMode: preferences.config.permissionMode, planMode: false, hidden, assertServiceScope: current,
+          permissionMode, planMode: false, hidden, assertServiceScope: current,
           ...(request.isolatedWorkspace === true && !isolatedDirectory ? { worktree: { refreshRemote: false } } : {}),
           onExtensionAdmitted: (store, session) => {
             current(); const adopted = { ...receipt, sessionId: session.descriptor.id };
@@ -574,8 +659,8 @@ export class ExtensionTasks {
           if (prior) { if (prior.fingerprint !== fingerprint) failure("IDEMPOTENCY_CONFLICT", "The registered team plan is immutable."); return { ok: true }; }
           if (this.options.store.listRuns({ sessionId: task.descriptor.id, limit: 1 }).length || goal && teams.getTree(goal.id).workers.length) failure("TASK_BUSY", "Register the team plan before first dispatch or worker creation.");
           const scope = teamScope(task), preferences = this.preferences(owner.extensionId).config, preferenceStamp = directoryPreference(preferences);
-          if (task.descriptor.permissionMode !== "auto" || preferences.permissionMode !== "auto" || task.descriptor.planMode) {
-            failure("PERMISSION_DENIED", "Task teams require explicitly approved Auto permission.");
+          if (allowedExtensionWorkerPermissionCeiling(task.descriptor.permissionMode, preferences) === undefined || task.descriptor.planMode) {
+            failure("PERMISSION_DENIED", "Task teams require explicitly approved Auto or Full access permission.");
           }
           const taskAuthority = taskScope(task);
           const primary = this.#target(task.descriptor.targetId), approved = preferences.targetId ? this.#target(preferences.targetId) : undefined;
@@ -587,7 +672,9 @@ export class ExtensionTasks {
           const current = () => {
             this.#assert(owner);
             const latest = this.preferences(owner.extensionId).config;
-            if (taskScope(this.#own(owner, task.descriptor.id)) !== taskAuthority || latest.permissionMode !== "auto"
+            if (taskScope(this.#own(owner, task.descriptor.id)) !== taskAuthority
+              || allowedExtensionWorkerPermissionCeiling(task.descriptor.permissionMode, latest) === undefined
+              || latest.workerPermissionMode !== preferences.workerPermissionMode
               || directoryPreference(latest) !== preferenceStamp || realpathSync(primaryPath) !== root
               || (approved && realpathSync(approved.descriptor.workspaceRoot) !== extra)
               || directories.some(directory => this.#target(directory.targetId).revision.toString() !== directory.revision)) {
@@ -657,11 +744,33 @@ export class ExtensionTasks {
           }) };
         }
         if (kind === "startTeam") {
-          if (task.descriptor.permissionMode !== "auto" || this.preferences(owner.extensionId).config.permissionMode !== "auto" || task.descriptor.planMode) failure("PERMISSION_DENIED", "Task teams require explicitly approved Auto permission.");
-          if (goal) return teams.getTree(goal.id);
+          const requestedWorkerMode = request.workerPermissionMode === undefined ? undefined
+            : isWorkerPermissionMode(request.workerPermissionMode) ? request.workerPermissionMode
+              : failure("INVALID_REQUEST", "Worker permission mode must be auto or bypassPermissions.");
+          const preferences = this.preferences(owner.extensionId).config;
+          const ceiling = allowedExtensionWorkerPermissionCeiling(task.descriptor.permissionMode, preferences);
+          if (ceiling === undefined || task.descriptor.planMode) {
+            return failure("PERMISSION_DENIED", "Task teams require explicitly approved Auto or Full access permission.");
+          }
+          if (requestedWorkerMode !== undefined && !permissionAllowed(requestedWorkerMode, ceiling)) {
+            return failure("PERMISSION_DENIED", "Full access Workers require explicitly approved Full access on the plugin and coordinator task.");
+          }
+          if (goal) {
+            const existingPermission = this.options.store.findSetting<TeamPermissionReceipt>("service", TEAM_PERMISSIONS, task.descriptor.id)?.value;
+            const activeMode = existingPermission?.version === 1 && existingPermission.goalId === goal.id ? existingPermission.workerPermissionMode : ceiling;
+            if (requestedWorkerMode !== undefined && activeMode !== requestedWorkerMode) {
+              failure("IDEMPOTENCY_CONFLICT", "The active task team already has a different worker permission mode.");
+            }
+            return { ...teams.getTree(goal.id), workerPermissionMode: activeMode };
+          }
+          const workerPermissionMode: ExtensionTaskWorkerPermissionMode = requestedWorkerMode ?? ceiling;
           const plan = this.options.store.findSetting<{ readonly plan: TeamPlan }>("service", PLANS, task.descriptor.id)?.value?.plan;
-          return teams.createGoal({ operationId: extensionTeamOperationId(owner.installation, task.descriptor.id), leadSessionId: task.descriptor.id, expectedSessionGeneration: task.descriptor.binding.generation,
-            title: task.descriptor.title, objective: plan?.task ?? task.descriptor.title, maximumWorkers: plan?.concurrency ?? 128 });
+          const tree = teams.createGoal({ operationId: extensionTeamOperationId(owner.installation, task.descriptor.id), leadSessionId: task.descriptor.id, expectedSessionGeneration: task.descriptor.binding.generation,
+            title: task.descriptor.title, objective: plan?.task ?? task.descriptor.title, maximumWorkers: plan?.concurrency ?? 128,
+            onCreated: (store, createdGoal) => {
+              store.setSetting("service", TEAM_PERMISSIONS, task.descriptor.id, { version: 1, goalId: createdGoal.id, workerPermissionMode } satisfies TeamPermissionReceipt);
+            } });
+          return { ...tree, workerPermissionMode };
         }
         const worker = this.options.store.getCollaborationWorker(text(request.workerId));
         if (!goal || worker.goalId !== goal.id || !worker.sessionId || worker.sessionGeneration === undefined) failure("PERMISSION_DENIED", "The worker is not owned by this plugin task.");
@@ -783,21 +892,35 @@ export function assertExtensionWorkerPlan(store: OperationalStore, leadSessionId
   const extra = config?.targetId ? store.getTarget(config.targetId) : undefined;
   const child = relative(root, directory), within = !isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`);
   const backend = store.getBackend(target.descriptor.backendId).descriptor, model = backend.models.find(value => value.providerId === input.route.providerId && value.modelId === input.route.modelId);
+  const ceiling = allowedExtensionWorkerPermissionCeiling(lead.descriptor.permissionMode, config);
+  const goal = store.findActiveCollaborationGoalByLeadSession(leadSessionId);
+  const teamPermission = store.findSetting<TeamPermissionReceipt>("service", TEAM_PERMISSIONS, leadSessionId)?.value;
+  const effectiveWorkerCeiling = ceiling === undefined ? undefined
+    : goal && teamPermission?.version === 1 && teamPermission.goalId === goal.id
+      ? (isWorkerPermissionMode(teamPermission.workerPermissionMode) && permissionAllowed(teamPermission.workerPermissionMode, ceiling) ? teamPermission.workerPermissionMode : undefined)
+      : ceiling;
+  const backendPermissionModes = backend.capabilities.get("permission.modes");
+  const workerModeSupported = backendPermissionModes === undefined
+    || (backendPermissionModes.supported && (!backendPermissionModes.options || backendPermissionModes.options.includes(input.route.permissionMode)));
   if (!receipt || receipt.revoked || !target.descriptor.trusted || target.descriptor.remoteWorkspace || !store.getTarget(lead.descriptor.targetId).descriptor.trusted
     || !within && (!extra?.descriptor.trusted || extra.descriptor.remoteWorkspace || realpathSync(extra.descriptor.workspaceRoot) !== directory)
     || !model || !modelRoutingEnabled(store, backend.id, model.providerId, model.modelId) || input.route.effort && !model.thinkingLevels.includes(input.route.effort)
-    || input.route.fastMode && (input.route.fastMode === "ultrafast" ? model.supportsUltrafastMode !== true : model.supportsFastMode !== true) || input.route.permissionMode !== "auto" || input.route.planMode || config?.permissionMode !== "auto") return failure("PERMISSION_DENIED", "The worker request exceeds the plugin's directory, model or permission policy.");
+    || input.route.fastMode && (input.route.fastMode === "ultrafast" ? model.supportsUltrafastMode !== true : model.supportsFastMode !== true)
+    || effectiveWorkerCeiling === undefined || !isWorkerPermissionMode(input.route.permissionMode) || !permissionAllowed(input.route.permissionMode, effectiveWorkerCeiling)
+    || !workerModeSupported || input.route.planMode || lead.descriptor.planMode) {
+    return failure("PERMISSION_DENIED", "The worker request exceeds the plugin's directory, model or permission policy.");
+  }
   if (!plan) return false;
   if (!item || registered?.settledLabels?.includes(input.label) || item.targetId !== input.route.targetId
     || target.descriptor.backendId !== item.route.backendId || input.route.providerId !== item.route.providerId || input.route.modelId !== item.route.modelId
-    || input.route.effort !== item.route.effort || input.route.fastMode !== item.route.fastMode || input.route.permissionMode !== "auto" || input.route.planMode
+    || input.route.effort !== item.route.effort || input.route.fastMode !== item.route.fastMode
+    || !isWorkerPermissionMode(input.route.permissionMode) || !permissionAllowed(input.route.permissionMode, effectiveWorkerCeiling) || input.route.planMode
     || target.revision.toString() !== item.targetRevision
     || teamScope(lead) !== plan.scope || directoryPreference(config) !== plan.preferences || plan.directories.some(directory => {
       const approved = store.getTarget(directory.targetId);
       return !approved.descriptor.trusted || approved.descriptor.remoteWorkspace || approved.revision.toString() !== directory.revision
         || realpathSync(directory.targetId === lead.descriptor.targetId && lead.descriptor.worktree ? lead.descriptor.worktree.path : approved.descriptor.workspaceRoot) !== directory.root;
     })) failure("PERMISSION_DENIED", "The worker request does not match the plugin's registered task plan and permission policy.");
-  const goal = store.findActiveCollaborationGoalByLeadSession(leadSessionId);
   if (goal && store.listCollaborationWorkers({ goalId: goal.id }).filter(worker => worker.id !== input.existingWorkerId && !worker.runtimeReleased && !["archived", "stopped"].includes(worker.status)).length >= plan.concurrency) failure("TASK_BUSY", "The registered plugin team concurrency is exhausted.");
   if (!goal || goal.id !== input.goalId || input.existingWorkerId !== undefined || goal.maximumWorkers !== plan.concurrency) return false;
   const creation = store.findOperation<{ readonly goalId: string }>(extensionTeamOperationId(receipt.installation, leadSessionId));

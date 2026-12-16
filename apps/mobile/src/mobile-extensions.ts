@@ -216,7 +216,8 @@ export interface MobileExtensionTransport {
   getTaskPreferences?(expected: MobileExtension, signal: AbortSignal): Promise<import("@joko/contracts").ExtensionTaskPreferences>;
   retryTaskWriteAccess?(expected: MobileExtension, taskId: string, signal: AbortSignal): MobileExtensionTaskWriteRetry;
   setTaskPreferences?(expected: MobileExtension, preferences: import("@joko/contracts").ExtensionTaskPreferences, model: import("@joko/contracts").ExtensionTaskRoute | undefined,
-    permissionMode: import("@joko/contracts").PermissionMode, signal: AbortSignal): Promise<import("@joko/contracts").ExtensionTaskPreferences>;
+    permissionMode: import("@joko/contracts").PermissionMode, signal: AbortSignal,
+    workerPermissionMode?: import("@joko/contracts").PermissionMode): Promise<import("@joko/contracts").ExtensionTaskPreferences>;
   readonly ownerKey: string;
   readonly packageReceiptRevision?: number;
   readonly pending: readonly MobileExtensionPendingMutation[];

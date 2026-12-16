@@ -72,3 +72,30 @@ it("keeps explicit permission recovery available after preference opt-out and se
   await act(async () => button.click());
   expect(f.api.retryWriteAccess).toHaveBeenCalledWith({ extensionId: "plugin", taskId: "task-write" }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
 });
+it("requires explicit confirmation before saving full access and sends workerPermissionMode", async () => {
+  const update = vi.fn<ExtensionTaskApi["updatePreferences"]>(async () => create(ExtensionTaskServiceUpdatePreferencesResponseSchema, {
+    preferences: { ...preferences(), permissionMode: PermissionMode.BYPASS_PERMISSIONS, workerPermissionMode: PermissionMode.AUTO, revision: create(RevisionSchema, { value: 2n }) }
+  }));
+  const f = await render({ updatePreferences: update });
+  const selects = [...f.container.querySelectorAll("select")];
+  const permissionSelect = selects.find(select => select.textContent?.includes(translate("en", "extensions.tasks.fullAccess")))!;
+  await act(async () => { permissionSelect.value = String(PermissionMode.BYPASS_PERMISSIONS); permissionSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+  const workerSelect = [...f.container.querySelectorAll("select")].find(select => select.textContent?.includes(translate("en", "extensions.tasks.followTaskPermission")))!;
+  await act(async () => { workerSelect.value = String(PermissionMode.AUTO); workerSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => { f.container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(update).not.toHaveBeenCalled();
+  const dialog = document.body.querySelector("[role='alertdialog']");
+  expect(dialog).not.toBeNull();
+  const cancel = [...dialog!.querySelectorAll("button")].find(button => button.textContent === translate("en", "common.cancel"))!;
+  await act(async () => cancel.click());
+  expect(update).not.toHaveBeenCalled();
+  await act(async () => { f.container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  const confirm = [...document.body.querySelector("[role='alertdialog']")!.querySelectorAll("button")]
+    .find(button => button.textContent === `${translate("en", "common.enable")} ${translate("en", "permission.full")}`)!;
+  await act(async () => confirm.click());
+  expect(update).toHaveBeenCalledOnce();
+  expect(update.mock.calls[0]?.[0]).toMatchObject({
+    permissionMode: PermissionMode.BYPASS_PERMISSIONS,
+    workerPermissionMode: PermissionMode.AUTO
+  });
+});

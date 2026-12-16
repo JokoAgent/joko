@@ -339,6 +339,32 @@ describe("MobileExtensionsScreen", () => {
     expect(setTaskPreferences).toHaveBeenCalledExactlyOnceWith(mail, preferences, expect.objectContaining(other), PermissionMode.ACCEPT_EDITS, expect.any(AbortSignal));
   });
 
+  it("requires explicit confirmation on mobile before saving full access and forwards workerPermissionMode", async () => {
+    native.alert.mockReset();
+    const model = { backendId: "pi", providerId: "local", modelId: "pi-model" };
+    const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: mail.extensionId, revision: { value: 9n },
+      showPreferences: true, tasksAvailable: true, permissionMode: PermissionMode.ASK, model,
+      models: [{ name: "Pi model", route: model }] });
+    const setTaskPreferences = vi.fn<NonNullable<MobileExtensionTransport["setTaskPreferences"]>>(async () => create(ExtensionTaskPreferencesSchema, {
+      ...preferences, permissionMode: PermissionMode.BYPASS_PERMISSIONS, workerPermissionMode: PermissionMode.AUTO
+    }));
+    await render({ ...transport(), getTaskPreferences: async () => preferences, setTaskPreferences });
+    await press("View Mail");
+    const buttons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[testid="extensions.task-preferences"] button'));
+    await act(async () => { buttons().find(button => button.textContent === "Full access")!.click(); });
+    const autoButtons = buttons().filter(button => button.textContent === "Automatic approval");
+    await act(async () => { autoButtons[autoButtons.length - 1]!.click(); });
+    await act(async () => { buttons().find(button => button.textContent === "Save")!.click(); });
+    expect(setTaskPreferences).not.toHaveBeenCalled();
+    expect(native.alert).toHaveBeenCalledOnce();
+    const confirmAction = (native.alert.mock.calls[0]?.[2] as Array<{ text?: string; onPress?: () => void }>)
+      .find(item => item.text === "Enable Full access");
+    await act(async () => { confirmAction!.onPress!(); });
+    expect(setTaskPreferences).toHaveBeenCalledExactlyOnceWith(
+      mail, preferences, expect.objectContaining(model), PermissionMode.BYPASS_PERMISSIONS, expect.any(AbortSignal), PermissionMode.AUTO
+    );
+  });
+
   it("presents the active plugin permission retry in the installed Extension detail", async () => {
     const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: mail.extensionId, showPreferences: false,
       writeRequests: [{ taskId: "plugin-task", title: "Mail review", mode: PermissionMode.AUTO }] });

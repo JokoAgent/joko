@@ -20873,20 +20873,27 @@ export class SessionHost {
 
   /** Plugin permission requests use the existing owner interaction channel;
    * declaring a task capability or hiding a task never grants Auto. */
-  async authorizeExtensionTaskWrite(sessionId: string, signal: AbortSignal, assertCurrent: () => void, mode: "acceptEdits" | "auto"): Promise<void> {
+  async authorizeExtensionTaskWrite(sessionId: string, signal: AbortSignal, assertCurrent: () => void, mode: "acceptEdits" | "auto" | "bypassPermissions"): Promise<void> {
     assertCurrent(); signal.throwIfAborted(); this.assertSessionLifecycleIdle(sessionId);
     const stored = this.#store.getSession(sessionId), target = this.targetForSession(stored);
     if (stored.descriptor.planMode || this.isReviewReadOnlySession(sessionId)) throw new StoreError("Exit read-only planning before requesting plugin write access.");
     const context = this.makeContext(sessionId, target, stored.descriptor.binding.generation, stored.descriptor.binding);
-    const decision = await context.requestInteraction({ id: `extension-write-${randomUUID()}`, kind: "permission", title: mode === "auto" ? "Allow this plugin task to use automatic approval?" : "Allow this plugin task to accept file edits?",
-      toolName: "plugin_managed_task", summary: mode === "auto" ? "This changes this task and the plugin's task permission preference. Actions are reviewed against its host-registered delegated scope and current owner instructions."
-        : "This lets this unstarted task accept file edits. Commands and external actions still require confirmation. The plugin's task permission preference is updated if needed.", risk: "high", choices: ["allow_once", "deny_once"] }, { signal });
+    const title = mode === "bypassPermissions" ? "Allow this plugin task to use full access?"
+      : mode === "auto" ? "Allow this plugin task to use automatic approval?"
+        : "Allow this plugin task to accept file edits?";
+    const summary = mode === "bypassPermissions"
+      ? "This is not an OS sandbox. This changes this task and the plugin's task permission preference so commands, file changes, and tools run without per-action confirmation."
+      : mode === "auto"
+        ? "This changes this task and the plugin's task permission preference. Actions are reviewed against its host-registered delegated scope and current owner instructions."
+        : "This lets this unstarted task accept file edits. Commands and external actions still require confirmation. The plugin's task permission preference is updated if needed.";
+    const decision = await context.requestInteraction({ id: `extension-write-${randomUUID()}`, kind: "permission", title,
+      toolName: "plugin_managed_task", summary, risk: "high", choices: ["allow_once", "deny_once"] }, { signal });
     assertCurrent(); signal.throwIfAborted(); this.assertSessionLifecycleIdle(sessionId);
     if (!(decision.kind === "confirmed" && decision.confirmed || decision.kind === "selected" && decision.value === "allow_once")) throw new StoreError("Plugin task write access was not approved.");
   }
 
   /** Holds dispatch until the approved policy is committed or the original native policy is safe to use. */
-  async applyApprovedExtensionTaskWrite(sessionId: string, mode: "acceptEdits" | "auto", assertCurrent: (binding?: NativeSessionBinding) => void,
+  async applyApprovedExtensionTaskWrite(sessionId: string, mode: "acceptEdits" | "auto" | "bypassPermissions", assertCurrent: (binding?: NativeSessionBinding) => void,
     commit: (store: OperationalStore, binding: NativeSessionBinding) => void): Promise<void> {
     await this.#withSessionRuntimeControlLock(sessionId, async () => {
       assertCurrent(); this.assertSessionLifecycleIdle(sessionId);

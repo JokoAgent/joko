@@ -3,7 +3,34 @@ import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { ConnectionManager } from "./connection-manager.js";
-import { ExtensionTaskFailure, type ExtensionTaskFailureCode, type ExtensionTasks } from "./extension-tasks.js";
+import {
+  ExtensionTaskFailure,
+  type ExtensionTaskFailureCode,
+  type ExtensionTaskPermissionMode,
+  type ExtensionTaskWorkerPermissionMode,
+  type ExtensionTasks
+} from "./extension-tasks.js";
+
+function toProtoPermissionMode(mode: ExtensionTaskPermissionMode): contract.PermissionMode {
+  if (mode === "bypassPermissions") return contract.PermissionMode.BYPASS_PERMISSIONS;
+  if (mode === "auto") return contract.PermissionMode.AUTO;
+  if (mode === "acceptEdits") return contract.PermissionMode.ACCEPT_EDITS;
+  return contract.PermissionMode.ASK;
+}
+
+function fromProtoPermissionMode(mode: contract.PermissionMode): ExtensionTaskPermissionMode | undefined {
+  if (mode === contract.PermissionMode.BYPASS_PERMISSIONS) return "bypassPermissions";
+  if (mode === contract.PermissionMode.AUTO) return "auto";
+  if (mode === contract.PermissionMode.ACCEPT_EDITS) return "acceptEdits";
+  if (mode === contract.PermissionMode.ASK) return "ask";
+  return undefined;
+}
+
+function fromProtoWorkerPermissionMode(mode: contract.PermissionMode): ExtensionTaskWorkerPermissionMode | undefined {
+  if (mode === contract.PermissionMode.BYPASS_PERMISSIONS) return "bypassPermissions";
+  if (mode === contract.PermissionMode.AUTO) return "auto";
+  return undefined;
+}
 
 const taskFailureCodes: Readonly<Record<ExtensionTaskFailureCode, Code>> = {
   HOST_NOT_READY: Code.Unavailable, IDEMPOTENCY_CONFLICT: Code.AlreadyExists, INVALID_REQUEST: Code.InvalidArgument,
@@ -29,19 +56,27 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
   };
   const state = (id: string, value: ReturnType<ExtensionTasks["preferences"]>) => create(contract.ExtensionTaskPreferencesSchema, {
     extensionId: id, revision: { value: value.revision }, model: value.config.model && { ...value.config.model, ...contract.encodeModelSpeed(value.config.model.fastMode) }, targetId: value.config.targetId,
-    permissionMode: value.config.permissionMode === "auto" ? contract.PermissionMode.AUTO : value.config.permissionMode === "acceptEdits" ? contract.PermissionMode.ACCEPT_EDITS : contract.PermissionMode.ASK,
+    permissionMode: toProtoPermissionMode(value.config.permissionMode),
+    ...(value.config.workerPermissionMode === undefined ? {} : { workerPermissionMode: toProtoPermissionMode(value.config.workerPermissionMode) }),
     showPreferences: value.show, tasksAvailable: value.tasks, models: value.models.map(model => ({ ...model, route: { ...model.route, ...contract.encodeModelSpeed(model.route.fastMode) }, efforts: [...model.efforts] })),
     directories: value.targets.map(target => ({ targetId: target.id, name: target.displayName, backendId: target.backendId })),
-    writeRequests: value.writeRequests.map(request => ({ ...request, mode: request.mode === "auto" ? contract.PermissionMode.AUTO : contract.PermissionMode.ACCEPT_EDITS }))
+    writeRequests: value.writeRequests.map(request => ({ ...request, mode: toProtoPermissionMode(request.mode) }))
   });
   return {
     getPreferences: (request, context) => withOwner(context, owned => ({ preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId)) })),
     updatePreferences: (request, context) => withOwner(context, owned => {
-      if (!request.expectedRevision || ![contract.PermissionMode.ASK, contract.PermissionMode.ACCEPT_EDITS, contract.PermissionMode.AUTO].includes(request.permissionMode)) throw new ConnectError("A settings revision and supported permission mode are required.", Code.InvalidArgument);
+      const permissionMode = fromProtoPermissionMode(request.permissionMode);
+      if (!request.expectedRevision || permissionMode === undefined) throw new ConnectError("A settings revision and supported permission mode are required.", Code.InvalidArgument);
+      let workerPermissionMode: ExtensionTaskWorkerPermissionMode | undefined;
+      if (request.workerPermissionMode !== undefined && request.workerPermissionMode !== contract.PermissionMode.UNSPECIFIED) {
+        workerPermissionMode = fromProtoWorkerPermissionMode(request.workerPermissionMode);
+        if (workerPermissionMode === undefined) throw new ConnectError("Worker permission mode must be Auto or Full access.", Code.InvalidArgument);
+      }
       const result = owned.tasks.updatePreferences(request.extensionId, request.expectedRevision.value, {
         ...(request.model ? { model: { backendId: request.model.backendId, providerId: request.model.providerId, modelId: request.model.modelId,
           ...(request.model.effort === undefined ? {} : { effort: request.model.effort }), fastMode: contract.decodeModelSpeed(request.model) } } : {}), ...(request.targetId === undefined ? {} : { targetId: request.targetId }),
-        permissionMode: request.permissionMode === contract.PermissionMode.AUTO ? "auto" : request.permissionMode === contract.PermissionMode.ACCEPT_EDITS ? "acceptEdits" : "ask"
+        permissionMode,
+        ...(workerPermissionMode === undefined ? {} : { workerPermissionMode })
       }, owned.assertCurrent);
       return { preferences: state(request.extensionId, result) };
     }),

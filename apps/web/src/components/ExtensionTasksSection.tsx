@@ -4,7 +4,7 @@ import type { AppController } from "../controller.js";
 import type { ExtensionCatalogEntryView } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { InteractionDialog } from "./InteractionDialog.js";
-import { Button, CheckboxControl } from "./ui.js";
+import { Button, Modal } from "./ui.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import "./extension-network.css";
 
@@ -14,6 +14,8 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
 }): JSX.Element | null {
   const [state, setState] = useState<ExtensionTaskPreferences>(), [background, setBackground] = useState<ExtensionBackgroundTask[]>([]);
   const [model, setModel] = useState<ExtensionTaskRoute>(), [targetId, setTargetId] = useState<string>(), [permission, setPermission] = useState(PermissionMode.ASK);
+  const [workerPermission, setWorkerPermission] = useState<PermissionMode>();
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(false), [refresh, setRefresh] = useState(0);
   const [retry, setRetry] = useState<{ readonly taskId: string; readonly existingIds: ReadonlySet<string> }>();
   const controllerRef = useRef(controller);
@@ -26,6 +28,8 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
     void api.getPreferences({ extensionId: extension.id }, { signal }).then(result => {
       if (signal.aborted || !result.preferences) return;
       setState(result.preferences); setModel(result.preferences.model); setTargetId(result.preferences.targetId); setPermission(result.preferences.permissionMode);
+      setWorkerPermission(result.preferences.workerPermissionMode === PermissionMode.AUTO || result.preferences.workerPermissionMode === PermissionMode.BYPASS_PERMISSIONS ? result.preferences.workerPermissionMode : undefined);
+      setConfirmFullAccess(false);
     }).catch(() => { if (!signal.aborted) setState(undefined); });
     void api.listBackgroundTasks({ extensionId: extension.id }, { signal }).then(result => { if (!signal.aborted) setBackground(result.tasks); })
       .catch(() => { if (!signal.aborted) setError(true); });
@@ -43,12 +47,31 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
     try { await work(); lifetime.abort.signal.throwIfAborted(); } catch { if (!lifetime.abort.signal.aborted) setError(true); }
     finally { lifetime.busy = false; if (!lifetime.abort.signal.aborted) setBusy(false); }
   };
-  return <section className="extension-network" aria-label={t("extensions.tasks.title")}>
-    {selected?.showPreferences && <form onSubmit={event => { event.preventDefault(); void run(async () => {
+  const effectiveWorkerPermission = permission === PermissionMode.BYPASS_PERMISSIONS
+    ? (workerPermission === PermissionMode.AUTO || workerPermission === PermissionMode.BYPASS_PERMISSIONS ? workerPermission : undefined)
+    : permission === PermissionMode.AUTO
+      ? (workerPermission === PermissionMode.AUTO ? PermissionMode.AUTO : undefined)
+      : undefined;
+  const savePreferences = () => {
+    if (!selected) return;
+    void run(async () => {
       const api = controller.extensionTaskApi?.(); if (!api) throw new Error("Connection unavailable.");
-      const result = await api.updatePreferences({ extensionId: extension.id, expectedRevision: selected.revision, model, targetId, permissionMode: permission }, { signal: lifetime.abort.signal });
-      lifetime.abort.signal.throwIfAborted(); setState(result.preferences);
-    }); }}>
+      const result = await api.updatePreferences({ extensionId: extension.id, expectedRevision: selected.revision, model, targetId, permissionMode: permission,
+        ...(effectiveWorkerPermission === undefined ? {} : { workerPermissionMode: effectiveWorkerPermission }) }, { signal: lifetime.abort.signal });
+      lifetime.abort.signal.throwIfAborted();
+      setConfirmFullAccess(false);
+      setState(result.preferences);
+    });
+  };
+  const needsFullAccessConfirmation = selected !== undefined
+    && ((permission === PermissionMode.BYPASS_PERMISSIONS && selected.permissionMode !== PermissionMode.BYPASS_PERMISSIONS)
+      || (effectiveWorkerPermission === PermissionMode.BYPASS_PERMISSIONS && selected.workerPermissionMode !== PermissionMode.BYPASS_PERMISSIONS));
+  return <section className="extension-network" aria-label={t("extensions.tasks.title")}>
+    {selected?.showPreferences && <form onSubmit={event => {
+      event.preventDefault();
+      if (needsFullAccessConfirmation) { setConfirmFullAccess(true); return; }
+      savePreferences();
+    }}>
       <h3>{t("extensions.tasks.title")}</h3>
       <label><span>{t("extensions.tasks.model")}</span><select value={model ? routeKey(model) : ""} disabled={disabled || busy} onChange={event => {
         setModel(selected.models.find(item => item.route && routeKey(item.route) === event.target.value)?.route);
@@ -59,10 +82,35 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
           disabled={disabled || busy} t={t} onChange={speed => setModel({ ...model, ...encodeModelSpeed(speed) })} /></>}
       {selected.tasksAvailable && <><label><span>{t("extensions.tasks.directory")}</span><select value={targetId ?? ""} disabled={disabled || busy} onChange={event => setTargetId(event.target.value || undefined)}>
         <option value="">{t("extensions.tasks.privateDirectory")}</option>{selected.directories.filter(item => !model || item.backendId === model.backendId).map(item => <option key={item.targetId} value={item.targetId}>{item.name}</option>)}</select></label>
-        <label><span>{t("extensions.tasks.permission")}</span><select value={permission} disabled={disabled || busy} onChange={event => setPermission(Number(event.target.value))}>
-          <option value={PermissionMode.ASK}>{t("extensions.tasks.ask")}</option><option value={PermissionMode.ACCEPT_EDITS}>{t("extensions.tasks.acceptEdits")}</option><option value={PermissionMode.AUTO}>{t("extensions.tasks.auto")}</option></select></label></>}
+        <label><span>{t("extensions.tasks.permission")}</span><select value={permission} disabled={disabled || busy} onChange={event => {
+          const next = Number(event.target.value) as PermissionMode;
+          setPermission(next);
+          if (next !== PermissionMode.AUTO && next !== PermissionMode.BYPASS_PERMISSIONS) setWorkerPermission(undefined);
+          else if (next === PermissionMode.AUTO && workerPermission === PermissionMode.BYPASS_PERMISSIONS) setWorkerPermission(PermissionMode.AUTO);
+        }}>
+          <option value={PermissionMode.ASK}>{t("extensions.tasks.ask")}</option>
+          <option value={PermissionMode.ACCEPT_EDITS}>{t("extensions.tasks.acceptEdits")}</option>
+          <option value={PermissionMode.AUTO}>{t("extensions.tasks.auto")}</option>
+          <option value={PermissionMode.BYPASS_PERMISSIONS}>{t("extensions.tasks.fullAccess")}</option>
+        </select></label>
+        {(permission === PermissionMode.AUTO || permission === PermissionMode.BYPASS_PERMISSIONS) && <label><span>{t("extensions.tasks.workerPermission")}</span><select value={effectiveWorkerPermission ?? ""} disabled={disabled || busy} onChange={event => {
+          setWorkerPermission(event.target.value ? Number(event.target.value) as PermissionMode : undefined);
+        }}>
+          <option value="">{t("extensions.tasks.followTaskPermission")}</option>
+          <option value={PermissionMode.AUTO}>{t("extensions.tasks.auto")}</option>
+          {permission === PermissionMode.BYPASS_PERMISSIONS && <option value={PermissionMode.BYPASS_PERMISSIONS}>{t("extensions.tasks.fullAccess")}</option>}
+        </select></label>}</>}
       <Button type="submit" disabled={disabled || busy}>{t("common.save")}</Button>
     </form>}
+    <Modal danger open={confirmFullAccess} title={t("permission.full")} description={t("permission.fullHelp")} dialogRole="alertdialog" size="small" onClose={() => setConfirmFullAccess(false)}>
+      <div className="risk-confirmation">
+        <p>{t("permission.fullHelp")}</p>
+        <div className="modal__actions">
+          <Button onClick={() => setConfirmFullAccess(false)}>{t("common.cancel")}</Button>
+          <Button tone="danger" disabled={disabled || busy} onClick={savePreferences}>{t("common.enable")} {t("permission.full")}</Button>
+        </div>
+      </div>
+    </Modal>
     {!!selected?.writeRequests.length && <section aria-label={t("extensions.tasks.retryPermission")}><h3>{t("extensions.tasks.retryPermission")}</h3>
       {selected.writeRequests.map(request => <div className="extension-network__row" key={request.taskId}><strong>{request.title}</strong>
         <Button disabled={disabled || busy} onClick={() => { void run(async () => {
