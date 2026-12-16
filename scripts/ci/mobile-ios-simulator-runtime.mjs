@@ -9,7 +9,8 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
-  locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, readUiTestSummary, recoverSimulatorApplicationLaunch,
+  locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
+  readUiTestSummary, recoverSimulatorApplicationLaunch,
   simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
 const exec = promisify(execFile);
@@ -488,7 +489,6 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
-const pairedDraftPhases = ["first", "second", "routes", "clear", "reply"];
 const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 const protectedPdfRunPhases = ["before", "after"];
 
@@ -684,7 +684,6 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const pdfScreenshots = ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"];
   const modelPickerScreenshots = ["14-task-model-favorites", "15-new-task-model-favorites"];
   const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result", "17-cross-project-original-task-opened"];
-  const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-cleared"];
   const runtimeHandoffScreenshot = "original-runtime-handoff";
   const runtimeHandoffClosedScreenshot = "original-runtime-handoff-closed";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
@@ -923,8 +922,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         && externalImportScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const pairedDraftObservations = workspacePdf?.pairedDraftObservations();
     const pairedDraft = pairedDraftObservations === undefined ? undefined : { observations: pairedDraftObservations,
-      passed: pairedDraftPhases.every(phase => pairedDraftObservations[phase]?.verified === true)
-        && pairedDraftScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
+      passed: pairedDraftVerified(pairedDraftObservations, steps) };
     const groupPhotoObservations = workspacePdf?.groupPhotoObservations();
     const groupPhoto = groupPhotoObservations === undefined ? undefined : { observations: groupPhotoObservations,
       passed: groupPhotoPhases.every(phase => groupPhotoObservations[phase]?.verified === "true")

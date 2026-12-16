@@ -7,6 +7,14 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
+export const pairedDraftPhases = ["first", "second", "routes", "clear", "reply"];
+export const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-routes", "13-paired-draft-cleared"];
+
+export function pairedDraftVerified(observations, steps) {
+  return pairedDraftPhases.every(phase => observations[phase]?.verified === true)
+    && pairedDraftScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
+
 export async function prepareSimulatorService(run, record) {
   const args = ["simctl", "list", "runtimes", "--json"];
   const timeoutMs = 120_000;

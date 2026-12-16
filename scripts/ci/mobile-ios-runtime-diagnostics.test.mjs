@@ -3,8 +3,19 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
 import { assertNoNotificationStartupError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
-  parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
+  pairedDraftScreenshots, pairedDraftVerified, parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+
+test("requires the iOS draft reference chips frame and the paired node's readback of all revisions", () => {
+  const steps = ["first", "second", "routes", "cleared"].map(phase => ({ name: `13-paired-draft-${phase}`, screenshotExported: true }));
+  const observations = Object.fromEntries(["first", "second", "routes", "clear", "reply"].map(phase => [phase, { verified: true }]));
+  assert.deepEqual(pairedDraftScreenshots, steps.map(step => step.name));
+  assert.equal(pairedDraftVerified(observations, steps), true);
+  for (const step of steps) assert.equal(pairedDraftVerified(observations, steps.filter(item => item !== step)), false);
+  for (const phase of Object.keys(observations)) {
+    assert.equal(pairedDraftVerified({ ...observations, [phase]: { verified: false } }, steps), false);
+  }
+});
 
 test("repeats the same Simulator service read only once after its exact command timeout", async () => {
   const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT", status: null, signal: "SIGTERM" });
