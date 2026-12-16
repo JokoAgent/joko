@@ -1099,6 +1099,7 @@ export interface RunDescriptor {
   readonly sessionId: SessionId;
   readonly source: "user" | "schedule" | "system";
   readonly state: RunState;
+  readonly terminalReason?: "refused";
   readonly parentRunId?: RunId;
   readonly activeAttemptId?: AttemptId;
   readonly createdAt: UnixMillis;

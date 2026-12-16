@@ -13,6 +13,10 @@ const errorCodes = new Set([
   "output_sensitive", "reasoning_extraction"
 ]);
 
+export function isSafetyRefusalCode(code: unknown): boolean {
+  return typeof code === "string" && ["CONTENT_POLICY", "CONTENT_FILTER", "POLICY_VIOLATION"].includes(code.trim().toUpperCase());
+}
+
 export function isProviderRefusalStop(value: unknown): boolean {
   return typeof value === "string" && stopReasons.has(value.trim().toLowerCase());
 }

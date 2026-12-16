@@ -138,7 +138,7 @@ export class PartnerSessionTaskGroupPublisher {
     }
     const messages = contract.partnerNetworkMessages(this.port.locale?.() ?? "en");
     const label = status === "completed" ? messages.taskCompleted : status === "timed-out" ? messages.taskTimedOut : status === "cancelled" ? messages.taskCancelled
-      : status === "failed" ? messages.taskFailed : status === "waiting" ? messages.taskWaiting : messages.taskRunning;
+      : status === "refused" ? messages.taskRefused : status === "failed" ? messages.taskFailed : status === "waiting" ? messages.taskWaiting : messages.taskRunning;
     const fallback = `${task.title} — ${label}`;
     const job: Delivery = { version: 1, id, taskId: task.id, execution: task.execution, kind, origin: task.group, text: text || fallback, fallback,
       card: { taskId: task.id, homeServerId: this.port.homeServerId(), ownerId: task.group.ownerId, actorId: task.group.actorId,

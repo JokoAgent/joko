@@ -60,7 +60,7 @@ export type PartnerSessionTaskReceipt = {
   readonly title: string;
 } & (
   | { readonly status: "preparing" }
-  | { readonly status: "completed" | "failed" | "cancelled" | "timed-out";
+  | { readonly status: "completed" | "failed" | "cancelled" | "timed-out" | "refused";
       readonly taskSessionId?: string; readonly result?: string; readonly error?: string }
 );
 

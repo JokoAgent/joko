@@ -991,6 +991,97 @@ describe("Partner independent Session tasks", () => {
       await expect(anonymous.syncAppDefaultModel({ uiOwnerId: owner, current: primaryWire })).rejects.toThrow();
     } finally { abort.abort(); await server.close(); }
   });
+  it("settles safety policy refusals as refused, skips fallback routes, and delivers a non-actionable receipt for both CONTENT_POLICY errors and refusal stopReason", async () => {
+    const f = await fixture(0);
+    await f.partners.updatePartner(f.partner.id, f.partner.revision, {
+      capabilities: {
+        modelChain: [f.partner.capabilities.modelChain[0]!, f.route],
+        permissionMode: "ask",
+        planMode: false
+      }
+    });
+    const originalSend = f.primary.send.bind(f.primary);
+    const sendSpy = vi.spyOn(f.primary, "send");
+
+    // 1. ACP/Codex/Claude CONTENT_POLICY refusal with stateMayHaveChanged: true must become "refused" (never "unknown" or fallback).
+    sendSpy.mockImplementation(async (input, context) => {
+      if (context.sessionId === f.parent) return originalSend(input, context);
+      if (input.text.includes("Blocked by provider policy")) {
+        await context.emit({ type: "run_state", state: "running" });
+        await context.emit({
+          type: "error",
+          terminal: true,
+          error: {
+            code: "CONTENT_POLICY",
+            message: "Raw upstream provider policy detail",
+            phase: "stream",
+            retryable: false,
+            stateMayHaveChanged: true,
+            recovery: ""
+          }
+        });
+        await context.emit({ type: "done", outcome: "failed" });
+        return;
+      }
+      if (input.text.includes("Blocked in Responses stream")) {
+        await context.emit({ type: "run_state", state: "running" });
+        await context.emit({
+          type: "message_complete",
+          role: "assistant",
+          blocks: [{ kind: "text", text: "I cannot assist with that." }],
+          stopReason: "refusal",
+          nativeHistory: {}
+        });
+        await context.emit({ type: "done", outcome: "completed" });
+        return;
+      }
+      return originalSend(input, context);
+    });
+    const acpTask = await f.tasks.start(f.parent, "task:refused-acp", { instruction: "Blocked by provider policy" }, () => undefined);
+    await vi.waitFor(() => {
+      const current = f.tasks.list(f.partner.id).find(row => row.id === acpTask.id);
+      expect(current?.status).toBe("refused");
+      expect(current?.deliveredExecution).toBe(1);
+    });
+    const acpRecord = f.tasks.list(f.partner.id).find(row => row.id === acpTask.id)!;
+    expect(acpRecord.error).toBe("The model provider blocked this response under its safety policy.");
+    expect(f.store.getRun(acpRecord.runId!).descriptor.terminalReason).toBe("refused");
+    expect(f.secondary.inputs).toHaveLength(0);
+    expect(f.tasks.inspectRoute(f.parent, acpTask.id).next).toBeUndefined();
+    const acpReceipts = f.store.listEvents({ sessionId: f.parent })
+      .flatMap(event => event.payload.type === "partner_session_task_receipt" && event.payload.receipt.taskId === acpTask.id ? [event.payload.receipt] : []);
+    expect(acpReceipts).toEqual([
+      expect.objectContaining({ taskId: acpTask.id, execution: 1, status: "preparing" }),
+      expect.objectContaining({ taskId: acpTask.id, execution: 1, status: "refused", taskSessionId: acpRecord.sessionId })
+    ]);
+    let acpParentReturn: (typeof f.primary.inputs)[number] | undefined;
+    await vi.waitFor(() => {
+      acpParentReturn = f.primary.inputs.find(input => input.context.sessionId === f.parent && input.input.text.includes(acpTask.id));
+      expect(acpParentReturn).toBeDefined();
+    });
+    expect(acpParentReturn!.input.text).toContain("informational only; do not retry, replay, or start another task");
+    expect(acpParentReturn!.input.text).toContain('"status":"refused"');
+    expect(acpParentReturn!.input.text).not.toContain("Raw upstream provider policy detail");
+
+    // 2. Responses completion with stopReason: "refusal" also settles as "refused" with a non-actionable receipt.
+    const responsesTask = await f.tasks.start(f.parent, "task:refused-responses", { instruction: "Blocked in Responses stream" }, () => undefined);
+    await vi.waitFor(() => {
+      const current = f.tasks.list(f.partner.id).find(row => row.id === responsesTask.id);
+      expect(current?.status).toBe("refused");
+      expect(current?.deliveredExecution).toBe(1);
+    });
+    expect(f.secondary.inputs).toHaveLength(0);
+    expect(f.tasks.inspectRoute(f.parent, responsesTask.id).next).toBeUndefined();
+    let responsesParentReturn: (typeof f.primary.inputs)[number] | undefined;
+    await vi.waitFor(() => {
+      responsesParentReturn = f.primary.inputs.find(input => input.context.sessionId === f.parent && input.input.text.includes(responsesTask.id));
+      expect(responsesParentReturn).toBeDefined();
+    });
+    expect(responsesParentReturn!.input.text).toContain("informational only; do not retry, replay, or start another task");
+    expect(responsesParentReturn!.input.text).toContain('"status":"refused"');
+    expect(contract.partnerSessionTaskReceiptLabel("en", "refused")).toBe("Blocked by safety policy");
+    expect(contract.partnerSessionTaskReceiptLabel("zh-CN", "refused")).toBe("安全策略已拦截");
+  });
 });
 async function fixture(streamDelayMs = 30_000, appDefaultModel?: () => SessionRuntimeProfile | undefined, primaryAdapterKind?: "pi") {
   const root = mkdtempSync(join(tmpdir(), "joko-session-task-")), managed = join(root, "managed"), project = join(root, "project"); mkdirSync(managed); mkdirSync(project);

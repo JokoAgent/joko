@@ -6,7 +6,8 @@ import { PartnerSessionTaskError, type PartnerSessionTaskManager, type PartnerSe
 
 const statuses = { preparing: contract.PartnerSessionTaskStatus.PREPARING, queued: contract.PartnerSessionTaskStatus.QUEUED,
   running: contract.PartnerSessionTaskStatus.RUNNING, waiting: contract.PartnerSessionTaskStatus.WAITING, completed: contract.PartnerSessionTaskStatus.COMPLETED,
-  failed: contract.PartnerSessionTaskStatus.FAILED, cancelled: contract.PartnerSessionTaskStatus.CANCELLED, "timed-out": contract.PartnerSessionTaskStatus.TIMED_OUT, unknown: contract.PartnerSessionTaskStatus.UNKNOWN };
+  failed: contract.PartnerSessionTaskStatus.FAILED, cancelled: contract.PartnerSessionTaskStatus.CANCELLED, "timed-out": contract.PartnerSessionTaskStatus.TIMED_OUT, unknown: contract.PartnerSessionTaskStatus.UNKNOWN,
+  refused: contract.PartnerSessionTaskStatus.REFUSED };
 const controls = { active: contract.PartnerSessionTaskControl.ACTIVE, pausing: contract.PartnerSessionTaskControl.PAUSING,
   paused: contract.PartnerSessionTaskControl.PAUSED, cancelling: contract.PartnerSessionTaskControl.CANCELLING };
 export function toProtoSessionTask(manager: PartnerSessionTaskManager, task: PartnerSessionTaskRecord) {

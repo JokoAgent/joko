@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
-import { redactSecrets, type PartnerSessionTaskReceipt, type PromptInput, type RunDescriptor, type TargetDescriptor } from "@joko/core";
+import { isProviderRefusalError, isProviderRefusalStop, isSafetyRefusalCode, redactSecrets, type PartnerSessionTaskReceipt, type PromptInput, type RunDescriptor, type TargetDescriptor } from "@joko/core";
 import { NotFoundError, type OperationalStore, type PartnerModelRouteRecord, type PartnerProfileRecord, type QueueItemRecord } from "@joko/store";
 import type { PartnerManager } from "./partner-manager.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
@@ -24,8 +24,9 @@ function sameComputer(target: TargetDescriptor, home: TargetDescriptor): boolean
   return parent === undefined ? child === undefined : parent.kind === "device_peer" && child?.kind === "device_peer"
     && parent.controllerDeviceId === child.controllerDeviceId && parent.targetDeviceId === child.targetDeviceId;
 }
+const SAFETY_REFUSAL_MESSAGE = "The model provider blocked this response under its safety policy.";
 const activeStates = ["preparing", "queued", "running", "waiting"] as const;
-export type PartnerSessionTaskStatus = typeof activeStates[number] | "completed" | "failed" | "cancelled" | "timed-out" | "unknown";
+export type PartnerSessionTaskStatus = typeof activeStates[number] | "completed" | "failed" | "refused" | "cancelled" | "timed-out" | "unknown";
 type CancellationStatus = "cancelled" | "timed-out";
 export interface TaskModelSelection { readonly id: string; readonly effort?: string; readonly fastMode?: boolean | "ultrafast" }
 export interface StartPartnerSessionTask {
@@ -436,7 +437,7 @@ export class PartnerSessionTaskManager {
     const currentWindow = current ? windowOf(current) : undefined;
     const contextWindow = Math.max(usage.contextWindow ?? 0, currentWindow ?? 0);
     const latest = this.store.listRuns({ sessionId: session.id, limit: 1 })[0]?.descriptor;
-    const next = task.explicitModel || task.status !== "failed" || latest?.state !== "failed" ? undefined : suggestPartnerTaskRoute({
+    const next = task.explicitModel || task.status === "refused" || task.status !== "failed" || latest?.state !== "failed" || latest.terminalReason === "refused" ? undefined : suggestPartnerTaskRoute({
       chain: task.routes, current, failure: latest.error, visitedRoutes: runtime.visitedRoutes,
       contextTokens: usage.contextTokens, currentContextWindow: contextWindow > 0 ? contextWindow : null, windowOf,
       available: route => { try { this.#resolveModel(sessionId, route).assertCurrent(); return true; } catch { return false; } }
@@ -621,12 +622,17 @@ export class PartnerSessionTaskManager {
       const runs = execution.leaves.filter(run => run.state !== "completed" && run.state !== "aborted" && run.state !== "failed");
       const openRunIds = new Set(this.store.listInteractions({ sessionId: task.sessionId, status: "open" })
         .map(interaction => interaction.runId));
-      const status: PartnerSessionTaskStatus = runs.some(run => run.state === "dispatch_unknown") || latest?.error?.stateMayHaveChanged === true ? "unknown"
+      const latestReply = runs.length === 0 ? this.store.findLatestAssistantReplyForRuns(task.sessionId!, execution.ids) : undefined;
+      const refused = runs.length === 0 && isSafetyRefusalExecution(latest, latestReply);
+      const status: PartnerSessionTaskStatus = runs.some(run => run.state === "dispatch_unknown") ? "unknown"
+        : refused ? "refused"
+        : latest?.error?.stateMayHaveChanged === true ? "unknown"
         : runs.some(run => run.state === "waiting" || openRunIds.has(run.id)) ? "waiting"
         : runs.some(run => run.state === "running" || run.state === "retrying") ? "running"
         : runs.length ? "queued" : latest?.state === "completed" ? "completed" : latest?.state === "aborted" ? "cancelled" : latest?.state === "failed" ? "failed" : task.status;
       if (status !== task.status) {
         task = { ...task, status, updatedAt: this.now(), ...(status === "completed" ? { result: this.#result(task.sessionId!, execution.ids, task.group !== undefined) } : {}),
+          ...(status === "refused" ? { error: SAFETY_REFUSAL_MESSAGE } : {}),
           ...(status === "failed" ? { error: redactSecrets(latest?.error?.message ?? "The task failed.").slice(0, 4_000) } : {}) };
         this.#save(task);
       }
@@ -672,8 +678,11 @@ export class PartnerSessionTaskManager {
         .map(item => ({ id: item.blob.id, name: item.blob.fileName ?? "Artifact", mimeType: item.blob.mimeType })) : [];
       const payload = { taskId: task.id, sessionId: task.sessionId, title: task.title, status: task.status, result: task.result, error: task.error, artifacts };
       const operationId = `${task.id}:result:${task.execution}`;
+      const returnText = task.status === "refused"
+        ? `Your independent task stopped because the model provider blocked the response under its safety policy. This receipt is informational only; do not retry, replay, or start another task for this request.\n${JSON.stringify(payload)}`
+        : `Independent task returned. Review its result and present the useful outcome to the user.\n${JSON.stringify(payload)}`;
       this.host.enqueueServiceInput({ operationId, sessionId: parent.id, source: "system",
-        originSessionId: task.sessionId, prompt: prompt(`Independent task returned. Review its result and present the useful outcome to the user.\n${JSON.stringify(payload)}`),
+        originSessionId: task.sessionId, prompt: prompt(returnText),
         onAdmitted: (store, receipt) => {
           // A system summary is not a second inbound message. Bind its exact
           // Run in the admission transaction, only for the original execution.
@@ -708,7 +717,7 @@ export class PartnerSessionTaskManager {
     this.store.transaction(() => {
       write({ ...common, status: "preparing" });
       const { status } = task;
-      if (includeOutcome && (status === "completed" || status === "failed" || status === "cancelled" || status === "timed-out")) {
+      if (includeOutcome && (status === "completed" || status === "failed" || status === "refused" || status === "cancelled" || status === "timed-out")) {
         write({ ...common, status, taskSessionId: task.sessionId, result: task.result, error: task.error });
       }
     });
@@ -846,6 +855,15 @@ function invalid(message: string) { return new PartnerSessionTaskError("TASK_INV
 function changed() { return new PartnerSessionTaskError("TASK_CHANGED", "The task owner, directory or runtime changed. Read its current state before continuing."); }
 function uncertain(error: unknown) { return typeof error === "object" && error !== null && "stateMayHaveChanged" in error && error.stateMayHaveChanged === true; }
 function isActive(status: PartnerSessionTaskStatus) { return (activeStates as readonly string[]).includes(status); }
+function isSafetyRefusalExecution(
+  run: RunDescriptor | undefined,
+  reply: ReturnType<OperationalStore["findLatestAssistantReplyForRuns"]>
+): boolean {
+  if (run === undefined) return false;
+  if (run.terminalReason === "refused") return true;
+  if (run.state === "failed" && run.error !== undefined && (isSafetyRefusalCode(run.error.code) || isProviderRefusalError(run.error))) return true;
+  return run.state === "completed" && reply?.payload.type === "message_complete" && isProviderRefusalStop(reply.payload.stopReason);
+}
 function bounded(value: unknown, maximum: number, allowEmpty = false): string {
   if (typeof value !== "string" || value.length > maximum || !allowEmpty && !value.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value) || redactSecrets(value) !== value) throw invalid("Task text is invalid or exceeds its limit."); return value.trim();
 }
@@ -867,7 +885,7 @@ function readRecord(value: unknown): PartnerSessionTaskRecord {
   const optional = ["sessionId", "runId", "pauseAt", "queuePauseRevision", "result", "error", "deliveredExecution", "group", "groupFallback", "groupDeliveryError", "topicOperationId", "messagingReply"];
   if (required.some(key => !Object.hasOwn(row, key)) || Object.keys(row).some(key => !required.includes(key) && !optional.includes(key)) || row["version"] !== 1
     || ["id", "partnerId", "parentSessionId", "title", "objective", "targetId", "directory", "realDirectory"].some(key => typeof row[key] !== "string" || !row[key])
-    || !/^[a-f0-9]{64}$/u.test(String(row["requestFingerprint"])) || !["preparing", "queued", "running", "waiting", "completed", "failed", "cancelled", "timed-out", "unknown"].includes(String(row["status"]))
+    || !/^[a-f0-9]{64}$/u.test(String(row["requestFingerprint"])) || !["preparing", "queued", "running", "waiting", "completed", "failed", "refused", "cancelled", "timed-out", "unknown"].includes(String(row["status"]))
     || !["active", "pausing", "paused", "cancelling"].includes(String(row["control"])) || !["ask", "acceptEdits", "auto", "bypassPermissions"].includes(String(row["permissionMode"]))
     || ["useWorktree", "explicitModel", "planMode"].some(key => typeof row[key] !== "boolean")
     || ["timeoutMs", "deadlineAt", "createdAt", "updatedAt", "execution"].some(key => !Number.isSafeInteger(row[key]) || Number(row[key]) < 1)

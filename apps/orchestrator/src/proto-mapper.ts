@@ -3141,7 +3141,8 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
         completed: contract.PartnerSessionTaskStatus.COMPLETED,
         failed: contract.PartnerSessionTaskStatus.FAILED,
         cancelled: contract.PartnerSessionTaskStatus.CANCELLED,
-        "timed-out": contract.PartnerSessionTaskStatus.TIMED_OUT
+        "timed-out": contract.PartnerSessionTaskStatus.TIMED_OUT,
+        refused: contract.PartnerSessionTaskStatus.REFUSED
       }[payload.receipt.status];
       return protoPayload("partnerSessionTaskReceipt", message<contract.PartnerSessionTaskReceiptEvent>(
         "joko.v1.PartnerSessionTaskReceiptEvent", { ...payload.receipt, status }

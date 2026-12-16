@@ -77,6 +77,8 @@ import {
   type BlobRef,
   isClaudeMemoryTool,
   isNativeNavigationTarget,
+  isProviderRefusalError,
+  isSafetyRefusalCode,
   NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD,
   NATIVE_HISTORY_ASSISTANT_STREAM_FIELD,
   NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD,
@@ -24335,20 +24337,28 @@ function isRunUsageCompletion(event: PersistedEvent): boolean {
 }
 
 function runFromRow(row: Row): StoredRun {
+  const state = enumValue(row["state"], [
+    "queued", "running", "waiting", "retrying", "completed", "aborted", "failed", "dispatch_unknown"
+  ] as const);
+  const errorPart = optionalJson<PublicError, "error">("error", row["error_json"]);
+  const error = "error" in errorPart ? errorPart.error : undefined;
+  const terminalReason = state === "failed" && error !== undefined
+    && (isSafetyRefusalCode(error.code) || isProviderRefusalError(error))
+    ? "refused" as const
+    : undefined;
   return {
     descriptor: {
       id: stringValue(row["id"]),
       sessionId: stringValue(row["session_id"]),
       source: enumValue(row["source"], ["user", "schedule", "system"] as const),
-      state: enumValue(row["state"], [
-        "queued", "running", "waiting", "retrying", "completed", "aborted", "failed", "dispatch_unknown"
-      ] as const),
+      state,
+      ...(terminalReason === undefined ? {} : { terminalReason }),
       ...optionalString("parentRunId", row["parent_run_id"]),
       ...optionalString("activeAttemptId", row["active_attempt_id"]),
       createdAt: numberValue(row["created_at"]),
       ...optionalNumber("startedAt", row["started_at"]),
       ...optionalNumber("endedAt", row["ended_at"]),
-      ...optionalJson<PublicError, "error">("error", row["error_json"])
+      ...errorPart
     },
     revision: toBigInt(row["revision"])
   };
