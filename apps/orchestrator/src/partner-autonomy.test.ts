@@ -49,7 +49,9 @@ async function fixture(permissionMode: "ask" | "bypassPermissions" = "ask") {
 describe("Partner task observation", () => {
   it("keeps older active work in the same paged observation and expires the full token on a later-page edit", async () => {
     const f = await fixture();
-    for (let index = 0; index < 52; index++) f.task(`review-${String(index).padStart(2, "0")}`, index === 51 ? "running" : "completed");
+    f.store.transaction(() => {
+      for (let index = 0; index < 52; index++) f.task(`review-${String(index).padStart(2, "0")}`, index === 51 ? "running" : "completed");
+    });
     const first = f.autonomy.glance(f.partner.id);
     expect(first.rows).toHaveLength(50);
     expect(first.nextOffset).toBe(50);
