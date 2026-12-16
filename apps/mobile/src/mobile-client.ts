@@ -15639,6 +15639,33 @@ export class MobileClient {
         sameGoal(shown, fresh); lead(fresh); const form = input.placement ? normalizeMobileWorkerForm(input) : validateForm(input); await saveForm(form, request);
         return createWorker(fresh.tree!, form, request, fresh.settings);
       }),
+      ...(this.network.getSessionRuntimeControl ? {
+        setWorkerRuntime: (shown, worker, selection, signal) => write(signal, async (fresh, request) => {
+          sameGoal(shown, fresh); lead(fresh);
+          const exact = fresh.tree!.workers.find(value => value.workerId === worker.workerId);
+          if (!exact?.sessionId || exact.status === CollaborationWorkerStatus.ARCHIVED || exact.status === CollaborationWorkerStatus.STOPPED) {
+            throw new Error("The selected worker cannot change runtime.");
+          }
+          const control = await this.network.getSessionRuntimeControl!(credential, exact.sessionId, request);
+          assert(request);
+          if (control.handoffState === "unknown") {
+            throw new Error("Recover the previous model source handoff before changing this worker runtime.");
+          }
+          await this.#submitTerminal(create(OperationMutationSchema, {
+            payload: { case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, {
+              sessionId: exact.sessionId,
+              expectedRuntimeGeneration: control.generation,
+              backendId: selection.backendId,
+              providerId: selection.providerId,
+              modelId: selection.modelId,
+              effort: selection.effortId ?? "",
+              ...encodeModelSpeed(selection.fastMode)
+            }) }
+          }), { kind: "session-model", sessionId: exact.sessionId });
+          assert(request);
+          return load(request);
+        })
+      } : {}),
       archive: (shown, worker, signal) => write(signal, async (fresh, request) => {
         sameGoal(shown, fresh); const exact = fresh.tree!.workers.find(value => value.workerId === worker.workerId);
         if (!exact || exact.revision?.value !== worker.revision?.value || exact.status === CollaborationWorkerStatus.ARCHIVED

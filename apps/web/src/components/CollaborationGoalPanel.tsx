@@ -138,6 +138,7 @@ export function CollaborationGoalPanel({
   const [destination, setDestination] = useState<{ scope: string; selected: WorkerDestination | null }>();
   const pairedOperations = useRef(new Map<string, { id: string; goal: CollaborationGoalView; original: PairedWorkerActionView }>());
   const [workerEdit, setWorkerEdit] = useState<WorkerEditDraft>();
+  const [workerRuntimeEdit, setWorkerRuntimeEdit] = useState<{ readonly workerId: string; readonly backendId: string; readonly modelKey: string; readonly effort: string; readonly fastMode: boolean | "ultrafast" }>();
   const [message, setMessage] = useState("");
   const [dispatchEdit, setDispatchEdit] = useState<{ dispatchId: string; message: string }>();
   const [selectedDispatchIds, setSelectedDispatchIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -228,6 +229,7 @@ export function CollaborationGoalPanel({
     setActionNotice(undefined);
     setPendingAction(undefined);
     setWorkerEdit(undefined);
+    setWorkerRuntimeEdit(undefined);
     setDispatchEdit(undefined);
     setStopConfirmation(undefined);
     setRecentRoles(readWorkerCreationPrefs(ownerKey)?.recentRoles ?? []);
@@ -548,7 +550,7 @@ export function CollaborationGoalPanel({
               type="button"
               className={cx("collaboration-worker", selectedWorker?.id === worker.id && "is-selected", worker.focused && "is-focused")}
               style={{ "--worker-depth": Math.min(depth, 4) } as React.CSSProperties}
-              onClick={() => { setSelectedWorkerId(worker.id); setWorkerEdit(undefined); setDispatchEdit(undefined); setSelectedDispatchIds(new Set()); }}
+              onClick={() => { setSelectedWorkerId(worker.id); setWorkerEdit(undefined); setWorkerRuntimeEdit(undefined); setDispatchEdit(undefined); setSelectedDispatchIds(new Set()); }}
             >
               {depth > 0 && <ChevronRight aria-hidden="true" />}
               <StatusDot state={worker.status === "dispatchUnknown" ? "waiting" : worker.status} label={t(`collaboration.workerState.${worker.status}`)} />
@@ -629,6 +631,61 @@ export function CollaborationGoalPanel({
               <label className="is-wide">{t("collaboration.workerAssignment")}<textarea maxLength={32_000} rows={3} value={workerEdit.assignment} onChange={(event) => { const value = event.currentTarget.value; setWorkerEdit((current) => current === undefined ? current : ({ ...current, assignment: value })); }} /></label>
               <div><Button type="submit" disabled={collaborationReadOnly || pendingAction !== undefined}><Save aria-hidden="true" />{t("common.save")}</Button><Button onClick={() => setWorkerEdit(undefined)}>{t("common.cancel")}</Button></div>
             </form> : <p className="collaboration-panel__assignment">{selectedWorker.assignment}</p>}
+            {workerRuntimeEdit?.workerId === selectedWorker.id && selectedWorker.sessionId !== undefined && (() => {
+              const runtimeBackends = [...new Map(workerTargets.map((candidate) => [candidate.backendId, controller.state.snapshot.backends.find((backend) => backend.id === candidate.backendId)?.name ?? candidate.backendId])).entries()];
+              const runtimeModels = models.filter((candidate) => candidate.available && candidate.backendId === workerRuntimeEdit.backendId);
+              const selectedRuntimeModel = runtimeModels.find((candidate) => modelKey(candidate) === workerRuntimeEdit.modelKey);
+              const runtimeSpeedSupported = workerRuntimeEdit.fastMode === false
+                || (workerRuntimeEdit.fastMode === true && selectedRuntimeModel?.supportsFast === true)
+                || (workerRuntimeEdit.fastMode === "ultrafast" && selectedRuntimeModel?.supportsUltrafast === true);
+              return <form className="collaboration-panel__worker-edit collaboration-panel__worker-runtime-edit" onSubmit={(event) => {
+                event.preventDefault();
+                if (!selectedRuntimeModel || !runtimeSpeedSupported) return;
+                const edit = workerRuntimeEdit;
+                const targetSessionId = selectedWorker.sessionId!;
+                void runMutation(`worker-runtime:${selectedWorker.id}`, async (signal) => {
+                  if (typeof latestControllerRef.current.setRuntimeModel === "function") {
+                    await latestControllerRef.current.setRuntimeModel(targetSessionId, {
+                      backendId: edit.backendId,
+                      providerId: selectedRuntimeModel.providerId,
+                      modelId: selectedRuntimeModel.modelId,
+                      ...(edit.effort === "" ? {} : { effort: edit.effort }),
+                      fastMode: edit.fastMode
+                    });
+                  } else {
+                    await latestControllerRef.current.setModel(targetSessionId, selectedRuntimeModel.providerId, selectedRuntimeModel.modelId, edit.effort === "" ? undefined : edit.effort, edit.fastMode);
+                  }
+                  return latestControllerRef.current.getCollaborationGoal(tree.goal.id, session.id, signal);
+                }).then((succeeded) => {
+                  if (succeeded) {
+                    setActionNotice(t("collaboration.runtimeUpdated"));
+                    setWorkerRuntimeEdit((current) => current === edit ? undefined : current);
+                  }
+                });
+              }}>
+                <label>{t("collaboration.workerBackend")}<select aria-label={t("collaboration.workerBackend")} value={workerRuntimeEdit.backendId} onChange={(event) => {
+                  const nextBackendId = event.currentTarget.value;
+                  const nextModel = models.find((candidate) => candidate.available && candidate.backendId === nextBackendId);
+                  setWorkerRuntimeEdit((current) => current === undefined ? current : ({
+                    ...current,
+                    backendId: nextBackendId,
+                    modelKey: nextModel === undefined ? "" : modelKey(nextModel),
+                    effort: "",
+                    fastMode: false
+                  }));
+                }}>{runtimeBackends.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+                <label>{t("controls.model")}<select aria-label={t("controls.model")} value={workerRuntimeEdit.modelKey} onChange={(event) => {
+                  const nextKey = event.currentTarget.value;
+                  setWorkerRuntimeEdit((current) => current === undefined ? current : ({ ...current, modelKey: nextKey, effort: "", fastMode: false }));
+                }}>{runtimeModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
+                <label>{t("controls.effort")}<select aria-label={t("controls.effort")} value={workerRuntimeEdit.effort} onChange={(event) => {
+                  const nextEffort = event.currentTarget.value;
+                  setWorkerRuntimeEdit((current) => current === undefined ? current : ({ ...current, effort: nextEffort }));
+                }}><option value="">{t("common.none")}</option>{selectedRuntimeModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
+                <ModelSpeedControl value={workerRuntimeEdit.fastMode} supportsFast={selectedRuntimeModel?.supportsFast === true} supportsUltrafast={selectedRuntimeModel?.supportsUltrafast === true} disabled={pendingAction !== undefined} className="collaboration-panel__choice" t={t} onChange={(fastMode) => setWorkerRuntimeEdit((current) => current === undefined ? current : ({ ...current, fastMode }))} />
+                <div><Button type="submit" disabled={collaborationReadOnly || pendingAction !== undefined || selectedRuntimeModel === undefined || !runtimeSpeedSupported}><Save aria-hidden="true" />{t("common.save")}</Button><Button onClick={() => setWorkerRuntimeEdit(undefined)}>{t("common.cancel")}</Button></div>
+              </form>;
+            })()}
             <dl className="collaboration-panel__route">
               <div><dt>{t("subagents.target")}</dt><dd>{targetName(controller.state.snapshot.targets, selectedWorker.route.targetId)}</dd></div>
               {selectedWorker.workspace && <div><dt>{t("collaboration.workerDirectory")}</dt><dd>{selectedWorker.workspace.workingDirectory}</dd></div>}
@@ -646,6 +703,20 @@ export function CollaborationGoalPanel({
               {selectedWorker.sessionId !== undefined && <Button onClick={() => latestControllerRef.current.navigate({ kind: "session", sessionId: selectedWorker.sessionId! })}><Play aria-hidden="true" />{t("collaboration.workerTask")}</Button>}
               {goalActive && selectedWorker.status !== "archived" && !selectedWorker.focused && <Button disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => void runMutation(`focus:${selectedWorker.id}`, (signal) => latestControllerRef.current.focusCollaborationWorker(tree.goal, selectedWorker, signal))}><Target aria-hidden="true" />{t("collaboration.focus")}</Button>}
               {goalActive && selectedWorker.status !== "archived" && <Button disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => setWorkerEdit({ workerId: selectedWorker.id, label: selectedWorker.label, role: selectedWorker.role, assignment: selectedWorker.assignment })}><Pencil aria-hidden="true" />{t("common.edit")}</Button>}
+              {goalActive && selectedWorker.status !== "archived" && selectedWorker.sessionId !== undefined && !collaborationReadOnly && <Button disabled={pendingAction !== undefined} onClick={() => {
+                const liveSession = controller.state.snapshot.sessions.find((candidate) => candidate.id === selectedWorker.sessionId);
+                const currentBackendId = liveSession?.backendId ?? selectedWorker.route.backendId ?? workerTargets.find((candidate) => candidate.id === selectedWorker.route.targetId)?.backendId ?? controller.state.snapshot.backends[0]?.id ?? "";
+                const backendModels = models.filter((candidate) => candidate.available && candidate.backendId === currentBackendId);
+                const matchedModel = backendModels.find((candidate) => candidate.providerId === (liveSession?.model?.providerId ?? selectedWorker.route.providerId) && candidate.modelId === (liveSession?.model?.modelId ?? selectedWorker.route.modelId)) ?? backendModels[0];
+                setWorkerEdit(undefined);
+                setWorkerRuntimeEdit({
+                  workerId: selectedWorker.id,
+                  backendId: currentBackendId,
+                  modelKey: matchedModel === undefined ? "" : modelKey(matchedModel),
+                  effort: liveSession?.effort ?? selectedWorker.route.effort ?? "",
+                  fastMode: liveSession?.fastMode ?? selectedWorker.route.fastMode ?? false
+                });
+              }}>{t("collaboration.changeRuntime")}</Button>}
               {goalActive && selectedWorker.runtimeReleased && selectedWorker.status !== "archived" && <Button disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => void runMutation(`wake:${selectedWorker.id}`, (signal) => latestControllerRef.current.wakeCollaborationWorker(tree.goal, selectedWorker, signal))}><RotateCcw aria-hidden="true" />{t("collaboration.wake")}</Button>}
               {goalActive && !selectedWorker.runtimeReleased && ["idle", "completed", "failed"].includes(selectedWorker.status) && <Button disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => void runMutation(`release:${selectedWorker.id}`, (signal) => latestControllerRef.current.releaseCollaborationWorker(tree.goal, selectedWorker, signal))}>{t("collaboration.release")}</Button>}
               {goalActive && !["stopped", "archived"].includes(selectedWorker.status) && <Button tone="danger" disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => void runMutation(`stop:${selectedWorker.id}`, (signal) => latestControllerRef.current.stopCollaborationWorker(tree.goal, selectedWorker, signal))}><CircleStop aria-hidden="true" />{t("common.stop")}</Button>}

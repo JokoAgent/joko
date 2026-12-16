@@ -148,6 +148,22 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
     }, ["worker_id", "expected_revision"])
   ),
   nestedTool(
+    "set_worker_runtime",
+    "Change an existing local worker's Backend, Provider, model, model group, effort, or Fast selection in place. Engine switches take effect at the next send_to_worker; mid-turn model/axis updates defer until the active turn completes.",
+    "lead",
+    false,
+    objectSchema({
+      worker_id: ID_SCHEMA,
+      backend_id: ID_SCHEMA,
+      provider_id: { anyOf: [{ type: "string", minLength: 1, maxLength: 256 }, { type: "null" }] },
+      model: { type: "string", minLength: 1, maxLength: 256 },
+      model_group: { type: "string", minLength: 1, maxLength: 96 },
+      effort: { type: "string", enum: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
+      fast: { anyOf: [{ type: "boolean" }, { type: "string", enum: ["ultrafast"] }] },
+      expected_generation: GENERATION_SCHEMA
+    }, ["worker_id"])
+  ),
+  nestedTool(
     "focus_worker",
     "Select one visible worker in the Goal, or clear focus when worker_id is omitted.",
     "lead",
@@ -609,6 +625,69 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         ...(assignment === undefined ? {} : { assignment })
       });
       return publicWorkerResult(result);
+    }
+    if (name === "set_worker_runtime") {
+      assertKeys(input, ["worker_id", "backend_id", "provider_id", "model", "model_group", "effort", "fast", "expected_generation"]);
+      const workerRef = requiredId(input, "worker_id");
+      const backendId = optionalId(input["backend_id"], "backend_id");
+      const providerValue = input["provider_id"];
+      const providerId = providerValue === null
+        ? null
+        : optionalText(providerValue, "provider_id", 256)?.trim();
+      const modelId = optionalText(input["model"], "model", 256)?.trim();
+      const modelGroup = optionalText(input["model_group"], "model_group", 96)?.trim();
+      const effort = optionalEnum(input["effort"], "effort", ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const);
+      const fastRaw = input["fast"];
+      let fastMode: boolean | "ultrafast" | undefined;
+      if (fastRaw !== undefined) {
+        if (typeof fastRaw === "boolean" || fastRaw === "ultrafast") fastMode = fastRaw;
+        else throw new CollaborationToolError("INVALID_ARGS", "fast must be a boolean or 'ultrafast'.");
+      }
+      const expectedGeneration = optionalInteger(input["expected_generation"], "expected_generation", 0, Number.MAX_SAFE_INTEGER);
+      const outcome = await this.#manager.setWorkerRuntime({
+        goalId: lead.goalId,
+        workerRef,
+        callerLeadSessionId: lead.session.id,
+        ...(expectedGeneration === undefined ? {} : { expectedGeneration }),
+        patch: {
+          ...(backendId === undefined ? {} : { backendId }),
+          ...(providerId === undefined ? {} : { providerId }),
+          ...(modelId === undefined ? {} : { modelId }),
+          ...(modelGroup === undefined ? {} : { modelGroup }),
+          ...(effort === undefined ? {} : { effort }),
+          ...(fastMode === undefined ? {} : { fastMode })
+        },
+        ...(signal === undefined ? {} : { signal })
+      }, assertCaller);
+      assertCaller();
+      const { result } = outcome;
+      const effectiveBoundary = result.effectiveBoundary ?? (result.status === "deferred" ? "next_turn" : "immediate");
+      const formatProfile = (profile: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly effort?: string; readonly fastMode: boolean | "ultrafast" }) => ({
+        backend_id: profile.backendId,
+        provider_id: profile.providerId,
+        model: profile.modelId,
+        effort: profile.effort ?? null,
+        fast: profile.fastMode
+      });
+      return {
+        worker_id: outcome.workerId,
+        session_id: outcome.sessionId,
+        ...(outcome.modelGroup === undefined ? {} : { model_group: outcome.modelGroup }),
+        status: result.status,
+        effective_boundary: effectiveBoundary,
+        generation: result.generation,
+        effective: result.effective === undefined ? null : formatProfile(result.effective),
+        pending: result.pending === undefined ? null : {
+          generation: result.pending.generation,
+          source: result.pending.source,
+          profile: formatProfile(result.pending.profile)
+        },
+        instruction: result.status === "deferred" && effectiveBoundary === "next_send"
+          ? "Route staged. It takes effect when you next send_to_worker to this Worker."
+          : result.status === "deferred"
+            ? "Change accepted. It takes effect when the Worker finishes its current turn."
+            : "Change applied."
+      };
     }
     if (name === "focus_worker") {
       assertKeys(input, ["worker_id", "expected_revision"]);

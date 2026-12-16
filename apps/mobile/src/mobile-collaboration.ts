@@ -49,6 +49,13 @@ export interface MobileCollaborationView {
   readonly self?: CollaborationWorker;
   readonly settings?: CollaborationSettings;
 }
+export interface MobileWorkerRuntimeSelection {
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly effortId?: string;
+  readonly fastMode: boolean | "ultrafast";
+}
 export interface MobileCollaborationApi {
   readonly workerDispatch?: WorkerDispatchApi;
   readonly ownerKey: string;
@@ -66,6 +73,7 @@ export interface MobileCollaborationApi {
   enable(form: MobileWorkerForm, signal: AbortSignal): Promise<MobileCollaborationView>;
   create(view: MobileCollaborationView, form: MobileWorkerForm, signal: AbortSignal): Promise<MobileCollaborationView>;
   archive(view: MobileCollaborationView, worker: CollaborationWorker, signal: AbortSignal): Promise<MobileCollaborationView>;
+  setWorkerRuntime?(view: MobileCollaborationView, worker: CollaborationWorker, selection: MobileWorkerRuntimeSelection, signal: AbortSignal): Promise<MobileCollaborationView>;
   end(view: MobileCollaborationView, signal: AbortSignal): Promise<MobileCollaborationView>;
   openWorker(view: MobileCollaborationView, worker: CollaborationWorker, signal: AbortSignal): Promise<void>;
   openLead(view: MobileCollaborationView, signal: AbortSignal): Promise<void>;

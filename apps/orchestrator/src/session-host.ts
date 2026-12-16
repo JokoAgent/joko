@@ -3465,6 +3465,57 @@ export class SessionHost {
     return { profile: choice.profile, adopt: () => this.#store.transaction(() => { choice.bind(sessionId); models.commitBoundRotation(sessionId); }) };
   }
 
+  async selectWorkerTaskModelGroup(input: {
+    readonly sessionId: string;
+    readonly groupId: string;
+    readonly expectedGeneration: number;
+    readonly effort?: string;
+    readonly fastMode?: boolean | "ultrafast";
+    readonly assertAuthority?: () => void;
+    readonly signal?: AbortSignal;
+  }): Promise<SessionRuntimeMutationResult> {
+    this.#assertOpen();
+    const models = this.#providerGroups?.taskModels;
+    if (!models) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Task model groups are unavailable on this node.");
+    const selection = models.savedSelection(input.groupId);
+    if (!selection) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", `Task model group "${input.groupId}" is unavailable.`);
+    const stored = this.#store.getSession(input.sessionId);
+    const target = this.#store.getTarget(stored.descriptor.targetId).descriptor;
+    if (!target.trusted || target.remoteWorkspace !== undefined) {
+      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Task model groups require a trusted local Worker workspace.");
+    }
+    const signal = input.signal === undefined ? this.#lifetime.signal : AbortSignal.any([this.#lifetime.signal, input.signal]);
+    const choice = await models.resolve(selection, {
+      signal,
+      requireReady: true,
+      accepts: (source) => source.kind === "local"
+    });
+    if (!choice) {
+      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", `No eligible local model is ready in model group "${input.groupId}".`);
+    }
+    input.assertAuthority?.();
+    choice.assertCurrent();
+    const result = await this.setSessionRuntimeControl({
+      sessionId: input.sessionId,
+      expectedGeneration: input.expectedGeneration,
+      patch: {
+        backendId: choice.profile.backendId,
+        providerId: choice.profile.providerId,
+        modelId: choice.profile.modelId,
+        ...(input.effort === undefined ? {} : { effort: input.effort }),
+        ...(input.fastMode === undefined ? {} : { fastMode: input.fastMode })
+      },
+      source: "agent",
+      assertAuthority: () => { input.assertAuthority?.(); choice.assertCurrent(); },
+      allowNativeProviderHandoff: true
+    });
+    this.#store.transaction(() => {
+      choice.bind(input.sessionId, true);
+      models.commitBoundRotation(input.sessionId);
+    });
+    return result;
+  }
+
   async selectTaskModelGroup(input: {
     readonly sessionId: string;
     readonly sessionGeneration: bigint;

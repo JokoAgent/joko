@@ -4,7 +4,7 @@ import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 import type { MobileTaskModelGroupCatalog } from "./mobile-task-model-groups";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
-import { mobileWorkerRoles, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
+import { mobileWorkerRoles, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerRuntimeSelection, type MobileWorkerTarget } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileModelSupportsSpeed, mobilePermissionModeLabel } from "./mobile-runtime-controls";
@@ -36,6 +36,7 @@ export interface MobileCollaborationViewProps {
   readonly onSubmit: () => void;
   readonly onCreate: () => void;
   readonly onArchive: (worker: CollaborationWorker) => void;
+  readonly onWorkerRuntime?: (worker: CollaborationWorker, selection: MobileWorkerRuntimeSelection) => void;
   readonly onOpen: (worker: CollaborationWorker) => void;
   readonly onLead: () => void;
   readonly onEnd: () => void;
@@ -90,6 +91,7 @@ export function mobilePairedActionLabel(kind: MobilePairedAction["kind"], locale
 }
 export function MobileCollaborationViewContent(props: MobileCollaborationViewProps) {
   const { colors, locale, view, form } = props, copy = mobileCollaborationCopy(locale), disabled = props.busy || props.disabled;
+  const [runtimeWorkerId, setRuntimeWorkerId] = useState<string>();
   const button = (label: string, onPress: () => void, extra = false) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
     disabled={disabled || extra} onPress={onPress} style={[styles.button, { borderColor: colors.border }, (disabled || extra) && styles.disabled]}>
     <Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
@@ -118,7 +120,13 @@ export function MobileCollaborationViewContent(props: MobileCollaborationViewPro
             onPress={() => props.onOpen(worker)} onLongPress={() => props.onArchive(worker)} style={[styles.worker, { borderColor: colors.border }]}>
             <Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text><Text style={{ color: colors.muted }}>{mobileWorkerStatus(worker, locale)}</Text>
             {!!worker.error?.message && <Text style={{ color: colors.negative }}>{worker.error.message}</Text>}
-          </Pressable>{button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
+          </Pressable>
+          {props.onWorkerRuntime && worker.sessionId && view.tree?.goal?.status === CollaborationGoalStatus.ACTIVE && props.targets.length > 0 && (
+            runtimeWorkerId === worker.workerId
+              ? <WorkerRuntimeEditor worker={worker} targets={props.targets} colors={colors} locale={locale} disabled={disabled} onSave={(selection) => { setRuntimeWorkerId(undefined); props.onWorkerRuntime!(worker, selection); }} onCancel={() => setRuntimeWorkerId(undefined)} />
+              : button(`${copy.changeRuntime} · ${worker.label}`, () => setRuntimeWorkerId(worker.workerId))
+          )}
+          {button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
         </View>)}
         {activePaired.map(worker => <PairedWorkerRow key={worker.workerId} worker={worker} {...props} />)}
         {(archivedLocal.length > 0 || archivedPaired.length > 0) && <>
@@ -210,6 +218,55 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
       disabled={disabled || !mobileWorkerFormValid(form, targets)} onPress={props.onSubmit} style={[styles.button, { backgroundColor: colors.brandBackground }, (disabled || !mobileWorkerFormValid(form, targets)) && styles.disabled]}>
       <Text style={{ color: colors.ink }}>{props.configure ? copy.confirm : props.view?.role === "lead" ? copy.create : copy.enable}</Text></Pressable>
     {props.view?.role === "lead" && <Pressable accessibilityRole="button" accessibilityLabel={copy.cancel} disabled={disabled} onPress={props.onCancel} style={styles.button}><Text style={{ color: colors.ink }}>{copy.cancel}</Text></Pressable>}
+  </View>;
+}
+
+function WorkerRuntimeEditor({ worker, targets, colors, locale, disabled, onSave, onCancel }: {
+  readonly worker: CollaborationWorker;
+  readonly targets: readonly MobileWorkerTarget[];
+  readonly colors: MobileInteractionSheetColors;
+  readonly locale: MobileSupportedLocale;
+  readonly disabled: boolean;
+  readonly onSave: (selection: MobileWorkerRuntimeSelection) => void;
+  readonly onCancel: () => void;
+}) {
+  const copy = mobileCollaborationCopy(locale);
+  const initialTarget = targets.find((candidate) => candidate.id === worker.route?.targetId) ?? targets.find((candidate) => candidate.backendId === worker.route?.backendId) ?? targets[0]!;
+  const initialModel = initialTarget.models.find((candidate) => candidate.providerId === worker.route?.providerId && candidate.modelId === worker.route?.modelId) ?? initialTarget.models[0];
+  const [targetId, setTargetId] = useState(initialTarget.id);
+  const [modelKey, setModelKey] = useState(initialModel?.key ?? "");
+  const [effortId, setEffortId] = useState(worker.route?.effort || "");
+  const [fastMode, setFastMode] = useState<boolean | "ultrafast">(worker.route?.ultrafastMode ? "ultrafast" : worker.route?.fastMode === true);
+  const [picker, setPicker] = useState<string>();
+  const target = targets.find((candidate) => candidate.id === targetId) ?? targets[0]!;
+  const model = target.models.find((candidate) => candidate.key === modelKey) ?? target.models[0];
+  const choices = (id: string, label: string, options: readonly { readonly id: string; readonly label: string; readonly select: () => void }[]) => <View style={styles.stack}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={() => setPicker(picker === id ? undefined : id)} style={[styles.button, { borderColor: colors.border }]}>
+      <Text style={{ color: colors.ink }}>{label} ▾</Text></Pressable>
+    {picker === id && options.map((value) => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.label} disabled={disabled}
+      onPress={() => { value.select(); setPicker(undefined); }} style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{value.label}</Text></Pressable>)}
+  </View>;
+  return <View style={[styles.worker, { borderColor: colors.border }]}>
+    <Text style={[styles.label, { color: colors.ink }]}>{copy.changeRuntime}</Text>
+    {choices("rt-target", `${target.backendName} · ${target.name}`, targets.map((candidate) => ({
+      id: candidate.id,
+      label: `${candidate.backendName} · ${candidate.name}`,
+      select: () => { setTargetId(candidate.id); setModelKey(candidate.models[0]?.key ?? ""); setEffortId(""); setFastMode(false); }
+    })))}
+    {model && choices("rt-model", `${model.providerName} · ${model.displayName}`, target.models.map((candidate) => ({
+      id: candidate.key,
+      label: `${candidate.providerName} · ${candidate.displayName}`,
+      select: () => { setModelKey(candidate.key); setEffortId(""); setFastMode(false); }
+    })))}
+    {model && target.canSetEffort && model.efforts.length > 0 && choices("rt-effort", `${copy.effort} · ${effortId || copy.defaultModel}`, [
+      { id: "default", label: copy.defaultModel, select: () => setEffortId("") },
+      ...model.efforts.map((effort) => ({ id: effort.id, label: effort.label || effort.id, select: () => setEffortId(effort.id) }))
+    ])}
+    {model && target.canSetFastMode && model.canSetFastMode !== false && <MobileModelSpeedControl value={fastMode} supportsFast={model.supportsFastMode === true} supportsUltrafast={model.supportsUltrafastMode === true} disabled={disabled} locale={locale} colors={colors} onChange={setFastMode} />}
+    <Pressable accessibilityRole="button" accessibilityLabel={copy.saveRuntime} disabled={disabled || !model}
+      onPress={() => { if (!model) return; onSave({ backendId: target.backendId, providerId: model.providerId, modelId: model.modelId, ...(effortId ? { effortId } : {}), fastMode }); }}
+      style={[styles.button, { borderColor: colors.border }, (disabled || !model) && styles.disabled]}><Text style={{ color: colors.ink }}>{copy.saveRuntime}</Text></Pressable>
+    <Pressable accessibilityRole="button" accessibilityLabel={copy.cancel} disabled={disabled} onPress={onCancel} style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{copy.cancel}</Text></Pressable>
   </View>;
 }
 const styles = StyleSheet.create({ stack: { gap: 12 }, row: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },

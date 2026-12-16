@@ -36,7 +36,7 @@ import {
   type StoredSession
 } from "@joko/store";
 
-import { serviceSessionIdForOperation, type EnqueueResult, type SessionHost } from "./session-host.js";
+import { serviceSessionIdForOperation, type EnqueueResult, type SessionHost, type SessionRuntimeMutationResult } from "./session-host.js";
 import { boundTaskModelGroupId } from "./task-model-groups.js";
 import { assignedPartner, COLLABORATION_PARTNER_KEY, partnerSnapshot, type AssignedPartner, type CollaborationPartners, type SelectedPartner } from "./collaboration-partners.js";
 import {
@@ -74,7 +74,10 @@ export type CollaborationGoalManagerErrorCode =
   | "COLLABORATION_WORKER_WAKE_UNKNOWN"
   | "COLLABORATION_WORKER_STOP_UNKNOWN"
   | "COLLABORATION_WORKER_RELEASE_UNKNOWN"
-  | "COLLABORATION_WORKER_ROUTE_UNAVAILABLE";
+  | "COLLABORATION_WORKER_ROUTE_UNAVAILABLE"
+  | "REMOTE_WORKER_NOT_SUPPORTED"
+  | "WORKER_NOT_MUTABLE"
+  | "INVALID_ARGS";
 
 export type CollaborationInterruptStopOutcome = "stopped" | "not_running" | "requested" | "unconfirmed" | "already_queued";
 
@@ -94,7 +97,8 @@ export interface CollaborationGoalManagerOptions {
     "createServiceSession" | "enqueueServiceInput" | "resume" | "abort" |
     "closeIfActive" | "isSessionActive"
   > & Partial<Pick<SessionHost, "captureToolWorkspace" | "supportsLocalWorkerWorkspace" | "collaborationGroupForSession" | "assertGroupWorkerCurrent"
-    | "currentQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer">>;
+    | "currentQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer"
+    | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectWorkerTaskModelGroup">>;
   readonly readSettings: () => CollaborationSettings;
   readonly now?: () => number;
   readonly idFactory?: () => string;
@@ -2160,11 +2164,145 @@ export class CollaborationGoalManager {
     };
   }
 
+  async setWorkerRuntime(
+    input: {
+      readonly goalId: string;
+      readonly workerRef: string;
+      readonly callerLeadSessionId: string;
+      readonly expectedGeneration?: number;
+      readonly patch: {
+        readonly backendId?: string;
+        readonly providerId?: string | null;
+        readonly modelId?: string;
+        readonly modelGroup?: string;
+        readonly effort?: string;
+        readonly fastMode?: boolean | "ultrafast";
+      };
+      readonly signal?: AbortSignal;
+    },
+    assertCaller?: () => void
+  ): Promise<{
+    readonly workerId: string;
+    readonly sessionId: string;
+    readonly modelGroup?: string;
+    readonly result: SessionRuntimeMutationResult;
+  }> {
+    this.#assertOpen();
+    const assertCurrent = () => { input.signal?.throwIfAborted(); assertCaller?.(); };
+    assertCurrent();
+    const goal = this.#store.getCollaborationGoal(input.goalId);
+    if (goal.status !== "active") {
+      throw new CollaborationGoalManagerError("WORKER_NOT_MUTABLE", "Cannot change worker runtime on an inactive Goal.");
+    }
+    const lead = this.#store.getSession(input.callerLeadSessionId).descriptor;
+    if (goal.leadSessionId !== input.callerLeadSessionId || lead.binding.generation !== goal.sessionGeneration) {
+      throw new AuthorizationError("Only the active Goal Lead can change a worker runtime.");
+    }
+    const workers = this.#store.listCollaborationWorkers({ goalId: input.goalId, includeArchived: true });
+    const worker = workers.find((candidate) => candidate.id === input.workerRef || candidate.sessionId === input.workerRef);
+    if (worker === undefined) {
+      const remote = pairedWorkers(this.#store, input.goalId).find(({ worker: paired }) =>
+        paired.workerId === input.workerRef || paired.sessionId === input.workerRef
+      );
+      if (remote !== undefined) {
+        throw new CollaborationGoalManagerError("REMOTE_WORKER_NOT_SUPPORTED", "In-place runtime switching is not supported for remote paired workers.");
+      }
+      throw new StoreError(`Collaboration worker not found: ${input.workerRef}`);
+    }
+    if (worker.status === "archived" || worker.status === "stopped" || worker.sessionId === undefined) {
+      throw new CollaborationGoalManagerError("WORKER_NOT_MUTABLE", "Cannot change runtime on a stopped, archived, or unprovisioned worker.");
+    }
+    const { patch } = input;
+    if (
+      patch.modelGroup !== undefined
+      && (patch.backendId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined)
+    ) {
+      throw new CollaborationGoalManagerError("INVALID_ARGS", "model_group cannot be combined with backend_id, provider_id, or model.");
+    }
+    if (patch.backendId !== undefined && (patch.modelId === undefined || patch.modelId === "")) {
+      throw new CollaborationGoalManagerError("INVALID_ARGS", "model is required when backend_id is specified.");
+    }
+    if (
+      patch.modelGroup === undefined
+      && patch.backendId === undefined
+      && patch.providerId === undefined
+      && patch.modelId === undefined
+      && patch.effort === undefined
+      && patch.fastMode === undefined
+    ) {
+      throw new CollaborationGoalManagerError("INVALID_ARGS", "At least one runtime selection axis is required.");
+    }
+    if (isExtensionTaskControlled(this.#store, input.callerLeadSessionId)) {
+      const workerSession = this.#store.getSession(worker.sessionId).descriptor;
+      if (patch.modelGroup !== undefined || (patch.backendId !== undefined && patch.backendId !== workerSession.backendId)) {
+        throw new AuthorizationError("A plugin team worker cannot switch backends or model groups outside its approved plan.");
+      }
+    }
+    const sessionId = worker.sessionId;
+    return this.#withLock(worker.id, async () => {
+      assertCurrent();
+      if (this.#sessionHost.getSessionRuntimeControl === undefined || this.#sessionHost.setSessionRuntimeControl === undefined) {
+        throw new CollaborationGoalManagerError("COLLABORATION_WORKER_ROUTE_UNAVAILABLE", "Runtime switching is unavailable on this host.");
+      }
+      const snapshot = this.#sessionHost.getSessionRuntimeControl(sessionId);
+      const expectedGeneration = input.expectedGeneration ?? snapshot.generation;
+      let result: SessionRuntimeMutationResult;
+      if (patch.modelGroup !== undefined) {
+        if (this.#sessionHost.selectWorkerTaskModelGroup === undefined) {
+          throw new CollaborationGoalManagerError("COLLABORATION_WORKER_ROUTE_UNAVAILABLE", "Task model groups are unavailable on this host.");
+        }
+        result = await this.#sessionHost.selectWorkerTaskModelGroup({
+          sessionId,
+          groupId: patch.modelGroup,
+          expectedGeneration,
+          ...(patch.effort === undefined ? {} : { effort: patch.effort }),
+          ...(patch.fastMode === undefined ? {} : { fastMode: patch.fastMode }),
+          assertAuthority: assertCurrent,
+          ...(input.signal === undefined ? {} : { signal: input.signal })
+        });
+      } else {
+        result = await this.#sessionHost.setSessionRuntimeControl({
+          sessionId,
+          expectedGeneration,
+          patch: {
+            ...(patch.backendId === undefined ? {} : { backendId: patch.backendId }),
+            ...(patch.providerId === undefined ? {} : { providerId: patch.providerId }),
+            ...(patch.modelId === undefined ? {} : { modelId: patch.modelId }),
+            ...(patch.effort === undefined ? {} : { effort: patch.effort }),
+            ...(patch.fastMode === undefined ? {} : { fastMode: patch.fastMode })
+          },
+          source: "agent",
+          assertAuthority: assertCurrent,
+          allowNativeProviderHandoff: true
+        });
+      }
+      return {
+        workerId: worker.id,
+        sessionId,
+        ...(patch.modelGroup === undefined ? {} : { modelGroup: patch.modelGroup }),
+        result
+      };
+    });
+  }
+
   projectWorker(worker: CollaborationWorkerRecord): CollaborationWorkerProjection {
     const session = worker.sessionId ? this.#store.findSession(worker.sessionId)?.descriptor : undefined;
     const taskModelGroupId = session && boundTaskModelGroupId(this.#store, session.id, session);
     const partner = assignedPartner(this.#store, worker.id);
-    const projected = { ...worker, ...(partner && { partner }), ...(taskModelGroupId && { taskModelGroupId }) };
+    const { providerId: _oldProvider, modelId: _oldModel, effort: _oldEffort, ...workerBase } = worker;
+    const projected: CollaborationWorkerProjection = session === undefined
+      ? { ...worker, ...(partner && { partner }), ...(taskModelGroupId && { taskModelGroupId }) }
+      : {
+          ...workerBase,
+          backendId: session.backendId,
+          targetId: session.targetId,
+          ...(session.providerId === undefined ? (worker.providerId === undefined ? {} : { providerId: worker.providerId }) : { providerId: session.providerId }),
+          ...(session.modelId === undefined ? (worker.modelId === undefined ? {} : { modelId: worker.modelId }) : { modelId: session.modelId }),
+          ...(session.effort === undefined ? {} : { effort: session.effort }),
+          fastMode: session.fastMode,
+          ...(partner && { partner }),
+          ...(taskModelGroupId && { taskModelGroupId })
+        };
     const binding = session ? readWorkerWorkspaceBinding(this.#store, session.id) : undefined;
     if (!binding) return projected;
     const plan = this.#store.findSetting<WorkerWorkspacePlan>("service", worker.id, WORKER_WORKSPACE_PLAN_KEY)?.value;

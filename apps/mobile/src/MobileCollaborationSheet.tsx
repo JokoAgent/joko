@@ -178,6 +178,7 @@ export function MobileCollaborationSheet(props: {
     showForm, configure: !!props.configure, loading, busy, disabled: props.disabled || props.api?.writable === false || error !== undefined && view === undefined && !props.configure,
     error, confirmation, onForm: setForm, onTarget, onSubmit: submit, onCreate: () => setShowForm(true), onArchive: archive,
     onOpen: worker => { if (view) void act((api, signal) => api!.openWorker(view, worker, signal), true); },
+    ...(props.api?.setWorkerRuntime ? { onWorkerRuntime: (worker, selection) => { if (view && !props.disabled && !busy) void act((api, signal) => api!.setWorkerRuntime!(view, worker, selection, signal)); } } : {}),
     onLead: () => { if (view) void act((api, signal) => api!.openLead(view, signal), true); },
     onEnd: () => { if (view && !props.disabled && !busy) setConfirmation({ title: copy.end, body: copy.endBody, confirm: () => void act((api, signal) => api!.end(view, signal)) }); },
     onCancel: () => { if (!busy) { setConfirmation(undefined); if (!confirmation) setShowForm(false); } },
