@@ -84,7 +84,7 @@ import { useAppShortcut } from "./use-app-shortcut.js";
 import { shortcutAvailableInWindow } from "./components/AppShortcutsSettings.js";
 import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
-import { captureTaskCommandFocus, focusedCommandTask, paletteTasks, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
+import { captureTaskCommandFocus, focusedCommandTask, paletteProjects, paletteTasks, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
 import { dispatchAppInputComposerAction, dispatchAppInputOwnedCommand } from "./app-input-owners.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import { useSessionHistoryInput } from "./use-session-history-input.js";
@@ -2601,11 +2601,47 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       ? t("commandPalette.zoomUnchanged") : () => applicationMenuCommandQueue.handle(id);
   const visitCommand = (visit: typeof previousVisit) => visit && accessibleHistoryIds.has(visit.id)
     ? () => { visitTask(visit); } : t("commandPalette.noHistory");
+  const focusedPaletteTask = (focus: TaskCommandFocus | undefined) => focusedCommandTask(state, focus);
+  const taskScopedCommand = (
+    focus: TaskCommandFocus | undefined,
+    run: (task: SessionView) => void
+  ): (() => void) | null => {
+    const task = focusedPaletteTask(focus);
+    return task === undefined ? null : () => run(task);
+  };
   const windowCommands: WindowCommands = {
     "new-maker": creatingNewSession ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "newSession" }),
     "open-settings": settingsRoute ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "settings" }),
     "toggle-sidebar": settingsRoute || formalFilesMode ? t("commandPalette.sidebarUnavailable") : () => setWindowNavigationOpen(!effectiveNavigationOpen),
     "toggle-right-sidebar": toggleTaskInspector ?? t("commandPalette.sidebarUnavailable"),
+    "toggle-inbox": () => { toggleTaskInboxView(); },
+    "search-tasks": settingsRoute || formalFilesMode ? t("commandPalette.sidebarUnavailable") : () => { focusSidebarTaskSearch(); },
+    "session-next-attention": () => { jumpNextAttentionTask(); },
+    "open-terminal": { forTask: focus => taskScopedCommand(focus, () => dispatchApplicationInputCommand("open-terminal")) },
+    "toggle-review-tab": { forTask: focus => taskScopedCommand(focus, () => dispatchApplicationInputCommand("toggle-review-tab")) },
+    "open-file-browser": {
+      forTask: focus => {
+        const task = focusedPaletteTask(focus);
+        if (!task) return null;
+        const target = state.snapshot.targets.find(candidate => candidate.id === task.targetId);
+        return target && !target.archived ? () => navigateFromShortcut({ kind: "files", sessionId: task.id }) : null;
+      }
+    },
+    "open-browser-tab": { forTask: focus => taskScopedCommand(focus, () => dispatchApplicationInputCommand("open-browser-tab")) },
+    "switch-split-pane": sessionSplitPanes(sessionSplitLayout.root).length >= 2 ? () => { cycleSplitPaneFocus(); } : null,
+    "archive-or-complete-task": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "archive-task"); }) },
+    "snooze-task": { forTask: focus => taskScopedCommand(focus, task => { requestSessionSnoozeRef.current?.(task); }) },
+    "edit-task-tags": { forTask: focus => taskScopedCommand(focus, task => setTaskTagSessionId(task.id)) },
+    "delete-task": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "delete-task"); }) },
+    "toggle-task-pin": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "toggle-pin"); }) },
+    "toggle-task-mute": { forTask: focus => taskScopedCommand(focus, task => { toggleSessionNotificationMuted(state.activeProfile?.serverId, task.id); }) },
+    "fork-task": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "fork-task"); }) },
+    "copy-conversation-markdown": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "copy-conversation-markdown"); }) },
+    "open-model-picker": { forTask: focus => creatingNewSession ? () => { dispatchAppInputOwnedCommand(document, "open-model-picker"); } : taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "open-model-picker"); }) },
+    "toggle-plan-mode": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "toggle-plan"); }) },
+    "toggle-fast-mode": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "toggle-fast"); }) },
+    "increase-reasoning-effort": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "effort-increase"); }) },
+    "decrease-reasoning-effort": { forTask: focus => taskScopedCommand(focus, () => { dispatchAppInputOwnedCommand(document, "effort-decrease"); }) },
     "open-task-new-window": { forTask: focus => taskCommand("open-task-new-window", focus) ?? t("common.unavailable") },
     "copy-session-link": { forTask: focus => taskCommand("copy-session-link", focus) ?? t("common.unavailable") },
     "rename-task": { forTask: focus => taskCommand("rename-task", focus) ?? t("common.unavailable") },
@@ -2616,9 +2652,45 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "zoom-out": zoomCommand("zoom-out", "decrease"),
     "zoom-reset": zoomCommand("zoom-reset", "reset")
   };
-  const renderTaskPalette = (scope: PaletteTaskScope) => commandOwner === undefined || state.route.kind === "files"
+  const renderTaskPalette = (scope: PaletteTaskScope) => commandOwner === undefined
     || explicitSessionOwnerPending || backgroundTaskPending ? null : <GlobalCommandPalette
-    key={commandKey} actions={windowCommands} overrides={shortcutOverrides} t={t}
+    key={`${commandKey}:mixed`} actions={windowCommands} overrides={shortcutOverrides} t={t}
+    projects={{
+      list: () => paletteProjects(state),
+      contains: key => paletteProjects(controllerRef.current.state).some(project => project.key === key),
+      open: (project, stillVisible) => {
+        const isCurrent = () => {
+          const current = controllerRef.current.state;
+          return authenticatedConnectionKey(current) === commandOwner && current.navigationRevision === state.navigationRevision
+            && current.route.kind === state.route.kind && current.sessionAccess === undefined && current.taskSource?.kind !== "joined"
+            && stillVisible();
+        };
+        const current = controllerRef.current;
+        if (current.isMachineRouteHandoffPending?.() || !isCurrent()) return false;
+        if (project.remote) {
+          if (project.latestSessionId !== undefined && project.latestSessionGeneration !== undefined) {
+            runAction("open-machine-project:" + project.profileId + ":" + project.latestSessionId, () =>
+              current.openMachineSession(project.profileId, project.latestSessionId!, {
+                serverId: project.serverId, expectedGeneration: project.latestSessionGeneration!, openAtLatest: true, isCurrent
+              }));
+            return true;
+          }
+          return false;
+        }
+        const targetRoute = project.latestSessionId !== undefined
+          ? ({ kind: "session" as const, sessionId: project.latestSessionId, openAtLatest: true as const })
+          : ({ kind: "newSession" as const, targetId: project.targetId });
+        if (state.route.kind === "files") {
+          void navigateFromApplicationMenu(targetRoute, isCurrent);
+        } else {
+          messageJumpGenerationRef.current += 1;
+          setTimelineFocusRequest(undefined);
+          setSearchTimelineWindow(undefined);
+          current.navigate(targetRoute, { isCurrent });
+        }
+        return true;
+      }
+    }}
     tasks={{
       list: () => paletteTasks(state, scope),
       contains: key => paletteTasks(controllerRef.current.state, scope).some(task => task.key === key),
@@ -2636,6 +2708,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
             current.openMachineSession(task.profileId, task.sessionId, {
               serverId: task.serverId, expectedGeneration: task.generation, openAtLatest: true, isCurrent
             }));
+        } else if (state.route.kind === "files") {
+          void navigateFromApplicationMenu({ kind: "session", sessionId: task.sessionId, openAtLatest: true }, isCurrent);
         } else {
           messageJumpGenerationRef.current += 1;
           setTimelineFocusRequest(undefined);
@@ -3381,6 +3455,9 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       {commandOwner !== undefined && <GlobalCommandPalette
         key={commandKey}
         actions={windowCommands} overrides={shortcutOverrides} t={t} />}
+      {(formalFilesMode || settingsRoute) && renderTaskPalette((_profile, snapshot) =>
+        snapshot.sessions.filter(session => !session.archived && !session.hidden && session.derivationOrigin?.sideChat !== true)
+      )}
       {!auxiliaryApplicationWindow && <ShortcutHelpDialog key={connectionOwner} overrides={shortcutOverrides} t={t} onCustomize={() => {
         const source = window.location.hash;
         runAction("shortcut-help:settings", async () => {

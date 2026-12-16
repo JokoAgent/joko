@@ -1,0 +1,268 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AppWithController } from "../App.js";
+import { currentAppShortcutPlatform } from "../app-shortcuts.js";
+import type { AppController, ControllerState } from "../controller.js";
+import { translate } from "../i18n.js";
+import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
+import { emptySnapshot, type AppSnapshot, type ConnectionProfile } from "../model.js";
+import { GlobalCommandPalette, type WindowCommands } from "./GlobalCommandPalette.js";
+import { paletteProjects } from "./command-palette-tasks.js";
+
+const roots: Root[] = [];
+beforeAll(async () => {
+  await import("./SettingsPage.js");
+}, 15_000);
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+});
+afterEach(async () => {
+  for (const root of roots.splice(0)) await act(async () => { root.unmount(); });
+  document.body.replaceChildren();
+  document.body.className = "";
+  window.location.hash = "";
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const mac = currentAppShortcutPlatform() === "darwin";
+
+function pressPaletteShortcut(target: EventTarget, code: "KeyK" | "KeyP" = "KeyK"): boolean {
+  const event = new KeyboardEvent("keydown", {
+    code,
+    key: code === "KeyK" ? "K" : "P",
+    ctrlKey: !mac,
+    metaKey: mac,
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true
+  });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function setInputValue(input: HTMLInputElement, value: string): Promise<void> {
+  return act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function makeStubCommands(overrides: Partial<WindowCommands> = {}): WindowCommands {
+  const base: Record<string, (() => void) | string | null | { readonly forTask: () => (() => void) | string | null }> = {
+    "new-maker": () => undefined,
+    "open-settings": () => undefined,
+    "toggle-sidebar": () => undefined,
+    "toggle-right-sidebar": () => undefined,
+    "toggle-inbox": () => undefined,
+    "search-tasks": () => undefined,
+    "session-next-attention": () => undefined,
+    "session-history-back": "No history",
+    "session-history-forward": "No history",
+    "open-terminal": { forTask: () => null },
+    "toggle-review-tab": { forTask: () => null },
+    "open-file-browser": { forTask: () => null },
+    "open-browser-tab": { forTask: () => null },
+    "switch-split-pane": null,
+    "archive-or-complete-task": { forTask: () => null },
+    "snooze-task": { forTask: () => null },
+    "edit-task-tags": { forTask: () => null },
+    "delete-task": { forTask: () => null },
+    "toggle-task-pin": { forTask: () => null },
+    "rename-task": { forTask: () => "Unavailable" },
+    "toggle-task-mute": { forTask: () => null },
+    "copy-session-link": { forTask: () => "Unavailable" },
+    "fork-task": { forTask: () => null },
+    "copy-conversation-markdown": { forTask: () => null },
+    "open-task-new-window": { forTask: () => "Unavailable" },
+    "focus-composer": { forTask: () => "Unavailable" },
+    "open-model-picker": { forTask: () => null },
+    "toggle-plan-mode": { forTask: () => null },
+    "toggle-fast-mode": { forTask: () => null },
+    "increase-reasoning-effort": { forTask: () => null },
+    "decrease-reasoning-effort": { forTask: () => null },
+    "zoom-in": () => undefined,
+    "zoom-out": () => undefined,
+    "zoom-reset": () => undefined
+  };
+  return { ...base, ...overrides } as unknown as WindowCommands;
+}
+
+describe("GlobalCommandPalette @ projects, task commands, and settings/files mounting", () => {
+  it("filters projects with @ prefix, executes task commands when active, and omits null task commands", async () => {
+    const openTerminal = vi.fn();
+    const openProject = vi.fn(() => true);
+    const projectAlpha = {
+      key: "proj-alpha", profileId: "p1", serverId: "s1", remote: false, targetId: "t-alpha",
+      label: "Alpha Engine", description: "Local · /work/alpha", workspacePath: "/work/alpha",
+      latestSessionId: "sess-alpha", latestSessionGeneration: 1n, updatedAt: 100
+    };
+    const projectBeta = {
+      key: "proj-beta", profileId: "p1", serverId: "s1", remote: false, targetId: "t-beta",
+      label: "Beta Docs", description: "Local · /work/beta", workspacePath: "/work/beta",
+      updatedAt: 50
+    };
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const trigger = document.body.appendChild(document.createElement("button"));
+    trigger.focus();
+
+    await act(async () => root.render(
+      <GlobalCommandPalette
+        overrides={{}}
+        t={(key, values) => translate("en", key, values)}
+        actions={makeStubCommands({ "open-terminal": { forTask: () => openTerminal } })}
+        tasks={{ list: () => [], contains: () => false, open: () => false }}
+        projects={{
+          list: () => [projectAlpha, projectBeta],
+          contains: (key) => key === "proj-alpha" || key === "proj-beta",
+          open: openProject
+        }}
+      />
+    ));
+
+    await act(async () => { expect(pressPaletteShortcut(trigger, "KeyK")).toBe(true); });
+    const dialog = () => document.querySelector<HTMLElement>('.command-palette[role="dialog"]');
+    const input = () => dialog()!.querySelector<HTMLInputElement>('[role="combobox"]')!;
+
+    // 1. `@` prefix filters strictly to projects and directly switches on Enter.
+    await setInputValue(input(), "@alpha");
+    const projectOptions = [...dialog()!.querySelectorAll<HTMLButtonElement>("[data-project-option]")];
+    expect(projectOptions).toHaveLength(1);
+    expect(projectOptions[0]!.textContent).toContain("Alpha Engine");
+    expect(dialog()!.querySelectorAll("[data-command-id]")).toHaveLength(0);
+    await act(async () => {
+      input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(openProject).toHaveBeenCalledExactlyOnceWith(projectAlpha, expect.any(Function));
+    expect(dialog()).toBeNull();
+
+    // 2. `>` commands mode exposes open-terminal when provided and omits null task commands like toggle-review-tab.
+    trigger.focus();
+    await act(async () => { expect(pressPaletteShortcut(trigger, "KeyK")).toBe(true); });
+    await setInputValue(input(), ">terminal");
+    const terminalOption = dialog()!.querySelector<HTMLButtonElement>('[data-command-id="open-terminal"]');
+    expect(terminalOption).not.toBeNull();
+    expect(dialog()!.querySelector('[data-command-id="toggle-review-tab"]')).toBeNull();
+    await act(async () => { terminalOption!.click(); });
+    expect(openTerminal).toHaveBeenCalledTimes(1);
+    expect(dialog()).toBeNull();
+    trigger.remove();
+  });
+
+  it("mounts the mixed palette with tasks and @ projects on Settings and Files routes", async () => {
+    const profile: ConnectionProfile = {
+      id: "profile-local", serverId: "server-local", deviceId: "device-local",
+      name: "Local", origin: "http://127.0.0.1:4100"
+    };
+    const snapshot: AppSnapshot = {
+      ...emptySnapshot(),
+      generation: 2n,
+      revision: 4n,
+      targets: [
+        { id: "target-a", backendId: "b1", name: "Joko Core", workspaceId: "ws-a", workspaceName: "joko", revision: 1n, trusted: true, pinned: false, archived: false },
+        { id: "target-archived", backendId: "b1", name: "Archived Proj", workspaceId: "ws-z", workspaceName: "old", revision: 1n, trusted: true, pinned: false, archived: true }
+      ],
+      workspaces: [
+        { id: "ws-a", targetId: "target-a", name: "joko", kind: "userProject", serverPath: "/repo/joko", trusted: true, dirty: false, entries: [] }
+      ],
+      sessions: [
+        {
+          id: "sess-1", backendId: "b1", targetId: "target-a", projectId: "target-a", name: "Refactor Palette",
+          state: "idle", generation: 3n, pinned: false, archived: false, updatedAt: 200,
+          fastMode: false, planMode: false, permissionMode: "ask"
+        }
+      ]
+    };
+
+    const makeController = (route: ControllerState["route"]) => {
+      const navigate = vi.fn();
+      const state: ControllerState = {
+        ready: true,
+        connectionState: "connected",
+        connectionGeneration: 5,
+        profiles: [profile],
+        activeProfile: profile,
+        discoveredNodes: [],
+        discoveryState: "ready",
+        managedOrchestratorStatus: undefined,
+        automaticConnectionAvailable: true,
+        snapshot,
+        route,
+        navigationRevision: 1,
+        preferences: { ...DEFAULT_UI_PREFERENCES, locale: "en", machineSelection: "all" },
+        systemLocale: "en",
+        effectiveLocale: "en",
+        extensionNotifications: [],
+        machineCaches: [],
+        machinePresenceByProfile: { [profile.id]: "current" }
+      };
+      const controller = {
+        state,
+        navigate,
+        refreshDiscoveredNodes: vi.fn(async () => undefined),
+        disconnect: vi.fn(async () => undefined),
+        retryManagedOrchestrator: vi.fn(async () => undefined),
+        listSkills: vi.fn(async () => ({ revision: 1n, skills: [] })),
+        listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] } })),
+        getTaskHistoryMaintenanceSupport: vi.fn(async () => ({ supported: false })),
+        setNavigationOpen: vi.fn(async () => undefined),
+        setNavigationLayout: vi.fn(async () => undefined),
+        changeWindowZoom: vi.fn(async () => 1),
+        readWorkspaceDirectory: vi.fn(async () => ({ entries: [], revision: "1" })),
+        listWorkspaceChanges: vi.fn(async () => ({ changes: [], revision: "1" }))
+      } as unknown as AppController;
+      return { controller, navigate };
+    };
+
+    // Verify paletteProjects excludes archived projects.
+    const settingsCase = makeController({ kind: "settings" });
+    expect(paletteProjects(settingsCase.controller.state).map(p => p.label)).toEqual(["Joko Core"]);
+
+    // 1. Settings route mounts the mixed palette and jumps via `@` project selection.
+    const c1 = document.body.appendChild(document.createElement("div"));
+    const r1 = createRoot(c1);
+    roots.push(r1);
+    await import("./SettingsPage.js");
+    await act(async () => r1.render(createElement(AppWithController, { controller: settingsCase.controller })));
+    const skip1 = c1.querySelector<HTMLAnchorElement>(".skip-link")!;
+    skip1.focus();
+    await act(async () => { expect(pressPaletteShortcut(skip1, "KeyK")).toBe(true); });
+    const dialog1 = document.querySelector<HTMLElement>('.command-palette[role="dialog"]');
+    expect(dialog1).not.toBeNull();
+    expect(dialog1!.querySelector('[data-task-option]')?.textContent).toContain("Refactor Palette");
+    const input1 = dialog1!.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    await setInputValue(input1, "@Joko");
+    const projBtn1 = dialog1!.querySelector<HTMLButtonElement>("[data-project-option]")!;
+    expect(projBtn1.textContent).toContain("Joko Core");
+    await act(async () => { projBtn1.click(); });
+    expect(settingsCase.navigate).toHaveBeenCalledWith(
+      { kind: "session", sessionId: "sess-1", openAtLatest: true },
+      expect.objectContaining({ isCurrent: expect.any(Function) })
+    );
+    await act(async () => r1.unmount());
+    roots.splice(roots.indexOf(r1), 1);
+    c1.remove();
+
+    // 2. Files route mounts the mixed palette and jumps to a task cleanly.
+    const filesCase = makeController({ kind: "files", sessionId: "sess-1" });
+    const c2 = document.body.appendChild(document.createElement("div"));
+    const r2 = createRoot(c2);
+    roots.push(r2);
+    await act(async () => r2.render(createElement(AppWithController, { controller: filesCase.controller })));
+    const skip2 = c2.querySelector<HTMLAnchorElement>(".skip-link")!;
+    skip2.focus();
+    await act(async () => { expect(pressPaletteShortcut(skip2, "KeyK")).toBe(true); });
+    const dialog2 = document.querySelector<HTMLElement>('.command-palette[role="dialog"]');
+    expect(dialog2).not.toBeNull();
+    const taskBtn2 = dialog2!.querySelector<HTMLButtonElement>("[data-task-option]")!;
+    expect(taskBtn2.textContent).toContain("Refactor Palette");
+    await act(async () => { taskBtn2.click(); });
+    await vi.waitFor(() => expect(filesCase.navigate).toHaveBeenCalledWith({
+      kind: "session", sessionId: "sess-1", openAtLatest: true
+    }));
+  });
+});

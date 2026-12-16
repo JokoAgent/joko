@@ -3,7 +3,7 @@
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { AppWithController } from "./App.js";
 import { currentAppShortcutPlatform } from "./app-shortcuts.js";
@@ -14,6 +14,14 @@ import { emptySnapshot } from "./model.js";
 import { acquireStartupUpdateInteractionBarrier } from "./startup-update-interaction.js";
 
 describe("Desktop application-menu App lifecycle", () => {
+  beforeAll(async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await import("./components/SettingsPage.js");
+  }, 15_000);
+  afterAll(() => {
+    Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  });
+
   it("runs the selected window command once by ID, even with duplicate labels, without taking editor or guest shortcuts", async () => {
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);

@@ -2,40 +2,55 @@ import { useId, useLayoutEffect, useRef, useState, type JSX } from "react";
 import { Search } from "lucide-react";
 import {
   currentAppShortcutPlatform, effectiveAppShortcutCombos, getAppShortcutDefinition, isAppShortcutAvailableOnPlatform,
-  matchesAppShortcutSearch, type AppShortcutCombo, type AppShortcutId, type AppShortcutOverrides
+  matchesAppShortcutSearch, type AppShortcutCombo, type AppShortcutOverrides, type BuiltInAppShortcutId
 } from "../app-shortcuts.js";
 import { isStartupUpdateInteractionBlocked } from "../startup-update-interaction.js";
 import { useAppShortcut } from "../use-app-shortcut.js";
 import { ShortcutComboKeycaps, shortcutAvailableInWindow } from "./AppShortcutsSettings.js";
 import { canOpenShortcutDialog } from "./ShortcutHelpDialog.js";
-import { captureTaskCommandFocus, type PaletteTask, type TaskCommandFocus } from "./command-palette-tasks.js";
+import { captureTaskCommandFocus, type PaletteProject, type PaletteTask, type TaskCommandFocus } from "./command-palette-tasks.js";
 import type { Translator } from "./types.js";
 import { Modal, modalOwnsKeyboardEvent } from "./ui.js";
 
 // Never synthesize keystrokes or infer executable actions from translated labels.
 const commandIds = [
-  "new-maker", "open-settings", "toggle-sidebar", "toggle-right-sidebar", "session-history-back", "session-history-forward",
-  "rename-task", "copy-session-link", "open-task-new-window", "focus-composer", "zoom-in", "zoom-out", "zoom-reset"
-] as const satisfies readonly AppShortcutId[];
+  "new-maker", "open-settings", "toggle-sidebar", "toggle-right-sidebar", "toggle-inbox", "search-tasks",
+  "session-next-attention", "session-history-back", "session-history-forward",
+  "open-terminal", "toggle-review-tab", "open-file-browser", "open-browser-tab", "switch-split-pane",
+  "archive-or-complete-task", "snooze-task", "edit-task-tags", "delete-task", "toggle-task-pin",
+  "rename-task", "toggle-task-mute", "copy-session-link", "fork-task", "copy-conversation-markdown",
+  "open-task-new-window", "focus-composer", "open-model-picker", "toggle-plan-mode", "toggle-fast-mode",
+  "increase-reasoning-effort", "decrease-reasoning-effort", "zoom-in", "zoom-out", "zoom-reset"
+] as const satisfies readonly BuiltInAppShortcutId[];
 type CommandId = (typeof commandIds)[number];
-type CommandAction = (() => void) | string;
+type CommandAction = (() => void) | string | null;
 export type WindowCommands = Readonly<Record<CommandId, CommandAction | {
   readonly forTask: (focus: TaskCommandFocus | undefined) => CommandAction;
 }>>;
+
+type PaletteRowAction =
+  | { readonly kind: "command"; readonly run: (() => void) | string }
+  | { readonly kind: "task"; readonly task: PaletteTask }
+  | { readonly kind: "project"; readonly project: PaletteProject };
 
 interface PaletteRow {
   readonly id: string;
   readonly label: string;
   readonly description: string;
   readonly combos: readonly AppShortcutCombo[];
-  readonly action: string | (() => void) | PaletteTask;
+  readonly action: PaletteRowAction;
 }
 
-export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
+export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }: {
   readonly tasks?: {
     readonly list: () => readonly PaletteTask[];
     readonly contains: (key: string) => boolean;
     readonly open: (task: PaletteTask, stillVisible: () => boolean) => boolean;
+  };
+  readonly projects?: {
+    readonly list: () => readonly PaletteProject[];
+    readonly contains: (key: string) => boolean;
+    readonly open: (project: PaletteProject, stillVisible: () => boolean) => boolean;
   };
   readonly actions: WindowCommands;
   readonly overrides: AppShortcutOverrides;
@@ -46,10 +61,15 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>();
   const containsTask = useRef(tasks?.contains);
+  const containsProject = useRef(projects?.contains);
   useLayoutEffect(() => {
     containsTask.current = tasks?.contains;
-    return () => { containsTask.current = undefined; };
-  }, [tasks?.contains]);
+    containsProject.current = projects?.contains;
+    return () => {
+      containsTask.current = undefined;
+      containsProject.current = undefined;
+    };
+  }, [tasks?.contains, projects?.contains]);
   const input = useRef<HTMLInputElement>(null);
   const committed = useRef(false);
   const trigger = useRef<Element | null>(null);
@@ -77,7 +97,10 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
       || document.querySelector('[data-conversation-search-popover="true"]'))) return false;
     committed.current = false;
     trigger.current = document.activeElement;
-    const needsTask = commandIds.some(id => typeof actions[id] === "object" && shortcutAvailableInWindow(id));
+    const needsTask = commandIds.some(id => {
+      const entry = actions[id];
+      return entry !== null && typeof entry === "object" && shortcutAvailableInWindow(id);
+    });
     setTaskFocus(needsTask ? captureTaskCommandFocus(document) : undefined);
     setQuery("");
     setSelected(undefined);
@@ -85,30 +108,45 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
     return true;
   }, { stopImmediate: true, platform });
 
-  const commandsOnly = !tasks || query.trimStart().startsWith(">");
-  const search = tasks && commandsOnly ? query.trimStart().slice(1).trimStart() : query;
+  const trimmedStart = query.trimStart();
+  const commandsOnly = !tasks || trimmedStart.startsWith(">");
+  const projectsOnly = Boolean(tasks && projects) && !commandsOnly && trimmedStart.startsWith("@");
+  const search = tasks && (commandsOnly || projectsOnly) ? trimmedStart.slice(1).trimStart() : query;
   const results: PaletteRow[] = [];
-  if (open && tasks && !commandsOnly) {
+  if (open && tasks && !commandsOnly && !projectsOnly) {
     const terms = search.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
     for (const task of tasks.list()) {
       const text = [task.label, task.description, task.tags].join(" ").toLocaleLowerCase();
       if (!terms.every(term => text.includes(term))) continue;
-      results.push({ id: task.key, label: task.label, description: task.description, combos: [], action: task });
+      results.push({ id: task.key, label: task.label, description: task.description, combos: [], action: { kind: "task", task } });
       if (results.length === (terms.length ? 12 : 6)) break;
     }
   }
-  if (open) for (const id of commandIds) {
+  if (open && projects && !commandsOnly && (projectsOnly || search.trim().length > 0)) {
+    const terms = search.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+    let addedProjects = 0;
+    for (const project of projects.list()) {
+      const text = [project.label, project.description, project.workspacePath].join(" ").toLocaleLowerCase();
+      if (!terms.every(term => text.includes(term))) continue;
+      results.push({ id: project.key, label: project.label, description: project.description, combos: [], action: { kind: "project", project } });
+      addedProjects += 1;
+      if (addedProjects === (projectsOnly ? 20 : 6)) break;
+    }
+  }
+  if (open && !projectsOnly) for (const id of commandIds) {
     if (!isAppShortcutAvailableOnPlatform(id, platform) || !shortcutAvailableInWindow(id)) continue;
+    const command = actions[id];
+    const resolved = command !== null && typeof command === "object" ? command.forTask(taskFocus) : command;
+    if (resolved === null) continue;
     const definition = getAppShortcutDefinition(id);
     const label = t(definition.labelKey), description = t(definition.descriptionKey);
     const combos = effectiveAppShortcutCombos(id, overrides, platform);
     if (!matchesAppShortcutSearch({ label, description: description + " " + id, combos, platform, query: search })) continue;
-    const command = actions[id];
-    results.push({ id, label, description, combos, action: typeof command === "object" ? command.forTask(taskFocus) : command });
+    results.push({ id, label, description, combos, action: { kind: "command", run: resolved } });
   }
   // Pin even the implicit first task. A live reorder must not retarget Enter.
   const active = selected === undefined ? results[0] : results.find(row => row.id === selected);
-  const optionId = (row: PaletteRow) => listId + "-" + (typeof row.action === "object" ? "task-" + results.indexOf(row) : row.id);
+  const optionId = (row: PaletteRow) => listId + "-" + (row.action.kind === "command" ? row.id : `${row.action.kind}-${results.indexOf(row)}`);
   const activeId = active && optionId(active);
   useLayoutEffect(() => {
     if (!tasks || !open) return;
@@ -120,19 +158,34 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
   }, [activeId]);
   if (!open) return null;
   const title = t(tasks ? "commandPalette.mixedTitle" : "commandPalette.title");
-  const placeholder = t(tasks ? "commandPalette.mixedSearch" : "settings.shortcuts.searchPlaceholder");
+  const placeholder = t(tasks ? (projects ? "commandPalette.mixedSearchWithProjects" : "commandPalette.mixedSearch") : "settings.shortcuts.searchPlaceholder");
   const run = (id: string) => {
     const action = results.find(row => row.id === id)?.action;
-    if (!action || typeof action === "string" || committed.current || isStartupUpdateInteractionBlocked() || !input.current?.isConnected) return;
+    if (!action || committed.current || isStartupUpdateInteractionBlocked() || !input.current?.isConnected) return;
+    if (action.kind === "command" && typeof action.run === "string") return;
     committed.current = true;
-    if (typeof action === "object" && !tasks?.open(action, () => containsTask.current?.(id) === true)) {
-      committed.current = false;
-      setSelected(null);
+    if (action.kind === "task") {
+      if (!tasks?.open(action.task, () => containsTask.current?.(id) === true)) {
+        committed.current = false;
+        setSelected(null);
+        return;
+      }
+      setOpen(false);
       return;
     }
-    if (id === "focus-composer" && typeof action === "function") focusAfterClose.current = action;
+    if (action.kind === "project") {
+      if (!projects?.open(action.project, () => containsProject.current?.(id) === true)) {
+        committed.current = false;
+        setSelected(null);
+        return;
+      }
+      setOpen(false);
+      return;
+    }
+    const fn = action.run;
+    if ((id === "focus-composer" || id === "open-model-picker") && typeof fn === "function") focusAfterClose.current = fn;
     setOpen(false);
-    if (typeof action === "function" && id !== "focus-composer") action();
+    if (typeof fn === "function" && id !== "focus-composer" && id !== "open-model-picker") fn();
   };
   return <Modal open title={title} showClose closeLabel={t("common.close")} className="shortcut-help command-palette"
     onClose={() => setOpen(false)} initialFocus={() => input.current} ownerDocument={document}>
@@ -158,16 +211,19 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks }: {
     </div>
     <div id={listId} role="listbox" aria-label={title}>
       {results.map(row => {
-        const disabled = typeof row.action === "string";
+        const disabled = row.action.kind === "command" && typeof row.action.run === "string";
+        const disabledReason = row.action.kind === "command" && typeof row.action.run === "string" ? row.action.run : undefined;
         return <button key={row.id} type="button" role="option" tabIndex={-1} id={optionId(row)}
-          data-command-id={typeof row.action === "object" ? undefined : row.id} data-task-option={typeof row.action === "object" || undefined}
+          data-command-id={row.action.kind === "command" ? row.id : undefined}
+          data-task-option={row.action.kind === "task" || undefined}
+          data-project-option={row.action.kind === "project" || undefined}
           aria-selected={active?.id === row.id} aria-disabled={disabled} disabled={disabled}
           className="command-palette__option" onMouseDown={event => event.preventDefault()} onClick={() => run(row.id)}>
-          <span><strong>{row.label}</strong><small>{typeof row.action === "string" ? row.action : row.description}</small></span>
+          <span><strong>{row.label}</strong><small>{disabledReason ?? row.description}</small></span>
           {row.combos.length > 0 && <ShortcutComboKeycaps combos={row.combos} platform={platform} />}
         </button>;
       })}
     </div>
-    {!results.length && <p className="shortcut-settings__empty" role="status">{t(tasks && !commandsOnly ? "commandPalette.mixedEmpty" : "commandPalette.empty")}</p>}
+    {!results.length && <p className="shortcut-settings__empty" role="status">{t(projectsOnly ? "commandPalette.projectsEmpty" : tasks && !commandsOnly ? "commandPalette.mixedEmpty" : "commandPalette.empty")}</p>}
   </Modal>;
 }

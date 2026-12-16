@@ -95,3 +95,65 @@ export function paletteTasks(state: ControllerState, scope: PaletteTaskScope): r
   }
   return tasks.sort((left, right) => right.updatedAt - left.updatedAt || left.key.localeCompare(right.key));
 }
+
+export interface PaletteProject {
+  readonly key: string;
+  readonly profileId: string;
+  readonly serverId: string;
+  readonly remote: boolean;
+  readonly targetId: string;
+  readonly label: string;
+  readonly description: string;
+  readonly workspacePath: string;
+  readonly latestSessionId?: string;
+  readonly latestSessionGeneration?: bigint;
+  readonly updatedAt: number;
+}
+
+/** Authorized non-archived projects across selected live nodes for `@` filtering and direct switching. */
+export function paletteProjects(state: ControllerState): readonly PaletteProject[] {
+  const owner = authenticatedConnectionKey(state);
+  const primary = state.activeProfile;
+  if (!state.ready || !primary || !owner || state.sessionAccess !== undefined || state.taskSource?.kind === "joined"
+    || state.route.kind === "sharedTask" || state.machinePresenceByProfile[primary.id] !== "current" || !savedOwner(state, primary)) return [];
+  const selection = state.preferences.machineSelection;
+  const live = state.nativeTaskStatusLiveSources ?? [];
+  const remoteIds = selectedReachableRemoteProfileIds(selection, state.profiles, primary.id, state.machinePresenceByProfile,
+    new Set(live.map(source => source.profile.id)));
+  const projects: PaletteProject[] = [];
+  const add = (profile: ConnectionProfile, snapshot: AppSnapshot, epoch?: number) => {
+    if (snapshot.generation <= 0n) return;
+    const workspacesByTarget = new Map(snapshot.workspaces.map(ws => [ws.targetId, ws.serverPath]));
+    const sourceKey = savedConnectionProfileKey(profile);
+    for (const target of snapshot.targets) {
+      if (target.archived) continue;
+      const sessions = snapshot.sessions
+        .filter(session => !session.archived && !session.hidden && session.derivationOrigin?.sideChat !== true
+          && (session.projectId === target.id || session.targetId === target.id))
+        .sort((left, right) => right.updatedAt - left.updatedAt);
+      const latest = sessions[0];
+      const workspacePath = workspacesByTarget.get(target.id) ?? target.workspaceName ?? "";
+      projects.push({
+        key: JSON.stringify(["project", owner, sourceKey, epoch ?? null, snapshot.generation.toString(), target.id]),
+        profileId: profile.id,
+        serverId: profile.serverId,
+        remote: epoch !== undefined,
+        targetId: target.id,
+        label: target.name,
+        description: workspacePath ? `${profile.name} · ${workspacePath}` : profile.name,
+        workspacePath,
+        ...(latest !== undefined ? { latestSessionId: latest.id, latestSessionGeneration: latest.generation } : {}),
+        updatedAt: latest?.updatedAt ?? 0
+      });
+    }
+  };
+  if (selection === "all" || selection.includes(primary.id)) add(primary, state.snapshot);
+  for (const id of new Set(remoteIds)) {
+    const candidates = live.filter(source => source.profile.id === id);
+    const source = candidates[0];
+    if (candidates.length !== 1 || !source || !Number.isSafeInteger(source.epoch) || source.epoch <= 0
+      || !savedOwner(state, source.profile)) continue;
+    add(source.profile, source.snapshot, source.epoch);
+  }
+  return projects.sort((left, right) => right.updatedAt - left.updatedAt || left.label.localeCompare(right.label));
+}
