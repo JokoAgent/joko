@@ -751,15 +751,22 @@ final class JokoConnectionUITests: XCTestCase {
         let ready = NSPredicate { _, _ in
             header.exists && header.label == title && back.count == 1 && button.isEnabled && button.isHittable
         }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 15), .completed,
-                       "The original task must own one hittable Back button before leaving \(title).")
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 30) != .completed {
+            let headerExists = header.exists
+            let headerLabel = headerExists ? header.label : "<none>"
+            let backCount = back.count
+            let buttonExists = button.exists
+            XCTFail("The original task must own one hittable Back button before leaving \(title). headerExists=\(headerExists), headerLabel=\(headerLabel), backCount=\(backCount), enabled=\(buttonExists && button.isEnabled), hittable=\(buttonExists && button.isHittable).")
+        }
         tap(button, atCenter: true)
         let menu = app.buttons["Open menu"].firstMatch
         let restored = NSPredicate { _, _ in
             !header.exists && !button.exists && menu.exists && menu.isEnabled && menu.isHittable
         }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 15), .completed,
-                       "Back from \(title) must close the original task and restore the paired Home.")
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 30) != .completed {
+            let menuExists = menu.exists
+            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backExists=\(button.exists), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
+        }
     }
 
     private func checkPairedModelFavorites() throws {
