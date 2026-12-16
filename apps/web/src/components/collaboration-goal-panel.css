@@ -136,7 +136,9 @@
 .collaboration-panel .worker-identity-picker label { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 7px;
   border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); }
 .collaboration-panel .worker-identity-picker label:has(input:checked) { border-color: var(--accent-edge); }
-.collaboration-panel .worker-identity-picker input { width: auto; min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); }
+.collaboration-panel .worker-identity-picker label:has(input:focus-visible) { outline: 2px solid var(--accent-edge); outline-offset: 1px; }
+.collaboration-panel .worker-identity-picker input { flex: none; width: auto; min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); }
+.worker-identity-picker label > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .worker-identity-picker .partner-avatar, .worker-identity-picker svg { width: 18px; height: 18px; flex: 0 0 18px; }
 .worker-identity-picker p { margin: 5px 0 0; overflow-wrap: anywhere; }
 .collaboration-panel__create-worker form > .button { justify-self: end; align-self: end; }

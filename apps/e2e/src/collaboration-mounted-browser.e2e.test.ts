@@ -3,9 +3,10 @@ import {
   CollaborationGoalStatus,
   CollaborationWorkerStatus,
   GetTaskProviderGroupUsageRequestSchema,
+  PartnerDraftSchema,
   PermissionMode
 } from "@joko/contracts";
-import { fromBinary } from "@bufbuild/protobuf";
+import { create, fromBinary } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ import {
   REAL_PI_PROVIDER_ID,
   RealPiSystemFixture
 } from "./real-pi-fixture.js";
-import { waitFor } from "./fixture.js";
+import { pairMountedNode, waitFor } from "./fixture.js";
 
 const GOAL_TITLE = "Mounted collaboration Goal";
 const GOAL_OBJECTIVE = "Prove the production Web collaboration lifecycle and durable recovery.";
@@ -51,6 +52,80 @@ describe("mounted Collaboration Goal product chain", () => {
     browser = undefined;
     await fixture?.close({ removeRoot: true });
     fixture = undefined;
+  });
+
+  mountedIt("selects the original Worker Partner by keyboard and dispatches its saved identity through production Web", { timeout: 120_000 }, async () => {
+    const node = fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), workspaceTrusted: true, enableInternalServer: true,
+      providerResponder: () => ({ kind: "text", text: "PARTNER_WORKER_SETTLED" })
+    });
+    const manager = await node.pair("Worker identity manager");
+    const { partner, collaboration, operation } = manager.clients;
+    const directory = required((await partner.getPartnerDirectory({})).directory, "Partner directory");
+    const identitySource = "You are the original Indigo reviewer. Verify the workspace summary.";
+    const description = "Reviews the original workspace summary";
+    const original = required((await partner.createPartner({
+      requestId: "mounted-worker-partner", expectedDirectoryRevision: directory.revision,
+      draft: create(PartnerDraftSchema, {
+        displayName: "Indigo", description, identitySource, avatar: { value: { case: "presetId", value: "orbit" } },
+        templateId: "general", usesDirectoryDefaults: false,
+        capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID }],
+          permissionMode: PermissionMode.AUTO }
+      })
+    })).partner, "original Worker Partner");
+    const sessionId = sessionIdFrom(await submit(operation, manager.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: "Identity lead",
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off", permissionMode: PermissionMode.AUTO
+    }), "mounted-worker-identity-lead"));
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+    await page.goto(`${node.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, node, "Worker identity Web");
+    await page.getByRole("button", { name: "Open collaboration", exact: true }).click();
+    const panel = page.locator(".collaboration-panel");
+    await panel.getByLabel("Goal title").fill(GOAL_TITLE);
+    await panel.getByLabel("Objective").fill(GOAL_OBJECTIVE);
+    await panel.getByRole("button", { name: "Create Goal", exact: true }).click();
+    await panel.locator(".collaboration-panel__create-worker > summary").click();
+    const form = panel.locator(".collaboration-panel__create-worker form");
+    const picker = form.getByRole("group", { name: "Worker Partner", exact: true });
+    const standard = picker.getByRole("radio", { name: "Standard Worker", exact: true });
+    const indigo = picker.getByRole("radio", { name: original.displayName, exact: true });
+    await picker.locator(".partner-avatar--orbit").waitFor({ state: "visible" });
+    expect(await standard.isChecked()).toBe(true);
+    await standard.press("ArrowRight");
+    expect(await indigo.isChecked()).toBe(true);
+    await page.keyboard.press("ArrowLeft");
+    expect(await standard.isChecked()).toBe(true);
+    expect(await picker.locator("p").count()).toBe(0);
+    await page.keyboard.press("ArrowRight");
+    await picker.getByText(description, { exact: true }).waitFor();
+    expect(await indigo.evaluate(input => input === document.activeElement
+      && getComputedStyle(input.closest("label")!).outlineWidth === "2px")).toBe(true);
+    const ax = await page.context().newCDPSession(page);
+    const { root } = await ax.send("DOM.getDocument");
+    const { nodeId } = await ax.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".worker-identity-picker input:checked" });
+    const { nodes: [radio] } = await ax.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+    expect(radio).toMatchObject({ ignored: false, role: { value: "radio" }, name: { value: original.displayName },
+      description: { value: description } });
+    expect(radio?.properties?.find(property => property.name === "checked")?.value.value).toBe("true");
+    await ax.detach();
+    await captureCollaboration(page, "worker-partner-keyboard", { partner: original.displayName, description, checked: true });
+    await form.getByLabel("Label").fill(WORKER_LABEL);
+    await form.getByLabel("Role").fill("Reviewer");
+    await form.getByLabel("Initial assignment").fill("Summarize the original workspace.");
+    await form.getByRole("button", { name: "Add worker", exact: true }).click();
+    await panel.locator(".collaboration-worker").filter({ hasText: WORKER_LABEL }).waitFor();
+    const goals = await collaboration.listCollaborationGoals({ sessionId });
+    const goalId = required(goals.access.find(row => row.goal?.title === GOAL_TITLE)?.goal?.goalId, "identity Goal");
+    const { tree } = await waitFor(() => collaboration.getCollaborationGoal({ goalId, viewerSessionId: sessionId }),
+      result => result.tree?.workers.some(worker => worker.status === CollaborationWorkerStatus.COMPLETED) === true,
+      "the Partner Worker to finish the original assignment", 60_000);
+    expect(tree?.workers).toHaveLength(1);
+    expect(tree?.workers[0]).toMatchObject({ label: WORKER_LABEL,
+      partner: { id: original.partnerId, displayName: original.displayName, profileVersion: original.profileVersion },
+      route: { targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID } });
+    expect(node.providerRequests.some(request => JSON.stringify(request.body).includes(identitySource))).toBe(true);
   });
 
   mountedIt("drives Queue editing, responsive focus, locale, lifecycle confirmation, and restart recovery through production Web", { timeout: 180_000 }, async (context) => {

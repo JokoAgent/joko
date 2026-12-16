@@ -206,6 +206,8 @@ describe("CollaborationGoalPanel", () => {
     });
     expect(radios[1]?.checked).toBe(true);
     expect(choices.textContent).toContain(partner.description);
+    expect(radios[0]?.hasAttribute("aria-describedby")).toBe(false);
+    expect(radios[1]?.getAttribute("aria-describedby")).toBe(choices.querySelector("p")?.id);
     await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
     const draft = createCollaborationWorker.mock.calls[0]?.[1];
     expect(draft).toMatchObject({ label: "Reviewer", partner, targetId: "target-one" });

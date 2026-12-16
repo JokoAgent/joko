@@ -19,7 +19,7 @@ export function WorkerIdentityPicker({ partners, selected, disabled, deviceName,
   const current = partners.find(isSelected);
   const hint = current?.description?.trim();
   const device = current && deviceName ? t("collaboration.workerPartnerLocation", { device: deviceName }) : undefined;
-  return <fieldset className="is-wide worker-identity-picker" disabled={disabled} aria-describedby={hint || device ? `${name}-hint` : undefined}>
+  return <fieldset className="is-wide worker-identity-picker" disabled={disabled}>
     <legend>{t("collaboration.workerPartner")}</legend>
     <div>
       <label><input type="radio" name={name} checked={selected === undefined} onChange={() => onChange()} />
@@ -27,7 +27,8 @@ export function WorkerIdentityPicker({ partners, selected, disabled, deviceName,
       {stale && <label><input type="radio" name={name} checked disabled readOnly />
         <span>{selected.displayName} · {t("common.unavailable")}</span></label>}
       {partners.map(partner => <label key={partner.id}>
-        <input type="radio" name={name} checked={isSelected(partner)} onChange={() => onChange(partner)} />
+        <input type="radio" name={name} checked={isSelected(partner)} onChange={() => onChange(partner)}
+          aria-describedby={isSelected(partner) && (hint || device) ? `${name}-hint` : undefined} />
         <PartnerAvatar preset={partner.avatar ?? "orbit"} partner={partner.avatar && partner.avatarRevision !== undefined
           ? { id: partner.id, avatar: partner.avatar, revision: partner.avatarRevision } : undefined} />
         <span>{partner.displayName}</span>
