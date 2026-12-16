@@ -15,6 +15,8 @@ import { MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from './types.js'
 import type { McpAppMessageGuard } from './message.js';
 import { AppConnection, type AppServerConfig } from './connection.js';
 import { readPluginPage } from './plugin.js';
+import { withAppTheme } from './theme.js';
+import { stateKey, stateLimits, stateSnapshot, StateError, type ViewStateStorage } from './view-state.js';
 import {
   appCsp,
   boundedAppRecord,
@@ -32,6 +34,7 @@ export interface McpAppsHostDeps {
   /** Desktop injects an owner-scoped vault key so revisions survive restarts. */
   revisionKey?(): string;
   readCard(sessionId: string, clientId: string): Promise<McpAppRecord>;
+  state?: ViewStateStorage;
   writeCard(sessionId: string, clientId: string, record: McpAppRecord): Promise<void>;
   authorizeTool(
     sessionId: string,
@@ -60,6 +63,7 @@ export interface McpAppModelContext {
 }
 
 class ViewTransport implements Transport {
+  initialize?: (message: JSONRPCMessage) => JSONRPCMessage;
   onmessage?: Transport['onmessage'];
   onerror?: Transport['onerror'];
   onclose?: Transport['onclose'];
@@ -72,7 +76,7 @@ class ViewTransport implements Transport {
   constructor(private readonly maxBytes: number) {}
   async start(): Promise<void> {}
   async send(message: JSONRPCMessage): Promise<void> {
-    this.enqueue({ seq: ++this.seq, message });
+    this.enqueue({ seq: ++this.seq, message: this.initialize?.(message) ?? message });
   }
   openLink(id: string, url: string): void {
     this.enqueue({ seq: ++this.seq, openLink: { id, url } });
@@ -123,6 +127,8 @@ class ViewTransport implements Transport {
 }
 
 interface View {
+  stateEnabled?: boolean;
+  suspended?: { active: Promise<void>; release(): void; count: number; bytes: number };
   assets?: { used: number; pending: number };
   lifetime: AbortController;
   disposal?: Promise<void>;
@@ -362,12 +368,13 @@ export class McpAppsHost {
       const document: McpAppDocument = {
         viewId,
         ...(packageEntry ? { packageEntry } : {}),
-        html: resource.html,
+        html: withAppTheme(resource.html, hostContext),
         csp: policy.header,
         policy: policy.csp,
         prefersBorder: resource.meta.prefersBorder !== false,
       };
       const remote = caller.startsWith('device:');
+      if (Buffer.byteLength(document.html) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
       if (remote && Buffer.byteLength(JSON.stringify(document)) > MCP_APPS_MAX_REMOTE_BYTES)
         throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
       const transport = new ViewTransport(remote ? MCP_APPS_MAX_REMOTE_BYTES : MCP_APPS_MAX_BYTES);
@@ -378,6 +385,9 @@ export class McpAppsHost {
         availableDisplayModes:
           hostContext.platform === 'mobile' ? ['inline'] : ['inline', 'fullscreen'],
       };
+      delete context[stateKey];
+      delete context.viewState;
+      delete context['cindy/host-controls'];
       const capabilities = client.getServerCapabilities();
       const bridge = new AppBridge(
         null,
@@ -398,7 +408,7 @@ export class McpAppsHost {
         { hostContext: context },
       );
       const view: View = {
-        ...(packageEntry ? { assets: { used: Buffer.byteLength(resource.html), pending: 0 } } : {}),
+        ...(packageEntry ? { assets: { used: Buffer.byteLength(document.html), pending: 0 } } : {}),
         lifetime: new AbortController(),
         openId,
         owner,
@@ -425,8 +435,10 @@ export class McpAppsHost {
         this.sweepTimer.unref();
       }
       const assertCurrent = Object.assign(async () => {
+        await this.waitForResume(view);
         view.lifetime.signal.throwIfAborted();
         await this.assertCurrentView(viewId, view);
+        await this.waitForResume(view);
         view.lifetime.signal.throwIfAborted();
       }, { signal: view.lifetime.signal });
       const currentClient = async (signal: AbortSignal) => {
@@ -449,6 +461,12 @@ export class McpAppsHost {
       bridge.oninitialized = () => {
         if (view.initialized || !bridge.getAppCapabilities()) return;
         view.initialized = true;
+        const appModes = bridge.getAppCapabilities()?.availableDisplayModes;
+        view.context = { ...view.context, 'cindy/host-controls': {
+          fullscreenButton: resource.hostFullscreenButton && view.context.availableDisplayModes?.includes('fullscreen') === true
+            && (!appModes || appModes.includes('fullscreen')),
+          ...(resource.initialHeight !== undefined ? { initialHeight: resource.initialHeight } : {}),
+        } };
         bridge.setHostContext(view.context);
         void assertCurrent()
           .then(() => bridge.sendToolInput({ arguments: record.arguments }))
@@ -736,6 +754,29 @@ export class McpAppsHost {
     return view;
   }
 
+  private async waitForResume(view: View): Promise<void> {
+    while (view.suspended) await view.suspended.active;
+  }
+
+  async setSuspended(caller: string, sessionId: string, id: string, suspend: boolean): Promise<void> {
+    const view = this.view(caller, sessionId, id);
+    if (view.disposal || caller.startsWith('device:')) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    if (!suspend) {
+      const pending = view.suspended;
+      view.suspended = undefined;
+      pending?.release();
+      return;
+    }
+    if (view.suspended) return;
+    let resume!: () => void;
+    const active = new Promise<void>(resolve => { resume = resolve; });
+    // The local visibility lease lasts five seconds. Reclaim a disconnected
+    // renderer even when it never sends the corresponding teardown.
+    const expiry = setTimeout(() => { void this.disposeView(id, view).catch(() => {}); }, 10_000);
+    expiry.unref();
+    view.suspended = { active, count: 0, bytes: 0, release: () => { clearTimeout(expiry); resume(); } };
+  }
+
   async readAsset(caller: string, sessionId: string, id: string, path: string, signal: AbortSignal) {
     const view = this.view(caller, sessionId, id);
     const { assets, connection: { config } } = view;
@@ -744,6 +785,7 @@ export class McpAppsHost {
     const lifetime = AbortSignal.any([signal, view.lifetime.signal]);
     assets.pending++;
     try {
+      await this.waitForResume(view);
       lifetime.throwIfAborted();
       await this.assertCurrentView(id, view);
       const resource = await config.readAsset(view.record.resourceUri, path, lifetime);
@@ -761,6 +803,20 @@ export class McpAppsHost {
       throw new Error('MCP_APP_MESSAGE_TOO_LARGE');
     const view = this.view(caller, sessionId, id);
     let message = JSONRPCMessageSchema.parse(input);
+    // Retained pages may flush their private snapshot as they close. All other
+    // App requests wait for the same View to be visible and authorized again.
+    const held = view.suspended;
+    if (held && 'method' in message && !['cindy/view-state/set', 'ui/set-view-state'].includes(message.method)) {
+      held.bytes += Buffer.byteLength(JSON.stringify(message));
+      if (++held.count > 32 || held.bytes > 1_048_576) {
+        await this.disposeView(id, view);
+        throw new Error('MCP_APP_BACKPRESSURE');
+      }
+      await this.waitForResume(view);
+      view.lifetime.signal.throwIfAborted();
+      await this.assertCurrentView(id, view);
+      view.lifetime.signal.throwIfAborted();
+    }
     // The stable spec used one content block; newer official SDKs use an array.
     if (
       'method' in message &&
@@ -795,6 +851,47 @@ export class McpAppsHost {
     // Sandbox messages are reserved for the trusted outer proxy, never for an App.
     if ('method' in message && message.method.startsWith('ui/notifications/sandbox-')) return;
     if ('method' in message && 'id' in message) {
+      const requestId = message.id;
+      const storage = this.deps.state;
+      if (message.method === 'ui/initialize' && storage) {
+        view.stateEnabled = false;
+        // The private snapshot belongs only to the initialization response. It
+        // must never appear in context-change notifications or the model input.
+        view.transport.initialize = response => {
+          if (!('id' in response) || response.id !== requestId || !('result' in response)
+            || !response.result.hostContext || !response.result.hostCapabilities) return response;
+          view.transport.initialize = undefined;
+          try {
+            this.view(caller, sessionId, id);
+            const state = storage.read(sessionId, view.clientId, view.record);
+            const caps = response.result.hostCapabilities as Record<string, unknown>;
+            view.stateEnabled = true;
+            return { ...response, result: { ...response.result,
+              hostCapabilities: { ...caps, experimental: {
+                ...(caps.experimental as Record<string, unknown>), [stateKey]: stateLimits,
+              } },
+              hostContext: { ...(response.result.hostContext as object), [stateKey]: state },
+            } };
+          } catch { return response; }
+        };
+      }
+      if (message.method === 'cindy/view-state/set' || message.method === 'ui/set-view-state') {
+        this.deps.audit?.(message.method);
+        try {
+          if (!storage || !view.stateEnabled) throw new StateError('CINDY_VIEW_STATE_STORAGE_UNAVAILABLE');
+          const params = message.params;
+          if (!params || !Object.hasOwn(params, 'state') || Object.keys(params).length !== 1)
+            throw new StateError('CINDY_VIEW_STATE_INVALID');
+          storage.write(sessionId, view.clientId, view.record, stateSnapshot(params.state));
+        } catch (error) {
+          const reason = error instanceof StateError ? error.message : 'CINDY_VIEW_STATE_STORAGE_UNAVAILABLE';
+          const code = reason === 'MCP_APP_CARD_UNAVAILABLE' ? -32000 : reason === 'CINDY_VIEW_STATE_STORAGE_UNAVAILABLE' ? -32603 : -32602;
+          await view.transport.send({ jsonrpc: '2.0', id: requestId, error: { code, message: reason, data: { code: reason } } });
+          return;
+        }
+        await view.transport.send({ jsonrpc: '2.0', id: requestId, result: {} });
+        return;
+      }
       const known =
         /^(ui\/(initialize|message|update-model-context|open-link|request-display-mode)|tools\/(list|call)|resources\/(read|list|templates\/list)|prompts\/list|ping)$/.test(
           message.method,
@@ -809,7 +906,9 @@ export class McpAppsHost {
     const view = this.view(caller, sessionId, id);
     if (after > view.transport.seq) throw new Error('MCP_APP_INVALID_CURSOR');
     await this.assertCurrentView(id, view);
+    await this.waitForResume(view);
     const events = await view.transport.poll(after);
+    await this.waitForResume(view);
     await this.assertCurrentView(id, view);
     return events;
   }
@@ -843,6 +942,7 @@ export class McpAppsHost {
   ): Promise<McpAppLinkAuthorization> {
     const view = this.view(caller, sessionId, id);
     await this.assertCurrentView(id, view);
+    if (view.suspended) throw new Error('MCP_APP_LINK_UNAVAILABLE');
     const link = view.links.get(linkId);
     if (!link) throw new Error('MCP_APP_LINK_UNAVAILABLE');
     if (url !== undefined && link.url !== url) throw new Error('MCP_APP_INVALID_LINK');
@@ -897,6 +997,9 @@ export class McpAppsHost {
 
   private async closeView(id: string, view: View, notify: boolean): Promise<void> {
     view.lifetime.abort(new Error('MCP_APP_VIEW_UNAVAILABLE'));
+    const held = view.suspended;
+    view.suspended = undefined;
+    held?.release();
     if (notify && view.initialized) {
       try {
         await view.bridge.teardownResource({}, { timeout: 1_000 });

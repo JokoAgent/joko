@@ -103,7 +103,7 @@ export function readAppResource(
   result: ReadResourceResult,
   uri: string,
   fallbackMeta?: unknown,
-): { html: string; meta: McpUiResourceMeta } {
+): { html: string; meta: McpUiResourceMeta; hostFullscreenButton: boolean; initialHeight?: number } {
   const item = result.contents.find(
     (content) => content.uri === uri && content.mimeType === RESOURCE_MIME_TYPE,
   );
@@ -119,7 +119,9 @@ export function readAppResource(
   const meta = McpUiResourceMetaSchema.parse(item._meta?.ui ?? fallbackMeta ?? {});
   // Validate before any document is supplied to a renderer.
   appCsp(meta);
-  return { html, meta };
+  const height = item._meta?.['cindy/initial-height'];
+  return { html, meta, hostFullscreenButton: item._meta?.['cindy/host-fullscreen-button'] !== false,
+    ...(typeof height === 'number' && Number.isFinite(height) ? { initialHeight: Math.max(80, Math.min(720, Math.round(height))) } : {}) };
 }
 
 export function safeAppLink(value: string): string {

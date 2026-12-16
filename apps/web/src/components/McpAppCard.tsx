@@ -6,6 +6,7 @@ import { randomUuid } from "../web-crypto.js";
 import { mountBrowserMcpSurface } from "../mcp-app-browser-surface.js";
 import type { Translator } from "./types.js";
 import { Button, Spinner } from "./ui.js";
+import { appMaxHeight, AppFrameHeight, forgetOffscreen, keepOffscreen, recalledHeight, rememberHeight } from "./mcp-app-layout.js";
 import "./mcp-app-card.css";
 
 const UI_OWNER_ID = randomUuid();
@@ -16,6 +17,7 @@ interface Actions {
   readonly ownerKey: string;
   readonly uiOwnerId: string;
   readonly readOnly: boolean;
+  readonly local?: boolean;
   readonly openLink?: (url: string) => Promise<void>;
 }
 const Context = createContext<Actions>({ ownerKey: "", uiOwnerId: UI_OWNER_ID, readOnly: true });
@@ -26,14 +28,15 @@ function ownerFor(controller: AppController): string {
 export function McpAppTimelineProvider({ controller, children }: { readonly controller: AppController; readonly children: ReactNode }) {
   const current = useRef(controller); current.current = controller;
   const ownerKey = ownerFor(controller), readOnly = controller.state.sessionAccess?.role === "guest";
-  const value = useMemo<Actions>(() => ({ ownerKey, uiOwnerId: UI_OWNER_ID, readOnly,
+  const local = controller.state.activeProfile?.managedLocal === true;
+  const value = useMemo<Actions>(() => ({ ownerKey, uiOwnerId: UI_OWNER_ID, readOnly, local,
     bind: () => readOnly || current.current.state.connectionState !== "connected" || ownerFor(current.current) !== ownerKey
       ? undefined : current.current.mcpAppApi(),
     openLink: async url => {
       if (ownerFor(current.current) !== ownerKey) throw new Error("Application connection changed.");
       await current.current.openHttpLink(url);
     }
-  }), [ownerKey, readOnly]);
+  }), [ownerKey, readOnly, local]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
@@ -41,7 +44,7 @@ export function McpAppTimelineProvider({ controller, children }: { readonly cont
 export function McpAppCard({ card, locale, t }: { readonly card: Card; readonly locale: string; readonly t: Translator }) {
   const actions = useContext(Context);
   const bound = useMemo(() => ({ ...actions, api: actions.bind?.() }), [actions]);
-  return <ApplicationCard key={`${actions.ownerKey}:${card.cardId}`} card={card} locale={locale} t={t} actions={bound} />;
+  return <ApplicationCard key={`${actions.ownerKey}:${card.sessionId}:${card.cardId}`} card={card} locale={locale} t={t} actions={bound} />;
 }
 
 function contextFor(locale: string, element: HTMLElement) {
@@ -52,7 +55,7 @@ function contextFor(locale: string, element: HTMLElement) {
   return { theme: style.colorScheme === "dark" || root.dataset.theme === "dark" || root.classList.contains("dark") ? "dark" : "light", locale,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, platform: window.jokoDesktop ? "desktop" : "web", userAgent: "Joko",
     deviceCapabilities: { touch: navigator.maxTouchPoints > 0, hover: ownerWindow.matchMedia("(hover: hover)").matches },
-    containerDimensions: { width: Math.round(element.clientWidth), maxHeight: 1200 },
+    containerDimensions: { width: Math.round(element.clientWidth), maxHeight: appMaxHeight },
     styles: { variables: { "--color-background-primary": variable("--surface"), "--color-background-secondary": variable("--surface-raised"),
       "--color-background-tertiary": variable("--surface-hover"), "--color-text-primary": variable("--text"),
       "--color-text-secondary": variable("--text-soft"), "--color-text-tertiary": variable("--text-faint"),
@@ -66,16 +69,45 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
   const latest = useRef({ locale, actions }); latest.current = { locale, actions };
   const [visible, setVisible] = useState(false), [attempt, setAttempt] = useState(0), [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true), [height, setHeight] = useState(320), [fullscreen, setFullscreen] = useState(false);
-  const [border, setBorder] = useState(true);
+  const [border, setBorder] = useState(true), [canFullscreen, setCanFullscreen] = useState(false);
+  const heightKey = JSON.stringify([card.sessionId, card.cardId]);
+  const inViewport = useRef(false);
+  useLayoutEffect(() => {
+    const element = container.current;
+    if (element) setHeight(recalledHeight(heightKey, element.clientWidth) ?? 320);
+  }, [heightKey]);
   const view = useRef<{ readonly api: McpAppApi; readonly document: McpAppServiceOperateResponse; readonly uiOwnerId: string } | undefined>(undefined);
   useEffect(() => {
     const root = container.current;
     if (root === null) return;
-    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
-    const observer = new IntersectionObserver(entries => setVisible(entries.some(entry => entry.isIntersecting)), { rootMargin: "160px" });
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, []);
+    const doc = root.ownerDocument;
+    let intersecting = typeof IntersectionObserver === "undefined";
+    let transitions = Promise.resolve();
+    const release = () => { forgetOffscreen(root); setVisible(false); setFullscreen(false); };
+    const update = () => {
+      const shown = intersecting && !doc.hidden;
+      const previous = inViewport.current;
+      inViewport.current = shown;
+      const current = view.current;
+      if (!shown && (doc.hidden || !actions.local || !current)) { release(); return; }
+      if (shown) { forgetOffscreen(root); setVisible(true); }
+      if (shown === previous || !current) return;
+      if (!shown) keepOffscreen(root, release);
+      transitions = transitions.then(async () => {
+        if (view.current !== current) return;
+        await current.api.operate({ sessionId: card.sessionId, uiOwnerId: current.uiOwnerId, viewId: current.document.viewId,
+          operation: shown ? McpAppOperation.RESUME : McpAppOperation.SUSPEND });
+      }).catch(() => { if (view.current === current) release(); });
+    };
+    const observer = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(entries => {
+      intersecting = entries.at(-1)?.isIntersecting === true;
+      update();
+    }, { rootMargin: "160px" });
+    observer?.observe(root);
+    doc.addEventListener("visibilitychange", update);
+    update();
+    return () => { forgetOffscreen(root); observer?.disconnect(); doc.removeEventListener("visibilitychange", update); };
+  }, [actions.local, card.sessionId]);
   useLayoutEffect(() => {
     const element = container.current, api = actions.api;
     if (element === null || api === undefined || !visible) return;
@@ -84,7 +116,27 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     let disposeBrowserSurface: (() => void) | undefined;
     const uiOwnerId = actions.uiOwnerId, openId = randomUuid(), abort = new AbortController(), browserLifetime = new AbortController();
     let timeout: number | undefined;
-    setLoading(true); setFailed(false);
+    setLoading(true); setFailed(false); setCanFullscreen(false);
+    const guard = new AppFrameHeight();
+    let restored = recalledHeight(heightKey, element.clientWidth);
+    let measured = false, expanded = false;
+    let shrink: ReturnType<typeof setTimeout> | undefined;
+    let grace = Date.now() + 2000;
+    const measure = (value: number) => {
+      if (expanded || !inViewport.current || !Number.isFinite(value)) return;
+      measured = true;
+      const width = element.clientWidth, next = guard.measure(width, value);
+      clearTimeout(shrink);
+      const apply = () => {
+        if (disposed || closing || expanded || !inViewport.current || width !== element.clientWidth) return;
+        restored = undefined;
+        rememberHeight(heightKey, width, next);
+        setHeight(next);
+      };
+      if (restored !== undefined && next < restored && grace > Date.now() && recalledHeight(heightKey, width) === restored)
+        shrink = setTimeout(apply, grace - Date.now());
+      else apply();
+    };
     const operate = (operation: McpAppOperation, extra: { viewId?: string; contextJson?: string; displayMode?: string } = {}) =>
       api.operate({ sessionId: card.sessionId, cardId: card.cardId, uiOwnerId, openId, operation, ...extra });
     const close = () => {
@@ -110,7 +162,7 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
       if (!disposed && !closing) { setFailed(true); setLoading(false); setFullscreen(false); }
       void close();
     };
-    const present = (message: { method?: string; type?: string; id?: string; url?: string; params?: { height?: number; displayMode?: string } }) => {
+    const present = (message: { method?: string; type?: string; id?: string; url?: string; params?: { height?: number; displayMode?: string; "cindy/host-controls"?: { fullscreenButton?: boolean; initialHeight?: number } } }) => {
       if (disposed || closing) return;
       if (message.type === "joko:mcp-app-link" && typeof message.id === "string" && typeof message.url === "string") {
         const id = message.id, url = message.url;
@@ -121,12 +173,24 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
           if (!disposed && !closing) frame?.contentWindow?.postMessage({ type: "joko:mcp-app-link-result", id, success: true }, "*");
         }, () => { if (!disposed && !closing) frame?.contentWindow?.postMessage({ type: "joko:mcp-app-link-result", id, success: false }, "*"); });
       }
-      if (message.method === "ui/notifications/initialized") { if (timeout !== undefined) window.clearTimeout(timeout); setLoading(false); }
-      if (message.method === "ui/notifications/size-changed" && typeof message.params?.height === "number" && Number.isFinite(message.params.height))
-        setHeight(Math.max(80, Math.min(1200, Math.ceil(message.params.height))));
+      if (message.method === "ui/notifications/initialized") {
+        if (timeout !== undefined) window.clearTimeout(timeout);
+        grace = Date.now() + 2000;
+        setLoading(false);
+      }
+      if (message.method === "ui/notifications/size-changed" && typeof message.params?.height === "number") measure(message.params.height);
       if (message.method === "ui/notifications/host-context-changed") {
-        if (message.params?.displayMode === "fullscreen") setFullscreen(true);
-        if (message.params?.displayMode === "inline") setFullscreen(false);
+        const controls = message.params?.["cindy/host-controls"];
+        if (controls !== undefined) {
+          setCanFullscreen(controls.fullscreenButton === true);
+          const initial = controls.initialHeight;
+          if (!measured && restored === undefined && typeof initial === "number" && Number.isFinite(initial))
+            setHeight(Math.min(720, Math.max(80, Math.round(initial))));
+        }
+        if (message.params?.displayMode === "fullscreen" || message.params?.displayMode === "inline") {
+          expanded = message.params.displayMode === "fullscreen";
+          setFullscreen(expanded);
+        }
       }
       if (message.method === "ui/notifications/sandbox-escape" && opened !== undefined)
         void operate(McpAppOperation.DISPLAY_MODE, { viewId: opened.viewId, displayMode: "inline" }).catch(fail);
@@ -181,13 +245,13 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     const sizeObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
     sizeObserver?.observe(element);
     return () => {
-      disposed = true; abort.abort(); if (timeout !== undefined) window.clearTimeout(timeout);
+      disposed = true; clearTimeout(shrink); abort.abort(); if (timeout !== undefined) window.clearTimeout(timeout);
       window.removeEventListener("message", onMessage); themeObserver.disconnect(); sizeObserver?.disconnect();
       systemTheme?.removeEventListener?.("change", updateSystemTheme);
       if (updateFrame !== undefined) cancelAnimationFrame(updateFrame);
       void close();
     };
-  }, [actions.api, actions.ownerKey, actions.uiOwnerId, attempt, card.cardId, card.sessionId, visible]);
+  }, [actions.api, actions.ownerKey, actions.uiOwnerId, attempt, card.cardId, card.sessionId, heightKey, visible]);
   useEffect(() => {
     const current = view.current, element = container.current;
     if (current !== undefined && element !== null) void current.api.operate({ sessionId: card.sessionId, uiOwnerId: current.uiOwnerId,
@@ -208,7 +272,7 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     role={fullscreen ? "dialog" : "region"} aria-modal={fullscreen || undefined} aria-label={card.title || t("mcpApps.app")}
     onCancel={event => { event.preventDefault(); displayMode("inline"); }}>
     <header><strong>{card.title || t("mcpApps.app")}</strong>{actions.api && loading && visible && !failed && <Spinner />}
-      {actions.api && !loading && !failed && <Button data-collapse={fullscreen || undefined} tone="ghost" onClick={() => displayMode(fullscreen ? "inline" : "fullscreen")}>{t(fullscreen ? "mcpApps.collapse" : "mcpApps.expand")}</Button>}
+      {actions.api && visible && (canFullscreen || fullscreen) && !loading && !failed && <Button data-collapse={fullscreen || undefined} tone="ghost" onClick={() => displayMode(fullscreen ? "inline" : "fullscreen")}>{t(fullscreen ? "mcpApps.collapse" : "mcpApps.expand")}</Button>}
       {failed && <Button tone="ghost" onClick={() => setAttempt(value => value + 1)}>{t("common.retry")}</Button>}</header>
     {failed && <p role="alert">{t("mcpApps.failed")}</p>}
     {(failed || actions.api === undefined) && card.text && <p className="mcp-app-card__fallback">{card.text}</p>}

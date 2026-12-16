@@ -110,7 +110,7 @@ describe('standard MCP Apps metadata and policy', () => {
           uri,
           { prefersBorder: false },
         ),
-      ).toEqual({ html, meta: { prefersBorder: false } });
+      ).toEqual({ html, meta: { prefersBorder: false }, hostFullscreenButton: true });
     }
     expect(
       readAppResource(

@@ -30,7 +30,8 @@ export async function readPluginPage(config: PluginAppConfig, uri: string, signa
   signal.throwIfAborted();
   config.assertCredentialsCurrent();
   return { contents: [{ uri: page.uri, mimeType: RESOURCE_MIME_TYPE, text,
-    _meta: { ui: { csp: page.csp, prefersBorder: page.prefersBorder } } }] };
+    _meta: { "cindy/host-fullscreen-button": page.hostFullscreenButton, "cindy/initial-height": page.initialHeight,
+      ui: { csp: page.csp, prefersBorder: page.prefersBorder } } }] };
 }
 
 export async function connectPluginApp(config: PluginAppConfig) {

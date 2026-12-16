@@ -53,6 +53,11 @@ export function createMcpAppConnectService(manager: McpAppsManager | undefined, 
             await host.assertViewAuthorized(caller, request.sessionId, request.viewId);
             if (request.displayMode !== "inline" && request.displayMode !== "fullscreen") throw new ConnectError("Unsupported display mode.", Code.InvalidArgument);
             host.displayMode(caller, request.sessionId, request.viewId, request.displayMode); break;
+          case contract.McpAppOperation.SUSPEND:
+          case contract.McpAppOperation.RESUME:
+            await host.assertViewAuthorized(caller, request.sessionId, request.viewId);
+            await host.setSuspended(caller, request.sessionId, request.viewId, request.operation === contract.McpAppOperation.SUSPEND);
+            break;
           case contract.McpAppOperation.TEARDOWN:
             await host.teardown(caller, request.sessionId, request.viewId); break;
           default: throw new ConnectError("Unknown application card operation.", Code.InvalidArgument);

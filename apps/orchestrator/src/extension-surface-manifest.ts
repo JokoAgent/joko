@@ -639,6 +639,8 @@ export interface ExtensionAppPage {
   readonly file: string;
   readonly assetRoot?: string;
   readonly prefersBorder?: boolean;
+  readonly initialHeight?: number;
+  readonly hostFullscreenButton?: boolean;
   readonly csp?: Partial<Record<typeof APP_CSP_KEYS[number], string[]>>;
 }
 interface ExtensionAppTool {
@@ -658,11 +660,13 @@ function parseExtensionApps(value: unknown, tools: readonly { name: string }[], 
   const uris = new Set<string>();
   const resources = ui.resources.map(item => {
     const raw = requirePlainObject(item, "Extension App resource");
-    requireExactKeys(raw, ["uri", "file", "assetRoot", "prefersBorder", "csp"], ["uri", "file"], "Extension App resource");
+    requireExactKeys(raw, ["uri", "file", "assetRoot", "prefersBorder", "initialHeight", "hostFullscreenButton", "csp"], ["uri", "file"], "Extension App resource");
     const uri = uiToolUri({ _meta: { ui: { resourceUri: raw.uri } } });
     const file = requirePortablePath(raw.file, "Extension App HTML");
     const assetRoot = parseOptionalAssetRoot(raw.assetRoot, [file], "Extension App");
     if (!uri || uri.length <= 5 || uris.has(uri) || !/\.html?$/iu.test(file)
+      || raw.initialHeight !== undefined && (typeof raw.initialHeight !== "number" || !Number.isFinite(raw.initialHeight))
+      || raw.hostFullscreenButton !== undefined && typeof raw.hostFullscreenButton !== "boolean"
       || raw.prefersBorder !== undefined && typeof raw.prefersBorder !== "boolean") throw new Error("Invalid Extension App resource.");
     uris.add(uri);
     const csp: ExtensionAppPage["csp"] = {};
@@ -682,6 +686,8 @@ function parseExtensionApps(value: unknown, tools: readonly { name: string }[], 
       }
     }
     return { uri, file, ...(assetRoot === undefined ? {} : { assetRoot }),
+      ...(raw.initialHeight === undefined ? {} : { initialHeight: raw.initialHeight }),
+      ...(raw.hostFullscreenButton === undefined ? {} : { hostFullscreenButton: raw.hostFullscreenButton }),
       ...(raw.prefersBorder === undefined ? {} : { prefersBorder: raw.prefersBorder }), ...(raw.csp === undefined ? {} : { csp }) };
   });
   const links: Record<string, ExtensionAppTool> = {};

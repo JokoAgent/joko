@@ -23,6 +23,8 @@ enum McpAppOperation {
   MCP_APP_OPERATION_CONTEXT = 3;
   MCP_APP_OPERATION_DISPLAY_MODE = 4;
   MCP_APP_OPERATION_TEARDOWN = 5;
+  MCP_APP_OPERATION_SUSPEND = 6;
+  MCP_APP_OPERATION_RESUME = 7;
 }
 
 // View transport operations are available only to the isolated frame's private bridge.

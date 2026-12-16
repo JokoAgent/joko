@@ -3,6 +3,7 @@ import type { McpAppCardProjection } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 import type { CredentialVault, EncryptedCredential } from "../credential-vault.js";
 import { McpAppsHost } from "./host.js";
+import { privateViewState } from "./view-state.js";
 import { AppConnection, type AppServerConfig } from "./connection.js";
 import type { McpAppMessageGuard } from "./message.js";
 import type { McpAppRecord } from "./types.js";
@@ -67,6 +68,7 @@ export class McpAppsManager {
       revisionKey: () => revisionKey,
       config: options.config,
       readCard: async (sessionId, cardId) => this.#read(sessionId, cardId).record,
+      state: privateViewState(options.store, options.vault, (sessionId, cardId) => this.#read(sessionId, cardId).record),
       writeCard: async (sessionId, cardId, record) => this.#write(sessionId, cardId, record),
       authorizeTool: async (sessionId, serverId, tool, args, signal) => {
         await options.authorizeTool(sessionId, serverId, tool.name, redactValue(args, options.redact) as Record<string, unknown>, signal);

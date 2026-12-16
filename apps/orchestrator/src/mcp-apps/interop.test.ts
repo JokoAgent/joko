@@ -205,7 +205,7 @@ it("reopens the original plugin App and keeps its app-only tools on the authoriz
       { name: "save", inputSchema: { type: "object", properties: { value: { type: "number" } }, required: ["value"] },
         _meta: { ui: { visibility: ["app"] } } },
       { name: "private", inputSchema: { type: "object" }, _meta: { ui: { visibility: ["model"] } } }
-    ], pages: [{ uri, file: "ui/chart/index.html", assetRoot: "ui", prefersBorder: false }], assertCredentialsCurrent() {}, read, call };
+    ], pages: [{ uri, file: "ui/chart/index.html", assetRoot: "ui", prefersBorder: false, initialHeight: 800, hostFullscreenButton: false }], assertCredentialsCurrent() {}, read, call };
   const asset = vi.fn(async (): Promise<{ body: Buffer; mimeType: string }> => ({ body: Buffer.from("body{}"), mimeType: "text/css" }));
   config.readAsset = asset;
   let current = config, record: McpAppRecord;
@@ -228,6 +228,7 @@ it("reopens the original plugin App and keeps its app-only tools on the authoriz
   const transport = new ViewTransport(host, second.viewId);
   cleanup.push(async () => { await transport.close(); await app.close(); });
   await app.connect(transport);
+  await expect.poll(() => app.getHostContext()?.["cindy/host-controls"]).toEqual({ fullscreenButton: false, initialHeight: 720 });
   const list = await app.request({ method: "tools/list" }, ListToolsResultSchema);
   expect(list.tools.map(t => t.name)).toEqual(["chart", "save"]);
   await expect(app.callServerTool({ name: "private" })).rejects.toThrow("MCP_APP_TOOL_NOT_VISIBLE");
@@ -238,7 +239,13 @@ it("reopens the original plugin App and keeps its app-only tools on the authoriz
   authorizeTool.mockRejectedValueOnce(new Error("DENIED"));
   await expect(app.callServerTool({ name: "save", arguments: { value: 1 } })).rejects.toThrow("DENIED");
   expect(call).not.toHaveBeenCalled();
-  await expect(app.callServerTool({ name: "save", arguments: { value: 2 } })).resolves.toMatchObject({ content: [{ text: "saved" }] });
+  await host.setSuspended("viewer", "task", second.viewId, true);
+  await expect(host.setSuspended("other", "task", second.viewId, false)).rejects.toThrow("MCP_APP_VIEW_UNAVAILABLE");
+  const held = app.callServerTool({ name: "save", arguments: { value: 2 } });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(call).not.toHaveBeenCalled();
+  await host.setSuspended("viewer", "task", second.viewId, false);
+  await expect(held).resolves.toMatchObject({ content: [{ text: "saved" }] });
   expect(call).toHaveBeenCalledExactlyOnceWith("save", { value: 2 }, expect.any(AbortSignal));
   const native = await host.open("window:fixture:desktop", "task", "card", {}, "open-package", true);
   expect(native.packageEntry).toBe("chart/index.html");
