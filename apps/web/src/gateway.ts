@@ -1179,7 +1179,7 @@ export interface PairingOutcome {
 export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage" | "recoverBrowserPage" | "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
   "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-    "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, AppDefaultModelUiPort {
+    "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
   applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
   submitMessageFork(record: import("./model.js").PendingMessageFork, assertCurrent: () => void): Promise<import("./model.js").SideChatOperationView>;
   readMessageFork(record: import("./model.js").PendingMessageFork): Promise<import("./model.js").SideChatOperationView>;
@@ -1775,6 +1775,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const route = (value: NonNullable<typeof response.requested>) => ({ backendId: value.backendId, providerId: value.providerId,
       modelId: value.modelId, effort: value.effort, fastMode: decodeModelSpeed(value) });
     return { remainingMs: response.remainingMs, ...(response.expected === undefined ? {} : { expected: route(response.expected) }), requested: route(response.requested) };
+  }
+  async getAppDefaultModel(signal: AbortSignal) {
+    const response = await createClient(AppDefaultModelService, this.requireTransport()).getAppDefaultModel({}, { signal });
+    const current = response.current === undefined ? undefined : {
+      backendId: response.current.backendId, providerId: response.current.providerId,
+      modelId: response.current.modelId, effort: response.current.effort, fastMode: decodeModelSpeed(response.current)
+    };
+    return { ...(current === undefined ? {} : { current }), hasLiveOwner: response.hasLiveOwner };
+  }
+  async requestAppDefaultModel(input: { readonly requested: import("@joko/contracts").AppDefaultModelRouteValue; readonly sessionId?: string }, signal: AbortSignal) {
+    const response = await createClient(AppDefaultModelService, this.requireTransport()).requestAppDefaultModel({
+      requested: { ...input.requested, ...encodeModelSpeed(input.requested.fastMode) },
+      sessionId: input.sessionId ?? ""
+    }, { signal });
+    if (response.current === undefined) throw new GatewayError("The application default model was not confirmed.");
+    return {
+      backendId: response.current.backendId, providerId: response.current.providerId,
+      modelId: response.current.modelId, effort: response.current.effort, fastMode: decodeModelSpeed(response.current)
+    };
   }
 
   disconnect(): void {

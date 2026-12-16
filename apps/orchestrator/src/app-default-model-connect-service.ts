@@ -22,7 +22,9 @@ export function createAppDefaultModelConnectService(defaults: AppDefaultModelCoo
       context.signal.addEventListener("abort", close, { once: true });
       let stop = () => {};
       try {
-        stop = owner().watch(connection.id, request.uiOwnerId, message => { messages.push(message); wake?.(); }, () => connections.fence(connection), () => context.signal.throwIfAborted());
+        stop = owner().watch(connection.id, request.uiOwnerId, message => { messages.push(message); wake?.(); },
+          () => connections.fence(connection), () => context.signal.throwIfAborted(),
+          { preferLocal: connections.isLocalDesktopHostConnection(connection) });
         while (!closed) {
           if (!messages.length) await new Promise<void>(resolve => { wake = resolve; });
           wake = undefined;
@@ -42,6 +44,40 @@ export function createAppDefaultModelConnectService(defaults: AppDefaultModelCoo
       return create(contract.ClaimAppDefaultModelResponseSchema, { remainingMs: result.remainingMs,
         ...(result.expected === undefined ? {} : { expected: { ...result.expected, ...contract.encodeModelSpeed(result.expected.fastMode) } }),
         requested: { ...result.requested, ...contract.encodeModelSpeed(result.requested.fastMode) } });
+    },
+    getAppDefaultModel: (_request, context) => {
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      context.signal.throwIfAborted();
+      connections.fence(connection);
+      const snapshot = owner().readSnapshot();
+      return create(contract.GetAppDefaultModelResponseSchema, {
+        ...(snapshot.current === undefined ? {} : { current: { ...snapshot.current, ...contract.encodeModelSpeed(snapshot.current.fastMode) } }),
+        hasLiveOwner: snapshot.hasLiveOwner
+      });
+    },
+    requestAppDefaultModel: async (request, context) => {
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      context.signal.throwIfAborted();
+      connections.fence(connection);
+      const requested = route(request.requested);
+      if (requested === undefined) throw new ConnectError("A requested application default model is required.", Code.InvalidArgument);
+      const sessionId = request.sessionId.trim() || undefined;
+      if (sessionId !== undefined) {
+        try { owner().store.getSession(sessionId); } catch {
+          throw new ConnectError("The requested session is unavailable.", Code.NotFound);
+        }
+      }
+      const result = await owner().select({
+        ...(sessionId === undefined ? {} : { sessionId }),
+        id: contract.appDefaultModelRouteId(requested),
+        effort: requested.effort,
+        fastMode: requested.fastMode,
+        assertCaller: () => connections.fence(connection),
+        signal: context.signal
+      });
+      return create(contract.RequestAppDefaultModelResponseSchema, {
+        current: { ...result.current, ...contract.encodeModelSpeed(result.current.fastMode) }
+      });
     }
   };
 }

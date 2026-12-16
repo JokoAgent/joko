@@ -79,6 +79,8 @@ service AppDefaultModelService {
   rpc WatchAppDefaultModel(WatchAppDefaultModelRequest) returns (stream WatchAppDefaultModelResponse);
   rpc SyncAppDefaultModel(SyncAppDefaultModelRequest) returns (SyncAppDefaultModelResponse);
   rpc ClaimAppDefaultModel(ClaimAppDefaultModelRequest) returns (ClaimAppDefaultModelResponse);
+  rpc GetAppDefaultModel(GetAppDefaultModelRequest) returns (GetAppDefaultModelResponse);
+  rpc RequestAppDefaultModel(RequestAppDefaultModelRequest) returns (RequestAppDefaultModelResponse);
 }
 
 service HelpService {

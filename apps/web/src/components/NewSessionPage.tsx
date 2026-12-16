@@ -54,6 +54,8 @@ import {
 } from "../composer-quote-document.js";
 import { defaultModelEffort, modelPreferenceOwnerId, preferredModelEffort, readModelPickerOwnerPreferences } from "../model-picker-preferences.js";
 import { readAppDefaultModelPreference, setAppDefaultModelPreference, useAppDefaultModelPreference } from "../app-default-model-preferences.js";
+import { isAppDefaultModelBridgeOwner, writeBackAppDefaultModel } from "../app-default-model-bridge.js";
+import type { AppDefaultModelRouteValue } from "@joko/contracts";
 import { remapComposerInlineMentionReplacement } from "../composer-mention-ranges.js";
 import { composerMentionsAllowed, resolveComposerMentionPolicy } from "../composer-mention-policy.js";
 import { browserCommentPreviewTag, removeBrowserCommentAndRepairChains } from "../browser-comment-draft.js";
@@ -839,6 +841,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const appDefault = useAppDefaultModelPreference(pickerOwnerId).current;
   const appDefaultKey = JSON.stringify([pickerOwnerId, appDefault]);
   const observedAppDefault = useRef(appDefaultKey);
+  const remoteAppDefaultRef = useRef<AppDefaultModelRouteValue | undefined>(undefined);
   const pickerBackendDefaults = snapshot.settings.backendSettings.find((settings) => settings.backendId === backend?.id);
   const pickerDefaultModel = pickerBackendDefaults?.model === undefined
     ? execution.availableModels[0]
@@ -1284,6 +1287,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setWtUseMainOnce(false);
     setWorktreeSummary(undefined);
     setDraftError(undefined);
+    remoteAppDefaultRef.current = undefined;
     setSelection(requestedSelection ?? defaultNewSessionSelection(activeTargets, eligibleDialogueBackends,
       readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current?.backendId));
     if (!contactsOwnerCurrent) {
@@ -1294,12 +1298,22 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       const pendingReader = contactsDraft === undefined && typeof controllerRef.current.readPendingExtensionUse === "function"
         ? controllerRef.current.readPendingExtensionUse()
         : Promise.resolve(undefined);
-      const [draftResult, pendingResult, suggestionResult] = await Promise.allSettled([
+      const activeServerId = controllerRef.current.state.activeProfile?.serverId;
+      const remoteDefaultReader = controllerRef.current.state.connectionState === "connected"
+        && typeof controllerRef.current.appDefaultModelUi?.getAppDefaultModel === "function"
+        && !isAppDefaultModelBridgeOwner(activeServerId)
+        ? controllerRef.current.appDefaultModelUi.getAppDefaultModel(requestController.signal)
+        : Promise.resolve(undefined);
+      const [draftResult, pendingResult, suggestionResult, remoteDefaultResult] = await Promise.allSettled([
         controllerRef.current.readNewSessionDraft(),
         pendingReader,
-        recommendationNonce === undefined ? Promise.resolve(undefined) : controllerRef.current.readPendingExtensionSuggestion(recommendationNonce)
+        recommendationNonce === undefined ? Promise.resolve(undefined) : controllerRef.current.readPendingExtensionSuggestion(recommendationNonce),
+        remoteDefaultReader
       ]);
       if (cancelled) return;
+      if (remoteDefaultResult.status === "fulfilled" && remoteDefaultResult.value?.current !== undefined) {
+        remoteAppDefaultRef.current = remoteDefaultResult.value.current;
+      }
       if (draftResult.status === "fulfilled") lastSavedDraftRef.current = draftResult.value;
       const suggestion = suggestionResult.status === "fulfilled" ? suggestionResult.value : undefined;
       const draft = suggestion?.draft ?? (draftResult.status === "fulfilled" ? draftResult.value : undefined);
@@ -1325,7 +1339,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           if (suggestion !== undefined) await controllerRef.current.compareAndSetPendingExtensionSuggestion(suggestion);
         } else setRecommendationReturn(suggestion);
       }
-      const preferredBackend = readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current?.backendId;
+      const preferredBackend = (remoteAppDefaultRef.current
+        ?? readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current)?.backendId;
       const restoredSelection = draft === undefined
         ? requestedSelection ?? defaultNewSessionSelection(activeTargets, eligibleDialogueBackends, preferredBackend)
         : requestedSelection
@@ -1493,8 +1508,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       const restoredFast = restoredModel === undefined ? restored.fastMode : resolveModelSpeed(restoredModel, restored.fastMode, restoredOptions.fastModeSupported);
       setEffort(restoredEffort);
       setFastMode(restoredFast);
-      if (!readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current && restored.providerId && restored.modelId) {
-        setAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId, { backendId: backend.id, providerId: restored.providerId,
+      const serverIdForDefault = controllerRef.current.state.activeProfile?.serverId;
+      const canSeedLocalDefault = isAppDefaultModelBridgeOwner(serverIdForDefault)
+        || typeof controllerRef.current.appDefaultModelUi?.getAppDefaultModel !== "function";
+      if (canSeedLocalDefault && !readAppDefaultModelPreference(serverIdForDefault).current && restored.providerId && restored.modelId) {
+        setAppDefaultModelPreference(serverIdForDefault, { backendId: backend.id, providerId: restored.providerId,
           modelId: restored.modelId, effort: restoredEffort, fastMode: restoredFast });
       }
       setPermissionMode(restoredOptions.permissionModes.includes(restored.permissionMode)
@@ -1517,7 +1535,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       return;
     }
     const defaults = snapshot.settings.backendSettings.find((settings) => settings.backendId === backend.id);
-    const preference = readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current;
+    const activeServerId = controllerRef.current.state.activeProfile?.serverId;
+    const preference = remoteAppDefaultRef.current ?? readAppDefaultModelPreference(activeServerId).current;
     const preferredModel = preference?.backendId === backend.id ? preference : undefined;
     const availableOptions = resolveNewSessionExecutionOptions(backend, snapshot.models, "");
     const modelFor = (route: { readonly providerId: string; readonly modelId: string }) => availableOptions.availableModels.find(
@@ -1540,7 +1559,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setEffort(options.effortSupported ? defaultRoute?.effort ?? initialEffort : "");
     setFastMode(initialModelChoice === undefined && defaultRoute !== undefined ? defaultRoute.fastMode
       : resolveModelSpeed(initialModelChoice, defaultRoute?.fastMode, options.fastModeSupported));
-    if (!preference && initialModelChoice?.available) setAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId, {
+    const canSeedLocalDefault = isAppDefaultModelBridgeOwner(activeServerId)
+      || typeof controllerRef.current.appDefaultModelUi?.getAppDefaultModel !== "function";
+    if (canSeedLocalDefault && !preference && initialModelChoice?.available) setAppDefaultModelPreference(activeServerId, {
       backendId: backend.id, providerId: initialModelChoice.providerId, modelId: initialModelChoice.modelId,
       effort: options.effortSupported ? defaultRoute?.effort ?? initialEffort : "", fastMode: resolveModelSpeed(initialModelChoice, defaultRoute?.fastMode, options.fastModeSupported)
     });
@@ -1580,8 +1601,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setModelKey(modelKeyFor(model.providerId, model.modelId));
     setEffort(nextEffort);
     setFastMode(false);
-    setAppDefaultModelPreference(pickerOwnerId, { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
-      effort: nextEffort, fastMode: false });
+    void writeBackAppDefaultModel(controllerRef.current, pickerOwnerId, { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
+      effort: nextEffort, fastMode: false }).then((result) => {
+      if (result.confirmed && result.current !== undefined) remoteAppDefaultRef.current = result.current;
+    });
     setStartKind("fresh");
     setNativeReference("");
     setNativeSelectionWarning(undefined);
@@ -3772,8 +3795,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                     const nextFast = resolveModelSpeed(nextModel, modelChoice.fastMode, nextOptions.fastModeSupported);
                     setEffort(nextEffort);
                     setFastMode(nextFast);
-                    setAppDefaultModelPreference(pickerOwnerId, { backendId: nextBackend.id, providerId: nextModel.providerId,
-                      modelId: nextModel.modelId, effort: nextEffort, fastMode: nextFast });
+                    void writeBackAppDefaultModel(controllerRef.current, pickerOwnerId, { backendId: nextBackend.id, providerId: nextModel.providerId,
+                      modelId: nextModel.modelId, effort: nextEffort, fastMode: nextFast }).then((result) => {
+                      if (result.confirmed && result.current !== undefined) remoteAppDefaultRef.current = result.current;
+                    });
                     if (nextSelection && newSessionSelectionValue(nextSelection) !== selectionKey) {
                       setSelection(nextSelection); setStartKind("fresh"); setNativeReference(""); setNativeSelectionWarning(undefined);
                     }

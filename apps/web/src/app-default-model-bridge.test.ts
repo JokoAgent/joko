@@ -3,8 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AppDefaultModelRouteValue } from "@joko/contracts";
 import { emptySnapshot, type AppSnapshot } from "./model.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
-import { startAppDefaultModelBridge } from "./app-default-model-bridge.js";
+import { isAppDefaultModelBridgeOwner, startAppDefaultModelBridge, writeBackAppDefaultModel } from "./app-default-model-bridge.js";
 import { readAppDefaultModelPreference, setAppDefaultModelPreference } from "./app-default-model-preferences.js";
+import type { AppController } from "./controller.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); window.localStorage.clear(); vi.restoreAllMocks(); });
@@ -29,6 +30,57 @@ it("does not acknowledge an expired, changed-owner, conflicting, or unpersisted 
   f.claim.mockImplementationOnce(async () => { f.changeOwner(); return { remainingMs: 4_000, expected: primary, requested }; });
   f.push("changed-owner"); await vi.waitFor(() => expect(f.claim).toHaveBeenCalledTimes(4));
   expect(f.receipts).toEqual([]); expect(readAppDefaultModelPreference("node").current).toEqual(primary);
+});
+it("tracks bridge ownership and writes back remote defaults only on confirmed receipt without touching local computer defaults", async () => {
+  window.localStorage.clear();
+  const computerADefault = { ...primary, modelId: "computer-a-default" };
+  const computerBDefault = { ...primary, modelId: "computer-b-default" };
+  const switchedOnB = { ...primary, modelId: "switched-on-b", effort: "high", fastMode: false };
+  setAppDefaultModelPreference("computer-a", computerADefault);
+
+  // Computer A is NOT the bridge owner of computer-b; writeBackAppDefaultModel must call requestAppDefaultModel.
+  expect(isAppDefaultModelBridgeOwner("computer-b")).toBe(false);
+  const requestAppDefaultModel = vi.fn(async () => switchedOnB);
+  const remoteController = {
+    state: {
+      connectionState: "connected",
+      connectionGeneration: 3,
+      activeProfile: { id: "profile-b", serverId: "computer-b", origin: "http://127.0.0.1:2", deviceId: "dev-a" }
+    },
+    appDefaultModelUi: {
+      watchAppDefaultModel: vi.fn(),
+      syncAppDefaultModel: vi.fn(),
+      claimAppDefaultModel: vi.fn(),
+      getAppDefaultModel: vi.fn(async () => ({ current: computerBDefault, hasLiveOwner: true })),
+      requestAppDefaultModel
+    }
+  } as unknown as Pick<AppController, "state" | "appDefaultModelUi">;
+
+  const ok = await writeBackAppDefaultModel(remoteController, "computer-b", switchedOnB, { sessionId: "sess-b-1" });
+  expect(ok).toEqual({ confirmed: true, current: switchedOnB });
+  expect(requestAppDefaultModel).toHaveBeenCalledWith({ requested: switchedOnB, sessionId: "sess-b-1" }, expect.any(AbortSignal));
+  expect(readAppDefaultModelPreference("computer-b").current).toEqual(switchedOnB);
+  expect(readAppDefaultModelPreference("computer-a").current).toEqual(computerADefault);
+
+  // Revocation / rejected remote writeback leaves both computers' defaults intact.
+  requestAppDefaultModel.mockRejectedValueOnce(new Error("Connection revoked"));
+  const revoked = await writeBackAppDefaultModel(remoteController, "computer-b", { ...primary, modelId: "revoked-attempt" }, { sessionId: "sess-b-1" });
+  expect(revoked).toEqual({ confirmed: false });
+  expect(readAppDefaultModelPreference("computer-b").current).toEqual(switchedOnB);
+  expect(readAppDefaultModelPreference("computer-a").current).toEqual(computerADefault);
+
+  // When this renderer IS the active bridge owner of computer-a, writeBack persists locally without invoking requestAppDefaultModel.
+  const f = fixture();
+  await vi.waitFor(() => expect(isAppDefaultModelBridgeOwner("node")).toBe(true));
+  const localRequestSpy = vi.fn();
+  const localController = {
+    state: { connectionState: "connected", connectionGeneration: 1, activeProfile: { id: "p-local", serverId: "node", origin: "http://127.0.0.1:1", deviceId: "d-local" } },
+    appDefaultModelUi: { watchAppDefaultModel: vi.fn(), syncAppDefaultModel: vi.fn(), claimAppDefaultModel: vi.fn(), requestAppDefaultModel: localRequestSpy }
+  } as unknown as Pick<AppController, "state" | "appDefaultModelUi">;
+  const localResult = await writeBackAppDefaultModel(localController, "node", requested);
+  expect(localResult).toEqual({ confirmed: true, current: requested });
+  expect(localRequestSpy).not.toHaveBeenCalled();
+  expect(readAppDefaultModelPreference("node").current).toEqual(requested);
 });
 function fixture() {
   window.localStorage.clear(); setAppDefaultModelPreference("node", primary);

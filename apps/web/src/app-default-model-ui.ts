@@ -5,4 +5,6 @@ export interface AppDefaultModelUiPort {
     readonly tuning: readonly AppDefaultModelRouteValue[]; readonly visibleRouteIds?: readonly string[]; readonly confirmedRequestId?: string }, signal: AbortSignal): Promise<boolean>;
   claimAppDefaultModel(uiOwnerId: string, requestId: string, signal: AbortSignal): Promise<{ readonly remainingMs: number;
     readonly expected?: AppDefaultModelRouteValue; readonly requested: AppDefaultModelRouteValue }>;
+  getAppDefaultModel?(signal: AbortSignal): Promise<{ readonly current?: AppDefaultModelRouteValue; readonly hasLiveOwner: boolean }>;
+  requestAppDefaultModel?(input: { readonly requested: AppDefaultModelRouteValue; readonly sessionId?: string }, signal: AbortSignal): Promise<AppDefaultModelRouteValue>;
 }

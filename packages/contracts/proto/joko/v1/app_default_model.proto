@@ -29,3 +29,15 @@ message ClaimAppDefaultModelResponse {
   AppDefaultModelRoute expected = 2;
   AppDefaultModelRoute requested = 3;
 }
+message GetAppDefaultModelRequest {}
+message GetAppDefaultModelResponse {
+  AppDefaultModelRoute current = 1;
+  bool has_live_owner = 2;
+}
+message RequestAppDefaultModelRequest {
+  AppDefaultModelRoute requested = 1;
+  string session_id = 2;
+}
+message RequestAppDefaultModelResponse {
+  AppDefaultModelRoute current = 1;
+}

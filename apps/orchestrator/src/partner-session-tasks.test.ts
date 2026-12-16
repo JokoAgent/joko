@@ -989,6 +989,72 @@ describe("Partner independent Session tasks", () => {
       await expect(ui.claimAppDefaultModel({ uiOwnerId: owner, requestId: requested })).rejects.toThrow();
       const anonymous = createClient(contract.AppDefaultModelService, createConnectTransport({ baseUrl, httpVersion: "1.1" }));
       await expect(anonymous.syncAppDefaultModel({ uiOwnerId: owner, current: primaryWire })).rejects.toThrow();
+      await expect(anonymous.getAppDefaultModel({})).rejects.toThrow();
+      await expect(anonymous.requestAppDefaultModel({ requested: primaryWire })).rejects.toThrow();
+    } finally { abort.abort(); await server.close(); }
+  });
+  it("serves GetAppDefaultModel and RequestAppDefaultModel across paired computers with ownership receipts and revocation fencing", async () => {
+    const f = await fixture(0);
+    const defaults = new AppDefaultModelCoordinator(f.store, () => f.host.appDefaultModelChoices(), async () => undefined, f.now);
+    const connections = new ConnectionManager(f.store);
+    const challengeB = connections.issuePairing("Computer B UI");
+    const pairedB = connections.completePairing({ challengeId: challengeB.id, code: challengeB.code, connectionName: "Computer B UI" });
+    const challengeA = connections.issuePairing("Computer A Controller");
+    const pairedA = connections.completePairing({ challengeId: challengeA.id, code: challengeA.code, connectionName: "Computer A Controller" });
+    const server = await createPublicServer({ config: { publicOrigin: "http://127.0.0.1", allowInsecureLoopback: true, allowInsecureLan: false, corsOrigins: [], webDirectory: join(f.root, "no-web"), dataDirectory: f.managed },
+      store: f.store, connections, artifacts: {}, blobTransfers: {}, artifactRepository: {}, workspaces: f.workspaces, workspaceChanges: {}, scheduler: {}, adapters: [f.primary, f.secondary], browserActivity: [],
+      sessionHost: f.host, partners: f.partners, partnerSessionTasks: f.tasks, appDefaultModels: defaults } as unknown as OrchestratorApplication); server.log.level = "silent";
+    const abort = new AbortController();
+    try {
+      const baseUrl = await server.listen({ host: "127.0.0.1", port: 0 });
+      const clientFor = (authKey: string) => createClient(contract.AppDefaultModelService, createConnectTransport({
+        baseUrl, httpVersion: "1.1", interceptors: [next => request => { request.header.set("authorization", `Bearer ${authKey}`); return next(request); }]
+      }));
+      const uiB = clientFor(pairedB.authKey), remoteA = clientFor(pairedA.authKey), ownerB = "computer-b-default-owner";
+      const watchB = uiB.watchAppDefaultModel({ uiOwnerId: ownerB }, { signal: abort.signal })[Symbol.asyncIterator]();
+      expect((await watchB.next()).value?.ready).toBe(true);
+      const primary = defaults.read().available.find(item => item.backendId === f.primary.id && item.modelId === "text")!;
+      const secondary = defaults.read().available.find(item => item.backendId === f.secondary.id && item.modelId === "text")!;
+      const primaryWire = create(contract.AppDefaultModelRouteSchema, { ...primary, ...contract.encodeModelSpeed(primary.fastMode) });
+      const secondaryWire = create(contract.AppDefaultModelRouteSchema, { ...secondary, ...contract.encodeModelSpeed(secondary.fastMode) });
+      expect((await uiB.syncAppDefaultModel({ uiOwnerId: ownerB, current: primaryWire })).accepted).toBe(true);
+
+      // 1. Computer A actively reads Computer B's live default model.
+      const readB = await remoteA.getAppDefaultModel({});
+      expect(readB.hasLiveOwner).toBe(true);
+      expect(readB.current?.backendId).toBe(f.primary.id);
+      expect(readB.current?.modelId).toBe(primary.modelId);
+
+      // 2. Computer A switches model in an active session -> writes back through B's ownership + 5s claim/receipt loop.
+      const sessionWriteBack = remoteA.requestAppDefaultModel({ requested: secondaryWire, sessionId: f.parent });
+      const req1 = (await watchB.next()).value!.requestId;
+      expect(f.store.listEvents({ sessionId: f.parent }).at(-1)?.payload).toMatchObject({ type: "app_default_model_requested", requestId: req1 });
+      const claim1 = await uiB.claimAppDefaultModel({ uiOwnerId: ownerB, requestId: req1 });
+      expect(claim1.expected?.backendId).toBe(f.primary.id);
+      expect(claim1.requested?.backendId).toBe(f.secondary.id);
+      await uiB.syncAppDefaultModel({ uiOwnerId: ownerB, current: claim1.requested, confirmedRequestId: req1 });
+      expect((await sessionWriteBack).current?.backendId).toBe(f.secondary.id);
+      expect((await remoteA.getAppDefaultModel({})).current?.backendId).toBe(f.secondary.id);
+
+      // 3. Computer A switches model on New Task (no sessionId) -> still reuses B's ownership + claim/receipt loop.
+      const newTaskWriteBack = remoteA.requestAppDefaultModel({ requested: primaryWire });
+      const req2 = (await watchB.next()).value!.requestId;
+      const claim2 = await uiB.claimAppDefaultModel({ uiOwnerId: ownerB, requestId: req2 });
+      await uiB.syncAppDefaultModel({ uiOwnerId: ownerB, current: claim2.requested, confirmedRequestId: req2 });
+      expect((await newTaskWriteBack).current?.backendId).toBe(f.primary.id);
+
+      // 4. Mid-flight revocation fences Computer A before confirmation -> B's default stays unchanged.
+      const midFlight = remoteA.requestAppDefaultModel({ requested: secondaryWire, sessionId: f.parent }).catch(error => error);
+      const req3 = (await watchB.next()).value!.requestId;
+      connections.revoke(pairedA.connection.id);
+      await expect(uiB.claimAppDefaultModel({ uiOwnerId: ownerB, requestId: req3 })).rejects.toThrow();
+      expect(await midFlight).toBeInstanceOf(Error);
+      expect(defaults.read().current?.backendId).toBe(f.primary.id);
+
+      // 5. Post-revocation reads and writebacks fail closed immediately.
+      await expect(remoteA.getAppDefaultModel({})).rejects.toThrow();
+      await expect(remoteA.requestAppDefaultModel({ requested: secondaryWire })).rejects.toThrow();
+      expect(defaults.read().current?.backendId).toBe(f.primary.id);
     } finally { abort.abort(); await server.close(); }
   });
   it("settles safety policy refusals as refused, skips fallback routes, and delivers a non-actionable receipt for both CONTENT_POLICY errors and refusal stopReason", async () => {

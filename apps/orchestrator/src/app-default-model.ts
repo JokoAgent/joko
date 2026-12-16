@@ -17,6 +17,7 @@ function speedSupported(choice: AppDefaultModelChoice, value: boolean | "ultrafa
 interface UiOwner {
   readonly connectionId: string;
   readonly id: string;
+  readonly local: boolean;
   readonly publish: (message: { ready: boolean; requestId: string }) => void;
   readonly assertCurrent: () => void;
   readonly assertLive: () => void;
@@ -49,12 +50,20 @@ export class AppDefaultModelCoordinator {
   constructor(readonly store: OperationalStore, readonly catalog: () => readonly AppDefaultModelChoice[],
     readonly onChanged: (route: AppDefaultModelRouteValue) => Promise<void>, readonly now = Date.now) {}
 
-  watch(connectionId: string, id: string, publish: UiOwner["publish"], assertCurrent: () => void, assertActive?: () => void): () => void {
+  watch(connectionId: string, id: string, publish: UiOwner["publish"], assertCurrent: () => void, assertActive?: () => void,
+    options?: { readonly preferLocal?: boolean }): () => void {
     if (!/^[a-zA-Z0-9_-]{16,128}$/u.test(id) || this.#owners.some(owner => owner.connectionId === connectionId && owner.id === id)) {
       throw new ConnectError("The default-model UI owner is invalid or already connected.", Code.InvalidArgument);
     }
-    const owner = { connectionId, id, publish, assertCurrent, assertLive: () => { assertActive?.(); assertCurrent(); } }; this.#owners.push(owner);
-    if (this.#owners[0] === owner) publish({ ready: true, requestId: "" });
+    const local = options?.preferLocal === true;
+    const owner: UiOwner = { connectionId, id, local, publish, assertCurrent, assertLive: () => { assertActive?.(); assertCurrent(); } };
+    if (local && this.#owners.length > 0 && !this.#owners[0]!.local && !this.#pending) {
+      this.#owners.unshift(owner);
+      publish({ ready: true, requestId: "" });
+    } else {
+      this.#owners.push(owner);
+      if (this.#owners[0] === owner) publish({ ready: true, requestId: "" });
+    }
     return () => {
       const index = this.#owners.indexOf(owner); if (index < 0) return;
       this.#owners.splice(index, 1);
@@ -105,6 +114,15 @@ export class AppDefaultModelCoordinator {
   current(): AppDefaultModelRouteValue | undefined {
     try { this.#mirror?.owner.assertCurrent(); return this.#mirror?.current; } catch { return undefined; }
   }
+  hasLiveOwner(): boolean {
+    const owner = this.#owners[0];
+    if (!owner || this.#mirror?.owner !== owner) return false;
+    try { owner.assertCurrent(); return true; } catch { return false; }
+  }
+  readSnapshot(): { readonly current?: AppDefaultModelRouteValue; readonly hasLiveOwner: boolean } {
+    const current = this.current();
+    return { ...(current === undefined ? {} : { current }), hasLiveOwner: this.hasLiveOwner() };
+  }
   #visible(choice: AppDefaultModelChoice, mirror: Mirror | undefined): boolean {
     return !mirror?.hidden.has(choice.id) && (mirror?.visible.has(choice.id) === true || choice.defaultVisible !== false);
   }
@@ -129,7 +147,7 @@ export class AppDefaultModelCoordinator {
     pending.assertCaller(); this.#assertAvailable(pending.requested); pending.claimed = true;
     return { remainingMs: Math.max(0, pending.expiresAt - this.now()), expected: pending.expected, requested: pending.requested };
   }
-  async select(input: { sessionId: string; id: string; effort?: string; fastMode?: boolean | "ultrafast"; assertCaller: () => void; signal?: AbortSignal }) {
+  async select(input: { sessionId?: string; id: string; effort?: string; fastMode?: boolean | "ultrafast"; assertCaller: () => void; signal?: AbortSignal }) {
     input.signal?.throwIfAborted(); input.assertCaller();
     const mirror = this.#mirror; if (!mirror || mirror.owner !== this.#owners[0] || this.#pending) throw unavailable();
     mirror.owner.assertLive();
@@ -146,10 +164,12 @@ export class AppDefaultModelCoordinator {
       timer = setTimeout(() => reject(unavailable()), 5_000); timer.unref();
       abort = () => reject(input.signal?.reason ?? unavailable()); input.signal?.addEventListener("abort", abort, { once: true });
       try {
-        const session = this.store.getSession(input.sessionId).descriptor;
-        this.store.appendEvent({ backendId: session.backendId, targetId: session.targetId, sessionId: session.id, generation: session.binding.generation, traceId: pending.id,
-          payload: { type: "app_default_model_requested", requestId: pending.id, uiOwnerId: pending.owner.id,
-            connectionId: pending.owner.connectionId, expiresAt: pending.expiresAt } });
+        if (input.sessionId !== undefined) {
+          const session = this.store.getSession(input.sessionId).descriptor;
+          this.store.appendEvent({ backendId: session.backendId, targetId: session.targetId, sessionId: session.id, generation: session.binding.generation, traceId: pending.id,
+            payload: { type: "app_default_model_requested", requestId: pending.id, uiOwnerId: pending.owner.id,
+              connectionId: pending.owner.connectionId, expiresAt: pending.expiresAt } });
+        }
         input.assertCaller(); pending.owner.assertLive(); pending.owner.publish({ ready: false, requestId: pending.id });
       } catch (error) { reject(error); }
     });

@@ -5491,7 +5491,9 @@ export function useAppController(): AppController {
     appDefaultModelUi: {
       watchAppDefaultModel: (id, signal) => gateway().watchAppDefaultModel(id, signal),
       syncAppDefaultModel: (id, mirror, signal) => gateway().syncAppDefaultModel(id, mirror, signal),
-      claimAppDefaultModel: (id, requestId, signal) => gateway().claimAppDefaultModel(id, requestId, signal)
+      claimAppDefaultModel: (id, requestId, signal) => gateway().claimAppDefaultModel(id, requestId, signal),
+      getAppDefaultModel: (signal) => gateway().getAppDefaultModel(signal),
+      requestAppDefaultModel: (input, signal) => gateway().requestAppDefaultModel(input, signal)
     },
     probeRuntimeActivity,
     connect: (profile, options) => connect(profile, { ...options, fromConnectionPage: true }),

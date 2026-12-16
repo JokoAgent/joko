@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { appRouteHash, type AppController, type AppRoute } from "../controller.js";
 import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
+import { writeBackAppDefaultModel } from "../app-default-model-bridge.js";
 import { isRoutableConversationModel } from "../model-capabilities.js";
 import type { ArtifactReferenceCatalogItemView, AttachmentDraft, NativeNavigationTargetView, BackendView, ComposerDraft, ComposerSelectionQuoteDraft, ErrorView, ExtensionStatusView, ExtensionWidgetView, ExtraDirectoryView, FailedInputIdentity, InteractionView, ModelView, PendingMessageEdit, PermissionMode, QueueControlView, QueueItemView, ResourceView, RuntimeCommandView, SessionResourceView, SessionView, SubagentRunDetailView, SubagentRunView, TargetView, TimelineItemView, UsageTokensView, WorkspaceRewindPreviewView, WorkspaceView } from "../model.js";
 import { appendQuoteToComposerDocument, composerDocumentFromEditedEncodedMessage, composerDocumentFromMessage, composerDocumentPlainText, plainTextToComposerDocument } from "../composer-quote-document.js";
@@ -2846,21 +2847,36 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           const model = unifiedSessionModels.find((candidate) => candidate.backendId === selection.backendId
             && candidate.providerId === selection.providerId && candidate.modelId === selection.modelId);
           if (!model?.available) throw new Error("The model source is no longer available.");
+          const defaultOwnerId = modelPreferenceOwnerId(controller.state.activeProfile?.serverId);
           if (!guest && controller.setRuntimeModel) {
+            const resolvedFast = resolveModelSpeed(model, selection.fastMode);
+            const resolvedEffort = selection.effort !== undefined && model.efforts.includes(selection.effort) ? selection.effort : "";
             await controller.setRuntimeModel(session.id, { backendId: model.backendId, providerId: model.providerId,
-              modelId: model.modelId, effort: selection.effort, fastMode: resolveModelSpeed(model, selection.fastMode) });
+              modelId: model.modelId, effort: selection.effort, fastMode: resolvedFast });
             await refreshPickerRuntime(false);
+            void writeBackAppDefaultModel(controller, defaultOwnerId, {
+              backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
+              effort: resolvedEffort, fastMode: resolvedFast
+            }, { sessionId: session.id });
             return;
           }
+          const resolvedEffort = canSetEffort && selection.effort !== undefined && model.efforts.includes(selection.effort)
+            ? selection.effort
+            : undefined;
+          const resolvedFast = resolveModelSpeed(model, selection.fastMode, canSetFast);
           await controller.setModel(
             session.id,
             model.providerId,
             model.modelId,
-            canSetEffort && selection.effort !== undefined && model.efforts.includes(selection.effort)
-              ? selection.effort
-              : undefined,
-            resolveModelSpeed(model, selection.fastMode, canSetFast)
+            resolvedEffort,
+            resolvedFast
           );
+          if (!guest) {
+            void writeBackAppDefaultModel(controller, defaultOwnerId, {
+              backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
+              effort: resolvedEffort ?? "", fastMode: resolvedFast
+            }, { sessionId: session.id });
+          }
         }}
       />}
       {modelRuntimeControl?.sessionId === session.id && modelRuntimeControl.ownerKey === providerGroupOwnerKey && modelRuntimeControl.control.pending && <Pill>{t("taskSharing.pending")}</Pill>}

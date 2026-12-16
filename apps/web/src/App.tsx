@@ -353,7 +353,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     const unsubscribe = window.jokoDesktop?.taskSharingInvitations?.subscribe(offerTaskSharingInvitation);
     return () => { unsubscribe?.(); clearTaskSharingInvitation(); };
   }, [auxiliaryApplicationWindow]);
-  useAppDefaultModelBridge(controller, !auxiliaryApplicationWindow);
+  const remoteControlledProfile = state.activeProfile !== undefined
+    && state.activeProfile.managedLocal !== true
+    && state.profiles.some(profile => profile.managedLocal === true);
+  useAppDefaultModelBridge(controller, !auxiliaryApplicationWindow && !remoteControlledProfile);
   useDesktopMenuBar(controller, !auxiliaryApplicationWindow);
   const dedicatedHardwareBridge = typeof window !== "undefined"
     && window.jokoDesktop?.capabilities.includes("hardware.dedicatedInput") === true

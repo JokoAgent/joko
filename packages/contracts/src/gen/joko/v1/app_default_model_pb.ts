@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/app_default_model.proto.
  */
 export const file_joko_v1_app_default_model: GenFile = /*@__PURE__*/
-  fileDesc("Ch9qb2tvL3YxL2FwcF9kZWZhdWx0X21vZGVsLnByb3RvEgdqb2tvLnYxIowBChRBcHBEZWZhdWx0TW9kZWxSb3V0ZRISCgpiYWNrZW5kX2lkGAEgASgJEhMKC3Byb3ZpZGVyX2lkGAIgASgJEhAKCG1vZGVsX2lkGAMgASgJEg4KBmVmZm9ydBgEIAEoCRIRCglmYXN0X21vZGUYBSABKAgSFgoOdWx0cmFmYXN0X21vZGUYBiABKAgiMgobV2F0Y2hBcHBEZWZhdWx0TW9kZWxSZXF1ZXN0EhMKC3VpX293bmVyX2lkGAEgASgJIkEKHFdhdGNoQXBwRGVmYXVsdE1vZGVsUmVzcG9uc2USDQoFcmVhZHkYASABKAgSEgoKcmVxdWVzdF9pZBgCIAEoCSLjAQoaU3luY0FwcERlZmF1bHRNb2RlbFJlcXVlc3QSEwoLdWlfb3duZXJfaWQYASABKAkSLgoHY3VycmVudBgCIAEoCzIdLmpva28udjEuQXBwRGVmYXVsdE1vZGVsUm91dGUSGAoQaGlkZGVuX3JvdXRlX2lkcxgDIAMoCRItCgZ0dW5pbmcYBCADKAsyHS5qb2tvLnYxLkFwcERlZmF1bHRNb2RlbFJvdXRlEhwKFGNvbmZpcm1lZF9yZXF1ZXN0X2lkGAUgASgJEhkKEXZpc2libGVfcm91dGVfaWRzGAYgAygJIi8KG1N5bmNBcHBEZWZhdWx0TW9kZWxSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCCJGChtDbGFpbUFwcERlZmF1bHRNb2RlbFJlcXVlc3QSEwoLdWlfb3duZXJfaWQYASABKAkSEgoKcmVxdWVzdF9pZBgCIAEoCSKXAQocQ2xhaW1BcHBEZWZhdWx0TW9kZWxSZXNwb25zZRIUCgxyZW1haW5pbmdfbXMYASABKA0SLwoIZXhwZWN0ZWQYAiABKAsyHS5qb2tvLnYxLkFwcERlZmF1bHRNb2RlbFJvdXRlEjAKCXJlcXVlc3RlZBgDIAEoCzIdLmpva28udjEuQXBwRGVmYXVsdE1vZGVsUm91dGViBnByb3RvMw");
+  fileDesc("Ch9qb2tvL3YxL2FwcF9kZWZhdWx0X21vZGVsLnByb3RvEgdqb2tvLnYxIowBChRBcHBEZWZhdWx0TW9kZWxSb3V0ZRISCgpiYWNrZW5kX2lkGAEgASgJEhMKC3Byb3ZpZGVyX2lkGAIgASgJEhAKCG1vZGVsX2lkGAMgASgJEg4KBmVmZm9ydBgEIAEoCRIRCglmYXN0X21vZGUYBSABKAgSFgoOdWx0cmFmYXN0X21vZGUYBiABKAgiMgobV2F0Y2hBcHBEZWZhdWx0TW9kZWxSZXF1ZXN0EhMKC3VpX293bmVyX2lkGAEgASgJIkEKHFdhdGNoQXBwRGVmYXVsdE1vZGVsUmVzcG9uc2USDQoFcmVhZHkYASABKAgSEgoKcmVxdWVzdF9pZBgCIAEoCSLjAQoaU3luY0FwcERlZmF1bHRNb2RlbFJlcXVlc3QSEwoLdWlfb3duZXJfaWQYASABKAkSLgoHY3VycmVudBgCIAEoCzIdLmpva28udjEuQXBwRGVmYXVsdE1vZGVsUm91dGUSGAoQaGlkZGVuX3JvdXRlX2lkcxgDIAMoCRItCgZ0dW5pbmcYBCADKAsyHS5qb2tvLnYxLkFwcERlZmF1bHRNb2RlbFJvdXRlEhwKFGNvbmZpcm1lZF9yZXF1ZXN0X2lkGAUgASgJEhkKEXZpc2libGVfcm91dGVfaWRzGAYgAygJIi8KG1N5bmNBcHBEZWZhdWx0TW9kZWxSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCCJGChtDbGFpbUFwcERlZmF1bHRNb2RlbFJlcXVlc3QSEwoLdWlfb3duZXJfaWQYASABKAkSEgoKcmVxdWVzdF9pZBgCIAEoCSKXAQocQ2xhaW1BcHBEZWZhdWx0TW9kZWxSZXNwb25zZRIUCgxyZW1haW5pbmdfbXMYASABKA0SLwoIZXhwZWN0ZWQYAiABKAsyHS5qb2tvLnYxLkFwcERlZmF1bHRNb2RlbFJvdXRlEjAKCXJlcXVlc3RlZBgDIAEoCzIdLmpva28udjEuQXBwRGVmYXVsdE1vZGVsUm91dGUiGwoZR2V0QXBwRGVmYXVsdE1vZGVsUmVxdWVzdCJkChpHZXRBcHBEZWZhdWx0TW9kZWxSZXNwb25zZRIuCgdjdXJyZW50GAEgASgLMh0uam9rby52MS5BcHBEZWZhdWx0TW9kZWxSb3V0ZRIWCg5oYXNfbGl2ZV9vd25lchgCIAEoCCJlCh1SZXF1ZXN0QXBwRGVmYXVsdE1vZGVsUmVxdWVzdBIwCglyZXF1ZXN0ZWQYASABKAsyHS5qb2tvLnYxLkFwcERlZmF1bHRNb2RlbFJvdXRlEhIKCnNlc3Npb25faWQYAiABKAkiUAoeUmVxdWVzdEFwcERlZmF1bHRNb2RlbFJlc3BvbnNlEi4KB2N1cnJlbnQYASABKAsyHS5qb2tvLnYxLkFwcERlZmF1bHRNb2RlbFJvdXRlYgZwcm90bzM");
 
 /**
  * @generated from message joko.v1.AppDefaultModelRoute
@@ -202,4 +202,78 @@ export type ClaimAppDefaultModelResponse = Message<"joko.v1.ClaimAppDefaultModel
  */
 export const ClaimAppDefaultModelResponseSchema: GenMessage<ClaimAppDefaultModelResponse> = /*@__PURE__*/
   messageDesc(file_joko_v1_app_default_model, 6);
+
+/**
+ * @generated from message joko.v1.GetAppDefaultModelRequest
+ */
+export type GetAppDefaultModelRequest = Message<"joko.v1.GetAppDefaultModelRequest"> & {
+};
+
+/**
+ * Describes the message joko.v1.GetAppDefaultModelRequest.
+ * Use `create(GetAppDefaultModelRequestSchema)` to create a new message.
+ */
+export const GetAppDefaultModelRequestSchema: GenMessage<GetAppDefaultModelRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_app_default_model, 7);
+
+/**
+ * @generated from message joko.v1.GetAppDefaultModelResponse
+ */
+export type GetAppDefaultModelResponse = Message<"joko.v1.GetAppDefaultModelResponse"> & {
+  /**
+   * @generated from field: joko.v1.AppDefaultModelRoute current = 1;
+   */
+  current?: AppDefaultModelRoute | undefined;
+
+  /**
+   * @generated from field: bool has_live_owner = 2;
+   */
+  hasLiveOwner: boolean;
+};
+
+/**
+ * Describes the message joko.v1.GetAppDefaultModelResponse.
+ * Use `create(GetAppDefaultModelResponseSchema)` to create a new message.
+ */
+export const GetAppDefaultModelResponseSchema: GenMessage<GetAppDefaultModelResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_app_default_model, 8);
+
+/**
+ * @generated from message joko.v1.RequestAppDefaultModelRequest
+ */
+export type RequestAppDefaultModelRequest = Message<"joko.v1.RequestAppDefaultModelRequest"> & {
+  /**
+   * @generated from field: joko.v1.AppDefaultModelRoute requested = 1;
+   */
+  requested?: AppDefaultModelRoute | undefined;
+
+  /**
+   * @generated from field: string session_id = 2;
+   */
+  sessionId: string;
+};
+
+/**
+ * Describes the message joko.v1.RequestAppDefaultModelRequest.
+ * Use `create(RequestAppDefaultModelRequestSchema)` to create a new message.
+ */
+export const RequestAppDefaultModelRequestSchema: GenMessage<RequestAppDefaultModelRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_app_default_model, 9);
+
+/**
+ * @generated from message joko.v1.RequestAppDefaultModelResponse
+ */
+export type RequestAppDefaultModelResponse = Message<"joko.v1.RequestAppDefaultModelResponse"> & {
+  /**
+   * @generated from field: joko.v1.AppDefaultModelRoute current = 1;
+   */
+  current?: AppDefaultModelRoute | undefined;
+};
+
+/**
+ * Describes the message joko.v1.RequestAppDefaultModelResponse.
+ * Use `create(RequestAppDefaultModelResponseSchema)` to create a new message.
+ */
+export const RequestAppDefaultModelResponseSchema: GenMessage<RequestAppDefaultModelResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_app_default_model, 10);
 

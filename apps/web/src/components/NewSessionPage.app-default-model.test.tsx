@@ -160,6 +160,110 @@ it("uses the actual New Task picker preference for future tasks and preserves th
   await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ selection: { kind: "target", targetId: "target-secondary" }, modelId: "first", effort: "high", fastMode: false })));
   expect(fresh.container.querySelector(".new-task-composer__meta")?.textContent).toContain("secondary");
 });
+it("reads the controlled computer's default on first cross-machine New Task, respects draft overrides, writes back switches, and fences revocation", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); window.localStorage.clear();
+  const computerADefault = { backendId: "primary", providerId: "provider", modelId: "first", effort: "low", fastMode: false as const };
+  const computerBDefault = { backendId: "secondary", providerId: "provider", modelId: "second", effort: "high", fastMode: true as const };
+  setAppDefaultModelPreference("computer-a", computerADefault);
+  // Computer A has NEVER cached any preference for computer-b.
+  expect(readAppDefaultModelPreference("computer-b").current).toBeUndefined();
+
+  const snapshot: AppSnapshot = {
+    ...emptySnapshot(),
+    backends: ["primary", "secondary"].map(id => ({
+      id, name: id, version: "1", health: "healthy", instanceGeneration: 1,
+      capabilities: new Map([
+        ...["input.text", "model.switch", "model.effort", "model.fast_mode", "plan_mode"].map(name => [name, { name, supported: true, options: [] as string[] }] as const),
+        ["permission.modes", { name: "permission.modes", supported: true, options: ["ask"] }]
+      ])
+    })),
+    targets: ["primary", "secondary"].map(id => ({ id: `target-${id}`, backendId: id, name: id, workspaceId: `workspace-${id}`, workspaceName: id, revision: 1n, trusted: true, pinned: false, archived: false })),
+    workspaces: ["primary", "secondary"].map(id => ({ id: `workspace-${id}`, targetId: `target-${id}`, name: id, kind: "userProject", serverPath: `D:\\${id}`, trusted: true, dirty: false, entries: [] })),
+    models: [model("primary", "first"), model("secondary", "alt"), model("secondary", "second")]
+  };
+
+  let remoteCurrent = computerBDefault;
+  let revoked = false;
+  const getAppDefaultModel = vi.fn(async () => {
+    if (revoked) throw new Error("Connection revoked");
+    return { current: remoteCurrent, hasLiveOwner: true };
+  });
+  const requestAppDefaultModel = vi.fn(async (input: { readonly requested: typeof computerBDefault }) => {
+    if (revoked) throw new Error("Connection revoked");
+    remoteCurrent = input.requested;
+    return remoteCurrent;
+  });
+
+  const makeRemoteController = (saved?: NewSessionLocalDraft) => {
+    const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
+    const controller = {
+      state: {
+        activeProfile: { id: "profile-b", serverId: "computer-b", origin: "http://127.0.0.1:2", deviceId: "dev-a" },
+        snapshot, route: { kind: "newSession" }, connectionGeneration: 2, navigationRevision: 1, connectionState: "connected",
+        preferences: { locale: "en", newSessionWorktreeEnabled: false }
+      },
+      appDefaultModelUi: {
+        watchAppDefaultModel: vi.fn(), syncAppDefaultModel: vi.fn(), claimAppDefaultModel: vi.fn(),
+        getAppDefaultModel, requestAppDefaultModel
+      },
+      readNewSessionDraft: vi.fn(async () => saved), saveNewSessionDraft: save,
+      prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ eligibility: "unavailable" })),
+      listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined),
+      setNewSessionWorktreeEnabled: vi.fn(async () => undefined),
+      createTarget: vi.fn(async (_workspaceId: string, backendId: string) => `target-${backendId}`)
+    } as unknown as AppController;
+    return { controller, save };
+  };
+
+  // 1. First cross-machine New Task actively reads Computer B's default (secondary / second / high / fast).
+  const first = makeRemoteController();
+  const c1 = document.body.appendChild(document.createElement("div")), r1 = createRoot(c1); roots.push(r1);
+  await act(async () => r1.render(<NewSessionPage controller={first.controller} snapshot={snapshot} navigationOpen t={key => key} onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={vi.fn()} />));
+  await vi.waitFor(() => expect(first.save).toHaveBeenLastCalledWith(expect.objectContaining({
+    selection: { kind: "target", targetId: "target-secondary" }, modelId: "second", effort: "high", fastMode: true
+  })));
+  expect(getAppDefaultModel).toHaveBeenCalledTimes(1);
+  expect(readAppDefaultModelPreference("computer-a").current).toEqual(computerADefault);
+
+  // 2. Explicit model switch on Computer B writes back to Computer B via requestAppDefaultModel without touching Computer A.
+  await act(async () => c1.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+  const secondaryAltRow = [...document.querySelectorAll<HTMLButtonElement>(".model-picker__row")].find(element => element.textContent?.includes("Model alt"))!;
+  expect(secondaryAltRow).toBeDefined();
+  await act(async () => secondaryAltRow.click());
+  await vi.waitFor(() => expect(requestAppDefaultModel).toHaveBeenCalledTimes(1));
+  expect(remoteCurrent.modelId).toBe("alt");
+  expect(readAppDefaultModelPreference("computer-a").current).toEqual(computerADefault);
+  await act(async () => r1.unmount()); roots.splice(roots.indexOf(r1), 1); c1.remove();
+
+  // 3. Saved draft overrides Computer B's remote default without mutating Computer B's or Computer A's defaults.
+  remoteCurrent = computerBDefault;
+  requestAppDefaultModel.mockClear();
+  const draft: NewSessionLocalDraft = {
+    selection: { kind: "target", targetId: "target-primary" }, nativeStart: { kind: "fresh" },
+    providerId: "provider", modelId: "first", effort: "low", fastMode: false, permissionMode: "ask", planMode: false,
+    text: "Keep my remote draft", editorDocument: plainTextToComposerDocument("Keep my remote draft"),
+    mentions: [], inlineMentionRanges: [], attachments: []
+  };
+  const second = makeRemoteController(draft);
+  const c2 = document.body.appendChild(document.createElement("div")), r2 = createRoot(c2); roots.push(r2);
+  await act(async () => r2.render(<NewSessionPage controller={second.controller} snapshot={snapshot} navigationOpen t={key => key} onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={vi.fn()} />));
+  await vi.waitFor(() => expect(second.save).toHaveBeenLastCalledWith(expect.objectContaining({
+    selection: { kind: "target", targetId: "target-primary" }, modelId: "first", text: "Keep my remote draft"
+  })));
+  expect(requestAppDefaultModel).not.toHaveBeenCalled();
+  expect(remoteCurrent).toEqual(computerBDefault);
+  expect(readAppDefaultModelPreference("computer-a").current).toEqual(computerADefault);
+
+  // 4. Revocation during model switch leaves Computer B's and Computer A's defaults unchanged.
+  revoked = true;
+  await act(async () => c2.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+  const secondRow = [...document.querySelectorAll<HTMLButtonElement>(".model-picker__row")].find(element => element.textContent?.includes("Model second"))!;
+  expect(secondRow).toBeDefined();
+  await act(async () => secondRow.click());
+  await vi.waitFor(() => expect(requestAppDefaultModel).toHaveBeenCalledTimes(1));
+  expect(remoteCurrent).toEqual(computerBDefault);
+  expect(readAppDefaultModelPreference("computer-a").current).toEqual(computerADefault);
+});
 function model(backendId: string, modelId: string): ModelView {
   return { backendId, providerId: "provider", providerName: "Provider", modelId, name: `Model ${modelId}`, available: true, supportsImages: false, inputModalities: ["text"], outputModalities: ["text"],
     supportsFast: true, efforts: ["low", "high"], contextWindow: 128_000, maximumOutputTokens: 8_000, inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, currencyCode: "USD" };

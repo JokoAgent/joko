@@ -7,11 +7,67 @@ import { isModelVisible, modelPreferenceKey, readModelPickerOwnerPreferences, us
 import { readAppDefaultModelPreference, setAppDefaultModelPreference, subscribeAppDefaultModelPreference } from "./app-default-model-preferences.js";
 import { randomUuid } from "./web-crypto.js";
 
+const activeBridgeOwners = new Map<string, number>();
+
+export function isAppDefaultModelBridgeOwner(ownerId: string | undefined): boolean {
+  return ownerId !== undefined && (activeBridgeOwners.get(ownerId) ?? 0) > 0;
+}
+
+export async function writeBackAppDefaultModel(
+  controller: Pick<AppController, "state" | "appDefaultModelUi">,
+  ownerId: string | undefined,
+  route: AppDefaultModelRouteValue,
+  options?: { readonly sessionId?: string; readonly signal?: AbortSignal }
+): Promise<{ readonly confirmed: boolean; readonly current?: AppDefaultModelRouteValue }> {
+  if (!ownerId) return { confirmed: false };
+  const requestRemote = controller.appDefaultModelUi?.requestAppDefaultModel;
+  if (isAppDefaultModelBridgeOwner(ownerId) || typeof requestRemote !== "function") {
+    const saved = setAppDefaultModelPreference(ownerId, route);
+    return saved ? { confirmed: true, current: route } : { confirmed: false };
+  }
+  const expectedProfileId = controller.state.activeProfile?.id;
+  const expectedServerId = controller.state.activeProfile?.serverId;
+  const expectedGeneration = controller.state.connectionGeneration;
+  if (controller.state.connectionState !== "connected" || expectedServerId !== ownerId) {
+    return { confirmed: false };
+  }
+  const abort = new AbortController();
+  const onAbort = () => abort.abort(options?.signal?.reason);
+  if (options?.signal) {
+    if (options.signal.aborted) return { confirmed: false };
+    options.signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const confirmed = await requestRemote(
+      { requested: route, ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }) },
+      abort.signal
+    );
+    const live = controller.state;
+    if (live.connectionState !== "connected" || live.activeProfile?.id !== expectedProfileId
+      || live.activeProfile?.serverId !== expectedServerId || live.connectionGeneration !== expectedGeneration) {
+      return { confirmed: false };
+    }
+    setAppDefaultModelPreference(ownerId, confirmed);
+    return { confirmed: true, current: confirmed };
+  } catch {
+    return { confirmed: false };
+  } finally {
+    options?.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 export function startAppDefaultModelBridge(port: AppDefaultModelUiPort, ownerId: string, options: {
   readonly signal: AbortSignal; readonly assertCurrent: () => void; readonly snapshot: () => AppSnapshot; readonly now?: () => number;
 }) {
   const uiOwnerId = randomUuid(), now = options.now ?? (() => performance.now());
-  let ready = false, processing = false, tail: Promise<void> = Promise.resolve();
+  let ready = false, processing = false, activeOwned = false, tail: Promise<void> = Promise.resolve();
+  const setActiveOwned = (next: boolean) => {
+    if (activeOwned === next) return;
+    activeOwned = next;
+    const count = (activeBridgeOwners.get(ownerId) ?? 0) + (next ? 1 : -1);
+    if (count > 0) activeBridgeOwners.set(ownerId, count);
+    else activeBridgeOwners.delete(ownerId);
+  };
   const assertCurrent = () => { options.signal.throwIfAborted(); options.assertCurrent(); };
   const mirror = () => {
     const preference = readAppDefaultModelPreference(ownerId), models = options.snapshot().models;
@@ -33,7 +89,9 @@ export function startAppDefaultModelBridge(port: AppDefaultModelUiPort, ownerId:
     tail = tail.catch(() => undefined).then(async () => {
       assertCurrent(); if (!ready) return;
       const accepted = await port.syncAppDefaultModel(uiOwnerId, { ...mirror(), ...(confirmedRequestId === undefined ? {} : { confirmedRequestId }) }, options.signal);
-      assertCurrent(); if (!accepted) ready = false;
+      assertCurrent();
+      if (!accepted) { ready = false; setActiveOwned(false); }
+      else setActiveOwned(true);
     });
     return tail;
   };
@@ -60,7 +118,7 @@ export function startAppDefaultModelBridge(port: AppDefaultModelUiPort, ownerId:
       finally { processing = false; refresh(); }
     }
   };
-  const task = run().finally(() => { unsubscribe(); options.signal.removeEventListener("abort", unsubscribe); });
+  const task = run().finally(() => { setActiveOwned(false); unsubscribe(); options.signal.removeEventListener("abort", unsubscribe); });
   return { refresh, task };
 }
 function routeAvailable(snapshot: AppSnapshot, ownerId: string, route: AppDefaultModelRouteValue): boolean {
