@@ -137,7 +137,11 @@ describe("RemoteWorkspaceService", () => {
     const model = await workspaces.preview("workspace-a", "scene.gltf", 5);
     for (const name of ["main.zig", "events.jsonl", "movie.srt", "Gemfile", ".gitignore", ".env", "production.env.local", "layout.xhtml"]) {
       await files.write({ path: `/workspace/${name}`, content: Buffer.from("remote file text"), mode: 0o644 });
-      expect(await workspaces.preview("workspace-a", name, 5)).toMatchObject({ mediaType: "text/plain", text: "remot", truncated: true });
+      expect(await workspaces.preview("workspace-a", name, 5)).toMatchObject({
+        mediaType: name.endsWith(".xhtml") ? "application/xhtml+xml" : "text/plain",
+        text: "remot",
+        truncated: true
+      });
     }
     expect(model).toMatchObject({ mediaType: "model/gltf+json", truncated: false });
     expect(model.text).toBeUndefined();

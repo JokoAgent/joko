@@ -66,7 +66,9 @@ describe("WorkspaceService", () => {
 
     for (const name of names) {
       await expect(service.preview("workspace-code", name, 16)).resolves.toMatchObject({
-        mediaType: "text/plain", text: "x".repeat(16), truncated: true
+        mediaType: name.endsWith(".xhtml") ? "application/xhtml+xml" : "text/plain",
+        text: "x".repeat(16),
+        truncated: true
       });
     }
     for (const name of unknownNames) {
