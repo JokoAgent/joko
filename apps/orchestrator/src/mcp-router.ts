@@ -1002,9 +1002,15 @@ export class McpRouter {
   /** Service-only configuration. Credential headers never enter generated UI contracts. */
   appServerConfig(serverId: string): AppServerConfig | undefined {
     const server = this.#servers.get(serverId);
-    if (server === undefined || !server.input.enabled || server.input.transport === "stdio") return;
+    if (server === undefined || !server.input.enabled) return;
     try {
-      const assertCredentialsCurrent = this.#captureHeaderAuthority(server.input);
+      if (server.input.transport === "stdio") {
+        const app = this.#requireRuntime(serverId, server.generation).connection.appConnection;
+        if (!app || app.isClosed || app.config.transport !== "stdio") return;
+        app.config.assertCredentialsCurrent?.();
+        return app.config;
+      }
+      const assertCredentialsCurrent = this.#captureMcpCredentialAuthority(server.input);
       const headers: Record<string, string> = {};
       for (const binding of server.input.credentialBindings) {
         if (binding.target !== "header") return;
@@ -1018,19 +1024,18 @@ export class McpRouter {
     }
   }
 
-  #captureHeaderAuthority(input: McpServerInput): (() => void) | undefined {
+  #captureMcpCredentialAuthority(input: McpServerInput): (() => void) | undefined {
     const generations = new Map<string, string>();
     for (const binding of input.credentialBindings) {
-      if (binding.target !== "header") continue;
       const current = this.#credentials.find(binding.credentialReferenceId);
-      if (current?.configured !== true) throw new Error("An MCP header credential is unavailable.");
+      if (current?.configured !== true) throw new Error("An MCP credential is unavailable.");
       generations.set(binding.credentialReferenceId, current.generation);
     }
     if (generations.size === 0) return undefined;
     return () => {
       for (const [reference, generation] of generations) {
         const current = this.#credentials.find(reference);
-        if (current?.configured !== true || current.generation !== generation) throw new Error("The original MCP header credential retired.");
+        if (current?.configured !== true || current.generation !== generation) throw new Error("The original MCP credential retired.");
       }
     };
   }
@@ -1043,7 +1048,7 @@ export class McpRouter {
     const grant = this.#snapshotGrants.get(snapshot), generation = grant?.serverGenerations.get(serverId);
     if (!grant || generation === undefined) throw new Error("MCP model channel has no original authority.");
     const runtime = this.#requireRuntime(serverId, generation), config = runtime.connection.appConnection?.config;
-    if (!config) return;
+    if (!config || config.transport === "stdio") return;
     if (this.#modelChannels.size >= 256) throw new Error("MCP model connection limit reached.");
     let released = false;
     const connection = new AppConnection({ ...config, ...(config.headers ? { headers: { ...config.headers } } : {}) }, peer);
@@ -1260,7 +1265,10 @@ export class McpRouter {
     };
     this.#grants.set(key, grant);
     const snapshot: PiMcpBridgeSnapshot = {
-      modelServerIds: Object.freeze([...serverGenerations].filter(([serverId, generation]) => this.#runtime(serverId, generation)?.connection.appConnection !== undefined).map(([serverId]) => serverId).sort()),
+      modelServerIds: Object.freeze([...serverGenerations].filter(([serverId, generation]) => {
+        const app = this.#runtime(serverId, generation)?.connection.appConnection;
+        return app !== undefined && app.config.transport !== "stdio";
+      }).map(([serverId]) => serverId).sort()),
       mcpBridge: {
         endpoint: input.endpoint,
         token,
@@ -2766,20 +2774,20 @@ export class McpRouter {
       assertCurrent?.();
       await validateServerInput(server.input);
       assertCurrent?.();
-      const assertHeadersCurrent = this.#captureHeaderAuthority(server.input);
+      const assertCredentialsCurrent = this.#captureMcpCredentialAuthority(server.input);
       for (const binding of server.input.credentialBindings) credentials[`${binding.target}:${binding.name}`] = this.#credentials.resolve(binding.credentialReferenceId);
       let runtime: Runtime | undefined;
       connection = await this.#factory.connect({
         config: server.input,
         generation: server.generation,
         credentials,
-        ...(assertCurrent === undefined && assertHeadersCurrent === undefined ? {} : {
-          assertCurrent: () => { startupAuthority?.(); assertHeadersCurrent?.(); }
+        ...(assertCurrent === undefined && assertCredentialsCurrent === undefined ? {} : {
+          assertCurrent: () => { startupAuthority?.(); assertCredentialsCurrent?.(); }
         }),
         onClose: () => this.#runtimeClosed(server.input.id, server.generation),
         onError: (error) => this.#runtimeErrored(server.input.id, server.generation, error)
       });
-      const app = connection.appConnection;
+      const app = connection.appConnection?.config.transport === "stdio" ? undefined : connection.appConnection;
       let appToolsChanged = false;
       let refreshAppTools: (() => void) | undefined;
       app?.listen(message => {
@@ -2807,7 +2815,7 @@ export class McpRouter {
         this.#states.set(server.input.id, { state: "connected", generation: server.generation });
       }
       if (app !== undefined) {
-        refreshAppTools = this.#createAppToolRefresh(runtime, app, assertHeadersCurrent);
+        refreshAppTools = this.#createAppToolRefresh(runtime, app, assertCredentialsCurrent);
         if (appToolsChanged) refreshAppTools();
       }
     } catch (error) {
@@ -3066,7 +3074,7 @@ export class SdkMcpClientFactory implements McpClientFactory {
       ? signal === undefined ? undefined : { signal } : { signal, timeout: this.requestTimeoutMs };
     let appConnection: AppConnection | undefined;
     const client = new Client({ name: "joko-orchestrator", version: "0.1.0" }, {
-      capabilities: input.config.transport === "stdio" ? {} : { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] } } },
+      capabilities: { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] } } },
       jsonSchemaValidator: getSharedMcpJsonSchemaValidator()
     });
     client.onclose = () => { void appConnection?.close(); input.onClose(); };
@@ -3129,7 +3137,17 @@ export class SdkMcpClientFactory implements McpClientFactory {
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
     }
-    if (input.config.transport !== "stdio") {
+    if (input.config.transport === "stdio") {
+      if (client.getServerCapabilities()?.resources !== undefined) {
+        appConnection = new AppConnection({ id: input.config.id, transport: "stdio", runtimeGeneration: input.generation,
+          borrow() {
+            if (!appConnection || appConnection.isClosed) throw new Error("MCP_APP_ORIGINAL_STDIO_RUNTIME_UNAVAILABLE");
+            input.assertCurrent?.();
+            return appConnection;
+          },
+          ...(input.assertCurrent === undefined ? {} : { assertCredentialsCurrent: input.assertCurrent }) }, undefined, client);
+      }
+    } else {
       const headers = Object.fromEntries(input.config.credentialBindings.map(binding => [binding.name, input.credentials[`header:${binding.name}`]!]));
       appConnection = new AppConnection({ id: input.config.id, url: input.config.endpoint,
         transport: input.config.transport === "sse" ? "sse" : "http", headers,

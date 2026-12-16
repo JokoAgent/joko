@@ -87,8 +87,8 @@ export class McpAppsManager {
     const session = this.#options.store.getSession(input.sessionId).descriptor;
     if (session.archived || session.deletedAt !== undefined) return;
     const cardId = `mcp-app:${randomUUID()}`;
-    const connection = input.connection ?? new AppConnection(config);
-    const release = async () => { if (!input.connection) await this.host.releaseConnection(connection); };
+    const connection = input.connection ?? (config.transport === "stdio" ? config.borrow() : new AppConnection(config));
+    const release = async () => { if (!input.connection && config.transport !== "stdio") await this.host.releaseConnection(connection); };
     const connectionId = this.host.registerConnection(connection);
     const record: McpAppRecord = {
       version: 1, serverId: input.serverId, serverRevision: this.host.serverRevision(config),

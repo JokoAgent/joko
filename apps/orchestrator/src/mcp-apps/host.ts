@@ -148,7 +148,9 @@ const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
     .update('joko:mcp-app-server-revision:v1\0')
-    .update(JSON.stringify([config.id, config.url, config.transport, config.headers]))
+    .update(JSON.stringify(config.transport === 'stdio'
+      ? [config.id, config.transport, config.runtimeGeneration]
+      : [config.id, config.url, config.transport, config.headers]))
     .digest('hex');
 }
 
@@ -319,12 +321,13 @@ export class McpAppsHost {
       await this.updateResult(sessionId, clientId, record, owner);
       signal.throwIfAborted();
     }
+    const ownsDetachedConnection = detached && config.transport !== 'stdio';
     const connection =
       registered?.owner === owner && !registered.connection.isClosed
         ? registered.connection
-        : (this.deps.connection?.(config) ?? new AppConnection(config));
+        : config.transport === 'stdio' ? config.borrow() : (this.deps.connection?.(config) ?? new AppConnection(config));
     const registeredId = this.registerConnection(connection, owner);
-    if (detached) this.connections.get(registeredId)!.retired = true;
+    if (ownsDetachedConnection) this.connections.get(registeredId)!.retired = true;
     try {
       const client = await connection.getClient();
       signal.throwIfAborted();
@@ -336,6 +339,9 @@ export class McpAppsHost {
       const resource = readAppResource(loaded.result, record.resourceUri, loaded.meta);
       const policy = appCsp(resource.meta);
       if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
+      const current = this.currentConfig(record.serverId);
+      if (!current || this.serverRevision(current) !== record.serverRevision || connection.isClosed)
+        throw new Error('MCP_APP_SERVER_CHANGED');
       // Recheck after async resource loading so simultaneous opens share the limit.
       if (
         [...this.views.values()].filter((view) => view.caller === caller).length >=
@@ -612,7 +618,7 @@ export class McpAppsHost {
       }
       return document;
     } catch (error) {
-      if (detached) await this.releaseConnection(connection).catch(() => {});
+      if (ownsDetachedConnection) await this.releaseConnection(connection).catch(() => {});
       throw error;
     }
   }

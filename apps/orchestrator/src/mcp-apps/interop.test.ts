@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse } from "node:http";
+import { fileURLToPath } from "node:url";
 import { App } from "@modelcontextprotocol/ext-apps";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
@@ -142,6 +143,54 @@ it("keeps the model tool and App resource on the same upstream MCP session", asy
   const resource = await f.model!.readResource("ui://example/form", new AbortController().signal);
   expect(resource.contents[0]).toMatchObject({ text: expect.stringContaining('data-call-count="2"') });
   expect(f.called).toEqual(["form", "app_only"]);
+});
+
+it("reopens a stdio App on its configured process without replaying the tool or closing the process", async () => {
+  const uri = "ui://stdio/app";
+  const program = `
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, ReadResourceRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+const server = new Server({name:'stdio-fixture',version:'1'}, {capabilities:{tools:{},resources:{}}});
+const uri = ${JSON.stringify(uri)};
+let calls = 0;
+server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
+  {name:'form',inputSchema:{type:'object'},_meta:{ui:{resourceUri:uri}}},
+  {name:'ordinary',inputSchema:{type:'object'}}
+]}));
+server.setRequestHandler(CallToolRequestSchema, async ({params}) => ({content:[{type:'text',text:params.name+':'+(++calls)}]}));
+server.setRequestHandler(ReadResourceRequestSchema, async () => ({contents:[{uri,mimeType:'text/html;profile=mcp-app',
+  text:'<!doctype html><title>Original process</title><div data-count="'+calls+'"></div>'}]}));
+await server.connect(new StdioServerTransport());`;
+  const runtime = await new SdkMcpClientFactory().connect({ config: { id: "stdio-app", displayName: "Stdio App", enabled: true,
+    transport: "stdio", command: process.execPath, args: ["--input-type=module", "--eval", program],
+    cwd: fileURLToPath(new URL("../..", import.meta.url)), credentialBindings: [] }, generation: 3,
+    credentials: {}, onClose() {}, onError() {} });
+  cleanup.push(() => runtime.close());
+  const connection = runtime.appConnection;
+  expect(connection?.config.transport).toBe("stdio");
+  if (!connection || connection.config.transport !== "stdio") throw new Error("Missing original stdio App connection");
+  const config = connection.config, owner = {};
+  let current = config, record: McpAppRecord;
+  const host = new McpAppsHost({ owner: () => owner, config: () => current,
+    readCard: async () => record, writeCard: async (_session, _id, next) => { record = next; },
+    authorizeTool: async () => {}, sendMessage: async () => {} });
+  cleanup.push(() => host.reset());
+  const tool = (await connection.tools()).find(item => item.name === "form")!;
+  const result = await runtime.callTool(tool.name, {});
+  expect(result.content).toEqual([{ type: "text", text: "form:1" }]);
+  record = { version: 1, serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: uri,
+    tool, arguments: {}, result: { ...result, content: [...result.content] }, connectionId: "previous-host-connection" };
+
+  const first = await host.open("viewer", "task", "card", {});
+  expect(first.html).toContain('data-count="1"');
+  await host.teardown("viewer", "task", first.viewId);
+  expect(connection.isClosed).toBe(false);
+  expect((await runtime.callTool("ordinary", {})).content).toEqual([{ type: "text", text: "ordinary:2" }]);
+  const second = await host.open("viewer", "task", "card", {});
+  expect(second.html).toContain('data-count="2"');
+  current = { ...config, runtimeGeneration: 4 };
+  await expect(host.poll("viewer", "task", second.viewId, 0)).rejects.toThrow("MCP_APP_SERVER_CHANGED");
 });
 
 it("negotiates with the official View SDK and delivers complete inputs before private results", async () => {

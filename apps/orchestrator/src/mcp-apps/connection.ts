@@ -21,13 +21,23 @@ import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { getSharedMcpJsonSchemaValidator } from '../mcp-json-schema-validator.js';
 import { MCP_APPS_EXTENSION } from './protocol.js';
 
-export interface AppServerConfig {
+export interface AppNetworkServerConfig {
   id: string;
   url: string;
   transport: 'http' | 'sse';
   headers?: Record<string, string>;
   assertCredentialsCurrent?: () => void;
 }
+
+export interface AppStdioServerConfig {
+  id: string;
+  transport: 'stdio';
+  runtimeGeneration: number;
+  borrow(): AppConnection;
+  assertCredentialsCurrent?: () => void;
+}
+
+export type AppServerConfig = AppNetworkServerConfig | AppStdioServerConfig;
 
 /** Credentials and the MCP client always stay in Main, never in a View. */
 export class AppConnection {
@@ -102,10 +112,12 @@ export class AppConnection {
     if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
     this.config.assertCredentialsCurrent?.();
     if (!this.connecting) {
+      const config = this.config;
+      if (config.transport === 'stdio') throw new Error('MCP_APP_ORIGINAL_STDIO_RUNTIME_UNAVAILABLE');
       const client = this.createClient();
       this.client = client;
-      const url = new URL(this.config.url);
-      const requestInit = { headers: this.config.headers, redirect: 'error' as const };
+      const url = new URL(config.url);
+      const requestInit = { headers: config.headers, redirect: 'error' as const };
       const request: typeof fetch = async (input, init) => {
         const target = new URL(input instanceof Request ? input.url : String(input));
         if (target.origin !== url.origin || target.username || target.password || target.hash)
@@ -114,13 +126,13 @@ export class AppConnection {
         return fetch(input, { ...init, redirect: 'error' });
       };
       const transport: Transport =
-        this.config.transport === 'sse'
+        config.transport === 'sse'
           ? new SSEClientTransport(url, {
               requestInit,
               fetch: request,
               eventSourceInit: {
                 fetch: (input, init) => {
-                  const headers = new Headers(this.config.headers);
+                  const headers = new Headers(config.headers);
                   if (init?.headers !== undefined) {
                     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
                   }
