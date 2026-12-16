@@ -2,13 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { PartnerTaskOutputReadiness, SessionAttentionKind, SessionState, TaskCompletionNotification,
-  confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance,
+import { PartnerTaskOutputReadiness,
+  confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, readPartnerGlance,
   partnerGlanceWorkspace, setPartnerGlanceRoutineEnabled, type GetPartnerGlanceResponse, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRoutine,
   type PartnerGlanceRow, type PartnerGlanceSection, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
-import { mobileTaskFollowsActiveAutomation, mobileTaskSnooze } from "./home-navigation";
+import { mobilePartnerTasks } from "./home-navigation";
 import { mobileMessage } from "./mobile-messages";
-import { mobileSessionAttention } from "./mobile-session-attention";
 import { partnerHomeMessages, type PartnerHomeApi, type ListPartnerHomeTargetsResponse } from "@joko/contracts";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -110,16 +109,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       }
     }
   };
-  const { grouped, matched } = partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
-    if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat) return;
-    const attention = mobileSessionAttention(snapshot, task);
-    return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, archived: task.archived, pinned: task.pinned,
-      snooze: mobileTaskSnooze(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
-      awaiting: task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
-      running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,
-      teammate: task.inboxSnoozeAllowed === false || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
-      unread: attention !== undefined, unreadDone: attention?.kind === SessionAttentionKind.DONE };
-  }, taskNow);
+  const { grouped, matched } = mobilePartnerTasks(rows, snapshot, taskNow);
   const nextWake = grouped.snoozed[0]?.deadline;
   useEffect(() => {
     setExpanded({});

@@ -280,7 +280,8 @@ function groupFixture(empty = false) {
     getItem: async (key: string) => receipts.get(key) ?? null, setItem: async (key: string, value: string) => { receipts.set(key, value); }, removeItem: async (key: string) => { receipts.delete(key); } } }, receipts };
 }
 function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartnerRosterSourceTransport["tasks"],
-  observe?: (profileId: string) => MobilePartnerDirectoryObservation | undefined) {
+  observe?: (profileId: string) => MobilePartnerDirectoryObservation | undefined,
+  directory: (profileId: string) => MobilePartnerCatalog = () => catalog) {
   const profiles = ["first", "second"].map(id => ({ profileId: id, origin: `https://${id}.test`, serverId: `server-${id}`,
     connectionId: `connection-${id}`, deviceId: `device-${id}`, displayName: "Same node name" }));
   let sources = profiles.map((profile, index) => ({ key: mobilePartnerRosterSourceKey(profile), profile, current: index === 0 }));
@@ -293,7 +294,7 @@ function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartne
   const storage = { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined };
   const roster = new MobilePartnerRoster(storage, async (id, signal) => {
     const source = sources.find(item => item.profile.profileId === id)!;
-    return { sourceKey: source.key, ownerKey: id, profile: source.profile, isCurrent: () => !signal.aborted, list: async () => catalog,
+    return { sourceKey: source.key, ownerKey: id, profile: source.profile, isCurrent: () => !signal.aborted, list: async () => directory(id),
       tasks: taskTransport?.(id), observation: () => observe?.(id), canonical: async partner => ({ partner, sessionId: partner.canonicalSessionId! }) };
   });
   let secondOffline = false;
@@ -395,6 +396,39 @@ it("only claims displayed, generation-matched tasks from the active Partner's or
   await show(4n);
   expect(container.textContent).not.toContain("Original follow-up");
   expect(onVisibleTasks).toHaveBeenLastCalledWith([]);
+});
+
+it("opens only the original room task and leaves private and replaced memberships out of the expanded group", async () => {
+  const group = create(groupWire.PartnerTaskGroupSchema, { hostServerId: "studio", roomId: "one", joinId: "join-one",
+    partnerId: ada.partnerId, actorId: "ada-member", name: "Team room", accessRevision: 3n });
+  const task = create(groupWire.PartnerGlanceRowSchema, { sessionId: "group-task", targetId: "original-project", generation: 3n,
+    creatorPartnerId: ada.partnerId, group, title: "Team follow-up", online: true });
+  const privateTask = { ...task, group: undefined, sessionId: "private-task", title: "Private report" };
+  const replaced = { ...task, group: { ...group, accessRevision: 4n }, sessionId: "replaced-task", title: "New membership" };
+  const snoozed = { ...task, sessionId: "snoozed-task", title: "Later report" };
+  const rows = [task, privateTask, replaced, snoozed];
+  const confirm = vi.fn(async () => task.sessionId);
+  const f = pairedGroupsFixture(id => id === "first" ? { list: async () => rows, confirm } : undefined,
+    undefined, id => id === "first" ? { ...catalog, taskGroups: [group] } : catalog);
+  const onVisibleTasks = vi.fn(), onOpenTask = vi.fn();
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  await act(async () => root.render(createElement(MobileHomePartners, { roster: f.roster, groups: f.groupRoster,
+    storage: { getItem: async () => null, setItem: async () => undefined }, colors, locale: "en", query: "", active: true, visible: true,
+    canCreate: false, snapshot: create(SnapshotSchema, { sessions: rows.map(row => ({ sessionId: row.sessionId, targetId: row.targetId,
+      ...(row === snoozed ? { snooze: { setAt: { seconds: 1n } } } : {}),
+      nativeBinding: { runtimeGeneration: row.generation } })) }), onVisibleTasks, onOpen: vi.fn(), onOpenTask })));
+  await vi.waitFor(() => expect(container.querySelector('button[aria-label="Team room · Tasks"]')).not.toBeNull());
+  await press("Team room · Tasks");
+  expect(onVisibleTasks).toHaveBeenLastCalledWith([task]);
+  expect(container.textContent).not.toContain(privateTask.title);
+  expect(container.textContent).not.toContain(replaced.title);
+  expect(container.textContent).not.toContain(snoozed.title);
+  await press(task.title);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ partnerId: ada.partnerId }), task, expect.any(AbortSignal));
+  expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(task.sessionId);
+  await press("Ada · Tasks");
+  expect(onVisibleTasks).toHaveBeenLastCalledWith([privateTask]);
+  expect(container.textContent).not.toContain(task.title);
 });
 
 it("keeps a second node's Partner task separate from the current home list and hands off its exact source", async () => {

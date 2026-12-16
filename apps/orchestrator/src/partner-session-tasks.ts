@@ -58,6 +58,7 @@ type TaskHost = Pick<SessionHost, "createServiceSession" | "registerTarget" | "e
  * Native history, Queue, interactions, worktrees and artifacts keep their existing owners. */
 export class PartnerSessionTaskManager {
   readonly #ids = new Set<string>(); readonly #sessions = new Map<string, string>();
+  readonly #groupSessions = new Map<string, { partnerId: string; targetId: string; origin: PartnerSessionTaskGroupOrigin }>();
   readonly #locks = new Map<string, Promise<unknown>>(); readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
   #unsubscribe?: () => void; #closed = false;
   constructor(readonly store: OperationalStore, readonly partners: PartnerManager, readonly host: TaskHost,
@@ -97,11 +98,13 @@ export class PartnerSessionTaskManager {
     const id = this.#sessions.get(sessionId);
     return id === undefined ? undefined : this.#read(id).partnerId;
   }
+  groupSessions() { return this.#groupSessions.entries(); }
   forgetPartner(partnerId: string): void {
     for (const task of this.list(partnerId)) {
       if (task.sessionId) { const session = this.store.getSession(task.sessionId).descriptor; if (!session.archived && session.deletedAt === undefined) throw changed(); }
       clearTimeout(this.#timers.get(task.id)); this.#timers.delete(task.id); this.#ids.delete(task.id);
-      if (task.sessionId) this.#sessions.delete(task.sessionId); this.store.deleteSetting("service", SCOPE, task.id); this.groupPublisher?.forget(task.id);
+      if (task.sessionId) { this.#sessions.delete(task.sessionId); this.#groupSessions.delete(task.sessionId); }
+      this.store.deleteSetting("service", SCOPE, task.id); this.groupPublisher?.forget(task.id);
     }
   }
   async refreshPartner(partnerId: string): Promise<void> {
@@ -822,7 +825,15 @@ export class PartnerSessionTaskManager {
     if (persisted.sessionId && persisted.runId) persistSessionTaskActivity(this.store, persisted.sessionId, { runId: persisted.runId,
       completionNotification: persisted.deliveredExecution === persisted.execution ? "teammate" : "pending" });
   }
-  #index(record: PartnerSessionTaskRecord) { this.#ids.add(record.id); if (record.sessionId) this.#sessions.set(record.sessionId, record.id); }
+  #index(record: PartnerSessionTaskRecord) {
+    this.#ids.add(record.id);
+    if (!record.sessionId) return;
+    this.#sessions.set(record.sessionId, record.id);
+    if (record.group && !record.groupFallback) this.#groupSessions.set(record.sessionId, {
+      partnerId: record.partnerId, targetId: record.targetId, origin: record.group
+    });
+    else this.#groupSessions.delete(record.sessionId);
+  }
   #serial<T>(id: string, callback: () => T | Promise<T>): Promise<T> {
     const result = (this.#locks.get(id) ?? Promise.resolve()).catch(() => undefined).then(callback); this.#locks.set(id, result);
     void result.finally(() => { if (this.#locks.get(id) === result) this.#locks.delete(id); }).catch(() => undefined); return result;

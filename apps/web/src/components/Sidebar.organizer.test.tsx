@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import Sortable, { type SortableEvent } from "sortablejs";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
@@ -83,6 +83,43 @@ describe("Sidebar organizer display controls", () => {
     await act(async () => expand().click());
     expect(nested(original.id)).toBeNull();
     expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
+  });
+
+  it("groups two original members' tasks once and rechecks the room access revision when opening", async () => {
+    const machineControl = activeProfileMachineControl("local"), activeProfile = machineControl.activeProfile;
+    const partners = ["Ada", "Lin"].map((id, index) => ({ id, revision: BigInt(index + 1), displayName: id, description: "",
+      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const));
+    const taskGroups = partners.map(({ id }) => create(PartnerTaskGroupSchema, { hostServerId: "team", roomId: "room",
+      joinId: "original", name: "Team room", actorId: `actor-${id}`, partnerId: id, accessRevision: 3n }));
+    const sessions = partners.map(({ id }) => ({ ...session(), id: `room-${id}`, generation: 7n, name: `Task from ${id}`,
+      inboxSnoozeAllowed: false }));
+    const snapshot = { ...scheduleSnapshot(sessions), generation: 1n };
+    let replaced = false;
+    const glance = vi.fn(async (id: string) => {
+      const index = partners.findIndex(partner => partner.id === id), task = sessions[index]!;
+      return create(GetPartnerGlanceResponseSchema, { partnerId: id, partnerRevision: { value: partners[index]!.revision },
+        rows: [{ sessionId: task.id, generation: task.generation, title: task.name, targetId: task.targetId, creatorPartnerId: id,
+          online: true, group: { ...taskGroups[index]!, accessRevision: replaced ? 4n : 3n } }] });
+    });
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile,
+      snapshot, route: { kind: "session" }, partnerSources: [{ key: partnerSourceKey(activeProfile), profileId: activeProfile.id,
+        name: "Local", epoch: 1, status: "online", rows: partners, taskGroups }] },
+      partnerAutonomyApi: () => ({ glance }) } as unknown as AppController;
+    const onNavigate = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl,
+      partnerController: controller, onNavigate });
+    const rooms = [...view.container.querySelectorAll<HTMLButtonElement>(".sidebar-partners button")].filter(button => button.textContent === "Team room");
+    expect(rooms).toHaveLength(1);
+    await act(async () => rooms[0]!.click());
+    const nested = (id: string) => required(view.container.querySelector<HTMLButtonElement>(`.sidebar-partner-tasks [data-session-id="room-${id}"]`));
+    for (const task of sessions) expect(view.container.querySelectorAll(`[data-session-id="${task.id}"]`)).toHaveLength(1);
+    await act(async () => nested("Lin").click());
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "room-Lin" });
+    replaced = true;
+    await act(async () => nested("Ada").click());
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector(".sidebar-partner-tasks [data-session-id]")).toBeNull();
+    for (const task of sessions) expect(view.container.querySelectorAll(`[data-session-id="${task.id}"]`)).toHaveLength(1);
   });
 
   it("keeps a second node's displayed Partner task and duplicate suppression bound to its original profile", async () => {

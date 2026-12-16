@@ -1680,8 +1680,13 @@ export class MobileClient {
         get: (groupId, before, caller) => readGroup(caller, (api, request) => api.get(groupId, before, request)),
         readAvatar: (groupId, digest, caller) => readGroup(caller, (api, request) => api.readAvatar(groupId, digest, request)) } : undefined,
       tasks: taskFactory ? {
-        list: (partner, caller) => readTasks(partner, caller, async (api, request) => (await readPartnerGlance(api, partner.partnerId, request, false))
-          .rows.filter(row => row.creatorPartnerId === partner.partnerId)),
+        list: (partner, caller) => readTasks(partner, caller, async (api, request) => {
+          const page = await readPartnerGlance(api, partner.partnerId, request, false);
+          if (page.partnerId !== partner.partnerId || page.partnerRevision?.value !== partner.revision) {
+            throw new Error("The observed Partner changed. Refresh its source directory.");
+          }
+          return page.rows.filter(row => row.creatorPartnerId === partner.partnerId);
+        }),
         confirm: (partner, row, caller) => readTasks(partner, caller, async (api, request) => {
           if (row.creatorPartnerId !== partner.partnerId) throw new Error("The task belongs to another Partner.");
           return confirmPartnerGlanceTask(api, partner.partnerId, row, request, partner.revision);

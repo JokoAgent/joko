@@ -4,6 +4,7 @@ package joko.v1;
 
 import "google/protobuf/timestamp.proto";
 import "joko/v1/common.proto";
+import "joko/v1/partner.proto";
 import "joko/v1/partner_workbench.proto";
 
 // Observation responsibility does not authorize answering or changing a task.
@@ -55,6 +56,7 @@ message PartnerGlanceRow {
   optional string device_id = 13;
   optional string device_name = 14;
   bool online = 15;
+  PartnerTaskGroup group = 16;
 }
 message GetPartnerGlanceRequest {
   string partner_id = 1;

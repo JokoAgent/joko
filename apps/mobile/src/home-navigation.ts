@@ -1,7 +1,8 @@
 import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
-  SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections,
+  SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, partnerGlanceTasks,
   taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
+import { mobileSessionAttention } from "./mobile-session-attention";
 
 export type MobileHomeStatusFilter = "active" | "archived" | "all";
 export type MobileHomeSearchSort = "relevance" | "activityDesc" | "activityAsc";
@@ -256,6 +257,20 @@ export function previewMobileHomeProject(
 function sessionActivityMillis(session: Session): number {
   const time = session.lastActivityAt;
   return time === undefined ? Number.NEGATIVE_INFINITY : Number(time.seconds) * 1_000 + time.nanos / 1_000_000;
+}
+
+export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Snapshot | undefined,
+  now: number): ReturnType<typeof partnerGlanceTasks<Session>> {
+  return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
+    if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || task.collaborationWorker) return;
+    const attention = mobileSessionAttention(snapshot, task);
+    return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, archived: task.archived, pinned: task.pinned,
+      snooze: mobileTaskSnooze(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
+      awaiting: task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
+      running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,
+      teammate: task.inboxSnoozeAllowed === false || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
+      unread: attention !== undefined, unreadDone: attention?.kind === SessionAttentionKind.DONE };
+  }, now);
 }
 
 export function mobileTaskSnooze(session: Session): { readonly until?: number } | undefined {

@@ -17,6 +17,7 @@ export interface PartnerSourceRow {
   readonly latestReplyPreview?: string;
 }
 export interface PartnerSourceView {
+  readonly taskGroups?: PartnerListView["taskGroups"];
   readonly key: string;
   readonly profileId: string;
   readonly name: string;
@@ -148,6 +149,7 @@ export async function resolvePartnerSourceSession(gateway: OrchestratorGateway, 
 }
 
 interface SourceBinding {
+  taskGroups?: PartnerListView["taskGroups"];
   readonly key: string;
   profile: ConnectionProfile;
   epoch: number;
@@ -194,7 +196,11 @@ export class PartnerSourceDirectory {
     this.#publish();
     return changed;
   }
-  getSources(): readonly PartnerSourceView[] { return [...this.#sources.values()].map(source => ({ key: source.key, profileId: source.profile.id, name: source.profile.name, epoch: source.epoch, status: source.status, rows: source.rows })); }
+  getSources(): readonly PartnerSourceView[] {
+    return [...this.#sources.values()].map(source => ({ key: source.key, profileId: source.profile.id, name: source.profile.name,
+      epoch: source.epoch, status: source.status, rows: source.rows,
+      ...(source.status === "online" && source.taskGroups?.length ? { taskGroups: source.taskGroups } : {}) }));
+  }
   getProfile(key: string): ConnectionProfile | undefined { return this.#sources.get(key)?.profile; }
   setForeground(foreground: boolean): void {
     if (foreground === this.#foreground) return;
@@ -339,7 +345,7 @@ export class PartnerSourceDirectory {
       try {
         const result = await gateway.listPartners(undefined, abort.signal);
         if (!current()) return;
-        source.rows = partnerSourceRows(result); source.status = "online";
+        source.rows = partnerSourceRows(result); source.taskGroups = result.taskGroups; source.status = "online";
         this.#saveCache(source);
       } catch { if (current()) source.status = "readFailed"; }
     } catch (error) {
@@ -356,6 +362,7 @@ export class PartnerSourceDirectory {
   }
   #retire(source: SourceBinding): void {
     source.epoch = ++this.#epoch;
+    source.taskGroups = undefined;
     // Retired reads may settle late; they must not hold a replacement epoch.
     source.reads.clear();
     source.abort?.abort(); source.abort = undefined;

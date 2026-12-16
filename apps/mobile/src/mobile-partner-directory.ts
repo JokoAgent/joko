@@ -88,6 +88,7 @@ export interface MobilePartnerDirectorySummary {
 }
 
 export interface MobilePartnerCatalog {
+  readonly taskGroups?: readonly import("@joko/contracts").PartnerTaskGroup[];
   readonly directory: MobilePartnerDirectorySummary;
   readonly partners: readonly MobilePartnerDirectoryProfile[];
   readonly pendingDeletions?: readonly import("@joko/contracts").PartnerDeletionView[];
@@ -156,7 +157,7 @@ export function projectMobilePartnerCatalog(response: ListPartnersResponse): Mob
     || directory.errorCount !== errorCount) {
     throw new Error("The Joko node returned inconsistent Partner directory counts.");
   }
-  return { directory, partners, pendingDeletions: response.pendingDeletions.map(projectPartnerDeletion),
+  return { directory, partners, taskGroups: response.taskGroups, pendingDeletions: response.pendingDeletions.map(projectPartnerDeletion),
     pendingRestarts: response.pendingRestarts.map(projectPartnerRestart) };
 }
 

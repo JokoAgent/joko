@@ -1,10 +1,12 @@
-import { ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
+import { ChevronDown, ChevronRight, MessageSquare, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
-import { confirmPartnerGlanceTask, partnerAutonomyMessages, readPartnerGlance, type PartnerGlanceRow } from "@joko/contracts";
+import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
+  samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { MachineSelection } from "../machine-federation.js";
-import type { SessionView } from "../model.js";
+import type { AppSnapshot, SessionView } from "../model.js";
+import { webPartnerTasks } from "../task-inbox-sources.js";
 import { matchesPartnerSourceTask, partnerSourceKey } from "../partner-sources.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
@@ -32,43 +34,54 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     const local = source.key === activeKey;
     if (!profile || !local && !remoteAvailable || selection !== "all" && !selection.includes(profile.id)
       || source.status !== "online" && source.status !== "loading") return [];
-    return source.rows.filter(row => row.lifecycle === "active" && row.initializationState === "ready")
-      .map(row => ({ key: JSON.stringify([source.key, row.id]), source, profile, row, local }));
+    const ready = source.rows.filter(row => row.lifecycle === "active" && row.initializationState === "ready");
+    const partners = ready.map(row => ({ key: JSON.stringify([source.key, row.id]), source, profile, row, local,
+      name: row.displayName, members: [{ partnerId: row.id, revision: row.revision }] as PartnerTaskMember[] }));
+    const rooms = partnerTaskGroups(source.taskGroups).flatMap(room => {
+      const members = room.members.flatMap(group => {
+        const row = ready.find(item => item.id === group.partnerId);
+        return row ? [{ partnerId: row.id, revision: row.revision, group }] : [];
+      });
+      return members.length ? [{ key: JSON.stringify([source.key, "group", room.key]), source, profile, row: undefined,
+        local, name: room.name, members }] : [];
+    });
+    return [...partners, ...rooms];
   }).sort((left, right) => Number(right.local) - Number(left.local)) : [];
   const api = useMemo(() => {
     if (owner === undefined) return undefined;
     try { return controllerRef.current?.partnerAutonomyApi?.(owner); } catch { return undefined; }
   }, [owner]);
   const [expansion, setExpansion] = useState<{ owner: string; entryKey: string; showAll: boolean }>();
-  const [page, setPage] = useState<{ key: string; rows: readonly PartnerGlanceRow[];
-    remote?: { readonly sessions: readonly SessionView[]; readonly generation: bigint } }>();
+  const [page, setPage] = useState<{ key: string; rows: readonly PartnerGlanceRow[]; remote?: AppSnapshot }>();
   const [failed, setFailed] = useState<string>();
   const [retry, setRetry] = useState(0);
   const selected = owner && expansion?.owner === owner ? entries.find(entry => entry.key === expansion.entryKey) : undefined;
   const sourceKey = selected?.source.key, local = selected?.local;
-  const partnerId = selected?.row.id, revision = selected?.row.revision;
-  const key = selected && JSON.stringify([owner, selected.key, selected.source.epoch, selected.row.revision.toString()]);
+  const key = selected && JSON.stringify([owner, selected.key, selected.source.epoch, selected.members.map(member =>
+    [member.partnerId, String(member.revision), member.group?.actorId, member.group?.accessRevision.toString()])]);
   const opening = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
-    if (!key || !sourceKey || !partnerId || revision === undefined) return;
+    if (!key || !sourceKey || !selected) return;
     const request = new AbortController();
     let reading = false;
     const read = async () => {
       if (reading || request.signal.aborted) return;
       reading = true;
       try {
-        if (local) {
-          if (!api) throw new Error("The Partner task source is unavailable.");
-          const observed = await readPartnerGlance(api, partnerId, request.signal, false);
-          if (observed.partnerId !== partnerId || observed.partnerRevision?.value !== revision) throw new Error("The Partner changed.");
-          if (!request.signal.aborted) setPage({ key, rows: observed.rows });
-        } else {
+        let remote: AppSnapshot | undefined;
+        const rows = await readPartnerTaskRows(selected.members, request.signal, async ({ partnerId, revision }) => {
+          if (local) {
+            if (!api) throw new Error("The Partner task source is unavailable.");
+            const observed = await readPartnerGlance(api, partnerId, request.signal, false);
+            if (observed.partnerId !== partnerId || observed.partnerRevision?.value !== revision) throw new Error("The Partner changed.");
+            return observed.rows;
+          }
           const observed = await controllerRef.current?.readSourcePartnerTasks?.(sourceKey, partnerId, revision, request.signal);
-          if (!observed) throw new Error("The saved Partner task source is unavailable.");
-          if (!request.signal.aborted) setPage({ key, rows: observed.rows,
-            remote: { sessions: observed.snapshot.sessions, generation: observed.snapshot.generation } });
-        }
-        if (!request.signal.aborted) setFailed(undefined);
+          if (!observed || remote && remote.generation !== observed.snapshot.generation) throw new Error("The saved Partner task source changed.");
+          remote = observed.snapshot;
+          return observed.rows;
+        });
+        if (!request.signal.aborted) { setPage({ key, rows, remote }); setFailed(undefined); }
       } catch {
         if (!request.signal.aborted) { setPage(undefined); setFailed(key); }
       } finally { reading = false; }
@@ -76,24 +89,26 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     void read();
     const refresh = window.setInterval(read, 30_000);
     return () => { request.abort(); opening.current?.abort(); window.clearInterval(refresh); };
-  }, [api, key, local, partnerId, revision, retry, sourceKey]);
+  }, [api, key, local, retry, sourceKey]);
 
   const taskPairs = useMemo(() => {
     if (!key || !page || page.key !== key) return [];
-    const byId = new Map<string, SessionView | undefined>();
-    for (const session of page.remote?.sessions ?? sessions) byId.set(session.id, byId.has(session.id) ? undefined : session);
-    return page.rows.flatMap(row => {
-      const session = byId.get(row.sessionId);
-      if (!session || !row.online || row.creatorPartnerId !== partnerId || !matchesPartnerSourceTask(session, row)) return [];
+    const snapshot = page.remote ?? (state?.snapshot && { ...state.snapshot, sessions });
+    const { sidebar, matched } = webPartnerTasks(page.rows, snapshot, Date.now());
+    return sidebar.flatMap(row => {
+      const session = matched.get(row);
+      if (!session || !matchesPartnerSourceTask(session, row)) return [];
       return [{ row, session }];
     });
-  }, [key, page, partnerId, sessions]);
+  }, [key, page, sessions, state?.snapshot]);
   const displayed = expansion?.showAll ? taskPairs : taskPairs.slice(0, COLLAPSED_TASKS);
   const current = useRef({ key, displayed });
   current.current = { key, displayed };
   const confirm = async (sessionId: string, open: (session: SessionView) => void) => {
     const scoped = displayed.find(task => task.session.id === sessionId);
-    if (!key || !scoped || !sourceKey || !partnerId || revision === undefined) return;
+    const member = selected?.members.find(item => item.partnerId === scoped?.row.creatorPartnerId);
+    if (!key || !scoped || !sourceKey || !member) return;
+    const { partnerId, revision } = member;
     const request = new AbortController(); opening.current?.abort(); opening.current = request;
     try {
       if (!local) {
@@ -104,8 +119,7 @@ export function useSidebarPartners(controller: AppController | undefined, enable
       if (!api) return;
       const id = await confirmPartnerGlanceTask(api, partnerId, scoped.row, request.signal, revision);
       if (request.signal.aborted || current.current.key !== key) return;
-      const live = current.current.displayed.find(task => task.session.id === id && task.session.targetId === scoped.row.targetId
-        && task.session.generation === scoped.row.generation);
+      const live = current.current.displayed.find(task => task.session.id === id && samePartnerGlanceTask(scoped.row, task.row));
       if (live) open(live.session);
     } catch { if (!request.signal.aborted) { setPage(undefined); setFailed(key); } }
   };
@@ -146,14 +160,18 @@ export function SidebarPartners({ controller, navigation, t, onClose, renderTask
   const title = t("nav.partners");
   return <section className="partner-groups-navigation sidebar-partners" aria-label={title}>
       <header>{title}</header>
-      {(unfolded ? entries : preview).map(({ key, source, row, profile, local }) => <PartnerAvatarProvider key={key} controller={controller}
-        sourceKey={source.key} ownerKey={`${owner}:${source.epoch}`}><div data-sidebar-partner-id={row.id} data-machine-profile={profile.id}>
+      {(unfolded ? entries : preview).map(({ key, source, row, profile, local, name }) => <PartnerAvatarProvider key={key} controller={controller}
+        sourceKey={source.key} ownerKey={`${owner}:${source.epoch}`}><div data-sidebar-partner-id={row?.id} data-machine-profile={profile.id}>
         <div className="partner-group-pin-row">
-          <button type="button" className={`partner-group-directory-row${local && controller.state.route.kind === "session" && controller.state.route.partnerId === row.id ? " is-active" : ""}`}
+          {row ? <button type="button" className={`partner-group-directory-row${local && controller.state.route.kind === "session" && controller.state.route.partnerId === row.id ? " is-active" : ""}`}
             {...partnerConversationDragProps(profile, "private", row.id, row.displayName, t("session.openNewWindow"))}
             onClick={() => void openPartner(source.key, row.id, key)}><PartnerAvatar preset={row.avatar} partner={row} />
             <span><strong>{row.displayName}</strong>{!local && <small>{source.name}</small>}</span></button>
-          {(!local || localAvailable) && <IconButton label={[row.displayName, ...(!local ? [source.name] : []), t("projects.tasks")].join(" · ")}
+            : <button type="button" className="partner-group-directory-row" aria-expanded={selected?.key === key}
+              disabled={local && !localAvailable} onClick={() => navigation.toggle(key)}>
+              <Users aria-hidden="true" /><span><strong>{name}</strong>{!local && <small>{source.name}</small>}</span>
+              {selected?.key === key ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</button>}
+          {row && (!local || localAvailable) && <IconButton label={[name, ...(!local ? [source.name] : []), t("projects.tasks")].join(" · ")}
             aria-expanded={selected?.key === key} onClick={() => navigation.toggle(key)}>{selected?.key === key ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</IconButton>}
         </div>
         {failure?.owner === owner && failure.entryKey === key && <p role="alert">{t("partners.actionFailed")}</p>}

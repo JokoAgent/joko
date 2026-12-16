@@ -3212,6 +3212,7 @@ export async function createOrchestratorApplication(
   partnerRoutines = new PartnerRoutineManager({ partners, store, scheduler,
     storage: new PartnerRoutineStore(join(config.dataDirectory, "partner-routines"), store) });
   const partnerAutonomy = new PartnerAutonomyManager({ store, profiles: partnerStore, partners, tasks: partnerSessionTasks,
+    network: { serverId, rooms: () => [...networkHost.list(), ...networkHome.directory()] },
     home: () => partnerHomeRuntime, peers: devicePeers });
   partnerRoutines.engine.attachScheduleEvents(scheduler.pluginEvents);
   const extensionRoutineRuntime = new ExtensionRoutineRuntime({ catalog: extensionCatalog, resources: piResources, store,

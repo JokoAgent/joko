@@ -28,7 +28,7 @@ import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionO
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
 import { createPartnerConnectionsApi, GetPartnerConnectionsResponseSchema, UpdatePartnerConnectionsResponseSchema, PartnerConnectionMode } from "@joko/contracts";
 import { createPartnerSkillsApi, ListPartnerSkillsResponseSchema, ReadPartnerSkillResponseSchema, UpdatePartnerSkillResponseSchema, DeletePartnerSkillResponseSchema } from "@joko/contracts";
-import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerImportResultSchema, PartnerImportStatus } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerImportResultSchema, PartnerImportStatus, PartnerTaskGroupSchema } from "@joko/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import {
@@ -3297,6 +3297,13 @@ describe("paired Partner source roster", () => {
     await app.start();
     const source = app.partnerRosterSources().find(item => item.profile.profileId === remote.profileId)!;
     const signal = new AbortController().signal;
+    const membership = create(PartnerTaskGroupSchema, { hostServerId: remote.serverId, roomId: "room", name: "Team", actorId: "member",
+      partnerId: profilePartner.partnerId, accessRevision: 3n });
+    const roomRow = create(PartnerGlanceRowSchema, { ...row, group: membership });
+    gaze.rows = [create(PartnerGlanceRowSchema, { ...row, group: { ...membership, accessRevision: 4n } })];
+    await expect(app.openPartnerRosterTaskSource(source, profilePartner, roomRow, signal)).rejects.toThrow();
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    gaze.rows = [row];
     await expect(app.openPartnerRosterTaskSource(source, profilePartner, create(PartnerGlanceRowSchema, { ...row, generation: 11n }), signal)).rejects.toThrow();
     expect(app.state.activeProfileId).toBe(credential.profileId);
 

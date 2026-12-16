@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { PartnerGlancePhase, type PartnerGlanceRow, type GetPartnerGlanceResponse } from "./gen/joko/v1/partner_autonomy_pb.js";
+import type { PartnerTaskGroup } from "./gen/joko/v1/partner_pb.js";
 import { RoutineDefinitionSchema } from "./gen/joko/v1/partner_routine_pb.js";
 import { PartnerWorkbenchTaskState, type PartnerWorkbenchOwner } from "./gen/joko/v1/partner_workbench_pb.js";
 import { partnerAutonomyMessages, type PartnerAutonomyApi } from "./partner-autonomy.js";
@@ -39,12 +40,13 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
     const awaiting = local.awaiting || row.phase === PartnerGlancePhase.WAITING_PERMISSION
       || row.phase === PartnerGlancePhase.WAITING_ANSWER || row.phase === PartnerGlancePhase.ERRORED;
     const running = row.online && (local.running || row.phase === PartnerGlancePhase.RUNNING || row.phase === PartnerGlancePhase.USAGE_LIMIT);
-    const section = classifyTaskInbox({ ...local, awaiting, running }, now) ?? "recent";
+    const section = classifyTaskInbox({ ...local, awaiting, running, teammate: !row.group && local.teammate }, now) ?? "recent";
     grouped[section].push({ row, deadline: taskSnoozeDeadline(local.snooze), canOpen: row.online,
       unread: section === "inbox" && !awaiting && !running && local.unreadDone });
   }
   grouped.snoozed.sort((a, b) => a.deadline - b.deadline);
-  return { grouped, matched };
+  const sidebar = [...grouped.inbox, ...grouped.working].flatMap(item => item.canOpen ? [item.row] : []);
+  return { grouped, matched, sidebar };
 }
 
 // A stale continuation must invalidate the entire observation. Mixing pages
@@ -82,7 +84,53 @@ export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerI
 export function samePartnerGlanceTask(left: PartnerGlanceRow, right: PartnerGlanceRow): boolean {
   return left.online && right.online && left.sessionId === right.sessionId && left.targetId === right.targetId
     && left.generation === right.generation && left.deviceId === right.deviceId
+    && samePartnerTaskGroup(left.group, right.group)
     && left.creatorPartnerId === right.creatorPartnerId && left.readOnly === right.readOnly;
+}
+
+export function samePartnerTaskGroup(left: PartnerTaskGroup | undefined, right: PartnerTaskGroup | undefined): boolean {
+  if (!left || !right) return left === right;
+  return left.roomId === right.roomId && left.hostServerId === right.hostServerId && left.joinId === right.joinId
+    && left.partnerId === right.partnerId && left.actorId === right.actorId && left.accessRevision === right.accessRevision;
+}
+
+export function partnerTaskGroups(groups: readonly PartnerTaskGroup[] | undefined) {
+  const rooms = new Map<string, { key: string; name: string; members: PartnerTaskGroup[] }>();
+  const ambiguous = new Set<string>();
+  for (const group of groups ?? []) {
+    if (!group.hostServerId || !group.roomId || !group.partnerId || !group.actorId || !group.name.trim() || group.accessRevision < 1n) continue;
+    const key = JSON.stringify([group.hostServerId, group.roomId, group.joinId]);
+    const room = rooms.get(key);
+    if (!room) rooms.set(key, { key, name: group.name, members: [group] });
+    else if (room.name !== group.name || room.members.some(member => member.partnerId === group.partnerId || member.actorId === group.actorId)) {
+      ambiguous.add(key);
+    } else room.members.push(group);
+  }
+  return [...rooms.values()].filter(room => !ambiguous.has(room.key));
+}
+
+export interface PartnerTaskMember {
+  readonly partnerId: string;
+  readonly revision: bigint;
+  readonly group?: PartnerTaskGroup;
+}
+
+/** Re-read each owning profile. A room can include several Partners on this
+ * source, and each Partner can also have independent private tasks. */
+export async function readPartnerTaskRows<T extends PartnerTaskMember>(members: readonly T[], signal: AbortSignal,
+  read: (member: T) => Promise<readonly PartnerGlanceRow[]>) {
+  const rows = new Map<string, PartnerGlanceRow>();
+  for (const member of members) {
+    signal.throwIfAborted();
+    const observed = await read(member);
+    signal.throwIfAborted();
+    for (const row of observed) {
+      if (!row.online || row.creatorPartnerId !== member.partnerId || !samePartnerTaskGroup(row.group, member.group)) continue;
+      if (rows.has(row.sessionId)) throw new Error("Ambiguous Partner task owner.");
+      rows.set(row.sessionId, row);
+    }
+  }
+  return [...rows.values()];
 }
 
 export type PartnerGlanceOwner = Pick<PartnerWorkbenchOwner, "partnerId" | "profileVersion" | "sessionId" | "sessionGeneration" | "targetId">;

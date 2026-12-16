@@ -110,8 +110,11 @@ export function createPartnerConnectService(
         if (lifecycle === "deleted") {
           throw new ConnectError("Deleted partner profiles are not listable.", Code.InvalidArgument);
         }
+        const partners = active.listPartners(lifecycle);
+        const ready = new Set(partners.filter(row => row.lifecycle === "active" && row.initializationState === "ready").map(row => row.id));
         return create(contract.ListPartnersResponseSchema, {
-          partners: active.listPartners(lifecycle).map((partner) =>
+          taskGroups: autonomy?.taskGroups(ready).map(group => ({ ...group, accessRevision: BigInt(group.accessRevision) })),
+          partners: partners.map((partner) =>
             toProtoProfile(partner, activity(partner.id))),
           directory: toProtoDirectory(active.directory()),
           pendingDeletions: active.listPendingDeletions().map(toProtoDeletion),

@@ -432,6 +432,18 @@ message ListPartnersResponse {
   PartnerDirectory directory = 2;
   repeated PartnerDeletion pending_deletions = 3;
   repeated PartnerRestart pending_restarts = 4;
+  // Live navigation hints only. Tasks are read from the original Partner's glance.
+  repeated PartnerTaskGroup task_groups = 5;
+}
+
+message PartnerTaskGroup {
+  string host_server_id = 1;
+  string room_id = 2;
+  string join_id = 3;
+  string name = 4;
+  string partner_id = 5;
+  string actor_id = 6;
+  uint64 access_revision = 7;
 }
 
 message GetPartnerRequest {

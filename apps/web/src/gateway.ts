@@ -10941,6 +10941,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     scope.signal.throwIfAborted();
     return {
       partners: response.partners.map(mapPartnerProfile),
+      taskGroups: response.taskGroups,
       directory: mapPartnerDirectory(response.directory),
       pendingDeletions: response.pendingDeletions.map(projectPartnerDeletion),
       pendingRestarts: response.pendingRestarts.map(projectPartnerRestart)

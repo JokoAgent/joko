@@ -1,8 +1,20 @@
-import { classifyTaskInbox, type OfflineInboxChoice, type TaskInboxSection } from "@joko/contracts";
+import { classifyTaskInbox, partnerGlanceTasks, type OfflineInboxChoice, type PartnerGlanceRow, type TaskInboxSection } from "@joko/contracts";
 import type { AppSnapshot, ConnectionProfile, InboxTaskSource, MachineCacheView, SessionView } from "./model.js";
 import { liveAwaitingSessionIds } from "./sidebar-layout.js";
 
 export type RemoteInboxChoice = OfflineInboxChoice | "unarchive";
+
+export function webPartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Parameters<typeof liveInboxSources>[0] | undefined,
+  now: number): ReturnType<typeof partnerGlanceTasks<SessionView>> {
+  const sources = new Map((snapshot && rows.length ? liveInboxSources(snapshot) : []).map(source => [source.session, source]));
+  return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.id, task => {
+    const source = sources.get(task);
+    if (!source) return;
+    return { targetId: task.targetId, generation: task.generation, archived: task.archived, pinned: task.pinned, snooze: task.snooze,
+      subscribed: source.subscribed, awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
+      teammate: source.teammate, unread: source.unread, unreadDone: task.attention?.kind === "done" && task.attention.unread };
+  }, now);
+}
 
 export function inboxSectionForSource({ session, awaiting, unread, subscribed, teammate }: InboxTaskSource, now: number): TaskInboxSection | undefined {
   return classifyTaskInbox({ ...session, awaiting, unread, subscribed, teammate,

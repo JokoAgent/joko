@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SessionDescriptor } from "@joko/core";
+import type { PartnerNetworkRoom } from "@joko/contracts";
 import type { OperationalStore, PartnerStore } from "@joko/store";
 import type { PartnerManager } from "./partner-manager.js";
 import type { PartnerSessionTaskManager } from "./partner-session-tasks.js";
@@ -7,18 +8,59 @@ import type { PartnerHomeRuntimeAdapter } from "./partner-home-runtime.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 
 type GlancePhase = "running" | "waiting-permission" | "waiting-answer" | "errored" | "usage-limit" | "idle";
+interface TaskGroup {
+  readonly hostServerId: string; readonly roomId: string; readonly joinId: string; readonly name: string;
+  readonly partnerId: string; readonly actorId: string; readonly accessRevision: string;
+}
 export interface PartnerObservedTask {
   readonly sessionId: string; readonly targetId: string; readonly generation: number; readonly title: string;
   readonly phase: GlancePhase; readonly phaseSince: number; readonly startedAt?: number; readonly question?: string;
   readonly creatorPartnerId?: string; readonly interactionId?: string; readonly readOnly: boolean;
   readonly online: boolean; readonly deviceId?: string; readonly deviceName?: string;
+  readonly group?: TaskGroup;
 }
 
 /** Glance reads the original tasks on demand. Opening it never schedules work. */
 export class PartnerAutonomyManager {
   constructor(readonly options: { readonly store: OperationalStore; readonly profiles: PartnerStore; readonly partners: PartnerManager;
     readonly tasks: PartnerSessionTaskManager; readonly home?: () => PartnerHomeRuntimeAdapter | undefined;
+    readonly network?: { readonly serverId: string; rooms(): readonly PartnerNetworkRoom[] };
     readonly peers?: Pick<DevicePeerOwner, "captureBinding">; readonly now?: () => number }) {}
+
+  // Only an independent task admitted by the owner's original room lane can
+  // claim that room. Message cards and names from other members are not proof.
+  #groupTasks(partners: ReadonlySet<string>) {
+    const { network, tasks, store } = this.options;
+    const groups = new Map<string, TaskGroup>();
+    if (!network || !partners.size) return groups;
+    let rooms: readonly PartnerNetworkRoom[] | undefined;
+    for (const [sessionId, { partnerId, targetId, origin }] of tasks.groupSessions()) {
+      if (!partners.has(partnerId)) continue;
+      const session = store.findSession(sessionId)?.descriptor;
+      if (!session || session.hidden || session.archived || session.deletedAt !== undefined || session.targetId !== targetId
+        || store.findCollaborationWorkerBySession(sessionId)) continue;
+      rooms ??= network.rooms();
+      const matches = rooms.filter(room => room.hostServerId === origin.hostServerId && room.id === origin.roomId
+        && room.joinId === origin.joinId);
+      const room = matches[0];
+      if (matches.length !== 1 || !room || room.removedFromList || room.state !== "active" || room.availability !== "available"
+        || room.selfId !== origin.ownerId || !room.members.some(actor => actor.id === room.selfId && actor.kind === "human" && actor.state === "joined")) continue;
+      const actor = room.members.find(member => member.id === origin.actorId);
+      if (actor?.state !== "joined" || actor.kind !== "partner" || actor.partnerId !== partnerId || actor.ownerId !== room.selfId
+        || actor.homeServerId !== network.serverId || actor.accessRevision.toString() !== origin.accessRevision) continue;
+      groups.set(sessionId, { hostServerId: room.hostServerId, roomId: room.id, joinId: room.joinId, name: room.name,
+        partnerId, actorId: actor.id, accessRevision: origin.accessRevision });
+    }
+    return groups;
+  }
+
+  taskGroups(partners: ReadonlySet<string>) {
+    const unique = new Map<string, TaskGroup>();
+    for (const group of this.#groupTasks(partners).values()) {
+      unique.set(JSON.stringify([group.hostServerId, group.roomId, group.joinId, group.actorId]), group);
+    }
+    return [...unique.values()];
+  }
 
   glance(partnerId: string, token = "", offset = 0) {
     const { store, profiles, partners, tasks } = this.options;
@@ -53,7 +95,10 @@ export class PartnerAutonomyManager {
       if (link?.delegationId) creators.set(id, profiles.getDelegation(link.delegationId).requesterPartnerId);
       return [session];
     }).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-    const rows = sessions.slice(0, 200).map(session => this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)));
+    const groups = this.#groupTasks(new Set([partnerId]));
+    const rows = sessions.slice(0, 200).map(session => ({
+      ...this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)), group: groups.get(session.id)
+    }));
     const snapshotToken = hash(JSON.stringify([partnerId, String(partner.revision), rows]));
     if (token && token !== snapshotToken) throw new Error("The task observation page expired. Refresh the list.");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > rows.length || !token && offset !== 0) throw new Error("The task observation offset is invalid.");

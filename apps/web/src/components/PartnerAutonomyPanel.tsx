@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance, type GetPartnerGlanceResponse,
+import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, readPartnerGlance, type GetPartnerGlanceResponse,
   partnerGlanceWorkspace, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRow, type PartnerGlanceSection } from "@joko/contracts";
-import { liveInboxSources } from "../task-inbox-sources.js";
+import { type liveInboxSources, webPartnerTasks } from "../task-inbox-sources.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import { CodeHostPullRequestSummary } from "./CodeHostPullRequestSummary.js";
 import { PartnerGlanceContents } from "./PartnerGlanceContents.js";
@@ -42,14 +42,7 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
   const observation = open && page?.api === api && page.partnerId === partnerId ? page.value : undefined;
   const rows = observation?.rows ?? [];
   const workspace = partnerGlanceWorkspace(observation, workspaceOwner, locale);
-  const sources = new Map((snapshot && rows.length ? liveInboxSources(snapshot) : []).map(source => [source.session, source]));
-  const { grouped, matched } = partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.id, task => {
-    const source = sources.get(task);
-    if (!source) return;
-    return { targetId: task.targetId, generation: task.generation, archived: task.archived, pinned: task.pinned, snooze: task.snooze,
-      subscribed: source.subscribed, awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
-      teammate: source.teammate, unread: source.unread, unreadDone: task.attention?.kind === "done" && task.attention.unread };
-  }, now);
+  const { grouped, matched } = webPartnerTasks(rows, snapshot, now);
   const openTask = async (row: PartnerGlanceRow) => {
     const request = new AbortController(); opening.current?.abort(); opening.current = request;
     try {

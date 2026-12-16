@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { partnerAutonomyMessages, partnerGroupMessages, type PartnerGlanceRow, type Snapshot } from "@joko/contracts";
+import { partnerAutonomyMessages, partnerGroupMessages, partnerTaskGroups, readPartnerTaskRows, type PartnerGlanceRow,
+  type PartnerTaskGroup, type Snapshot } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
@@ -10,7 +11,8 @@ import { MobilePartnerDirectoryRow } from "./MobilePartnerDirectoryScreen";
 import { MobileActionSheet } from "./MobileActionSheet";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
-import { observedMobilePartnerTask, type MobilePartnerRoster, type MobilePartnerRosterShard } from "./mobile-partner-roster";
+import type { MobilePartnerRoster, MobilePartnerRosterShard } from "./mobile-partner-roster";
+import { mobilePartnerTasks } from "./home-navigation";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupDisplay } from "./mobile-partner-group-roster";
 import { mobileRadius } from "./mobile-surface-style";
 
@@ -46,7 +48,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   const [preferenceError, setPreferenceError] = useState(false);
   const [creating, setCreating] = useState(false);
   const [expandedPartner, setExpandedPartner] = useState<string>(), [showAllTasks, setShowAllTasks] = useState(false);
-  const [taskPage, setTaskPage] = useState<{ owner: string; partner: MobilePartnerDirectoryProfile; rows: readonly PartnerGlanceRow[] }>();
+  const [taskPage, setTaskPage] = useState<{ owner: string; key: string; rows: readonly PartnerGlanceRow[] }>();
   const [taskFailed, setTaskFailed] = useState(false), [taskRetry, setTaskRetry] = useState(0);
   const taskOpen = useRef<AbortController | undefined>(undefined);
   const changed = useRef(false), writes = useRef(Promise.resolve());
@@ -115,22 +117,41 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   };
   const expandedEntry = active && visible && !folded && !search && onOpenTask
     ? shown.find(entry => entry.key === expandedPartner) : undefined;
-  const expanded = expandedEntry?.partner;
-  const expandedSource = expandedEntry?.source.source;
+  const rooms = useMemo(() => !active || !visible || folded || search || !onOpenTask ? [] : shards.flatMap(shard => {
+    const catalog = shard.catalog;
+    if (!catalog || shard.status !== "online" || !roster.transport(shard.source.key)?.tasks) return [];
+    return partnerTaskGroups(catalog.taskGroups).flatMap(room => {
+      const members = room.members.flatMap(group => {
+        const partner = catalog.partners.find(row => row.partnerId === group.partnerId && row.lifecycle === "active"
+          && row.initializationState === "ready");
+        return partner ? [{ partner, group }] : [];
+      });
+      return members.length ? [{ key: JSON.stringify([shard.source.key, "room", room.key]), name: room.name,
+        source: shard.source, members }] : [];
+    });
+  }), [active, visible, folded, search, !!onOpenTask, shards, roster]);
+  const room = rooms.find(item => item.key === expandedPartner);
+  const expandedSource = expandedEntry?.source.source ?? room?.source;
+  const members: readonly { partner: MobilePartnerDirectoryProfile; group?: PartnerTaskGroup }[] = room?.members
+    ?? (expandedEntry?.partner ? [{ partner: expandedEntry.partner }] : []);
+  const taskKey = members.length ? JSON.stringify([expandedPartner, members.map(({ partner, group }) =>
+    [partner.partnerId, String(partner.revision), group?.actorId, group?.accessRevision.toString()])]) : undefined;
   const transport = expandedSource ? roster.transport(expandedSource.key) : undefined;
   const tasks = transport?.tasks, taskOwner = transport?.ownerKey;
   useEffect(() => { setShowAllTasks(false); }, [expandedPartner]);
   useEffect(() => {
     setTaskFailed(false);
-    if (!expanded || !tasks || !taskOwner) { setTaskPage(undefined); return; }
+    if (!taskKey || !tasks || !taskOwner) { setTaskPage(undefined); return; }
     const request = new AbortController();
     let reading = false;
     const pull = async () => {
       if (reading || request.signal.aborted) return;
       reading = true;
       try {
-        const rows = await tasks.list(expanded, request.signal);
-        if (!request.signal.aborted) { setTaskPage({ owner: taskOwner, partner: expanded, rows }); setTaskFailed(false); }
+        const rows = await readPartnerTaskRows(members.map(({ partner, group }) =>
+          ({ partner, partnerId: partner.partnerId, revision: partner.revision, group })), request.signal, member =>
+          tasks.list(member.partner, request.signal));
+        if (!request.signal.aborted) { setTaskPage({ owner: taskOwner, key: taskKey, rows }); setTaskFailed(false); }
       } catch {
         if (!request.signal.aborted) { setTaskPage(undefined); setTaskFailed(true); }
       } finally { reading = false; }
@@ -138,17 +159,18 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     void pull();
     const timer = setInterval(pull, 30_000);
     return () => { clearInterval(timer); request.abort(); taskOpen.current?.abort(); };
-  }, [expanded, tasks, taskOwner, taskRetry]);
+  }, [taskKey, tasks, taskOwner, taskRetry]);
   const ownerSnapshot = expandedSource?.current ? snapshot : transport?.observation()?.snapshot;
   const reachable = useMemo(() => {
-    if (!expanded || !taskPage || taskPage.owner !== taskOwner || taskPage.partner !== expanded) return NO_VISIBLE_TASKS;
-    return taskPage.rows.filter(row => observedMobilePartnerTask(ownerSnapshot, expanded.partnerId, row));
-  }, [expanded, ownerSnapshot, taskOwner, taskPage]);
-  const displayed = useMemo(() => reachable.slice(0, showAllTasks ? 20 : 5), [reachable, showAllTasks]);
+    if (!taskKey || !taskPage || taskPage.owner !== taskOwner || taskPage.key !== taskKey) return NO_VISIBLE_TASKS;
+    return mobilePartnerTasks(taskPage.rows, ownerSnapshot, Date.now()).sidebar;
+  }, [taskKey, ownerSnapshot, taskOwner, taskPage]);
+  const displayed = useMemo(() => showAllTasks ? reachable : reachable.slice(0, 5), [reachable, showAllTasks]);
   const currentTasks = expandedSource?.current ? displayed : NO_VISIBLE_TASKS;
   useLayoutEffect(() => { onVisibleTasks?.(currentTasks); }, [currentTasks, onVisibleTasks]);
   useLayoutEffect(() => () => { onVisibleTasks?.(NO_VISIBLE_TASKS); }, [onVisibleTasks]);
   const openTask = async (row: PartnerGlanceRow) => {
+    const expanded = members.find(item => item.partner.partnerId === row.creatorPartnerId)?.partner;
     if (!tasks || !expanded || !expandedSource || !onOpenTask || !transport?.isCurrent()) return;
     if (!expandedSource.current) {
       open({ kind: "partner-task", sourceKey: expandedSource.key, id: expanded.partnerId, revision: expanded.revision, task: row });
@@ -161,6 +183,17 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     } catch { if (!request.signal.aborted && live.current) { setTaskPage(undefined); setTaskFailed(true); } }
   };
   const taskMessages = partnerAutonomyMessages(locale);
+  const taskList = <View style={styles.tasks}>
+    {displayed.map(row => <Pressable key={row.sessionId} accessibilityRole="button" style={styles.task}
+      onPress={() => { void openTask(row); }}><Text numberOfLines={1} style={{ color: colors.ink }}>{row.title}</Text></Pressable>)}
+    {taskFailed ? <Pressable accessibilityRole="button" style={styles.task} onPress={() => setTaskRetry(value => value + 1)}>
+      <Text style={{ color: colors.negative }}>{taskMessages.failed} {taskMessages.refresh}</Text></Pressable>
+      : taskPage?.key !== taskKey ? <ActivityIndicator color={colors.muted} /> : displayed.length === 0
+        ? <Text style={{ color: colors.muted }}>{mobileMessage(locale, "home.empty.default")}</Text> : null}
+    {reachable.length > 5 && <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAllTasks }}
+      style={styles.task} onPress={() => setShowAllTasks(value => !value)}>
+      <Text style={{ color: colors.muted }}>{showAllTasks ? taskMessages.less : taskMessages.more}</Text></Pressable>}
+  </View>;
   const avatar = (entry: HomeEntry, size: number) => {
     const sourceKey = entry.source.source.key;
     const partnerTransport = roster.transport(sourceKey)?.avatar;
@@ -217,17 +250,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
               <Text style={{ color: colors.muted }}>{expandedPartner === entry.key ? "▾" : "▸"}</Text>
             </Pressable>}
         </View>
-        {expanded === entry.partner && tasks && <View style={styles.tasks}>
-          {displayed.map(row => <Pressable key={row.sessionId} accessibilityRole="button" style={styles.task}
-            onPress={() => { void openTask(row); }}><Text numberOfLines={1} style={{ color: colors.ink }}>{row.title}</Text></Pressable>)}
-          {taskFailed ? <Pressable accessibilityRole="button" style={styles.task} onPress={() => setTaskRetry(value => value + 1)}>
-            <Text style={{ color: colors.negative }}>{taskMessages.failed} {taskMessages.refresh}</Text></Pressable>
-            : !taskPage ? <ActivityIndicator color={colors.muted} /> : displayed.length === 0
-              ? <Text style={{ color: colors.muted }}>{mobileMessage(locale, "home.empty.default")}</Text> : null}
-          {reachable.length > 5 && <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAllTasks }}
-            style={styles.task} onPress={() => setShowAllTasks(value => !value)}>
-            <Text style={{ color: colors.muted }}>{showAllTasks ? taskMessages.less : taskMessages.more}</Text></Pressable>}
-        </View>}
+        {expandedEntry?.key === entry.key && tasks && taskList}
       </MobilePartnerAvatarProvider> : <Pressable key={entry.key} accessibilityRole="button" accessibilityLabel={entry.name + (duplicateNames.has(entry.name) ? ` · ${entry.source.source.profile.displayName}` : "")}
         disabled={disabled(entry)} accessibilityState={{ disabled: disabled(entry) }}
         onPress={() => open({ kind: entry.kind, sourceKey: entry.source.source.key, id: entry.id })} style={styles.row}>
@@ -241,6 +264,17 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
           </Text>{entry.unread && <View accessibilityLabel={partnerGroupMessages(locale).unread} style={[styles.unread, { backgroundColor: colors.accent }]} />}</View>
         </View>
       </Pressable>)}
+      {rooms.map(item => <View key={item.key}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: item.key === expandedPartner }}
+          accessibilityLabel={[item.name, ...(!item.source.current ? [item.source.profile.displayName] : []), mobileMessage(locale, "common.tasks")].join(" · ")}
+          style={styles.row} onPress={() => setExpandedPartner(item.key === expandedPartner ? undefined : item.key)}>
+          <Text style={[styles.title, styles.grow, { color: colors.ink }]} numberOfLines={2}>
+            {[item.name, ...(!item.source.current ? [item.source.profile.displayName] : []), mobileMessage(locale, "common.tasks")].join(" · ")}
+          </Text>
+          <Text accessibilityElementsHidden importantForAccessibility="no" style={{ color: colors.muted }}>{room === item ? "▾" : "▸"}</Text>
+        </Pressable>
+        {room === item && tasks && taskList}
+      </View>)}
       {!search && entries.length > 3 && <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }}
         accessibilityLabel={mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")} onPress={() => setShowAll(value => !value)} style={styles.more}>
         <Text style={{ color: colors.muted }}>{mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")}</Text>

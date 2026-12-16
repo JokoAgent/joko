@@ -14,6 +14,7 @@ import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { SessionHost } from "./session-host.js";
 import { PartnerManager } from "./partner-manager.js";
+import { PartnerAutonomyManager } from "./partner-autonomy.js";
 import { PartnerSessionTaskManager } from "./partner-session-tasks.js";
 import { sessionTaskActivity } from "./session-task-activity.js";
 import { PartnerSessionTaskTools } from "./partner-session-task-tools.js";
@@ -118,6 +119,47 @@ describe("Partner independent Session tasks", () => {
         { taskId: task.id, execution: 2, status: contract.PartnerSessionTaskStatus.PREPARING },
         { taskId: task.id, execution: 2, status: contract.PartnerSessionTaskStatus.COMPLETED, taskSessionId: task.sessionId, result: "Second retained result" }
       ]);
+  });
+
+  it("binds group navigation to the original independent task, membership and authority after the lane ends", async () => {
+    const f = await fixture(), group = await groupFixture(f);
+    const task = await f.tasks.start(group.sessionId, "group-owned-navigation", {
+      instruction: "PRIVATE_GROUP_OBJECTIVE", title: "Shared report", workingDir: f.project
+    }, () => undefined);
+    group.endExecution();
+    await f.tasks.close();
+    f.tasks = new PartnerSessionTaskManager(f.store, f.partners, f.host, f.workspaces, f.managed, f.now, undefined, group.publisher());
+    await f.tasks.initialize();
+    let rooms = group.host.list();
+    const partnerAutonomy = new PartnerAutonomyManager({ store: f.store, profiles: f.partnerStore, partners: f.partners,
+      tasks: f.tasks, network: { serverId: "task-home", rooms: () => rooms } });
+    const connections = new ConnectionManager(f.store), challenge = connections.issuePairing("Group navigation owner");
+    const paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Group navigation owner" });
+    const transport = createRouterTransport(router => registerConnectServices(router, { config: { publicOrigin: "http://127.0.0.1" },
+      store: f.store, connections, sessionHost: f.host, adapters: [f.primary, f.secondary], partners: f.partners,
+      partnerSessionTasks: f.tasks, partnerAutonomy } as unknown as OrchestratorApplication));
+    const service = createClient(contract.PartnerService, transport), auth = { headers: { authorization: `Bearer ${paired.authKey}` } };
+    const read = () => service.getPartnerGlance({ partnerId: f.partner.id }, auth);
+    await expect(service.listPartners({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const directory = await service.listPartners({}, auth);
+    expect(directory.taskGroups).toHaveLength(1);
+    expect(directory.taskGroups[0]).toMatchObject({ hostServerId: "task-home", roomId: group.room.id, joinId: "",
+      name: "Task room", partnerId: f.partner.id, actorId: group.actor.id, accessRevision: group.actor.accessRevision });
+    const observed = await read(), row = observed.rows.find(item => item.sessionId === task.sessionId)!;
+    expect(row).toMatchObject({ group: directory.taskGroups[0], creatorPartnerId: f.partner.id, targetId: task.targetId });
+    expect(JSON.stringify(row.group, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain("PRIVATE_GROUP_OBJECTIVE");
+    const original = rooms[0]!;
+    for (const changed of [{ removedFromList: true }, { availability: "denied" }, { joinId: "replacement" },
+      { hostServerId: "different-host" }, { selfId: "another-reader" }, { members: original.members.map(actor =>
+        actor.id === group.actor.id ? { ...actor, accessRevision: actor.accessRevision + 1n } : actor) }]) {
+      rooms = [{ ...original, ...changed }];
+      expect((await service.listPartners({}, auth)).taskGroups).toEqual([]);
+      const current = (await read()).rows.find(item => item.sessionId === task.sessionId)!;
+      expect(current.group).toBeUndefined();
+      expect(contract.samePartnerGlanceTask(row, current)).toBe(false);
+    }
+    rooms = [original];
+    expect((await read()).rows.find(item => item.sessionId === task.sessionId)?.group).toEqual(row.group);
   });
 
   it("admits the active owner group tool, retains its group parent and returns output after that execution ends without waking either lane", async () => {

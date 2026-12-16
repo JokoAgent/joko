@@ -34,6 +34,7 @@ export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyMana
           generation: BigInt(row.generation), targetId: row.targetId, title: row.title, phase: phase(row.phase),
           phaseSince: toProtoTimestamp(row.phaseSince), ...(row.startedAt === undefined ? {} : { startedAt: toProtoTimestamp(row.startedAt) }),
           question: row.question, creatorPartnerId: row.creatorPartnerId,
+          group: row.group && { ...row.group, accessRevision: BigInt(row.group.accessRevision) },
           interactionId: row.interactionId, readOnly: row.readOnly, deviceId: row.deviceId, deviceName: row.deviceName, online: row.online })) });
     }
   };

@@ -962,6 +962,10 @@ test("Partners exposes revision-fenced durable profiles without private home or 
 });
 
 test("Partner activity exposes workspace labels and separate online snooze authority", () => {
+  assert.equal(field(contract.ListPartnersResponseSchema, "task_groups").number, 5);
+  assert.equal(field(contract.PartnerGlanceRowSchema, "group").number, 16);
+  assert.deepEqual(fields(contract.PartnerTaskGroupSchema).map(candidate => candidate.name),
+    ["host_server_id", "room_id", "join_id", "name", "partner_id", "actor_id", "access_revision"]);
   assert.equal(field(contract.SessionSchema, "partner_snooze_allowed").proto.proto3Optional, true);
   assert.equal(field(contract.SessionSchema, "inbox_snooze_allowed").proto.proto3Optional, true);
   assert.deepEqual(fields(contract.PartnerGlanceWorkspaceSchema).map(candidate => candidate.name),

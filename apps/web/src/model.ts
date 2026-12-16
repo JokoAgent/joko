@@ -847,6 +847,7 @@ export interface PartnerPatchView {
 
 export interface PartnerListView {
   readonly partners: readonly PartnerProfileView[];
+  readonly taskGroups?: readonly import("@joko/contracts").PartnerTaskGroup[];
   readonly directory: PartnerDirectoryView;
   readonly pendingDeletions?: readonly import("@joko/contracts").PartnerDeletionView[];
   readonly pendingRestarts?: readonly import("@joko/contracts").PartnerRestartView[];
