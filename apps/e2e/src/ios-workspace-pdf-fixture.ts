@@ -4,12 +4,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { equals } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { capabilityNames, decodeModelSpeed, DeviceKind, ModelSelectionSchema, RunState, type PairedComposerDraft } from "@joko/contracts";
 import type { AdapterContext, PromptInput } from "@joko/core";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
@@ -35,7 +37,7 @@ async function observePdfTask(): Promise<void> {
   const externalImport = nativeMobileImportFixture();
   let openedForSimulator = false;
   const fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true,
     serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new PdfTaskAdapter(entry),
     observeIdentityTransport: (effect, status) => {
@@ -48,6 +50,7 @@ async function observePdfTask(): Promise<void> {
   let observeExternalImport: ((message: unknown) => void) | undefined;
   let observePairedDraft: ((message: unknown) => void) | undefined;
   let observeRuntimeHandoff: ((message: unknown) => void) | undefined;
+  let observeGroupPhoto: ((message: unknown) => void) | undefined;
   const openForSimulator = (message: unknown): void => {
     if (openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "openSimulatorPairingWindow") return;
@@ -78,6 +81,49 @@ async function observePdfTask(): Promise<void> {
       }, error => {
         console.error(error);
         if (process.connected) process.send?.({ kind: "runtime-handoff-receipt", verified: false });
+      });
+    };
+    let photoGroups: ReturnType<typeof provisionNativeGroupPhotos> | undefined;
+    let runsBeforePhotos: readonly string[] | undefined;
+    const savedPhotos = new Map<string, string>();
+    const runIds = () => application.store.listRuns({}).map(run => run.descriptor.id).sort();
+    observeGroupPhoto = message => {
+      if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
+        || !("kind" in message) || message.kind !== "group-photo-read" || !("phase" in message)) return;
+      const { phase } = message;
+      if (typeof phase !== "string") return;
+      const verify = async () => {
+        if (phase === "prepare") {
+          photoGroups ??= provisionNativeGroupPhotos(manager, profile.id);
+          await photoGroups;
+          runsBeforePhotos ??= runIds();
+          return { local: nativeLocalGroupName, network: nativeNetworkGroupName };
+        }
+        const [kind, action] = phase.split("-");
+        if (!photoGroups || (kind !== "local" && kind !== "network") || (action !== "set" && action !== "reset")) throw new Error("Unexpected group photo phase.");
+        const group = (await photoGroups)[kind];
+        if (action === "set") {
+          const digest = await observeNativeGroupPhoto(group);
+          savedPhotos.set(kind, digest);
+          return { digest };
+        }
+        const digest = savedPhotos.get(kind);
+        const summary = await group.summary();
+        if (!digest || !summary || summary.avatarSha256 !== undefined || JSON.stringify(runIds()) !== JSON.stringify(runsBeforePhotos)) {
+          throw new Error("The original photo reset or no-extra-run assertion failed.");
+        }
+        try { await group.photo(digest); }
+        catch (error) {
+          if (error instanceof ConnectError && error.code === Code.NotFound) return {};
+          throw error;
+        }
+        throw new Error("The reset avatar is still readable.");
+      };
+      void verify().then(result => {
+        if (process.connected) process.send?.({ kind: "group-photo-receipt", phase, verified: true, ...result });
+      }, error => {
+        console.error(error);
+        if (process.connected) process.send?.({ kind: "group-photo-receipt", phase, verified: false });
       });
     };
     setupStep("manager-paired");
@@ -203,6 +249,7 @@ async function observePdfTask(): Promise<void> {
     process.on("message", observeExternalImport);
     process.on("message", observePairedDraft);
     process.on("message", observeRuntimeHandoff);
+    process.on("message", observeGroupPhoto);
     process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex") });
     await disconnected;
   } finally {
@@ -212,6 +259,7 @@ async function observePdfTask(): Promise<void> {
     if (observeExternalImport) process.off("message", observeExternalImport);
     if (observePairedDraft) process.off("message", observePairedDraft);
     if (observeRuntimeHandoff) process.off("message", observeRuntimeHandoff);
+    if (observeGroupPhoto) process.off("message", observeGroupPhoto);
     removePairingListener?.();
     externalImport.release();
     fixture.dropPublicConnections();

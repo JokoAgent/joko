@@ -65,7 +65,9 @@ import {
   type BackendInstanceFactory,
   type OrchestratorConfig
 } from "@joko/orchestrator";
-import { ContactStore, OperationalStore, PartnerStore, VoiceDictionaryPeerStore } from "@joko/store";
+import { PartnerGroupAttachments, PartnerGroupManager, PartnerGroupSessionRuntime, PartnerGroupWorkspaces,
+  PartnerNetworkHome, PartnerNetworkHost, PartnerNetworkRuntime } from "@joko/orchestrator/testing";
+import { ContactStore, OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, VoiceDictionaryPeerStore } from "@joko/store";
 import {
   FakeBackendAdapter,
   PI_LIKE_PROFILE,
@@ -90,6 +92,7 @@ export interface FixtureOptions {
   readonly tls?: OrchestratorConfig['tls'];
   readonly taskSharing?: boolean;
   readonly collaborationGoals?: boolean;
+  readonly partnerGroups?: boolean;
   readonly serverId?: string;
   readonly rootDirectory?: string;
   readonly rootParent?: string;
@@ -273,7 +276,7 @@ export class OrchestratorE2eFixture {
     if (options.publicLanHost && (options.tls || !isPrivateLanHost(publicHost) || isLoopbackHost(publicHost))) {
       throw new Error("Private-LAN HTTP requires a non-loopback private interface.");
     }
-    const publicPort = options.publicPort ?? (options.taskSharing || options.tls || options.publicLanHost ? await freeFixturePort(publicHost) : 0);
+    const publicPort = options.publicPort ?? (options.taskSharing || options.partnerGroups || options.tls || options.publicLanHost ? await freeFixturePort(publicHost) : 0);
     if (!Number.isInteger(publicPort) || publicPort < 0 || publicPort > 65_535) throw new Error("Invalid fixture public port.");
     const ownsRoot = options.rootDirectory === undefined;
     const requestedRoot = options.rootDirectory ?? await mkdtemp(join(options.rootParent ?? tmpdir(), "joko-e2e-"));
@@ -452,7 +455,7 @@ export class OrchestratorE2eFixture {
       port: 0,
       internalPort: 4317,
       publicOrigin: options.tls ? `https://${publicHost}:${publicPort}`
-        : options.taskSharing || options.publicLanHost ? `http://${publicHost}:${publicPort}` : `http://${publicHost}`,
+        : options.taskSharing || options.partnerGroups || options.publicLanHost ? `http://${publicHost}:${publicPort}` : `http://${publicHost}`,
       ...(options.tls ? { tls: options.tls } : {}),
       internalOrigin: "http://127.0.0.1:4317",
       dataDirectory,
@@ -568,6 +571,33 @@ export class OrchestratorE2eFixture {
     const serviceCleanups = new Set<() => void>();
     const linkspanIdentity = await openLinkspanIdentity({ dataDirectory, serverId, store,
       vault: await CredentialVault.open(join(dataDirectory, "credentials", "master.key")) });
+    const groupStore = options.partnerGroups ? new PartnerGroupStore(join(dataDirectory, "partner-groups.db")) : undefined;
+    const groupRuntime = groupStore && new PartnerGroupSessionRuntime(groupStore, partnerStore, store, sessionHost, workspaces);
+    const groupWorkspaces = groupRuntime && new PartnerGroupWorkspaces(store, dataDirectory);
+    await groupWorkspaces?.initialize();
+    const partnerGroups = groupStore && groupRuntime && groupWorkspaces && new PartnerGroupManager({ storage: groupStore,
+      runtime: groupRuntime, work: groupWorkspaces, partners, attachments: new PartnerGroupAttachments(artifacts),
+      changed: (groupId, change) => { groupStore.appendChange(groupId, change); },
+      decidePlan: async () => null, notifyStep: async () => undefined });
+    await partnerGroups?.start();
+    let partnerNetwork: PartnerNetworkRuntime | undefined;
+    if (options.partnerGroups) {
+      const partner = (id: string) => {
+        const profile = partners.getPartner(id);
+        if (profile.lifecycle !== "active" || profile.initializationState !== "ready") throw new Error("This Partner is unavailable.");
+        return { id: profile.id, name: profile.displayName, description: profile.description };
+      };
+      const laneStore = new PartnerGroupStore(join(dataDirectory, "partner-network-lanes.db"));
+      const host = new PartnerNetworkHost({ storage: new PartnerNetworkStore(store), serverId, origin: config.publicOrigin,
+        endpointPublicKey: linkspanIdentity.publicKey, mediaDirectory: join(dataDirectory, "partner-network-media"), partner, artifacts });
+      const home = new PartnerNetworkHome({ directory: join(dataDirectory, "credentials", "partner-network"), serverId,
+        vault: await CredentialVault.open(join(dataDirectory, "credentials", "master.key")), partner });
+      await home.initialize();
+      partnerNetwork = new PartnerNetworkRuntime({ host, home, profiles: partnerStore, store, laneStore,
+        lanes: new PartnerGroupSessionRuntime(laneStore, partnerStore, store, sessionHost, workspaces),
+        routes: { list: () => [], resolve: () => undefined }, adapters: () => backendInstances.availableAdapters(), artifacts });
+      await partnerNetwork.start();
+    }
     const accessCredentials = options.serverAccess ? auxiliaryServices?.credentials ?? new CredentialManager({
       vault: await CredentialVault.open(join(dataDirectory, 'credentials', 'master.key')), storagePath: join(dataDirectory, 'credentials', 'records.json') }) : undefined;
     if (accessCredentials && !auxiliaryServices?.credentials) await accessCredentials.initialize();
@@ -630,6 +660,8 @@ export class OrchestratorE2eFixture {
       browserActivity: [],
       contacts,
       partners,
+      ...(partnerGroups === undefined ? {} : { partnerGroups, partnerGroupRuntime: groupRuntime }),
+      ...(partnerNetwork === undefined ? {} : { partnerNetwork }),
       ...(collaborationGoals === undefined ? {} : { collaborationGoals }),
       ...(taskSharingHome === undefined ? {} : { taskSharingHome }),
       registerServiceCleanup(cleanup) { serviceCleanups.add(cleanup); return () => serviceCleanups.delete(cleanup); },
@@ -659,6 +691,8 @@ export class OrchestratorE2eFixture {
         await attempt(() => artifactMaintenance.close());
         await attempt(() => historyMaintenance.close());
         await attempt(() => objectives?.close());
+        await attempt(() => partnerGroups?.close());
+        await attempt(() => partnerNetwork?.close());
         await attempt(() => sessionHost.dispose());
         await attempt(() => providerGroups?.close());
         await attempt(() => groupSources?.close());
@@ -676,6 +710,7 @@ export class OrchestratorE2eFixture {
         await attempt(() => voiceDictionary.close());
         await attempt(() => dictionaryPeerStore?.close());
         await attempt(() => contactStore.close());
+        await attempt(() => groupStore?.close());
         await attempt(() => partnerStore.close());
         await attempt(() => sessionWorktrees.dispose());
         await attempt(() => devicePeers.shutdown());

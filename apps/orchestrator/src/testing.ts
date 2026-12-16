@@ -1,2 +1,9 @@
 export { SOURCE_ADAPTERS } from "@joko/agent-import";
 export { ExternalSessionImportManager } from "./external-session-import.js";
+export { PartnerGroupAttachments } from "./partner-group-attachments.js";
+export { PartnerGroupManager } from "./partner-group-manager.js";
+export { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
+export { PartnerGroupWorkspaces } from "./partner-group-workspaces.js";
+export { PartnerNetworkHome } from "./partner-network-home.js";
+export { PartnerNetworkHost } from "./partner-network-host.js";
+export { PartnerNetworkRuntime } from "./partner-network-runtime.js";

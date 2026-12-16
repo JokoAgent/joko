@@ -674,6 +674,7 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
         try checkImportedWallpaper()
+        try checkOriginalGroupPhotos()
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {
@@ -844,11 +845,7 @@ final class JokoConnectionUITests: XCTestCase {
         let choosePhoto = app.buttons["Choose photo or video"].firstMatch
         for _ in 0..<4 where !choosePhoto.isHittable { app.swipeUp() }
         tapModelControl(choosePhoto, "the system photo library picker")
-        let libraryPhoto = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Image,'")).firstMatch
-        let photo = libraryPhoto.waitForExistence(timeout: 4) ? libraryPhoto : app.cells.firstMatch
-        wait(photo, "exists == true AND hittable == true", timeout: 20)
-        photo.tap()
+        selectFixturePhoto()
 
         let visibility = app.descendants(matching: .any).matching(identifier: "settings.wallpaper.visibility").firstMatch
         wait(visibility, "exists == true AND enabled == true", timeout: 20)
@@ -874,6 +871,43 @@ final class JokoConnectionUITests: XCTestCase {
             if theme == "dark" && value == 90 { break }
             tapModelControl(back, "Back to Tasks to check the next visibility")
             openSettings()
+        }
+    }
+
+    private func selectFixturePhoto() {
+        let libraryPhoto = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Image,'")).firstMatch
+        let photo = libraryPhoto.waitForExistence(timeout: 4) ? libraryPhoto : app.cells.firstMatch
+        wait(photo, "exists == true AND hittable == true", timeout: 20)
+        photo.tap()
+    }
+
+    private func checkOriginalGroupPhotos() throws {
+        let groups = try XCTUnwrap(pdfFixtureInput("ci-group-photo/prepare", method: "POST", timeout: 45))
+        XCTAssertEqual(groups["verified"], "true")
+        tapModelControl(app.buttons["Back to Tasks"].firstMatch, "Home to open the original groups")
+        for kind in ["local", "network"] {
+            if kind == "network" {
+                tapModelControl(app.buttons["Back"].firstMatch, "the ordinary group from Settings")
+                tapModelControl(app.buttons["Back"].firstMatch, "the Partner directory from the ordinary group")
+                tapModelControl(app.buttons["Group conversations"].firstMatch, "the network group directory")
+            }
+            let name = try XCTUnwrap(groups[kind])
+            tapModelControl(app.buttons[name].firstMatch, "the original \(kind) group")
+            tapModelControl(app.buttons["Group settings"].firstMatch, "Settings for the original \(kind) group")
+            tapModelControl(app.buttons["Choose photo"].firstMatch, "the system picker for the original \(kind) group")
+            selectFixturePhoto()
+            tapModelControl(app.buttons["Choose"].firstMatch, "confirm the native crop for the original \(kind) group")
+            let saved = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-set", method: "POST"))
+            XCTAssertEqual(saved["verified"], "true")
+            XCTAssertEqual(saved["digest"]?.count, 64)
+            let reset = app.buttons["Reset avatar"].firstMatch
+            wait(reset, "exists == true AND hittable == true AND enabled == true")
+            screenshot("\(kind)-group-photo")
+            tapModelControl(reset, "reset the original \(kind) group photo")
+            wait(reset, "exists == false")
+            let cleared = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-reset", method: "POST"))
+            XCTAssertEqual(cleared["verified"], "true")
         }
     }
 

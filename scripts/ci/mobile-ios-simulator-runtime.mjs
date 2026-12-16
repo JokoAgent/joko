@@ -489,6 +489,7 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
 const pairedDraftPhases = ["first", "second", "routes", "clear", "reply"];
+const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
@@ -500,6 +501,7 @@ function startWorkspacePdfFixture() {
   const modelPickerRequests = new Set(), modelPickerReceipts = new Map();
   const externalImportRequests = new Set(), externalImportReceipts = new Map();
   const pairedDraftRequests = new Set(), pairedDraftReceipts = new Map();
+  const groupPhotoRequests = new Set(), groupPhotoReceipts = new Map();
   let runtimeHandoffRequested = false, runtimeHandoffReceipt;
   let linkspanUpgrades = 0;
   const serverInfoResponses = [];
@@ -541,6 +543,10 @@ function startWorkspacePdfFixture() {
     } else if (message.kind === "runtime-handoff-receipt" && runtimeHandoffRequested) {
       runtimeHandoffReceipt = { verified: String(message.verified === true), sessionId: message.sessionId, eventId: message.eventId,
         metrics: message.metrics, preview: message.preview };
+    } else if (message.kind === "group-photo-receipt" && groupPhotoRequests.has(message.phase)) {
+      groupPhotoReceipts.set(message.phase, { verified: String(message.verified === true),
+        ...(message.phase === "prepare" ? { local: message.local, network: message.network }
+          : message.phase.endsWith("-set") ? { digest: message.digest } : {}) });
     }
   });
   return {
@@ -589,6 +595,17 @@ function startWorkspacePdfFixture() {
       return undefined;
     },
     pairedDraftObservations: () => Object.fromEntries(pairedDraftReceipts),
+    groupPhotoReceipt(phase) {
+      if (!paired || exit || childError) return undefined;
+      const observed = groupPhotoReceipts.get(phase);
+      if (observed) return observed;
+      if (!groupPhotoRequests.has(phase)) {
+        groupPhotoRequests.add(phase);
+        child.send({ kind: "group-photo-read", phase }, error => { if (error) childError = error; });
+      }
+      return undefined;
+    },
+    groupPhotoObservations: () => Object.fromEntries(groupPhotoReceipts),
     requestRuntimeHandoff() {
       if (!paired || exit || childError) return undefined;
       if (!runtimeHandoffRequested) {
@@ -655,12 +672,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const runtimeHandoffClosedScreenshot = "original-runtime-handoff-closed";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
+  const groupPhotoScreenshots = verifyWorkspacePdf ? ["local-group-photo", "network-group-photo"] : [];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
     ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot] : []),
-    ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots];
+    ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots, ...groupPhotoScreenshots];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
   const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
@@ -708,6 +726,15 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (request.method === "POST" && request.url === "/ci-runtime-handoff") {
       request.resume();
       const receipt = workspacePdf?.requestRuntimeHandoff();
+      if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(receipt));
+      return;
+    }
+    const groupPhotoPhase = request.url?.startsWith("/ci-group-photo/") ? request.url.slice("/ci-group-photo/".length) : undefined;
+    if (request.method === "POST" && groupPhotoPhases.includes(groupPhotoPhase)) {
+      request.resume();
+      const receipt = workspacePdf?.groupPhotoReceipt(groupPhotoPhase);
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify(receipt));
@@ -850,6 +877,11 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const pairedDraft = pairedDraftObservations === undefined ? undefined : { observations: pairedDraftObservations,
       passed: pairedDraftPhases.every(phase => pairedDraftObservations[phase]?.verified === true)
         && pairedDraftScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
+    const groupPhotoObservations = workspacePdf?.groupPhotoObservations();
+    const groupPhoto = groupPhotoObservations === undefined ? undefined : { observations: groupPhotoObservations,
+      passed: groupPhotoPhases.every(phase => groupPhotoObservations[phase]?.verified === "true")
+        && ["local-set", "network-set"].every(phase => /^[a-f0-9]{64}$/u.test(groupPhotoObservations[phase]?.digest ?? ""))
+        && groupPhotoScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const wallpaper = verifyWorkspacePdf ? { photoImport, observations: await Promise.all(wallpaperScreenshots.map(async name => {
       const step = steps.find(item => item.name === name);
       if (!step?.screenshotExported) return { name, passed: false };
@@ -868,11 +900,11 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       screenshotSha256: handoffFrame?.sha256, closedScreenshotSha256: handoffClosedFrame?.sha256,
       passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined && handoffClosedFrame !== undefined } : undefined;
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
-      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
+      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff, groupPhoto,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
         && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true
-          && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true) });
+          && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true && groupPhoto?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -885,7 +917,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (summary.result !== "Passed" || summary.passedTests !== 1 || summary.failedTests !== 0 || summary.skippedTests !== 0
       || !steps.every(step => step.screenshotExported) || requests !== 2 || unexpectedRequests !== 0
       || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true
-        || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true))) {
+        || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true || groupPhoto?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement

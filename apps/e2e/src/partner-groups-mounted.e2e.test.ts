@@ -1,8 +1,9 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
 import * as wire from "@joko/contracts";
 import { networkHash } from "@joko/store";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { waitFor } from "./fixture.js";
@@ -20,6 +21,32 @@ afterEach(async ({ task }) => {
   }
   await browser?.close(); browser = undefined; await fixture?.close({ removeRoot: true }); fixture = undefined;
 });
+
+async function verifyGroupPhoto(page: Page, settings: Locator, readGroup: () => Promise<{ avatarSha256?: string } | undefined>) {
+  const { changeAvatar, resetAvatar } = wire.partnerGroupMessages("en");
+  const encoded = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 96;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#00689a";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1]!;
+  });
+  await settings.getByLabel(changeAvatar, { exact: true }).setInputFiles({
+    name: "group-photo.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64")
+  });
+  const changed = await waitFor(readGroup, group => !!group?.avatarSha256, "the original group's stored avatar");
+  expect(changed?.avatarSha256).toMatch(/^[a-f0-9]{64}$/u);
+  const photo = page.locator(".partner-group-header img.partner-group-photo");
+  await photo.waitFor();
+  await expect.poll(() => photo.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(512);
+  const uri = (await photo.getAttribute("src"))!;
+  expect(createHash("sha256").update(Buffer.from(uri.split(",")[1]!, "base64")).digest("hex")).toBe(changed?.avatarSha256);
+  await settings.getByRole("button", { name: resetAvatar, exact: true }).click();
+  await waitFor(readGroup, group => group !== undefined && group.avatarSha256 === undefined, "the original group's reset avatar");
+  await photo.waitFor({ state: "detached" });
+  await settings.getByRole("button", { name: changeAvatar, exact: true }).waitFor();
+}
 
 mountedIt("recovers a new single-speaker group, delivers an attachment and decision to its hidden real Pi lane, then retains an existing work arrangement across service restart", async () => {
   let members: string[] = [];
@@ -86,6 +113,7 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await settings.getByLabel("Group name", { exact: true }).fill("Shared conversation");
   await settings.locator(".partner-group-form > button").filter({ hasText: /^Save$/u }).click();
   await waitFor(() => manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId }), value => value.snapshot?.room?.name === "Shared conversation", "the shared group name setting");
+  await verifyGroupPhoto(page, settings, async () => (await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId })).snapshot?.room);
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   expect(await page.getByRole("button", { name: "Arrange work", exact: true }).count()).toBe(0);
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
@@ -203,6 +231,10 @@ mountedIt("opens a local group from the ordinary Partners page and submits its d
   await pairPage(page, fixture);
   await page.locator(".partner-groups-section").getByRole("button", { name: /Local meeting board/u }).click();
   await page.getByRole("heading", { name: "Local meeting board", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Group settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Group settings", exact: true });
+  await verifyGroupPhoto(page, settings, async () => (await manager.clients.partnerGroup.getPartnerGroup({ groupId: group!.id })).detail?.group);
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
   const composer = page.getByRole("textbox", { name: "Message the group · @mention a partner" });
   await composer.fill("@Aster keep this local");
   await page.locator(".partner-group-page").evaluate(pageRoot => {

@@ -6,7 +6,8 @@ import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, RunState, sessionHandoffDetails } from "@joko/contracts";
+import { Code } from "@connectrpc/connect";
+import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, partnerGroupMessages, RunState, sessionHandoffDetails } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree, SessionTreeNode } from "@joko/core";
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
@@ -15,6 +16,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffTaskTitle, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
@@ -57,7 +59,9 @@ const evidenceSteps = {
   "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
   "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] },
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
-  "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] }
+  "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
+  "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
+  "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -77,7 +81,8 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
-  | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | WallpaperFrame;
+  | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
+  | "local-group-photo" | "network-group-photo" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -302,7 +307,7 @@ async function runNativeScenario(): Promise<void> {
   ]);
   const externalImport = nativeMobileImportFixture();
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true,
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
@@ -869,7 +874,8 @@ async function runNativeScenario(): Promise<void> {
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
     ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
-    ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)]
+    ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)],
+    ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id)]
   ] as const;
   const failures: Error[] = [];
   let recoverHome = false;
@@ -1229,13 +1235,63 @@ function runWallpaperObserver(...args: string[]): Promise<string> {
   });
 }
 
-async function verifyAndroidWallpaper(title: string): Promise<void> {
+async function seedAndroidFixturePhoto(): Promise<void> {
   const source = join(dirname(apkPath!), "wallpaper-source.png");
   const phonePhoto = "/sdcard/Pictures/Joko-Wallpaper-Reading.png";
   await runWallpaperObserver("fixture", source);
   await adb("shell", "mkdir", "-p", "/sdcard/Pictures");
   await adb("push", source, phonePhoto);
   await adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", `file://${phonePhoto}`);
+}
+
+async function selectAndroidFixturePhoto(): Promise<void> {
+  const photo = await waitFor(async () => (await nativeHierarchy()).find(node =>
+    /^(?:com\.(?:google\.)?android\.providers\.media\.module|com\.(?:google\.)?android\.photopicker)$/u.test(node.packageName ?? "")
+      && node.bounds.x1 < node.bounds.x2 && node.bounds.y1 < node.bounds.y2
+      && (/:id\/(?:icon_thumbnail|photo_thumbnail)$/u.test(node.resourceId ?? "")
+        || /^(?:Photo taken|Image taken)/iu.test(node.contentDescription ?? ""))),
+  node => node !== undefined, "the seeded photo in Android's system picker", 25_000);
+  await interaction("tap", () => tapNode(photo!));
+}
+
+async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string): Promise<void> {
+  const groups = await provisionNativeGroupPhotos(manager, backendId);
+  const m = partnerGroupMessages("en");
+  const runs = () => current.application.store.listRuns({}).map(run => run.descriptor.id).sort();
+  const before = runs();
+  await seedAndroidFixturePhoto();
+  for (const kind of ["local", "network"] as const) {
+    const group = groups[kind];
+    await beginStep(kind === "local" ? "update-local-group-photo" : "update-network-group-photo");
+    expect(await group.summary()).toMatchObject({ name: group.name, supportsGroupAvatar: true });
+    if (kind === "local") await returnToAndroidTasks();
+    else {
+      // The ordinary group settings return through their original group to the Partner directory.
+      await tap(m.back);
+      await tap(m.back);
+      await tap("Group conversations");
+    }
+    await tap(group.name, true);
+    await tap(m.settings, true);
+    await tap(m.changeAvatar, true);
+    await selectAndroidFixturePhoto();
+    const crop = await waitNode(item => item.enabled && item.clickable && item.packageName === packageName
+      && (item.resourceId?.endsWith(":id/crop_image_menu_crop") === true || shows(item, "Crop")), "the application's native photo crop action");
+    await interaction("tap", () => tapNode(crop));
+    const digest = await observeNativeGroupPhoto(group);
+    const reset = await waitNode(item => item.enabled && item.clickable && shows(item, m.resetAvatar), "reset for the original group avatar");
+    await screenshot(kind === "local" ? "local-group-photo" : "network-group-photo");
+    await interaction("tap", () => tapNode(reset));
+    await waitFor(group.summary, row => row !== undefined && row.avatarSha256 === undefined, "the original group's reset avatar");
+    await waitFor(nodes, items => !items.some(item => shows(item, m.resetAvatar)), "the removal of the native reset action");
+    await expect(group.photo(digest)).rejects.toMatchObject({ code: Code.NotFound });
+    expect(runs()).toEqual(before);
+    await completeStep();
+  }
+}
+
+async function verifyAndroidWallpaper(title: string): Promise<void> {
+  await seedAndroidFixturePhoto();
   const density = Number((await adb("shell", "wm", "density")).trim().split(/\r?\n/u).at(-1)?.match(/density: (\d+)/iu)?.[1]) / 160;
   expect(density).toBeGreaterThan(0);
 
@@ -1245,13 +1301,7 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
   };
   await openSettings();
   await tap("Choose photo or video", true);
-  const photo = await waitFor(async () => (await nativeHierarchy()).find(node =>
-    /^(?:com\.(?:google\.)?android\.providers\.media\.module|com\.(?:google\.)?android\.photopicker)$/u.test(node.packageName ?? "")
-      && node.bounds.x1 < node.bounds.x2 && node.bounds.y1 < node.bounds.y2
-      && (/:id\/(?:icon_thumbnail|photo_thumbnail)$/u.test(node.resourceId ?? "")
-        || /^(?:Photo taken|Image taken)/iu.test(node.contentDescription ?? ""))),
-  node => node !== undefined, "the seeded photo in Android's system picker", 25_000);
-  await interaction("tap", () => tapNode(photo!));
+  await selectAndroidFixturePhoto();
   const slider = (node: AndroidUiNode) => node.enabled && node.resourceId?.endsWith("settings.wallpaper.visibility") === true;
   await waitNode(slider, "the visibility control for the copied system photo");
 
