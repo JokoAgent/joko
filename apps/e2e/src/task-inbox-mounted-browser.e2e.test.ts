@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { OperationState, ScheduleRunOutcome, ScheduleSessionMode } from "@joko/contracts";
 import { JokoError } from "@joko/core";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, waitFor } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createManualScheduleMutation, createSessionMutation, scheduleIdFrom, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE, webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
@@ -455,4 +455,91 @@ mountedIt("opens the cold offline inbox from IndexedDB and applies the saved act
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
     await expect.poll(() => fixture.application.store.getSession(id).descriptor.archived, { timeout: 30_000 }).toBe(true);
   } finally { await browser.close(); await fixture.close(); }
+});
+
+mountedIt("replays a paired sidebar Inbox action on its original host after an offline restart", { timeout: 120_000 }, async () => {
+  const local = await OrchestratorE2eFixture.start({ webDirectory, serverId: "local-inbox-node" });
+  let peer: OrchestratorE2eFixture | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    peer = await OrchestratorE2eFixture.start({ serverId: "paired-inbox-node", corsOrigins: [local.baseUrl] });
+    const [localClient, peerClient] = await Promise.all([local.pair("Local inbox inspector"), peer.pair("Paired inbox inspector")]);
+    const title = "Original inbox work";
+    const [localId, peerId] = await Promise.all([local, peer].map(async (node, index) => {
+      const owner = index === 0 ? localClient : peerClient;
+      return sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: node.targetId(), displayName: title })));
+    }));
+    const localStore = local.application.store, peerStore = peer.application.store;
+    const peerUrl = new URL(peer.baseUrl);
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    await routeFixtureDiscovery(context, local.baseUrl);
+    let offline = false;
+    await context.route(url => url.origin === peerUrl.origin, route => offline ? route.abort("internetdisconnected") : route.continue());
+    await context.routeWebSocket(url => url.host === peerUrl.host && url.pathname === "/_linkspan", socket => {
+      if (offline) return socket.close({ code: 4000, reason: "Paired inbox host offline" });
+      socket.connectToServer();
+    });
+    const page = await context.newPage();
+    await page.goto(local.baseUrl);
+    await pairMountedNode(page, local, "Local inbox browser");
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await pairMountedNode(page, peer, "Paired inbox browser");
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await reconnectSavedMountedNode(page, local.baseUrl);
+    await page.locator(".sidebar-list-settings > button[aria-haspopup=menu]").click();
+    await page.locator(".sidebar-list-settings__menu").getByRole("menuitemradio", { name: "Task Inbox", exact: true }).click();
+    const inbox = page.locator(".sidebar-inbox-section").filter({ has: page.getByText("Inbox", { exact: true }) });
+    const archived = page.locator(".sidebar-inbox-section").filter({ has: page.getByText("Archived", { exact: true }) });
+    const row = (id: string) => page.locator(".sidebar-inbox-section li").filter({ has: page.locator(`[data-session-id="${id}"]`) });
+    const remoteRow = row(peerId!);
+    const remoteOpen = remoteRow.locator("[data-machine-profile]");
+    const action = async (label: string) => {
+      await remoteOpen.hover();
+      await remoteRow.getByRole("button", { name: label, exact: true }).click();
+    };
+    const owner = await remoteOpen.getAttribute("data-machine-profile");
+    expect(owner).toBeTruthy();
+    await action("Snooze");
+    await page.getByRole("dialog").getByRole("button", { name: "Until I wake it", exact: true }).click();
+    await action("Wake");
+    await inbox.locator(`[data-session-id="${peerId}"]`).waitFor();
+    offline = true;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, local.baseUrl);
+    await remoteRow.getByRole("button", { name: /Offline/u }).waitFor();
+
+    await action("Done");
+    await archived.locator(`[data-session-id="${peerId}"]`).waitFor();
+    await action("Cancel");
+    await inbox.locator(`[data-session-id="${peerId}"]`).waitFor();
+    await action("Done");
+    await remoteRow.getByText("Waiting for the task’s computer", { exact: true }).waitFor();
+    const queued = await page.evaluate(id => Object.keys(localStorage).filter(key => key.startsWith("joko.task-inbox.v1:"))
+      .flatMap(key => JSON.parse(localStorage.getItem(key)!) as { sessionId: string; operationId: string; sent: boolean }[])
+      .filter(entry => entry.sessionId === id), peerId);
+    expect(queued).toMatchObject([{ sessionId: peerId, sent: false }]);
+    const operationId = queued[0]!.operationId;
+    expect(peerStore.findOperation(operationId)).toBeUndefined();
+    expect(peerStore.getSession(peerId!).descriptor.archived).toBe(false);
+    expect(localStore.getSession(localId!).descriptor.archived).toBe(false);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, local.baseUrl);
+    await remoteRow.getByText("Waiting for the task’s computer", { exact: true }).waitFor();
+    offline = false;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, local.baseUrl);
+    await expect.poll(() => peerStore.findOperation(operationId)?.status, { timeout: 30_000 }).toBe("completed");
+    expect(peerStore.getOperation(operationId)).toMatchObject({ connectionId: owner, kind: "archiveSession", response: { entityId: peerId } });
+    expect(peerStore.getSession(peerId!).descriptor.archived).toBe(true);
+    expect(localStore.findOperation(operationId)).toBeUndefined();
+    expect(localStore.getSession(localId!).descriptor.archived).toBe(false);
+    await archived.locator(`[data-session-id="${peerId}"]`).waitFor();
+    await remoteRow.getByText("Waiting for the task’s computer", { exact: true }).waitFor({ state: "hidden" });
+  } finally {
+    await browser?.close();
+    await peer?.close();
+    await local.close();
+  }
 });

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo
 import { createPortal } from "react-dom";
 import { matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
 import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
+import { findOfflineInboxEntry, projectOfflineInboxChoice } from "../offline-task-inbox.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import {
   AlignJustify,
@@ -275,7 +276,8 @@ interface SidebarRemoteTaskEntry {
 
 type SidebarInboxEntry =
   | { readonly kind: "local"; readonly source: InboxTaskSource<SessionView> }
-  | { readonly kind: "remote"; readonly source: InboxTaskSource; readonly row: SidebarRemoteTaskEntry; readonly profile: ConnectionProfile };
+  | { readonly kind: "remote"; readonly source: InboxTaskSource; readonly row: SidebarRemoteTaskEntry; readonly profile: ConnectionProfile;
+      readonly offlineReady: boolean; readonly pending?: OfflineInboxEntry };
 
 type SidebarRemoteInboxEntry = Extract<SidebarInboxEntry, { readonly kind: "remote" }>;
 
@@ -490,6 +492,8 @@ export interface SidebarProps {
     readonly onPinSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
     readonly onArchiveSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
     readonly onInboxChoice?: (profile: ConnectionProfile, source: InboxTaskSource, choice: RemoteInboxChoice) => void;
+    readonly inboxEntries?: (profile: ConnectionProfile) => readonly OfflineInboxEntry[] | undefined;
+    readonly onCancelInboxChoice?: (profile: ConnectionProfile, operationId: string) => void;
     readonly onDeleteSession?: (profileId: string, sessionId: string, deleteNative?: boolean) => Promise<void>;
   };
 }
@@ -825,19 +829,25 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     const profile = selectedRemoteProfiles.find(item => item.id === cache.profileId);
     const presence = props.machineControl?.presenceByProfile[cache.profileId];
     if (!profile || presence === "accessDenied" || presence === "identityMismatch") return [];
+    const entries = props.machineControl?.inboxEntries?.(profile);
+    const offlineReady = presence === "offline" && entries !== undefined;
     const ownsSource = remoteListSourceMatcher(cache, remoteSearchScopes.find(scope => scope.profileId === cache.profileId)?.liveForList, listLayout);
     const rows = new Map(cache.sessions.map(session => [session.id, session]));
     const cutoff = sidebarLastActivityCutoff(listLayout.lastActivity, Date.now());
     return (cachedInboxSources(profile, [cache]) ?? []).flatMap<SidebarRemoteInboxEntry>(source => {
       const session = rows.get(source.session.id);
-      return session && ownsSource(session) && (listLayout.backendId === "all" || listLayout.backendId === session.backendId)
-        && (cutoff === undefined || session.lastActivityAt >= cutoff)
-        ? [{ kind: "remote", source, row: { cache, session }, profile }] : [];
+      if (!session || !ownsSource(session) || listLayout.backendId !== "all" && listLayout.backendId !== session.backendId
+        || cutoff !== undefined && session.lastActivityAt < cutoff) return [];
+      const pending = entries && findOfflineInboxEntry(source.session, entries);
+      const retained = pending?.choice === "complete" && (source.session.pinned || source.subscribed);
+      const task = projectOfflineInboxChoice(source.session, offlineReady && !retained ? pending : undefined);
+      return [{ kind: "remote", source: { ...source, session: task }, profile, offlineReady, pending,
+        row: { cache, session: task === source.session ? session : { ...session, archived: task.archived, pinned: task.pinned } } }];
     });
   }) : [];
   const remoteSnooze = remoteSnoozeKey?.owner === props.sidebarOwnerId && inboxRemoteEntries.find(entry =>
     remoteInboxRowKey(entry) === remoteSnoozeKey?.row && !entry.source.session.archived && !!entry.source.session.inboxSnoozeAllowed
-    && props.machineControl?.presenceByProfile[entry.profile.id] === "online");
+    && !entry.pending && (entry.offlineReady || props.machineControl?.presenceByProfile[entry.profile.id] === "online"));
   useEffect(() => { if (remoteSnoozeKey && !remoteSnooze) setRemoteSnoozeKey(undefined); }, [remoteSnoozeKey, remoteSnooze]);
   const chooseRemoteInbox = (entry: SidebarRemoteInboxEntry, choice: RemoteInboxChoice): void => {
     props.machineControl?.onInboxChoice?.(entry.profile, entry.source, choice);
@@ -2166,18 +2176,23 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           ? collapsed.filter(item => item !== section) : [...collapsed, section] })}
         empty={section === "inbox" ? t("inbox.empty") : undefined} t={t}>
         {entries.map(entry => {
+          const task = entry.source.session;
+          const pending = entry.kind === "remote" ? entry.pending : findOfflineInboxEntry(task, props.inboxOffline?.entries ?? []);
+          const deadline = section !== "snoozed" ? undefined : task.snooze?.until === undefined ? t("inbox.indefinitely")
+            : new Intl.DateTimeFormat(props.locale, { dateStyle: "medium", timeStyle: "short" }).format(task.snooze.until);
+          const detail = [deadline, pending ? t("inbox.offlinePending") : undefined].filter(Boolean).join(" · ") || undefined;
           if (entry.kind === "remote") {
             const { cache, session } = entry.row;
             const presence = props.machineControl?.presenceByProfile[cache.profileId] ?? "offline";
-            const task = entry.source.session;
-            const canAct = presence === "online" && props.machineControl?.onInboxChoice !== undefined && section !== "working";
+            const canAct = (presence === "online" || entry.offlineReady) && props.machineControl?.onInboxChoice !== undefined && section !== "working" && !pending;
             const canSnooze = canAct && !task.archived && task.inboxSnoozeAllowed;
-            const canFinish = canAct && (task.archived ? !task.collaborationWorker : task.inboxSnoozeAllowed
+            const canFinish = canAct && (task.archived ? presence === "online" && !task.collaborationWorker : task.inboxSnoozeAllowed
               && task.state !== "running" && task.state !== "retrying" && (!(task.pinned || entry.source.subscribed) || entry.source.unread));
-            return <RemoteMachineSessionRow key={JSON.stringify([cache.profileId, session.id])} cache={cache} session={session}
+            const canCancel = pending && !pending.sent && props.machineControl?.onCancelInboxChoice !== undefined;
+            return <RemoteMachineSessionRow key={remoteInboxRowKey(entry)} cache={cache} session={session} inboxDetail={detail}
               showPinnedIdentity presence={presence} locale={props.locale} t={t} sessionInfoFields={listLayout.sessionInfoFields} scheduleShortcut={remoteScheduleFor(cache, session)}
               onOpen={(profileId, sessionId) => { props.machineControl?.onOpenCachedSession(profileId, sessionId); props.onClose(); }}
-              inboxActions={(canSnooze || canFinish) && <div className="session-row__actions">
+              inboxActions={(canSnooze || canFinish || canCancel) && <div className="session-row__actions">
                 {canSnooze && <IconButton className="session-row__quick-archive" label={t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
                   onClick={() => section === "snoozed" ? chooseRemoteInbox(entry, "wake")
                     : setRemoteSnoozeKey({ owner: props.sidebarOwnerId, row: remoteInboxRowKey(entry) })}><Clock aria-hidden="true" /></IconButton>}
@@ -2185,15 +2200,13 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
                   onClick={() => chooseRemoteInbox(entry, task.archived ? "unarchive" : "complete")}>
                   {task.archived ? <Undo2 aria-hidden="true" /> : <Check aria-hidden="true" />}
                 </IconButton>}
+                {canCancel && <IconButton className="session-row__quick-archive" label={t("common.cancel")}
+                  onClick={() => props.machineControl?.onCancelInboxChoice?.(entry.profile, pending.operationId)}><X aria-hidden="true" /></IconButton>}
               </div>}
               onOpenNewWindow={props.onOpenSessionWindow === undefined ? undefined : openRemoteSessionInNewWindow} />;
           }
           const { session, subscribed, unread, unreadActivityAt } = entry.source;
           const done = props.onCompleteInboxTask;
-          const pending = props.inboxOffline?.entries.find(row => row.sessionId === session.id && row.generation === session.generation.toString()
-            && row.targetId === session.targetId && row.backendId === session.backendId);
-          const deadline = section !== "snoozed" ? undefined : session.snooze?.until === undefined ? t("inbox.indefinitely")
-            : new Intl.DateTimeFormat(props.locale, { dateStyle: "medium", timeStyle: "short" }).format(session.snooze.until);
           const running = session.state === "running" || session.state === "retrying";
           const canComplete = done !== undefined && !pending && section !== "working" && (session.archived ? !session.collaborationWorker && !props.inboxOffline
             : session.inboxSnoozeAllowed && !running && (!(session.pinned || subscribed) || unread));
@@ -2201,7 +2214,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             targetName={projectNameFor(session) ?? t("nav.dialogue")} priorityContext={priorityContext} sessionInfoFields={listLayout.sessionInfoFields}
             sessionProfileId={props.machineControl?.activeProfile.id} pairedDraftSessionIds={props.pairedDraftSessionIds}
             projectNameFor={projectNameFor} environmentNameFor={environmentNameFor} automationNameFor={automationNameFor}
-            inboxDetail={[deadline, pending ? t("inbox.offlinePending") : undefined].filter(Boolean).join(" · ") || undefined}
+            inboxDetail={detail}
             inboxCancel={pending && !pending.sent ? () => props.inboxOffline?.cancel(pending.operationId) : undefined}
             inboxMode inboxComplete={canComplete ? () => done(session, subscribed, Math.max(session.updatedAt, unreadActivityAt ?? 0)) : undefined}
             {...callbacks} />;
@@ -5388,7 +5401,7 @@ function SidebarInboxSection({ title, collapsed, onToggle, empty, t, children }:
   </section>;
 }
 
-function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinnedIdentity, sessionInfoFields, scheduleShortcut, inboxActions, onOpen, onOpenNewWindow }: {
+function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinnedIdentity, sessionInfoFields, scheduleShortcut, inboxDetail, inboxActions, onOpen, onOpenNewWindow }: {
   readonly cache: MachineCacheView;
   readonly session: MachineSessionCacheView;
   readonly presence: MachinePresenceView;
@@ -5397,6 +5410,7 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinn
   readonly showPinnedIdentity?: boolean;
   readonly sessionInfoFields: readonly SidebarSessionInfoField[];
   readonly scheduleShortcut?: RemoteScheduleShortcut;
+  readonly inboxDetail?: string;
   readonly inboxActions?: ReactNode;
   readonly onOpen: (profileId: string, sessionId: string) => void;
   readonly onOpenNewWindow?: (profileId: string, session: MachineSessionCacheView, presence: MachinePresenceView) => void;
@@ -5419,7 +5433,7 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinn
       data-machine-profile={cache.profileId}
       title={`${session.name} · ${showPinnedIdentity ? location : cache.name} · ${stateLabel} · ${formatRelativeTime(session.lastActivityAt, locale)}`}
       aria-label={showPinnedIdentity || identity.length || RowIcon === FolderOpen
-        ? `${session.name} · ${location} · ${stateLabel} · ${presenceLabel}${identityLabel}` : undefined}
+        ? `${session.name} · ${location} · ${stateLabel} · ${presenceLabel}${identityLabel}${inboxDetail ? ` · ${inboxDetail}` : ""}` : undefined}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => {
         if (onOpenNewWindow !== undefined && isSidebarNewWindowActivation(event)) {
@@ -5437,7 +5451,7 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, showPinn
       }}
     >
       <RowIcon className="session-row__agent" aria-hidden="true" data-task-identity={showProjectIcon ? "project" : undefined} />
-      <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}>{session.name}</SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /><SidebarIdentityMarks pieces={identity} t={t} /></span><small>{location} · {stateLabel}</small></span>
+      <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}>{session.name}</SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /><SidebarIdentityMarks pieces={identity} t={t} /></span><small>{inboxDetail ?? `${location} · ${stateLabel}`}</small></span>
       {sidebarTaskPinned(session) && <Pin className="session-row__pin" aria-label={t("session.pin")} />}
       <span className="session-row__right-slot">{cachedStatus === undefined ? <span
         className={cx("remote-machine-session__presence", presence !== "online" && "is-offline")}

@@ -96,6 +96,38 @@ describe("Sidebar organizer display controls", () => {
     expect(view.container.textContent).not.toContain(message.name);
   });
 
+  it("projects and cancels an offline paired Inbox action on only the original row", async () => {
+    const local = activeProfileMachineControl("local");
+    const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const task = { ...session(), id: "same-task", name: "Local original", generation: 7n, inboxSnoozeAllowed: true };
+    const remoteTask = { ...task, name: "Offline original" };
+    const cache = machineCacheFromSnapshot(peer, { ...scheduleSnapshot([remoteTask]), generation: 1n });
+    const onInboxChoice = vi.fn(), onCancelInboxChoice = vi.fn(), onCompleteInboxTask = vi.fn();
+    const machineControl = { ...local, profiles: [...local.profiles, peer], caches: [cache], onInboxChoice, onCancelInboxChoice,
+      presenceByProfile: { local: "current", peer: "offline" } as const, inboxEntries: () => [] };
+    const view = await renderSidebar({ ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, listMode: "inbox" }, vi.fn(), {
+      snapshot: scheduleSnapshot([task]), machineControl, onCompleteInboxTask
+    });
+    const peerRow = () => required(required(view.container.querySelector('[data-machine-profile="peer"][data-session-id="same-task"]')).closest("li"));
+    await act(async () => required(peerRow().querySelector<HTMLButtonElement>('button[aria-label="inbox.done"]')).click());
+    expect(onInboxChoice).toHaveBeenCalledWith(peer, expect.objectContaining({ session: expect.objectContaining({ generation: 7n, targetId: task.targetId }) }), "complete");
+    const pending = { operationId: "original-operation", sessionId: task.id, targetId: task.targetId, backendId: task.backendId, generation: "7",
+      activityAt: task.updatedAt, userInputAt: task.lastUserInputAt, sent: false, choice: "complete" as const, createdAt: Date.now() };
+    await view.rerenderMachineControl({ ...machineControl, inboxEntries: profile => profile.id === peer.id ? [pending] : undefined });
+    const heading = (row: Element) => row.closest(".sidebar-inbox-section")?.querySelector("h2")?.textContent;
+    expect(heading(peerRow())).toContain("inbox.section.archived");
+    expect(heading(required(view.container.querySelector('[data-session-id="same-task"]:not([data-machine-profile])')))).toContain("inbox.section.inbox");
+    expect(peerRow().textContent).toContain("inbox.offlinePending");
+    expect(peerRow().querySelector('button[aria-label="session.unarchive"]')).toBeNull();
+    await act(async () => required(peerRow().querySelector<HTMLButtonElement>('button[aria-label="common.cancel"]')).click());
+    expect(onCancelInboxChoice).toHaveBeenCalledOnce();
+    expect(onCancelInboxChoice).toHaveBeenCalledWith(peer, pending.operationId);
+    expect(onCompleteInboxTask).not.toHaveBeenCalled();
+    await view.rerenderMachineControl({ ...machineControl, inboxEntries: () => [{ ...pending, generation: "6" }] });
+    expect(heading(peerRow())).toContain("inbox.section.inbox");
+    expect(peerRow().textContent).not.toContain("inbox.offlinePending");
+  });
+
   it("shows the optional device filter without switching the active pairing or grouping the list", async () => {
     const local = activeProfileMachineControl("local");
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };

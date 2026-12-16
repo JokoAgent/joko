@@ -10,7 +10,7 @@ import { useWallpaperSettings } from "./wallpaper-settings.js";
 import type { AppController, AppRoute, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
 import { collectNavigationMessageMatches } from "./machine-federation.js";
-import type { ComposerDraft, ComposerFileSelectionQuoteDraft, InteractionView, SessionMessageSearchMatchView, SessionView, TargetView, TimelineHistoryCursorView, TimelineItemView } from "./model.js";
+import type { ComposerDraft, ComposerFileSelectionQuoteDraft, ConnectionProfile, InboxTaskSource, InteractionView, SessionMessageSearchMatchView, SessionView, TargetView, TimelineHistoryCursorView, TimelineItemView } from "./model.js";
 import { fileAttachmentInsertionFor, type FileAttachmentInsertion } from "./file-attachment-insertion.js";
 import { fileSelectionQuoteInsertionFor, type FileSelectionQuoteInsertion } from "./file-selection-quote-insertion.js";
 import { ConnectionScreen } from "./components/ConnectionScreen.js";
@@ -55,7 +55,8 @@ import { PortableSessionDialogHost, type PortableSessionImportRequest } from "./
 import { TaskCopyDialog } from "./components/TaskCopyDialog.js";
 import { taskCopySourceSupported } from "./task-copy-ui.js";
 import { authenticatedConnectionKey } from "./connection-owner.js";
-import { useOfflineTaskInbox } from "./offline-task-inbox.js";
+import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
+import type { RemoteInboxChoice } from "./task-inbox-sources.js";
 import type { PortableSessionImportOwner } from "./portable-session-import-connection.js";
 import { PortableSessionDropTarget } from "./components/PortableSessionDropTarget.js";
 import { SessionSplitView } from "./components/SessionSplitView.js";
@@ -406,6 +407,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const taskLinkCopyRef = useRef(0);
   const [layoutNotice, setLayoutNotice] = useState<string>();
   const offlineInbox = useOfflineTaskInbox(controller, setLayoutNotice, t("inbox.offlineRejected"));
+  const pairedInbox = usePairedTaskInbox(controller, setLayoutNotice, t("inbox.offlineRejected"));
   const inboxOwner = offlineInbox.offline ? offlineInbox.owner : connectionOwner;
   const [sessionProjectOverrides, setSessionProjectOverrides] = useState<ReadonlyMap<string, SessionProjectNavigationPlacement>>(() => new Map());
   const [movingSessionProjectIds, setMovingSessionProjectIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -3282,9 +3284,19 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
               await controller.archiveRemoteSession!(profileId, sessionId, archived);
             }
           }),
-          ...(controller.applyRemoteInboxChoice === undefined ? {} : {
-            onInboxChoice: (...args: Parameters<NonNullable<AppController["applyRemoteInboxChoice"]>>) =>
-              runAction(`remote-inbox:${args[0].id}:${args[1].session.id}`, () => controller.applyRemoteInboxChoice!(...args))
+          ...(controller.applyRemoteInboxChoice === undefined && controller.remoteInboxOperation === undefined ? {} : {
+            onInboxChoice: (profile: ConnectionProfile, source: InboxTaskSource, choice: RemoteInboxChoice) =>
+              runAction(`remote-inbox:${profile.id}:${source.session.id}`, async () => {
+                const current = controllerRef.current;
+                if (current.state.machinePresenceByProfile?.[profile.id] === "online") {
+                  await current.applyRemoteInboxChoice?.(profile, source, choice);
+                } else if (choice !== "unarchive") await pairedInbox.queue(profile, source, choice);
+              })
+          }),
+          ...(controller.remoteInboxOperation === undefined ? {} : {
+            inboxEntries: pairedInbox.entries,
+            onCancelInboxChoice: (profile: ConnectionProfile, id: string) =>
+              runAction(`remote-inbox-cancel:${id}`, () => pairedInbox.cancel(profile, id))
           }),
           ...(controller.deleteRemoteSession === undefined ? {} : {
             onDeleteSession: async (profileId: string, sessionId: string, deleteNative?: boolean) => {

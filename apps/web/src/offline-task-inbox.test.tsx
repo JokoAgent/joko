@@ -7,8 +7,9 @@ import { expect, it, vi } from "vitest";
 import type { AppController, ControllerState } from "./controller.js";
 import { emptySnapshot, type ConnectionProfile, type SessionView } from "./model.js";
 import { TaskInboxPage } from "./components/TaskInboxPage.js";
-import { liveInboxSources } from "./task-inbox-sources.js";
-import { useOfflineTaskInbox } from "./offline-task-inbox.js";
+import { machineCacheFromSnapshot } from "./machine-federation.js";
+import { cachedInboxSources, liveInboxSources } from "./task-inbox-sources.js";
+import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 
 it.each(["indefinitely", "complete"] as const)("keeps an offline inbox action through another profile and replays its exact operation only on the originating device (%s)", async choice => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -51,6 +52,72 @@ it.each(["indefinitely", "complete"] as const)("keeps an offline inbox action th
       { sessionId: "session", runtimeGeneration: 7n, choice: { case: choice } }]);
     expect(view!.entries).toEqual([]);
     expect(refresh).toHaveBeenCalledOnce();
+    expect(report).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    if (oldLocks) Object.defineProperty(navigator, "locks", oldLocks); else Reflect.deleteProperty(navigator, "locks");
+    localStorage.clear(); vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a paired offline receipt on its original device when that device becomes active", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const oldLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request: (_key: string, write: () => Promise<void>) => write() } });
+  const local: ConnectionProfile = { id: "local", deviceId: "local-device", serverId: "local-node", name: "Local", origin: "http://localhost" };
+  const peer: ConnectionProfile = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Paired", origin: "https://peer.example" };
+  const task = { id: "same-task", name: "Original task", backendId: "backend", targetId: "target", generation: 7n, state: "idle",
+    updatedAt: 100, lastUserInputAt: 90, archived: false, pinned: false, taskTags: [], inboxSnoozeAllowed: true,
+    attention: { unread: true, updatedAt: 125 } } as unknown as SessionView;
+  const snapshot = { ...emptySnapshot(), revision: 3n, generation: 1n, sessions: [task] };
+  const caches = [machineCacheFromSnapshot(local, snapshot), machineCacheFromSnapshot(peer, snapshot)];
+  const [original] = cachedInboxSources(peer, caches)!;
+  const report = vi.fn(), refresh = vi.fn(async () => {});
+  const submit = vi.fn(async (profile: ConnectionProfile, id: string, intent?: ApplyOfflineInboxIntentMutation) =>
+    create(OperationSchema, { operationId: id, connectionId: profile.id, state: OperationState.RUNNING,
+      mutation: intent && { payload: { case: "applyOfflineInboxIntent", value: intent } } }));
+  const read = vi.fn(async (_profile: ConnectionProfile, id: string, _intent?: ApplyOfflineInboxIntentMutation) =>
+    create(OperationSchema, { operationId: id, connectionId: peer.id, state: OperationState.SUCCEEDED,
+      mutation: { payload: { case: "applyOfflineInboxIntent", value: submit.mock.calls[0]![2]! } } }));
+  const root = createRoot(document.createElement("div"));
+  let paired: ReturnType<typeof usePairedTaskInbox>, primary: ReturnType<typeof useOfflineTaskInbox>;
+  function Probe({ controller }: { controller: AppController }) {
+    primary = useOfflineTaskInbox(controller, report, "Rejected");
+    paired = usePairedTaskInbox(controller, report, "Rejected");
+    return null;
+  }
+  async function show(activeProfile: ConnectionProfile, pairedProfile = peer, presence: NonNullable<ControllerState["machinePresenceByProfile"]>[string] = "offline") {
+    const profiles = [local, pairedProfile];
+    const controller = { state: { activeProfile, profiles, machinePresenceByProfile: { local: "online", peer: presence, [activeProfile.id]: "current" },
+      machineCaches: caches, connectionGeneration: 1, connectionState: "connected", snapshot, route: { kind: "taskInbox" } },
+    refresh, offlineInboxOperation: read, remoteInboxOperation: submit } as unknown as AppController;
+    await act(async () => root.render(<Probe controller={controller} />));
+  }
+  try {
+    await show(local);
+    await act(async () => paired!.queue(peer, { ...original!, session: { ...original!.session, generation: 6n } }, "complete"));
+    expect(paired!.entries(peer)).toEqual([]);
+    await act(async () => paired!.queue(peer, original!, "complete"));
+    const [queued] = paired!.entries(peer)!;
+    expect(queued).toMatchObject({ sent: false, activityAt: 125, userInputAt: 90 });
+    expect(primary!.entries).toEqual([]);
+    await show(local, peer, "accessDenied");
+    expect(paired!.entries(peer)).toBeUndefined();
+    const replacement = { ...peer, deviceId: "replacement-device" };
+    await show(local, replacement, "online");
+    expect(paired!.entries(replacement)).toEqual([]);
+    expect(submit).not.toHaveBeenCalled();
+    await show(local, peer, "online");
+    expect(submit.mock.calls[0]?.slice(0, 3)).toMatchObject([peer, queued!.operationId,
+      { sessionId: task.id, targetId: task.targetId, backendId: task.backendId, runtimeGeneration: 7n, choice: { case: "complete" } }]);
+    expect(submit.mock.calls.filter(call => call[2] !== undefined)).toHaveLength(1);
+    expect(paired!.entries(peer)).toMatchObject([{ operationId: queued!.operationId, sent: true }]);
+    await show(peer);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.slice(0, 3)).toEqual([peer, queued!.operationId, undefined]);
+    expect(primary!.entries).toEqual([]);
+    expect(paired!.entries(local)).toEqual([]);
+    expect(refresh).toHaveBeenCalledTimes(1);
     expect(report).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
