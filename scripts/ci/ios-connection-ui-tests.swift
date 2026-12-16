@@ -528,10 +528,14 @@ final class JokoConnectionUITests: XCTestCase {
             let clearance = XCTNSPredicateExpectation(predicate: searchClearOfKeyboard, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [clearance], timeout: 10), .completed, "Home search must stay above the keyboard.")
             reportCheckpoint("11-home-search-field-above-keyboard")
-            search.typeText("no match for this fixture")
+            let missingQuery = "no match for this fixture"
+            search.typeText(missingQuery)
+            wait(search, "value == '\(missingQuery)'")
             wait(task, "exists == false")
             reportCheckpoint("11-home-search-nonmatching-task-hidden")
-            replace(search, with: "workspace PDF")
+            search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: missingQuery.count))
+            search.typeText("workspace PDF")
+            wait(search, "value == 'workspace PDF'")
             reportCheckpoint("11-home-search-matching-query-entered")
             let resultReady = NSPredicate { _, _ in
                 guard keyboard.exists, task.exists, task.isEnabled, task.isHittable else { return false }
