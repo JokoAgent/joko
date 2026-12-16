@@ -338,7 +338,8 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
     await expect(readFile(screenshotPath)).rejects.toMatchObject({ code: "ENOENT" });
     const approvedScreenshot = screenshot(screenshotPath);
     await answer(`Write\n${screenshotPath}`, PermissionDecisionKind.ALLOW_ONCE);
-    await expect(approvedScreenshot).resolves.toMatchObject({ isError: false });
+    const captured = await approvedScreenshot;
+    expect(captured, JSON.stringify(captured)).toMatchObject({ isError: false });
     if (!probe) expect(await readFile(screenshotPath, "utf8")).toBe("window fixture bytes");
     else {
       await probe.verify(screenshotPath);
@@ -356,7 +357,8 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
       const allowed = replay();
       await answer(`Read\n${recording}`, PermissionDecisionKind.ALLOW_ONCE);
       await answer(`Write\n${replayed}`, PermissionDecisionKind.ALLOW_ONCE);
-      await expect(allowed).resolves.toMatchObject({ isError: false });
+      const replayedResult = await allowed;
+      expect(replayedResult, JSON.stringify(replayedResult)).toMatchObject({ isError: false });
       await probe.verify(replayed);
       expect(open()).toHaveLength(0);
     }

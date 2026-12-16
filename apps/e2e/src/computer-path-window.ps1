@@ -29,12 +29,17 @@ $form.Text = 'Joko Computer path test'
 $form.ClientSize = [System.Drawing.Size]::new(480, 240)
 $form.BackColor = $left
 $form.StartPosition = 'CenterScreen'
+$form.TopMost = $true
+$form.ShowInTaskbar = $true
+$form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
 $panel = [System.Windows.Forms.Panel]::new()
 $panel.BackColor = $right
 $panel.Dock = 'Right'
 $panel.Width = 240
 $form.Controls.Add($panel)
 $form.Add_Shown({
+    $form.Activate()
+    $form.BringToFront()
     $form.Refresh()
     [Console]::WriteLine($form.Handle.ToInt64())
     [Console]::Out.Flush()
