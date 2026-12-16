@@ -1135,9 +1135,26 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     await tap(projectLabel, true);
     await waitNode(item => shows(item, projectLabel) && (item.selected === true || item.checked === true), "the selected original offline project");
     await fill("Task name", title, true);
-    await fill("First message", text, true);
-    await waitNode(item => item.text?.trim() === text, "the exact offline first message in the native editor");
     const keyboardVisible = async () => /\bmInputShown=true\b/u.test(await adb("shell", "dumpsys", "input_method"));
+    const editable = (item: AndroidUiNode) => item.enabled && item.className === "android.widget.EditText";
+    const editorLabel = "First message";
+    try {
+      const editor = await scrollToNode(item => editable(item) && shows(item, editorLabel), "the editable first message",
+        "later", "newTask.form", true, true);
+      await interaction("tap", () => tapNode(editor));
+      await waitFor(keyboardVisible, Boolean, "the Android keyboard for the first message");
+      await interaction("text-entry", () => adb("shell", "input", "text", "'" + text.replaceAll(" ", "%s") + "'"));
+      await waitNode(item => editable(item) && shows(item, text), "the exact offline first message in the native editor");
+    } catch (error) {
+      await screenshot("offline-creation-error").catch(() => undefined);
+      const visible = await nodes().catch(() => []);
+      console.info(JSON.stringify({ phase: "offline-creation-first-message",
+        fields: visible.filter(item => editable(item) || shows(item, editorLabel)).map(item => ({
+          className: item.className, bounds: item.bounds, label: item.contentDescription,
+          hasExpectedText: shows(item, text), textLength: item.text?.length
+        })) }));
+      throw error;
+    }
     if (await keyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
     await waitFor(keyboardVisible, visible => !visible, "the Android keyboard to close before revealing submit");
     const submitTarget = (item: AndroidUiNode) => item.resourceId?.endsWith("newTask.submit") === true;
