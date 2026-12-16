@@ -746,26 +746,37 @@ final class JokoConnectionUITests: XCTestCase {
 
     private func returnToPairedHome(from title: String) {
         let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
-        let back = app.buttons.matching(NSPredicate(format: "label == %@", "Back to Tasks"))
-        let button = back.firstMatch
-        let ready = NSPredicate { _, _ in
-            header.exists && header.label == title && back.count == 1 && button.isEnabled && button.isHittable
+        // A retained project or new-task form also has a "Back to Tasks" action.
+        // Only the active task's SwiftUI header owns task.header.back.
+        let back = app.buttons.matching(identifier: "task.header.back")
+        func activeButtons() -> [XCUIElement] {
+            guard header.exists, header.label == title else { return [] }
+            let row = header.frame
+            return back.allElementsBoundByIndex.filter { button in
+                button.label == "Back to Tasks" && button.isEnabled && button.isHittable
+                    && button.frame.minY <= row.midY && button.frame.maxY >= row.midY
+                    && button.frame.midX < row.minX
+            }
         }
-        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 30) != .completed {
+        let ready = NSPredicate { _, _ in
+            activeButtons().count == 1
+        }
+        guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 30) == .completed,
+              let button = activeButtons().first else {
             let headerExists = header.exists
             let headerLabel = headerExists ? header.label : "<none>"
-            let backCount = back.count
-            let buttonExists = button.exists
-            XCTFail("The original task must own one hittable Back button before leaving \(title). headerExists=\(headerExists), headerLabel=\(headerLabel), backCount=\(backCount), enabled=\(buttonExists && button.isEnabled), hittable=\(buttonExists && button.isHittable).")
+            let candidates = back.allElementsBoundByIndex.map { "\($0.frame) enabled=\($0.isEnabled) hittable=\($0.isHittable)" }
+            XCTFail("The original task must own one hittable Back button before leaving \(title). headerExists=\(headerExists), headerLabel=\(headerLabel), task buttons=\(candidates).")
+            return
         }
         tap(button, atCenter: true)
         let menu = app.buttons["Open menu"].firstMatch
         let restored = NSPredicate { _, _ in
-            !header.exists && !button.exists && menu.exists && menu.isEnabled && menu.isHittable
+            !header.exists && back.count == 0 && menu.exists && menu.isEnabled && menu.isHittable
         }
         if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 30) != .completed {
             let menuExists = menu.exists
-            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backExists=\(button.exists), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
+            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backCount=\(back.count), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
         }
     }
 
