@@ -3,6 +3,14 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { subscriptionFingerprint, subscriptionPrincipal, type BackendAuthenticationState } from "@joko/core";
 import type { ClaudeSdkOAuthTokenProvider } from "./sdk-runtime.js";
+import { replaceClaudeLongLivedToken, type PendingClaudeLongLivedToken } from "./long-lived-token.js";
+import {
+  isClaudeSetupToken,
+  runClaudeSetupToken,
+  type ClaudeSetupTokenDiagnostic,
+  type ClaudeSetupTokenFailureReason,
+  type SpawnClaudeSetupTokenTerminal,
+} from "./setup-token.js";
 
 const AUTHORIZE_URL = "https://claude.com/cai/oauth/authorize";
 const TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
@@ -81,17 +89,49 @@ export interface ClaudeCodeOAuthAccountOptions {
   readonly expiryMarginMs?: number;
 }
 
-interface OAuthCredential {
-  readonly format: 1;
-  readonly type: "oauth";
-  readonly accessToken: string;
-  readonly refreshToken: string;
-  readonly expiresAt: number;
-  readonly scopes: readonly string[];
-  readonly subscriptionType: string | null;
-  readonly rateLimitTier: string | null;
-  readonly subscriptionPrincipal?: string;
+const DEFAULT_LONG_LIVED_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1_000;
+
+export interface ClaudeCodeSetupTokenLoginOptions {
+  readonly binary: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly cwd: string;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly settleMs?: number;
+  readonly spawn: SpawnClaudeSetupTokenTerminal;
+  /** Optional account-isolated config dir for CLI long-lived token persistence. */
+  readonly configDir?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly beforeStart?: () => Promise<void>;
+  readonly onDiagnostic?: (diagnostic: ClaudeSetupTokenDiagnostic) => void;
 }
+
+export type ClaudeCodeSetupTokenLoginResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: ClaudeSetupTokenFailureReason };
+
+type OAuthCredential =
+  | {
+      readonly format: 1;
+      readonly type: "oauth";
+      readonly accessToken: string;
+      readonly refreshToken: string;
+      readonly expiresAt: number;
+      readonly scopes: readonly string[];
+      readonly subscriptionType: string | null;
+      readonly rateLimitTier: string | null;
+      readonly subscriptionPrincipal?: string;
+    }
+  | {
+      readonly format: 1;
+      readonly type: "long_lived_token";
+      readonly accessToken: string;
+      readonly expiresAt: number;
+      readonly scopes: readonly string[];
+      readonly subscriptionType: string | null;
+      readonly rateLimitTier: string | null;
+      readonly subscriptionPrincipal?: string;
+    };
 
 interface TokenResponse {
   readonly accessToken: string;
@@ -186,7 +226,8 @@ export class ClaudeCodeOAuthAccount {
     } catch {
       return { authenticated: false, authenticationState: "error", ownsCredential: true };
     }
-    const shouldRefresh = refreshToken || credential.expiresAt <= this.#now() + this.#expiryMarginMs;
+    const shouldRefresh = credential.type === "oauth"
+      && (refreshToken || credential.expiresAt <= this.#now() + this.#expiryMarginMs);
     if (shouldRefresh) {
       try {
         const refreshed = await this.#refresh(serialized, credential);
@@ -225,7 +266,7 @@ export class ClaudeCodeOAuthAccount {
         release();
         return undefined;
       }
-      if (credential.expiresAt <= this.#now() + this.#expiryMarginMs) {
+      if (credential.type === "oauth" && credential.expiresAt <= this.#now() + this.#expiryMarginMs) {
         try {
           const refreshed = await this.#refresh(serialized, credential);
           if (refreshed === undefined) {
@@ -258,6 +299,11 @@ export class ClaudeCodeOAuthAccount {
           if (latestSerialized === undefined || !isCurrent()) return null;
           const latest = parseCredential(latestSerialized);
           this.#rememberCredentialSecrets(latest);
+          if (latest.type === "long_lived_token") {
+            if (latest.expiresAt <= this.#now() || !isCurrent()) return null;
+            currentAccessToken = latest.accessToken;
+            return currentAccessToken;
+          }
           const refreshed = await this.#refresh(latestSerialized, latest, signal);
           if (refreshed === undefined || !isCurrent()) return null;
           currentAccessToken = refreshed.accessToken;
@@ -423,6 +469,123 @@ export class ClaudeCodeOAuthAccount {
         url: authorizationUrl(flow)
       };
     } finally {
+      this.#revoking = this.#disposed;
+    }
+  }
+
+  async loginWithSetupToken(options: ClaudeCodeSetupTokenLoginOptions): Promise<ClaudeCodeSetupTokenLoginResult> {
+    return this.#transition(() => this.#runSetupTokenLogin(options));
+  }
+
+  async #runSetupTokenLogin(options: ClaudeCodeSetupTokenLoginOptions): Promise<ClaudeCodeSetupTokenLoginResult> {
+    if (this.#revoking || this.#disposed) return { ok: false, reason: "local_unavailable" };
+    if (options.signal?.aborted) return { ok: false, reason: "login_cancelled" };
+    this.#revoking = true;
+    const transitionGeneration = ++this.#generation;
+    const flowAbort = new AbortController();
+    const externalAbort = () => flowAbort.abort();
+    options.signal?.addEventListener("abort", externalAbort, { once: true });
+    let pendingFile: PendingClaudeLongLivedToken | undefined;
+    try {
+      await this.#drainStartupLeases();
+      this.#assertTransitionCurrent(transitionGeneration);
+      const active = this.#activeLogin;
+      if (active !== undefined) {
+        if (active.terminal === undefined) {
+          active.controller.abort();
+          active.callback.reject(new Error("The OAuth login flow was cancelled."));
+        }
+        await active.completion;
+        this.#assertTransitionCurrent(transitionGeneration);
+        if (active.cleanupError !== undefined) throw active.cleanupError;
+      }
+      await this.#mutationTail;
+      this.#assertTransitionCurrent(transitionGeneration);
+      await options.beforeStart?.();
+      this.#assertTransitionCurrent(transitionGeneration);
+      const previousSerialized = await this.#credentials.readSerialized();
+      if (previousSerialized !== undefined) {
+        try { this.#rememberCredentialSecrets(parseCredential(previousSerialized)); } catch { /* Ignore corrupt prior credential. */ }
+      }
+      this.#assertTransitionCurrent(transitionGeneration);
+      this.#loginState = "pending";
+      // Release revoking gate while PTY runs so external cancel/logout can advance generation.
+      this.#revoking = false;
+      const result = await runClaudeSetupToken({
+        binary: options.binary,
+        env: options.env,
+        cwd: options.cwd,
+        signal: flowAbort.signal,
+        timeoutMs: options.timeoutMs ?? this.#loginTimeoutMs,
+        ...(options.settleMs === undefined ? {} : { settleMs: options.settleMs }),
+        spawn: options.spawn,
+        ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
+      });
+      if (!result.ok) {
+        if (transitionGeneration === this.#generation && !this.#disposed) {
+          this.#loginState = previousSerialized !== undefined || result.reason === "login_cancelled" ? "signed_out" : "error";
+        }
+        return result;
+      }
+      if (!isClaudeSetupToken(result.token)) {
+        if (transitionGeneration === this.#generation && !this.#disposed) this.#loginState = "error";
+        return { ok: false, reason: "login_failed" };
+      }
+      this.#redactionValues.add(result.token);
+      if (this.#disposed || transitionGeneration !== this.#generation || flowAbort.signal.aborted) {
+        return { ok: false, reason: "login_cancelled" };
+      }
+      const expiresAt = this.#now() + DEFAULT_LONG_LIVED_TOKEN_TTL_MS;
+      const nextCredential: OAuthCredential = {
+        format: 1,
+        type: "long_lived_token",
+        accessToken: result.token,
+        expiresAt,
+        scopes: [...OAUTH_SCOPES],
+        subscriptionType: null,
+        rateLimitTier: null,
+      };
+      const serialized = serializeCredential(nextCredential);
+      if (options.configDir !== undefined) {
+        pendingFile = await replaceClaudeLongLivedToken(options.configDir, result.token, options.platform);
+      }
+      const committed = await this.#mutate(async () => {
+        if (flowAbort.signal.aborted || this.#disposed || transitionGeneration !== this.#generation) return false;
+        const written = await this.#credentials.compareAndSet({
+          expected: previousSerialized,
+          value: serialized,
+          expiresAt,
+        });
+        if (!written) return false;
+        if (!flowAbort.signal.aborted && !this.#disposed && transitionGeneration === this.#generation) {
+          this.#loginState = "signed_out";
+          return true;
+        }
+        const restored = previousSerialized === undefined
+          ? await this.#credentials.deleteExact(serialized)
+          : await this.#credentials.restoreExact({
+              expected: serialized,
+              value: previousSerialized,
+              expiresAt: parseCredential(previousSerialized).expiresAt,
+            });
+        if (!restored) throw new Error("The cancelled long-lived credential could not be restored safely.");
+        return false;
+      });
+      if (!committed) {
+        await pendingFile?.rollback();
+        pendingFile = undefined;
+        return { ok: false, reason: "login_cancelled" };
+      }
+      await pendingFile?.commit();
+      pendingFile = undefined;
+      void this.#backfillSubscriptionProfile(serialized, nextCredential, transitionGeneration).catch(() => undefined);
+      return { ok: true };
+    } catch {
+      await pendingFile?.rollback().catch(() => undefined);
+      if (transitionGeneration === this.#generation && !this.#disposed) this.#loginState = "error";
+      return { ok: false, reason: "login_failed" };
+    } finally {
+      options.signal?.removeEventListener("abort", externalAbort);
       this.#revoking = this.#disposed;
     }
   }
@@ -665,6 +828,9 @@ export class ClaudeCodeOAuthAccount {
     credential: OAuthCredential,
     signal?: AbortSignal
   ): Promise<OAuthCredential | undefined> {
+    if (credential.type !== "oauth") {
+      return credential.expiresAt > this.#now() ? credential : undefined;
+    }
     const generation = this.#generation;
     if (!this.#isCurrentCredentialOwner(generation)) return undefined;
     const key = createHash("sha256")
@@ -684,11 +850,12 @@ export class ClaudeCodeOAuthAccount {
 
   async #performRefresh(
     serialized: string,
-    credential: OAuthCredential,
+    credential: Extract<OAuthCredential, { readonly type: "oauth" }>,
     generation: number
   ): Promise<OAuthCredential | undefined> {
     const initial = await this.#readRefreshCredential(generation);
     if (initial === undefined || !this.#isCurrentCredentialOwner(generation)) return undefined;
+    if (initial.credential.type !== "oauth") return initial.credential;
     if (!sameTokenIdentity(initial.credential, credential)) {
       if (credential.subscriptionPrincipal && initial.credential.subscriptionPrincipal === credential.subscriptionPrincipal) {
         this.#retainUsageIdentity(generation, serialized, initial.serialized);
@@ -935,9 +1102,8 @@ export class ClaudeCodeOAuthAccount {
   }
 
   #rememberCredentialSecrets(credential: OAuthCredential): void {
-    for (const value of [credential.accessToken, credential.refreshToken]) {
-      this.#redactionValues.add(value);
-    }
+    this.#redactionValues.add(credential.accessToken);
+    if (credential.type === "oauth") this.#redactionValues.add(credential.refreshToken);
   }
 
   #rememberLoginOutcome(
@@ -1060,9 +1226,43 @@ function parseCredential(serialized: string): OAuthCredential {
   } catch {
     throw new Error("The subscription credential is invalid.");
   }
-  if (!isRecord(value)
-    || value["format"] !== 1
-    || value["type"] !== "oauth"
+  if (!isRecord(value) || value["format"] !== 1) {
+    throw new Error("The subscription credential is invalid.");
+  }
+  if (value["type"] === "long_lived_token") {
+    if (
+      !boundedSecret(value["accessToken"])
+      || !Number.isSafeInteger(value["expiresAt"])
+      || (value["expiresAt"] as number) < 1
+      || !exactKeys(value, [
+        "accessToken",
+        "expiresAt",
+        "format",
+        "rateLimitTier",
+        "scopes",
+        ...(value["subscriptionPrincipal"] === undefined ? [] : ["subscriptionPrincipal"]),
+        "subscriptionType",
+        "type",
+      ])
+      || (value["subscriptionPrincipal"] !== undefined && (typeof value["subscriptionPrincipal"] !== "string" || !/^[a-f0-9]{64}$/u.test(value["subscriptionPrincipal"])))
+      || !validNullableMetadata(value["subscriptionType"])
+      || !validNullableMetadata(value["rateLimitTier"])
+      || !validScopes(value["scopes"])
+    ) {
+      throw new Error("The subscription credential is invalid.");
+    }
+    return {
+      format: 1,
+      type: "long_lived_token",
+      accessToken: value["accessToken"],
+      expiresAt: value["expiresAt"] as number,
+      scopes: [...value["scopes"]],
+      ...(typeof value["subscriptionPrincipal"] === "string" ? { subscriptionPrincipal: value["subscriptionPrincipal"] } : {}),
+      subscriptionType: value["subscriptionType"] as string | null,
+      rateLimitTier: value["rateLimitTier"] as string | null,
+    };
+  }
+  if (value["type"] !== "oauth"
     || !boundedSecret(value["accessToken"])
     || !boundedSecret(value["refreshToken"])
     || !Number.isSafeInteger(value["expiresAt"])
@@ -1102,7 +1302,12 @@ function serializeCredential(credential: OAuthCredential): string {
 }
 
 function sameTokenIdentity(left: OAuthCredential, right: OAuthCredential): boolean {
-  return left.accessToken === right.accessToken && left.refreshToken === right.refreshToken;
+  if (left.type !== right.type) return false;
+  if (left.type === "long_lived_token" && right.type === "long_lived_token") {
+    return left.accessToken === right.accessToken;
+  }
+  return left.type === "oauth" && right.type === "oauth"
+    && left.accessToken === right.accessToken && left.refreshToken === right.refreshToken;
 }
 
 function compatiblePrincipals(left: OAuthCredential, right: OAuthCredential): boolean {

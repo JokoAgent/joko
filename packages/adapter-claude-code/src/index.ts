@@ -86,8 +86,32 @@ export {
   type ClaudeCodeLoginObservation,
   type ClaudeCodeLoginOutcome,
   type ClaudeCodeOAuthAccountOptions,
-  type ClaudeCodeRuntimeAuthorization
+  type ClaudeCodeRuntimeAuthorization,
+  type ClaudeCodeSetupTokenLoginOptions,
+  type ClaudeCodeSetupTokenLoginResult
 } from "./oauth-account.js";
+export {
+  CLAUDE_SETUP_TOKEN_RE,
+  isClaudeSetupToken,
+  readClaudeSetupTokenScreen,
+  redactClaudeSetupTokens,
+  runClaudeSetupToken,
+  type ClaudeSetupTokenDiagnostic,
+  type ClaudeSetupTokenFailureReason,
+  type ClaudeSetupTokenResult,
+  type ClaudeSetupTokenTerminal,
+  type SpawnClaudeSetupTokenTerminal
+} from "./setup-token.js";
+export {
+  CLAUDE_LONG_LIVED_TOKEN_FILE,
+  readClaudeLongLivedToken,
+  removeClaudeLongLivedToken,
+  replaceClaudeLongLivedToken,
+  resolveClaudeConfigDirectory,
+  saveClaudeLongLivedToken,
+  type PendingClaudeLongLivedToken
+} from "./long-lived-token.js";
+export { TerminalScreen } from "./terminal-screen.js";
 export { loadClaudeRemoteManagerSource } from "./remote-manager-source.js";
 export {
   CLAUDE_HOSTED_EXECUTOR_SERVER,
