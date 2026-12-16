@@ -1323,10 +1323,27 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
     await openFixtureTask(title);
     await waitNode(node => shows(node, title), "the original wallpaper reading task after opening the home row");
     const codeSample = (node: AndroidUiNode) => [node.text, node.contentDescription].some(value => /(?:^|\s)CEDAR(?:\s|$)/u.test(value ?? ""));
-    await scrollToNode(codeSample, "the original rendered code sample", "earlier", "task.timeline", true, true).catch(async error => {
+    let code = await scrollToNode(codeSample, "the original rendered code sample", "earlier", "task.timeline", true, true).catch(async error => {
       await screenshot("wallpaper-surface-error").catch(() => undefined);
       throw error;
     });
+    if (level === 90) {
+      // The WebView reports a visible fragment of CEDAR even when the quote above it has been clipped.
+      // Place the original code line high in the timeline, leaving room for the quote above and table and formula below.
+      const { bounds } = await waitNode(node => node.enabled && node.scrollable === true && node.resourceId?.endsWith("task.timeline") === true,
+        "the original wallpaper task viewport");
+      const height = bounds.y2 - bounds.y1;
+      const x = Math.round(bounds.x1 + (bounds.x2 - bounds.x1) * 0.028);
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const center = (code.bounds.y1 + code.bounds.y2) / 2;
+        const offset = (bounds.y1 + height * 0.29) - center;
+        if (Math.abs(offset) < height * 0.06) break;
+        const start = Math.round(bounds.y1 + height * (offset > 0 ? 0.3 : 0.7));
+        const end = Math.round(start + Math.max(-height * 0.4, Math.min(height * 0.4, offset)));
+        await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), "450"));
+        code = await waitNode(codeSample, "the original code sample after placing the reading frame");
+      }
+    }
     expect((await nodes()).some(node => node.text === "Showing source. Open again to retry rendering.")).toBe(false);
     const name: WallpaperFrame = `wallpaper-${theme}-${image}`;
     const observation = await waitFor(async () => {
