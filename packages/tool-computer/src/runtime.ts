@@ -22,6 +22,7 @@ import {
 } from "./install-activity.js";
 import { ComputerProcessSnapshotReader } from "./process-snapshot.js";
 import { callWindowsComputerFallback, type ComputerWindowsFallbackTool } from "./windows-fallback.js";
+import { callLinuxX11ComputerFallback, isLinuxX11EwmhSession } from "./linux-x11-fallback.js";
 
 const UPSTREAM_COMMAND = "cua-driver";
 const PASSIVE_PERMISSION_MINIMUM_VERSION = "0.12.2";
@@ -571,6 +572,19 @@ export class ComputerRuntime {
   ): Promise<Readonly<Record<string, unknown>> | undefined> {
     if (this.#platform !== "win32") return undefined;
     return callWindowsComputerFallback(this.#runner, name, arguments_, options.signal);
+  }
+
+  async callLinuxX11Fallback(
+    name: ComputerWindowsFallbackTool,
+    arguments_: Readonly<Record<string, unknown>>,
+    options: { readonly signal?: AbortSignal } = {}
+  ): Promise<Readonly<Record<string, unknown>> | undefined> {
+    if (!isLinuxX11EwmhSession(this.#platformSource, this.#environment)) return undefined;
+    return callLinuxX11ComputerFallback(this.#runner, name, arguments_, {
+      signal: options.signal,
+      platform: this.#platformSource,
+      environment: this.#environment
+    });
   }
 
   async callCliFallback(

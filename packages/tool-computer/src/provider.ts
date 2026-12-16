@@ -20,6 +20,7 @@ import {
   type RunStepsAllowedToolName
 } from "./catalog.js";
 import { safeComputerEnvironment } from "./process-runner.js";
+import { LINUX_X11_EWMH_FALLBACK_SOURCE } from "./linux-x11-fallback.js";
 import { ComputerRuntime } from "./runtime.js";
 import {
   ComputerWindowSnapshotTracker,
@@ -1221,11 +1222,13 @@ export class ComputerToolProvider {
     if (name === "list_windows") {
       const payload = driverResultPayload(result);
       if (payload === undefined) return result;
-      const finalPayload = payload["source"] === "win32_fallback"
+      const isDegradedFallback = payload["source"] === "win32_fallback"
+        || payload["source"] === LINUX_X11_EWMH_FALLBACK_SOURCE;
+      const finalPayload = isDegradedFallback
         ? payload
         : await this.#runtime.enrichWindows(payload, arguments_, { signal });
       recordDiscoveredPids(entry, "list_windows", finalPayload);
-      return payload["source"] === "win32_fallback" ? result : replaceJsonResultPayload(result, finalPayload);
+      return isDegradedFallback ? result : replaceJsonResultPayload(result, finalPayload);
     }
     if (name === "list_apps" || name === "get_accessibility_tree" || name === "launch_app") {
       recordDiscoveredPids(entry, name, driverResultPayload(result));
@@ -2073,19 +2076,30 @@ export class ComputerToolProvider {
       }
       if (
         (name === "list_windows" || name === "list_apps")
-        && this.#runtime.platformSummary().platform === "win32"
         && shouldUseWindowsFallbackAfterError(error)
       ) {
-        const fallback = await this.#runtime.callWindowsFallback(
-          name,
-          name === "list_windows" ? windowsFallbackEnumerationArguments(arguments_) : arguments_,
-          { signal }
-        );
-        if (fallback === undefined) return undefined;
-        const payload = name === "list_windows"
-          ? await this.#runtime.enrichWindows(fallback, arguments_, { signal })
-          : fallback;
-        return jsonToolResult(payload);
+        const platform = this.#runtime.platformSummary().platform;
+        if (platform === "win32") {
+          const fallback = await this.#runtime.callWindowsFallback(
+            name,
+            name === "list_windows" ? windowsFallbackEnumerationArguments(arguments_) : arguments_,
+            { signal }
+          );
+          if (fallback === undefined) return undefined;
+          const payload = name === "list_windows"
+            ? await this.#runtime.enrichWindows(fallback, arguments_, { signal })
+            : fallback;
+          return jsonToolResult(payload);
+        }
+        if (platform === "linux") {
+          const fallback = await this.#runtime.callLinuxX11Fallback(
+            name,
+            arguments_,
+            { signal }
+          );
+          if (fallback === undefined) return undefined;
+          return jsonToolResult(fallback);
+        }
       }
     } catch (fallbackError) {
       if (isAbortError(fallbackError)) throw fallbackError;
