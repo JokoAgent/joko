@@ -1,0 +1,229 @@
+import fs from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createBrowserNativeBinding, nativeBindingRoot } from "./native-binding.js";
+
+const tempDirs: string[] = [];
+const servers: net.Server[] = [];
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  for (const dir of tempDirs.splice(0).reverse()) {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe("createBrowserNativeBinding", () => {
+  it("computes platform-specific Joko native binding roots", () => {
+    expect(nativeBindingRoot("darwin", "/Users/dev", {})).toBe(
+      "/Users/dev/Library/Application Support/Joko/browser-native"
+    );
+    expect(nativeBindingRoot("linux", "/home/dev", {})).toBe(
+      "/home/dev/.local/share/Joko/browser-native"
+    );
+    expect(nativeBindingRoot("win32", "C:\\Users\\dev", { LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local" })).toBe(
+      "C:\\Users\\dev\\AppData\\Local\\Joko\\browser-native"
+    );
+  });
+
+  it("installs macOS manifest only into installed browser parents and skips missing/symlink/TCC-denied targets", async () => {
+    const tmp = await makeTempDir("joko-native-mac-");
+    const home = path.join(tmp, "home");
+    const binaryDir = path.join(tmp, "bin");
+    const root = path.join(tmp, "root");
+    await fs.mkdir(path.join(binaryDir, "darwin-arm64"), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, "darwin-arm64", "joko-browser-native"), "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+    // Only Google Chrome parent exists; Edge is a symlink (must be skipped safely); Brave triggers TCC EPERM; Chromium is absent.
+    const chromeParent = path.join(home, "Library", "Application Support", "Google", "Chrome");
+    const appSupport = path.join(home, "Library", "Application Support");
+    await fs.mkdir(chromeParent, { recursive: true });
+    const fakeOutside = path.join(tmp, "outside");
+    await fs.mkdir(fakeOutside, { recursive: true });
+    try {
+      await fs.symlink(fakeOutside, path.join(appSupport, "Microsoft Edge"), "junction");
+    } catch {
+      // Symlink creation may require privilege on some Windows hosts; test still verifies Chrome-only install.
+    }
+
+    const originalLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (String(targetPath).includes("BraveSoftware")) {
+        const err = Object.assign(new Error("Operation not permitted"), { code: "EPERM" });
+        throw err;
+      }
+      return originalLstat(targetPath, opts as never);
+    });
+
+    try {
+      const binding = createBrowserNativeBinding({
+        hostName: "ai.joko.browser.native",
+        binaryDir,
+        platform: "darwin",
+        arch: "arm64",
+        home,
+        root
+      });
+
+      const result = await binding.install(18_810, ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]);
+      expect(result).toEqual({ ok: true });
+      expect(binding.status()).toBe("ready");
+
+      const chromeManifestPath = path.join(chromeParent, "NativeMessagingHosts", "ai.joko.browser.native.json");
+      const manifest = JSON.parse(await fs.readFile(chromeManifestPath, "utf8")) as {
+        name: string;
+        path: string;
+        type: string;
+        allowed_origins: string[];
+      };
+      expect(manifest.name).toBe("ai.joko.browser.native");
+      expect(manifest.type).toBe("stdio");
+      expect(manifest.allowed_origins).toEqual(["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]);
+      expect(path.basename(manifest.path)).toBe("joko-browser-native");
+
+      // Non-installed browser parent (Chromium) must not have been created.
+      await expect(
+        fs.access(path.join(home, "Library", "Application Support", "Chromium", "NativeMessagingHosts"))
+      ).rejects.toThrow();
+      // Outside symlink target must never receive a manifest.
+      await expect(fs.access(path.join(fakeOutside, "ai.joko.browser.native.json"))).rejects.toThrow();
+
+      await binding.close();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it("writes Windows HKCU native messaging registry keys and rolls back atomically on partial failure", async () => {
+    const tmp = await makeTempDir("joko-native-win-");
+    const binaryDir = path.join(tmp, "bin");
+    const root = path.join(tmp, "root");
+    await fs.mkdir(path.join(binaryDir, "win32-x64"), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, "win32-x64", "joko-browser-native.exe"), "MZ-fake-binary");
+
+    const registry = new Map<string, string>();
+    const chromeKey = "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\ai.joko.browser.native";
+    const edgeKey = "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\ai.joko.browser.native";
+    const braveKey = "HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\ai.joko.browser.native";
+    const oldManifestPath = path.join(tmp, "previous-manifest.json");
+    await fs.writeFile(
+      oldManifestPath,
+      JSON.stringify({ name: "ai.joko.browser.native", path: path.join(root, "joko-browser-native.exe"), type: "stdio" })
+    );
+    registry.set(chromeKey, oldManifestPath);
+
+    let failOnBrave = true;
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      const verb = (args[0] ?? "").toLowerCase();
+      const key = args[1]!;
+      if (verb === "add") {
+        if (failOnBrave && key === braveKey) {
+          throw new Error("Simulated registry write failure");
+        }
+        const valueIdx = args.indexOf("/d");
+        registry.set(key, args[valueIdx + 1]!);
+        return { stdout: "", stderr: "" };
+      }
+      if (verb === "delete") {
+        registry.delete(key);
+        return { stdout: "", stderr: "" };
+      }
+      if (verb === "query") {
+        const val = registry.get(key);
+        if (val === undefined) throw new Error("ERROR: The system was unable to find the specified registry key or value.");
+        return { stdout: `\r\n${key}\r\n    (Default)    REG_SZ    ${val}\r\n`, stderr: "" };
+      }
+      throw new Error(`Unexpected reg command: ${args.join(" ")}`);
+    });
+
+    const binding = createBrowserNativeBinding({
+      hostName: "ai.joko.browser.native",
+      binaryDir,
+      platform: "win32",
+      arch: "x64",
+      home: path.join(tmp, "home"),
+      env: { LOCALAPPDATA: path.join(tmp, "local") },
+      root,
+      loadWindowsManifestReader: async () => (key) => registry.get(key) ?? null,
+      run
+    });
+
+    // First attempt fails on Brave -> Chrome must roll back to previous manifest, Edge must be deleted.
+    const failed = await binding.install(18_811, ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]);
+    expect(failed.ok).toBe(false);
+    expect(registry.get(chromeKey)).toBe(oldManifestPath);
+    expect(registry.has(edgeKey)).toBe(false);
+    expect(registry.has(braveKey)).toBe(false);
+
+    // Retry succeeds -> all three HKCU keys point to the installed manifest.
+    failOnBrave = false;
+    const succeeded = await binding.install(18_811, ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]);
+    expect(succeeded).toEqual({ ok: true });
+    expect(binding.status()).toBe("ready");
+    expect(registry.get(chromeKey)).toContain("ai.joko.browser.native.json");
+    expect(registry.get(edgeKey)).toBe(registry.get(chromeKey));
+    expect(registry.get(braveKey)).toBe(registry.get(chromeKey));
+
+    // Close cleans up when no other owner is active.
+    await binding.close();
+  });
+
+  it("refuses takeover when another live host is active unless takeover is approved", async () => {
+    const tmp = await makeTempDir("joko-native-takeover-");
+    const binaryDir = path.join(tmp, "bin");
+    const root = path.join(tmp, "root");
+    const home = path.join(tmp, "home");
+    await fs.mkdir(path.join(binaryDir, `linux-${process.arch}`), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, `linux-${process.arch}`, "joko-browser-native"), "#!/bin/sh\n", { mode: 0o755 });
+    await fs.mkdir(path.join(home, ".config", "google-chrome"), { recursive: true });
+
+    // Start a real loopback TCP listener to represent an active owner process.
+    const activeServer = net.createServer();
+    await new Promise<void>((resolve) => activeServer.listen(0, "127.0.0.1", () => resolve()));
+    servers.push(activeServer);
+    const activePort = (activeServer.address() as net.AddressInfo).port;
+
+    const ownerA = createBrowserNativeBinding({
+      hostName: "ai.joko.browser.native",
+      binaryDir,
+      platform: "linux",
+      home,
+      root,
+      registrationKey: "a".repeat(64)
+    });
+    expect(await ownerA.install(activePort, ["cccccccccccccccccccccccccccccccc"])).toEqual({ ok: true });
+
+    let allowTakeover = false;
+    const ownerB = createBrowserNativeBinding({
+      hostName: "ai.joko.browser.native",
+      binaryDir,
+      platform: "linux",
+      home,
+      root,
+      registrationKey: "b".repeat(64),
+      confirmTakeover: async () => allowTakeover
+    });
+    const rejected = await ownerB.install(activePort + 1, ["cccccccccccccccccccccccccccccccc"]);
+    expect(rejected.ok).toBe(false);
+    expect(rejected).toMatchObject({ reason: "NATIVE_HOST_IN_USE" });
+
+    allowTakeover = true;
+    const approved = await ownerB.install(activePort + 1, ["cccccccccccccccccccccccccccccccc"], { takeover: true });
+    expect(approved).toEqual({ ok: true });
+
+    await ownerA.close();
+    await ownerB.close();
+  });
+});

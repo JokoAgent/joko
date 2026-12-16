@@ -88,7 +88,7 @@ describe("Inspector Browser panel", () => {
     const settings: BrowserSettingsView = {
       browserProviderId: source.id, targetSettings: [], backendHealth: { active: true, status: "ready", canRecover: true },
       profileDisplayName: "Browser", takeoverTimeoutSeconds: 60, allowUploads: true, allowDownloads: true,
-      automationTarget: "sidebar", support: "supported", supportReason: "", detectedBrowser: "Chromium"
+      automationTarget: "sidebar", useRealProfile: false, support: "supported", supportReason: "", detectedBrowser: "Chromium"
     };
     const render = (documentId: string) => act(async () => root.render(<BrowserPanel
       controller={controller} browsers={[{ ...source, pages: [{ ...source.pages[0]!, documentId }] }]}

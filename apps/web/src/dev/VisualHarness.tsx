@@ -4064,6 +4064,7 @@ function visualSnapshot(parameters: HarnessParameters, files: VisualWorkspaceFil
     allowUploads: true,
     allowDownloads: true,
     automationTarget: "external" as const,
+    useRealProfile: false,
     support: "supported" as const,
     supportReason: "",
     detectedBrowser: "Google Chrome",

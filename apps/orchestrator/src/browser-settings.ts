@@ -25,6 +25,8 @@ const MAX_PROFILE_NAME_CODE_POINTS = 128;
 export const MIN_BROWSER_TAKEOVER_TIMEOUT_MS = 1_000;
 export const MAX_BROWSER_TAKEOVER_TIMEOUT_MS = 24 * 60 * 60_000;
 
+export type BrowserAutomationMode = "sidebar" | "external" | "user-browser";
+
 export interface BrowserRuntimeSettings {
   readonly browserProviderId: string;
   /** Product default used only when a Target has no explicit activation row. */
@@ -33,7 +35,8 @@ export interface BrowserRuntimeSettings {
   readonly takeoverTimeoutMs: number;
   readonly allowUploads: boolean;
   readonly allowDownloads: boolean;
-  readonly automationTarget: "sidebar" | "external";
+  readonly automationTarget: BrowserAutomationMode;
+  readonly useRealProfile?: boolean;
 }
 
 export interface BrowserSettingsTransition {
@@ -61,11 +64,23 @@ export interface BrowserSettingsControllerOptions {
   readonly detectedBrowser?: string;
 }
 
+export type BrowserBackendHealthFailureReason =
+  | "disposing"
+  | "hostUnavailable"
+  | "startFailed"
+  | "statusFailed"
+  | "recoveryFailed"
+  | "extensionDisconnected"
+  | "pluginMissing"
+  | "browserMissing"
+  | "pluginUpdating"
+  | "pluginSelectionRequired";
+
 export interface BrowserBackendHealthState {
   readonly active: boolean;
   readonly status: "ready" | "recovering" | "disconnected" | "unavailable" | "error";
   readonly canRecover: boolean;
-  readonly reason?: "disposing" | "hostUnavailable" | "startFailed" | "statusFailed" | "recoveryFailed";
+  readonly reason?: BrowserBackendHealthFailureReason;
 }
 
 interface StoredBrowserServiceSettings {
@@ -75,7 +90,8 @@ interface StoredBrowserServiceSettings {
   readonly takeoverTimeoutMs: number;
   readonly allowUploads: boolean;
   readonly allowDownloads: boolean;
-  readonly automationTarget: "sidebar" | "external";
+  readonly automationTarget: BrowserAutomationMode;
+  readonly useRealProfile: boolean;
 }
 
 interface StoredBrowserTargetSettings {
@@ -157,6 +173,7 @@ export class BrowserSettingsController {
       allowUploads: value.allowUploads,
       allowDownloads: value.allowDownloads,
       automationTarget: toProtoAutomationTarget(value.automationTarget),
+      useRealProfile: value.useRealProfile,
       support: CapabilitySupport.SUPPORTED,
       supportReason: "",
       detectedBrowser: this.#detectedBrowser,
@@ -177,9 +194,14 @@ export class BrowserSettingsController {
     return task;
   }
 
-  async setAutomationTarget(target: BrowserRuntimeSettings["automationTarget"], assertCurrent?: () => void): Promise<BrowserRuntimeSettings["automationTarget"]> {
+  async setAutomationTarget(target: BrowserAutomationMode, assertCurrent?: () => void): Promise<BrowserAutomationMode> {
     await this.apply(create(BrowserSettingsPatchSchema, { browserProviderId: this.#providerId, automationTarget: toProtoAutomationTarget(target) }), assertCurrent);
     return this.automationTarget();
+  }
+
+  async setUseRealProfile(enabled: boolean, assertCurrent?: () => void): Promise<boolean> {
+    await this.apply(create(BrowserSettingsPatchSchema, { browserProviderId: this.#providerId, useRealProfile: enabled }), assertCurrent);
+    return this.useRealProfile();
   }
 
   enabled(targetId: string): boolean {
@@ -197,7 +219,8 @@ export class BrowserSettingsController {
   }
 
   profileDisplayName(): string { return this.#serviceSettings().profileDisplayName; }
-  automationTarget(): BrowserRuntimeSettings["automationTarget"] { return this.#serviceSettings().automationTarget; }
+  automationTarget(): BrowserAutomationMode { return this.#serviceSettings().automationTarget; }
+  useRealProfile(): boolean { return this.#serviceSettings().useRealProfile; }
   takeoverTimeout(): number { return this.#serviceSettings().takeoverTimeoutMs; }
   uploadAllowed(): boolean { return this.#serviceSettings().allowUploads; }
   downloadAllowed(): boolean { return this.#serviceSettings().allowDownloads; }
@@ -218,7 +241,8 @@ export class BrowserSettingsController {
       ...(patch.takeoverTimeout === undefined ? {} : { takeoverTimeoutMs: validateTakeoverTimeout(patch.takeoverTimeout) }),
       ...(patch.allowUploads === undefined ? {} : { allowUploads: strictBoolean(patch.allowUploads, "patch.allow_uploads") }),
       ...(patch.allowDownloads === undefined ? {} : { allowDownloads: strictBoolean(patch.allowDownloads, "patch.allow_downloads") }),
-      ...(patch.automationTarget === undefined ? {} : { automationTarget: fromProtoAutomationTarget(patch.automationTarget, "patch.automation_target") })
+      ...(patch.automationTarget === undefined ? {} : { automationTarget: fromProtoAutomationTarget(patch.automationTarget, "patch.automation_target") }),
+      ...(patch.useRealProfile === undefined ? {} : { useRealProfile: strictBoolean(patch.useRealProfile, "patch.use_real_profile") })
     });
     const target = patch.enabled === undefined ? undefined : this.#requireTarget(patch.targetId);
     const previousEnabled = target === undefined ? this.#defaultEnabled : this.#targetValue(target).enabled;
@@ -300,7 +324,7 @@ export class BrowserSettingsController {
 }
 
 function lifecycleEffect(previous: BrowserRuntimeSettings, next: BrowserRuntimeSettings, targetChanged: boolean): BrowserSettingsEffect | undefined {
-  if (previous.automationTarget !== next.automationTarget) return "refresh";
+  if (previous.automationTarget !== next.automationTarget || (previous.useRealProfile === true) !== (next.useRealProfile === true)) return "refresh";
   if (!targetChanged) return undefined;
   if (!previous.enabled && next.enabled) return "start";
   if (previous.enabled && !next.enabled) return "stop";
@@ -315,7 +339,8 @@ function encodeServiceSettings(value: Omit<BrowserRuntimeSettings, "enabled">): 
     takeoverTimeoutMs: value.takeoverTimeoutMs,
     allowUploads: value.allowUploads,
     allowDownloads: value.allowDownloads,
-    automationTarget: value.automationTarget
+    automationTarget: value.automationTarget,
+    useRealProfile: value.useRealProfile === true
   };
 }
 
@@ -323,7 +348,8 @@ function decodeServiceSettings(value: unknown, expectedProviderId: string): Stor
   if (!isRecord(value) || value["format"] !== 1) throw new BrowserSettingsValidationError("stored.format", "Stored Browser service settings have an unsupported format.");
   const settings = validateServiceSettings({
     browserProviderId: value["browserProviderId"], profileDisplayName: value["profileDisplayName"], takeoverTimeoutMs: value["takeoverTimeoutMs"],
-    allowUploads: value["allowUploads"], allowDownloads: value["allowDownloads"], automationTarget: value["automationTarget"]
+    allowUploads: value["allowUploads"], allowDownloads: value["allowDownloads"], automationTarget: value["automationTarget"],
+    useRealProfile: value["useRealProfile"] === undefined ? false : value["useRealProfile"]
   });
   if (settings.browserProviderId !== expectedProviderId) throw new BrowserSettingsValidationError("stored.browser_provider_id", "Stored Browser settings belong to a different Provider.");
   return { format: 1, ...settings };
@@ -338,22 +364,23 @@ function decodeTargetSettings(value: unknown, expectedProviderId: string): Store
 
 function validateRuntimeSettings(value: {
   readonly browserProviderId: unknown; readonly enabled: unknown; readonly profileDisplayName: unknown; readonly takeoverTimeoutMs: unknown;
-  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown;
+  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown; readonly useRealProfile?: unknown;
 }): BrowserRuntimeSettings {
   return { ...validateServiceSettings(value), enabled: strictBoolean(value.enabled, "enabled") };
 }
 
 function validateServiceSettings(value: {
   readonly browserProviderId: unknown; readonly profileDisplayName: unknown; readonly takeoverTimeoutMs: unknown;
-  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown;
-}): Omit<BrowserRuntimeSettings, "enabled"> {
+  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown; readonly useRealProfile?: unknown;
+}): Omit<BrowserRuntimeSettings, "enabled"> & { readonly useRealProfile: boolean } {
   return {
     browserProviderId: validateProviderId(value.browserProviderId, "browser_provider_id"),
     profileDisplayName: validateProfileDisplayName(value.profileDisplayName, "profile_display_name"),
     takeoverTimeoutMs: validateTakeoverTimeoutMilliseconds(value.takeoverTimeoutMs),
     allowUploads: strictBoolean(value.allowUploads, "allow_uploads"),
     allowDownloads: strictBoolean(value.allowDownloads, "allow_downloads"),
-    automationTarget: validateAutomationTarget(value.automationTarget, "automation_target")
+    automationTarget: validateAutomationTarget(value.automationTarget, "automation_target"),
+    useRealProfile: value.useRealProfile === undefined ? false : strictBoolean(value.useRealProfile, "use_real_profile")
   };
 }
 
@@ -391,22 +418,29 @@ function strictBoolean(value: unknown, field: string): boolean {
   return value;
 }
 
-function validateAutomationTarget(value: unknown, field: string): BrowserRuntimeSettings["automationTarget"] {
-  if (value !== "sidebar" && value !== "external") throw new BrowserSettingsValidationError(field, "Browser automation target is invalid.");
+function validateAutomationTarget(value: unknown, field: string): BrowserAutomationMode {
+  if (value !== "sidebar" && value !== "external" && value !== "user-browser") {
+    throw new BrowserSettingsValidationError(field, "Browser automation target is invalid.");
+  }
   return value;
 }
 
-function fromProtoAutomationTarget(value: BrowserAutomationTarget, field: string): BrowserRuntimeSettings["automationTarget"] {
+function fromProtoAutomationTarget(value: BrowserAutomationTarget, field: string): BrowserAutomationMode {
   switch (value) {
     case BrowserAutomationTarget.SIDEBAR: return "sidebar";
     case BrowserAutomationTarget.EXTERNAL: return "external";
+    case BrowserAutomationTarget.USER_BROWSER: return "user-browser";
     case BrowserAutomationTarget.UNSPECIFIED:
     default: throw new BrowserSettingsValidationError(field, "Browser automation target is required.");
   }
 }
 
-function toProtoAutomationTarget(value: BrowserRuntimeSettings["automationTarget"]): BrowserAutomationTarget {
-  return value === "sidebar" ? BrowserAutomationTarget.SIDEBAR : BrowserAutomationTarget.EXTERNAL;
+function toProtoAutomationTarget(value: BrowserAutomationMode): BrowserAutomationTarget {
+  switch (value) {
+    case "sidebar": return BrowserAutomationTarget.SIDEBAR;
+    case "external": return BrowserAutomationTarget.EXTERNAL;
+    case "user-browser": return BrowserAutomationTarget.USER_BROWSER;
+  }
 }
 
 function nonBlankScopeId(value: string): string {
@@ -424,7 +458,8 @@ function nonBlankTargetId(value: string): string {
 function sameServiceSettings(left: Omit<BrowserRuntimeSettings, "enabled">, right: Omit<BrowserRuntimeSettings, "enabled">): boolean {
   return left.browserProviderId === right.browserProviderId && left.profileDisplayName === right.profileDisplayName
     && left.takeoverTimeoutMs === right.takeoverTimeoutMs && left.allowUploads === right.allowUploads
-    && left.allowDownloads === right.allowDownloads && left.automationTarget === right.automationTarget;
+    && left.allowDownloads === right.allowDownloads && left.automationTarget === right.automationTarget
+    && (left.useRealProfile === true) === (right.useRealProfile === true);
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -434,7 +469,10 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 function validateBackendHealth(value: BrowserBackendHealthState): BrowserBackendHealthState {
   if (typeof value.active !== "boolean" || typeof value.canRecover !== "boolean"
     || !["ready", "recovering", "disconnected", "unavailable", "error"].includes(value.status)
-    || (value.reason !== undefined && !["disposing", "hostUnavailable", "startFailed", "statusFailed", "recoveryFailed"].includes(value.reason))) {
+    || (value.reason !== undefined && ![
+      "disposing", "hostUnavailable", "startFailed", "statusFailed", "recoveryFailed",
+      "extensionDisconnected", "pluginMissing", "browserMissing", "pluginUpdating", "pluginSelectionRequired"
+    ].includes(value.reason))) {
     throw new BrowserSettingsValidationError("backend_health", "Browser Backend health is invalid.");
   }
   return { ...value };
@@ -457,6 +495,11 @@ function toProtoBackendFailureReason(value: BrowserBackendHealthState["reason"])
     case "startFailed": return BrowserBackendFailureReason.START_FAILED;
     case "statusFailed": return BrowserBackendFailureReason.STATUS_FAILED;
     case "recoveryFailed": return BrowserBackendFailureReason.RECOVERY_FAILED;
+    case "extensionDisconnected": return BrowserBackendFailureReason.EXTENSION_DISCONNECTED;
+    case "pluginMissing": return BrowserBackendFailureReason.PLUGIN_MISSING;
+    case "browserMissing": return BrowserBackendFailureReason.BROWSER_MISSING;
+    case "pluginUpdating": return BrowserBackendFailureReason.PLUGIN_UPDATING;
+    case "pluginSelectionRequired": return BrowserBackendFailureReason.PLUGIN_SELECTION_REQUIRED;
     case undefined: return BrowserBackendFailureReason.UNSPECIFIED;
   }
 }

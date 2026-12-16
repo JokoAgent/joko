@@ -569,6 +569,7 @@ message BrowserSettings {
   string detected_browser = 10;
   repeated BrowserTargetSettings target_settings = 11;
   BrowserBackendHealth backend_health = 12;
+  bool use_real_profile = 13;
 }
 
 // Browser tools are frozen into newly-created Agent runtimes per Target.
@@ -596,6 +597,11 @@ enum BrowserBackendFailureReason {
   BROWSER_BACKEND_FAILURE_REASON_START_FAILED = 3;
   BROWSER_BACKEND_FAILURE_REASON_STATUS_FAILED = 4;
   BROWSER_BACKEND_FAILURE_REASON_RECOVERY_FAILED = 5;
+  BROWSER_BACKEND_FAILURE_REASON_EXTENSION_DISCONNECTED = 6;
+  BROWSER_BACKEND_FAILURE_REASON_PLUGIN_MISSING = 7;
+  BROWSER_BACKEND_FAILURE_REASON_BROWSER_MISSING = 8;
+  BROWSER_BACKEND_FAILURE_REASON_PLUGIN_UPDATING = 9;
+  BROWSER_BACKEND_FAILURE_REASON_PLUGIN_SELECTION_REQUIRED = 10;
 }
 
 message BrowserBackendHealth {
@@ -611,6 +617,7 @@ enum BrowserAutomationTarget {
   BROWSER_AUTOMATION_TARGET_UNSPECIFIED = 0;
   BROWSER_AUTOMATION_TARGET_SIDEBAR = 1;
   BROWSER_AUTOMATION_TARGET_EXTERNAL = 2;
+  BROWSER_AUTOMATION_TARGET_USER_BROWSER = 3;
 }
 
 enum AutomationPermissionState {
@@ -1780,6 +1787,7 @@ message BrowserSettingsPatch {
   optional BrowserAutomationTarget automation_target = 7;
   // Required when enabled is present; ignored for service-level fields.
   string target_id = 8;
+  optional bool use_real_profile = 9;
 }
 
 message ComputerAutomationSettingsPatch {

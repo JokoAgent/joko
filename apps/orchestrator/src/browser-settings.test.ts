@@ -117,6 +117,57 @@ describe("BrowserSettingsController Target policy", () => {
       allowUploads: false
     }))).resolves.toMatchObject({ allowUploads: false });
   });
+
+  it("persists user-browser target and real-profile snapshots, triggers refresh, rolls back on failure, and decodes legacy records", async () => {
+    const fixture = createFixture();
+    const switched = await fixture.controller.apply(create(BrowserSettingsPatchSchema, {
+      browserProviderId: "browser",
+      automationTarget: BrowserAutomationTarget.USER_BROWSER
+    }));
+    expect(switched.automationTarget).toBe(BrowserAutomationTarget.USER_BROWSER);
+    expect(fixture.controller.automationTarget()).toBe("user-browser");
+    expect(fixture.calls.at(-1)).toMatchObject({ effect: "refresh" });
+
+    const withRealProfile = await fixture.controller.apply(create(BrowserSettingsPatchSchema, {
+      browserProviderId: "browser",
+      automationTarget: BrowserAutomationTarget.EXTERNAL,
+      useRealProfile: true
+    }));
+    expect(withRealProfile.automationTarget).toBe(BrowserAutomationTarget.EXTERNAL);
+    expect(withRealProfile.useRealProfile).toBe(true);
+    expect(fixture.controller.useRealProfile()).toBe(true);
+    expect(fixture.store.getSetting("service", "orchestrator", "settings.browser.browser").value).toMatchObject({
+      automationTarget: "external",
+      useRealProfile: true
+    });
+
+    const failing = createFixture({ fail: "refresh" });
+    await expect(failing.controller.apply(create(BrowserSettingsPatchSchema, {
+      browserProviderId: "browser",
+      useRealProfile: true
+    }))).rejects.toBeInstanceOf(BrowserSettingsEffectError);
+    expect(failing.controller.useRealProfile()).toBe(false);
+
+    const legacy = createFixture({
+      beforeController: (store) => {
+        store.setSetting("service", "orchestrator", "settings.browser.browser", {
+          format: 1,
+          browserProviderId: "browser",
+          profileDisplayName: "Legacy",
+          takeoverTimeoutMs: 60_000,
+          allowUploads: true,
+          allowDownloads: true,
+          automationTarget: "external"
+        });
+      }
+    });
+    expect(legacy.controller.useRealProfile()).toBe(false);
+    expect(legacy.controller.snapshot()).toMatchObject({
+      profileDisplayName: "Legacy",
+      automationTarget: BrowserAutomationTarget.EXTERNAL,
+      useRealProfile: false
+    });
+  });
 });
 
 function createFixture(options: {

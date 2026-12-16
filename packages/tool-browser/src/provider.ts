@@ -31,6 +31,17 @@ import {
   type BrowserLeaseFence
 } from "./leases.js";
 import {
+  cleanupRealProfileSnapshots,
+  REAL_MANAGED_PROFILE_DIRNAME,
+  resolveSourceBrowserFromOs,
+  snapshotRealProfile,
+  type BrowserProfileCopyWarning,
+  type ChromiumKind,
+  type InstalledChromium,
+  type RealProfileStatusHint,
+  type SnapshotResult
+} from "./real-profile.js";
+import {
   BrowserTakeoverConflictError,
   BrowserTakeoverRateLimitError,
   BrowserTakeoverRegistry,
@@ -190,6 +201,14 @@ export type BrowserTargetMode = "sidebar" | "external";
 export interface BrowserTargetProfileDirectories {
   readonly sidebar: string;
   readonly external: string;
+  readonly externalRealProfile?: string;
+}
+
+export interface BrowserRealProfileSeams {
+  readonly resolveSource?: () => InstalledChromium;
+  readonly snapshot?: typeof snapshotRealProfile;
+  readonly cleanup?: typeof cleanupRealProfileSnapshots;
+  readonly platform?: NodeJS.Platform;
 }
 
 export class BrowserTargetModeConflictError extends Error {
@@ -215,6 +234,8 @@ export interface BrowserProviderOptions {
   /** Product-owned name written only into the managed external Chrome profile. */
   readonly profileDisplayName?: string | (() => string);
   readonly targetMode: BrowserTargetMode;
+  readonly useRealProfile?: boolean;
+  readonly realProfile?: BrowserRealProfileSeams;
   readonly downloadDirectory: string;
   readonly uploadRoots: readonly string[];
   /** Live host policy checked when a page file input action is attempted. */
@@ -538,13 +559,15 @@ export class BrowserProvider {
     readonly generation: number;
     readonly pageId: string;
   }>();
-  readonly #profileDirectories: BrowserTargetProfileDirectories;
+  readonly #profileDirectories: ResolvedBrowserProfileDirectories;
   readonly #maximumDownloadBytes: number;
   readonly #maximumScreenshotBytes: number;
   readonly #maximumPdfBytes: number;
   readonly #maximumConsoleMessages: number;
   readonly #maximumHttpRequestSummaries: number;
   #targetMode: BrowserTargetMode;
+  #useRealProfile: boolean;
+  #lastRealProfileApplied: { readonly source: ChromiumKind; readonly warnings?: readonly BrowserProfileCopyWarning[] } | undefined;
   #generation = 0;
   #pageIds = new WeakMap<Page, string>();
   #nextPageId = 1;
@@ -593,6 +616,7 @@ export class BrowserProvider {
     const launchTargets = resolveBrowserLaunchTargets(options);
     this.#profileDirectories = launchTargets.profileDirectories;
     this.#targetMode = launchTargets.targetMode;
+    this.#useRealProfile = options.useRealProfile === true;
     this.#maximumDownloadBytes = validateBoundedPositiveInteger(
       options.maximumDownloadBytes ?? DEFAULT_MAXIMUM_DOWNLOAD_BYTES, "maximumDownloadBytes", Number.MAX_SAFE_INTEGER
     );
@@ -730,7 +754,48 @@ export class BrowserProvider {
       }
       await this.retireContexts();
       this.#targetMode = next;
+      if (next !== "external") this.#lastRealProfileApplied = undefined;
       this.#desiredRoute = { mode: "direct" };
+    });
+  }
+
+  get useRealProfile(): boolean {
+    return this.#useRealProfile;
+  }
+
+  realProfileStatus(): RealProfileStatusHint {
+    const enabled = this.#targetMode === "external" && this.#useRealProfile;
+    const applied = enabled && this.#context !== undefined && this.#lastRealProfileApplied !== undefined;
+    return {
+      enabled,
+      applied,
+      source: enabled && this.#lastRealProfileApplied !== undefined ? this.#lastRealProfileApplied.source : null,
+      ...(enabled && this.#lastRealProfileApplied?.warnings?.length
+        ? { warnings: this.#lastRealProfileApplied.warnings }
+        : {})
+    };
+  }
+
+  setUseRealProfile(enabled: boolean): Promise<void> {
+    if (typeof enabled !== "boolean") throw new TypeError("Browser useRealProfile setting must be boolean.");
+    return this.queueLifecycle(async () => {
+      if (enabled === this.#useRealProfile) return;
+      if (this.#leases.current() !== undefined) {
+        throw new BrowserTargetModeConflictError("Browser real-profile mode cannot change while an agent lease is active.");
+      }
+      if (this.#takeoverRequestPending || this.#takeovers.current() !== undefined) {
+        throw new BrowserTargetModeConflictError("Browser real-profile mode cannot change while a human takeover is active.");
+      }
+      if (this.#context !== undefined) {
+        throw new BrowserTargetModeConflictError("Stop the Browser Provider before changing real-profile mode.");
+      }
+      await this.retireContexts();
+      this.#useRealProfile = enabled;
+      this.#lastRealProfileApplied = undefined;
+      if (!enabled) {
+        const cleanup = this.#options.realProfile?.cleanup ?? cleanupRealProfileSnapshots;
+        cleanup(this.#profileDirectories.externalRealProfile);
+      }
     });
   }
 
@@ -824,32 +889,72 @@ export class BrowserProvider {
     await Promise.all([...this.#nativeContexts.keys()].map(context => this.retireContext(context)));
   }
 
+  private activeProfileDirectory(): string {
+    return this.#targetMode === "external" && this.#useRealProfile
+      ? this.#profileDirectories.externalRealProfile
+      : this.#profileDirectories[this.#targetMode];
+  }
+
   private async startNow(route = this.#desiredRoute, options?: BrowserStartOptions): Promise<void> {
     if (this.#context !== undefined) return;
     this.assertStartAuthority(options);
     if (route.mode === "proxied" && this.#targetMode !== "external") throw new BrowserTargetModeConflictError("Proxy startup requires the external managed Browser.");
     this.#desiredRoute = route;
     const lifecycleEpoch = this.#lifecycleEpoch;
-    const profileDirectory = this.#profileDirectories[this.#targetMode];
-    await Promise.all([
-      mkdir(profileDirectory, { recursive: true }),
-      mkdir(this.#options.downloadDirectory, { recursive: true })
-    ]);
-    if (this.#targetMode === "external") {
-      const displayName = typeof this.#options.profileDisplayName === "function"
-        ? this.#options.profileDisplayName()
-        : this.#options.profileDisplayName;
-      if (displayName !== undefined) await decorateManagedChromeProfile(profileDirectory, displayName);
+    const useRealProfile = this.#targetMode === "external" && this.#useRealProfile;
+    let profileDirectory = this.activeProfileDirectory();
+    let executablePath = this.#options.executablePath;
+    let preparedSnapshot: SnapshotResult | undefined;
+    const displayName = typeof this.#options.profileDisplayName === "function"
+      ? this.#options.profileDisplayName()
+      : this.#options.profileDisplayName;
+
+    if (useRealProfile) {
+      await mkdir(this.#options.downloadDirectory, { recursive: true });
+      const resolveSource = this.#options.realProfile?.resolveSource ?? resolveSourceBrowserFromOs;
+      const snapshot = this.#options.realProfile?.snapshot ?? snapshotRealProfile;
+      const source = resolveSource();
+      this.assertStartAuthority(options);
+      preparedSnapshot = await snapshot({
+        source,
+        destDir: this.#profileDirectories.externalRealProfile,
+        ...(this.#options.realProfile?.platform === undefined ? {} : { platform: this.#options.realProfile.platform }),
+        ...(displayName === undefined ? {} : { profileDisplayName: displayName }),
+        assertBeforePublish: () => {
+          this.assertStartAuthority(options);
+          if (lifecycleEpoch !== this.#lifecycleEpoch) {
+            throw new BrowserLeaseConflictError("Browser start was superseded by recovery.");
+          }
+        }
+      });
+      profileDirectory = preparedSnapshot.destDir;
+      executablePath = source.executablePath;
+    } else {
+      this.#lastRealProfileApplied = undefined;
+      await Promise.all([
+        mkdir(profileDirectory, { recursive: true }),
+        mkdir(this.#options.downloadDirectory, { recursive: true })
+      ]);
+      if (this.#targetMode === "external" && displayName !== undefined) {
+        await decorateManagedChromeProfile(profileDirectory, displayName);
+      }
     }
     const launch = this.#options.launchPersistentContext ?? ((profileDirectory, launchOptions) =>
       chromium.launchPersistentContext(profileDirectory, launchOptions));
-    const context = await launch(profileDirectory, {
-      executablePath: this.#options.executablePath,
-      headless: this.#targetMode === "sidebar",
-      acceptDownloads: true,
-      downloadsPath: this.#options.downloadDirectory,
-      args: [...(this.#options.launchArgs ?? []), ...buildBrowserProxyLaunchArgs(route)]
-    });
+    let context: BrowserContext;
+    try {
+      this.assertStartAuthority(options);
+      context = await launch(profileDirectory, {
+        executablePath,
+        headless: this.#targetMode === "sidebar",
+        acceptDownloads: true,
+        downloadsPath: this.#options.downloadDirectory,
+        args: [...(this.#options.launchArgs ?? []), ...buildBrowserProxyLaunchArgs(route)]
+      });
+    } catch (error) {
+      preparedSnapshot?.discard?.();
+      throw error;
+    }
     const gate = route.mode === "direct" ? undefined
       : (this.#options.createProxyRequestGate?.(context, route, () => this.proxyGateFailed(context, lifecycleEpoch))
         ?? new BrowserProxyRequestGate(context, route, () => this.proxyGateFailed(context, lifecycleEpoch)));
@@ -872,6 +977,12 @@ export class BrowserProvider {
       this.#route = route;
       this.#desiredRoute = route;
       this.#routeBlocked = false;
+      this.#lastRealProfileApplied = preparedSnapshot === undefined
+        ? undefined
+        : {
+            source: preparedSnapshot.sourceKind,
+            ...(preparedSnapshot.warnings?.length ? { warnings: preparedSnapshot.warnings } : {})
+          };
       context.on("page", (page) => this.bindPage(page));
       for (const page of context.pages()) this.bindPage(page);
       // A stopped context must finish preparing its profile cache before a
@@ -881,6 +992,7 @@ export class BrowserProvider {
       void uploadPreparation.then(() => uploadCleanup.delete(uploadPreparation));
       await this.emit({ at: Date.now(), type: "started", detail: `Browser generation ${this.#generation} started.` });
     } catch (error) {
+      preparedSnapshot?.discard?.();
       if (route.mode === "proxied") this.#routeBlocked = true;
       if (this.#context === context) this.detachContext();
       await this.retireContext(context);
@@ -2869,7 +2981,7 @@ export class BrowserProvider {
         throw new Error("The selected Browser file input does not accept multiple files.");
       }
       if (fileIdentities !== undefined) {
-        const root = await this.prepareUploadRoot(this.#profileDirectories[this.#targetMode]);
+        const root = await this.prepareUploadRoot(this.activeProfileDirectory());
         selection = await stageBrowserUploadSelection(root, files, fileIdentities, assertUploadCurrent);
       }
       if (selectedInput !== undefined && (
@@ -4336,8 +4448,14 @@ function truncatePublicText(value: string, maximumLength: number): string {
   return `${value.slice(0, maximumLength - 1)}…`;
 }
 
+interface ResolvedBrowserProfileDirectories {
+  readonly sidebar: string;
+  readonly external: string;
+  readonly externalRealProfile: string;
+}
+
 interface ResolvedBrowserLaunchTargets {
-  readonly profileDirectories: BrowserTargetProfileDirectories;
+  readonly profileDirectories: ResolvedBrowserProfileDirectories;
   readonly targetMode: BrowserTargetMode;
 }
 
@@ -4345,13 +4463,27 @@ function resolveBrowserLaunchTargets(options: BrowserProviderOptions): ResolvedB
   const targetProfiles = options.profileDirectories;
   const sidebar = validateBrowserProfileDirectory(targetProfiles.sidebar, "sidebar");
   const external = validateBrowserProfileDirectory(targetProfiles.external, "external");
+  const externalRealProfile = targetProfiles.externalRealProfile === undefined
+    ? join(dirname(resolve(external)), REAL_MANAGED_PROFILE_DIRNAME, "user-data")
+    : validateBrowserProfileDirectory(targetProfiles.externalRealProfile, "externalRealProfile");
   const sidebarRoot = resolve(sidebar);
   const externalRoot = resolve(external);
-  if (sidebarRoot === externalRoot || isWithin(sidebarRoot, externalRoot) || isWithin(externalRoot, sidebarRoot)) {
-    throw new TypeError("Sidebar and external Browser profiles must use non-overlapping directories.");
+  const realProfileRoot = resolve(externalRealProfile);
+  if (
+    sidebarRoot === externalRoot
+    || isWithin(sidebarRoot, externalRoot)
+    || isWithin(externalRoot, sidebarRoot)
+    || sidebarRoot === realProfileRoot
+    || isWithin(sidebarRoot, realProfileRoot)
+    || isWithin(realProfileRoot, sidebarRoot)
+    || externalRoot === realProfileRoot
+    || isWithin(externalRoot, realProfileRoot)
+    || isWithin(realProfileRoot, externalRoot)
+  ) {
+    throw new TypeError("Sidebar, external, and real-profile Browser profiles must use non-overlapping directories.");
   }
   return {
-    profileDirectories: { sidebar, external },
+    profileDirectories: { sidebar, external, externalRealProfile },
     targetMode: validateBrowserTargetMode(options.targetMode)
   };
 }

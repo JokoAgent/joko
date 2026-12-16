@@ -48,11 +48,42 @@ describe("AutomationSettings", () => {
 
     const sidebar = required(container.querySelector<HTMLButtonElement>('[data-automation-target="sidebar"]'));
     const external = required(container.querySelector<HTMLButtonElement>('[data-automation-target="external"]'));
+    const userBrowser = required(container.querySelector<HTMLButtonElement>('[data-automation-target="user-browser"]'));
     expect(external.getAttribute("aria-selected")).toBe("true");
     expect(sidebar.getAttribute("aria-selected")).toBe("false");
+    expect(userBrowser.getAttribute("aria-selected")).toBe("false");
 
     await act(async () => sidebar.click());
     expect(controller.updateBrowserSettings).toHaveBeenCalledWith("browser-local", { automationTarget: "sidebar" });
+
+    await act(async () => userBrowser.click());
+    expect(controller.updateBrowserSettings).toHaveBeenCalledWith("browser-local", { automationTarget: "user-browser" });
+  });
+
+  it("toggles real profile snapshot mode only in standalone external mode and renders user-browser extension status", async () => {
+    const controller = controllerFixture();
+    const external = await render(controller, snapshot({ target: "external", useRealProfile: false }));
+    const realProfileToggle = required(external.querySelector<HTMLButtonElement>('[data-automation-browser-service="use-real-profile"]'));
+    expect(realProfileToggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => realProfileToggle.click());
+    expect(controller.updateBrowserSettings).toHaveBeenCalledWith("browser-local", { useRealProfile: true });
+
+    const userDisconnected = await render(controller, snapshot({
+      target: "user-browser",
+      backendHealth: { active: false, status: "disconnected", canRecover: true, reason: "extensionDisconnected" }
+    }));
+    expect(userDisconnected.querySelector('[data-automation-browser-service="use-real-profile"]')).toBeNull();
+    expect(userDisconnected.querySelector('[data-automation-user-browser-status="disconnected"]')?.textContent)
+      .toContain("Browser extension is not connected");
+    await act(async () => required(userDisconnected.querySelector<HTMLButtonElement>(".automation-browser__check-user")).click());
+    expect(controller.restartBrowser).toHaveBeenCalledWith("browser-local");
+
+    const userReady = await render(controller, snapshot({
+      target: "user-browser",
+      backendHealth: { active: true, status: "ready", canRecover: true }
+    }));
+    expect(userReady.querySelector('[data-automation-user-browser-status="ready"]')?.textContent)
+      .toContain("Your browser extension is connected.");
   });
 
   it("opens a detected external browser and uses a forced external Chrome download when missing", async () => {
@@ -552,7 +583,9 @@ async function renderSettings(root: Root, controller: AppController, value: AppS
 }
 
 function snapshot(overrides: {
-  readonly target?: "sidebar" | "external";
+  readonly target?: "sidebar" | "external" | "user-browser";
+  readonly useRealProfile?: boolean;
+  readonly backendHealth?: AppSnapshot["settings"]["browsers"][number]["backendHealth"];
   readonly detectedBrowser?: string;
   readonly browserState?: AppSnapshot["browsers"][number]["state"];
   readonly projectAvailable?: boolean;
@@ -602,11 +635,12 @@ function snapshot(overrides: {
         allowUploads: true,
         allowDownloads: true,
         automationTarget: overrides.target ?? "external",
+        useRealProfile: overrides.useRealProfile ?? false,
         support: "supported",
         supportReason: "",
         detectedBrowser: overrides.detectedBrowser ?? "Google Chrome",
         targetSettings: projectAvailable ? [{ targetId: "target-local", enabled: true }] : [],
-        backendHealth: {
+        backendHealth: overrides.backendHealth ?? {
           active: overrides.browserState !== "error",
           status: overrides.browserState === "error" ? "error" : "ready",
           canRecover: true,

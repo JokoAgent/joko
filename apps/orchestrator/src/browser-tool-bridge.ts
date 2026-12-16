@@ -40,6 +40,8 @@ import { BrowserExperienceRecorder, BROWSER_EXPERIENCE_ACTIONS, browserExperienc
 import { sniffMediaMime } from "./extension-cards/media-sniff.js";
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
 import { BROWSER_RECIPE_AUTHOR_RULES, BROWSER_WORKFLOW_RULES } from "./browser-rules.js";
+import type { BrowserAutomationMode } from "./browser-settings.js";
+import type { UserBrowserBackend, UserBrowserCallRequest } from "./browser-extension/user-browser-backend.js";
 import { hasSecretPages, isSecretPage } from "./input-handoff/secretTaint.js";
 import type { BrowserTransferConnection, BrowserTransferCoordinator } from "./browser-transfers.js";
 import type { BridgeToolCallContext, BridgeToolCallResult, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
@@ -204,7 +206,7 @@ const unifiedSchema = objectSchema({
   resultId: { type: "string", minLength: 1, maxLength: 128 },
   offset: { type: "integer", minimum: 0, maximum: 2_000_000 },
   action: { type: "string", enum: unifiedActions },
-  backend: { type: "string", enum: ["external", "sidebar"], description: "Only setBackend: save the global Browser presentation mode; modes keep separate profiles and tabs." },
+  backend: { type: "string", enum: ["external", "sidebar", "user-browser"], description: "Only setBackend: save the global Browser presentation mode; modes keep separate profiles and tabs." },
   proxyServer: { type: "string", minLength: 1, maxLength: 2048, description: "Only start in external mode: a proxy URL without credentials." },
   proxyAllowedHostnames: { type: "array", items: { type: "string", minLength: 1, maxLength: 255 }, minItems: 1, maxItems: 32, description: "Only proxied start: public DNS names or *.example.com; omission denies navigation." },
   profile: { type: "string", minLength: 1, maxLength: 256 },
@@ -469,7 +471,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly #remoteNodes: BrowserRemoteNodeRouter | undefined;
   readonly #localNodeId: string | undefined;
   readonly #userKnowledge: BrowserUserKnowledgeLayer | undefined;
-  readonly #setBackend: ((mode: BrowserTargetMode, assertCurrent: () => void) => Promise<BrowserTargetMode>) | undefined;
+  readonly #activeMode: (() => BrowserAutomationMode) | undefined;
+  readonly #userBrowser: UserBrowserBackend | undefined;
+  readonly #setBackend: ((mode: BrowserAutomationMode, assertCurrent: () => void) => Promise<BrowserAutomationMode>) | undefined;
   readonly #recipes = new Map<string, BrowserRecipe>();
   readonly #adapterFetch: typeof fetch;
   readonly #stackOverflowSearch = new StackOverflowPublicSearch();
@@ -498,7 +502,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     readonly localNodeId?: string;
     readonly adapterFetch?: typeof fetch;
     readonly userKnowledge?: BrowserUserKnowledgeLayer;
-    readonly setBackend?: (mode: BrowserTargetMode, assertCurrent: () => void) => Promise<BrowserTargetMode>;
+    readonly activeMode?: () => BrowserAutomationMode;
+    readonly userBrowser?: UserBrowserBackend;
+    readonly setBackend?: (mode: BrowserAutomationMode, assertCurrent: () => void) => Promise<BrowserAutomationMode>;
   }) {
     this.#browser = input.browser;
     this.#transfers = input.transfers;
@@ -510,6 +516,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     this.#localNodeId = input.localNodeId;
     this.#adapterFetch = input.adapterFetch ?? fetch;
     this.#userKnowledge = input.userKnowledge;
+    this.#activeMode = input.activeMode;
+    this.#userBrowser = input.userBrowser;
     this.#setBackend = input.setBackend;
     for (const raw of BUILTIN_BROWSER_RECIPES) {
       if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("Built-in Browser recipe is invalid.");
@@ -905,8 +913,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (input["target"] === "node" && (action === "setBackend" || hasProxy)) throw new Error("This remote Browser route does not advertise mode switching or proxy startup.");
     const assertCurrent = () => { signal?.throwIfAborted(); this.#assertSessionContext(); };
     if (input["target"] === "node") return this.#executeRemote(action, input, signal);
-    assertUnifiedRoute(input, this.#browser.targetMode);
-    const primary = await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads);
+    const activeMode = this.#currentMode();
+    assertUnifiedRoute(input, activeMode);
+    const primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
+      ? await this.#executeUserBrowser(action, input)
+      : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads);
     if (afterSnapshot === undefined || primary.isError || primary.structuredContent?.["ok"] !== true) {
       return primary;
     }
@@ -948,26 +959,31 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       }
       case "doctor": {
         const pages = this.#browser.running ? await this.#listVisiblePages() : [];
+        const realProfile = typeof this.#browser.realProfileStatus === "function" ? this.#browser.realProfileStatus() : undefined;
         return this.#result(action, {
           healthy: this.#browser.running,
           running: this.#browser.running,
           generation: this.#browser.generation,
           target: this.#browser.targetMode,
           proxy: this.#browser.proxyState(),
+          ...(realProfile === undefined ? {} : { realProfile }),
           pageCount: pages.length,
           ...(this.#browser.running ? {} : { fix: "Call action=start, then open an HTTP(S) page." })
         });
       }
-      case "status":
+      case "status": {
+        const realProfile = typeof this.#browser.realProfileStatus === "function" ? this.#browser.realProfileStatus() : undefined;
         return this.#result(action, {
           running: this.#browser.running,
           generation: this.#browser.generation,
           target: this.#browser.targetMode,
           proxy: this.#browser.proxyState(),
+          ...(realProfile === undefined ? {} : { realProfile }),
           pages: this.#browser.running ? (await this.#listVisiblePages(directoryPages)).map(publicPage) : []
         });
+      }
       case "setBackend": {
-        const requested = requiredEnum(input, "backend", ["external", "sidebar"] as const);
+        const requested = requiredEnum(input, "backend", ["external", "sidebar", "user-browser"] as const);
         if (this.#setBackend === undefined) throw new Error("The Browser mode owner is unavailable.");
         const backend = await this.#setBackend(requested, assertCurrent);
         assertCurrent();
@@ -987,7 +1003,14 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         await this.#browser.start({ ...(next.mode === "direct" ? {} : { proxyServer: next.server,
           ...(next.allowedHostnames === undefined ? {} : { proxyAllowedHostnames: next.allowedHostnames }) }),
           ...(signal === undefined ? {} : { signal }), assertCurrent });
-        return this.#result(action, { running: true, generation: this.#browser.generation, target: this.#browser.targetMode, proxy: this.#browser.proxyState() });
+        const realProfile = typeof this.#browser.realProfileStatus === "function" ? this.#browser.realProfileStatus() : undefined;
+        return this.#result(action, {
+          running: true,
+          generation: this.#browser.generation,
+          target: this.#browser.targetMode,
+          proxy: this.#browser.proxyState(),
+          ...(realProfile === undefined ? {} : { realProfile })
+        });
       }
       case "stop":
         await this.#assertNoForeignLivePages();
@@ -996,8 +1019,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       case "profiles":
         return this.#result(action, {
           profiles: [
-            { name: "sidebar", target: "sandbox", active: this.#browser.targetMode === "sidebar" },
-            { name: "external", target: "host", active: this.#browser.targetMode === "external" }
+            { name: "sidebar", target: "sandbox", active: this.#currentMode() === "sidebar" },
+            { name: "external", target: "host", active: this.#currentMode() === "external" },
+            { name: "user-browser", target: "user-browser", active: this.#currentMode() === "user-browser" }
           ],
           nodes: (this.#remoteNodes?.list() ?? []).map((node) => ({
             id: node.id,
@@ -2666,8 +2690,65 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     const context = this.#activeContext;
     return context ? JSON.stringify([context.sessionId, context.targetId, context.generation, context.providerGeneration]) : "local-service";
   }
+  #currentMode(): BrowserAutomationMode {
+    return this.#activeMode?.() ?? this.#browser.targetMode;
+  }
+
+  async #executeUserBrowser(
+    action: BrowserAutomationAction,
+    input: Readonly<Record<string, unknown>>
+  ): Promise<BridgeToolCallResult> {
+    if (this.#userBrowser === undefined) {
+      return browserError(action, {
+        errorCode: "BROWSER_RUNTIME_NOT_CONFIGURED",
+        message: "The user-browser extension bridge is not configured on this Orchestrator node."
+      });
+    }
+    const callRequest: UserBrowserCallRequest = {
+      action,
+      ...(typeof input["profile"] === "string" ? { profile: input["profile"] } : {}),
+      ...(typeof input["url"] === "string" ? { url: input["url"] } : {}),
+      ...(typeof input["targetId"] === "string" ? { targetId: input["targetId"] } : {}),
+      ...(typeof input["label"] === "string" ? { label: input["label"] } : {}),
+      ...(typeof input["limit"] === "number" ? { limit: input["limit"] } : {}),
+      ...(typeof input["maxChars"] === "number" ? { maxChars: input["maxChars"] } : {}),
+      ...(typeof input["selector"] === "string" ? { selector: input["selector"] } : {}),
+      ...(typeof input["frame"] === "string" ? { frame: input["frame"] } : {}),
+      ...(typeof input["interactive"] === "boolean" ? { interactive: input["interactive"] } : {}),
+      ...(typeof input["fullPage"] === "boolean" ? { fullPage: input["fullPage"] } : {}),
+      ...(typeof input["ref"] === "string" ? { ref: input["ref"] } : {}),
+      ...(input["type"] === "png" || input["type"] === "jpeg" ? { type: input["type"] } : {}),
+      ...(typeof input["filter"] === "string" ? { filter: input["filter"] } : {}),
+      ...(typeof input["clear"] === "boolean" ? { clear: input["clear"] } : {}),
+      ...(typeof input["accept"] === "boolean" ? { accept: input["accept"] } : {}),
+      ...(typeof input["promptText"] === "string" ? { promptText: input["promptText"] } : {}),
+      ...(Array.isArray(input["paths"]) ? { paths: input["paths"].filter((item): item is string => typeof item === "string") } : {}),
+      ...(typeof input["inputRef"] === "string" ? { inputRef: input["inputRef"] } : {}),
+      ...(typeof input["proxyServer"] === "string" ? { proxyServer: input["proxyServer"] } : {}),
+      ...(Array.isArray(input["proxyAllowedHostnames"])
+        ? { proxyAllowedHostnames: input["proxyAllowedHostnames"].filter((item): item is string => typeof item === "string") }
+        : {}),
+      ...(this.#activeContext?.sessionId ? { taskId: this.#activeContext.sessionId } : {}),
+      ...(isRecord(input["request"]) ? { request: input["request"] } : {})
+    };
+    const outcome = await this.#userBrowser.call(callRequest);
+    if (!outcome.ok) {
+      return browserError(action, {
+        errorCode: outcome.errorCode ?? "BROWSER_RUNTIME_ACTION_FAILED",
+        message: outcome.message ?? "User browser action failed.",
+        ...(outcome.data === undefined ? {} : outcome.data)
+      });
+    }
+    const data = outcome.data ?? {};
+    if (action === "screenshot" && typeof data["data"] === "string" && (data["mimeType"] === "image/png" || data["mimeType"] === "image/jpeg")) {
+      const { data: imageBase64, ...rest } = data;
+      return this.#mixedResult(action, rest, [{ type: "image", data: imageBase64, mimeType: data["mimeType"] }]);
+    }
+    return this.#result(action, data);
+  }
+
   #syncResultEpoch(): string {
-    const epoch = JSON.stringify([this.#browser.id, this.#browser.generation, this.#browser.targetMode]);
+    const epoch = JSON.stringify([this.#browser.id, this.#browser.generation, this.#currentMode()]);
     if (epoch !== this.#resultEpoch) { this.#results.clear(); this.#recipeTasks.clear(); this.#resultEpoch = epoch; }
     return epoch;
   }
@@ -2909,14 +2990,25 @@ function agentWritableResolvedSelector(
   return selector;
 }
 
-function assertUnifiedRoute(input: Readonly<Record<string, unknown>>, current: "sidebar" | "external"): void {
+const USER_BROWSER_BRIDGE_BYPASS_ACTIONS = new Set<string>([
+  "setBackend", "readResult", "recipeHelp", "siteguide", "saveRecipe", "recipe", "batch"
+]);
+
+function assertUnifiedRoute(input: Readonly<Record<string, unknown>>, current: BrowserAutomationMode): void {
   const profile = optionalString(input, "profile", 256);
   const target = optionalEnum(input, "target", ["sandbox", "host", "node"] as const);
   if (target === "node" || input["node"] !== undefined) throw new Error("Remote Browser node routing is not configured for this provider.");
+  if (current === "user-browser") {
+    if (target !== undefined) throw new Error("Browser profile routing must match the target selected in Automation settings.");
+    if (profile === "sidebar" || profile === "external") {
+      throw new Error("Browser profile routing must match the target selected in Automation settings.");
+    }
+    return;
+  }
   const requested = profile === undefined || profile === "default"
     ? target === undefined ? current : target === "sandbox" ? "sidebar" : "external"
-    : profile === "sidebar" || profile === "external" ? profile : undefined;
-  if (requested === undefined) throw new Error("Browser profile must be default, sidebar, or external.");
+    : profile === "sidebar" || profile === "external" || profile === "user-browser" ? profile : undefined;
+  if (requested === undefined) throw new Error("Browser profile must be default, sidebar, external, or user-browser.");
   if (requested !== current) throw new Error("Browser profile routing must match the target selected in Automation settings.");
 }
 

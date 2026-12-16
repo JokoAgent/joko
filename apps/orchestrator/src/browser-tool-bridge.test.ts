@@ -110,7 +110,9 @@ function fixture(
     readonly enabledForNewSessions?: (targetId: string) => boolean;
     readonly state?: OperationalBrowserState;
     readonly localNodeId?: string;
-    readonly setBackend?: (mode: "external" | "sidebar", assertCurrent: () => void) => Promise<"external" | "sidebar">;
+    readonly setBackend?: (mode: "external" | "sidebar" | "user-browser", assertCurrent: () => void) => Promise<"external" | "sidebar" | "user-browser">;
+    readonly activeMode?: () => "external" | "sidebar" | "user-browser";
+    readonly userBrowser?: { readonly call: (request: Record<string, unknown>, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly action: string; readonly errorCode?: string; readonly message?: string; readonly data?: Record<string, unknown> }> };
     readonly recipes?: readonly Readonly<Record<string, unknown>>[];
     readonly adapterFetch?: typeof fetch;
   } = {}
@@ -258,6 +260,8 @@ function fixture(
     ...(options.adapterFetch === undefined ? {} : { adapterFetch: options.adapterFetch }),
     ...(options.state === undefined ? {} : { state: options.state }),
     ...(options.setBackend === undefined ? {} : { setBackend: options.setBackend }),
+    ...(options.activeMode === undefined ? {} : { activeMode: options.activeMode }),
+    ...(options.userBrowser === undefined ? {} : { userBrowser: options.userBrowser as never }),
     ...(options.enabledForNewSessions === undefined
       ? {}
       : { enabledForNewSessions: options.enabledForNewSessions }),
@@ -483,7 +487,7 @@ describe("BrowserToolBridgeProvider", () => {
     } finally { clearSecretPages(); }
   });
   it("awaits the persistent global mode owner and rejects misplaced or remote startup options before effects", async () => {
-    const setBackend = vi.fn(async (mode: "external" | "sidebar", assertCurrent: () => void) => { assertCurrent(); return mode; });
+    const setBackend = vi.fn(async (mode: "external" | "sidebar" | "user-browser", assertCurrent: () => void) => { assertCurrent(); return mode; });
     const { bridge, start } = fixture(undefined, undefined, { setBackend });
     const switched = await bridge.callTool("call_tool", { name: "browser", args: { action: "setBackend", backend: "sidebar" } });
     expect(switched.isError).toBe(false);
@@ -1784,5 +1788,35 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
       failedStep: 0
     });
     expect((browser.readPageText as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
+
+  it("supports switching to user-browser via set_backend and delegating browser actions to UserBrowserBackend", async () => {
+    let mode: "external" | "sidebar" | "user-browser" = "external";
+    const userCall = vi.fn(async (req: Record<string, unknown>) => ({
+      ok: true,
+      action: String(req.action),
+      data: { backend: "user-browser", echoedUrl: req.url }
+    }));
+    const { bridge, start } = fixture(undefined, undefined, {
+      running: false,
+      activeMode: () => mode,
+      setBackend: async (next) => { mode = next; return mode; },
+      userBrowser: { call: userCall }
+    });
+
+    const switched = await bridge.callTool("browser", { action: "setBackend", backend: "user-browser" });
+    expect(switched.isError).toBe(false);
+    expect(switched.structuredContent).toMatchObject({ ok: true, action: "setBackend", data: { backend: "user-browser" } });
+    expect(mode).toBe("user-browser");
+
+    const opened = await bridge.callTool("browser", { action: "open", url: "https://example.com/live" });
+    expect(opened.isError).toBe(false);
+    expect(opened.structuredContent).toMatchObject({
+      ok: true,
+      action: "open",
+      data: { backend: "user-browser", echoedUrl: "https://example.com/live" }
+    });
+    expect(userCall).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
   });
 });

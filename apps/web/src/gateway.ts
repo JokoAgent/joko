@@ -12997,7 +12997,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           ...(patch.allowDownloads === undefined ? {} : { allowDownloads: patch.allowDownloads }),
           ...(patch.automationTarget === undefined ? {} : {
             automationTarget: protoBrowserAutomationTarget(patch.automationTarget)
-          })
+          }),
+          ...(patch.useRealProfile === undefined ? {} : { useRealProfile: patch.useRealProfile })
         }
       }
     }, true);
@@ -22771,6 +22772,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       allowUploads: browser.allowUploads,
       allowDownloads: browser.allowDownloads,
       automationTarget: browserAutomationTarget(browser.automationTarget),
+      useRealProfile: browser.useRealProfile,
       support: automationCapabilitySupport(browser.support),
       supportReason: browser.supportReason,
       detectedBrowser: browser.detectedBrowser
@@ -27746,6 +27748,11 @@ function browserBackendFailureReason(
     case BrowserBackendFailureReason.START_FAILED: return { reason: "startFailed" };
     case BrowserBackendFailureReason.STATUS_FAILED: return { reason: "statusFailed" };
     case BrowserBackendFailureReason.RECOVERY_FAILED: return { reason: "recoveryFailed" };
+    case BrowserBackendFailureReason.EXTENSION_DISCONNECTED: return { reason: "extensionDisconnected" };
+    case BrowserBackendFailureReason.PLUGIN_MISSING: return { reason: "pluginMissing" };
+    case BrowserBackendFailureReason.BROWSER_MISSING: return { reason: "browserMissing" };
+    case BrowserBackendFailureReason.PLUGIN_UPDATING: return { reason: "pluginUpdating" };
+    case BrowserBackendFailureReason.PLUGIN_SELECTION_REQUIRED: return { reason: "pluginSelectionRequired" };
     case BrowserBackendFailureReason.UNSPECIFIED:
     case undefined: return {};
   }
@@ -27936,6 +27943,7 @@ function browserAutomationTarget(value: BrowserAutomationTarget): BrowserSetting
   switch (value) {
     case BrowserAutomationTarget.SIDEBAR: return "sidebar";
     case BrowserAutomationTarget.EXTERNAL: return "external";
+    case BrowserAutomationTarget.USER_BROWSER: return "user-browser";
     case BrowserAutomationTarget.UNSPECIFIED:
     default: throw new Error("Orchestrator returned an invalid Browser automation target.");
   }
@@ -27945,7 +27953,8 @@ function protoBrowserAutomationTarget(value: BrowserSettingsView["automationTarg
   switch (value) {
     case "sidebar": return BrowserAutomationTarget.SIDEBAR;
     case "external": return BrowserAutomationTarget.EXTERNAL;
-    default: throw new GatewayError("Browser automation target must be sidebar or external.");
+    case "user-browser": return BrowserAutomationTarget.USER_BROWSER;
+    default: throw new GatewayError("Browser automation target must be sidebar, external, or user-browser.");
   }
 }
 

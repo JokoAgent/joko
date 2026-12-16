@@ -654,6 +654,7 @@ export interface ConnectServiceDependencies {
   readonly browserProvider?: BrowserProvider;
   readonly browserTransfers?: BrowserTransferCoordinator;
   readonly browserSettings?: BrowserSettingsController;
+  readonly refreshUserBrowserHealth?: () => Promise<void>;
   readonly browserAutomationNode?: BrowserAutomationNodeExecutor;
   readonly computerAutomation?: ComputerAutomationSettingsController;
   readonly computerBridge?: ComputerToolBridgeProvider;
@@ -1530,6 +1531,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...(application.browser === undefined ? {} : { browserProvider: application.browser }),
     ...(application.browserTransfers === undefined ? {} : { browserTransfers: application.browserTransfers }),
     ...(application.browserSettings === undefined ? {} : { browserSettings: application.browserSettings }),
+    ...(application.refreshUserBrowserHealth === undefined ? {} : { refreshUserBrowserHealth: application.refreshUserBrowserHealth }),
     ...(application.browserAutomationNode === undefined ? {} : { browserAutomationNode: application.browserAutomationNode }),
     ...(application.computerAutomation === undefined ? {} : { computerAutomation: application.computerAutomation }),
     ...(application.computerBridge === undefined ? {} : { computerBridge: application.computerBridge }),
@@ -16520,6 +16522,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
           allowUploads: true,
           allowDownloads: true,
           automationTarget: contract.BrowserAutomationTarget.EXTERNAL,
+          useRealProfile: false,
           support: contract.CapabilitySupport.UPSTREAM_MISSING,
           supportReason: "No compatible local browser was detected on this Orchestrator node.",
           detectedBrowser: "",
@@ -16545,6 +16548,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
           automationTarget: dependencies.browserProvider.targetMode === "sidebar"
             ? contract.BrowserAutomationTarget.SIDEBAR
             : contract.BrowserAutomationTarget.EXTERNAL,
+          useRealProfile: false,
           support: contract.CapabilitySupport.TEMPORARILY_UNAVAILABLE,
           supportReason: "Browser settings are unavailable on this Orchestrator node.",
           detectedBrowser: "",
@@ -18162,6 +18166,8 @@ function browserPresentationTarget(value: contract.BrowserAutomationTarget): Bro
   switch (value) {
     case contract.BrowserAutomationTarget.SIDEBAR: return "sidebar";
     case contract.BrowserAutomationTarget.EXTERNAL: return "external";
+    case contract.BrowserAutomationTarget.USER_BROWSER:
+      throw new ConnectError("Direct page presentation is only available for sidebar or external managed browser targets.", Code.FailedPrecondition);
     case contract.BrowserAutomationTarget.UNSPECIFIED:
       throw invalidArgument("open_browser_page.presentation_target is required");
     default:
@@ -25991,6 +25997,19 @@ async function dispatchMutation(
         payload.case,
         async () => {
           dependencies.browserSettings?.setBackendHealth({ active: false, status: "recovering", canRecover: false });
+          if (dependencies.browserSettings?.automationTarget() === "user-browser") {
+            try {
+              if (dependencies.refreshUserBrowserHealth) {
+                await dependencies.refreshUserBrowserHealth();
+              } else {
+                dependencies.browserSettings.setBackendHealth({ active: false, status: "error", canRecover: true, reason: "extensionDisconnected" });
+              }
+            } catch (error) {
+              dependencies.browserSettings.setBackendHealth({ active: false, status: "error", canRecover: true, reason: "statusFailed" });
+              throw error;
+            }
+            return;
+          }
           try {
             await (payload.case === "restartBrowser" ? dependencies.browserTransfers!.restart() : dependencies.browserTransfers!.recover());
             dependencies.browserSettings?.setBackendHealth({ active: true, status: "ready", canRecover: true });

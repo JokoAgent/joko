@@ -1,0 +1,1061 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import { isWithin } from "@joko/core/policy";
+
+import type {
+  BrowserExtensionBridge,
+  BrowserExtensionClientInfo,
+  BrowserExtensionJobResult
+} from "./bridge.js";
+
+export interface UserBrowserPageControl {
+  readonly bridge: BrowserExtensionBridge;
+  readonly pluginId: string;
+  readonly pluginName: string;
+}
+
+export interface UserBrowserBackendOptions {
+  readonly getPageControl: () => UserBrowserPageControl | null;
+  readonly getUnavailableReason?: () => "plugin-missing" | "plugin-updating" | "plugin-selection-required";
+  readonly resolveUploadFile?: (artifactOrPath: string) => Promise<{
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly bytes: Uint8Array;
+  }>;
+  readonly uploadRoots?: readonly string[];
+  readonly now?: () => number;
+  readonly reconnectWaitMs?: number;
+  readonly startBrowser?: () => Promise<void>;
+  readonly inspectBrowserState?: () => Promise<{ readonly running: boolean; readonly hasWindow?: boolean }>;
+  readonly startupWaitMs?: number;
+  readonly launchCooldownMs?: number;
+}
+
+export interface UserBrowserCallRequest {
+  readonly action: string;
+  readonly profile?: string;
+  readonly url?: string;
+  readonly targetId?: string;
+  readonly label?: string;
+  readonly limit?: number;
+  readonly maxChars?: number;
+  readonly selector?: string;
+  readonly frame?: string;
+  readonly interactive?: boolean;
+  readonly fullPage?: boolean;
+  readonly ref?: string;
+  readonly type?: "png" | "jpeg";
+  readonly filter?: string;
+  readonly clear?: boolean;
+  readonly accept?: boolean;
+  readonly promptText?: string;
+  readonly paths?: readonly string[];
+  readonly inputRef?: string;
+  readonly proxyServer?: string;
+  readonly proxyAllowedHostnames?: readonly string[];
+  readonly taskId?: string;
+  readonly request?: Readonly<Record<string, unknown>>;
+}
+
+export interface UserBrowserCallResult {
+  readonly ok: boolean;
+  readonly action: string;
+  readonly errorCode?: string;
+  readonly message?: string;
+  readonly data?: Record<string, unknown>;
+}
+
+interface TargetRecord {
+  readonly targetId: string;
+  readonly alias: string;
+  label?: string;
+  readonly clientId: string;
+  readonly tabId: number;
+  url: string;
+  title?: string;
+}
+
+export const USER_BROWSER_PARITY_VERSION = "0.4.43";
+export const USER_BROWSER_CHUNKED_UPLOAD_VERSION = "0.4.61";
+const USER_BROWSER_FRAMES_VERSION = "0.4.61";
+
+export const USER_BROWSER_BASE_CAPABILITIES = Object.freeze({
+  evaluate: false,
+  screenshot: false,
+  network: false,
+  upload: false,
+  dialog: false,
+  console: false,
+  pdf: false,
+  focus: false,
+  close: false,
+  trustedInput: false,
+  pointer: false,
+  rawProtocol: false
+});
+
+export const USER_BROWSER_PARITY_CAPABILITIES = Object.freeze({
+  evaluate: true,
+  screenshot: true,
+  network: true,
+  upload: true,
+  dialog: true,
+  console: true,
+  pdf: false,
+  focus: true,
+  close: true,
+  trustedInput: false,
+  pointer: true,
+  rawProtocol: false
+});
+
+const UPLOAD_BATCH_BYTES_MAX = 30_000_000;
+const UPLOAD_CHUNK_BYTES = 4_000_000;
+const UPLOAD_CHUNKED_BYTES_MAX = 1024 * 1024 * 1024;
+const DEFAULT_RECONNECT_WAIT_MS = 8_000;
+const DEFAULT_LAUNCH_COOLDOWN_MS = 60_000;
+
+const NOT_CONFIGURED_MESSAGE =
+  "No enabled browser extension connection is configured. Enable the Joko browser extension before selecting My browser.";
+const DISCONNECTED_MESSAGE =
+  "The browser extension is not connected yet. Check that the Joko browser extension is installed, enabled, and paired.";
+const BROWSER_RUNNING_DISCONNECTED_MESSAGE =
+  "The user browser is already running, but the Joko browser extension is disconnected. Wake or enable the extension in the browser rather than relaunching.";
+const LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE =
+  "A browser launch was attempted recently while the extension remained disconnected. Check the browser extension status before retrying.";
+const UNPAIRED_MESSAGE =
+  "The browser extension reached Joko, but pairing or native binding is not complete yet.";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function extensionAtLeast(version: string | null | undefined, wanted: string): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/u.exec(version ?? "");
+  if (!match) return false;
+  const want = wanted.split(".").map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    const diff = Number(match[index + 1]) - want[index]!;
+    if (diff !== 0) return diff > 0;
+  }
+  return true;
+}
+
+export function extensionSupportsParity(version: string | null | undefined): boolean {
+  return extensionAtLeast(version, USER_BROWSER_PARITY_VERSION);
+}
+
+export function userBrowserCapabilities(
+  control: UserBrowserPageControl | null
+): Readonly<Record<keyof typeof USER_BROWSER_BASE_CAPABILITIES, boolean>> {
+  const clients = control?.bridge.connectedClients() ?? [];
+  return clients.length === 0 || clients.some((client) => extensionSupportsParity(client.version))
+    ? USER_BROWSER_PARITY_CAPABILITIES
+    : USER_BROWSER_BASE_CAPABILITIES;
+}
+
+function matchProfile<T extends { readonly id: string }>(clients: readonly T[], profile: string): T[] {
+  const exact = clients.filter((client) => client.id === profile);
+  return exact.length > 0 ? exact : clients.filter((client) => client.id.startsWith(profile));
+}
+
+function actionOk(action: string, data: Record<string, unknown>): UserBrowserCallResult {
+  return { ok: true, action, data };
+}
+
+function actionFailed(
+  action: string,
+  message: string,
+  errorCode = "BROWSER_RUNTIME_ACTION_FAILED",
+  data?: Record<string, unknown>
+): UserBrowserCallResult {
+  return { ok: false, action, errorCode, message, ...(data === undefined ? {} : { data }) };
+}
+
+export class UserBrowserBackend {
+  readonly kind = "user-browser" as const;
+  readonly #options: UserBrowserBackendOptions;
+  readonly #targets = new Map<string, TargetRecord>();
+  readonly #sessionTabs = new Map<string, Map<string, { readonly clientId: string; readonly tabId: number }>>();
+  readonly #clientBoots = new Map<string, string>();
+  readonly #everReady = new Set<string>();
+  #nextAlias = 1;
+  #disposed = false;
+  #lastFailedLaunchAt: number | null = null;
+  #preparing: { wantsLaunch: boolean; promise: Promise<string | undefined> } | null = null;
+
+  constructor(options: UserBrowserBackendOptions) {
+    this.#options = options;
+  }
+
+  async call(request: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+    if (this.#disposed) {
+      return actionFailed(request.action, "User browser backend is disposed.", "BROWSER_RUNTIME_UNAVAILABLE");
+    }
+    try {
+      let disconnectedMessage: string | undefined;
+      if (
+        !["status", "doctor", "profiles", "stop"].includes(request.action)
+        && request.proxyServer === undefined
+        && request.proxyAllowedHostnames === undefined
+      ) {
+        disconnectedMessage = await this.#ensureConnected(request);
+      }
+      if (this.#disposed) {
+        return actionFailed(request.action, "User browser backend is disposed.", "BROWSER_RUNTIME_UNAVAILABLE");
+      }
+      const result = await this.#dispatch(request, disconnectedMessage);
+      if (!this.#disposed) this.#noteSessionTab(request, result);
+      return result;
+    } catch (error) {
+      return actionFailed(request.action, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async clearSessionMarks(sessionId: string): Promise<void> {
+    const tabs = this.#sessionTabs.get(sessionId);
+    this.#sessionTabs.delete(sessionId);
+    const control = this.#options.getPageControl();
+    if (!tabs || !control) return;
+    for (const { clientId, tabId } of tabs.values()) {
+      if (!this.#parity(control, clientId)) continue;
+      await control.bridge.act("unmark", { browser: clientId, tabId }, { taskId: sessionId }).catch(() => undefined);
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.#disposed = true;
+    this.#targets.clear();
+    this.#sessionTabs.clear();
+    this.#clientBoots.clear();
+    this.#everReady.clear();
+    this.#lastFailedLaunchAt = null;
+    this.#preparing = null;
+  }
+
+  async #checkBrowserState(): Promise<{ readonly running: boolean; readonly hasWindow?: boolean }> {
+    if (!this.#options.inspectBrowserState) return { running: false };
+    try {
+      const state = await this.#options.inspectBrowserState();
+      return { running: Boolean(state?.running), ...(state?.hasWindow === undefined ? {} : { hasWindow: state.hasWindow }) };
+    } catch {
+      return { running: false };
+    }
+  }
+
+  async #ensureConnected(req: UserBrowserCallRequest): Promise<string | undefined> {
+    const control = this.#options.getPageControl();
+    if (!control || this.#connectedClients(control).length > 0) return undefined;
+    if (!req.profile && this.#preparing) this.#preparing.wantsLaunch = true;
+    if (!this.#preparing) {
+      const state: { wantsLaunch: boolean; promise: Promise<string | undefined> } = {
+        wantsLaunch: !req.profile,
+        promise: Promise.resolve(undefined)
+      };
+      const now = this.#options.now ?? Date.now;
+      const stillCurrent = () => !this.#disposed && this.#options.getPageControl()?.bridge === control.bridge;
+      const isRunningWithWindow = (s: { running: boolean; hasWindow?: boolean }) => s.running && s.hasWindow !== false;
+      const isRunningWithoutWindow = (s: { running: boolean; hasWindow?: boolean }) => s.running && s.hasWindow === false;
+      const prepare = async (): Promise<string | undefined> => {
+        let status = await control.bridge.status();
+        if (status.ok) {
+          for (const client of status.clients) {
+            if (client.connected) {
+              this.#everReady.add(client.id);
+              this.#lastFailedLaunchAt = null;
+            }
+          }
+        }
+        if (!stillCurrent() || !status.ok || status.clients.some((client) => client.connected || client.trusted === false)) {
+          return undefined;
+        }
+        const hadConnected = status.hadConnectedClient === true || this.#everReady.size > 0;
+        let browserState = await this.#checkBrowserState();
+        if (!isRunningWithoutWindow(browserState) && (hadConnected || browserState.running)) {
+          const reconnectDeadline = now() + (this.#options.reconnectWaitMs ?? DEFAULT_RECONNECT_WAIT_MS);
+          while (stillCurrent() && this.#connectedClients(control).length === 0 && now() < reconnectDeadline) {
+            await sleep(200);
+            status = await control.bridge.status();
+            if (!status.ok || status.clients.some((client) => client.connected || client.trusted === false)) {
+              return undefined;
+            }
+          }
+          if (!stillCurrent() || this.#connectedClients(control).length > 0) return undefined;
+          browserState = await this.#checkBrowserState();
+        }
+        if (isRunningWithWindow(browserState)) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+        if (!this.#options.startBrowser) return undefined;
+        const cooldownMs = this.#options.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
+        if (state.wantsLaunch && this.#lastFailedLaunchAt !== null && cooldownMs > 0 && now() - this.#lastFailedLaunchAt < cooldownMs) {
+          return LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE;
+        }
+        if (state.wantsLaunch) {
+          await this.#options.startBrowser();
+          const deadline = now() + (this.#options.startupWaitMs ?? 35_000);
+          while (stillCurrent() && this.#connectedClients(control).length === 0 && now() < deadline) {
+            await sleep(200);
+            status = await control.bridge.status();
+            if (status.ok && status.clients.some((client) => client.trusted === false)) return undefined;
+          }
+          if (stillCurrent() && this.#connectedClients(control).length === 0) {
+            this.#lastFailedLaunchAt = now();
+          }
+        }
+        return undefined;
+      };
+      state.promise = prepare().finally(() => {
+        this.#preparing = null;
+      });
+      this.#preparing = state;
+    }
+    return this.#preparing.promise;
+  }
+
+  #noteSessionTab(request: UserBrowserCallRequest, result: UserBrowserCallResult): void {
+    const targetId = result.data?.targetId;
+    if (!result.ok || !request.taskId || typeof targetId !== "string") return;
+    const record = this.#targets.get(targetId);
+    if (!record) return;
+    let tabs = this.#sessionTabs.get(request.taskId);
+    if (!tabs) {
+      tabs = new Map();
+      this.#sessionTabs.set(request.taskId, tabs);
+    }
+    tabs.set(record.targetId, { clientId: record.clientId, tabId: record.tabId });
+  }
+
+  #unavailable() {
+    const reason = this.#options.getUnavailableReason?.() ?? "plugin-missing";
+    return {
+      reason,
+      message: reason === "plugin-updating"
+        ? "The browser extension connection is updating and will resume automatically."
+        : reason === "plugin-selection-required"
+          ? "Select the browser extension connection in Settings before using My browser."
+          : NOT_CONFIGURED_MESSAGE
+    };
+  }
+
+  #control(action: string): { readonly ok: true; readonly control: UserBrowserPageControl } | { readonly ok: false; readonly result: UserBrowserCallResult } {
+    const control = this.#options.getPageControl();
+    if (!control) {
+      return {
+        ok: false,
+        result: actionFailed(action, this.#unavailable().message, "BROWSER_RUNTIME_NOT_CONFIGURED")
+      };
+    }
+    return { ok: true, control };
+  }
+
+  #connectedClients(control: UserBrowserPageControl): BrowserExtensionClientInfo[] {
+    const clients = control.bridge.connectedClients();
+    this.#forgetRestartedBrowsers(clients);
+    for (const client of clients) {
+      if (client.connected) {
+        this.#everReady.add(client.id);
+        this.#lastFailedLaunchAt = null;
+      }
+    }
+    return clients;
+  }
+
+  #forgetRestartedBrowsers(clients: readonly BrowserExtensionClientInfo[]): void {
+    for (const client of clients) {
+      if (!client.boot) continue;
+      const known = this.#clientBoots.get(client.id);
+      this.#clientBoots.set(client.id, client.boot);
+      if (known === undefined || known === client.boot) continue;
+      for (const [targetId, record] of this.#targets) {
+        if (record.clientId === client.id) this.#targets.delete(targetId);
+      }
+      for (const tabs of this.#sessionTabs.values()) {
+        for (const [targetId, tab] of tabs) {
+          if (tab.clientId === client.id) tabs.delete(targetId);
+        }
+      }
+    }
+  }
+
+  #parity(control: UserBrowserPageControl, clientId: string): boolean {
+    return extensionSupportsParity(this.#connectedClients(control).find((client) => client.id === clientId)?.version);
+  }
+
+  #targetKey(clientId: string, tabId: number): string {
+    const boot = this.#clientBoots.get(clientId);
+    const suffix = `${boot ? `.${boot.slice(0, 8)}` : ""}:${tabId}`;
+    for (let length = 8; length < clientId.length; length += 1) {
+      const key = clientId.slice(0, length) + suffix;
+      const holder = this.#targets.get(key);
+      if (!holder || holder.clientId === clientId) return key;
+    }
+    return clientId + suffix;
+  }
+
+  #register(
+    clientId: string,
+    tab: { readonly id: number; readonly url: string; readonly title?: string },
+    label?: string
+  ): TargetRecord {
+    const targetId = this.#targetKey(clientId, tab.id);
+    let record = this.#targets.get(targetId);
+    if (!record) {
+      record = {
+        targetId,
+        alias: `t${this.#nextAlias++}`,
+        clientId,
+        tabId: tab.id,
+        url: tab.url,
+        ...(tab.title === undefined ? {} : { title: tab.title })
+      };
+      this.#targets.set(targetId, record);
+    } else {
+      record.url = tab.url;
+      if (tab.title !== undefined) record.title = tab.title;
+    }
+    if (label) {
+      for (const other of this.#targets.values()) {
+        if (other !== record && other.label === label) delete other.label;
+      }
+      record.label = label;
+    }
+    return record;
+  }
+
+  #resolveTarget(id: string | undefined): TargetRecord | null {
+    if (!id) return null;
+    const control = this.#options.getPageControl();
+    if (control) this.#forgetRestartedBrowsers(control.bridge.connectedClients());
+    const direct = this.#targets.get(id);
+    if (direct) return direct;
+    for (const record of this.#targets.values()) {
+      if (record.alias === id || record.label === id) return record;
+    }
+    const prefixed = [...this.#targets.values()].filter((record) => record.targetId.startsWith(id));
+    return prefixed.length === 1 ? prefixed[0]! : null;
+  }
+
+  #describe(record: TargetRecord): Record<string, unknown> {
+    return {
+      targetId: record.targetId,
+      suggestedTargetId: record.label ?? record.alias,
+      tabId: record.alias,
+      ...(record.label ? { label: record.label } : {}),
+      url: record.url,
+      ...(record.title !== undefined ? { title: record.title } : {}),
+      browser: record.clientId
+    };
+  }
+
+  #pickClient(
+    action: string,
+    control: UserBrowserPageControl,
+    profile: string | undefined,
+    disconnectedMessage = DISCONNECTED_MESSAGE
+  ): { readonly ok: true; readonly clientId: string } | { readonly ok: false; readonly result: UserBrowserCallResult } {
+    const clients = this.#connectedClients(control);
+    if (clients.length === 0) {
+      return { ok: false, result: actionFailed(action, disconnectedMessage, "BROWSER_RUNTIME_UNAVAILABLE") };
+    }
+    if (profile) {
+      const matches = matchProfile(clients, profile);
+      if (matches.length > 1) {
+        return {
+          ok: false,
+          result: actionFailed(action, `Browser profile "${profile}" matches multiple connected profiles; specify the full id.`, "BROWSER_RUNTIME_INVALID_REQUEST")
+        };
+      }
+      if (!matches[0]) {
+        return {
+          ok: false,
+          result: actionFailed(action, `Browser profile "${profile}" was not found; call profiles to list connected browsers.`, "BROWSER_RUNTIME_INVALID_REQUEST")
+        };
+      }
+      return { ok: true, clientId: matches[0].id };
+    }
+    if (clients.length === 1) return { ok: true, clientId: clients[0]!.id };
+    return {
+      ok: false,
+      result: actionFailed(action, `${clients.length} browser profiles are connected; pass profile to select one.`, "BROWSER_RUNTIME_INVALID_REQUEST")
+    };
+  }
+
+  #failureResult(action: string, job: BrowserExtensionJobResult): UserBrowserCallResult {
+    const error = typeof job.error === "string" ? job.error : "BROWSER_EXTENSION_FAILED";
+    const message = typeof job.message === "string" ? job.message : "Browser extension action failed.";
+    return {
+      ok: false,
+      action,
+      errorCode: error === "EXTENSION_DISCONNECTED" || error === "BRIDGE_PORTS_BUSY"
+        ? "BROWSER_RUNTIME_UNAVAILABLE"
+        : "BROWSER_RUNTIME_ACTION_FAILED",
+      message: `${error}:${message}`,
+      data: {
+        error,
+        ...(typeof job.execution === "string" ? { execution: job.execution } : {}),
+        ...(job.clients ? { clients: job.clients } : {}),
+        ...(job.reason ? { reason: job.reason } : {})
+      }
+    };
+  }
+
+  async #pageJob(
+    control: UserBrowserPageControl,
+    record: TargetRecord,
+    kind: string,
+    extra: Record<string, unknown> = {},
+    taskId?: string
+  ): Promise<BrowserExtensionJobResult> {
+    const job = await control.bridge.act(
+      kind,
+      {
+        url: record.url,
+        browser: record.clientId,
+        ...(this.#parity(control, record.clientId) ? { tabId: record.tabId } : {}),
+        ...extra
+      },
+      taskId ? { taskId } : undefined
+    );
+    if (job.ok) {
+      if (typeof job.url === "string") record.url = job.url;
+      if (typeof job.title === "string") record.title = job.title;
+    } else if (job.error === "TAB_CLOSED") {
+      this.#targets.delete(record.targetId);
+    }
+    return job;
+  }
+
+  async #locate(
+    action: string,
+    control: UserBrowserPageControl,
+    id: string | undefined,
+    profile?: string
+  ): Promise<{ readonly ok: true; readonly record: TargetRecord } | { readonly ok: false; readonly result: UserBrowserCallResult }> {
+    const record = this.#resolveTarget(id);
+    if (!record) {
+      return {
+        ok: false,
+        result: actionFailed(
+          action,
+          id ? `Unknown targetId ${id}; call tabs or open first.` : "targetId is required; call tabs or open first.",
+          "BROWSER_RUNTIME_INVALID_REQUEST"
+        )
+      };
+    }
+    if (profile) {
+      const named = matchProfile(this.#connectedClients(control), profile);
+      if (named.length !== 1 || named[0]!.id !== record.clientId) {
+        return {
+          ok: false,
+          result: actionFailed(action, `Tab ${record.targetId} belongs to another connected browser profile.`, "BROWSER_RUNTIME_INVALID_REQUEST")
+        };
+      }
+    }
+    return { ok: true, record };
+  }
+
+  async #dispatch(req: UserBrowserCallRequest, disconnectedMessage?: string): Promise<UserBrowserCallResult> {
+    switch (req.action) {
+      case "status": return this.#handleStatus(req, false);
+      case "doctor": return this.#handleStatus(req, true);
+      case "start": return this.#handleStart(req, disconnectedMessage);
+      case "stop": return actionOk(req.action, { ready: true, backend: this.kind, note: "Joko does not close the user's browser on stop." });
+      case "profiles": return this.#handleProfiles(req);
+      case "tabs": return this.#handleTabs(req, disconnectedMessage);
+      case "open":
+      case "navigate": return this.#handleOpen(req, disconnectedMessage);
+      case "snapshot": return this.#handleSnapshot(req);
+      case "act": return this.#handleAct(req);
+      case "focus":
+      case "close":
+      case "screenshot":
+      case "console":
+      case "requests":
+      case "responseBody":
+      case "dialog":
+      case "pdf": return this.#handleTabAction(req);
+      case "upload": return this.#handleUpload(req);
+      default:
+        return actionFailed(req.action, `Action "${req.action}" is not supported by the user-browser backend.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+  }
+
+  async #handleStatus(req: UserBrowserCallRequest, doctor: boolean): Promise<UserBrowserCallResult> {
+    const control = this.#options.getPageControl();
+    if (!control) {
+      return actionOk(req.action, {
+        ready: false,
+        backend: this.kind,
+        running: false,
+        configured: false,
+        ...this.#unavailable(),
+        capabilities: userBrowserCapabilities(null)
+      });
+    }
+    const status = await control.bridge.status();
+    if (!status.ok) {
+      return actionOk(req.action, {
+        ready: false,
+        backend: this.kind,
+        running: false,
+        configured: true,
+        plugin: control.pluginId,
+        error: status.error,
+        message: status.message,
+        capabilities: userBrowserCapabilities(null)
+      });
+    }
+    const clients = status.clients
+      .filter((client) => client.connected)
+      .map((client) => ({
+        id: client.id,
+        browser: client.browser,
+        version: client.version,
+        protocolVersion: client.protocolVersion,
+        fullFeatures: extensionSupportsParity(client.version)
+      }));
+    const unpaired = clients.length === 0 && status.clients.some((client) => !client.trusted);
+    return actionOk(req.action, {
+      ready: clients.length > 0,
+      running: clients.length > 0,
+      backend: this.kind,
+      configured: true,
+      plugin: control.pluginId,
+      pluginName: control.pluginName,
+      connected: clients.length > 0,
+      clients,
+      ...(clients.length === 0 ? { message: unpaired ? UNPAIRED_MESSAGE : DISCONNECTED_MESSAGE } : {}),
+      ...(unpaired ? { reason: "pairing-required" } : {}),
+      capabilities: userBrowserCapabilities(control),
+      ...(doctor ? { port: status.port, extensionIds: status.extension_ids, pending: status.pending, targets: this.#targets.size } : {})
+    });
+  }
+
+  async #handleStart(req: UserBrowserCallRequest, disconnectedMessage = DISCONNECTED_MESSAGE): Promise<UserBrowserCallResult> {
+    if (req.proxyServer !== undefined || req.proxyAllowedHostnames !== undefined) {
+      return actionFailed(req.action, "The user-browser backend does not support custom proxy startup; use external mode instead.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    if (this.#connectedClients(gate.control).length === 0) {
+      return actionFailed(req.action, disconnectedMessage, "BROWSER_RUNTIME_UNAVAILABLE");
+    }
+    return actionOk(req.action, { ready: true, backend: this.kind, connected: true });
+  }
+
+  #handleProfiles(req: UserBrowserCallRequest): UserBrowserCallResult {
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    const profiles = this.#connectedClients(gate.control).map((client) => ({
+      id: client.id,
+      name: client.id,
+      browser: client.browser,
+      version: client.version,
+      connected: client.connected
+    }));
+    return actionOk(req.action, { backend: this.kind, profiles });
+  }
+
+  async #handleTabs(req: UserBrowserCallRequest, disconnectedMessage = DISCONNECTED_MESSAGE): Promise<UserBrowserCallResult> {
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    const connected = this.#connectedClients(gate.control);
+    const clients = req.profile ? matchProfile(connected, req.profile) : connected;
+    if (req.profile && clients.length > 1) {
+      return actionFailed(req.action, `Browser profile "${req.profile}" matches multiple connections.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    if (clients.length === 0 && req.profile && connected.length > 0) {
+      return actionFailed(req.action, `Browser profile "${req.profile}" was not found.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    if (clients.length === 0) {
+      return actionFailed(req.action, disconnectedMessage, "BROWSER_RUNTIME_UNAVAILABLE");
+    }
+    const tabs: Array<Record<string, unknown>> = [];
+    const seen = new Set<string>();
+    const complete = new Set<string>();
+    for (const client of clients) {
+      const listed = await gate.control.bridge.act("tabs", {
+        browser: client.id,
+        limit: Math.min(100, Math.max(1, req.limit ?? 50))
+      });
+      if (!listed.ok) return this.#failureResult(req.action, listed);
+      if (listed.truncated !== true) complete.add(client.id);
+      for (const tab of (Array.isArray(listed.tabs) ? listed.tabs : []) as Array<Record<string, unknown>>) {
+        if (typeof tab.id !== "number") continue;
+        if (tab.redacted || typeof tab.url !== "string") {
+          seen.add(this.#targetKey(client.id, tab.id));
+          tabs.push({
+            targetId: this.#targetKey(client.id, tab.id),
+            redacted: true,
+            browser: client.id,
+            ...(tab.status ? { status: tab.status } : {}),
+            ...(tab.error ? { error: tab.error } : {})
+          });
+          continue;
+        }
+        const record = this.#register(client.id, {
+          id: tab.id,
+          url: tab.url,
+          ...(typeof tab.title === "string" ? { title: tab.title } : {})
+        });
+        seen.add(record.targetId);
+        tabs.push({
+          ...this.#describe(record),
+          active: tab.active === true,
+          ...(tab.status ? { status: tab.status } : {})
+        });
+      }
+    }
+    for (const [targetId, record] of this.#targets) {
+      if (complete.has(record.clientId) && !seen.has(targetId)) this.#targets.delete(targetId);
+    }
+    return actionOk(req.action, { backend: this.kind, tabs });
+  }
+
+  async #handleOpen(req: UserBrowserCallRequest, disconnectedMessage = DISCONNECTED_MESSAGE): Promise<UserBrowserCallResult> {
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    if (!req.url) return actionFailed(req.action, "url is required.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    const existing = req.action === "navigate" ? this.#resolveTarget(req.targetId) : null;
+    if (req.action === "navigate" && req.targetId && !existing) {
+      return actionFailed(req.action, `Tab ${req.targetId} no longer exists; call tabs first.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const picked = this.#pickClient(req.action, gate.control, req.profile ?? existing?.clientId, disconnectedMessage);
+    if (!picked.ok) return picked.result;
+    if (existing && existing.clientId !== picked.clientId) {
+      return actionFailed(req.action, `Tab ${req.targetId} belongs to another browser profile.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const job = existing && existing.clientId === picked.clientId
+      ? await this.#pageJob(gate.control, existing, "navigate", { url: req.url }, req.taskId)
+      : await gate.control.bridge.act("open", { url: req.url, browser: picked.clientId }, req.taskId ? { taskId: req.taskId } : undefined);
+    if (!job.ok) return this.#failureResult(req.action, job);
+    if (typeof job.tabId !== "number") {
+      return actionFailed(req.action, "Browser extension did not return a tab id.");
+    }
+    const record = this.#register(
+      picked.clientId,
+      {
+        id: job.tabId,
+        url: typeof job.url === "string" ? job.url : req.url,
+        ...(typeof job.title === "string" ? { title: job.title } : {})
+      },
+      req.label
+    );
+    return actionOk(req.action, { backend: this.kind, ...this.#describe(record) });
+  }
+
+  async #handleSnapshot(req: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    const located = await this.#locate(req.action, gate.control, req.targetId, req.profile);
+    if (!located.ok) return located.result;
+    const framesIncluded = extensionAtLeast(
+      this.#connectedClients(gate.control).find((client) => client.id === located.record.clientId)?.version,
+      USER_BROWSER_FRAMES_VERSION
+    );
+    if (req.frame && !framesIncluded) {
+      return actionFailed(req.action, "Frame-scoped snapshots require a newer Joko browser extension.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const maxChars = Math.min(30_000, Math.max(256, req.maxChars ?? 6_000));
+    const job = await this.#pageJob(
+      gate.control,
+      located.record,
+      "snapshot",
+      {
+        maxChars,
+        ...(framesIncluded && typeof req.limit === "number" ? { limit: Math.min(req.limit, 500) } : {}),
+        ...(typeof req.selector === "string" ? { selector: req.selector } : {})
+      },
+      req.taskId
+    );
+    if (!job.ok) return this.#failureResult(req.action, job);
+    const elementLines: string[] = [];
+    for (const line of String(job.elements ?? "").split("\n")) {
+      const match = /^\[([a-f0-9]{32})\] (\S+) ?(.*)$/u.exec(line);
+      if (!match) continue;
+      const [, ref, role, name] = match;
+      elementLines.push(`- ${role}${name ? ` "${name}"` : ""} [ref=${ref}]`);
+    }
+    const head = located.record.title ? `# ${located.record.title}` : "";
+    let elementsBlock = elementLines.length ? ["", "## interactive", ...elementLines].join("\n") : "";
+    let cut = job.truncated === true;
+    if (elementsBlock.length > maxChars) {
+      elementsBlock = elementsBlock.slice(0, elementsBlock.lastIndexOf("\n", maxChars));
+      cut = true;
+    }
+    let text = req.interactive === true ? "" : typeof job.text === "string" ? job.text : "";
+    const textBudget = Math.max(0, maxChars - head.length - elementsBlock.length - 2);
+    if (text.length > textBudget) {
+      text = text.slice(0, textBudget);
+      cut = true;
+    }
+    const snapshot = [head, text, elementsBlock].filter(Boolean).join("\n");
+    const refCount = (elementsBlock.match(/\[ref=/gu) ?? []).length;
+    return actionOk(req.action, {
+      format: "ai",
+      backend: this.kind,
+      targetId: located.record.targetId,
+      url: located.record.url,
+      ...(located.record.title ? { title: located.record.title } : {}),
+      snapshot,
+      stats: { lines: snapshot.split("\n").length, chars: snapshot.length, refs: refCount, interactive: refCount },
+      truncated: cut,
+      untrusted_content: true
+    });
+  }
+
+  async #handleAct(req: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+    const request = req.request;
+    if (!request || typeof request.kind !== "string") {
+      return actionFailed(req.action, "act requires request.kind.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    const targetId = typeof request.targetId === "string" ? request.targetId : req.targetId;
+    if (
+      request.kind === "wait"
+      && typeof request.timeMs === "number"
+      && !request.selector
+      && !request.loadState
+      && !request.url
+      && !request.text
+      && !request.textGone
+      && !request.fn
+    ) {
+      const waitedMs = Math.min(30_000, Math.max(0, request.timeMs));
+      await sleep(waitedMs);
+      return actionOk(req.action, { backend: this.kind, kind: "wait", waitedMs });
+    }
+    const located = await this.#locate(req.action, gate.control, targetId, req.profile);
+    if (!located.ok) return located.result;
+    const record = located.record;
+    const parity = this.#parity(gate.control, record.clientId);
+    const done = (job: BrowserExtensionJobResult, extra: Record<string, unknown> = {}) =>
+      job.ok
+        ? actionOk(req.action, {
+            backend: this.kind,
+            targetId: record.targetId,
+            kind: request.kind,
+            execution: job.execution ?? "executed",
+            url: record.url,
+            ...extra
+          })
+        : this.#failureResult(req.action, job);
+
+    switch (request.kind) {
+      case "click":
+      case "hover":
+      case "press":
+      case "select":
+      case "type":
+      case "fill": {
+        const isPointerClick = request.kind === "click" && (
+          Boolean(request.doubleClick)
+          || (typeof request.button === "string" && request.button !== "left")
+          || (Array.isArray(request.modifiers) && request.modifiers.length > 0)
+          || request.x !== undefined
+        );
+        if (isPointerClick) {
+          if (!parity) {
+            return actionFailed(req.action, `Pointer click options require extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+          }
+          return done(await this.#pageJob(gate.control, record, "clickCoords", {
+            ...(request.ref ? { ref: request.ref } : {}),
+            ...(request.selector ? { selector: request.selector } : {}),
+            ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
+            ...(request.button ? { button: request.button } : {}),
+            ...(request.doubleClick ? { doubleClick: true } : {}),
+            ...(Array.isArray(request.modifiers) ? { modifiers: request.modifiers } : {})
+          }, req.taskId));
+        }
+        const kind = request.kind === "fill" ? "type" : request.kind;
+        return done(await this.#pageJob(gate.control, record, kind, {
+          ...(request.ref ? { ref: request.ref } : {}),
+          ...(request.selector ? { selector: request.selector } : {}),
+          ...(typeof request.text === "string" ? { text: request.text } : {}),
+          ...(request.submit ? { submit: true } : {}),
+          ...(request.key ? { key: request.key } : {}),
+          ...(Array.isArray(request.values) ? { values: request.values } : {})
+        }, req.taskId));
+      }
+      case "clickCoords": {
+        if (!parity) return actionFailed(req.action, `clickCoords requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+        return done(await this.#pageJob(gate.control, record, "clickCoords", {
+          ...(request.ref ? { ref: request.ref } : {}),
+          ...(request.selector ? { selector: request.selector } : {}),
+          ...(request.x !== undefined ? { x: request.x, y: request.y } : {})
+        }, req.taskId));
+      }
+      case "drag": {
+        if (!parity) return actionFailed(req.action, `drag requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+        return done(await this.#pageJob(gate.control, record, "drag", {
+          startRef: request.startRef,
+          endRef: request.endRef
+        }, req.taskId));
+      }
+      case "resize": {
+        if (!parity) return actionFailed(req.action, `resize requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+        const job = await this.#pageJob(gate.control, record, "resize", { width: request.width, height: request.height }, req.taskId);
+        return done(job, { width: job.width, height: job.height });
+      }
+      case "evaluate": {
+        if (!parity) return actionFailed(req.action, `evaluate requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+        const job = await this.#pageJob(gate.control, record, "evaluate", { fn: request.fn }, req.taskId);
+        return done(job, { result: job.result, untrusted_content: true });
+      }
+      case "wait": {
+        if (!parity) return actionFailed(req.action, `wait requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+        const job = await this.#pageJob(gate.control, record, "wait", {
+          ...(request.selector ? { selector: request.selector } : {}),
+          ...(typeof request.text === "string" ? { text: request.text } : {}),
+          ...(request.textGone ? { textGone: request.textGone } : {}),
+          ...(request.url ? { urlIncludes: request.url } : {}),
+          ...(request.loadState ? { loadState: request.loadState } : {}),
+          ...(typeof request.timeMs === "number" ? { timeMs: request.timeMs } : {}),
+          ...(typeof request.timeoutMs === "number" ? { timeoutMs: request.timeoutMs } : {})
+        }, req.taskId);
+        return done(job);
+      }
+      case "close": {
+        if (!parity) return actionFailed(req.action, `close requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+        const job = await this.#pageJob(gate.control, record, "close", {}, req.taskId);
+        if (job.ok) this.#targets.delete(record.targetId);
+        return done(job);
+      }
+      default:
+        return actionFailed(req.action, `Unsupported act kind "${request.kind}" in user-browser backend.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+  }
+
+  async #handleTabAction(req: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    const located = await this.#locate(req.action, gate.control, req.targetId, req.profile);
+    if (!located.ok) return located.result;
+    const record = located.record;
+    if (!this.#parity(gate.control, record.clientId)) {
+      return actionFailed(req.action, `${req.action} requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const extra: Record<string, unknown> = req.action === "screenshot"
+      ? { type: req.type === "jpeg" ? "jpeg" : "png", ...(req.fullPage ? { fullPage: true } : {}), ...(req.ref ? { ref: req.ref } : {}) }
+      : req.action === "requests"
+        ? { ...(typeof req.filter === "string" ? { filter: req.filter } : {}), ...(req.clear ? { clear: true } : {}) }
+        : req.action === "responseBody"
+          ? { requestUrl: req.url, ...(req.maxChars ? { maxChars: Math.min(30_000, Math.max(256, req.maxChars)) } : {}) }
+          : req.action === "dialog"
+            ? { ...(typeof req.accept === "boolean" ? { accept: req.accept } : {}), ...(typeof req.promptText === "string" ? { promptText: req.promptText } : {}) }
+            : {};
+    const job = await this.#pageJob(gate.control, record, req.action, extra, req.taskId);
+    if (!job.ok) return this.#failureResult(req.action, job);
+    const base = { backend: this.kind, targetId: record.targetId };
+    if (req.action === "close") {
+      this.#targets.delete(record.targetId);
+      return actionOk(req.action, base);
+    }
+    if (req.action === "screenshot" || req.action === "pdf") {
+      return actionOk(req.action, { ...base, mimeType: job.mimeType, data: job.data, bytes: job.bytes });
+    }
+    if (req.action === "console") {
+      return actionOk(req.action, { ...base, messages: Array.isArray(job.messages) ? job.messages : [], untrusted_content: true });
+    }
+    if (req.action === "requests") {
+      return actionOk(req.action, { ...base, requests: Array.isArray(job.requests) ? job.requests : [], ...(job.truncated ? { truncated: true } : {}), untrusted_content: true });
+    }
+    if (req.action === "responseBody") {
+      return actionOk(req.action, { ...base, response: job.response, untrusted_content: true });
+    }
+    return actionOk(req.action, { ...base, ...(job.armed !== undefined ? { armed: job.armed } : {}) });
+  }
+
+  async #handleUpload(req: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    const located = await this.#locate(req.action, gate.control, req.targetId, req.profile);
+    if (!located.ok) return located.result;
+    const record = located.record;
+    if (!this.#parity(gate.control, record.clientId)) {
+      return actionFailed(req.action, `upload requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    if (!req.paths || req.paths.length === 0) {
+      return actionFailed(req.action, "upload requires at least one path or artifact.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const targetRef = req.inputRef ?? req.ref;
+    if (!targetRef && !req.selector) {
+      return actionFailed(req.action, "upload requires inputRef, ref, or selector.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
+    const resolvedFiles: Array<{ readonly name: string; readonly mimeType: string; readonly bytes: Uint8Array }> = [];
+    let totalBytes = 0;
+    for (const candidate of req.paths) {
+      if (this.#options.resolveUploadFile) {
+        const item = await this.#options.resolveUploadFile(candidate);
+        totalBytes += item.bytes.byteLength;
+        if (totalBytes > UPLOAD_CHUNKED_BYTES_MAX) {
+          return actionFailed(req.action, "Upload exceeds the 1 GiB extension transfer limit.", "BROWSER_RUNTIME_INVALID_REQUEST");
+        }
+        resolvedFiles.push({ name: item.fileName, mimeType: item.mimeType, bytes: item.bytes });
+      } else {
+        const roots = this.#options.uploadRoots ?? [];
+        const resolvedPath = path.resolve(candidate);
+        if (!roots.some((root) => isWithin(resolvedPath, path.resolve(root)))) {
+          return actionFailed(req.action, "Upload path is outside the authorized workspace roots.", "BROWSER_RUNTIME_INVALID_REQUEST");
+        }
+        const bytes = fs.readFileSync(resolvedPath);
+        totalBytes += bytes.byteLength;
+        if (totalBytes > UPLOAD_CHUNKED_BYTES_MAX) {
+          return actionFailed(req.action, "Upload exceeds the 1 GiB extension transfer limit.", "BROWSER_RUNTIME_INVALID_REQUEST");
+        }
+        resolvedFiles.push({ name: path.basename(resolvedPath), mimeType: "application/octet-stream", bytes });
+      }
+    }
+
+    const clientVersion = this.#connectedClients(gate.control).find((client) => client.id === record.clientId)?.version;
+    const needsChunked = totalBytes > UPLOAD_BATCH_BYTES_MAX;
+    if (needsChunked) {
+      if (!extensionAtLeast(clientVersion, USER_BROWSER_CHUNKED_UPLOAD_VERSION)) {
+        return actionFailed(req.action, `Uploads larger than 30 MB require extension version ${USER_BROWSER_CHUNKED_UPLOAD_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+      }
+      const transfer = crypto.randomUUID();
+      const targetFields = { ...(targetRef ? { ref: targetRef } : {}), ...(req.selector ? { selector: req.selector } : {}) };
+      const begin = await this.#pageJob(gate.control, record, "upload", {
+        op: "begin",
+        transfer,
+        ...targetFields,
+        chunkFiles: resolvedFiles.map((file) => ({ name: file.name, mimeType: file.mimeType }))
+      }, req.taskId);
+      if (!begin.ok) return this.#failureResult(req.action, begin);
+      for (let fileIndex = 0; fileIndex < resolvedFiles.length; fileIndex += 1) {
+        const bytes = resolvedFiles[fileIndex]!.bytes;
+        for (let offset = 0; offset < bytes.byteLength; offset += UPLOAD_CHUNK_BYTES) {
+          const chunk = bytes.subarray(offset, offset + UPLOAD_CHUNK_BYTES);
+          const sent = await this.#pageJob(gate.control, record, "upload", {
+            op: "chunk",
+            transfer,
+            ...targetFields,
+            file: fileIndex,
+            data: Buffer.from(chunk).toString("base64")
+          }, req.taskId);
+          if (!sent.ok) {
+            await this.#pageJob(gate.control, record, "upload", { op: "abort", transfer, ...targetFields }, req.taskId).catch(() => undefined);
+            return this.#failureResult(req.action, sent);
+          }
+        }
+      }
+      const finish = await this.#pageJob(gate.control, record, "upload", { op: "finish", transfer, ...targetFields }, req.taskId);
+      return finish.ok
+        ? actionOk(req.action, { backend: this.kind, targetId: record.targetId, uploaded: resolvedFiles.length })
+        : this.#failureResult(req.action, finish);
+    }
+
+    const job = await this.#pageJob(gate.control, record, "upload", {
+      ...(targetRef ? { ref: targetRef } : {}),
+      ...(req.selector ? { selector: req.selector } : {}),
+      files: resolvedFiles.map((file) => ({
+        name: file.name,
+        mimeType: file.mimeType,
+        data: Buffer.from(file.bytes).toString("base64")
+      }))
+    }, req.taskId);
+    return job.ok
+      ? actionOk(req.action, { backend: this.kind, targetId: record.targetId, uploaded: resolvedFiles.length })
+      : this.#failureResult(req.action, job);
+  }
+}

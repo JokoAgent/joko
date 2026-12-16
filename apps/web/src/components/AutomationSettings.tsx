@@ -259,20 +259,38 @@ function BrowserAutomationCard({ controller, settings, targetId, runAction, t }:
                 >
                   {t("settings.automationExternal")}
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className={cx(
+                    "automation-browser-target__segment",
+                    target === "user-browser" && "automation-browser-target__segment--active"
+                  )}
+                  aria-selected={target === "user-browser"}
+                  tabIndex={target === "user-browser" ? 0 : -1}
+                  disabled={!configurable || pending}
+                  data-automation-target="user-browser"
+                  onClick={() => update({ automationTarget: "user-browser" })}
+                  onKeyDown={(event) => moveTablistSelection(event, "horizontal")}
+                >
+                  {t("settings.automationUserBrowser")}
+                </button>
               </div>
             </div>
 
             {target === "sidebar"
               ? <BrowserBackendHealthStatus health={backendHealth} pending={pending} onRecover={recoverBrowser} t={t} />
-              : <ExternalBrowserStatus
-                  controller={controller}
-                  detectedBrowser={settings.detectedBrowser}
-                  enabled={enabled}
-                  pending={pending}
-                  onOpen={showBrowser}
-                  runAction={runAction}
-                  t={t}
-                />}
+              : target === "user-browser"
+                ? <UserBrowserStatus health={backendHealth} pending={pending} onCheck={recoverBrowser} t={t} />
+                : <ExternalBrowserStatus
+                    controller={controller}
+                    detectedBrowser={settings.detectedBrowser}
+                    enabled={enabled}
+                    pending={pending}
+                    onOpen={showBrowser}
+                    runAction={runAction}
+                    t={t}
+                  />}
             <form
               className="automation-browser-service-settings"
               aria-label={t("settings.browserBody")}
@@ -322,6 +340,21 @@ function BrowserAutomationCard({ controller, settings, targetId, runAction, t }:
                   <span>{t("settings.seconds")}</span>
                 </label>
               </div>
+              {target === "external" && (
+                <div className="setting-row">
+                  <div>
+                    <strong>{t("settings.automationBrowserUseRealProfile")}</strong>
+                    <span>{t("settings.automationBrowserUseRealProfileBody")}</span>
+                  </div>
+                  <SwitchControl
+                    checked={settings.useRealProfile}
+                    disabled={!configurable || pending}
+                    aria-label={t("settings.automationBrowserUseRealProfile")}
+                    data-automation-browser-service="use-real-profile"
+                    onChange={(event) => update({ useRealProfile: event.currentTarget.checked })}
+                  />
+                </div>
+              )}
               <div className="setting-row">
                 <div><strong>{t("settings.allowUploads")}</strong><span>{t("settings.allowUploadsBody")}</span></div>
                 <SwitchControl checked={settings.allowUploads} disabled={!configurable || pending} aria-label={t("settings.allowUploads")} data-automation-browser-service="uploads" onChange={(event) => update({ allowUploads: event.currentTarget.checked })} />
@@ -344,6 +377,9 @@ function BrowserAutomationCard({ controller, settings, targetId, runAction, t }:
       </article>
       {target === "external" && settings?.detectedBrowser.trim() && (
         <p className="automation-card-stack__hint">{t("settings.automationBrowserLoginHint")}</p>
+      )}
+      {target === "user-browser" && (
+        <p className="automation-card-stack__hint">{t("settings.automationUserBrowserHint")}</p>
       )}
       <p className="automation-card-stack__hint">{t("settings.automationNewSessionsHint")}</p>
     </div>
@@ -378,6 +414,37 @@ function BrowserBackendHealthStatus({ health, pending, onRecover, t }: {
       <Button className="automation-browser__recover" disabled={pending || !health.canRecover} onClick={onRecover}>
           <RefreshCw className={cx((pending || recovering) && "automation-icon--spinning")} aria-hidden="true" />
           {recoverLabel}
+      </Button>
+    </div>
+  );
+}
+
+function UserBrowserStatus({ health, pending, onCheck, t }: {
+  readonly health: BrowserSettingsView["backendHealth"];
+  readonly pending: boolean;
+  readonly onCheck: () => void;
+  readonly t: Translator;
+}): JSX.Element {
+  const ready = health.status === "ready" && health.active;
+  const recovering = health.status === "recovering";
+  const error = health.status === "error" || health.status === "unavailable";
+  return (
+    <div
+      className={cx(
+        "automation-card__status",
+        ready && "automation-card__status--ready",
+        error && "automation-card__status--error"
+      )}
+      data-automation-user-browser-status={health.status}
+      role={error ? "alert" : "status"}
+    >
+      {ready ? <CircleCheck aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
+      <span>{ready
+        ? t("settings.automationUserBrowserReady")
+        : t(userBrowserHealthReasonKey(health.reason))}</span>
+      <Button className="automation-browser__check-user" disabled={pending || !health.canRecover} onClick={onCheck}>
+        <RefreshCw className={cx((pending || recovering) && "automation-icon--spinning")} aria-hidden="true" />
+        {recovering ? t("settings.automationRecovering") : t("settings.automationCheckConnection")}
       </Button>
     </div>
   );
@@ -1251,6 +1318,26 @@ function browserHealthReasonKey(
     case "startFailed": return "settings.automationBrowserStartFailed";
     case "statusFailed": return "settings.automationBrowserStatusFailed";
     case "recoveryFailed": return "settings.automationBrowserRecoveryFailed";
+    case "extensionDisconnected": return "settings.automationUserBrowserDisconnected";
+    case "pluginMissing": return "settings.automationUserBrowserPluginMissing";
+    case "browserMissing": return "settings.automationUserBrowserMissing";
+    case "pluginUpdating": return "settings.automationUserBrowserPluginUpdating";
+    case "pluginSelectionRequired": return "settings.automationUserBrowserPluginSelectionRequired";
     case undefined: return "settings.automationSidebarError";
+  }
+}
+
+function userBrowserHealthReasonKey(
+  reason: BrowserSettingsView["backendHealth"]["reason"]
+): Parameters<Translator>[0] {
+  switch (reason) {
+    case "extensionDisconnected":
+    case undefined:
+      return "settings.automationUserBrowserDisconnected";
+    case "pluginMissing": return "settings.automationUserBrowserPluginMissing";
+    case "browserMissing": return "settings.automationUserBrowserMissing";
+    case "pluginUpdating": return "settings.automationUserBrowserPluginUpdating";
+    case "pluginSelectionRequired": return "settings.automationUserBrowserPluginSelectionRequired";
+    default: return browserHealthReasonKey(reason);
   }
 }

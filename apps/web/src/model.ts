@@ -5020,7 +5020,8 @@ export interface BrowserSettingsView {
   readonly takeoverTimeoutSeconds: number;
   readonly allowUploads: boolean;
   readonly allowDownloads: boolean;
-  readonly automationTarget: "sidebar" | "external";
+  readonly automationTarget: "sidebar" | "external" | "user-browser";
+  readonly useRealProfile: boolean;
   readonly support: AutomationCapabilitySupportView;
   readonly supportReason: string;
   readonly detectedBrowser: string;
@@ -5035,7 +5036,17 @@ export interface BrowserBackendHealthView {
   readonly active: boolean;
   readonly status: "ready" | "recovering" | "disconnected" | "unavailable" | "error";
   readonly canRecover: boolean;
-  readonly reason?: "disposing" | "hostUnavailable" | "startFailed" | "statusFailed" | "recoveryFailed";
+  readonly reason?:
+    | "disposing"
+    | "hostUnavailable"
+    | "startFailed"
+    | "statusFailed"
+    | "recoveryFailed"
+    | "extensionDisconnected"
+    | "pluginMissing"
+    | "browserMissing"
+    | "pluginUpdating"
+    | "pluginSelectionRequired";
 }
 
 export interface BrowserSettingsPatchView {
@@ -5045,7 +5056,8 @@ export interface BrowserSettingsPatchView {
   readonly takeoverTimeoutSeconds?: number;
   readonly allowUploads?: boolean;
   readonly allowDownloads?: boolean;
-  readonly automationTarget?: "sidebar" | "external";
+  readonly automationTarget?: "sidebar" | "external" | "user-browser";
+  readonly useRealProfile?: boolean;
 }
 
 export type AutomationCapabilitySupportView =

@@ -1546,6 +1546,13 @@ test("Browser page-open mutations carry one exact presentation target", () => {
     presentationTarget: contract.BrowserAutomationTarget.EXTERNAL
   });
   assert.equal(external.presentationTarget, contract.BrowserAutomationTarget.EXTERNAL);
+  assert.equal(contract.BrowserAutomationTarget.USER_BROWSER, 3);
+  assert.equal(field(contract.BrowserSettingsSchema, "use_real_profile").number, 13);
+  assert.equal(field(contract.BrowserSettingsPatchSchema, "use_real_profile").number, 9);
+  assert.equal(field(contract.BrowserSettingsPatchSchema, "use_real_profile").proto.proto3Optional, true);
+  assert.equal(roundTrip(contract.BrowserSettingsPatchSchema, { browserProviderId: "browser" }).useRealProfile, undefined);
+  assert.equal(roundTrip(contract.BrowserSettingsPatchSchema, { browserProviderId: "browser", useRealProfile: true }).useRealProfile, true);
+  assert.equal(roundTrip(contract.BrowserSettingsSchema, { browserProviderId: "browser", automationTarget: contract.BrowserAutomationTarget.USER_BROWSER, useRealProfile: true }).useRealProfile, true);
 });
 
 test("public enum wire numbers remain stable", () => {
@@ -1595,7 +1602,8 @@ test("public enum wire numbers remain stable", () => {
     [contract.AndroidAutomationRuntimeState, { CHECKING: 2, PREPARING: 3 }],
     [contract.BrowserBackendStatus, { READY: 1, RECOVERING: 2, DISCONNECTED: 3, UNAVAILABLE: 4, ERROR: 5 }],
     [contract.BrowserBackendFailureReason, {
-      DISPOSING: 1, HOST_UNAVAILABLE: 2, START_FAILED: 3, STATUS_FAILED: 4, RECOVERY_FAILED: 5
+      DISPOSING: 1, HOST_UNAVAILABLE: 2, START_FAILED: 3, STATUS_FAILED: 4, RECOVERY_FAILED: 5,
+      EXTENSION_DISCONNECTED: 6, PLUGIN_MISSING: 7, BROWSER_MISSING: 8, PLUGIN_UPDATING: 9, PLUGIN_SELECTION_REQUIRED: 10
     }],
     [contract.ComputerAutomationUpdatePhase, { DOWNLOADING: 1, INSTALLING: 2, DONE: 3 }],
     [contract.WorkspaceEntryListingPolicy, { UNSPECIFIED: 0, DEFAULT: 1, DOCUMENT_TREE: 2, DOCUMENT_TREE_SHOW_IGNORED: 3 }],

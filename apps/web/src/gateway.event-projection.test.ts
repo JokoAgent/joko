@@ -3007,6 +3007,7 @@ describe("provider and model projection", () => {
 
     expect(mapSnapshot(snapshotFor(BrowserAutomationTarget.SIDEBAR)).settings.browsers[0]?.automationTarget).toBe("sidebar");
     expect(mapSnapshot(snapshotFor(BrowserAutomationTarget.EXTERNAL)).settings.browsers[0]?.automationTarget).toBe("external");
+    expect(mapSnapshot(snapshotFor(BrowserAutomationTarget.USER_BROWSER)).settings.browsers[0]?.automationTarget).toBe("user-browser");
     expect(() => mapSnapshot(snapshotFor(BrowserAutomationTarget.UNSPECIFIED))).toThrow(/invalid Browser automation target/u);
     expect(() => mapSnapshot(snapshotFor(99 as BrowserAutomationTarget))).toThrow(/invalid Browser automation target/u);
   });

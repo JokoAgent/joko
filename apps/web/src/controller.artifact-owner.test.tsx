@@ -949,6 +949,7 @@ function browserSettings(automationTarget: BrowserSettingsView["automationTarget
     allowUploads: true,
     allowDownloads: true,
     automationTarget,
+    useRealProfile: false,
     support: "supported",
     supportReason: "",
     detectedBrowser: "Test Browser"
